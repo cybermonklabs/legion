@@ -36,8 +36,6 @@ func (d ValidDocument) Splice(r Range, with *Node) (*Node, error) {
 	return ascend(doc, selection, r, with)
 }
 
-// spliceShape refuses a splice whose document, replacement or range cannot be read: Splice's first
-// check, which it runs before it validates the replacement.
 func spliceShape(doc *Node, r Range, with *Node) error {
 	if doc == nil || with == nil || doc.Type != "doc" || with.Type != "doc" || r.From > r.To {
 		return fmt.Errorf("%w: invalid splice", ErrSchema)
@@ -58,27 +56,127 @@ var ErrReplacementDoesNotFit = errors.New("replacement does not fit document")
 // repaired.
 var ErrJoinEmptiesTypedBlock = errors.New("the range runs into a typed block from the text before it, and joining them would leave that block empty")
 
-// BlockBoundary is the document-level boundary before or after the block containing target, over
-// the tree d validated. The zero ValidDocument wants a document.
-func (d ValidDocument) BlockBoundary(target Range, after bool) (int, error) {
-	if d.doc == nil {
-		return 0, wantsDocument("BlockBoundary")
-	}
-	_, start, end, err := documentBlock(d.doc, target)
-	if err != nil {
-		return 0, err
-	}
-	if after {
-		return end, nil
-	}
-	return start, nil
+// Boundary is where an insert anchored on a block lands (ValidDocument.BlockBoundary,
+// ValidDocument.ListBoundary): Position, between two children of Holder, the block whose children
+// the insert joins - the innermost typed block, list item or blockquote holding the anchor, a
+// list for list content, or the document (Holder nil); Index, the place among those children
+// the inserted blocks take; and Parent, the block whose children hold Holder, the document for a
+// Holder at its level (nil with Holder), whose anchor a refusal of the write names where Parent
+// admits Holder after its content (OuterOf).
+type Boundary struct {
+	Position int
+	Index    int
+	Holder   *Node
+	Parent   *Node
 }
 
-// documentBlock is the index and the ProseMirror range of the document-level block holding target,
-// the first whose range holds it, over a document its caller has validated.
-func documentBlock(doc *Node, target Range) (index, start, end int, err error) {
-	position := 0
-	for index, block := range doc.Children {
+// BlockBoundary is the boundary before or after the block containing target among the children
+// of that block's own parent, over the tree d validated: the innermost typed block, list item or
+// blockquote whose content holds target, or the document where none does. An insert anchored on a
+// paragraph of a requirement, an ask or a callout lands in that typed block, beside the
+// paragraph; one anchored on a list item's text lands in the item, beside its text; and one
+// anchored on a quote's paragraph lands in the quote. One anchored on such a block's own range
+// lands beside that block, among its parent's children - a list item's beside its list, since a
+// list holds items alone - and one anchored in a table lands after the whole table, whose cells
+// hold one paragraph each. The zero ValidDocument wants a document.
+func (d ValidDocument) BlockBoundary(target Range, after bool) (Boundary, error) {
+	boundary, _, err := d.boundary("BlockBoundary", target, after, false)
+	return boundary, err
+}
+
+// ListBoundary is BlockBoundary for list content (ListContent), which joins the list its anchor
+// stands in: the boundary before or after the item holding target, among the children of that
+// item's list, so the content becomes a sibling of the item, or, where target is a list's own
+// block, the boundary inside that list before its first item or past its last, rather than beside
+// the list, where markdown would write a second list that reads back as one with it. It is the
+// same descent as BlockBoundary's, with a list as the parent where BlockBoundary takes the item,
+// so a typed block or a quote between the list and target holds the content, as it holds a
+// paragraph: list content anchored on a requirement's paragraph inside a list item stays in the
+// requirement, and one anchored on a quote's paragraph lands in the quote. Where no list holds
+// target inside its parent, ListBoundary is BlockBoundary. The zero ValidDocument wants a
+// document.
+func (d ValidDocument) ListBoundary(target Range, after bool) (Boundary, error) {
+	boundary, _, err := d.boundary("ListBoundary", target, after, true)
+	return boundary, err
+}
+
+// boundary is BlockBoundary, or ListBoundary where list is true, with the path of its Holder in
+// d's tree, nil for the document. It goes down the blocks holding target, each the first of its
+// parent's children whose range holds it (childBlock), until no child of the block holds it or the
+// block holds no children: each parent on the way whose children hold target moves the boundary in
+// among them (holdsInsert), so the last is the innermost's. For list content, a list the descent
+// stops at, target being that list's own block, takes the content as its first or last item.
+func (d ValidDocument) boundary(method string, target Range, after, list bool) (Boundary, []int, error) {
+	if d.doc == nil {
+		return Boundary{}, nil, wantsDocument(method)
+	}
+	index, start, end, err := childBlock(d.doc, 0, target)
+	if err != nil {
+		return Boundary{}, nil, err
+	}
+	boundary := besideChild(nil, index, start, end, after)
+	// path only grows, so a holder path taken from it keeps its elements as the descent goes on.
+	var holder []int
+	path := []int{index}
+	for node, from, to := d.doc.Children[index], start, end; !isOpaqueNodeType(node.Type); {
+		content := Range{From: from + 1, To: to - 1}
+		if index, start, end, err = childBlock(node, content.From, target); err != nil {
+			if list && isList(node) {
+				boundary, holder = insideList(node, content, after), path
+			}
+			break
+		}
+		if holdsInsert(node, list) {
+			boundary, holder = besideChild(node, index, start, end, after), path
+		}
+		node, from, to = node.Children[index], start, end
+		path = append(path, index)
+	}
+	if len(holder) > 0 {
+		boundary.Parent = nodeAtPath(d.doc, holder[:len(holder)-1])
+	}
+	return boundary, holder, nil
+}
+
+// holdsInsert reports whether node is a parent an insert anchored on one of its children joins:
+// a typed block or a blockquote, and a list item for blocks or a list for list content, which
+// joins the list rather than the item.
+func holdsInsert(node *Node, list bool) bool {
+	switch {
+	case node.Type == "blockquote":
+		return true
+	case node.Type == "list_item":
+		return !list
+	case isList(node):
+		return list
+	}
+	_, typed := typedBlock(node.Type)
+	return typed
+}
+
+// besideChild is the boundary before or after the child at index of holder, whose range is start
+// to end, among holder's children.
+func besideChild(holder *Node, index, start, end int, after bool) Boundary {
+	if after {
+		return Boundary{Position: end, Index: index + 1, Holder: holder}
+	}
+	return Boundary{Position: start, Index: index, Holder: holder}
+}
+
+// insideList is the boundary inside list, before its first item or, where after, past its last.
+func insideList(list *Node, content Range, after bool) Boundary {
+	if after {
+		return Boundary{Position: content.To, Index: len(list.Children), Holder: list}
+	}
+	return Boundary{Position: content.From, Holder: list}
+}
+
+// childBlock is the index and the ProseMirror range of the child of parent holding target, the
+// first whose range holds it, where parent's children start at from, over a document its caller
+// has validated; with the document as parent and 0 as from, the document-level block holding it.
+func childBlock(parent *Node, from int, target Range) (index, start, end int, err error) {
+	position := from
+	for index, block := range parent.Children {
 		end := position + nodeSize(block)
 		if target.From >= position && target.To <= end {
 			return index, position, end, nil
@@ -86,37 +184,6 @@ func documentBlock(doc *Node, target Range) (index, start, end int, err error) {
 		position = end
 	}
 	return 0, 0, 0, ErrTargetNotFound
-}
-
-// ListBoundary is the boundary inside a list where list content anchored on target belongs: the
-// boundary before or after the item holding target, so the content becomes a sibling of that item,
-// or, where target is a list's own block, the boundary inside that list before its first item or
-// past its last. inList is false where target lies in no list, and the caller takes the
-// document-level boundary (BlockBoundary) there, as it does for content that is no list content
-// (ListContent): an insert of a paragraph on a block inside a list still lands after the whole
-// list, and one on a block of a decision beside the decision. The zero ValidDocument wants a
-// document.
-func (d ValidDocument) ListBoundary(target Range, after bool) (position int, inList bool, err error) {
-	if d.doc == nil {
-		return 0, false, wantsDocument("ListBoundary")
-	}
-	found, ok := listAnchor(d.doc, target)
-	if !ok {
-		return 0, false, nil
-	}
-	if found.node.Type == "list_item" {
-		// An item's own edges are positions of its list, between two of its items.
-		if after {
-			return found.end, true, nil
-		}
-		return found.start, true, nil
-	}
-	// The list's own block: inside it, past its last item or before its first, rather than beside
-	// the list, where markdown would write a second list that reads back as one with it.
-	if after {
-		return found.end - 1, true, nil
-	}
-	return found.start + 1, true, nil
 }
 
 // listAnchorFound is where a list anchor stands: the node, its path and its ProseMirror range.
@@ -127,11 +194,12 @@ type listAnchorFound struct {
 	end   int
 }
 
-// listAnchor is the innermost list item or list holding target: the item a sibling item stands
-// beside, or the list an item joins where target is that list's own block. The innermost wins, so
-// a block of a nested item answers that item rather than the one holding its list, and a nested
-// list's own block answers the nested list. Containers of target are visited from the outermost in
-// (walk), so the last of them seen is the innermost. A target in no list has none.
+// listAnchor is the innermost list item or list holding target: the item a moved item stands
+// beside, or the list it joins where target is that list's own block (moveListItem). The
+// innermost wins, so a block of a nested item answers that item rather than the one holding its
+// list, and a nested list's own block answers the nested list. Containers of target are visited
+// from the outermost in (walk), so the last of them seen is the innermost. A target in no list
+// has none.
 func listAnchor(doc *Node, target Range) (listAnchorFound, bool) {
 	var found listAnchorFound
 	ok := false
@@ -148,10 +216,6 @@ func listAnchor(doc *Node, target Range) (listAnchorFound, bool) {
 	return found, ok
 }
 
-// ListContent reports whether fragment, a document parsed from what an edit writes, is content a
-// list holds: every block of it is a list, whose items a splice inside another list takes as items
-// of that list (fitReplacement). A paragraph, a heading, a table or a typed block is not, however
-// near a list it is written, so it keeps the document-level placement.
 func ListContent(fragment *Node) bool {
 	if fragment == nil || len(fragment.Children) == 0 {
 		return false
@@ -165,11 +229,11 @@ func ListContent(fragment *Node) bool {
 }
 
 // BlockIndexes is the index of the document-level block holding target's start and of the one
-// holding its end, both by documentBlock's rule - the first block whose range holds the position -
-// found in one pass over the document's children. A write reads the blocks it changed from the
-// two, so it walks the document once rather than once an endpoint. Either endpoint lying in no
-// block is ErrTargetNotFound, as a lookup of that endpoint alone gives it, and the zero
-// ValidDocument wants a document.
+// holding its end, both by childBlock's rule over the document - the first block whose range
+// holds the position - found in one pass over the document's children. A write reads the blocks
+// it changed from the two, so it walks the document once rather than once an endpoint. Either
+// endpoint lying in no block is ErrTargetNotFound, as a lookup of that endpoint alone gives it,
+// and the zero ValidDocument wants a document.
 func (d ValidDocument) BlockIndexes(target Range) (first, last int, err error) {
 	if d.doc == nil {
 		return 0, 0, wantsDocument("BlockIndexes")
@@ -330,7 +394,7 @@ func insertAt(doc *Node, pos int, with *Node) (*Node, error) {
 	for index := len(boundaries) - 1; index >= 0; index-- {
 		boundary := boundaries[index]
 		parent := nodeAtPath(doc, boundary.path)
-		replacement, fits := fitReplacement(parent, with, enclosingListItem(doc, boundary.path), false)
+		replacement, fits := fitReplacement(parent, with, enclosingListItem(doc, boundary.path), parent.Children[:boundary.index])
 		if !fits {
 			continue
 		}
@@ -348,8 +412,6 @@ func insertAt(doc *Node, pos int, with *Node) (*Node, error) {
 	return nil, fmt.Errorf("%w: %w", ErrSchema, ErrReplacementDoesNotFit)
 }
 
-// childBoundary is the index of node's child that starts at pos, by walk's position rules
-// (isOpaqueNodeType, boundaryTokens), or len(Children) when pos is the end of its last child.
 func childBoundary(node *Node, nodeStart, pos int) (int, bool) {
 	if isOpaqueNodeType(node.Type) {
 		return 0, false
@@ -371,8 +433,6 @@ type spliceSelection struct {
 	parentPath []int
 }
 
-// selectRange maps the range's textblock endpoints through the canonical
-// position walker and records their minimal shared parent.
 func selectRange(doc *Node, r Range) (spliceSelection, error) {
 	var textblocks []nodeLocation
 	var inline *nodeLocation
@@ -413,8 +473,6 @@ func spliceInlineSelection(doc *Node, selection spliceSelection, r Range, with *
 	return out, true, nil
 }
 
-// ascend retries each ancestor until its content expression can contain the
-// preserved range fragments and fitted replacement.
 func ascend(doc *Node, selection spliceSelection, r Range, with *Node) (*Node, error) {
 	openingItem := enclosingListItem(doc, selection.first.path)
 	for path := selection.parentPath; ; path = path[:len(path)-1] {
@@ -431,7 +489,6 @@ func ascend(doc *Node, selection spliceSelection, r Range, with *Node) (*Node, e
 	}
 }
 
-// sliceBoundaries preserves the open and close fragments at this fit depth.
 func sliceBoundaries(parent *Node, selection spliceSelection, path []int, r Range) (*Node, *Node, error) {
 	before, err := beforeRange(parent, selection.first.path[len(path):], selection.first.pos, r.From)
 	if err != nil {
@@ -450,7 +507,11 @@ func fitContent(parent *Node, selection spliceSelection, path []int, r Range, wi
 	if err != nil {
 		return nil, false, err
 	}
-	replacement, fits := fitReplacement(parent, with, openingItem, preservedParagraph(before, parent))
+	var kept []*Node
+	if before != nil {
+		kept = before.Children
+	}
+	replacement, fits := fitReplacement(parent, with, openingItem, kept)
 	if !fits {
 		return nil, false, nil
 	}
@@ -624,7 +685,6 @@ func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, me
 	return out, true, nil
 }
 
-// holdsEmptyTypedBlock reports whether node is, or contains, a typed block with no children.
 func holdsEmptyTypedBlock(node *Node) bool {
 	found := false
 	Walk(node, func(child *Node) bool {
@@ -737,7 +797,11 @@ func EmptyDocument(doc *Node) bool {
 	return len(doc.Children) == 1 && doc.Children[0].Type == "paragraph" && len(doc.Children[0].Children) == 0
 }
 
-func fitReplacement(parent, with, openingListItem *Node, hasPrefixParagraph bool) ([]*Node, bool) {
+// fitReplacement is with's blocks as parent holds them, where they land after kept, the children
+// of parent the splice keeps ahead of them: an insert's are the children before its boundary, and
+// a range replacement's the fragment of parent before the range (sliceBoundaries). It reports
+// false where parent holds no such blocks, so the fit climbs to the parent above.
+func fitReplacement(parent, with, openingListItem *Node, kept []*Node) ([]*Node, bool) {
 	var source []*Node
 	if !EmptyDocument(with) {
 		source = make([]*Node, 0, len(with.Children))
@@ -768,7 +832,12 @@ func fitReplacement(parent, with, openingListItem *Node, hasPrefixParagraph bool
 		}
 		return items, true
 	case "list_item":
-		if len(source) == 0 || source[0].Type == "paragraph" || hasPrefixParagraph {
+		// A list item opens with its text, a paragraph, and holds any block after it (paragraph
+		// block*). Blocks that land after that text, which kept opens with, are written as they
+		// are: an empty paragraph ahead of them would stand between the text and them, written
+		// as a line of indentation alone that a read of the markdown drops. Only blocks that open
+		// the item need a paragraph ahead of a first block that is none.
+		if len(source) == 0 || source[0].Type == "paragraph" || len(kept) > 0 && kept[0].Type == "paragraph" {
 			return source, true
 		}
 		return append([]*Node{{Type: "paragraph"}}, source...), true
@@ -792,14 +861,11 @@ func fitReplacement(parent, with, openingListItem *Node, hasPrefixParagraph bool
 	}
 }
 
-// RewritesBlock reports whether exactly one block of source, at any depth, is block itself
-// rewritten: its type under its id. A rewrite may sit inside another block of the replacement (a
-// blockquote, a list item, a typed block under another id), which the climb then places.
 func RewritesBlock(source []*Node, block *Node) bool {
 	rewrites := 0
 	for _, node := range source {
 		Walk(node, func(child *Node) bool {
-			if child.Type == block.Type && child.Attrs[BlockIDAttr] == block.Attrs[BlockIDAttr] {
+			if child.Type == block.Type && equalAttr(child.Attrs.BlockID, block.Attrs.BlockID) {
 				rewrites++
 			}
 			return rewrites < 2
@@ -812,11 +878,9 @@ func listItemAttrs(item *Node) Attrs {
 	if item != nil {
 		return cloneAttrs(item.Attrs)
 	}
-	return Attrs{"label": "•", "listType": "bullet", "spread": false}
-}
-
-func preservedParagraph(fragment, parent *Node) bool {
-	return parent.Type == "list_item" && fragment != nil && len(fragment.Children) > 0 && fragment.Children[0].Type == "paragraph"
+	core := tightListItemCore
+	core.Checked = Attr[bool]{}
+	return Attrs{Core: core}
 }
 
 func normalizeFragment(node *Node) *Node {
@@ -983,24 +1047,13 @@ func cloneNode(node *Node) *Node {
 	return out
 }
 
-func cloneAttrs(attrs Attrs) Attrs {
-	if len(attrs) == 0 {
-		return nil
-	}
-	out := make(Attrs, len(attrs))
-	for key, value := range attrs {
-		out[key] = value
-	}
-	return out
-}
-
 func cloneMarks(marks []Mark) []Mark {
 	if len(marks) == 0 {
 		return nil
 	}
 	out := make([]Mark, len(marks))
 	for index, mark := range marks {
-		out[index] = Mark{Type: mark.Type, Attrs: cloneAttrs(mark.Attrs)}
+		out[index] = Mark{Type: mark.Type, Attrs: cloneMarkAttrs(mark.Attrs)}
 	}
 	return out
 }

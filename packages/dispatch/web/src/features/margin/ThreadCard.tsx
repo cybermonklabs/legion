@@ -1,21 +1,16 @@
 import { hashKey, type MutationKey } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import type { Suggestion } from "../../api/types";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { useSending } from "../../hooks/useSending";
 import {
-  borderDefault,
-  calloutDangerBorder,
   calloutSuccessBorder,
-  card,
   dangerHoverText,
-  dangerText,
   inlineWarningText,
-  linkHoverText,
-  linkText,
   quoteAccentBorder,
   quoteBodyText,
   selectedCardBg,
@@ -26,10 +21,19 @@ import {
   suggestionAddedText,
   suggestionRemovedBg,
   suggestionRemovedText,
-  textMutedOnSurfaceMuted,
   textPrimaryOnSurface,
-  textSecondaryOnSurface,
 } from "../../theme/classes";
+import {
+  borderDefault,
+  calloutDangerBorder,
+  card,
+  dangerText,
+  linkHoverText,
+  linkText,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
+import { composerNameOf } from "../conversation/composer-names";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
@@ -37,17 +41,18 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { passageItem, ReplyQuote } from "../conversation/ReplyQuote";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
-import { composerNameOf } from "../conversation/useKeptDrafts";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostBody, PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
+import { buildProjectPath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
-import { buildIssuePath, buildProjectPath, itemRoute } from "../refs/routes";
+import { issueArtifactItemPath, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
+import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -64,8 +69,8 @@ import {
 /** The name every comment edit's save sits beneath, followed by the comment's id. */
 const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
 
-/** 44 px tall through tablet widths (the compact sheet's `min-height: 44px` rule in `styles.css`
- *  holds until `xl`), 32 px in the desktop margin. */
+/** The classes set a 44 px minimum below 1280 px, matching the floor where a pointer of the
+ *  device is coarse. The minimum is 32 px in the desktop margin. */
 const suggestionActionButton =
   "min-h-11 rounded-lg border px-3 py-2 text-xs font-semibold disabled:cursor-not-allowed xl:min-h-8 xl:py-1";
 
@@ -112,6 +117,9 @@ function SuggestionDiff({
   );
 }
 
+/** The send name of a card that has no reply composer of its own: no send is ever out under it. */
+const NO_REPLY_SEND: MutationKey = ["thread-card", "no-reply-composer"];
+
 export interface ThreadCardProps {
   actionFailure: CommentActionFailure | undefined;
   artifactSlug: string | undefined;
@@ -132,6 +140,11 @@ export interface ThreadCardProps {
   onRetryAction(): void;
   onSelect?(): void;
   onToggle(): void;
+  /** Quote reply on words selected in the thread (`threads/quote-reply.ts`), where another
+   *  composer than the card's own answers it (the Conversation's), and `null` while that host
+   *  takes no reply (a send of its own is out). By default the card opens its reply composer,
+   *  where it has one, and quotes the words there. */
+  onQuoteReply?: ((blocks: readonly string[]) => void) | null;
   owner: MarginOwner;
   /** This thread's action is saving, or waiting its turn behind another thread's save. The
    *  buttons stay enabled meanwhile - a disabled button drops the focus it holds and turns a
@@ -219,10 +232,12 @@ function CommentBody({
   const reference = itemRoute("comment", comment, owner.kind === "document" ? owner : undefined);
   let orphanNotice: ReactNode = null;
   if (showOrphan && anchor?.orphaned) {
+    const item = { id: comment.id, kind: "comment" } as const;
     const originalPath =
       comment.issue_key === null
         ? owner.kind === "document"
           ? buildProjectPath({
+              item,
               kind: "document",
               project: owner.project,
               slug: owner.slug,
@@ -231,17 +246,12 @@ function CommentBody({
           : undefined
         : artifactSlug === undefined
           ? undefined
-          : buildIssuePath({
-              key: comment.issue_key,
-              kind: "artifact",
-              slug: artifactSlug,
-              version: anchor.version,
-            });
+          : issueArtifactItemPath(comment.issue_key, artifactSlug, anchor.version, item);
     orphanNotice =
       originalPath === undefined ? null : (
         <p className={`mb-2 text-xs font-medium ${inlineWarningText}`}>
           Text changed.{" "}
-          <Link className="underline" to={`${originalPath}&comment=${comment.id}`}>
+          <Link className="underline" to={originalPath}>
             View original text
           </Link>
         </p>
@@ -371,6 +381,7 @@ export function ThreadCard({
   onRetryAction,
   onSelect,
   onToggle,
+  onQuoteReply,
   owner,
   selected = false,
   showReference = true,
@@ -528,6 +539,26 @@ export function ThreadCard({
     rootDeleted === null || replyMutationKey === undefined ? null : (
       <KeptReplyToDeleted actor={root.author} mutationKey={replyMutationKey} parentKind="comment" />
     );
+  // Quote reply on the thread's words: the host's, else the card's own reply composer, which the
+  // press opens on a folded card. None while the thread takes no reply: a decided suggestion's,
+  // one whose root its author deleted, and one whose reply is on its way.
+  const articleRef = useRef<HTMLElement>(null);
+  const { sending: replySending } = useSending(replyMutationKey ?? NO_REPLY_SEND);
+  useQuoteTarget(
+    articleRef,
+    terminalSuggestion || rootDeleted !== null || replySending || onQuoteReply === null
+      ? null
+      : onQuoteReply !== undefined
+        ? { quote: onQuoteReply }
+        : replyMutationKey === undefined
+          ? null
+          : {
+              quote: (blocks) => {
+                if (!expanded) onToggle();
+                quoteInto(replyMutationKey, blocks);
+              },
+            }
+  );
 
   return (
     <>
@@ -541,6 +572,7 @@ export function ThreadCard({
         } ${className ?? ""}`}
         data-hovered={hovered ? "true" : undefined}
         data-anchor-block={thread.anchor?.block_id ?? undefined}
+        ref={articleRef}
         onClickCapture={() => {
           if (
             pulseOrphanBlock &&
@@ -578,6 +610,7 @@ export function ThreadCard({
           onSelect?.();
         }}
         data-margin-item={thread.key}
+        data-issue-comment-result={root.issue_key === null ? undefined : root.id}
         data-testid={`margin-comment-${thread.key}`}
       >
         {rootSuggestion === null ? null : (
@@ -673,6 +706,7 @@ export function ThreadCard({
                       aria-current={reply.id === currentReplyId ? "true" : undefined}
                       className={`rounded-lg p-2 ${card}`}
                       data-reply=""
+                      data-issue-comment-result={reply.issue_key === null ? undefined : reply.id}
                       key={reply.id}
                       ref={reply === newestReply ? markRead : undefined}
                       style={{ marginLeft: "0px" }}
@@ -735,8 +769,8 @@ export function ThreadCard({
             }}
             type="button"
           >
-            {/* The compact sheet's stylesheet lays every button out inline-flex, so one block
-                wrapper keeps the preview's rows stacked. */}
+            {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes this
+                button inline-flex. One block wrapper keeps the preview's rows stacked. */}
             <span className="block w-full">
               {rootSuggestion !== null && root.anchor !== null ? (
                 <>

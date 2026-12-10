@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Tests for `race_memory.py`: a command's status passes through, a peak over the limit fails the
 # step and names the tests that were running, a run within the limit ends with the peak, a
-# `go test -json` stream's output reaches the log, and a line names at most NAMES_BYTES of tests.
-# The event file keeps the original JSON lines, and a local run removes its file.
+# `go test -json` stream's output reaches the log, a -test.v=test2json stream (a rules_go test
+# under Bazel) names its running tests and reaches the log unchanged, and a line names at most
+# NAMES_BYTES of tests. The event file keeps the original JSON lines, and a local run removes
+# its file.
 #
 # Each case runs the real script around a stand-in command — a shell or a Python program that
 # prints a -json stream and grows — so no Go, no race binary and no database are needed. The two
@@ -177,6 +179,58 @@ check "the --- FAIL line shows" "$(contains "$out" '^--- FAIL: TestA (0.00s)$')"
 check "the package's own line shows" "$(contains "$out" '^FAIL.*legion/internal/dispatch/docs')"
 check "the -json envelope does not" "$(is "$(contains "$out" '"Action"')" false)"
 
+echo "case: a -test.v=test2json stream (a rules_go test under Bazel) names its running tests"
+# The lines a Go 1.27.3 test binary wrote run with -test.v=test2json, as rules_go's wrapper passes
+# them to stdout under .bazelrc's ci config (GO_TEST_WRAP_TESTV=1): framing lines led by ^V, and
+# the tests' own output with none. Two lines of a test's own output read like framing, with no
+# ^V, and must not count. After each line the case notes which tests the sampler would name.
+framed=$(peak '
+import io, sys
+import race_memory
+lines = [
+    "\x16=== RUN   TestSlow\n",
+    "    m_test.go:9: a log line\n",
+    "\x16--- PASS: TestSlow (6.00s)\n",
+    "\x16=== NAME  \n",
+    "\x16=== RUN   TestParallel\n",
+    "\x16=== RUN   TestParallel/a\n",
+    "\x16=== PAUSE TestParallel/a\n",
+    "\x16=== NAME  TestParallel\n",
+    "\x16=== RUN   TestParallel/b\n",
+    "\x16=== PAUSE TestParallel/b\n",
+    "\x16=== CONT  TestParallel/a\n",
+    "=== RUN   TestOnlyPrinted\n",
+    "--- PASS: TestParallel (0.00s)\n",
+    "\x16--- PASS: TestParallel/a (0.01s)\n",
+    "\x16=== CONT  TestParallel/b\n",
+    "\x16--- FAIL: TestParallel/b (0.01s)\n",
+    "\x16--- FAIL: TestParallel (0.00s)\n",
+    "\x16=== RUN   TestSkipped\n",
+    "\x16--- SKIP: TestSkipped (0.00s)\n",
+    "\x16FAIL\n",
+]
+tests = race_memory.RunningTests()
+seen = []
+def stream():
+    for line in lines:
+        yield line
+        seen.append(tests.names())
+log, real = io.StringIO(), sys.stdout
+sys.stdout = log
+race_memory.pump(stream(), tests, race_memory.Log(), race_memory.Events(io.StringIO()))
+sys.stdout = real
+print(" | ".join(seen))
+print("log unchanged" if log.getvalue() == "".join(lines) else "log changed: %r" % log.getvalue())
+plain = race_memory.RunningTests()
+race_memory.pump(iter(["=== RUN   TestA\n", "=== RUN   TestA/sub\n", "    --- PASS: TestA/sub (0.00s)\n"]),
+                 plain, race_memory.Log(), race_memory.Events(io.StringIO()))
+print("plain: " + plain.names())
+')
+check "names each test from its RUN or CONT until its report or PAUSE" \
+  "$(is "$(sed -n 1p <<<"$framed")" 'TestSlow | TestSlow | none | none | TestParallel | TestParallel, TestParallel/a | TestParallel | TestParallel | TestParallel, TestParallel/b | TestParallel | TestParallel, TestParallel/a | TestParallel, TestParallel/a | TestParallel, TestParallel/a | TestParallel | TestParallel, TestParallel/b | TestParallel | none | TestSkipped | none | none')"
+check "writes every line to the log as it came, ^V and all" "$(contains "$framed" '^log unchanged$')"
+check "reads a -test.v stream with no ^V too, its subtest reports indented" "$(contains "$framed" '^plain: TestA$')"
+
 echo "case: the artifact keeps the original JSON lines, not other output"
 mkdir "$work/artifact" "$work/local"
 printf '%s\n' '{"Action": "run", "Test": "TestFixture"}' \
@@ -221,7 +275,6 @@ used = len(names.encode())
 following = len(wide[len(shown)].encode()) + 2
 print("budget %s" % ("held" if used <= race_memory.NAMES_BYTES < used + following else "broken %d %d" % (used, following)))
 ')
-# 49-byte names: 40 of them with their 39 separators are 2,038 bytes, a 41st would make 2,089.
 check "it names the first tests in order" \
   "$(contains "$capped" 'tests running: TestATableOfEveryCombination/0000-N-E-P-L-N-E-P-L, TestATableOfEveryCombination/0001-')"
 check "it names as many as the budget holds and counts the rest exactly" \

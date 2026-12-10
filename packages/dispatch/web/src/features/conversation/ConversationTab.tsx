@@ -1,4 +1,4 @@
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts";
+import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { type MutationKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -15,11 +15,18 @@ import type {
   MessageWithTrees,
   UserState,
 } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
+import {
+  surfaceMutedHoverBg,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+  textPrimaryOnSurfaceMuted,
+} from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -29,16 +36,13 @@ import {
   primaryButtonHoverBg,
   secondaryButtonBorder,
   surfaceMutedBg,
-  surfaceMutedHoverBg,
-  textMutedOnCanvas,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
-  textPrimaryOnSurface,
-  textPrimaryOnSurfaceMuted,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { deliveryAttempts } from "../agents/attempts";
+import { placeInView } from "../doc/readers-place";
 import { AskCard } from "../inbox/AskCard";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
@@ -56,13 +60,17 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
+import { buildIssuePath } from "../refs/page-routes";
+import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { buildIssuePath, documentItemPath, sessionOfAddress } from "../refs/routes";
+import { documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
+import { quoteInto } from "../threads/quote-reply";
+import { QuotableText } from "../threads/SelectedWordsBar";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -108,7 +116,12 @@ import type { CarriedBlockIds } from "./send-request";
 import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
 import { useFollowLatest } from "./use-follow-latest";
 import { useAgents } from "./useAgents";
-import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
+import {
+  phoneThreadComposerKey,
+  threadRepliesSendKey,
+  threadReplySendKey,
+  usePhoneThread,
+} from "./usePhoneThread";
 
 interface ConversationTabProps {
   /** Every artifact on the issue by id - uploads and images as well as documents, which is
@@ -148,16 +161,32 @@ function recipientOf(deliveries: readonly MessageDelivery[], target: string | nu
 }
 
 /** The mark an unread conversation carries: its newest activity is at or after the reader's
- *  watermark (`user_issue_state.last_read_seq`). */
+ *  watermark (`user_issue_state.last_read_seq`). It is exactly as tall as the `text-sm` line it
+ *  sits in (`h-5`, that line's 20 px box) and centred in it rather than aligned on its own
+ *  baseline, which in an `items-baseline` byline would push the pill down and grow the row by a
+ *  pixel. So a byline holding the mark is already the height it will be once the read mark
+ *  clears it a second later, and no card moves under a reader's finger. */
 function UnreadMark(): ReactNode {
   return (
     <span
-      className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${surfaceMutedBg} ${linkText}`}
+      className={`inline-flex h-5 shrink-0 items-center self-center rounded-full px-2 text-xs leading-none font-semibold ${surfaceMutedBg} ${linkText}`}
     >
       New
     </span>
   );
 }
+
+/**
+ * Where the mark goes on a card that draws no metadata line to carry it: over the card's
+ * top-right corner, out of the flow, as an ask's own urgency notch hangs over its top-left
+ * (`AskCard`). The read mark clears about a second after the card is on screen, and a mark
+ * with a block of its own would drop every card under it by that block's height as it went,
+ * under a finger already reaching for one. The 8 px lift leaves the mark's lower half inside
+ * the card's own top padding, so it covers no text, and `z-[1]` paints it over a card that is
+ * positioned itself (`AskCard` again) while staying under the docked composer's `z-[8]`, which
+ * the list scrolls behind on a phone.
+ */
+const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
 
 /** The delivery a reply into this thread inherits: the root's target, in the mode of the
  *  thread's most recent attempt (root or any reply). */
@@ -196,6 +225,10 @@ function replyTargetFor(
   };
 }
 
+/** Quote reply on a message's words (`threads/quote-reply.ts`): the docked composer answers
+ *  `target`, and the words' Markdown blocks go at the end of what it holds. */
+type QuoteReply = (target: ReplyTarget, blocks: readonly string[]) => void;
+
 /** A reply in a thread as the Conversation renders it: the quoted parent links to that turn,
  *  a delivered reply (a human's follow-up on a targeted thread) shows its attempt and keeps the
  *  retry row while unanswered, and every reply can be replied to, on a closed issue too. */
@@ -204,6 +237,7 @@ function ConversationReply({
   currentReplyId,
   issueKey,
   markRef,
+  onQuoteReply,
   onReply,
   reply,
   replyDisabled,
@@ -215,6 +249,8 @@ function ConversationReply({
   /** The shared thread read mark (`useMarkThreadRead`), on the thread's newest reply. */
   markRef?: DwellRef;
   onReply: (target: ReplyTarget) => void;
+  /** Quote reply on the reply's words, in a reply to it; absent while no reply can start. */
+  onQuoteReply: QuoteReply | undefined;
   reply: MessageWithTrees;
   replyDisabled: boolean;
   root: MessageConversation;
@@ -241,13 +277,21 @@ function ConversationReply({
       at={reply.created_at}
       author={reply.author}
       body={
-        <PostBody
-          deleted={postDeletion(reply)}
-          markdown={reply.body}
-          source={textSourceOf("message", reply.id, issueKey)}
-          surface="conversation-reply"
-          tree={reply.body_tree}
-        />
+        <QuotableText
+          onQuote={
+            onQuoteReply === undefined || postDeletion(reply) !== null
+              ? undefined
+              : (blocks) => onQuoteReply(replyTargetFor(reply, root, issueKey), blocks)
+          }
+        >
+          <PostBody
+            deleted={postDeletion(reply)}
+            markdown={reply.body}
+            source={textSourceOf("message", reply.id, issueKey)}
+            surface="conversation-reply"
+            tree={reply.body_tree}
+          />
+        </QuotableText>
       }
       current={reply.id === currentReplyId}
       deleted={postDeletion(reply)}
@@ -293,6 +337,7 @@ function Thread({
   agents,
   currentReplyId,
   issueKey,
+  onQuoteReply,
   onReply,
   replyDisabled,
   root,
@@ -300,6 +345,7 @@ function Thread({
   agents: readonly Agent[] | undefined;
   currentReplyId: string | undefined;
   issueKey: string;
+  onQuoteReply: QuoteReply | undefined;
   onReply: (target: ReplyTarget) => void;
   replyDisabled: boolean;
   root: MessageConversation;
@@ -327,6 +373,7 @@ function Thread({
           issueKey={issueKey}
           key={reply.id}
           markRef={reply === newest ? markRef : undefined}
+          onQuoteReply={onQuoteReply}
           onReply={onReply}
           reply={reply}
           replyDisabled={replyDisabled}
@@ -341,6 +388,49 @@ function TurnPin({ onPin, pinned }: { onPin: () => void; pinned: boolean }): Rea
   return <PinButton label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />;
 }
 
+/** A message's text and quote target, shared by ordinary and targeted message turns. Each kind
+ *  is a row of the reading list, which a mount names in its own `surface` as written, so each
+ *  kind has its mount. */
+function MessageTurnText({
+  issueKey,
+  item,
+  onQuoteReply,
+}: {
+  issueKey: string;
+  item: Extract<Conversation, { kind: "message" | "targeted-message" }>;
+  onQuoteReply: QuoteReply | undefined;
+}): ReactNode {
+  const deleted = postDeletion(item.root);
+  const source = textSourceOf("message", item.root.id, issueKey);
+  return (
+    <QuotableText
+      onQuote={
+        onQuoteReply === undefined || deleted !== null
+          ? undefined
+          : (blocks) => onQuoteReply(replyTargetFor(item.root, item, issueKey), blocks)
+      }
+    >
+      {item.kind === "message" ? (
+        <PostBody
+          deleted={deleted}
+          markdown={item.root.body}
+          source={source}
+          surface="conversation-message"
+          tree={item.root.body_tree}
+        />
+      ) : (
+        <PostBody
+          deleted={deleted}
+          markdown={item.root.body}
+          source={source}
+          surface="conversation-targeted-message"
+          tree={item.root.body_tree}
+        />
+      )}
+    </QuotableText>
+  );
+}
+
 function MessageTurn({
   agents,
   current,
@@ -349,6 +439,7 @@ function MessageTurn({
   issueKey,
   item,
   onPin,
+  onQuoteReply,
   onReply,
   pinned,
   register,
@@ -361,6 +452,8 @@ function MessageTurn({
   issueKey: string;
   item: Extract<Conversation, { kind: "message" }>;
   onPin: () => void;
+  /** Quote reply on the message's words, in a reply to it; absent while no reply can start. */
+  onQuoteReply: QuoteReply | undefined;
   onReply: (target: ReplyTarget) => void;
   pinned: boolean;
   register?: DwellRef;
@@ -385,13 +478,7 @@ function MessageTurn({
             </span>
             {item.unread ? <UnreadMark /> : null}
           </p>
-          <PostBody
-            deleted={postDeletion(item.root)}
-            markdown={item.root.body}
-            source={textSourceOf("message", item.root.id, issueKey)}
-            surface="conversation-message"
-            tree={item.root.body_tree}
-          />
+          <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
         </div>
         <TurnActions>
           <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />
@@ -408,6 +495,7 @@ function MessageTurn({
         agents={agents}
         currentReplyId={currentReplyId}
         issueKey={issueKey}
+        onQuoteReply={onQuoteReply}
         onReply={onReply}
         replyDisabled={replyDisabled}
         root={item}
@@ -511,6 +599,10 @@ function HandoffTurn({
   register?: DwellRef;
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
+  // The card a handoff's page address names opens its fields for the reader who followed it.
+  useEffect(() => {
+    if (current) setExpanded(true);
+  }, [current]);
   const fieldsId = useId();
   const { author, phase, version } = item.handoff;
   return (
@@ -583,6 +675,10 @@ function commentReplyTarget(
   };
 }
 
+/** A comment's mention deliveries, each with its Retry while `isSafeRetry` holds for it. While a
+ *  retry's write is out (`retrying`), every Retry of the list is held (`heldPress`), as the
+ *  targeted-message card's retry row is held (`DeliveryRetry`), not disabled. The pressed one
+ *  keeps the focus and its Tab stop, and a press of any of them sends nothing. */
 function CommentDeliveryList({
   agents,
   deleted,
@@ -652,8 +748,7 @@ function CommentDeliveryList({
             {!canRetry || !safeRetry ? null : (
               <button
                 className={`min-h-8 font-medium ${linkText}`}
-                disabled={retrying}
-                onClick={() => onRetry(delivery)}
+                {...heldPress(retrying, () => onRetry(delivery))}
                 type="button"
               >
                 Retry
@@ -814,15 +909,33 @@ function CommentTurn({
     }
     setExpanded(!expanded);
   };
+  // Quote reply on the thread's words goes where a reply to it goes: the composer already
+  // answering it (the docked one), on a phone the thread's own composer, which its Reply opens,
+  // and otherwise the card's reply box, opened. None while a send of the tab's is out, the
+  // card's own reply among them (`replyDisabled`).
+  const quoteReply = (blocks: readonly string[]) => {
+    if (isPhone) {
+      if (onReply(commentReplyTarget(item.root, agentText, issueKey))) {
+        quoteInto(phoneThreadComposerKey(sendKey), blocks);
+      }
+      return;
+    }
+    if (hideReplyComposer) {
+      quoteInto(sendKey, blocks);
+      return;
+    }
+    if (!currentExpanded) setExpanded(true);
+    quoteInto(replySendKey, blocks);
+  };
   return (
     <li
       aria-current={current ? "true" : undefined}
-      className="my-2"
+      className="relative my-2"
       data-turn={item.id}
       ref={register}
     >
       {item.unread && !hideUnreadMark ? (
-        <div className="mb-1 flex justify-end">
+        <div className={CORNER_MARK}>
           <UnreadMark />
         </div>
       ) : null}
@@ -841,6 +954,7 @@ function CommentTurn({
         onEdit={editComment}
         onEditingChange={onEditingChange}
         onRetryAction={onRetryAction}
+        onQuoteReply={replyDisabled ? null : quoteReply}
         onToggle={toggleThread}
         owner={{ key: issueKey, kind: "issue" }}
         pendingAction={pendingAction}
@@ -905,6 +1019,7 @@ function TargetedMessageTurn({
   currentReplyId,
   issueKey,
   item,
+  onQuoteReply,
   onReply,
   register,
   replyDisabled,
@@ -914,6 +1029,8 @@ function TargetedMessageTurn({
   currentReplyId: string | undefined;
   issueKey: string;
   item: Extract<Conversation, { kind: "targeted-message" }>;
+  /** Quote reply on the message's words, in a reply to it; absent while no reply can start. */
+  onQuoteReply: QuoteReply | undefined;
   onReply: (target: ReplyTarget) => void;
   register?: DwellRef;
   replyDisabled: boolean;
@@ -945,13 +1062,7 @@ function TargetedMessageTurn({
             <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />
             {item.unread ? <UnreadMark /> : null}
           </p>
-          <PostBody
-            deleted={postDeletion(item.root)}
-            markdown={item.root.body}
-            source={textSourceOf("message", item.root.id, issueKey)}
-            surface="conversation-targeted-message"
-            tree={item.root.body_tree}
-          />
+          <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
         </>
       }
       canAside={capabilities?.includes("aside") !== false}
@@ -972,6 +1083,7 @@ function TargetedMessageTurn({
           agents={agents}
           currentReplyId={currentReplyId}
           issueKey={issueKey}
+          onQuoteReply={onQuoteReply}
           onReply={onReply}
           replyDisabled={replyDisabled}
           root={item}
@@ -1196,6 +1308,13 @@ export function ConversationTab({
     setReplyTo(reply);
     return reply.id === target.id;
   };
+  // Quote reply on a message's words: the docked composer answers the message, and the words go
+  // at the end of what it holds (`threads/quote-reply.ts`). None while a send of the tab's is out.
+  const quoteMessage: QuoteReply | undefined = composerSending
+    ? undefined
+    : (target, blocks) => {
+        if (beginReply(target)) quoteInto(sendKey, blocks);
+      };
   // The thread composer shows in the thread its reply answers, unless the reader's Cancel reply
   // put it away there (`parked`).
   const phoneReplyTargetsThread =
@@ -1296,7 +1415,7 @@ export function ConversationTab({
         : document.querySelector<HTMLElement>(`[data-reply][aria-current="true"]`);
     const anchor = reply ?? document.querySelector<HTMLElement>(`[data-turn="${focus.id}"]`);
     if (anchor !== null) {
-      anchor.scrollIntoView({ block: "center" });
+      placeInView(anchor, { block: "center" });
       if (focus.replyId === undefined || reply !== null) {
         scrolledToFocus.current = focus.id;
       }
@@ -1508,6 +1627,7 @@ export function ConversationTab({
                 issueKey={issueKey}
                 item={item}
                 key={item.id}
+                onQuoteReply={quoteMessage}
                 onReply={beginReply}
                 register={register}
                 replyDisabled={composerSending}
@@ -1524,6 +1644,7 @@ export function ConversationTab({
                 item={item}
                 key={item.id}
                 onPin={() => pinConversation(item.id)}
+                onQuoteReply={quoteMessage}
                 onReply={beginReply}
                 pinned={pinned}
                 register={register}
@@ -1588,26 +1709,30 @@ export function ConversationTab({
               ref={register}
             >
               <div className="min-w-0 flex-1">
-                {item.unread ? (
-                  <div className="mb-1 flex justify-end">
-                    <UnreadMark />
-                  </div>
-                ) : null}
-                {/* The margin shows this same open ask beside the document, so a full
-                    two-row composer here is the question, its options and its answer
-                    controls twice on one screen. The list is the record: it carries the
-                    compact density, whose options answer in one click and whose note field
-                    stays behind its own disclosure. The row's own thread seeds the card, so a
-                    page of asks makes no per-ask thread request. */}
-                <AskCard
-                  ask={item.ask}
-                  currentReplyId={currentReplyId}
-                  initialThread={{ ask: item.ask, ...item.ask.thread }}
-                  initialThreadUpdatedAt={asks.dataUpdatedAt}
-                  markRead
-                  thread="collapsed"
-                  variant="compact"
-                />
+                {/* The wrapper takes the card's own top margin, which an urgent ask carries for
+                    its notch, so the corner mark sits on the card's edge either way. */}
+                <div className="relative">
+                  {item.unread ? (
+                    <div className={CORNER_MARK}>
+                      <UnreadMark />
+                    </div>
+                  ) : null}
+                  {/* The margin shows this same open ask beside the document, so a full
+                      two-row composer here is the question, its options and its answer
+                      controls twice on one screen. The list is the record: it carries the
+                      compact density, whose options answer in one click and whose note field
+                      stays behind its own disclosure. The row's own thread seeds the card, so a
+                      page of asks makes no per-ask thread request. */}
+                  <AskCard
+                    ask={item.ask}
+                    currentReplyId={currentReplyId}
+                    initialThread={{ ask: item.ask, ...item.ask.thread }}
+                    initialThreadUpdatedAt={asks.dataUpdatedAt}
+                    markRead
+                    thread="collapsed"
+                    variant="compact"
+                  />
+                </div>
               </div>
               <TurnPin onPin={() => pinConversation(item.id)} pinned={pinned} />
             </li>

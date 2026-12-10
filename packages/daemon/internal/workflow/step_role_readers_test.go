@@ -20,13 +20,14 @@ import (
 )
 
 // deploymentChecker is a role the deployment defines: no phase of Legion's is its, so a step of
-// it runs as the phase step, and the plan rows name it as the issue's running role (StepRole).
+// it runs as the phase step, and the plan rows name it as the role of the issue's running step
+// (record.Issue.Running).
 const deploymentChecker claim.Role = "checker"
 
 // standAtStep writes issue standing at the phase step, or held from it (a failed claim's hold,
-// which keeps the phase it left), with the plan `implementer checker` of task a running at step
-// 2, so the running role read with the issue is the checker. It answers the issue as the store
-// reads it.
+// which keeps the phase it left), with the plan `implementer checker` of task a, placed at step 2
+// over that plan (seedAt), so the running role read with the issue is the checker. It answers the
+// issue as the store reads it.
 func standAtStep(t *testing.T, pool *pgxpool.Pool, issue record.Issue, held bool) record.Issue {
 	t.Helper()
 	issue.Phase, issue.Hold = phase.Step, nil
@@ -35,19 +36,25 @@ func standAtStep(t *testing.T, pool *pgxpool.Pool, issue record.Issue, held bool
 	}
 	seedIssue(t, pool, issue)
 	seedStepsPlan(t, pool, issue.Key, issue.Generation, "implementer", string(deploymentChecker))
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, issue.Key, issue.Generation, "a",
-			record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
-	})
-	issue.StepRole = deploymentChecker
+	seedAt(t, pool, issue, issue.Phase)
+	issue.Running = checkerRunning(issue)
 	return issue
 }
 
+// checkerRunning is the running steps of issue, standing at step or held from it, as the store
+// reads them from the plan rows standAtStep writes (record.RunningOf): the checker's step 2 of
+// task a.
+func checkerRunning(issue record.Issue) []record.RunningStep {
+	return record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, true,
+		[]pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(deploymentChecker), At: 2}})
+}
+
 // An issue whose running step is of a role the deployment defines stands at step, which no role
-// of Legion's works, so each path that brings a worker back to its work reads the role with the
-// issue (OpenRoleOf, Issue.RoleAt): the ready of a claim (readyWorkerTask), the boot's resume by
-// rule (booted, through suspendedPhaseOwners), the silence repair (workerSilent, through
-// phaseWorkerRecord and unpromptedPhaseWorker) and the CI settlement's wake of a released pod
+// of Legion's works, so each path that brings a worker back to its work reads the role of the
+// running step with the issue (OpenStepsOf, Issue.Running): the ready of a claim
+// (readyWorkerTask), the boot's resume by rule (booted, through suspendedPhaseOwners), the silence
+// repair (workerSilent, through phaseWorkerRecord and unpromptedPhaseWorker) and the CI
+// settlement's wake of a released pod
 // (wakeOnSettlement) each give the checker its work. Held from step, the issue stands in held,
 // which no role works, so none of them gives the checker anything. Stranded reads the phase the
 // hold took the issue from, so it names a failed checker on a held issue as on one at step: only
@@ -126,9 +133,10 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 			})
 
 			t.Run("the CI settlement's wake of a released pod", func(t *testing.T) {
-				rig := newWakeRig(t)
-				standAtStep(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, held)
+				rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
+					standAtStep(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+						Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, held)
+				})
 				seedReleasedClaim(t, rig.pool, deploymentChecker, "session-checker")
 
 				rig.apply("settled", settlement("head1", "build"))
@@ -145,9 +153,10 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 
 	t.Run("Stranded", func(t *testing.T) {
 		atStep := strandedIssue("LEGION-30", "LEGION-30", phase.Step)
-		atStep.StepRole = deploymentChecker
+		atStep.Running = checkerRunning(atStep)
 		heldFromStep := strandedIssue("LEGION-31", "LEGION-31", phase.Held)
-		heldFromStep.Hold, heldFromStep.StepRole = &record.Hold{From: phase.Step}, deploymentChecker
+		heldFromStep.Hold = &record.Hold{From: phase.Step}
+		heldFromStep.Running = checkerRunning(heldFromStep)
 		failedAtStep := strandedClaim(t, "LEGION-30", "LEGION-30", deploymentChecker, supervise.StateFailed)
 		failedHeld := strandedClaim(t, "LEGION-31", "LEGION-31", deploymentChecker, supervise.StateFailed)
 		claims := []supervise.Claim{failedAtStep, failedHeld}
@@ -168,7 +177,7 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 }
 
 // Each other reader of the workflow that names the worker of an issue's phase reads the role
-// with the issue (Issue.RoleAt, OpenRoleOf), so at step it names the role of the running step:
+// with the issue (Issue.WorkerAt, OpenStepsOf), so at step it names the role of the running step:
 // the silence rule's unprompted phase worker (unpromptedPhaseWorker), the members a design gate's
 // move tells (tellGateMoved), the roles a CI settlement tells beside the architect and the
 // implementer (tellChecks), and the closing sentence of the architect's task for a root carried
@@ -177,16 +186,17 @@ func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the unprompted phase worker", func(t *testing.T) {
 		s := aSilentImplementer()
-		s.issue.Phase, s.issue.StepRole, s.role = phase.Step, deploymentChecker, deploymentChecker
-		if !unpromptedPhaseWorker(s.issue, s.root, s.gate, s.role, s.run) || !s.answer() {
+		s.issue.Phase, s.role = phase.Step, deploymentChecker
+		s.issue.Running = checkerRunning(s.issue)
+		if !unpromptedPhaseWorker(s.issue, s.root, s.gate, s.role, phase.Step, s.run) || !s.answer() {
 			t.Fatalf("the checker of an issue at step, up between turns with no task and silent past its bound, is not named its unprompted phase worker")
 		}
 	})
 
 	t.Run("a design gate's move", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"})
+		seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"}, phase.Planning)
 		standAtStep(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: "LEGION-208", Project: "LEGION", Title: "a child at its checker's step", Parent: new("LEGION-208"),
 			Generation: 4, Status: "in_progress", Rank: "V"}, false)

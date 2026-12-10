@@ -59,8 +59,8 @@ func TestAReadyWorkerHoldingItsPhaseWithNothingPendingIsGivenItsPhaseTask(t *tes
 	} {
 		t.Run(name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+			seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 			seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, pending)
 
@@ -81,6 +81,89 @@ func TestAReadyWorkerHoldingItsPhaseWithNothingPendingIsGivenItsPhaseTask(t *tes
 	}
 }
 
+// A ready of a role is answered from the run of the claim that works the role's step (RoleWorker:
+// the claim of the open run of that step). Here the open run of the tester's step names
+// `…-reviewer`, beside the tester's own claim: the step's worker is given the phase's resume task
+// where it holds nothing, whatever the tester's own claim holds, and nothing where it holds a task,
+// though the tester's own claim holds none.
+func TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// worker and own are the task the step's worker and the tester's own claim hold, "" for none.
+		worker, own string
+		want        map[string]int
+	}{
+		{name: "the step's worker holds nothing", own: "test the branch", want: map[string]int{"LEGION-209/tester": 1}},
+		{name: "the step's worker holds its task", worker: "test the branch", want: map[string]int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
+			agent := seedPhaseWorker(t, pool, "LEGION-209", claim.RoleReviewer, tc.worker)
+			seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, tc.own)
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, StepTask: "a", StepPlace: 2})
+			seedStepRun(t, pool, "LEGION-209", 1, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, agent)
+			standAsRows(t, pool, "LEGION-209")
+
+			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
+				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, Launch: 2},
+				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatalf("apply the ready: %v", err)
+			}
+
+			if got := superviseRequests(t, pool, "start"); !sameCounts(got, tc.want) {
+				t.Fatalf("the ready queued starts %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The resume task a ready worker level with its row is given (readyWorkerTask's start) names the
+// claim of the ready, the claim that works the role's step, where it is not the role's own token:
+// here `…-reviewer` on the tester's step. A start naming none reads back as the tester's own token
+// (record.SuperviseRequest.ClaimOf), whose claim works no step. The control is the tester's own
+// claim on its step, whose start names no claim.
+func TestAReadyWorkersResumeStartNamesTheClaimThatWorksTheStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		agent claim.Role
+		keyed bool
+	}{
+		{name: "the reviewer's claim on the tester's step", agent: claim.RoleReviewer, keyed: true},
+		{name: "the tester's own claim", agent: claim.RoleTester},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
+			agent := seedPhaseWorker(t, pool, "LEGION-209", tc.agent, "")
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, StepTask: "a", StepPlace: 2})
+			seedStepRun(t, pool, "LEGION-209", 1, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, agent)
+			standAsRows(t, pool, "LEGION-209")
+			ready := intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2}
+			var want claim.Token
+			if tc.keyed {
+				ready.Claim, want = agent, agent
+			}
+
+			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready", ready,
+				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatalf("apply the ready: %v", err)
+			}
+
+			starts := superviseRowsOf(t, pool, "LEGION-209", "start")
+			if len(starts) != 1 || !starts[0].ResumeTask || starts[0].Role != claim.RoleTester || starts[0].Claim != want {
+				t.Fatalf("the ready queued starts %+v, want one resume start of the tester naming %q", starts, want)
+			}
+		})
+	}
+}
+
 // A start of the worker's phase already queued for its claim, and not yet run, covers the claim's
 // ready: the outbox will deliver that start's task, so a second ready before it runs queues
 // nothing more (queuedRowCovers). Without it a worker whose process comes up twice before its
@@ -88,8 +171,8 @@ func TestAReadyWorkerHoldingItsPhaseWithNothingPendingIsGivenItsPhaseTask(t *tes
 func TestAQueuedStartOfThePhaseCoversASecondReadyOfItsWorker(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 	seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -113,8 +196,8 @@ func TestAQueuedStartOfThePhaseCoversASecondReadyOfItsWorker(t *testing.T) {
 func TestAReadyWorkerHoldingOnlyARelaunchDeliveryIsGivenItsPhaseTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 	token := seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
 	relaunch := supervise.Delivery{ID: "relaunch:WORD", Task: "Your previous process ended because its pod was replaced."}
@@ -148,7 +231,7 @@ func TestAReadyWorkerWithOnlyANewsOnlyStartQueuedIsGivenItsPhaseTask(t *testing.
 	pool := migratedPool(t)
 	issue := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 	seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
 	seedOutboxRow(t, pool, "LEGION-209", record.SuperviseRequest{Op: "start", Tree: "LEGION-209", Role: claim.RoleTester,
@@ -176,8 +259,8 @@ func TestAReadyWorkerWithOnlyANewsOnlyStartQueuedIsGivenItsPhaseTask(t *testing.
 func TestAReadyWorkerHoldingOnlyANewsTaskIsGivenItsPhaseTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 	token := seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
 	if _, err := pool.Exec(t.Context(), `insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation,
@@ -203,8 +286,8 @@ func TestAReadyWorkerHoldingOnlyANewsTaskIsGivenItsPhaseTask(t *testing.T) {
 func TestAReadyWorkerThatDoesNotHoldTheIssuesPhaseIsGivenNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 	seedPhaseWorker(t, pool, "LEGION-209", claim.RoleImplementer, "")
 
@@ -219,52 +302,10 @@ func TestAReadyWorkerThatDoesNotHoldTheIssuesPhaseIsGivenNothing(t *testing.T) {
 	}
 }
 
-// Two claims of one issue can hold one role: the agent of a key on a step of that role, and the
-// role's own claim of an earlier version of the plan, still stored (dispatch://INFRA-4112 R5). Only
-// the ready of the claim that works the role's step (record.WorkerClaim: the claim the step's
-// phases row names) is given the phase's task. Here key a's agent, `…-reviewer`, works the tester's
-// step: the ready of `…-tester`, which names its claim (intake.ClaimReady.Claim), is given nothing,
-// and the ready of key a's agent is given the phase's resume task.
-func TestOnlyTheReadyOfTheClaimThatWorksTheStepIsGivenItsPhaseTask(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		// agent is whether the claim that becomes ready is key a's agent, else the tester's own.
-		agent bool
-		want  map[string]int
-	}{
-		{name: "the tester's own claim", want: map[string]int{}},
-		{name: "key a's agent on the tester's step", agent: true, want: map[string]int{"LEGION-209/tester": 1}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
-			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
-			agent := seedPhaseWorker(t, pool, "LEGION-209", claim.RoleReviewer, "")
-			ready := seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, StepTask: "a", StepPlace: 2})
-			if tc.agent {
-				ready = agent
-			}
-
-			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
-				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Claim: ready, Launch: 2},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-				t.Fatalf("apply the ready: %v", err)
-			}
-
-			if got := superviseRequests(t, pool, "start"); !sameCounts(got, tc.want) {
-				t.Fatalf("the ready of %s queued starts %v, want %v", ready, got, tc.want)
-			}
-		})
-	}
-}
-
 // R2: a phase worker whose claim becomes ready while its issue stands at admitted is given
-// nothing. Admitted is the architect's own phase (phase.RoleFor), and the architect's ready never
-// reaches this path (claimReady sends it the catch-up instead), so a worker's ready there finds a
-// phase no phase worker holds.
+// nothing. Admitted is the architect's own phase (its admission; today's line names no step's role
+// there, record.TodaysRole), and the architect's ready never reaches this path (claimReady sends it
+// the catch-up instead), so a worker's ready there finds a phase no phase worker holds.
 func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer} {
@@ -295,8 +336,8 @@ func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {
 func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-208", Project: "LEGION", Title: "a root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-208", Project: "LEGION", Title: "a root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
 	if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:3:failed", intake.ClaimFailed{

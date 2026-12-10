@@ -18,20 +18,14 @@ export interface TableLayout {
   visibility: VisibilityState;
 }
 
-/** What a table's stored layout is read for: the columns it has, the ones it opens hidden, and
- *  the ones it keeps pinned in a wide box, whose visibility is not the reader's. */
 export interface StoredColumns {
-  /** Every column the table has: a stored width, place or visibility of any other is dropped. */
   readonly ids: readonly string[];
-  /** The columns the table opens with hidden, until the reader shows them. */
   readonly hiddenByDefault?: Readonly<VisibilityState>;
   /** The columns the table keeps pinned in a wide box: a pinned column is not the reader's to
    *  hide, so its stored visibility is dropped. */
   readonly pins?: { readonly wide: { readonly columns: readonly string[] } };
 }
 
-/** Everything stored under `key`, or nothing where the browser refuses or the value is not an
- *  object this can read a field out of. */
 export function readStore(key: string): Record<string, unknown> {
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(key) ?? "{}");
@@ -43,7 +37,6 @@ export function readStore(key: string): Record<string, unknown> {
   }
 }
 
-/** Writes `fields` into what is stored under `key`, leaving every other field as it was. */
 export function writeStore(key: string, fields: Record<string, unknown>): void {
   try {
     localStorage.setItem(key, JSON.stringify({ ...readStore(key), ...fields }));

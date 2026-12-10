@@ -123,7 +123,7 @@ func newLeftDispatch(t *testing.T) *leftDispatch {
 		gone: map[string]bool{}, statuses: map[string]string{}, refusedReads: map[string]error{}}
 }
 
-func (d *leftDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *leftDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := d.refusedReads[key]; err != nil {
@@ -166,15 +166,17 @@ func (d *leftDispatch) ReleaseClaim(_ context.Context, key string) error {
 	return nil
 }
 
-func (d *leftDispatch) SetStatus(_ context.Context, key, status string) (dispatch.Issue, error) {
+func (d *leftDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.statuses[key] = status
-	return dispatch.Issue{Key: key, Status: status}, nil
+	d.statuses[issue.Key] = status
+	return dispatch.Issue{Key: issue.Key, Status: status}, nil
 }
 
-func (d *leftDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
+// SetStatusMarked is this stand-in's own SetStatusAt too: without it the embedded stand-in's own
+// would take the write, and statuses would show none.
+func (d *leftDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 
 // takes is session claiming issue, as `dispatch claim` run as that session does; a claim Dispatch
@@ -380,7 +382,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	sup.deps.Store = keptClaimStore{Store: st}
 	sup.deps.Specs = specs
 	w := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
-	sup.deps.PhaseHolds = w.phaseHolds
+	sup.deps.StepStands = w.stepStands
 	sup.deps.RootHears = w.rootHears
 	sup.deps.RootTask = w.rootTask
 	sup.OnDurableState(w.terminal)
@@ -418,10 +420,7 @@ func newLeftRig(t *testing.T) *leftRig {
 // keyed by its id.
 func (r *leftRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	result, err := intake.ApplyFact(r.ctx, r.pool, "test", id, fact, r.engine, r.admission)
-	if err != nil || result.Refusal != nil {
-		r.t.Fatalf("apply %s = %#v, %v", id, result, err)
-	}
+	applyFact(r.t, r.pool, "test", id, fact, r.engine, r.admission)
 }
 
 // admitPass is one admission pass, the controller's tick.
@@ -565,9 +564,9 @@ func (r *leftRig) takeTask(token claim.Token) {
 }
 
 // failTask is the provider refusing the task token's claim was given with an error that cannot
-// clear, code being the class the producer gave it ("" for a plain HTTP 400): the claim fails at
-// once (supervise's classifyProviderError), keeping its session and the task.
-func (r *leftRig) failTask(token claim.Token, code string) {
+// clear, a plain HTTP 400: the claim fails at once (supervise's classifyProviderError), keeping
+// its session and the task.
+func (r *leftRig) failTask(token claim.Token) {
 	r.t.Helper()
 	machine := r.machine(token)
 	machine.Wait()
@@ -578,7 +577,7 @@ func (r *leftRig) failTask(token claim.Token, code string) {
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: token, DeliveryID: pending.ID},
 		supervise.StreamPromptResult{Claim: token, DeliveryID: pending.ID, AgentInvoked: true, Error: "invalid_request_error",
-			HTTPStatus: http.StatusBadRequest, Code: code},
+			HTTPStatus: http.StatusBadRequest},
 	} {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			r.t.Fatalf("handle %T for %s: %v", ev, token, err)
@@ -1372,12 +1371,12 @@ func TestAMoveToBacklogReleasesTheClaimOfTheArchitectSessionAFreshSessionReplace
 	r.bringUp(architect, s1)
 	r.dispatch.takes(leftRoot, s1)
 
-	r.failTask(architect, "")
+	r.failTask(architect)
 	r.dispatch.ends(s1)
 	r.controllerFreshSession(leftRoot, claim.RoleArchitect)
 	r.wantLeftBehind(architect, s1)
 	r.bringUp(architect, s2)
-	r.failTask(architect, "")
+	r.failTask(architect)
 	r.dispatch.ends(s2)
 
 	r.move(leftRoot, "backlog")
@@ -1561,21 +1560,6 @@ var leftPaths = []leftPath{
 		r.must(token, supervise.RequestAskedRetry{Claim: token, FreshSession: true, By: supervise.SuspendedByOperator})
 		return token, "ses-asked"
 	}},
-	{"retry's fresh session, of a claim held for OpenAI's cyber-policy refusal", func(r *leftRig) (claim.Token, string) {
-		token := r.implementing("ses-cyber")
-		r.deliver(token)
-		r.dispatch.takes(leftRoot, "ses-cyber")
-		r.failTask(token, claim.TurnCodeCyberPolicy)
-		if got := r.machine(token).Claim(); !got.HeldForCyberPolicy() {
-			r.t.Fatalf("%s failed %q (%s), want it held for the cyber-policy refusal", token, got.FailureCause, got.Failure)
-		}
-		if got := r.issue(leftRoot); got.Phase != phase.Held {
-			r.t.Fatalf("the root after its implementer's failure is %s, want it held for its architect", got.Phase)
-		}
-		r.apply("architect-retry", intake.RetryOrEscalate{Issue: leftRoot, Decision: intake.RetryDecision})
-		r.runStarts(leftRoot, claim.RoleImplementer)
-		return token, "ses-cyber"
-	}},
 	{"the table's forgetSession, from the operator's legion claims forget-session", func(r *leftRig) (claim.Token, string) {
 		token := r.implementing("ses-forgotten")
 		r.dispatch.takes(leftRoot, "ses-forgotten")
@@ -1686,13 +1670,13 @@ var leftControllerPaths = []leftControllerPath{
 // session or by any other start in a new session, it releases the Dispatch claim that session
 // holds on the claim's issue. Every path of the plan's "Which paths leave a session behind" that
 // has an issue is a row: startFresh for each of its three causes, retry's fresh session from a
-// RestartPhase fact, from an asked retry and for a claim held for a cyber-policy refusal, and the
-// table's forget from the operator's two commands and the controller's fresh_session. On each, the
-// left session holds the claim of the claim's issue while the issue runs, its process has ended
-// once the path has run, and the claim release the path's claim write queued takes the claim from
-// it. A person's claim, and the new session's, are another holder, and stay. The three paths that
-// run for the project's controller alone leave a session of a claim on no issue, and queue no
-// claim release at all.
+// RestartPhase fact, from an asked retry and for a claim a daemon before this one held for a
+// cyber-policy refusal, and the table's forget from the operator's two commands and the
+// controller's fresh_session. On each, the left session holds the claim of the claim's issue while
+// the issue runs, its process has ended once the path has run, and the claim release the path's
+// claim write queued takes the claim from it. A person's claim, and the new session's, are
+// another holder, and stay. The three paths that run for the project's controller alone leave a
+// session of a claim on no issue, and queue no claim release at all.
 func TestASessionTheDaemonLeavesBehindHasItsClaimReleased(t *testing.T) {
 	t.Parallel()
 	for _, path := range leftPaths {

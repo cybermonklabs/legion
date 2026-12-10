@@ -1,0 +1,10 @@
+2026-12-02T18:29:42.9411976Z ##[group]Run scripts/forced-order.test.sh
+2026-12-02T18:29:45.9008167Z PASS skip-only: exit 1: forced-order.sh: no TestForcedOrder test ran in: github.com/sjawhar/envoy/internal/testnats/hooktest/skiponly
+2026-12-02T18:29:46.0064193Z PASS drop-not-a-point: exit 1: forced-order.sh: -drop stream: no hook of nats-server 2.15.1 reports "stream"; its points are api.worker client.publish dedupe.purged dedupe.reset delete.closed delete.return flush.encoded flusher.exit meta.apply msgget.timeSelected server.down server.shutdown stop.return store.create store.loaded stream.apply write.closed write.done write.openErr write.preIO write.preRename write.renameErr write.renamed write.skipBusy
+2026-12-02T18:29:46.0241428Z PASS server-empty: exit 1: forced-order.sh: -server '' names no version: give 2.15.1, 2.15.3 or 2.10.29, or leave -server out for the version the build links
+2026-12-02T18:29:46.0419085Z PASS c-empty: exit 1: forced-order.sh: -C '' names no module directory
+2026-12-02T18:29:46.0751429Z PASS replaced: exit 1: forced-order.sh: /tmp/tmp.3ZqqUAWVVD/replacing-module's build replaces github.com/nats-io/nats-server/v2 with ./fork: the hooks patch an upstream release, and the hooked copy would replace the replacement, so a replaced nats-server is refused
+2026-12-02T18:29:47.6338654Z PASS summary: Go's verbose verdict and one events file, with no appended summary
+2026-12-02T18:29:47.7606183Z PASS local: interleaved passing packages keep their verdicts, and the run leaves no file behind
+2026-12-02T18:29:47.8727115Z PASS partial-chunk: unterminated output does not hide the skip-only package
+2026-12-02T18:29:47.9871172Z PASS interleaved-failure: an open line from another package does not hide Go's verdicts

@@ -1,7 +1,5 @@
 package claim
 
-//ci:reads packages/envoy/internal/contracts/generated.go TestTheProjectKeyPatternIsTheContractsOwn parses its ProjectKeyPattern
-
 import (
 	"go/ast"
 	"go/parser"
@@ -12,7 +10,7 @@ import (
 )
 
 // ProjectKeyPattern is the contract's PROJECT_KEY_PATTERN
-// (packages/contracts/src/dispatch-tools.ts) character for character. This module cannot import
+// (packages/contracts/src/dispatch-tools-constants.ts) character for character. This module cannot import
 // the contract's Go, so the test reads the constant the contract's generator writes from it
 // (packages/contracts/scripts/gen-go.ts) into Envoy's contracts package, ProjectKeyPattern in
 // packages/envoy/internal/contracts/generated.go: a change of the daemon's pattern or of the

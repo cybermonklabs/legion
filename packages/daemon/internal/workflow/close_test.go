@@ -23,13 +23,10 @@ import (
 // of the workflow. The child leaves the table: its phase is parked in done, so no transition or status
 // write follows. The root keeps its phase, its linger stays unarmed, none of its claims is stopped,
 // and the architect is told which child left and how. What the child's claims get is the
-// status's: a child closed as done by a human has every claim closed (issue_close); one closed at
-// its merge has every claim closed but that of the role that works its production check, kept for the
-// check the merge opens, whose close writes the suspension (merge_close_test.go); and one parked
-// in backlog, icebox or triage has every claim suspended, and its pod goes with the Sandbox the
-// one IssueSuspend its leave writes deletes. The merged child writes none at its close: that
-// role's claim and the pod stay for the production check's first look, and the suspension comes
-// with the check's pause or close (merge_close_test.go, which asserts zero here).
+// status's: a child closed as done by a human has every claim closed (issue_close), and one
+// parked in backlog, icebox or triage has every claim suspended, and its pod goes with the Sandbox
+// the one IssueSuspend its leave writes deletes. A merge no longer takes a child out of the
+// workflow: it waits in verifying for the checks of its goal (close_wait_test.go).
 func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -37,10 +34,7 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 		fact   intake.Fact
 		notice record.NoticeKind
 		op     string
-		// check is the merge's: the tester is left out of the stops and owes the check.
-		check bool
 	}{
-		{name: "merged", fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}, notice: "child-closed", op: "issue_close", check: true},
 		{name: "closed by a human", fact: intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"}, notice: "child-closed", op: "issue_close"},
 		{name: "moved to backlog", fact: intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"}, notice: "child-status", op: "suspend"},
 		{name: "moved to icebox", fact: intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "icebox", Title: "child", Parent: "LEGION-208", Rank: "V"}, notice: "child-status", op: "suspend"},
@@ -49,10 +43,9 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			now := time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 			parent := "LEGION-208"
-			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Merging, Generation: 7, Status: "retro", Rank: "V", LastDispatchSeq: 1})
-			seedRoleClaims(t, pool, "LEGION-208", "LEGION-209")
+			seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Merging, Generation: 7, Status: "retro", Rank: "V", LastDispatchSeq: 1}, phase.Merging)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implementer"})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleMerger, Claim: "child-merger", HandoffCommit: "head-43"})
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
@@ -80,12 +73,8 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 			assertOutboxCount(t, pool, "linger_close", 0)
 			stopped := superviseRequests(t, pool, tc.op)
 			for _, role := range claim.Roles {
-				want := 1
-				if tc.check && role == claim.RoleTester {
-					want = 0
-				}
-				if stopped["LEGION-209/"+string(role)] != want || stopped["LEGION-208/"+string(role)] != 0 {
-					t.Fatalf("%s rows %v, want one for every one of the child's claims but a merge's tester, and none of the root's", tc.op, stopped)
+				if stopped["LEGION-209/"+string(role)] != 1 || stopped["LEGION-208/"+string(role)] != 0 {
+					t.Fatalf("%s rows %v, want one for every one of the child's claims, and none of the root's", tc.op, stopped)
 				}
 			}
 			for _, other := range []string{"suspend", "issue_close", "tree_close"} {
@@ -93,18 +82,11 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 					t.Fatalf("the child's leave as %s queued %s rows %v, want %s rows alone", tc.notice, other, superviseRequests(t, pool, other), tc.op)
 				}
 			}
-			wantStarts := 0
-			if tc.check {
-				wantStarts = 1
-			}
-			if started := superviseRequests(t, pool, "start"); len(started) != wantStarts || started["LEGION-209/tester"] != wantStarts {
-				t.Fatalf("starts = %v, want the tester's check look alone for a merge and none otherwise", started)
+			if started := superviseRequests(t, pool, "start"); len(started) != 0 {
+				t.Fatalf("starts = %v, want none", started)
 			}
 			got := issueSuspensions(t, pool, "LEGION-209")
-			if tc.check && len(got) != 0 {
-				t.Fatalf("issue suspensions of the merged child = %+v, want none until its check closes", got)
-			}
-			if !tc.check && (len(got) != 1 || got[0].Tree != "LEGION-208" || got[0].Generation != 7 || got[0].TreeGeneration != 7) {
+			if len(got) != 1 || got[0].Tree != "LEGION-208" || got[0].Generation != 7 || got[0].TreeGeneration != 7 {
 				t.Fatalf("issue suspensions of the child = %+v, want one of its tree at both generations 7", got)
 			}
 			if got := issueSuspensions(t, pool, "LEGION-208"); len(got) != 0 {
@@ -123,7 +105,7 @@ func TestARootMovedToTriageLingersItsTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
 	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "root-triage", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "triage", Title: "root", Rank: "U"}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact: %v", err)
@@ -243,13 +225,13 @@ func TestTheRecordKeepsWhetherItsPullRequestMergedOrClosed(t *testing.T) {
 		want  record.PullRequestState
 		phase phase.Phase
 	}{
-		{name: "merged when merging", at: phase.Merging, fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, want: record.PullRequestMerged, phase: phase.Done},
+		{name: "merged when merging", at: phase.Merging, fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, want: record.PullRequestMerged, phase: phase.Verifying},
 		{name: "merged early", at: phase.Reviewing, fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, want: record.PullRequestMerged, phase: phase.Reviewing},
 		{name: "closed unmerged", at: phase.Reviewing, fact: intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42}, want: record.PullRequestClosed, phase: phase.Reviewing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.at, Generation: 1, Status: "needs_review", Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.at, Generation: 1, Status: "needs_review", Rank: "U"}, tc.at)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head",
 				Failing: []string{}, CheckRuns: []record.AttemptRun{}})
 			if _, err := intake.ApplyFact(context.Background(), pool, "github", "pr-finished", tc.fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
@@ -312,10 +294,10 @@ func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			now := time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-			seedIssue(t, pool, member("LEGION-209", "LEGION-208", phase.Implementing, "in_progress"))
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
+			seedAt(t, pool, member("LEGION-209", "LEGION-208", phase.Implementing, "in_progress"), phase.Implementing)
 			for _, issue := range tc.under {
-				seedIssue(t, pool, issue)
+				seedAt(t, pool, issue, issue.Phase)
 			}
 			if tc.pr != "" {
 				seedPR(t, pool, record.PullRequest{State: tc.pr, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", MergeSHA: "merge-43", Failing: []string{}})
@@ -393,7 +375,7 @@ func TestAMergeOfTheOpenPullRequestOfAClosedChildClosesNothing(t *testing.T) {
 	var pr *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		pr, err = record.NewStore().PullRequest(t.Context(), tx, "LEGION-209")
+		pr, err = record.NewStore().PullRequestOnBranch(t.Context(), tx, "LEGION-209", claim.IssueBranch("LEGION-209"))
 		return err
 	})
 	if pr == nil || pr.State != record.PullRequestMerged || pr.MergeSHA != "merge-43" {

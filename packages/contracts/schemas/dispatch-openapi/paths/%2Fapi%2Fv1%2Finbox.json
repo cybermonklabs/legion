@@ -1,0 +1,66 @@
+{
+  "get": {
+    "description": "Open asks, ordered by the priority the ask's issue resolves to (its own, else that of the nearest issue above it that has one; none last), then by whose turn it is (the person's before the agent's), then by the latest activity, newest first; with no ?assignee= every open ask on an open issue or on a project document, of the projects the caller reads, whoever it waits on: the read filters by no caller unless ?assignee=me. ?project= and ?assignee=me|unassigned|\u003cemail\u003e filter on the person each ask waits on, which is three steps resolved as the ask is read: the person the question was handed to, then the issue's assignee, then the project's default assignee (unassigned is every ask nobody waits on; an email nobody has signed in with is 400 ASSIGNEE_NOT_ALLOWED). At a cut the route lists the asks open at the cut, on an issue open then or on a project document, that waited on the person at the cut by the same three steps. Snoozes keep no history, so the answer leaves out snoozed_until. An ask whose person is a project default that the records at the cut do not give matches no ?assignee=. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /*/snoozed_until, /*/referenced_by_count, /*/revision, /*/options/*/id, /*/answer/id, /*/waiting_on_person, /*/approval/documents, /*/anchor/block_id, /*/rewrite, /*/question, /*/options, /*/multiple, /*/urgency, /*/question_tree, /*/thread/route_status, /*/thread/route_holder, /*/thread/route_status_reason, /*/thread/replies/*/body, /*/thread/replies/*/reply_block/text, /*/thread/replies/*/reply_block/removed, /*/thread/replies/*/reply_block/text_tree, /*/thread/replies/*/deliveries/*/state, /*/thread/replies/*/deliveries/*/reply_id, /*/thread/replies/*/deliveries/*/envelope_id, /*/thread/replies/*/deliveries/*/resolve_error, /*/thread/replies/*/deliveries/*/created_at, /*/thread/replies/*/deliveries/*/delivery, /*/thread/replies/*/deliveries/*/session_id, /*/thread/replies/*/anchor/orphaned, /*/thread/replies/*/anchor/block_id, /*/approval_gate/*/approval/documents, /*/approval_gate/*/approval/content_sha256, /*/approval_gate/*/approval/content_sha256_source. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+    "operationId": "getApiV1Inbox",
+    "parameters": [
+      {
+        "name": "project",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "assignee",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "as_of",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "items": {
+                "$ref": "#/components/schemas/InboxRow"
+              },
+              "type": "array"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-oauth-scopes": [
+      "person"
+    ]
+  }
+}

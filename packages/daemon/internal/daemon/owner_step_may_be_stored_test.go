@@ -99,7 +99,8 @@ func (l *replayListener) published() []string {
 // 504-delivery-failed, one to each run of the row by the real publisher (notify.HTTPPublisher), and
 // each run is a failure the row retries on its backoff, neither finished nor held for its
 // architect. The next answer, 200-duplicate, the stream's own verdict on the key it already
-// stored, finishes the row and marks the run told to the holder it names.
+// stored, finishes the row and marks the run told to the holder it names. The mark is read from the
+// step's latest run (record.Store.LatestRun), whose record holds whom its owner-step reached.
 //
 // The control: the parser that reads every refusal that names no holder as notify.ErrNoHolder
 // holds the row for its architect at the first 503, which is a wait, not a failure retried.
@@ -107,7 +108,7 @@ func TestAnOwnerStepTheListenerMayHaveStoredIsRetriedUnderItsKey(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
 	r := newOwnersStepRig(t, ownerAt{state: supervise.StateIdle, stepped: base.Add(-3 * time.Hour), started: base.Add(-2 * time.Hour)})
-	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, ownersStepOf(1, 0), base))
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, ownersStepOf(), base))
 	mayBeStored := []string{"503-maybe-stored-in-process", "503-stored-copy-unreadable", "503-stored-copy-unreadable-maybe-stored",
 		"503-bus-unanswered", "504-delivery-failed"}
 	listener := &replayListener{}
@@ -120,15 +121,18 @@ func TestAnOwnerStepTheListenerMayHaveStoredIsRetriedUnderItsKey(t *testing.T) {
 
 	told := func() record.OwnerTold {
 		t.Helper()
-		var mark record.OwnerTold
+		var run record.Run
 		if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			mark, err = r.records.OwnerStepTold(ctx, tx, r.issue.Key, ownersStepPlace)
+			var found bool
+			if run, found, err = r.records.LatestRun(ctx, tx, r.issue.Key, ownersStepPlace); err == nil && !found {
+				err = errors.New("the store holds no run of the owner's step")
+			}
 			return err
 		}); err != nil {
 			t.Fatalf("read whom the owner-step reached: %v", err)
 		}
-		return mark
+		return run.OwnerTold
 	}
 	// run claims the due owner-step row at at and runs it as the outbox's lane does: the executor,
 	// then the settle of what it came to. It answers the executor's error and the row's id.

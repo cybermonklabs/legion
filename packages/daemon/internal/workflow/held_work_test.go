@@ -3,7 +3,6 @@ package workflow
 import (
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -17,8 +16,8 @@ import (
 // heldWork is one issue a path that resumes work is read against: a task its owner stopped, held
 // from testing (record.HoldTaskStopped), a parent whose plan has no acceptance step, held for the
 // open issue beneath it in place of its retro (record.HoldForChildren), and the twin of each, an
-// issue with no plan rows standing in the phase that hold is from, which each path resumes as
-// today. The twins are the control: a path that gave no issue work would pass the held ones
+// issue on today's plan (seedAt) standing in the phase that hold is from, which each path resumes
+// as today. The twins are the control: a path that gave no issue work would pass the held ones
 // too.
 type heldWork struct {
 	name   string
@@ -29,8 +28,8 @@ type heldWork struct {
 var heldWorks = []heldWork{
 	{name: "a stopped task", from: phase.Testing, reason: record.HoldTaskStopped},
 	{name: "a parent held for its children", from: phase.Retro, reason: record.HoldForChildren},
-	{name: "an issue with no plan rows in testing, as today", from: phase.Testing},
-	{name: "an issue with no plan rows in retro, as today", from: phase.Retro},
+	{name: "an issue on today's plan in testing, as today", from: phase.Testing},
+	{name: "an issue on today's plan in retro, as today", from: phase.Retro},
 }
 
 // heldBeneath is the open issue beneath a parent held for its children: the transition writes
@@ -40,49 +39,41 @@ const heldBeneath = "LEGION-210"
 
 func (h heldWork) held() bool { return h.reason != "" }
 
-// role is the role whose work the hold keeps from the issue, the role of its phase for a twin.
-func (h heldWork) role() claim.Role { return phase.RoleFor(h.from) }
+// role is the role whose work the hold keeps from the issue, the role of its phase on today's line
+// for a twin (record.TodaysRole).
+func (h heldWork) role() claim.Role { return record.TodaysRole(h.from) }
 
-// stand writes issue as h stands: a twin in h.from with no plan rows; a held issue with the plan
-// `implementer tester` of task a, its task stopped at step 2 with why (StopTask) or running at its
-// retro, which the hold stands in place of, with heldBeneath in implementing beneath it.
+// stand writes issue as h stands: a twin in h.from on today's plan (seedAt); a held issue with the
+// plan `implementer tester` of task a, its task stopped at step 2 by its owner or held for its
+// children at its retro, which the hold stands in place of, with heldBeneath in implementing
+// beneath it (seedAt over that plan).
 func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) record.Issue {
 	t.Helper()
 	issue.Phase, issue.Hold = h.from, nil
 	if !h.held() {
-		seedIssue(t, pool, issue)
+		seedAt(t, pool, issue, h.from)
 		return issue
 	}
-	issue.Phase, issue.Hold = phase.Held, &record.Hold{From: h.from, Reason: h.reason}
 	seedIssue(t, pool, issue)
 	if h.reason == record.HoldForChildren {
 		parent := issue.Key
-		seedIssue(t, pool, record.Issue{Key: heldBeneath, Repo: issue.Repo, DefaultBranch: "main", GitHubRepo: issue.GitHubRepo, Tree: issue.Tree, Parent: &parent,
-			Project: "LEGION", Title: "a child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"})
+		seedAt(t, pool, record.Issue{Key: heldBeneath, Repo: issue.Repo, DefaultBranch: "main", GitHubRepo: issue.GitHubRepo, Tree: issue.Tree, Parent: &parent,
+			Project: "LEGION", Title: "a child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
 	}
 	seedStepsPlan(t, pool, issue.Key, issue.Generation, "implementer", "tester")
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		store := record.NewStore()
-		if h.reason == record.HoldForChildren {
-			return store.MoveTask(t.Context(), tx, issue.Key, issue.Generation, "a", record.TaskPlace{Kind: record.PlaceRetro}, record.TaskRunning)
-		}
-		if err := store.MoveTask(t.Context(), tx, issue.Key, issue.Generation, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
-			return err
-		}
-		return store.StopTask(t.Context(), tx, issue.Key, issue.Generation, "a", "task a of "+issue.Key+" was stopped by its owner")
-	})
+	issue.Phase, issue.Hold = phase.Held, &record.Hold{From: h.from, Reason: h.reason}
+	seedAt(t, pool, issue, phase.Held)
 	return issue
 }
 
 // A stopped task and a parent held for its children stand in held, and each path that
-// brings an issue back to work picks the role it gives work to by the role that works the issue
-// at its phase, which held has none of (record.Issue.RoleAt, OpenRoleOf). So none of these paths
-// gives either one work: the ready of a claim (readyWorkerTask), the boot's resume by rule
-// (booted, through suspendedPhaseOwners), the silence repair (workerSilent, through
-// phaseWorkerRecord), and the CI settlement's wake of a released pod (wakeOnSettlement). The fifth
-// path, a re-admission's promotion, is admission's (admit's
-// TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion). Each path's twins, issues with no plan
-// rows in the same phases, are resumed as today.
+// brings an issue back to work picks the role it gives work to by the role of the issue's phase,
+// which held has none of (record.TodaysRole, OpenStepsOf). So none of these paths gives either one
+// work: the ready of a claim (readyWorkerTask), the boot's resume by rule (booted, through
+// suspendedPhaseOwners), the silence repair (workerSilent, through phaseWorkerRecord), and the CI
+// settlement's wake of a released pod (wakeOnSettlement). The fifth path, a re-admission's
+// promotion, is admission's (admit's TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion). Each
+// path's twins, issues on today's plan in the same phases, are resumed as today.
 func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 	t.Parallel()
 	t.Run("the ready of a claim", func(t *testing.T) {
@@ -165,9 +156,10 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 	t.Run("the CI settlement's wake of a released pod", func(t *testing.T) {
 		for _, h := range heldWorks {
 			t.Run(h.name, func(t *testing.T) {
-				rig := newWakeRig(t)
-				h.stand(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+				rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
+					h.stand(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+						Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+				})
 				if h.role() != claim.RoleImplementer {
 					seedReleasedClaim(t, rig.pool, h.role(), "session-"+string(h.role()))
 				}
@@ -191,9 +183,9 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 // 409 TASK_STOPPED and a parent held for its children 409 HELD_FOR_CHILDREN, each naming why and
 // what starts the work again, and change nothing: the hold stays with its reason, no role starts
 // and no notice is written. An escalation is refused the same way, since it would overwrite the
-// reason. The twin of each is a hold of an issue with no plan rows, a failed claim's (reason
-// none), which each release resumes as today: the retry and the restart give back the phase
-// and start its role, and the escalation records `escalated` and tells the controller.
+// reason. The twin of each is a hold of an issue on today's plan (seedAt), a failed claim's
+// (reason none), which each release resumes as today: the retry and the restart give back the
+// phase and start its role, and the escalation records `escalated` and tells the controller.
 func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 	t.Parallel()
 	const beneath = heldBeneath
@@ -218,15 +210,15 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 				engine := returnEngine()
 				root := stepRoot(t, pool, h.from)
 				parent := root.Key
-				seedIssue(t, pool, record.Issue{Key: beneath, Repo: root.Repo, DefaultBranch: "main", GitHubRepo: root.GitHubRepo, Tree: root.Key, Parent: &parent,
-					Project: "LEGION", Title: "a child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"})
+				seedAt(t, pool, record.Issue{Key: beneath, Repo: root.Repo, DefaultBranch: "main", GitHubRepo: root.GitHubRepo, Tree: root.Key, Parent: &parent,
+					Project: "LEGION", Title: "a child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
 				want := record.Hold{From: h.from}
 				if h.held() {
 					h.stand(t, pool, root)
 					want.Reason = h.reason
 				} else {
 					root.Phase, root.Hold = phase.Held, &want
-					seedIssue(t, pool, root)
+					seedAt(t, pool, root, phase.Held)
 				}
 
 				result := applyFacts(t, pool, engine)(release.name, release.fact(h.role()))
@@ -247,7 +239,7 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 					return
 				}
 				if result.Refusal != nil {
-					t.Fatalf("the %s of a hold of no plan rows was refused: %+v", release.name, result.Refusal)
+					t.Fatalf("the %s of a failed claim's hold was refused: %+v", release.name, result.Refusal)
 				}
 				if release.name == "escalate" {
 					if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldEscalated || len(held) != 1 {
@@ -265,8 +257,9 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 
 // seedSilentWorker records role's claim of issue as the silence repair finds a worker it would
 // prompt (aSilentTester, for any role): the admission slot the issue's phase keeps, or its open
-// tree, the role's phase row naming the entry the claim was last given, and the claim up and
-// between turns, holding no task, its agent's last step two hours before the clock.
+// tree, the role's phase row, the run of its step naming the entry the claim was last given
+// (seedEntry), and the claim up and between turns, holding no task, its agent's last step two
+// hours before the clock.
 func seedSilentWorker(t *testing.T, pool *pgxpool.Pool, issue record.Issue, role claim.Role) {
 	t.Helper()
 	if record.KeepsSlot(issue) {
@@ -275,7 +268,8 @@ func seedSilentWorker(t *testing.T, pool *pgxpool.Pool, issue record.Issue, role
 		seedTreeLifecycle(t, pool, issue.Key)
 	}
 	token := silenceToken(t, role)
-	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: role, Claim: token, Entry: silenceEntry, EntryTask: silenceEntryTask, EntryRaisedAt: silenceStep()})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: role, Claim: token})
+	seedEntry(t, pool, issue.Key, role, record.RunEntry{Entry: silenceEntry, Task: silenceEntryTask}, silenceStep())
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, update_round, step_at, activity_background, given_entry, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ($1, 'legion', $2, $2, $3, $4, 'ses', '/sessions/ses.jsonl', 'ready', '', $5, false, $6, 0, 0, 0, 0)`,

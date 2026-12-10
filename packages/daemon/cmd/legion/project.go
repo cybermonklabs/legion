@@ -198,11 +198,11 @@ func p0AdmissionLine(admission api.Admission) string {
 }
 
 // pausedSummary is `legion state`'s line for the project's open pause (api.State.Paused): the
-// pause, who paused, since when and why, and the claims whose stop it still waits on, in the
-// state's order, each by its name (api.ClaimName: its issue and role, and its token beside them
-// for the claim of an agent not named for its role, so two claims of one role on one issue read
-// apart). It is empty while the project runs, and the caller then prints nothing. The reason is
-// terminalText: the controller or the operator wrote it.
+// pause, who paused, since when and why, and the claims whose stop it still waits on, in the state's
+// order, each by its name (api.ClaimName: its issue and role, and its token beside them for the claim
+// of an agent not named for its role, so two claims of one role on one issue read apart). It is empty
+// while the project runs, and the caller then prints nothing. The reason is terminalText: the
+// controller or the operator wrote it.
 func pausedSummary(paused *api.PausedView) string {
 	if paused == nil {
 		return ""

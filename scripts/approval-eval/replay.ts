@@ -36,7 +36,6 @@ import {
  * `replayCase` is the same work as a value, for the recipes that score a case to import.
  */
 
-/** How much of a document is printed when the caller does not ask for the whole of it. */
 const HEAD_LINES = 40;
 /** How wide a printed label is, so the values line up. */
 const LABEL = 26;

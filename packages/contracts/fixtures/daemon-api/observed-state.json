@@ -75,7 +75,8 @@
           "-c",
           "echo fixture-setup"
         ],
-        "test_postgres": false,
+        "test_postgres": true,
+        "test_postgres_disk": "8Gi",
         "repository_cache": {
           "volume": "40Gi",
           "refresh_minutes": 15,
@@ -132,6 +133,7 @@
       "GEMINI_API_KEY"
     ],
     "instructions": "/etc/legion/deployment-instructions.md",
+    "plan_guidance": "/etc/legion/plan-guidance.md",
     "private_name_rules_file": "/etc/legion/private-names.toml",
     "worker_boot_timeout_seconds": 180,
     "worker_rpc_timeout_seconds": 8,
@@ -344,7 +346,17 @@
           "LEGION-208"
         ]
       }
-    ]
+    ],
+    "rank": {
+      "setting": "priority_first",
+      "order": [
+        "LEGION-212",
+        "LEGION-211",
+        "LEGION-216"
+      ],
+      "readAt": "2126-09-22T09:17:30Z",
+      "unread": null
+    }
   },
   "issues": {
     "LEGION-207": {
@@ -378,11 +390,6 @@
         "planner": {
           "claim": {
             "state": "suspended"
-          }
-        },
-        "reviewer": {
-          "claim": {
-            "state": "working"
           }
         }
       }

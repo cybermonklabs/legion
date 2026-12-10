@@ -210,6 +210,12 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		reviewer.take()
 		reviewer.endTurn()
 		implementer := r.worker(claim.RoleImplementer)
+		// This launch exits with real background activity to tell its replacement about.
+		// A settled report on an idle claim would correctly produce no relaunch notice.
+		implementer.mu.Lock()
+		sh := implementer.sh
+		implementer.mu.Unlock()
+		implementer.reportActivity(r.d, sh, claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}})
 		// The hook holds the fact's goroutine while the walk's own goroutine ends the launch and
 		// connects the next one. The rig's steps may fail the test, which only its own goroutine may do.
 		reached, done := make(chan struct{}), make(chan struct{})
@@ -296,16 +302,18 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 	})
 	// GitHub's merge ends the merge step while the merger's launch is still starting. A try of the
 	// launch was written and its process may run, but no read of it can be made. So the merge's
-	// record names no set model and does not know its counts.
+	// record names no set model and does not know its counts. The sign-off starts the merger, with
+	// the retro beside it, so the walk holds each Spawn from before it. The start of the retro's task
+	// runs on the issue's lane behind the merger's held start, and the merge waits for no retro, so
+	// the walk does no retro.
 	t.Run("a merge whose merger is still starting", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		r.plan()
 		r.implement()
 		r.test()
 		r.review("APPROVED", phase.Accepting)
-		r.accept()
 		release := r.holdSpawns()
-		r.retro()
+		r.accept()
 		merger := r.token(claim.RoleMerger)
 		r.awaitLaunch(merger)
 		r.github.merged(r.number)

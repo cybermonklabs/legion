@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
+# operator-token-minters.sh (fakes kubectl, gcloud and agent-secrets; no cluster or cloud), each
+# part under OPERATOR_MINTERS_TEST_SLOTS=1: harness.sh runs each part --parts prints, spread over
+# eight shards. The harness holds this directory's files: the script, its row files and fakes,
+# and its fixture report.
+harness_test(
+    name = "operator_token_minters_test",
+    timeout = "long",
+    src = "operator-token-minters.test.sh",
+    data = glob(
+        ["**"],
+        exclude = [
+            "BUILD.bazel",
+            "*.test.sh",
+        ],
+    ),
+    env = {"OPERATOR_MINTERS_TEST_SLOTS": "1"},
+    parts = "--parts",
+    shard_count = 8,
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
+filegroup(
+    name = "context_files",
+    srcs = glob(
+        ["**"],
+        exclude = CONTEXT_EXCLUDED,
+    ),
+    visibility = ["//visibility:public"],
+)

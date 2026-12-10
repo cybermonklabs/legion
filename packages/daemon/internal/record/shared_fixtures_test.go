@@ -1,0 +1,114 @@
+package record
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+)
+
+// These fixtures serve both record and record_test. The external tests use the bodies exported
+// by export_test.go, so the packages share setup without an import cycle.
+
+// The plan fixture: the owner, a second owner, the issue and the plan document of the plan tests,
+// the role of its first step and the moment it is given at.
+const (
+	planOwner   claim.Token = "legion-legion-legion-208-architect"
+	otherOwner  claim.Token = "legion-legion-legion-300-architect"
+	planIssue               = "LEGION-208"
+	planAuthor              = "artifact-plan-208"
+	planStepOne             = "implementer"
+)
+
+var planGivenAt = time.Date(2026, 11, 17, 3, 0, 0, 0, time.UTC)
+
+// ownersPlan is a plan of one task, a, with two steps, the implementer and the reviewer, as an
+// owner gives it at version: every field of each of its rows is written, so a round trip that
+// drops a column is a round trip the plan tests can fail for.
+func ownersPlan(issue string, generation uint64, version int, givenBy claim.Token, at time.Time) (PlanVersion, []PlanTask, []PlanStep) {
+	v := PlanVersion{Issue: issue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: givenBy, GivenAt: at}
+	tasks := []PlanTask{{
+		Issue: issue, Generation: generation, Task: "a", PlanVersion: version, BlockText: "Build the widget.",
+		Needs: []string{"b"}, Merges: true,
+		StepsByDefault: true, State: TaskWaiting,
+	}}
+	steps := []PlanStep{
+		{Issue: issue, Generation: generation, Task: "a", Position: 1, Role: planStepOne, Type: "implementation", AgentKey: "fast"},
+		{Issue: issue, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
+	}
+	return v, tasks, steps
+}
+
+func putPlan(t *testing.T, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) {
+	t.Helper()
+	if err := NewStore().PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+		t.Fatalf("put version %d of the plan of %s at generation %d: %v", v.Version, v.Issue, v.Generation, err)
+	}
+	stored := readPlan(t, tx, v.Issue, v.Generation)
+	for i := range tasks {
+		row, ok := stored.TaskOf(tasks[i].Task)
+		if !ok {
+			t.Fatalf("the written plan holds no task %s", tasks[i].Task)
+		}
+		tasks[i].ID = row.ID
+	}
+}
+
+func readPlan(t *testing.T, tx pgx.Tx, issue string, generation uint64) *StoredPlan {
+	t.Helper()
+	plan, err := NewStore().Plan(context.Background(), tx, issue, generation)
+	if err != nil {
+		t.Fatalf("read the plan of %s at generation %d: %v", issue, generation, err)
+	}
+	return plan
+}
+
+// chainIssue is one member of the tree the chain tests are read over, on the repository every
+// record carries.
+func chainIssue(key, tree, parent string, stands phase.Phase, status string) Issue {
+	issue := Issue{Key: key, Tree: tree, Project: "LEGION", Title: key, Phase: stands, Generation: 1,
+		Status: status, DispatchStatus: status, Rank: key, HandedOver: true,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	if parent != "" {
+		issue.Parent = ParentOf(parent)
+	}
+	return issue
+}
+
+// recordOf is the record of key among members.
+func recordOf(members []Issue, key string) Issue {
+	for _, member := range members {
+		if member.Key == key {
+			return member
+		}
+	}
+	return Issue{}
+}
+
+// inLine says whether key stands in the waiting line.
+func inLine(line []LineEntry, key string) bool {
+	for _, entry := range line {
+		if entry.Issue.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// withPriority is issue with its own Dispatch priority set to priority.
+func withPriority(issue Issue, priority Priority) Issue {
+	issue.Priority = priority
+	return issue
+}
+
+func keysOf(issues []Issue) []string {
+	keys := make([]string, len(issues))
+	for i, issue := range issues {
+		keys[i] = issue.Key
+	}
+	return keys
+}

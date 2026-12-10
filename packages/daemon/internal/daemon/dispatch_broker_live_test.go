@@ -703,14 +703,14 @@ func (r *dispatchBrokerRig) daemonSubject() (string, string) {
 func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, http.RoundTripper) {
 	r.t.Helper()
 	cfg := config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenBroker: true}
-	transport, err := dispatchCredential(context.Background(), cfg, "", "", getenvOf(map[string]string{
+	transport, err := settledDispatch(context.Background(), cfg, "", getenvOf(map[string]string{
 		cipherclient.BrokerURLVar: r.broker.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar: subject,
 	}), quietLogger())
 	if err != nil {
 		r.t.Fatalf("the daemon's boot under dispatch_token_broker: %v", err)
 	}
-	return daemonDispatchClient(cfg, transport, ""), transport
+	return daemonDispatchClient(cfg, transport, "", quietLogger()), transport
 }
 
 // sharedDaemonClient is the daemon's Dispatch client of project P as boot builds it without
@@ -719,11 +719,11 @@ func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, 
 func (r *dispatchBrokerRig) sharedDaemonClient(sharedTokenFile string) *dispatch.HTTPClient {
 	r.t.Helper()
 	cfg := config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenFile: sharedTokenFile}
-	transport, err := dispatchCredential(context.Background(), cfg, r.dispatch.token, "", getenvOf(nil), quietLogger())
+	transport, err := settledDispatch(context.Background(), cfg, r.dispatch.token, getenvOf(nil), quietLogger())
 	if err != nil {
 		r.t.Fatalf("the daemon's boot without dispatch_token_broker: %v", err)
 	}
-	return daemonDispatchClient(cfg, transport, "")
+	return daemonDispatchClient(cfg, transport, "", quietLogger())
 }
 
 // otherProjectDaemonClient is the daemon's client built from the same pieces (cipherclient's
@@ -1355,12 +1355,17 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	onQ := r.daemonCall("PostMessage on "+r.qIssue, false, func() error {
 		return client.PostMessage(ctx, r.qIssue, "The daemon's notice on an issue of another project.")
 	})
-	// The other writes of a daemon that runs a claim on the issue of Q: its status, and its
-	// records with the values daemonScript writes.
-	var writtenOnQ dispatch.Issue
-	statusOnQ := r.daemonCall("SetStatus on "+r.qIssue, false, func() error {
+	// The other writes of a daemon that runs a claim on the issue of Q: its status, at the sequence
+	// of its read of the issue, and its records with the values daemonScript writes.
+	var shownQ, writtenOnQ dispatch.Issue
+	readOfQ := r.daemonCall("IssueRow on "+r.qIssue, true, func() error {
 		var err error
-		writtenOnQ, err = client.SetStatus(ctx, r.qIssue, "in_progress")
+		shownQ, err = client.IssueRow(ctx, r.qIssue)
+		return err
+	})
+	statusOnQ := r.daemonCall("SetStatusAt on "+r.qIssue, false, func() error {
+		var err error
+		writtenOnQ, err = client.SetStatusAt(ctx, shownQ, "in_progress")
 		return err
 	})
 	stepID, step := uuid.NewString(), daemonStep(r.qIssue, time.Now().UTC())
@@ -1376,12 +1381,17 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	holdersOnQ := r.daemonCall("PutRoleHolders on "+r.qIssue, false, func() error {
 		return client.PutRoleHolders(ctx, r.qIssue, []dispatch.RoleHolder{})
 	})
-	// A status on the daemon's own issue of P, and the event logs of both issues, which the
-	// daemon's intake decodes below.
-	var writtenOnP dispatch.Issue
-	statusOnP := r.daemonCall("SetStatus on "+r.pDaemon, false, func() error {
+	// A status on the daemon's own issue of P, at the sequence of its read of the issue, and the
+	// event logs of both issues, which the daemon's intake decodes below.
+	var shownP, writtenOnP dispatch.Issue
+	readOfP := r.daemonCall("IssueRow on "+r.pDaemon, true, func() error {
 		var err error
-		writtenOnP, err = client.SetStatus(ctx, r.pDaemon, "in_progress")
+		shownP, err = client.IssueRow(ctx, r.pDaemon)
+		return err
+	})
+	statusOnP := r.daemonCall("SetStatusAt on "+r.pDaemon, false, func() error {
+		var err error
+		writtenOnP, err = client.SetStatusAt(ctx, shownP, "in_progress")
 		return err
 	})
 	var eventsOfP, eventsOfQ []json.RawMessage
@@ -1431,7 +1441,7 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	}
 
 	report.say("The daemon's client of project %s, with dispatch_token_broker on: its pod identity is the rig's DaemonExchangeAccount, traded at the broker %s; Dispatch is reached through the proxy %s, which DISPATCH_PROOF_ORIGINS names, and %s, which it does not.", rigP, r.broker.URL, r.url, r.outside)
-	report.writes("The setting on", []rigWrite{boot, onP, onQ, statusOnQ, stepOnQ, ratingOnQ, planOnQ, holdersOnQ, statusOnP, readP, readQ, outside}, time.Time{})
+	report.writes("The setting on", []rigWrite{boot, onP, onQ, readOfQ, statusOnQ, stepOnQ, ratingOnQ, planOnQ, holdersOnQ, readOfP, statusOnP, readP, readQ, outside}, time.Time{})
 	report.say("The daemon's intake, for project %s, decodes the status event at sequence %d of %s, the daemon's own issue, as %s.", rigP, writtenOnP.LastSeq, r.pDaemon, decodedFact(factOfP, errOfP))
 	report.say("It decodes each event of %s, an issue of %s, the status event of the daemon's write at sequence %d among them: %s.", r.qIssue, rigQ, writtenOnQ.LastSeq, strings.Join(decodesOfQ, "; "))
 	report.say("`dispatch whoami` in the environment of the role %s, a registered session of an ExchangeRolesAccount pod of %s (%s):", role.session, rigP, whoamiOn.outcome())
@@ -1448,6 +1458,11 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	for _, write := range []rigWrite{onQ, statusOnQ, stepOnQ, ratingOnQ, planOnQ, holdersOnQ, statusOnP} {
 		if write.err != nil || len(write.records) != 1 || write.records[0].Scheme != "DPoP" || write.records[0].Status/100 != 2 {
 			t.Errorf("under the setting the daemon's %s = %s; the proxy recorded %+v; want one request under DPoP, answered 2xx", write.write, write.outcome, write.records)
+		}
+	}
+	for _, read := range []rigWrite{readOfQ, readOfP} {
+		if read.err != nil {
+			t.Errorf("under the setting the daemon's %s = %s, want the issue its status write is fenced on", read.write, read.outcome)
 		}
 	}
 	for _, read := range []rigWrite{readP, readQ} {
@@ -1813,12 +1828,24 @@ func daemonPlan() dispatch.PlanWrite {
 }
 
 // daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its thirteen writes and every read, Whoami among them, on the
+// internal/dispatch's HTTPClient, its fifteen writes and every read, Whoami among them, on the
 // daemon's issue of P. The document UploadArtifact writes is named for the run, as the role
-// scripts' documents are, so each run's upload is a first upload, which names no token. The step
-// record PutStep writes is a fresh one at each run of the script, the first write of its run
-// (daemonStep); PutStepRating rates that same record, a retro's, PutStepExperiment writes its
-// issue's experiment and variant onto it, and PutPlan writes a fresh default plan of the run.
+// scripts' documents are, so each run's upload is a first upload, which names no token.
+// ArtifactToken reads that document's whole-document token by the slug the upload answered, and
+// UploadArtifactOver writes the document again over that token, as the close_wait_publish row
+// writes close-wait.md (outbox_close_wait.go). The step record PutStep writes is a fresh one at
+// each run of the script, the first write of its run (daemonStep); PutStepRating rates that same
+// record, a retro's, PutStepExperiment writes its issue's experiment and variant onto it, and
+// PutPlan writes a fresh default plan of the run. PutProjectController publishes P's controller
+// as the daemon's boot with none registered publishes it, no session at revision 0
+// (TestBrokerDaemonPublishesProjectController); a credential that is no daemon's sends the same
+// clear, whose revision Dispatch ignores. SetAcceptanceStatus is sign_off's acceptance of the
+// issue, retro under a key of its own at the sequence of the read just before it, the script's
+// last write of the issue; retro is no close, so the next run moves the issue's status as this
+// one did. DeliveryRank asks the rank of the issue as the one key starting and waiting for a
+// slot, which writes no row; ListChildren and IssueChildren read the issue's children, which it
+// has none of; IssueResults and IssueResultsAt read the checks of its Verification document,
+// which it has none of either, the second compared with rigCommit alone.
 func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string, refs *daemonRefs, since time.Time) []rigWrite {
 	r.t.Helper()
 	ctx := context.Background()
@@ -1831,32 +1858,48 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	var issue dispatch.Issue
 	readIssue := func() error {
 		var err error
-		issue, err = client.GetIssue(ctx, issueKey)
+		issue, err = client.IssueRow(ctx, issueKey)
 		return err
 	}
 	call("Whoami", true, func() error { _, err := client.Whoami(ctx); return err })
 	call("ListIssues", true, func() error { _, err := client.ListIssues(ctx, rigP, nil); return err })
-	call("GetIssue", true, readIssue)
+	call("ParkedLabelled", true, func() error { _, err := client.ParkedLabelled(ctx, rigP); return err })
+	call("ListChildren", true, func() error { _, err := client.ListChildren(ctx, issueKey); return err })
+	call("DeliveryRank", true, func() error {
+		_, err := client.DeliveryRank(ctx, rigP, nil, []string{issueKey}, nil, []string{issueKey})
+		return err
+	})
+	call("IssueRow", true, readIssue)
+	call("IssueChildren", true, func() error { _, err := client.IssueChildren(ctx, issueKey); return err })
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
 		return err
 	})
-	call("SetStatus", false, func() error { _, err := client.SetStatus(ctx, issueKey, "todo"); return err })
-	call("GetIssue", true, readIssue)
 	call("SetStatusAt", false, func() error { _, err := client.SetStatusAt(ctx, issue, "in_progress"); return err })
-	call("GetIssue", true, readIssue)
+	call("IssueRow", true, readIssue)
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
 	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.") })
-	slug := ""
+	name, slug := "rig-"+run+"-daemon.md", ""
 	call("UploadArtifact", false, func() error {
 		var err error
-		slug, err = client.UploadArtifact(ctx, issueKey, "rig-"+run+"-daemon.md", "# The "+run+" run's daemon document\n")
+		slug, err = client.UploadArtifact(ctx, issueKey, name, "# The "+run+" run's daemon document\n")
 		return err
 	})
 	if refs.document == "" && slug != "" {
 		refs.document = r.artifacts(issueKey)[slug]
 	}
+	var standing dispatch.DocumentToken
+	call("ArtifactToken", true, func() error {
+		var err error
+		standing, err = client.ArtifactToken(ctx, issueKey, slug)
+		return err
+	})
+	call("UploadArtifactOver", false, func() error {
+		_, err := client.UploadArtifactOver(ctx, issueKey, name, "# The "+run+" run's daemon document, written over its token\n", standing.Token)
+		return err
+	})
 	call("PutGatedSteps", false, func() error { return client.PutGatedSteps(ctx, rigP, []string{}) })
+	call("PutProjectController", false, func() error { _, err := client.PutProjectController(ctx, rigP, nil, 0); return err })
 	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}) })
 	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })
 	stepID, step := uuid.NewString(), daemonStep(issueKey, time.Now().UTC())
@@ -1867,6 +1910,13 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("PutPlan", false, func() error { return client.PutPlan(ctx, issueKey, uuid.NewString(), daemonPlan()) })
 	call("ReleaseClaim", false, func() error { return client.ReleaseClaim(ctx, issueKey) })
+	call("IssueRow", true, readIssue)
+	call("SetAcceptanceStatus", false, func() error {
+		_, err := client.SetAcceptanceStatus(ctx, dispatch.AcceptanceWrite{
+			Key: "legion:sign_off:" + issueKey + ":" + uuid.NewString(), Issue: issueKey, Status: "retro", Sequence: issue.LastSeq,
+		})
+		return err
+	})
 	call("Artifacts", true, func() error { _, err := client.Artifacts(ctx, issueKey); return err })
 	call("Ask", true, func() error { _, err := client.Ask(ctx, refs.ask); return err })
 	call("Reviews", true, func() error { _, err := client.Reviews(ctx, refs.document); return err })
@@ -1878,6 +1928,8 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })
 	call("PlanDocument", true, func() error { _, err := client.PlanDocument(ctx, refs.document, 1); return err })
 	call("Handoff", true, func() error { _, err := client.Handoff(ctx, refs.handoff); return err })
+	call("IssueResults", true, func() error { _, err := client.IssueResults(ctx, issueKey); return err })
+	call("IssueResultsAt", true, func() error { _, err := client.IssueResultsAt(ctx, issueKey, rigCommit); return err })
 	return writes
 }
 
@@ -2491,7 +2543,7 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 			earlier, later := sessionTokens[i-1], sessionTokens[i]
 			earlierExpiry := r.tokens[earlier].expiry()
 			if earlierExpiry.IsZero() {
-				continue // the loop below reports a zero expiry
+				continue
 			}
 			halfLife := earlierExpiry.Add(-proxyLifetime / 2)
 			renewed := presented[later][0].At

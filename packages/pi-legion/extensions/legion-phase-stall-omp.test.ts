@@ -322,6 +322,8 @@ const NEXT_PHASE: Partial<Record<LegionPhase, LegionPhase>> = {
 interface StallRecord {
   /** The phase STALL-2 stands in. */
   phase: LegionPhase;
+  /** The phase of the claim's current or latest run, where the record names one. */
+  completionPhase?: LegionPhase;
 }
 
 /**
@@ -647,7 +649,13 @@ async function stallPane(
         // STALL-2's as the stand-in's record holds it now; nothing of this pane asks for the whole
         // project body.
         if (url.pathname === "/legion/v1/issues/STALL-2/record") {
-          const issue = { ...STALL_STATE.issues["STALL-2"], phase: record.phase };
+          const issue = {
+            ...STALL_STATE.issues["STALL-2"],
+            phase: record.phase,
+            ...(record.completionPhase === undefined
+              ? {}
+              : { completionPhase: record.completionPhase }),
+          };
           // A real clock, deliberately: the reader is a real Oh My Pi process, whose own clock
           // decides whether an answer this late is inside any bound it reads with.
           return Bun.sleep(RECORD_ANSWER_MS).then(() => Response.json(issue));
@@ -1524,7 +1532,7 @@ test.skipIf(skip)(
         NEVER,
       ],
       {
-        record: { phase: "testing" },
+        record: { phase: "testing", completionPhase: "implementing" },
         complete: refuseNotCurrentPhase,
         env: QUICK_LIMITS,
         settledWhen: SETTLED_WITH_NO_WAKE,

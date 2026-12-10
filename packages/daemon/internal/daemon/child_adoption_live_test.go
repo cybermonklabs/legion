@@ -152,6 +152,7 @@ func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 		tree: proof.cfg.Project + "-1", filler: proof.cfg.Project + "-2", spare: proof.cfg.Project + "-24", seq: 1,
 	}
 	r.seedTrees()
+	proof.board.approve(childAdoptionGate, 1, 1)
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = childAdoptionGitHub(t)
@@ -205,11 +206,11 @@ func (r *childAdoptionLive) seedTrees() {
 	approved := 1
 	r.write("the live tree and the two other slotted trees", func(tx pgx.Tx) error {
 		for i, key := range trees {
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: key, Project: r.cfg.Project,
 				Title: key, Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: fmt.Sprintf("A%d", i),
 				LastDispatchSeq: r.seq, HandedOver: true,
-			}); err != nil {
+			}, phase.Planning); err != nil {
 				return err
 			}
 		}
@@ -219,13 +220,15 @@ func (r *childAdoptionLive) seedTrees() {
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.tree, ArtifactID: childAdoptionGate, LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
 			return err
 		}
-		for _, audience := range []record.DesignAudience{record.AudienceHolder, record.AudienceArchitect} {
-			if err := r.records.BaselineTold(ctx, tx, r.tree, audience, r.tree, time.Now()); err != nil {
-				return err
-			}
+		if err := r.records.BaselineAgentTold(ctx, tx, r.tree, record.ToldAgent{}, r.tree, time.Now()); err != nil {
+			return err
+		}
+		if err := r.records.BaselineTold(ctx, tx, r.tree, r.tree, time.Now()); err != nil {
+			return err
 		}
 		return nil
 	})
+	r.board.approve(childAdoptionGate, approved, 1)
 	for _, key := range trees {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, key, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", key, err)
@@ -332,8 +335,7 @@ func (r *childAdoptionLive) runsInTheArchitectsTree(key string) {
 	r.note("drove POST /legion/v1/children/rerun of %s by %s's architect: %d %s — %s", key, r.tree, status, failure.Code, failure.Error)
 }
 
-// token is the claim token of the agent named for role on issue, the role's own claim
-// (claim.NewToken), as the daemon spells it.
+// token is the claim token of role on issue, as the daemon spells it.
 func (r *childAdoptionLive) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -885,11 +887,12 @@ func (r *childAdoptionLive) ancestryHeldPastAParkedRootOnItsChain() {
 	ctx := context.Background()
 	r.board.place(q, "backlog", r.tree, true)
 	r.write(fmt.Sprintf("%s, a root of its own parked in backlog", q), func(tx pgx.Tx) error {
-		return r.records.PutIssue(ctx, tx, record.Issue{
+		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: q, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: q, Project: r.cfg.Project,
 			Title: q, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "E",
 			LastDispatchSeq: r.seq, HandedOver: true,
-		})
+		}, phase.Done)
+		return err
 	})
 	r.inTree(q, q)
 	r.note("the Dispatch stand-in shows %s backlog under %s; the daemon records it with no parent and has no event of the re-parent", q, r.tree)
@@ -969,11 +972,12 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesOnceARecordedAncestorLeaves() 
 	tree := r.tree
 	r.board.place(q, "backlog", tree, false)
 	r.write(fmt.Sprintf("%s, a member of the tree of %s parked in backlog", q, tree), func(tx pgx.Tx) error {
-		return r.records.PutIssue(ctx, tx, record.Issue{
+		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: q, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: tree, Project: r.cfg.Project,
 			Title: q, Parent: &tree, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "D",
 			LastDispatchSeq: r.seq,
-		})
+		}, phase.Done)
+		return err
 	})
 	r.inTree(q, tree)
 	r.board.place(p, "backlog", q, false)
@@ -1073,21 +1077,22 @@ func (r *childAdoptionLive) releaseRefuses() {
 	ctx := context.Background()
 	r.board.show(u, "in_progress")
 	r.write(fmt.Sprintf("%s, a second tree holding a free slot, and %s, its child parked in backlog", u, g), func(tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: u, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: u, Project: r.cfg.Project,
 			Title: u, Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B",
 			LastDispatchSeq: r.seq, HandedOver: true,
-		}); err != nil {
+		}, phase.Planning); err != nil {
 			return err
 		}
 		if err := r.admit(ctx, tx, u); err != nil {
 			return err
 		}
-		return r.records.PutIssue(ctx, tx, record.Issue{
+		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: g, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: u, Project: r.cfg.Project,
 			Title: g, Parent: &u, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "C",
 			LastDispatchSeq: r.seq,
-		})
+		}, phase.Done)
+		return err
 	})
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, u, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", u, err)

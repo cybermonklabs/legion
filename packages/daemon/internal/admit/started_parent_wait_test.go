@@ -39,6 +39,12 @@ const spMergeLine = "`children merged: full test round`"
 // does (intake.ApplyFact).
 func spPass(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
+	spPassBeforeRank(t, pool, admission)
+	drainRank(t, pool, admission)
+}
+
+func spPassBeforeRank(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		if _, _, err := admission.promote(ctx, tx); err != nil {
@@ -114,20 +120,6 @@ func spSeedPhase(t *testing.T, pool *pgxpool.Pool, row record.PhaseRow) {
 	})
 }
 
-// spPhaseRow is role's phases row of key as the record holds it.
-func spPhaseRow(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) record.PhaseRow {
-	t.Helper()
-	var row record.PhaseRow
-	inTx(t, pool, func(tx pgx.Tx) {
-		rows, err := record.NewStore().Phases(context.Background(), tx, key)
-		if err != nil {
-			t.Fatalf("read the phases rows of %s: %v", key, err)
-		}
-		row = record.PhaseRowOf(rows, role)
-	})
-	return row
-}
-
 // spNotices is every awaiting-children notice queued for key, in outbox order.
 func spNotices(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 	t.Helper()
@@ -190,6 +182,7 @@ func spEntry(line []record.LineEntry, key string) *record.LineEntry {
 // of the wait, its architect is told once, and no children-first notice is sent, since a started
 // parent's children are no children-first wait.
 func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
+	t.Parallel()
 	t.Run("a parent in accepting holds accepting", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
@@ -232,11 +225,12 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 		spSeedParent(t, pool, spParent, phase.Testing, false, nil)
 		seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
 		// The retry of a held testing whose worker's start waits for the slot the parent no
-		// longer holds: the retry writes its own task on the phases row as the task the tester was
-		// given for entry 2 in generation 1 (workflow's restart), and its start carries it.
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: "tester", Entry: 2,
-			EntryTask: "Continue LEGION-300. Issue: LEGION-300. Phase: testing.", EntryRaisedAt: fixedNow.Add(-time.Hour),
-			Given: record.GivenTask{Task: retried, Entry: 2, Generation: 1}})
+		// longer holds: the retry writes its own task on the tester's run as the task the tester
+		// was given for entry 2 in generation 1 (workflow's restart, record.Store.GiveRunTask), and
+		// its start carries it.
+		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: "tester"})
+		seedEntryRun(t, pool, spParent, claim.RoleTester, record.RunEntry{Entry: 2,
+			Task: "Continue LEGION-300. Issue: LEGION-300. Phase: testing.", Given: retried}, fixedNow.Add(-time.Hour))
 		inTx(t, pool, func(tx pgx.Tx) {
 			if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), spParent, record.SuperviseRequest{Op: "start",
 				Tree: spParent, Role: claim.RoleTester, Task: retried, Generation: 1, Phase: phase.Testing, Entry: 2, ResendEntry: true}, fixedNow); err != nil {
@@ -249,7 +243,7 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 
 		got := issue(t, pool, spParent)
 		if got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || got.ChildrenWait.Start != phase.Testing || got.ChildrenWait.Task != retried {
-			t.Fatalf("the parent = phase %s, held start %+v; want awaiting_children holding testing with the task the phases row keeps as given for entry 2", got.Phase,
+			t.Fatalf("the parent = phase %s, held start %+v; want awaiting_children holding testing with the task the tester's run keeps as given for entry 2", got.Phase,
 				got.ChildrenWait)
 		}
 		if !strings.Contains(got.ChildrenWait.Reason, "its start of testing was written and had not reached the tester") {
@@ -275,8 +269,7 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 		const given = "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
 		spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 		seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 3,
-			EntryTask: given, EntryRaisedAt: fixedNow.Add(-time.Hour)})
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
 		seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
 		spPass(t, pool, admission)
@@ -297,27 +290,51 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 			t.Fatalf("starts of %s = %+v, want none", spParent, starts)
 		}
 		// The stopped worker's task of the phase goes with it, bounded by the entry the phase stood
-		// on, so the return's own start is never taken. The retirement names the claim the
-		// phase-ended message names, read once when the move was written: a row that named none
-		// would reach whichever agent works the role's step when it runs.
-		if ended[0].Claim == "" {
-			t.Fatalf("the phase-ended message %+v names no claim, want the stopped worker's", ended[0])
-		}
+		// on, so the return's own start is never taken.
 		retired := spRetired(t, pool, spParent)
-		if want := []record.SuperviseRequest{{Op: "retire_task", Tree: spParent, Role: claim.RoleImplementer, Claim: ended[0].Claim, Generation: 1,
+		if want := []record.SuperviseRequest{{Op: "retire_task", Tree: spParent, Role: claim.RoleImplementer, Generation: 1,
 			Phase: phase.Implementing, Entry: 3}}; !reflect.DeepEqual(retired, want) {
 			t.Fatalf("task retirements = %+v, want %+v", retired, want)
 		}
 		var held []record.HeldIssue
 		inTx(t, pool, func(tx pgx.Tx) {
-			var err error
-			if held, _, _, err = admission.tickRows(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) }); err != nil {
+			reading, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) })
+			if err != nil {
 				t.Fatalf("read what is held: %v", err)
 			}
+			held = reading.held
 		})
 		want := record.HeldIssue{Issue: spParent, Reason: record.HeldAwaitingChildren, HeldBy: []string{spChild}}
 		if !slices.ContainsFunc(held, func(row record.HeldIssue) bool { return reflect.DeepEqual(row, want) }) {
 			t.Fatalf("the held list = %+v, want %+v: the held word names the open children", held, want)
+		}
+	})
+
+	// The worker of the implementer's step is the agent of a key, `…-tester`, whose claim the
+	// implementer's open run names on the step: the stopped phase's task retires from that claim,
+	// which the retirement names since it is not the implementer's own token. A retirement naming
+	// none would reach the implementer's own claim, which holds no task of the phase.
+	t.Run("a keyed agent mid-phase has its task retired from its own claim", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		keyed := roleToken(t, spParent, claim.RoleTester)
+		spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
+		seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
+		seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 3,
+			Task: "Continue LEGION-300. Issue: LEGION-300. Phase: implementing."}, fixedNow.Add(-time.Hour))
+		tag, err := pool.Exec(t.Context(), `update step_starts set claim = $1
+			where issue = $2 and run = 'open' and role = 'implementer'`, string(keyed), spParent)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("name the keyed agent on the implementer's open run: %d rows, %v; want one", tag.RowsAffected(), err)
+		}
+		seedMirrorChild(t, pool, spChild, "backlog", spParent)
+
+		spPass(t, pool, admission)
+
+		retired := spRetired(t, pool, spParent)
+		if want := []record.SuperviseRequest{{Op: "retire_task", Tree: spParent, Role: claim.RoleImplementer, Claim: keyed, Generation: 1,
+			Phase: phase.Implementing, Entry: 3}}; !reflect.DeepEqual(retired, want) {
+			t.Fatalf("task retirements = %+v, want %+v: the retirement names the claim that works the step", retired, want)
 		}
 	})
 }
@@ -326,6 +343,7 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 // whose pull request has merged, a queued root whose tree has still to be opened, one held (its
 // release is the retry's to read), and one in retro or merging, past its acceptance.
 func TestTheAdmissionPassLeavesTheseParentsWhereTheyStand(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		at      phase.Phase
@@ -376,12 +394,12 @@ func TestTheAdmissionPassLeavesTheseParentsWhereTheyStand(t *testing.T) {
 // A second pass over a parent the first one moved writes nothing again: the held start, the
 // architect's notice and the worker's message are each the first pass's alone.
 func TestASecondPassOverAMovedParentSendsNothingAgain(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
-	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 3,
-		EntryTask: "implement it", EntryRaisedAt: fixedNow.Add(-time.Hour)})
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, "implement it", fixedNow.Add(-time.Hour))
 	seedMirrorChild(t, pool, spChild, "todo", spParent)
 
 	spPass(t, pool, admission)
@@ -410,6 +428,7 @@ func TestASecondPassOverAMovedParentSendsNothingAgain(t *testing.T) {
 // slot, so with the cap full its start waits in the line among the issues whose work came back.
 // The seeded wait records no children (record.ChildrenWait.Children), so no task names one.
 func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
+	t.Parallel()
 	const reason = "the tester completed testing, while these Dispatch children of LEGION-300 were open: LEGION-301 (todo)"
 	for _, tc := range []struct {
 		held phase.Phase
@@ -429,9 +448,12 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 			waited := spWaiting(t, pool, spParent, tc.held, heldTask, reason, nil)
 			seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
 			seedMirrorChild(t, pool, spChild, "done", spParent)
-			role := phase.RoleFor(tc.to)
-			spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: role, Claim: "worker", Entry: 2, EntryTask: "before the wait",
-				EntryRaisedAt: waited.Add(-time.Hour), HandoffCommit: "before", Summary: "before", Pass: 3, Rounds: 1})
+			role := record.TodaysRole(tc.to)
+			spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: role, Claim: "worker", HandoffCommit: "before", Summary: "before"})
+			// The counts of returns behind the parent, on its task, where the workflow keeps them for
+			// an issue with plan rows (record.Store.ReturnCounts).
+			pwSeedCounts(t, pool, spParent, record.ReturnCounts{Pass: 3, Rounds: 1})
+			seedEntryRun(t, pool, spParent, role, record.RunEntry{Entry: 2, Task: "before the wait"}, waited.Add(-time.Hour))
 
 			spPass(t, pool, admission)
 
@@ -457,10 +479,13 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 				}
 				pnBaseMergeTimes(t, "the tester's task", work, 1)
 			}
-			row := spPhaseRow(t, pool, spParent, role)
-			if row.Entry != 3 || row.EntryTask != work || !row.EntryMovedBack || row.EntryFrom != phase.AwaitingChildren ||
-				row.HandoffCommit != "" || row.Summary != "" || row.Pass != 3 || row.Rounds != 1 {
-				t.Fatalf("the %s's phases row = %+v, want entry 3 raised on this task and marked a move back out of awaiting_children, the handoff cleared, pass 3 and round 1 as they were", role, row)
+			row, run := phaseRow(t, pool, spParent, role), entryRun(t, pool, spParent, role)
+			if run.Entry.Entry != 3 || run.Entry.Task != work || !run.Entry.MovedBack || run.Entry.From != phase.AwaitingChildren ||
+				row.HandoffCommit != "" || row.Summary != "" {
+				t.Fatalf("the %s's run = %+v and phases row = %+v, want entry 3 raised on this task and marked a move back out of awaiting_children, the handoff cleared", role, run.Entry, row)
+			}
+			if counts := pwCounts(t, pool, spParent); counts.Pass != 3 || counts.Rounds != 1 || len(counts.BackwardMoves) != 0 {
+				t.Fatalf("the task's counts after the return = %+v, want pass 3 and round 1 as they were, no move back counted", counts)
 			}
 			entry := spEntry(spLine(t, pool), spParent)
 			if entry == nil || entry.Kind != record.LineReturning || entry.Part != record.PartReturned {
@@ -480,6 +505,7 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 // no worker starts, so its architect is told once, under the wait's own notice kind, that the issue
 // waits on its sign_off; the notice that moved the issue into accepting was replaced by the wait's.
 func TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld(t *testing.T) {
+	t.Parallel()
 	t.Run("a held testing starts its tester", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
@@ -535,6 +561,7 @@ func TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld(t *testing.T) {
 // row is written at the return. Two parents whose waits end in two passes stand in the order the
 // waits ended, whatever their keys.
 func TestABlockedByLinkHoldsAReturnedParentByTheMomentItsWaitEnded(t *testing.T) {
+	t.Parallel()
 	const (
 		blocker    = "LEGION-900"
 		early      = "LEGION-360"
@@ -591,6 +618,7 @@ func TestABlockedByLinkHoldsAReturnedParentByTheMomentItsWaitEnded(t *testing.T)
 // child by its Dispatch status), so the grandparent comes back only after the child has come back
 // and closed.
 func TestAGrandparentComesBackAfterItsChildHasComeBackAndClosed(t *testing.T) {
+	t.Parallel()
 	const (
 		grandparent = "LEGION-370"
 		parent      = "LEGION-371"
@@ -603,8 +631,8 @@ func TestAGrandparentComesBackAfterItsChildHasComeBackAndClosed(t *testing.T) {
 		Project: testProject, Title: parent, Tree: grandparent, Parent: record.ParentOf(grandparent), Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", Rank: parent})
 	for _, key := range []string{grandparent, parent} {
-		spSeedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implementer", Entry: 1,
-			EntryTask: "Continue " + key + ". Issue: " + key + ". Phase: implementing.", EntryRaisedAt: fixedNow.Add(-time.Hour)})
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implementer"}, 1,
+			"Continue "+key+". Issue: "+key+". Phase: implementing.", fixedNow.Add(-time.Hour))
 	}
 	seedMirrorChild(t, pool, parent, "in_progress", grandparent)
 	seedMirrorChild(t, pool, grandchild, "todo", parent)
@@ -639,6 +667,7 @@ func TestAGrandparentComesBackAfterItsChildHasComeBackAndClosed(t *testing.T) {
 // in the line, among the issues whose work came back and so ahead of a root whose first phase has
 // never started, and the first slot that comes free is the parent's.
 func TestAReturnedParentWaitsForASlotAheadOfWorkThatNeverStarted(t *testing.T) {
+	t.Parallel()
 	const unstarted = "LEGION-395"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)

@@ -30,6 +30,7 @@ func TestEachPhaseShowsItsOwnDispatchStatus(t *testing.T) {
 		phase.Accepting:        "needs_review",
 		phase.Retro:            "retro",
 		phase.Merging:          "retro",
+		phase.Verifying:        "testing",
 		phase.Done:             "done",
 		phase.Held:             "",
 	}
@@ -72,8 +73,8 @@ func TestATransitionWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-		Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 1, ApprovedVersion: new(1)})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -87,10 +88,10 @@ func TestATransitionWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	}
 	assertQueuedStatusWrites(t, pool)
 
-	// The promotion the slot brings, as admission makes it: the child stands in planning with
-	// in_progress written. From here the transitions are the workflow's own again.
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-		Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "V"})
+	// The promotion the slot brings, as admission makes it: the child stands in planning (seedAt)
+	// with in_progress written. From here the transitions are the workflow's own again.
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Planning)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RolePlanner, Claim: "planner-claim"})
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-209", Role: claim.RolePlanner, Claim: "planner-claim",
 		Summary: "the plan", HandoffRecord: "plan", HandoffVersion: 1})

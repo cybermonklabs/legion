@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
+import { whatScrolls, whereTheReaderIs } from "../features/doc/readers-place";
 import { FOOT_TOP_EVENT } from "../hooks/useFootInset";
 import { readLayout, type StoredColumns, writeLayout } from "./table-storage";
 
@@ -415,9 +416,12 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       // scrolled past the table - a window resize, the page growing - took the scroll for room, and
       // the browser's scroll anchoring then kept the pager where it was, so each measure grew the
       // box by the last one's growth, without end (the Priorities page's fault lists at 1600x1000,
-      // scrolled to its end before the resize).
+      // scrolled to its end before the resize). The scroll offset is read through
+      // `readers-place.ts`, against whatever scrolls the pager, or the box where there is none.
+      const pager = pagerRef.current;
       const foot =
-        (pagerRef.current?.getBoundingClientRect().bottom ?? bounds.bottom) + window.scrollY;
+        (pager?.getBoundingClientRect().bottom ?? bounds.bottom) +
+        whereTheReaderIs(whatScrolls(pager ?? box));
       const padding = (element: Element | null) =>
         element === null ? 0 : Number.parseFloat(getComputedStyle(element).paddingBottom) || 0;
       const slack =

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -13,9 +14,9 @@ import (
 // stepReportRefusal), before the fact's lock, and a record can be written between that read and
 // the fact. The fact judges the rule again on the record its own transaction reads: on `planner
 // reviewer`, a reviewer's pass or fail built while the issue had no record, applied once pull
-// request #42 is recorded open, is refused VERDICT_ROLE_FORBIDDEN naming that pull request. The
-// refusal leaves the fact unspent, the issue at its review step and the reviewer's row with no
-// completion, so the review on GitHub decides the step (settleRound).
+// request #42 is recorded open, is refused VERDICT_ROLE_FORBIDDEN naming the issue and that pull
+// request. The refusal leaves the fact unspent, the issue at its review step and the reviewer's row
+// with no completion, so the review on GitHub decides the step (settleRound).
 //
 // The control: a verdict taken on the route's read alone moves the issue out of reviewing, the
 // pass into the retro with no review on GitHub. The same reports with no record written are taken
@@ -25,14 +26,13 @@ func TestAReviewersVerdictIsJudgedOnThePullRequestItsFactReads(t *testing.T) {
 	for _, verdict := range []string{"pass", "fail"} {
 		t.Run(verdict, func(t *testing.T) {
 			t.Parallel()
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := rootWithNoPullRequest(t, pool, "planner", "reviewer")
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
+			pool, engine, root := featureNoPRTask(t, "planner", "reviewer")
+			mustTake(t, "the planner's report", featureReport(t, pool, engine, "planned", root.Key, "a", claim.RolePlanner, 1, "", stepHead))
 			assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(2))
 
-			report := reviewersVerdict(t, pool, engine, root.Key, verdict)
+			run := featureRun(t, pool, engine, root.Key, "a", 2)
+			report := intake.HandoffComplete{Issue: root.Key, Task: "a", Generation: run.Ref.Generation(), Role: claim.RoleReviewer, Claim: run.Claim,
+				Entry: run.Entry.Entry, Summary: "The plan names no rollback.", Commit: stepHead, Verdict: verdict, HandoffRecord: "review-1", HandoffVersion: 1}
 			putPullRequest(t, pool, root.Key, record.PullRequestOpen)
 			before := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
 			result := applyFacts(t, pool, engine)("reviewer-"+verdict, report)

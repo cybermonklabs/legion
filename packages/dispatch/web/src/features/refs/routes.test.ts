@@ -1,33 +1,37 @@
 import { expect, test } from "bun:test";
 
 import { artifactVersionPath } from "../../api/client";
+import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { agentsAddress } from "../agents/agent-search";
+import {
+  buildAgentLivePath,
+  buildIssuePath,
+  buildProjectPath,
+  issueTabForRoute,
+  parseAgentLivePath,
+  parseIssuePath,
+  parseProjectPath,
+  routeFillsViewport,
+  routeHasMargin,
+  routeIsInbox,
+  routeProjectOf,
+} from "./page-routes";
 import type { DispatchReferenceRoute, PagedReferenceRoute } from "./routes";
 import {
   buildDispatchReference,
-  buildInboxPath,
-  buildIssuePath,
   buildMachinePath,
-  buildProjectPath,
   buildReferencePath,
   documentItemPath,
   documentRoute,
-  issueTabForRoute,
   itemRoute,
   nodeRouteFromHref,
   parseAgentArtifactPath,
   parseDispatchReference,
-  parseInboxSearch,
-  parseIssuePath,
   parseMachinePath,
   parseNodeReference,
-  parseProjectPath,
   pictureReference,
   referenceHref,
   referenceRouteFromHref,
-  routeHasMargin,
-  routeIsInbox,
-  routeProjectOf,
   shortForm,
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
@@ -46,6 +50,46 @@ function paged(route: DispatchReferenceRoute): PagedReferenceRoute {
   }
   return route;
 }
+
+test("the live workspace address round-trips both sessions and encodes each id", () => {
+  const route = { left: "omp:a+b", right: "claude:b+c" };
+  const path = buildAgentLivePath(route);
+  expect(path).toBe("/agents/omp%3Aa%2Bb/live?beside=claude%3Ab%2Bc");
+  const url = new URL(path, "https://dispatch.test");
+  expect(parseAgentLivePath(url.pathname, url.search)).toEqual(route);
+  expect(parseAgentLivePath(AGENT_WORKSPACE_PATH)).toEqual({ left: null, right: null });
+  expect(routeFillsViewport(AGENT_WORKSPACE_PATH)).toBe(true);
+  expect(routeFillsViewport("/agents")).toBe(false);
+});
+
+test("the live workspace ignores invalid, repeated, and duplicate beside sessions", () => {
+  for (const search of [
+    "?beside=",
+    "?beside=a%2Fb",
+    "?beside=planner",
+    "?beside=a&beside=b",
+    "?beside=a+b",
+  ]) {
+    expect(parseAgentLivePath("/agents/planner/live", search)).toEqual({
+      left: "planner",
+      right: null,
+    });
+  }
+  expect(buildAgentLivePath({ left: "planner", right: "planner" })).toBe("/agents/planner/live");
+  expect(parseAgentLivePath("/agents/planner/artifacts/a", "?beside=reviewer")).toBeUndefined();
+});
+
+test("an invalid left session stays a live address with no valid pane assignment", () => {
+  for (const invalid of ["bad%20id", "bad%2Fid", "bad%00id"]) {
+    const path = `/agents/${invalid}/live`;
+    expect(routeFillsViewport(path)).toBe(true);
+    expect(parseAgentLivePath(path, "?beside=reviewer")).toEqual({
+      invalid: expect.any(String),
+      left: null,
+      right: null,
+    });
+  }
+});
 
 test("artifact references normalize to the plural browser route", () => {
   const route = parseDispatchReference("dispatch://CORE-1/artifact/design@v3");
@@ -716,24 +760,101 @@ test("the conversation, read as `log` and `conversation` alike, is written as it
   expect(buildDispatchReference({ key: "CORE-1", kind: "conversation" })).toBe("dispatch://CORE-1");
 });
 
-// The Decisions tab is a view of the issue's decisions.md: its page is the tab's own route, and
-// the reference it names, as every reader of a dashboard URL reads it, is that document.
-test("the decisions tab owns its path and names the issue's decisions.md", () => {
+// The Decisions tab reads the issue's decision nodes: its page is the tab's own route, and the
+// reference `dispatch://CORE-1/decisions` reads as that page, whatever its fragment. As every tab,
+// it is written as the issue it is a view of. No reader names a decisions document.
+test("the decisions tab owns its path and its reference names the issue's Decisions page", () => {
   const route = { key: "CORE-1", kind: "decisions" as const };
-  const document = { key: "CORE-1", kind: "artifact" as const, slug: "decisions-md" };
 
   expect(parseIssuePath("/issues/CORE-1/decisions")).toEqual(route);
   expect(buildIssuePath(route)).toBe(browserPath("issues/CORE-1/decisions"));
   expect(issueTabForRoute(route, undefined)).toBe("decisions");
-  expect(buildDispatchReference(route)).toBe("dispatch://CORE-1/artifact/decisions-md");
+  expect(buildDispatchReference(route)).toBe("dispatch://CORE-1");
+  expect(parseDispatchReference("dispatch://CORE-1/decisions")).toEqual(route);
+  expect(buildReferencePath(route)).toBe(browserPath("issues/CORE-1/decisions"));
   expect(shortForm(route)).toBe("CORE-1 decisions");
   for (const read of [referenceRouteFromHref, nodeRouteFromHref]) {
     expect(
       read("https://dispatch.test/issues/CORE-1/decisions", ["https://dispatch.test"])
-    ).toEqual(document);
+    ).toEqual(route);
     expect(
       read("https://dispatch.test/issues/CORE-1/decisions#b-x", ["https://dispatch.test"])
-    ).toEqual(document);
+    ).toEqual(route);
+  }
+});
+
+// A handoff's page address: both pages read it, the new page to open its entry in the history
+// and today's to open its card on the Conversation tab. Its id is any one decoded segment, as an
+// ask's, a comment's and a message's is, so an id that names no handoff of the issue opens the
+// issue's page, which says so; a segment that holds no one decoded id gives no route (below). The
+// route names it `handoffId`, not `id`, so no reader of an item's route (`ItemRoute`) takes it
+// for an ask, a comment or a message.
+const HANDOFF_ID = "0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5b";
+
+test("a handoff address is read and written back", () => {
+  const route = { handoffId: HANDOFF_ID, key: "CORE-1", kind: "handoff" as const };
+  const path = `/issues/CORE-1/handoffs/${HANDOFF_ID}`;
+
+  expect(parseIssuePath(path)).toEqual(route);
+  expect(buildIssuePath(route)).toBe(browserPath(path));
+  expect(parseIssuePath(buildIssuePath(route))).toEqual(route);
+  // The id as the server writes it, whichever case the address spells it in.
+  expect(parseIssuePath(`/issues/CORE-1/handoffs/${HANDOFF_ID.toUpperCase()}`)).toEqual(route);
+  expect(parseIssuePath(`/issues/CORE-1/handoffs/${encodeURIComponent(HANDOFF_ID)}`)).toEqual(
+    route
+  );
+  // Today's page opens it on the Conversation tab, at that handoff's card.
+  expect(issueTabForRoute(route, undefined)).toBe("conversation");
+  // Its page is the issue's, as every tab's is.
+  expect(buildDispatchReference(route)).toBe("dispatch://CORE-1");
+  expect(shortForm(route)).toBe("CORE-1 handoff");
+});
+
+// The ids that give no route: a segment that does not decode, one that decodes to a control
+// character, an empty one, two segments, and the address's word in the singular.
+test("a handoff address that holds no one decoded segment reads as no route", () => {
+  for (const id of ["%E0%A4%A", "%00", `${HANDOFF_ID}/fields`, ""]) {
+    expect(parseIssuePath(`/issues/CORE-1/handoffs/${id}`), id).toBeUndefined();
+  }
+  expect(parseIssuePath(`/issues/CORE-1/handoff/${HANDOFF_ID}`)).toBeUndefined();
+});
+
+// An id that is not in a handoff's form, mistyped or cut short, is still the handoff's address:
+// the page opens, and says that the issue holds no such handoff (R3). Each id is lower-cased, as a
+// handoff's id is written, so a UUID in upper case names its handoff.
+test("a handoff address whose id is not a UUID reads as the handoff route with that id", () => {
+  for (const id of [
+    "handoff-1",
+    "not-a-uuid",
+    `${HANDOFF_ID}0`,
+    HANDOFF_ID.replaceAll("-", ""),
+    `{${HANDOFF_ID}}`,
+    HANDOFF_ID.slice(0, 8),
+  ]) {
+    const route = { handoffId: id, key: "CORE-1", kind: "handoff" as const };
+    expect(parseIssuePath(`/issues/CORE-1/handoffs/${id}`), id).toEqual(route);
+    expect(parseIssuePath(buildIssuePath(route)), id).toEqual(route);
+  }
+  expect(parseIssuePath(`/issues/CORE-1/handoffs/${HANDOFF_ID.toUpperCase()}`)).toEqual({
+    handoffId: HANDOFF_ID,
+    key: "CORE-1",
+    kind: "handoff",
+  });
+});
+
+test("a handoff address names nothing in text", () => {
+  // The server's `text` reads no handoff, by its page or by a reference, so neither cites one
+  // here: a link to it in a body is a link, and no reference.
+  expect(parseDispatchReference(`dispatch://CORE-1/handoff/${HANDOFF_ID}`)).toBeUndefined();
+  expect(parseDispatchReference(`dispatch://CORE-1/handoffs/${HANDOFF_ID}`)).toBeUndefined();
+  for (const read of [referenceRouteFromHref, nodeRouteFromHref]) {
+    for (const fragment of ["", "#b-x"]) {
+      expect(
+        read(`https://dispatch.test/issues/CORE-1/handoffs/${HANDOFF_ID}${fragment}`, [
+          "https://dispatch.test",
+        ])
+      ).toBeUndefined();
+    }
   }
 });
 
@@ -1031,148 +1152,6 @@ test("a dashed key is never a project route and a bare project is never an issue
   expect(parseProjectPath("/projects/CORE-1")).toBeUndefined();
   expect(parseIssuePath("/issues/CORE")).toBeUndefined();
   expect(parseDispatchReference("dispatch://CORE")).toBeUndefined();
-});
-
-test("inbox agent filters round-trip through the query string and ignore unknown sections", () => {
-  expect(buildInboxPath()).toBe("/");
-  expect(buildInboxPath({ agent: "s 1", section: "needs-you" })).toBe(
-    "/?agent=s+1&section=needs-you"
-  );
-  expect(parseInboxSearch("?agent=s+1&section=needs-you")).toEqual({
-    agent: "s 1",
-    section: "needs-you",
-  });
-  expect(parseInboxSearch("?agent=&section=later")).toEqual({});
-});
-
-test("inbox assignee filters round-trip as repeated query parameters, after the other filters", () => {
-  const route = { assignees: ["ana@example.com", "bo@example.com", "unassigned"] };
-  const path = buildInboxPath(route);
-  expect(path).toBe("/?assignee=ana%40example.com&assignee=bo%40example.com&assignee=unassigned");
-  expect(parseInboxSearch(path.slice(1))).toEqual(route);
-  expect(buildInboxPath({ agent: "s1", assignees: ["unassigned"], section: "needs-you" })).toBe(
-    "/?agent=s1&section=needs-you&assignee=unassigned"
-  );
-  expect(parseInboxSearch("?agent=s1&section=needs-you&assignee=unassigned")).toEqual({
-    agent: "s1",
-    assignees: ["unassigned"],
-    section: "needs-you",
-  });
-});
-
-// `everyone` is how the cleared filter survives a reload: an absent `assignee` is the default,
-// the reader's own work, so clearing the filter has to be written down.
-test("the cleared inbox filter is `assignee=everyone` and an empty one leaves the field absent", () => {
-  expect(buildInboxPath({ assignees: [] })).toBe("/?assignee=everyone");
-  expect(parseInboxSearch("?assignee=everyone")).toEqual({ assignees: [] });
-  expect(parseInboxSearch("?assignee=everyone&assignee=+")).toEqual({ assignees: [] });
-  expect(parseInboxSearch("?assignee=everyone&assignee=ana%40example.com")).toEqual({
-    assignees: ["ana@example.com"],
-  });
-  expect(parseInboxSearch("?assignee=")).toEqual({});
-  expect(parseInboxSearch("?view=mine&section=needs-you")).toEqual({ section: "needs-you" });
-});
-
-test("inbox assignees fold case and spaces, drop duplicates, keep order, and keep unknowns", () => {
-  expect(parseInboxSearch("?assignee=+Ana%40Example.com+&assignee=ana%40example.com")).toEqual({
-    assignees: ["ana@example.com"],
-  });
-  expect(
-    parseInboxSearch(
-      "?assignee=bo%40example.com&assignee=ana%40example.com&assignee=bo%40example.com"
-    )
-  ).toEqual({ assignees: ["bo@example.com", "ana@example.com"] });
-  // Nothing refuses an email the page does not list: the split is client-side, so it just
-  // matches no row.
-  expect(parseInboxSearch("?assignee=Nobody%40Example.com")).toEqual({
-    assignees: ["nobody@example.com"],
-  });
-});
-
-// The selected ask rides in the address beside the filters, so a filter change keeps the reader's
-// selection and a link carries it.
-test("the inbox's selected item round-trips beside the filters and is absent when empty", () => {
-  expect(buildInboxPath({ item: "ask-1" })).toBe("/?item=ask-1");
-  expect(parseInboxSearch("?item=ask-1")).toEqual({ item: "ask-1" });
-  expect(buildInboxPath({ assignees: ["ana@example.com"], item: "ask 2" })).toBe(
-    "/?item=ask+2&assignee=ana%40example.com"
-  );
-  expect(parseInboxSearch("?item=ask+2&assignee=ana%40example.com")).toEqual({
-    assignees: ["ana@example.com"],
-    item: "ask 2",
-  });
-  expect(buildInboxPath({ agent: "s1", item: "ask-3", section: "needs-you" })).toBe(
-    "/?agent=s1&item=ask-3&section=needs-you"
-  );
-  expect(parseInboxSearch("?agent=s1&item=+ask-3+&section=needs-you")).toEqual({
-    agent: "s1",
-    item: "ask-3",
-    section: "needs-you",
-  });
-  expect(parseInboxSearch("?item=")).toEqual({});
-  expect(parseInboxSearch("?item=+")).toEqual({});
-  expect(buildInboxPath({ assignees: [], item: undefined })).toBe("/?assignee=everyone");
-});
-
-// A thread row is named in the address the same way the list names it, so `?item=` carries a
-// reply and an agent message as well as an ask.
-test("the inbox's selected item carries a thread as well as an ask", () => {
-  expect(buildInboxPath({ item: "reply:thread-1" })).toBe("/?item=reply%3Athread-1");
-  expect(parseInboxSearch("?item=reply%3Athread-1")).toEqual({ item: "reply:thread-1" });
-  expect(parseInboxSearch("?item=agent%3Amessage-1")).toEqual({ item: "agent:message-1" });
-});
-
-// Every one of these is absent while it holds its default, so the Inbox as it opens is `/`.
-test("the inbox's view and filters round-trip and leave their defaults out of the address", () => {
-  const route = {
-    filters: { priority: ["P0", "none"], type: ["reply", "agent"] },
-    group: "waiting-on",
-    sort: "urgency",
-    show: "dismissed",
-  } as const;
-  const path = buildInboxPath(route);
-  expect(path).toBe(
-    "/?show=dismissed&sort=urgency&group=waiting-on&priority=P0%2Cnone&type=reply%2Cagent"
-  );
-  expect(parseInboxSearch(path.slice(1))).toEqual(route);
-
-  expect(buildInboxPath({ group: "priority", sort: "newest" })).toBe("/");
-  expect(parseInboxSearch("?sort=newest&group=priority")).toEqual({});
-  expect(buildInboxPath({ filters: { urgency: [] } })).toBe("/");
-
-  expect(buildInboxPath({ filters: { project: ["CORE", "OPS"], urgency: ["blocking"] } })).toBe(
-    "/?urgency=blocking&project=CORE%2COPS"
-  );
-  expect(parseInboxSearch("?urgency=blocking&project=CORE,OPS")).toEqual({
-    filters: { project: ["CORE", "OPS"], urgency: ["blocking"] },
-  });
-});
-
-// A word this build does not know is dropped rather than refused: an older link still opens.
-test("the inbox drops filter values, sorts and groupings it does not know", () => {
-  expect(parseInboxSearch("?sort=sideways&group=colour&show=everything")).toEqual({});
-  expect(parseInboxSearch("?priority=P9&urgency=mild&type=rumour")).toEqual({});
-  expect(parseInboxSearch("?priority=P0,,P0,P1")).toEqual({ filters: { priority: ["P0", "P1"] } });
-  // A project key is the workspace's own word, so only an empty one is dropped.
-  expect(parseInboxSearch("?project=+,CORE")).toEqual({ filters: { project: ["CORE"] } });
-});
-
-// The Inbox's search text rides in the address like its other filters: `usePaneSelection`
-// rebuilds the whole query string on every selection change, so anything not in the route is
-// lost on the next `j`.
-test("the inbox's search text round-trips in the address and is absent when empty", () => {
-  expect(buildInboxPath({ q: "two words" })).toBe("/?q=two+words");
-  expect(parseInboxSearch("?q=two+words")).toEqual({ q: "two words" });
-  expect(parseInboxSearch("?q=")).toEqual({});
-  // Nothing trims it: a reader mid-word has a trailing space, and it is part of what they typed.
-  expect(parseInboxSearch("?q=two+")).toEqual({ q: "two " });
-  const route = {
-    agent: "s1",
-    assignees: ["ana@example.com"],
-    item: "ask-3",
-    q: "two words",
-  };
-  expect(parseInboxSearch(buildInboxPath(route).slice(1))).toEqual(route);
 });
 
 // The shell reserves its right gutter from this, and `features/margin/Margin.tsx` renders from

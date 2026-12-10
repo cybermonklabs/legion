@@ -31,6 +31,7 @@ type layerRefusal struct {
 // the request that layer refuses, and the code answered is held to that operation's list in the
 // document.
 func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	_, document := readOpenAPI(t, apiV2)
 	asPerson := func(request *http.Request) *http.Request {
@@ -117,6 +118,15 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			request: func(t *testing.T) *http.Request {
 				request := asPerson(jsonRequest(http.MethodPatch, "/api/v2/issues/"+tour.issue(t).Key, retitle))
 				request.Header.Set(contracts.DispatchLoginHeader, "bob")
+				return request
+			},
+		},
+		{
+			layer: "the run layer, a run that does not exist", method: http.MethodPatch, pattern: "/issues/{key}",
+			code: "GOING_REQUEST_NOT_FOUND",
+			request: func(t *testing.T) *http.Request {
+				request := asPerson(jsonRequest(http.MethodPatch, "/api/v2/issues/"+tour.issue(t).Key, retitle))
+				request.Header.Set(contracts.GoingRunHeader, uuid.NewString())
 				return request
 			},
 		},

@@ -47,7 +47,7 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 		t.Fatalf("set the child mid-run = %s", response.Status)
 	}
 	daemonDispatch := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
-	before, err := daemonDispatch.GetIssue(context.Background(), issue)
+	before, err := daemonDispatch.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the mid-run child: %v", err)
 	}
@@ -57,10 +57,10 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	until := time.Now().UTC()
 	parent := root
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(context.Background(), tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}, phase.Done); err != nil {
 			return err
 		}
-		if err := records.PutIssue(context.Background(), tx, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: issue, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress"}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: issue, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress"}, phase.Implementing); err != nil {
 			return err
 		}
 		return records.PutHandover(context.Background(), tx, record.Handover{Issue: issue, Tree: root, Generation: 2})
@@ -78,7 +78,7 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 		t.Fatalf("outbox rows after the hand-over = %d, want it finished", remaining)
 	}
 
-	after, err := daemonDispatch.GetIssue(context.Background(), issue)
+	after, err := daemonDispatch.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the handed-over child: %v", err)
 	}

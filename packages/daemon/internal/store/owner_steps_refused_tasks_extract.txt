@@ -1,26 +1,6 @@
-# A copy of the four statements docs/kubernetes.md gives under "Rolling back the release whose
-# owner does a step of any role", in its part "Park each issue whose plan the release before
-# refuses, before its image is pinned": the content of the fenced block that holds `-- 4. The
-# check, on this release's database: each line that still holds the rollback, with the clauses
-# that select it.`, in the guide's own bytes and none of the prose around it. No migration header
-# carries that block, since no migration of the release before parks an issue, so the guide is
-# where an operator reads it and this file is its copy. Its statements, in their order: the list
-# of each task the release before refuses, one line for each reason; the acts, a move to backlog
-# or the label legion taken off, children first; the unpublished count, run on Dispatch's
-# database; and the check, with the clauses that select each line it prints.
-#
-# This package's owner_steps_refused_tasks_test.go runs the list, the acts and the check over the
-# plans of two projects, and the unpublished count over a fake of Dispatch's events;
-# packages/envoy/internal/dispatch/outbox's
-# TestTheRollbacksUnpublishedCountReadsOnlyWhatTheOutboxPublishes runs the unpublished count over
-# Dispatch's own store; and packages/daemon/internal/textcheck's
-# TestTheOwnerDoesAStepWayBackExtractIsTheGuidesBlock holds this copy to the guide's fenced block.
-# The tests that run it read no text outside their packages, so an edit to the guide alone starts
-# the text-check run rather than every Go lane. So this file is changed only when that block
-# changes, in the same commit as the guide.
-#
-# The lines that open with # are this header, the one blank line under them ends it, and every
-# line after that blank line is the block's own bytes, to the end of the file.
+# Copy of the list, acts, unpublished count and check under "Rolling back the release whose owner
+# does a step of any role" in docs/rollbacks/sections/rolling-back-the-release-whose-owner-does-a-step-of-any-role.md.
+# Store and Dispatch tests run these statements; textcheck binds the block's complete bytes to that guide.
 
 -- 1. The list, on this release's database: each task the release before refuses, one line for each reason.
 with listed as (
@@ -102,8 +82,7 @@ select count(*) as unpublished
 from events e
 where e.published_at is null
   and (e.payload ->> 'pending') is distinct from 'true'
-  and (split_part(e.issue_key, '-', 1) = '<PROJECT>'
-    or e.artifact_id in (select a.id from artifacts a where a.project_key = '<PROJECT>' and a.issue_key is null and a.slug = 'merge-holds-md'));
+  and split_part(e.issue_key, '-', 1) = '<PROJECT>';
 
 -- 4. The check, on this release's database: each line that still holds the rollback, with the clauses that select it.
 with listed as (

@@ -1,15 +1,12 @@
 package daemon
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -19,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -135,11 +131,7 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 			const owedIssue, idleIssue = "OTHERPROJECT-7", "OTHERPROJECT-8"
 			if tc.recorded {
 				for _, key := range []string{owedIssue, idleIssue} {
-					recorded := r.root(key, phase.Planning)
-					recorded.Project = "OTHERPROJECT"
-					if err := store.Transact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return r.records.PutIssue(r.ctx, tx, recorded) }); err != nil {
-						t.Fatalf("record %s as the OTHERPROJECT daemon's issue: %v", key, err)
-					}
+					seedOtherProjectIssue(t, r, key)
 				}
 			}
 			startsOf := func(issue string) int {
@@ -648,11 +640,7 @@ func TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectA
 	r := newPauseDaemonRig(t, nil)
 	r.boot()
 	const issue = "OTHERPROJECT-9"
-	recorded := r.root(issue, phase.Planning)
-	recorded.Project = "OTHERPROJECT"
-	if err := store.Transact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return r.records.PutIssue(r.ctx, tx, recorded) }); err != nil {
-		t.Fatalf("record %s as the OTHERPROJECT daemon's issue: %v", issue, err)
-	}
+	seedOtherProjectIssue(t, r, issue)
 	const task = "Summarize the incident for the operator."
 	// The launch reads the issue's repository from Dispatch, so Dispatch holds the issue.
 	r.board.place(issue, "todo", "", false)
@@ -766,8 +754,8 @@ func TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject(t
 		// logged is the line the daemon writes of the fact, "" for none.
 		logged string
 	}{
-		{name: "its claim failed", fact: func(token claim.Token) intake.Fact {
-			return intake.ClaimFailed{Issue: issue, Role: role, Claim: token, Reason: "the claim's start budget ran out"}
+		{name: "its claim failed", fact: func(claim.Token) intake.Fact {
+			return intake.ClaimFailed{Issue: issue, Role: role, Reason: "the claim's start budget ran out"}
 		}},
 		{name: "its session was lost", fact: func(claim.Token) intake.Fact {
 			return intake.SessionLost{Issue: issue, Role: role, Detail: "/sessions/ses-other-root-architect.jsonl is in no session store"}
@@ -783,11 +771,7 @@ func TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject(t
 		t.Run(tc.name, func(t *testing.T) {
 			r := newPauseDaemonRig(t, nil)
 			r.boot()
-			recorded := r.root(issue, phase.Planning)
-			recorded.Project = "OTHERPROJECT"
-			if err := store.Transact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return r.records.PutIssue(r.ctx, tx, recorded) }); err != nil {
-				t.Fatalf("record %s as the OTHERPROJECT daemon's issue: %v", issue, err)
-			}
+			seedOtherProjectIssue(t, r, issue)
 			// The launch reads the issue's repository from Dispatch, so Dispatch holds the issue.
 			r.board.place(issue, "todo", "", false)
 			token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: role, Prompt: "Reply ready and wait.",
@@ -870,11 +854,7 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 	r := newPauseDaemonRig(t, nil)
 	r.boot()
 	const issue = "OTHERPROJECT-9"
-	recorded := r.root(issue, phase.Planning)
-	recorded.Project = "OTHERPROJECT"
-	if err := store.Transact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return r.records.PutIssue(r.ctx, tx, recorded) }); err != nil {
-		t.Fatalf("record %s as the OTHERPROJECT daemon's issue: %v", issue, err)
-	}
+	seedOtherProjectIssue(t, r, issue)
 	holderRows := func() (int, string) {
 		t.Helper()
 		var n int
@@ -939,4 +919,13 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 			t.Errorf("the pause's stop of the spawn queued outbox row %d (%s) keyed %s, want none", id, what, issue)
 		}
 	}
+}
+
+// seedOtherProjectIssue records issue as the OTHERPROJECT daemon's record of it, a root of that
+// project in planning, standing there on the rows that daemon's workflow wrote (seedIssueAt).
+func seedOtherProjectIssue(t *testing.T, r *pauseDaemonRig, issue string) {
+	t.Helper()
+	recorded := r.root(issue, phase.Planning)
+	recorded.Project = "OTHERPROJECT"
+	putOutboxIssue(t, r.st.Pool(), r.records, recorded)
 }

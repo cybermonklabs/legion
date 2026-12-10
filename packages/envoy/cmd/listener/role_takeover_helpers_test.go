@@ -1,13 +1,15 @@
 package main
 
 // The test helpers the takeover copy's rows share: a role claim and a role's release through the
-// listener's own routes, and what the stream holds on a subject, each message with its envelope.
+// listener's own routes, what the stream holds on a subject, each message with its envelope, and
+// the clocks a rig's routes and its delivery configuration hold their bounds on.
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -20,6 +22,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/store"
@@ -74,9 +78,7 @@ func releaseRoleThrough(t testing.TB, handler http.Handler, registry *store.Regi
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("%s releases %s: status %d %s; want 200", sessionID, role, recorder.Code, recorder.Body.String())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	claim, err := registry.RoleClaim(ctx, role)
+	claim, err := registry.RoleClaim(testwait.Context(t), role)
 	if err != nil {
 		t.Fatalf("read role %s's claim after %s released it: %v", role, sessionID, err)
 	}
@@ -93,13 +95,19 @@ type storedEnvelope struct {
 	item contracts.Envelope
 }
 
-// storedEnvelopes is every message the stream holds on subject, in stream order (readStored), with
-// its envelope. A read that fails, and a message no envelope decodes, fail t.
+// storedEnvelopes is every message the stream holds on subject, in stream order
+// (storedEnvelopesFrom), read under testwait.Context(t).
 func storedEnvelopes(t testing.TB, client *bus.Client, subject string) []storedEnvelope {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	messages, err := readStored(ctx, client, subject)
+	return storedEnvelopesFrom(t, testwait.Context(t), client, subject, 1)
+}
+
+// storedEnvelopesFrom is every message the stream holds on subject at sequence from or later, in
+// stream order (readStoredFrom), with its envelope, read under ctx. A read that fails, and a
+// message no envelope decodes, fail t.
+func storedEnvelopesFrom(t testing.TB, ctx context.Context, client *bus.Client, subject string, from uint64) []storedEnvelope {
+	t.Helper()
+	messages, err := readStoredFrom(ctx, client, subject, from)
 	if err != nil {
 		t.Fatalf("read what the stream holds on %s: %v", subject, err)
 	}
@@ -463,16 +471,22 @@ func (h *heardFrames) requireIssuedAt(t *testing.T, who string, frame markedFram
 	}
 }
 
-// awaitMarks waits up to within for the session to have received a frame of each of frames, by
-// its mark, and reports whether it did.
-func (h *heardFrames) awaitMarks(within time.Duration, frames ...markedFrame) bool {
-	return testwait.Holds(within, 20*time.Millisecond, func() bool {
+// awaitEachMark waits until the session has received a frame of each of frames, by its mark, with
+// the test binary's deadline as its only bound (testwait.Until); its failure names what it waited
+// for (what), the frames it still missed and the start of every frame it received.
+func (h *heardFrames) awaitEachMark(t testing.TB, what string, frames ...markedFrame) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		var missing []string
 		for _, frame := range frames {
 			if h.countMark(frame.mark) == 0 {
-				return false
+				missing = append(missing, frame.String())
 			}
 		}
-		return true
+		if len(missing) == 0 {
+			return "", true
+		}
+		return fmt.Sprintf("missing %v; received %v", missing, h.allMarks()), false
 	})
 }
 
@@ -501,7 +515,8 @@ func (h *heardFrames) all() []string {
 }
 
 // await waits up to within for the session to have received a frame of each of eventIDs, and
-// reports whether it did.
+// reports whether it did. It is the old form, whose bound is its caller's; awaitEach has none of
+// its own. Callers not yet moved to awaitEach still use this; it goes with its last caller.
 func (h *heardFrames) await(within time.Duration, eventIDs ...string) bool {
 	return testwait.Holds(within, 20*time.Millisecond, func() bool {
 		for _, eventID := range eventIDs {
@@ -510,6 +525,25 @@ func (h *heardFrames) await(within time.Duration, eventIDs ...string) bool {
 			}
 		}
 		return true
+	})
+}
+
+// awaitEach waits until the session has received a frame of each of eventIDs, with the test
+// binary's deadline as its only bound (testwait.Until); its failure names what it waited for
+// (what), the events it still missed and every event it received.
+func (h *heardFrames) awaitEach(t testing.TB, what string, eventIDs ...string) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		var missing []string
+		for _, eventID := range eventIDs {
+			if h.count(eventID) == 0 {
+				missing = append(missing, eventID)
+			}
+		}
+		if len(missing) == 0 {
+			return "", true
+		}
+		return fmt.Sprintf("missing %v; received %v", missing, h.all()), false
 	})
 }
 
@@ -557,7 +591,7 @@ func hearMarks(t testing.TB, url, sessionID string) *heardFrames {
 	t.Cleanup(func() {
 		silent.Store(true)
 		if err := conn.Drain(); err == nil {
-			testwait.Holds(5*time.Second, testwait.Poll, conn.IsClosed)
+			testwait.Eventually(t, "the connection of "+sessionID+"'s process to close once drained", conn.IsClosed)
 		}
 	})
 	return heard
@@ -583,9 +617,7 @@ func (rig *relayRig) storeFrames(t *testing.T, sessionID string, frames []marked
 // and how many it holds in all.
 func keptMarks(t testing.TB, client *bus.Client, role, mark string) (int, int) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	messages, err := readStored(ctx, client, bus.KeptRoleSubject(role))
+	messages, err := readStored(testwait.Context(t), client, bus.KeptRoleSubject(role))
 	if err != nil {
 		t.Fatalf("read role %s's kept lane: %v", role, err)
 	}
@@ -596,4 +628,208 @@ func keptMarks(t testing.TB, client *bus.Client, role, mark string) (int, int) {
 		}
 	}
 	return marked, len(messages)
+}
+
+// holdRouteBounds puts d's /v1 routes on a clocktest.Held fake that nothing moves
+// (listenerDeps.clock), and the session delivery's consumer calls with them
+// (sessionDelivery.clock), as knownSessionRig.stillClock does, so no budget or read bound those
+// routes arm on it ends by itself: a row's request is answered by the bus and the code under test,
+// never by a bound a loaded machine outlasted. None of the routes waits on that clock for anything
+// but a bound - no pause, retry or liveness reads it - and Held reads the wall clock, so the
+// moments the routes stamp from it (a warning's minute) are the machine's, as on the real clock. A
+// row that asserts one of the bounds puts a fake of its own there and moves it. It is called
+// before the rig's first request, and returns d.
+func holdRouteBounds(d *listenerDeps) *listenerDeps {
+	held := clocktest.Held()
+	d.clock = held
+	if d.consumers != nil {
+		d.consumers.clock = held
+	}
+	return d
+}
+
+// heldBounds is the clock a rig gives a listener's delivery configuration
+// (listenerDeliveryHandlerConfig.clock, holdDeliveryBounds), its session relays
+// (sessionRelays.clock, newRelayBounds) and a bus client whose own bounds it holds (heldClient,
+// heldBoundsToTheGiveUp). It is two clocks in one.
+//
+// Its deadline contexts (WithTimeout, WithTimeoutCause, WithDeadline) and its Now are those of the
+// fake it embeds: a clocktest.Held fake (newHeldBounds, heldBoundsToTheGiveUp), whose Now reads
+// the wall clock as the real clock does, or a clocktest.New fake (newRelayBounds), whose Now stands
+// where the rig started it. Nothing moves the fake of a delivery configuration (newHeldBounds) or
+// of the relays (newRelayBounds). heldClient's (heldBoundsToTheGiveUp) is moved only at the shared
+// give-up, once the test has failed naming the move, past every bound armed on it
+// (heldToTheGiveUpOn). So no bound the configuration's work arms on it ends by itself: the
+// write window of a takeover or a handover record (takeoverRecordWindow), the read bound of a
+// role's claim and of a session's record (roleHolderReadTimeout), a pass's read of a known-session
+// record (handoverReadBound), the relay's copy of a frame to the kept lane and a keep
+// (roleKeepPublishWindow), the withdrawal of a late forward (roleForwardTimeout), the agent
+// delivery's session read (deliverySessionReadTimeout), the kept lane's holder resolutions and
+// handovers (roleKeepHolderWindow, roleKeepHandoverWindow), and each role forward's window
+// (roleForwardTimeout, the forward holdDeliveryBounds builds on this clock). A takeover pass, a
+// handover's resolution, a keep and a forward are answered by the bus and the code under test,
+// however long a loaded machine takes over them, and never by one of those bounds that machine
+// outlasted: each product timer a row depends on reads the row's clock. Other bounds read no clock
+// of the configuration. A kept-lane walk's and lane read's window (roleKeepDrainWindow) runs on the
+// machine's clock, as its claim's hold does (its doc says why). The session relays' own bounds - a
+// frame's receipt wait (relayReceiptWait), the budget of each consumer call
+// (sessionConsumerCallTimeout) and of each gap-mark write (repositoryGapWriteTimeout) - read the
+// relays' clock (sessionRelays.clock), which the crash, copies, deliverer and lost-lane rigs and
+// the relay bench set to a newRelayBounds. A delivery configuration takes newHeldBounds, so every
+// moment its work stamps or judges from Now is the machine's.
+//
+// Its pauses (Sleep) and its timers (After, NewTimer, AfterFunc) are clock.Real's. A pause of
+// the configuration's work delays a row and never decides it: a publish's wait while the stream
+// holds an earlier send of it in process (inProcessPause), a handover's backoff after a walk
+// that failed (roleKeepDrainBackoff), and its wait while another walk has the lane
+// (bus.KeptRoleClaimWindow). On the fake such a pause would end only when a row moved it, so a
+// row that reaches one only on a loaded machine would wait until the test binary's deadline.
+//
+// No row of these files moves the fake, and of these clocks only heldClient's is moved at all, at
+// the give-up: a row whose verdict needs a bound to end puts a clocktest.Fake of its own in the
+// configuration and moves that
+// (TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered).
+type heldBounds struct {
+	*clocktest.Fake
+}
+
+var _ clock.Clock = (*heldBounds)(nil)
+
+// newHeldBounds is a heldBounds whose fake nothing moves, for a delivery configuration
+// (holdDeliveryBounds); heldClient's bus client takes heldBoundsToTheGiveUp, moved at the give-up.
+func newHeldBounds() *heldBounds {
+	return &heldBounds{Fake: clocktest.Held()}
+}
+
+// heldBoundsToTheGiveUp is heldClient's heldBounds: its clocktest.Held fake nothing moves before
+// the shared give-up, where heldToTheGiveUpOn fails the test naming the move and the deadlines
+// armed on the fake, and then moves the fake past every one of them, so a call of the client that
+// the server never answers ends there with its bound's error.
+func heldBoundsToTheGiveUp(t testing.TB) *heldBounds {
+	return &heldBounds{Fake: heldToTheGiveUpOn(t, clocktest.Held())}
+}
+
+func (c *heldBounds) Sleep(ctx context.Context, d time.Duration) error {
+	return clock.Real().Sleep(ctx, d)
+}
+
+func (c *heldBounds) After(d time.Duration) <-chan time.Time { return clock.Real().After(d) }
+
+func (c *heldBounds) NewTimer(d time.Duration) clock.Timer { return clock.Real().NewTimer(d) }
+
+func (c *heldBounds) AfterFunc(d time.Duration, f func()) clock.Timer {
+	return clock.Real().AfterFunc(d, f)
+}
+
+// newRelayBounds is the clock a rig gives its session relays (sessionRelays.clock): a heldBounds
+// over a clocktest.New fake that nothing moves, so its Now stands where the rig started it. A
+// relay judges a frame's receipt wait against its own Now (receiptDeadline), so on a clock whose
+// Now follows the machine's a loaded machine would pause the relay and send its frames again;
+// here no receipt wait, consumer-call budget or gap-mark write ends by itself. The relay's pause
+// and retry waits are heldBounds' timers, on the real clock: a wait delays a row and decides
+// nothing. It is set before the relays gain the binding, which starts the first relay.
+func newRelayBounds() *heldBounds {
+	return &heldBounds{Fake: clocktest.New(time.Now())}
+}
+
+// answeredClient is options with the give-up's request wait (answeredRequests) put first, for a bus
+// client whose requests a row needs answered: the stream ensure at each connect and the requests of
+// the client's own JetStream context (bus.Client.JS). The bus's own ten seconds are a margin a
+// loaded runner can pass, and a request answered after them would end as one nobody answered and
+// fail the row; the time left to the give-up is past every guard of the row, so a request left
+// unanswered ends at the shared give-up, where the row's own wait fails naming what it waited for.
+// An option in options wins over it, as each option applies over the ones before it.
+func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
+	t.Helper()
+	return append([]bus.ConnectOption{answeredRequests(t)}, options...)
+}
+
+// heldClient is answeredClient with the client's own bounds held to the give-up as well, for a bus
+// client whose calls a row needs answered: each runs on a clock nothing moves before the shared
+// give-up, where on the machine's clock a loaded runner could pass it and fail a correct row.
+// bus.WithClock on a heldBounds of its own (heldBoundsToTheGiveUp) holds the client's own timers:
+// the bound Publish arms, a core publish's bound, its KV requests' bound, the start's hang guard
+// over its ensure of the stream and over each bucket it opens, the limit of each read of a start's
+// run of reads and the deadline of a recovery arm. Its start's hang guard is the time left to the
+// give-up (startGuardAtGiveUp) in place of the bus's 36 s.
+// bus.WithPublishAcknowledgementClock on a clocktest.New fake, whose timers never fire, holds a
+// stored publish's bound (bus.Client.PublishStoredAck, and the second bound Publish takes on the
+// stream's path) and a publish window's wait for the stream's acknowledgement; on a clock other
+// than the bus's wall clock, nats.go's own timeout of that wait is off too. Its pauses, and the
+// wait between two tries, are heldBounds' timers on the real clock: a wait delays a row and
+// decides nothing. A JetStream request nobody answers still ends at the give-up its request wait
+// sets, and a stored publish also ends when its caller's context does. A start the server never
+// answers, and any call bounded only by the client's own bounds, such as Publish, ends at the
+// give-up, where the test fails by name: there heldToTheGiveUpOn fails the test naming the move
+// and the deadlines armed on the client's clock, and then moves that clock past every one of them,
+// so the call ends with its bound's error, a start with its hang guard's, and not at the binary's
+// -timeout.
+//
+// For a session-consumer connection it also holds each pull's stall (bus.WithPullClock on a
+// clocktest.New fake nothing moves, whose Now stands still and whose timers never fire): a pull
+// whose server stays live never calls itself stalled because a loaded machine delayed the
+// server's heartbeats, since a restart at the ack floor sends a session its unanswered frames again
+// and a row that counts each frame once would fail.
+//
+// options apply after these, and an option replaces an earlier one of its kind: a row that needs
+// one of these bounds to end, as one that freezes the server does, passes the real clock there,
+// bus.WithClock(clock.Real()) for the client's own bounds and
+// bus.WithPublishAcknowledgementClock(clock.Real()) for a stored publish's bound and a publish
+// window's acknowledgement wait. A row that puts back the real clock and needs the bus's own 36 s
+// start's hang guard on it passes bus.WithStartHangGuard(0) too, in place of startGuardAtGiveUp,
+// as stored_copy_answer_test.go's frozen row does.
+func heldClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
+	t.Helper()
+	return answeredClient(t, append([]bus.ConnectOption{
+		startGuardAtGiveUp(t),
+		bus.WithClock(heldBoundsToTheGiveUp(t)),
+		bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())),
+		bus.WithPullClock(clocktest.New(time.Now())),
+	}, options...)...)
+}
+
+// holdDeliveryBounds puts cfg's own bounds on a heldBounds of its own (newHeldBounds) and
+// returns it. It builds cfg's role forward again over cfg's client on that clock
+// (startRoleForward), so each forward's window is held too; a configuration with no client keeps
+// the forward it has, and a rig that wraps the forward wraps it after this call. A configuration
+// is copied by value - by the role forwarder (wireRoleForwarder), the session relays
+// (startSessionRelays), a delivery handler (coreNATSDeliveryHandler) and every sweep, pass and
+// handover handed one - so it is called before each of those copies is taken, or the copy is
+// built again after it (holdHarnessDeliveryBounds).
+func holdDeliveryBounds(cfg *listenerDeliveryHandlerConfig) *heldBounds {
+	held := newHeldBounds()
+	cfg.clock = held
+	if cfg.client != nil {
+		cfg.forwardRole = startRoleForward(cfg.client, held)
+	}
+	return held
+}
+
+// holdHarnessDeliveryBounds is holdDeliveryBounds for the configuration of a delivery harness
+// (newListenerDeliveryHarnessOn), which copied it three times before it returned: into its role
+// forwarder and into its two handlers. Each is built again here from the configuration that
+// carries the clock, the forwarder first (wireTestRoleForwarder), so the handlers and every later
+// copy of harness.config hand their forwards to it. It is called before the harness runs any
+// work, and before a rig takes its own copies of harness.config.
+func holdHarnessDeliveryBounds(t *testing.T, harness *listenerDeliveryHarness) *heldBounds {
+	t.Helper()
+	held := holdDeliveryBounds(&harness.config)
+	harness.config = wireTestRoleForwarder(t, harness.config)
+	harness.handler = durableTestHandler(t, harness.config)
+	harness.coreHandler = coreNATSDeliveryHandler(harness.config)
+	return held
+}
+
+// holdRigDeliveryBounds is holdHarnessDeliveryBounds for a session-consumer rig
+// (newSessionConsumerRigOn), which keeps its configuration twice: the harness's (harness.config),
+// which a row copies for a sweep, a pass or the session relays, and the one its routes read at
+// each request (deps.delivery). Both get the one clock, the forward held on it and the forwarder
+// wired with it. It is called before the rig's first request and before its relays start.
+func holdRigDeliveryBounds(t *testing.T, rig *sessionConsumerRig) *heldBounds {
+	t.Helper()
+	held := holdHarnessDeliveryBounds(t, &rig.harness)
+	rig.deps.delivery.clock = held
+	rig.deps.delivery.forwardRole = rig.harness.config.forwardRole
+	rig.deps.delivery.roleForwards = rig.harness.config.roleForwards
+	return held
 }

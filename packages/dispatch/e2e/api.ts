@@ -1,5 +1,8 @@
 import {
   AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
+  type AgentStreamFrame,
+  DISPATCH_ASKS_HEADER,
   type DispatchEvent,
   type InboxThreadKind,
   type paths,
@@ -57,6 +60,9 @@ interface ApiOptions {
   /** In two-process mode, the process the round-robin proxy sends the call to; absent, whichever
    *  takes its turn (e2e/round-robin-proxy.ts). */
   process?: DispatchProcess;
+  /** Headers the call sends beside the harness's own: a text read's `Dispatch-Asks`
+   *  (`asTheDashboardReadsIt`). */
+  headers?: Readonly<Record<string, string>>;
 }
 
 /** The name of the session cookie the server issues at sign-in, dev or GitHub. */
@@ -265,6 +271,7 @@ async function request<T>(
     headers["Idempotency-Key"] = options.idempotencyKey;
   }
   if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
+  if (options.headers !== undefined) Object.assign(headers, options.headers);
 
   const response = await fetch(new URL(path, options.baseUrl ?? baseUrl), {
     body: payload === undefined ? undefined : JSON.stringify(payload),
@@ -412,8 +419,9 @@ export function getIssue(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}", { params: { key } }, options);
 }
 
-/** `GET /api/v1/issues/{key}/decisions`: the issue's decision records, each with whether it
- *  waits for the reader's review and the Keep a person recorded. */
+/** `GET /api/v1/issues/{key}/decisions`: the issue's Decisions read, whose `entries` are its
+ *  decision nodes - each `decision` block, and each ask of the issue with its answer state - as
+ *  the Decisions tab reads them. */
 export function getIssueDecisions(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}/decisions", { params: { key } }, options);
 }
@@ -473,6 +481,12 @@ export function recordCheckResult(
   options: ApiOptions = { as: "agent" }
 ) {
   return post("/api/v1/issues/{key}/results", { body: input, params: { key: issue } }, options);
+}
+
+/** `POST /api/v1/deploys`: one deploy of `program` from `repo` at `commit`, which the results
+ *  read compares a check of that program's production with. */
+export function recordDeploy(input: Body<"/api/v1/deploys", "post">, options: ApiOptions = {}) {
+  return post("/api/v1/deploys", { body: input }, options);
 }
 
 /** `POST /api/v1/results/{id}/retract`: one recorded result marked wrong, with the reason it
@@ -621,14 +635,14 @@ export function markThreadRead(threadId: string, readThrough: string, options: A
   );
 }
 
-/** `POST /api/v1/me/inbox/read`: the Inbox's **Mark all read** - mark every unread thread the
- *  list route answers under the same narrowing whose newest write is at or before
- *  `body.read_through`. Answers how many threads it marked. */
-export function markInboxRead(
-  body: Body<"/api/v1/me/inbox/read", "post">,
+/** `POST /api/v1/me/inbox/dismiss`: the Inbox's **Dismiss**, and with `restore` its **Move to
+ *  Inbox** - by the row ids a page drew, or under the list's own narrowing with a mark, the
+ *  request **Select all** sends. Answers how many threads it changed. */
+export function dismissInbox(
+  body: Body<"/api/v1/me/inbox/dismiss", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/me/inbox/read", { body }, options);
+  return post("/api/v1/me/inbox/dismiss", { body }, options);
 }
 
 /** `PUT /api/v1/me/asks/{id}/snooze`: the caller's own snooze on an Inbox row, until
@@ -653,6 +667,14 @@ export function listAgentMessages(sessionID: string, options: ApiOptions = {}) {
     { params: { session_id: sessionID } },
     options
   );
+}
+
+/** What people wrote that Dispatch delivered to one session (`GET
+ *  /api/v1/agents/{session_id}/answers`): read from the events whose published_destinations hold
+ *  the session's own topic, so an item is there once the outbox has recorded the batch that
+ *  published it there. */
+export function listSessionAnswers(sessionID: string, options: ApiOptions = {}) {
+  return get("/api/v1/agents/{session_id}/answers", { params: { session_id: sessionID } }, options);
 }
 
 export function createIssue(input: Body<"/api/v1/issues", "post">, options: ApiOptions = {}) {
@@ -808,11 +830,21 @@ export function answerAsk(
 }
 
 /** `PUT /api/v1/asks/{id}/asked-of`: hands the open ask `id` to `login`, as alice does from its
- *  card. */
-export async function handAskOn(id: string, login: string): Promise<void> {
+ *  card, or as the person `options` names. */
+export async function handAskOn(
+  id: string,
+  login: string,
+  options: ApiOptions = {}
+): Promise<void> {
   // The person it is handed to has signed in, which the route requires of them.
   await userHeaders(login);
-  await put("/api/v1/asks/{id}/asked-of", { body: { asked_of: login }, params: { id } });
+  await put("/api/v1/asks/{id}/asked-of", { body: { asked_of: login }, params: { id } }, options);
+}
+
+/** `POST /api/v1/asks/{id}/rewrites`: a person's Rewrite of an open question,
+ *  answered at once while the rewrite runs in the background. */
+export function rewriteAsk(id: string, options: ApiOptions = {}) {
+  return post("/api/v1/asks/{id}/rewrites", { params: { id } }, options);
 }
 
 export function resolveAsk(
@@ -931,6 +963,38 @@ export function getAsk(id: string, options: ApiOptions = {}) {
   return get("/api/v1/asks/{id}", { params: { id } }, options);
 }
 
+/** `GET /api/v1/me/definitions`: one page of the caller's own definitions, newest first
+ *  (`{items, total, limit, offset}`); no other person's. */
+export function listMyDefinitions(
+  query: Query<"/api/v1/me/definitions", "get"> = {},
+  options: ApiOptions = {}
+) {
+  return get("/api/v1/me/definitions", { query }, options);
+}
+
+/** `GET /api/v1/words?reader=<login>`: one page of the words `login` asked about, a Define use
+ *  among them, each once with how many records name it. A person reads their own alone, so the
+ *  call is `login`'s own unless `options` names another caller. */
+export function getReaderWords(
+  login: string,
+  query: Omit<Query<"/api/v1/words", "get">, "reader"> = {},
+  options: ApiOptions = {}
+) {
+  return get("/api/v1/words", { query: { ...query, reader: login } }, { login, ...options });
+}
+
+/** `GET /api/v1/events/log`: the whole event log by id, oldest first, the events after `after`. */
+export function getEventLog(
+  query: Query<"/api/v1/events/log", "get"> = {},
+  options: ApiOptions = {}
+): Promise<DispatchEvent[]> {
+  return getAnswering<DispatchEvent[], "/api/v1/events/log">(
+    "/api/v1/events/log",
+    { query },
+    options
+  );
+}
+
 export function listAskFollowers(id: string, options: ApiOptions = {}) {
   return get("/api/v1/asks/{id}/followers", { params: { id } }, options);
 }
@@ -944,9 +1008,19 @@ export function followAsk(id: string, sessionID: string, actor: Actor) {
   );
 }
 
-/** The document's current canonical markdown, as the server's live room holds it. */
+/** `options` with `Dispatch-Asks: 1` (`DISPATCH_ASKS_HEADER`), which every reader of this build
+ *  that reads a text route's `asks` sends, the dashboard and `dispatch doc-read` among them: the
+ *  route then serves markdown with none of an ask block's server-owned attributes, and each
+ *  ask's state and answer in `asks`. A request without it is served the form kept for one release
+ *  for the readers of the release before. */
+function asTheDashboardReadsIt(options: ApiOptions): ApiOptions {
+  return { ...options, headers: { ...options.headers, [DISPATCH_ASKS_HEADER]: "1" } };
+}
+
+/** The document's current canonical markdown, as the server's live room holds it, read as the
+ *  dashboard reads it (`asTheDashboardReadsIt`). */
 export function getArtifactText(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/artifacts/{id}/text", { params: { id } }, options);
+  return get("/api/v1/artifacts/{id}/text", { params: { id } }, asTheDashboardReadsIt(options));
 }
 
 /** The base an upload replacing the document names: the token its live read answers, in the shape
@@ -994,12 +1068,29 @@ export function getIssueArtifactText(issue: string, slug: string, options: ApiOp
   return get(
     "/api/v1/issues/{key}/artifacts/{slug}/text",
     { params: { key: issue, slug } },
-    options
+    asTheDashboardReadsIt(options)
   );
 }
 
 export function getArtifact(id: string, options: ApiOptions = {}) {
   return get("/api/v1/artifacts/{id}", { params: { id } }, options);
+}
+
+/** `PATCH /api/v1/artifacts/{id}`: corrects a document's name. Its slug, and so every reference
+ *  to it, stays the one its first name gave it, so a document whose address is short can be
+ *  named at any length. The route takes a person's credential alone. */
+export function renameArtifact(
+  id: string,
+  input: Body<"/api/v1/artifacts/{id}", "patch">,
+  options: ApiOptions = {}
+) {
+  return patch("/api/v1/artifacts/{id}", { body: input, params: { id } }, options);
+}
+
+/** The number of the newest version of the document `id`, or `-Infinity` where it holds none. */
+export async function latestVersion(id: string): Promise<number> {
+  const artifact = await getArtifact(id);
+  return Math.max(...(artifact.versions ?? []).map((version) => version.number));
 }
 
 /**
@@ -1239,16 +1330,21 @@ export function replyToCommentDelivery(
 
 /** A session records the next version of `phase`'s handoff on the issue, as `dispatch
  *  handoff-write` does: under the agent bearer, naming itself in `actor`. `body` is sent as the
- *  one JSON object's text the server stores verbatim. */
+ *  one JSON object's text the server stores verbatim: an object as `JSON.stringify` writes it,
+ *  and a string as itself, for a body the runner's own `JSON.stringify` cannot write, such as
+ *  one nested deeper than its call stack reaches. */
 export function createHandoff(
   issue: string,
   phase: string,
-  body: object,
+  body: object | string,
   actor: Actor = seedActor
 ) {
   return post(
     "/api/v1/issues/{key}/handoffs/{phase}",
-    { body: { body: JSON.stringify(body) }, params: { key: issue, phase } },
+    {
+      body: { body: typeof body === "string" ? body : JSON.stringify(body) },
+      params: { key: issue, phase },
+    },
     { actor, as: "agent" }
   );
 }
@@ -1355,6 +1451,15 @@ export function rotateLiveSockets(options: ApiOptions = {}) {
  */
 export function quiesceDocuments(options: ApiOptions = {}) {
   return post("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
+}
+
+/**
+ * Appends to the document, with no editor, a task item whose first paragraph is empty and that
+ * holds a list, `B` under it, as a document already stored holds one. Test-only endpoint
+ * (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh).
+ */
+export function injectEmptiedTask(id: string, options: ApiOptions = {}) {
+  return post("/api/v1/artifacts/{id}/_test/emptied-task", { params: { id } }, options);
 }
 
 /**
@@ -1473,11 +1578,7 @@ export function setAgentStreamResponder(
   responding: boolean,
   options: ApiOptions = {}
 ) {
-  return post(
-    "/api/v1/agents/{session_id}/stream/_test/publish",
-    { body: { responding }, params: { session_id: sessionID }, query: { as: "responder" } },
-    options
-  );
+  return publishAgentStream(sessionID, { responding }, { as: "responder" }, options);
 }
 
 export function publishAgentStreamFrame(
@@ -1486,9 +1587,33 @@ export function publishAgentStreamFrame(
   as: "frame" | "replay" | "drop" = "frame",
   options: ApiOptions = {}
 ) {
+  return publishAgentStream(sessionID, frame, as === "frame" ? {} : { as }, options);
+}
+
+export function publishAgentStreamHistory(
+  sessionID: string,
+  before: string,
+  frames: readonly AgentStreamFrame[],
+  earlier?: string,
+  options: ApiOptions = {}
+) {
+  return publishAgentStream(
+    sessionID,
+    { earlier, frames, kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+    { as: "history", before },
+    options
+  );
+}
+
+function publishAgentStream(
+  sessionID: string,
+  body: Record<string, unknown>,
+  query: { as?: "drop" | "history" | "replay" | "responder"; before?: string },
+  options: ApiOptions
+) {
   return post(
     "/api/v1/agents/{session_id}/stream/_test/publish",
-    { body: frame, params: { session_id: sessionID }, query: as === "frame" ? {} : { as } },
+    { body, params: { session_id: sessionID }, query },
     options
   );
 }
@@ -1499,6 +1624,15 @@ export function publishAgentStreamFrame(
  * cannot do. */
 export function dropAgentStreamViewers(sessionID: string, options: ApiOptions = {}) {
   return publishAgentStreamFrame(sessionID, {}, "drop", options);
+}
+
+/** Change what the next subscription replays, then force the open viewers to resubscribe. */
+export async function rebuildThroughResubscribe(
+  sessionID: string,
+  next: Record<string, unknown>
+): Promise<void> {
+  await publishAgentStreamFrame(sessionID, next, "replay");
+  await dropAgentStreamViewers(sessionID);
 }
 
 /** A frame's own JSON beside its prose: the kind, the sequence, the version, and the message's

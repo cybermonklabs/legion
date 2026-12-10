@@ -26,8 +26,6 @@ func newKeyedRunner[T any](handle func(T)) *keyedRunner[T] {
 	return &keyedRunner[T]{handle: handle, queued: map[string][]T{}}
 }
 
-// run hands item to key's goroutine, starting one when key has none, and reports whether it took
-// item: once stop has run it takes nothing, and the caller still owns item.
 func (r *keyedRunner[T]) run(key string, item T) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -44,8 +42,6 @@ func (r *keyedRunner[T]) run(key string, item T) bool {
 	return true
 }
 
-// drain handles item, then each item queued behind it on key, and returns once key's queue is
-// empty, removing key so the next item of it starts a goroutine of its own.
 func (r *keyedRunner[T]) drain(key string, item T) {
 	defer r.running.Done()
 	for {
@@ -65,9 +61,6 @@ func (r *keyedRunner[T]) drain(key string, item T) {
 	}
 }
 
-// stop makes run refuse every later item and returns the items still waiting behind their keys,
-// which no handler will now take: the caller owns them. The items already in their handlers run
-// on; wait waits for them.
 func (r *keyedRunner[T]) stop() []T {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -80,7 +73,6 @@ func (r *keyedRunner[T]) stop() []T {
 	return waiting
 }
 
-// wait returns once no handler is running.
 func (r *keyedRunner[T]) wait() {
 	r.running.Wait()
 }

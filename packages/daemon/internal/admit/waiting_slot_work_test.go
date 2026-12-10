@@ -29,23 +29,18 @@ func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) int {
 }
 
 // seedWorkerWithLostTask records key as a started issue standing in stands, holding a row, whose
-// phase worker has lost its task: its phases row names entry seededEntry and the work of it, the
-// claim the daemon suspended was given no task of that entry (given_entry 0, so it stands behind
-// it: workflow.OwedEntry), and nothing is queued to start the role again. It is
-// seedSlotRepairRow's repaired fixture over a root of its own (seedStarted) — the one the repair
-// of a slot sends that entry's work to whenever it reads that issue's row
+// phase worker has lost its task: it stands on entry seededEntry and the work of it
+// (seedStandingEntry), the claim the daemon suspended was given no task of that entry (given_entry
+// 0, so it stands behind it: workflow.OwedEntry), and nothing is queued to start the role again.
+// It is seedSlotRepairRow's repaired fixture over a root of its own (seedStarted) — the one the
+// repair of a slot sends that entry's work to whenever it reads that issue's row
 // (resumeSlottedWorkers).
 func seedWorkerWithLostTask(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase) claim.Token {
 	t.Helper()
 	seedStarted(t, pool, key, stands, nil)
-	role := workflow.RoleFor(stands)
+	role := record.TodaysRole(stands)
 	token := putWorkerClaim(t, pool, key, key, role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: key, Role: role,
-			Claim: token, Entry: seededEntry, EntryTask: seededEntryTask(key), EntryRaisedAt: fixedNow}); err != nil {
-			t.Fatalf("record the %s's phases row of %s: %v", role, key, err)
-		}
-	})
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: role, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 	putWorkerTask(t, pool, token, 1, stands, true)
 	return token
 }
@@ -68,6 +63,7 @@ func seedWorkerWithLostTask(t *testing.T, pool *pgxpool.Pool, key string, stands
 // be opened with no architect running (record.WaitsForSlot), so a person's decision on it
 // reaches that architect rather than being kept for a start that is never queued.
 func TestReturningASlotStopsNothing(t *testing.T) {
+	t.Parallel()
 	t.Run("the work of a waiting issue is untouched", func(t *testing.T) {
 		const (
 			waiter  = "LEGION-10"
@@ -131,24 +127,24 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 					t.Fatalf("%s holds no row once its wait ended, want the one it gave back", waiter)
 				}
 				got := startsOf(t, pool, waiter)
-				role := workflow.RoleFor(stands)
+				role := record.TodaysRole(stands)
 				if len(got) != 1 || got[0].role != role || !got[0].needsSlot {
 					t.Fatalf("the starts of %s once it holds a row again = %+v, want the %s's one row, held for the issue's own slot: the row is back, so the repair reads the issue again",
 						waiter, got, role)
 				}
 				if want := seededEntryTask(waiter); got[0].task != want {
-					t.Fatalf("the start of %s carries %q, want the work of the entry its phases row names, %q", waiter, got[0].task, want)
+					t.Fatalf("the start of %s carries %q, want the work of the entry its run stands on, %q", waiter, got[0].task, want)
 				}
 				if entries := taskedStartEntries(t, pool, waiter); len(entries) != 1 || entries[0] != seededEntry {
-					t.Fatalf("the start of %s is of the entries %v, want the one its phases row names, %d: the repair raises none", waiter, entries, seededEntry)
+					t.Fatalf("the start of %s is of the entries %v, want the one its run stands on, %d: the repair raises none", waiter, entries, seededEntry)
 				}
 			})
 		}
 	})
 
-	// In merging the wait has no row to take, since merging keeps none (record.KeepsSlot), so the
-	// repair of a worker with no task reaches the issue as it reaches any issue in accepting,
-	// retro or merging (resumeSlottedWorkers' second half, record.InSlotlessPhase): the merger is
+	// The issue in merging has no live binding, so the wait has no row to take. The repair of
+	// a worker with no task reaches it as it reaches any unbound issue in accepting, retro or
+	// merging (resumeSlottedWorkers' second half, record.SlotRule.InSlotlessPhase): the merger is
 	// started at once on a start held for no slot, though the link still holds the issue, and the
 	// issue never stands in the line as a release for a wait, since it needs no slot to wait for.
 	t.Run("a merger with no task in merging is started again whatever holds its issue", func(t *testing.T) {
@@ -168,7 +164,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 			t.Fatalf("%s holds a row in merging, want none: merging keeps no row", waiter)
 		}
 		if marked := issue(t, pool, waiter).ReleasedForWaitAt; marked != nil {
-			t.Fatalf("%s carries a release for a wait at %v, want none: in merging it holds no slot to give back", waiter, marked)
+			t.Fatalf("%s carries a release for a wait at %v, want none: the unbound issue has no slot for the wait to take", waiter, marked)
 		}
 		got := startsOf(t, pool, waiter)
 		if len(got) != 1 || got[0].role != claim.RoleMerger || got[0].needsSlot || !got[0].claimable {
@@ -176,7 +172,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 				waiter, got)
 		}
 		if want := seededEntryTask(waiter); got[0].task != want {
-			t.Fatalf("the start of %s carries %q, want the work of the entry its phases row names, %q", waiter, got[0].task, want)
+			t.Fatalf("the start of %s carries %q, want the work of the entry its run stands on, %q", waiter, got[0].task, want)
 		}
 	})
 
@@ -200,18 +196,15 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 				Failing: []string{}}); err != nil {
 				t.Fatalf("seed the pull request of %s: %v", waiter, err)
 			}
-			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: waiter, Role: claim.RoleImplementer,
-				Claim: "implementer", Entry: seededEntry, EntryTask: seededEntryTask(waiter), EntryRaisedAt: fixedNow}); err != nil {
-				t.Fatalf("seed the implementer's phases row of %s: %v", waiter, err)
-			}
 		})
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: waiter, Role: claim.RoleImplementer, Claim: "implementer"}, seededEntry, seededEntryTask(waiter), fixedNow)
 
 		tick(t, pool, admission, "the-wait-begins")
 		if holdsSlot(t, pool, waiter) {
 			t.Fatalf("%s holds a row while it waits, want none", waiter)
 		}
 
-		if _, err := intake.ApplyFact(context.Background(), pool, "api", "implemented", intake.HandoffComplete{
+		if _, err := applyRankedFact(t, context.Background(), pool, "api", "implemented", intake.HandoffComplete{
 			Generation: 1, Issue: waiter, Role: claim.RoleImplementer, Claim: "implementer", Summary: "implemented",
 			Commit: "head", HandoffRecord: "implement", HandoffVersion: 1}, engine, admission); err != nil {
 			t.Fatalf("complete the implementer's phase of %s: %v", waiter, err)
@@ -352,6 +345,7 @@ func finishControllerNotices(t *testing.T, pool *pgxpool.Pool) {
 // and names it past the day. The control is a worker of an issue that waits on nothing, quiet as
 // long, which the list names at the configured bound in both ticks.
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t *testing.T) {
+	t.Parallel()
 	const (
 		waiter  = "LEGION-60"
 		control = "LEGION-61"
@@ -410,6 +404,7 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t
 // issue its slot back and clears the mark, and the first application of the same fact after it
 // writes the start row and the architect's notice.
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsSentItsTaskOnceItsBlockerIsDone(t *testing.T) {
+	t.Parallel()
 	const (
 		waiter  = "LEGION-70"
 		blocker = "LEGION-97"

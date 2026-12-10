@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "natscred",
+    srcs = [
+        "expiry.go",
+        "service.go",
+        "session.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/natscred",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/redact",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "natscred_test",
+    srcs = [
+        "export_test.go",
+        "keeper_test.go",
+        "printed_test.go",
+        "probe_race_test.go",
+        "rig_test.go",
+        "service_test.go",
+        "session_test.go",
+    ],
+    embed = [":natscred"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cipher/natshold",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsgrant",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_stretchr_testify//require",
+    ],
+)

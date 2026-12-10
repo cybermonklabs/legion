@@ -215,6 +215,17 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			control:  true,
 		},
 		{
+			name:     "a word that holds + stays, so a diff count keeps its additions",
+			observed: "Diff: one file, +5 -9, a+b.",
+			want:     "Diff: one file, +5 -9, a+b.",
+			control:  true,
+		},
+		{
+			name:     "an issue key beside a + still drops",
+			observed: "+ACME-12 and ACME-12+ ran, ACME-1+2 too.",
+			want:     "and ran, too.",
+		},
+		{
 			name:     "an issue key with an invisible character that is no format character",
 			observed: "Ran ACME\u034f-12, ACME\ufe0f-12, ACME\u180b-12 and ACME\u3164-12 again.",
 			want:     "Ran and again.",

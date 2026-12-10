@@ -16,143 +16,184 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-var _ runtime.SlotCredentials = (*Runtime)(nil)
+var (
+	_ runtime.SlotCredentials      = (*Runtime)(nil)
+	_ runtime.SlotCredentialChecks = (*Runtime)(nil)
+)
 
-// WriteSlotCredential satisfies runtime.SlotCredentials: the one-slot write of the refresh
-// (writeSlotCredential) of the slot of token in its issue's live pod, for the App of the role the
-// refresh judges for it (judgeSlot: runtime.SlotRole of the claim the store holds in the slot,
-// token's own, read alone (slotHolderOf), judged on each read of the slot's Secret, so a step or a
-// retro of the owner that began or ended since the read makes the write a conflict judged again),
-// minted on the issue the slot's Secret records (claimBundle), so a role a plan defines holds the
-// App of its type. The Secret is rewritten only where it does not hold that render already. While
-// a launch into the slot is in flight (markSlotLaunch) the write is refused, as a refresh's is
-// (refreshUpdate): the launch's start waits for the very token the launch wrote, so no other write
-// may change it until the start ends. The write then waits for the end of that launch, its start
-// answered, failed or cut short (slotLaunchEnd), never for a clock, and is made again on a fresh
-// read of the pod and of token's stored claim, for the App judged then. Where ctx ends first it
-// answers runtime.ErrSlotCredentialPending, a wait, and writes nothing. It holds no lock and no
-// transaction while it waits, so the launch it waits for needs nothing of it. A runtime with no
-// credential function wrote no slot any gh files, and an issue with no live pod has no slot to
-// write: the claim's next launch writes the App runtime.SlotRole answers then, judged the same
-// way.
+// WriteSlotCredential writes token's slot Secret in its issue's live pod as a refresh does: with
+// the refresh's writer (writeSlotCredential), the layout the pod's projection serves and the
+// slot's launch fence (refreshUpdate). It waits for an in-flight launch or update with no lock
+// held, then reads the slot again. A context that ends first is ErrSlotCredentialPending.
+// With no live pod it writes nothing. An error reading the Sandbox is returned.
 func (r *Runtime) WriteSlotCredential(ctx context.Context, token claim.Token) error {
-	if r.gitHubCredential == nil {
+	if r.newGitHubBundles == nil {
 		return nil
 	}
 	slot, ok := token.Slot()
 	if !ok {
-		return fmt.Errorf("write the slot of %s: the token names no slot", token)
+		return fmt.Errorf("%s names no slot", token)
 	}
 	for {
-		pod, uid, live := r.slotPod(token)
-		if !live {
-			return nil
+		if ctx.Err() != nil {
+			return fmt.Errorf("%w: %w", runtime.ErrSlotCredentialPending, ctx.Err())
 		}
-		held, err := r.slotHolderOf(ctx, token)
+		pod, uid, err := r.slotPod(token)
 		if err != nil {
-			return fmt.Errorf("write the slot of %s: the stored claim: %w", token, err)
+			return err
+		}
+		if pod == nil {
+			return nil // The slot's next launch writes its Secret.
 		}
 		repo, _ := fetchRepository(pod)
-		_, err = r.writeSlotCredential(ctx, pod, uid, slot, repo, r.claimBundle, slotWrite{role: r.judgeSlot(held, pod, slot)})
-		if !errors.Is(err, errSlotLaunching) {
-			if err != nil {
-				return fmt.Errorf("write the slot of %s: %w", token, err)
-			}
-			return nil
-		}
-		if ended := r.slotLaunchEnd(slotKey{sandbox: pod.Name, slot: slot}); ended != nil {
+		_, blocked, err := r.refreshSlotCredential(ctx, pod, uid, slot, nil, repo, nil, true)
+		if blocked != nil {
 			select {
-			case <-ended:
+			case <-blocked:
+				continue
 			case <-ctx.Done():
-				return fmt.Errorf("write the slot of %s: %w: %w", token, err, runtime.ErrSlotCredentialPending)
+				return fmt.Errorf("%w: %w", runtime.ErrSlotCredentialPending, ctx.Err())
 			}
+		}
+		if !errors.Is(err, errSlotLaunching) {
+			return err
 		}
 	}
 }
 
-// SlotHoldsCredential satisfies runtime.SlotCredentials: it renders what the slot of token holds
-// once it is written for role (renderSlot, which writes nothing) and asks the slot's launcher,
-// once, whether the slot's gh files hold that token now (shimwire.LauncherCredentialCheck). It
-// answers nil once they do; runtime.ErrSlotCredentialPending, a wait, while the Secret or the
-// files hold another credential, the issue has no live pod, no launcher of the slot is connected
-// from it, or the ask reaches no answer: the launcher's connection closes before it answers, as the
-// launchers of a pod being replaced close theirs, or no answer comes within apiTimeout or ctx; and
-// runtime.ErrAwaitsPodUpdate where the slot's launcher said in its hello it answers no check, a
-// launcher of an image before the check, which the pod's update round replaces (the daemon's
-// ownerCheckDrift opens it for the act that waits). A launcher that answers with Error, or with
-// another frame, is a failure of the read. A slot whose gh acts as nobody, and a runtime with no
-// credential function, hold nothing to wait for.
+// SlotHoldsCredential answers nil when the hosts.yml that token's slot reads, for the default
+// owner its Secret records, holds the token of role's App. The controller's bundle is asked for by
+// that recorded owner (Options.ControllerCredential), as its writer asks (writeSlotCredential). A
+// controller whose Secret records no owner has no gh files to hold.
+//
+// It compares the Secret's hosts.yml with the bundle first. Then it asks the slot's launcher for
+// one bounded read of the file its pod projects (shimwire.LauncherCredentialCheck), since the
+// kubelet updates a projection after the Secret.
+//
+// It answers these errors:
+//   - ErrSlotCredentialPending where no live pod or connected launcher is there, where the Secret
+//     or projection is stale, or where the connection ends or changes before its answer.
+//   - ErrAwaitsPodUpdate for a launcher whose hello offered no credential check.
+//   - an error of its own for a Sandbox, Secret or launcher read that fails.
 func (r *Runtime) SlotHoldsCredential(ctx context.Context, token claim.Token, role claim.Role) error {
-	if r.gitHubCredential == nil {
+	if r.newGitHubBundles == nil {
 		return nil
 	}
-	pod, _, live := r.slotPod(token)
-	if !live {
-		return fmt.Errorf("%s has no live pod whose slot of %s can be read: %w", SandboxName(token), token, runtime.ErrSlotCredentialPending)
+	pod, uid, err := r.slotPod(token)
+	if err != nil {
+		return err
 	}
-	session, checks := r.launchers.credentialChecker(token, string(pod.UID))
+	if pod == nil {
+		return runtime.ErrSlotCredentialPending
+	}
+	session := r.launchers.credentialChecker(token, string(pod.UID))
 	if session == nil {
-		return fmt.Errorf("no launcher of %s is connected from the pod %s: %w", token, pod.UID, runtime.ErrSlotCredentialPending)
+		return runtime.ErrSlotCredentialPending
 	}
-	if !checks {
-		return fmt.Errorf("the launcher of %s in the pod %s cannot say what its slot's gh files hold: %w", token, pod.UID, runtime.ErrAwaitsPodUpdate)
+	return r.slotHoldsCredential(ctx, token, role, pod, uid, session)
+}
+
+// slotHoldsCredential continues with the discovered session. It never sends its proof to a successor.
+func (r *Runtime) slotHoldsCredential(ctx context.Context, token claim.Token, role claim.Role, pod *corev1.Pod, uid types.UID, session *launcherSession) error {
+	// The hello's capability is immutable. A later disconnect is pending, not an old protocol.
+	if !session.credentialCheck {
+		return runtime.ErrAwaitsPodUpdate
 	}
 	slot, ok := token.Slot()
 	if !ok {
-		return fmt.Errorf("read the slot of %s: the token names no slot", token)
+		return fmt.Errorf("%s names no slot", token)
 	}
+	launcher := launcherOf(slot)
 	reading, cancel := call(ctx)
-	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(reading, roleSecretName(pod.Name, launcherOf(slot)), metav1.GetOptions{})
+	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(reading, roleSecretName(pod.Name, launcher), metav1.GetOptions{})
 	cancel()
 	if err != nil {
-		return fmt.Errorf("read the slot of %s: %w", token, err)
+		return err
+	}
+	if !ownedBySandbox(secret.OwnerReferences, uid) {
+		return errSecretNotOwned
 	}
 	repo, _ := fetchRepository(pod)
-	_, _, want, err := r.renderSlot(ctx, pod, slot, repo, r.claimBundle, secret, role)
+	_, served, err := r.slotBundle(ctx, pod, slot, secret, role, repo, r.newGitHubBundles())
 	if err != nil {
-		return fmt.Errorf("render the slot of %s for %s: %w", token, role, err)
+		return err
 	}
-	if want.owner == "" {
-		return nil
+	owner := string(secret.Data[GitHubDefaultKey])
+	if owner == "" {
+		return nil // slotBundle admits this only for a controller with no GitHub owner.
 	}
-	if held, _ := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(want.owner)]); held != want.token {
-		return fmt.Errorf("the Secret of the slot of %s does not hold %s's credential yet: %w", token, role, runtime.ErrSlotCredentialPending)
+	want := served[owner]
+	wantToken, err := ghconfig.TokenFromHosts([]byte(want.Hosts))
+	if err != nil {
+		return err
 	}
-	named := want.launcherCredential()
-	check := shimwire.LauncherCredentialCheck{
-		ID:          "credential-check-" + rand.Text(),
-		HostsFile:   named.HostsFile,
-		TokenDigest: named.TokenDigest,
+	held, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)])
+	if err != nil {
+		return err
 	}
+	if held != wantToken {
+		return runtime.ErrSlotCredentialPending
+	}
+	check := shimwire.LauncherCredentialCheck{ID: "credential-check-" + rand.Text(), HostsFile: owner + "/" + ghconfig.HostsFile,
+		TokenDigest: shimwire.GitHubTokenDigest(wantToken)}
 	asking, cancel := call(ctx)
 	answer, _, err := r.launchers.requestSession(asking, session, check, check.ID)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("ask the launcher of %s what its slot's gh files hold: %w: %w", token, err, runtime.ErrSlotCredentialPending)
+		return fmt.Errorf("%w: %w", runtime.ErrSlotCredentialPending, err)
 	}
 	result, ok := answer.(shimwire.LauncherCredentialCheckResult)
-	switch {
-	case !ok:
-		return fmt.Errorf("the launcher of %s answered a credential check with %T", token, answer)
-	case result.Error != "":
-		return fmt.Errorf("the launcher of %s refused the credential check: %s", token, result.Error)
-	case !result.OK:
-		return fmt.Errorf("the gh files of the slot of %s do not hold %s's credential yet: %w", token, role, runtime.ErrSlotCredentialPending)
+	if !ok {
+		return fmt.Errorf("a credential check of %s got %T", token, answer)
+	}
+	if result.Error != "" {
+		return fmt.Errorf("a credential check of %s failed: %s", token, result.Error)
+	}
+	if !result.OK {
+		return runtime.ErrSlotCredentialPending
 	}
 	return nil
 }
 
-// slotPod is the live pod of token's issue (livePod), with the uid of the Sandbox that owns it,
-// and false where the issue has no Sandbox or no live pod. It reads the informers' stores alone.
-func (r *Runtime) slotPod(token claim.Token) (*corev1.Pod, types.UID, bool) {
+// slotPod is the live pod of token's Sandbox and that Sandbox's uid. It returns nil where none
+// runs, and returns any error reading the Sandbox.
+func (r *Runtime) slotPod(token claim.Token) (*corev1.Pod, types.UID, error) {
 	name := SandboxName(token)
-	s, err := r.storedSandbox(name)
-	if err != nil || s == nil {
-		return nil, "", false
+	sandbox, err := r.storedSandbox(name)
+	if err != nil || sandbox == nil {
+		return nil, "", err
 	}
 	pod := r.storedPod(name)
-	if pod == nil || !livePod(s, pod) {
-		return nil, "", false
+	if pod == nil || !r.livePod(sandbox, pod) {
+		return nil, "", nil
 	}
-	return pod, s.UID, true
+	return pod, sandbox.UID, nil
+}
+
+// SlotChecksCredential is runtime.SlotCredentialChecks over the slot's live pod. Only a
+// connected launcher of that pod whose hello advertised the check counts as capable.
+func (r *Runtime) SlotChecksCredential(issue string, slot claim.Agent) (string, bool, error) {
+	token, err := r.slotToken(issue, slot)
+	if err != nil {
+		return "", false, err
+	}
+	pod, _, err := r.slotPod(token)
+	if err != nil {
+		return "", false, err
+	}
+	if pod == nil {
+		return "", false, nil
+	}
+	return string(pod.UID), r.launchers.credentialChecker(token, string(pod.UID)).checksCredential(), nil
+}
+
+// slotToken is the claim token of issue's slot. Options.Project is the legion.dev/project label's
+// value and need not be a claim.ProjectToken, so it goes through ProjectToken first, as the
+// launcher's hello and issueSandboxName take it.
+func (r *Runtime) slotToken(issue string, slot claim.Agent) (claim.Token, error) {
+	project, err := claim.ProjectToken(r.project)
+	if err != nil {
+		return "", err
+	}
+	return claim.AgentToken(project, issue, slot)
 }

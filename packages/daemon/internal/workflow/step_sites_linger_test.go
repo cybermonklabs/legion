@@ -17,12 +17,12 @@ import (
 )
 
 // A root's close lingers its tree and stops each member's step there, but not the merge of a member
-// that awaits it: that merge lands later, and its close in the lingering tree ends the open record
-// passed, the one end it gets.
+// that awaits it: that merge lands later, and its move into verifying in the lingering tree ends the
+// open record passed, the one end it gets.
 func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
 	engine := stepEngine(nil)
 	mergingChild(t, pool, engine)
 	start, _ := runOf(stepWrites(t, pool, "LEGION-209"), "merge", 0)
@@ -39,11 +39,15 @@ func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 	}
 	seedChildPR(t, pool, record.PullRequestMerged)
 	onStored(t, pool, engine, "LEGION-209", func(ctx context.Context, tx pgx.Tx, member record.Issue) error {
-		pr, err := engine.store.PullRequest(ctx, tx, "LEGION-209")
+		pr, err := engine.store.PullRequestOnBranch(ctx, tx, "LEGION-209", claim.IssueBranch("LEGION-209"))
 		if err != nil {
 			return err
 		}
-		return engine.closeMergedTelling(ctx, tx, member, pr)
+		s, err := firstScope(ctx, tx, engine, member)
+		if err != nil {
+			return err
+		}
+		return engine.closeMerged(ctx, tx, s, pr)
 	})
 	var ends []record.StepRecord
 	for _, w := range stepWrites(t, pool, "LEGION-209") {
@@ -58,8 +62,8 @@ func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 	if !ends[0].EndedAt.Equal(stepClock) || ends[0].Agent != treeRoleToken(t, "LEGION-209", claim.RoleMerger) {
 		t.Fatalf("the merge's end = %+v, want it ended at the merge's %s by the merger", ends[0], stepClock)
 	}
-	if got := issueAt(t, pool, "LEGION-209"); got != phase.Done {
-		t.Fatalf("LEGION-209 stands at %s, want done", got)
+	if got := issueAt(t, pool, "LEGION-209"); got != phase.Verifying {
+		t.Fatalf("LEGION-209 stands at %s, want verifying: its close waits for its checks", got)
 	}
 }
 
@@ -74,7 +78,7 @@ func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			pool := migratedPool(t)
-			stepRoot(t, pool, phase.Reviewing)
+			seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
 			engine := stepEngine(nil)
 			mergingChild(t, pool, engine)
 			holdFrom(t, pool, "LEGION-209", phase.Merging)
@@ -89,8 +93,8 @@ func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 				t.Fatalf("held merge writes = %+v, want the retro's end, the merge's start and its matching end", writes)
 			}
 			assertEnd(t, writes[2], "merge", 0, 3, "passed", nil)
-			if got := issueAt(t, pool, "LEGION-209"); got != phase.Done {
-				t.Fatalf("merged held child stands at %s, want done", got)
+			if got := issueAt(t, pool, "LEGION-209"); got != phase.Verifying {
+				t.Fatalf("merged held child stands at %s, want verifying: its close waits for its checks", got)
 			}
 		})
 	}
@@ -127,6 +131,7 @@ func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Reviewing)
+			seedAt(t, pool, root, phase.Reviewing)
 			engine := stepEngine(nil)
 			mergingChild(t, pool, engine)
 			if tc.held {
@@ -189,8 +194,8 @@ func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 				t.Fatalf("ends of LEGION-209's merge after the close = %+v, want exactly one", ends)
 			}
 			assertEnd(t, ends[0], "merge", 0, 3, tc.wantAfter, nil)
-			if got := issueAt(t, pool, "LEGION-209"); tc.wantAfter == "passed" && got != phase.Done {
-				t.Fatalf("LEGION-209 merged after its tree's close stands at %s, want done", got)
+			if got := issueAt(t, pool, "LEGION-209"); tc.wantAfter == "passed" && got != phase.Verifying {
+				t.Fatalf("LEGION-209 merged after its tree's close stands at %s, want verifying: its close waits for its checks", got)
 			}
 		})
 	}
@@ -201,7 +206,7 @@ func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 func TestALingeringRootEndsEachMembersStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
 	stepChild(t, pool, "LEGION-209", phase.Testing, nil)
 	stepChild(t, pool, "LEGION-210", phase.Held, &record.Hold{From: phase.Reviewing})
 	applyFacts(t, pool, stepEngine(nil))("root-done", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
@@ -226,7 +231,7 @@ func TestAHeldIssueThatLeavesEndsItsHeldStep(t *testing.T) {
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Held)
 	root.Hold = &record.Hold{From: phase.Testing}
-	seedIssue(t, pool, root)
+	seedAt(t, pool, root, phase.Held)
 	applyFacts(t, pool, stepEngine(nil))("backlog", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
 		Status: "backlog", Title: "root", Rank: "U"})
 	writes := stepWrites(t, pool, "LEGION-208")
@@ -240,7 +245,7 @@ func TestAHeldIssueThatLeavesEndsItsHeldStep(t *testing.T) {
 func TestAPersonsMoveToDoneEndsTheRunningStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
 	stepChild(t, pool, "LEGION-209", phase.Reviewing, nil)
 	applyFacts(t, pool, stepEngine(nil))("child-done", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
 		Status: "done", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V"})
@@ -254,7 +259,8 @@ func TestAPersonsMoveToDoneEndsTheRunningStep(t *testing.T) {
 // A tree the operator holds runs no phase of the workflow, so its root's departure writes no step
 // record and counts no start, for the root or for its member, though the root's record carries a
 // phase, as a root taken back with its run does while it waits for its slot. The same departure of
-// a tree the workflow holds stops each one's step (leave, beginLinger).
+// a tree the workflow holds stops each one's step (leave, beginLinger). Each step started under the
+// release before, which counted none of their starts, so the store holds no run of either.
 func TestAnOperatorsTreeLeavesNoStepRecord(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -265,8 +271,9 @@ func TestAnOperatorsTreeLeavesNoStepRecord(t *testing.T) {
 			pool := migratedPool(t)
 			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 				Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
-			seedIssue(t, pool, root)
+			seedAt(t, pool, root, phase.Implementing)
 			stepChild(t, pool, "LEGION-209", phase.Testing, nil)
+			countedNone(t, pool, root.Key, "LEGION-209")
 			if tc.operator {
 				seedOperatorTree(t, pool, root.Tree)
 			} else {
@@ -299,7 +306,7 @@ func TestAnOperatorsTreeLeavesNoStepRecord(t *testing.T) {
 func TestAReenteredChildEndsItsOldRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Implementing)
+	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 	child := stepChild(t, pool, "LEGION-209", phase.Implementing, nil)
 	child.Status = "todo"
 	engine := stepEngine(nil)
@@ -322,9 +329,10 @@ func TestAnAdoptedMemberEndsItsOldRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Implementing)
+	seedAt(t, pool, root, phase.Implementing)
 	member := record.Issue{Key: "LEGION-300", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-300", Project: "LEGION",
 		Title: "queued", Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "W", LastDispatchSeq: 1}
-	seedIssue(t, pool, member)
+	seedAt(t, pool, member, phase.Implementing)
 	engine := stepEngine(nil)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		return engine.moveIntoTree(ctx, tx, member, root, intake.AdoptedChild{})

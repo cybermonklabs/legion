@@ -58,12 +58,19 @@ type Config struct {
 	// only an issue pod's container does (RolesDir set). The deployment asks for it with
 	// `runtime.kubernetes.test_postgres`.
 	TestPostgres bool
+	// TestPostgresDisk says the test database's directory is a disk of its own
+	// (--test-postgres-disk, `runtime.kubernetes.test_postgres_disk`), a generic ephemeral
+	// volume rather than the pod's emptyDir. Unlike an emptyDir, that disk reports its own size,
+	// so the free bytes the launcher reads there are the cluster's own, and the launcher resets
+	// the cluster when they fall under a floor. It requires TestPostgres.
+	TestPostgresDisk bool
 	// MicroVM says the pod runs in a GKE Sandbox microVM rather than under gVisor (--microvm), in
 	// either form: the daemon renders it on a microVM issue pod's container and on the project
-	// controller's pod where the project's sandbox is a microVM. It decides the pod's memory watch
-	// (runsGuest). It comes from the pod as built, never from the daemon's acknowledgement, whose
-	// settings are the configuration of the moment: a pod kept since its issue, or its project,
-	// moved to the other sandbox still runs where it was built.
+	// controller's pod where the project's sandbox is a microVM. It comes from the pod as built,
+	// never from the daemon's acknowledgement, whose settings are the configuration of the moment:
+	// a pod kept since its issue, or its project, moved to the other sandbox still runs where it
+	// was built. Its readers are runsGuest, validateMetadata, manager.start, manager.command,
+	// serveVolumeTrim, startSession and sessionPeer.admit.
 	MicroVM bool
 	// Metadata has this launcher serve the pod-local metadata endpoint (metadata.go), which only a
 	// microVM pod's container does (MicroVM set), in either form: a microVM issue pod's roles
@@ -97,11 +104,11 @@ type Config struct {
 	// (internal/runtime/sandbox's rolesDirLauncher, WorkingDir). A test names a workspace of its
 	// own.
 	Workspace string
-	// GHDir is where the single-role form reads the gh files a start names (awaitGitHubCredential);
-	// "" is the directory the start's LEGION_GH_OWNERS_DIR names, where the controller's container
-	// mounts its role Secret's gh files. The roles-dir form reads its slot's under RolesDir
-	// (RoleGHDir) whatever this holds. A test that runs a slot of an issue pod in the single-role
-	// form names the directory it projects that slot's Secret into, as the kubelet projects it at
+	// GHDir is where the single-role form reads gh files for starts and checks. With "" it reads
+	// LEGION_GH_OWNERS_DIR from the container for a check and the merged environment for a start.
+	// The controller's container names its mounted gh root there. The roles-dir form reads under RolesDir
+	// (RoleGHDir) whatever this holds. A test that runs a role of an issue pod in the single-role
+	// form names the directory it projects that role's Secret into, as the kubelet projects it at
 	// <RolesDir>/<role>/gh in a pod.
 	GHDir string
 }
@@ -231,14 +238,15 @@ func Run(ctx context.Context, cfg Config) error {
 }
 
 // serveMetadataFor starts the pod-local metadata endpoint where cfg asks for it (serveMetadata),
-// with its lines written through logf, and tells each of managers the address it serves at, which
-// every generation they start is told (metadataEnv). It answers the channel serveMetadata does, nil
-// where cfg asks for no endpoint.
+// with its lines written through logf and its record's curl started through the managers' one
+// pidGuard, and tells each of managers the address it serves at, which every generation they start
+// is told (metadataEnv). It answers the channel serveMetadata does, nil where cfg asks for no
+// endpoint.
 func serveMetadataFor(ctx context.Context, cfg Config, managers []*manager, logf func(string, ...any)) <-chan struct{} {
 	if cfg.Metadata == nil {
 		return nil
 	}
-	metadata, address := serveMetadata(ctx, cfg, logf)
+	metadata, address := serveMetadata(ctx, cfg, managers[0].guard.starter(), logf)
 	for _, m := range managers {
 		m.metadataAddress = address
 	}
@@ -289,7 +297,8 @@ func serveMetadataFor(ctx context.Context, cfg Config, managers []*manager, logf
 // volumedelete.go). Only a launcher that names a roles directory reaches here: an issue pod's
 // container, or the controller's where the session database names a writer audience. guard is
 // the launcher's pidGuard, which each sweep's deleter starts through so PID 1's reaper leaves its
-// exit to the deleter's own wait (startRemover).
+// exit to the deleter's own wait, in the namespaces the pod's sandbox (Config.MicroVM) allows
+// (startRemover).
 func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
 	if !containerInit() {
@@ -298,7 +307,7 @@ func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan st
 		close(done)
 		return done
 	}
-	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, roleCoverFor(m.cfg.RolesDir), guard)
+	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, roleCoverFor(m.cfg.RolesDir), startRemover(guard, m.cfg.MicroVM))
 	go func() {
 		defer close(done)
 		select {
@@ -334,7 +343,20 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 	// the install's own wait read it, which fails the install with `the served check could not be
 	// run: waitid: no child processes` (or, under gVisor, `wait: no child processes` or `waitid: no
 	// such process`), and the role's launch with it.
-	check := newCheckInstall(os.Getenv(leakguard.TagVariable), cfg.LeakCheckDir, guard.starter())
+	//
+	// The install runs the served check only from its own copy of the served bytes, unpacked
+	// under buildDir (leakguard.ServedInstall.BuildDir), and runs nothing from the staging copy
+	// under the scratch, which every role writes. An issue pod's container passes the role homes
+	// volume (RoleHomesDir): role-init covers the whole roles directory in every role's namespace
+	// (RoleCover.replaced) and binds back only each role's own directories, its homes under
+	// RoleHomesDir among them. The controller's single-role container passes its own
+	// memory-backed private directory: that pod runs one role, so no other role is there to write
+	// it.
+	buildDir := cfg.PrivateDir
+	if cfg.RolesDir != "" {
+		buildDir = filepath.Join(cfg.RolesDir, RoleHomesDir)
+	}
+	check := newCheckInstall(os.Getenv(leakguard.TagVariable), cfg.LeakCheckDir, buildDir, guard.starter())
 	if cfg.RolesDir == "" {
 		return []*manager{{
 			cfg: cfg, role: cfg.Role, token: cfg.Token, private: cfg.PrivateDir, launcherID: randomID(),
@@ -386,9 +408,7 @@ func (m *manager) serveUntil(ctx context.Context, address string) error {
 	}
 }
 
-// logf writes one line of this slot's log, behind its own prefix in an issue pod's container: the
-// slot's name (its --role), which is the name of the agent that runs in it, whatever role that
-// agent's step is on.
+// logf writes one line of this role's log, behind its own prefix in an issue pod's container.
 func (m *manager) logf(format string, args ...any) {
 	if m.stderr == nil {
 		return
@@ -402,14 +422,16 @@ func (m *manager) logf(format string, args ...any) {
 // daemon pushes the check only to a launcher that still needs it. It also says that this launcher
 // looks a session named by its id alone up in the session table (resumesBySession, which start's
 // lookup serves), and that it reads the issue workspace (readsWorkspace, readWorkspace): the
-// daemon names a session that way, or asks for the read, only of a launcher whose hello said so. The
+// daemon names a session that way, or asks for the read, only of a launcher whose hello said so. It
+// says too that its guard acts again after it gave a rise up (actsAfterGiveUp), on which alone the
+// daemon sends an issue pod's launcher the issue pods' act share where the file sets none. The
 // acknowledgement is logged as one line, so a launcher the daemon accepted reads apart from one
 // still dialing. The memory guard settings it carries, or their absence, go to the pod's guard,
 // and what it carries decides whether the kill reports of this role's processes go on this
 // connection (openMemoryReports); what it carries for the pod's cache trimmer is put in force with
-// the writer (applyAck). The commands are read by a goroutine of their own (readCommands) and
-// handled here one at a time, in the order they arrived, so a stop that arrives while a start
-// waits for its slot's gh files is read at once and ends that wait.
+// the writer (applyAck). The command reader dispatches credential checks on their own goroutines,
+// so they can answer while a start waits for its gh files. Other commands are queued in order;
+// a stop is read at once and ends its generation's waiting start.
 func (m *manager) serve(ctx context.Context, address string) error {
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	if err != nil {
@@ -421,8 +443,8 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		CredentialCheck:  true,
-		ResumesBySession: true, ReadsWorkspace: true,
+		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
+		CredentialCheck: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -442,11 +464,13 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	// The guard runs by the newest acknowledgement of any role, and an acknowledgement that
 	// carries no settings turns it off: that is how a daemon built before the guard answers, and
 	// how a deployment that turned the guard off does. A connection that merely drops keeps the
-	// settings in force. A microVM pod's launcher, the controller's as an issue pod's, holds no
-	// guard (serveMemoryGuard), so the settings the daemon still sends the controller's reach
-	// nothing there.
+	// settings in force. The guard keeps, by role, whether this role's newest acknowledgement
+	// carried AgentKills, and ends this role's agent only where it did, so a daemon built before
+	// that cause, which sends no member, loses no agent of its roles. A microVM pod's launcher, the
+	// controller's as an issue pod's, holds no guard (serveMemoryGuard), so the settings the daemon
+	// still sends the controller's reach nothing there.
 	if m.memoryGuard != nil {
-		m.memoryGuard.Apply(ack.MemoryGuard)
+		m.memoryGuard.Apply(m.role, ack.MemoryGuard, ack.AgentKills)
 	}
 	m.applyAck(writer, ack)
 	// The end of this connection takes its writers out of force and leaves everything else: the
@@ -459,7 +483,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 			m.writer = nil
 		}
 		if m.reportWriter == writer {
-			m.reportWriter, m.reportsCarried = nil, false
+			m.reportWriter, m.reportsCarried, m.reportsAgentKills = nil, false, false
 		}
 		m.mu.Unlock()
 	}()
@@ -472,32 +496,46 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	// as an issue pod's (runsGuest), where it carried KernelKills, whatever MemoryGuard says, since
 	// a daemon that sends guard settings and no KernelKills, as one from before the controller's
 	// pod ran in a microVM answers the controller, would tell a role of the kernel's kill in the
-	// guard's words.
+	// guard's words. A report of this role's agent goes only where the acknowledgement carried
+	// AgentKills too (sendMemoryKills).
 	carried := ack.MemoryGuard != nil
 	if m.cfg.runsGuest() {
 		carried = ack.KernelKills
 	}
-	m.openMemoryReports(writer, carried)
-	commands := make(chan readCommand)
-	done := make(chan struct{})
-	defer close(done)
-	go m.readCommands(reader, commands, done)
+	m.openMemoryReports(writer, carried, ack.AgentKills)
+	commands := newCommandQueue()
+	go commands.read(reader, m.frameDecoded, func(command shimwire.LauncherCredentialCheck) {
+		m.answerGitHubCredential(writer, command)
+	})
+	// A stop the reader has already read is obeyed even where serve returns before its turn (an
+	// answer it cannot write, a frame it does not know): its sender asked for it, and the
+	// generation it names would otherwise run on into the next connection, which only reads the
+	// launcher's state. The connection is closed first and the reader waited for (ended): a frame
+	// it has decoded but not yet queued is queued before its next read fails on the closed
+	// connection, and once ended is closed it queues nothing more, so the queue then holds every
+	// stop it read. The stops' answers have no connection to go on; each is remembered under its
+	// id, as every stop's is, for the daemon that sends it again.
+	defer func() {
+		_ = conn.Close()
+		<-commands.ended
+		for _, stop := range commands.queuedStops() {
+			_ = m.stop(stop)
+		}
+	}()
 	for {
-		next := <-commands
+		next := commands.next()
 		if next.err != nil {
 			return fmt.Errorf("read command: %w", next.err)
 		}
 		var answer shimwire.Frame
 		switch command := next.frame.(type) {
 		case shimwire.LauncherStart:
-			answer = m.start(ctx, command)
-			m.startAnswered(command.Generation)
+			answer = m.start(ctx, command, next.mark)
+			commands.answered(command.Generation, next.mark)
 		case shimwire.LauncherStop:
 			answer = m.stop(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
-		case shimwire.LauncherCredentialCheck:
-			answer = m.checkGitHubCredential(command)
 		case shimwire.WorkspaceWork:
 			// The read answers on this connection when it is done, from a goroutine of its own,
 			// so this role's starts and stops do not wait behind jj (readWorkspace).
@@ -512,70 +550,139 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	}
 }
 
-// readCommand is one frame read off a daemon connection, or the error that ended the reading.
+// readCommand is one frame read off a daemon connection, or the error that ended the reading,
+// and for a start the mark its reader gave it.
 type readCommand struct {
 	frame shimwire.Frame
 	err   error
+	mark  startMark
 }
 
-// readCommands reads a daemon connection's commands and hands each to serve, in order, until a
-// read fails or serve has returned (done). It marks each start as it hands it on (startStops), and
-// a stop of a marked start's generation closes that start's mark before the stop is handed on,
-// which ends the start's wait for its slot's gh files (awaitGitHubCredential): serve handles one
-// command at a time, and the stop the daemon sends after a start it gave up on would otherwise
-// wait behind the start's whole bound.
-func (m *manager) readCommands(reader *shimwire.Reader, commands chan<- readCommand, done <-chan struct{}) {
+// startMark is one start command as its connection's reader read it: received, the moment the
+// reader read it, which the bound of its wait for its role's gh files counts from; stopped, a
+// channel of this start's own that a stop of its generation read after it, one Validate admits,
+// closes; and connectionEnded, the connection's own channel, which its reader closes when the
+// connection ends (credentialEnded). The zero mark is a start no connection read, as a test's own
+// call is: no stop and no connection's end ends its wait, and a credential it names is past its
+// bound at once.
+type startMark struct {
+	received        time.Time
+	stopped         chan struct{}
+	connectionEnded <-chan struct{}
+}
+
+// commandQueue keeps queued commands in the order the connection's reader read them.
+// Credential checks bypass the queue and run asynchronously (read).
+// The reader never waits for serve, so it reads stops even while a start waits for gh files.
+// It marks each start as it reads it (startMark).
+// A stop that Validate admits closes the marks of earlier starts of its generation, ending their waits.
+// Invalid stops close no marks, and manager.stop refuses them too.
+// When a connection read fails, the reader closes ended.
+// This ends every start still waiting on that connection because its sender is gone.
+// Marks belong to this connection. answered drops an answered start's mark, and a stop drops the marks it closed.
+// The queue ends with its connection, whose close ends the reader's read.
+// The queue has no bound: the daemon sends a role only a few commands while a start is answered.
+type commandQueue struct {
+	mu     sync.Mutex
+	frames []readCommand
+	// ready holds a token once the reader queued a frame that next has not yet looked for.
+	ready chan struct{}
+	// starts is, by generation, the stopped channel of each start read and neither answered nor
+	// stopped yet.
+	starts map[uint64][]chan struct{}
+	// ended is closed when the reader has read the connection's last frame and stops.
+	ended chan struct{}
+}
+
+func newCommandQueue() *commandQueue {
+	return &commandQueue{ready: make(chan struct{}, 1), starts: map[uint64][]chan struct{}{}, ended: make(chan struct{})}
+}
+
+// read dispatches credential checks without queuing them behind a waiting start. It queues other
+// commands until a read fails, which it queues last, and then closes ended. decoded, a test's
+// seam (manager.frameDecoded), is told of each frame before dispatch or queuing.
+func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame), check func(shimwire.LauncherCredentialCheck)) {
 	for {
 		frame, err := readFrame(reader)
+		if decoded != nil && err == nil {
+			decoded(frame)
+		}
+		if command, ok := frame.(shimwire.LauncherCredentialCheck); ok {
+			go check(command)
+			continue
+		}
+		next := readCommand{frame: frame, err: err}
+		q.mu.Lock()
 		switch command := frame.(type) {
 		case shimwire.LauncherStart:
-			m.markStart(command.Generation)
+			next.mark = startMark{received: time.Now(), stopped: make(chan struct{}), connectionEnded: q.ended}
+			q.starts[command.Generation] = append(q.starts[command.Generation], next.mark.stopped)
 		case shimwire.LauncherStop:
-			m.stopStart(command.Generation)
+			// A stop the launcher refuses (Validate: no id, no generation, or a grace of no time)
+			// stops nothing when its turn comes (manager.stop), so it ends no start's wait either.
+			if command.Validate() != nil {
+				break
+			}
+			for _, stopped := range q.starts[command.Generation] {
+				close(stopped)
+			}
+			delete(q.starts, command.Generation)
 		}
+		q.frames = append(q.frames, next)
+		q.mu.Unlock()
 		select {
-		case commands <- readCommand{frame: frame, err: err}:
-		case <-done:
-			return
+		case q.ready <- struct{}{}:
+		default:
 		}
 		if err != nil {
+			close(q.ended)
 			return
 		}
 	}
 }
 
-// markStart marks a start of generation that serve has yet to answer (startStops).
-func (m *manager) markStart(generation uint64) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.startStops == nil {
-		m.startStops = map[uint64]chan struct{}{}
-	}
-	if _, marked := m.startStops[generation]; !marked {
-		m.startStops[generation] = make(chan struct{})
+// next takes the oldest command serve has not taken, waiting for the reader to queue one.
+func (q *commandQueue) next() readCommand {
+	for {
+		q.mu.Lock()
+		if len(q.frames) > 0 {
+			next := q.frames[0]
+			q.frames[0] = readCommand{}
+			q.frames = q.frames[1:]
+			q.mu.Unlock()
+			return next
+		}
+		q.mu.Unlock()
+		<-q.ready
 	}
 }
 
-// stopStart closes the mark of generation's start, if serve has yet to answer one (startStops).
-func (m *manager) stopStart(generation uint64) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	stopped, marked := m.startStops[generation]
-	if !marked {
+// queuedStops takes every frame serve has not taken out of the queue and returns the stops among
+// them that Validate admits, in the order they were read: a stop it refuses stops nothing.
+func (q *commandQueue) queuedStops() []shimwire.LauncherStop {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var stops []shimwire.LauncherStop
+	for _, next := range q.frames {
+		if stop, ok := next.frame.(shimwire.LauncherStop); ok && stop.Validate() == nil {
+			stops = append(stops, stop)
+		}
+	}
+	q.frames = nil
+	return stops
+}
+
+// answered drops the mark of a start of generation that serve has answered, where no stop dropped
+// it first.
+func (q *commandQueue) answered(generation uint64, mark startMark) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	marks := slices.DeleteFunc(q.starts[generation], func(stopped chan struct{}) bool { return stopped == mark.stopped })
+	if len(marks) == 0 {
+		delete(q.starts, generation)
 		return
 	}
-	select {
-	case <-stopped:
-	default:
-		close(stopped)
-	}
-}
-
-// startAnswered drops the mark of generation's start, which serve has answered (startStops).
-func (m *manager) startAnswered(generation uint64) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.startStops, generation)
+	q.starts[generation] = marks
 }
 
 // validate refuses a configuration that is neither of the launcher's two forms: the controller
@@ -592,6 +699,9 @@ func (c Config) validate() error {
 	}
 	if err := c.validateMetadata(); err != nil {
 		return err
+	}
+	if c.TestPostgresDisk && !c.TestPostgres {
+		return errors.New("launcher: --test-postgres-disk says the test database's directory is a disk of its own: it needs --test-postgres")
 	}
 	if c.RolesDir == "" {
 		switch {
@@ -743,11 +853,15 @@ type request struct {
 }
 
 // child is the generation this role is running: in the controller's pod the shim itself, in an
-// issue pod the role-init that is the shim's own namespaces' init, with the pipe it reports the
-// shim's wait status on.
+// issue pod the role-init that is the first process of the shim's own namespaces, with the pipe it
+// reports the shim's wait status on.
 type child struct {
 	generation uint64
 	pid        int
+	// agent is the executable the pod classifier expects in the process's exe link.
+	// resolveAgentExecutable resolves links and returns omp.real for a marked installation wrapper.
+	// agent is empty when the resolver finds no executable or returns an error. It is set only at start.
+	agent string
 	// process is the generation's own handle, through which the launcher signals it: once its
 	// wait has reaped it, a signal through the handle reaches nothing (Go holds the process's
 	// pidfd), where one by pid could reach whatever process the kernel gave that number since.
@@ -768,7 +882,40 @@ type child struct {
 	// stopBy is when the stop under way, if any, gives up on the child: the end of its grace
 	// (endGeneration), which bounds the keeper's last save. Guarded by manager.mu.
 	stopBy time.Time
+	// user is, in a microVM pod's container, role-init's user namespace, opened just after it
+	// started (manager.start), which every process of the role runs in or under and none can
+	// leave: the launcher's sweep finds the role's processes by it (sweep). Held open, the
+	// namespace outlives every process of the role, so no namespace made later takes its number
+	// while the generation lasts. It is nil in any other pod, and once wait has swept the role and
+	// let it go (release): a microVM generation whose namespace cannot be opened does not start.
+	// userMu guards it: a sweep holds the lock for its whole run, so the release never closes the
+	// descriptor under one.
+	user   *os.File
+	userMu sync.Mutex
 	done   chan struct{}
+}
+
+// sweep kills every process of the generation's role in a microVM pod's container, role-init
+// included (sweepUserNamespace), and answers once none is left. It does nothing where the child
+// holds no user namespace.
+func (c *child) sweep() error {
+	c.userMu.Lock()
+	defer c.userMu.Unlock()
+	if c.user == nil {
+		return nil
+	}
+	return sweepUserNamespace(c.user)
+}
+
+// release lets go of the role's user namespace once nothing of the generation needs it: after
+// wait's sweep, the last.
+func (c *child) release() {
+	c.userMu.Lock()
+	defer c.userMu.Unlock()
+	if c.user != nil {
+		_ = c.user.Close()
+		c.user = nil
+	}
 }
 
 // manager serves one role: its own daemon connection, its own launcher id, its own token and
@@ -791,11 +938,23 @@ type manager struct {
 	child      *child
 	lastExit   *shimwire.LauncherExit
 	requests   map[string]request
-	// startStops is, for each start of this role's connection that serve has yet to answer, by
-	// its generation, the mark a stop of that generation closes (readCommands), which ends the
-	// start's wait for its slot's gh files (awaitGitHubCredential). Guarded by mu; nil until the
-	// connection's first start.
-	startStops map[uint64]chan struct{}
+	// credentialRead, where a test sets it, is called after each read of the role's gh files that
+	// a start's wait makes (awaitGitHubCredential), with whether the read found the start's token,
+	// once the wait has asked its mark for the last time: a case waits on it for a read it must
+	// have seen, or acts between the wait's last check and the one start makes before the child.
+	// Nil outside tests.
+	credentialRead func(matched bool)
+	// childStarting, where a test sets it, is called in start once the generation's command is
+	// built, immediately before the last check (credentialEnded, under mu) and the child's start,
+	// with the start's mark: a case acts at the last moment before that check. Nil outside tests.
+	childStarting func(mark startMark)
+	// frameDecoded, where a test sets it, is told of each frame a connection's reader has decoded,
+	// before the reader queues it (commandQueue.read): a case holds the reader there. Nil outside
+	// tests.
+	frameDecoded func(frame shimwire.Frame)
+	// stopAsked, where a test sets it, is called in credentialEnded once it found no stop and
+	// before it asks the connection's end: a case closes a stop there. Nil outside tests.
+	stopAsked func()
 	// gitLocks is the pod's one sweep of the clone's stale git locks, which every role manager
 	// of the container shares: the first role start that carries a workspace tells it which
 	// clone to sweep, when the container's working directory did not (gitLockSweep.learn). It is
@@ -826,13 +985,15 @@ type manager struct {
 	// is the connection they go on, this role's current one from its state frame on, nil while
 	// none is up; reportsCarried is whether that connection's acknowledgement says the daemon
 	// behind it knows the report: guard settings for a gVisor pod's launcher, KernelKills for a
-	// microVM pod's (serve, openMemoryReports). memorySending is the sequence of the oldest report
-	// while it is being written, 0 while none is, since a guard counts its kills from 1
-	// (sendMemoryKills). All four are guarded by mu.
-	memoryKills    []shimwire.LauncherMemoryKill
-	reportWriter   *shimwire.Writer
-	reportsCarried bool
-	memorySending  uint64
+	// microVM pod's (serve, openMemoryReports); reportsAgentKills is whether it carried AgentKills,
+	// which a report of the role's agent needs besides. memorySending is the sequence of the oldest
+	// report while it is being written, 0 while none is, since a guard counts its kills from 1
+	// (sendMemoryKills). All five are guarded by mu.
+	memoryKills       []shimwire.LauncherMemoryKill
+	reportWriter      *shimwire.Writer
+	reportsCarried    bool
+	reportsAgentKills bool
+	memorySending     uint64
 	// memoryWake tells this role's report sender a report is waiting (sendMemoryKillsUntil), and
 	// memorySend holds one send of the waiting reports at a time (sendMemoryKills).
 	memoryWake chan struct{}
@@ -959,10 +1120,11 @@ func (m *manager) state() error {
 // start runs command's generation. ctx is the container's: once it has ended (the container's
 // SIGTERM) no generation starts, since one started then would be given the whole stop grace from
 // that moment and outlast the pod's own; the session lookup a resume waits on ends with it too.
-// The wait for the slot's gh files to hold the credential the start names ends sooner, at the
-// bound the start names or at a stop of its generation (awaitGitHubCredential).
-func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shimwire.LauncherStartResult {
-	received := time.Now()
+// The wait for the role's gh files to hold the credential the start names ends sooner: at the
+// bound the start names, counted from mark.received, at a stop of its generation read after it
+// (mark.stopped), or at the end of the connection that read it (mark.connectionEnded), and start
+// asks all three once more before the child (credentialEnded, awaitGitHubCredential).
+func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mark startMark) shimwire.LauncherStartResult {
 	if err := command.Validate(); err != nil {
 		return shimwire.LauncherStartResult{ID: command.ID, Error: err.Error()}
 	}
@@ -970,7 +1132,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	// refuse is how a start that cannot run answers: the refusal is remembered under the command's
 	// id, so a retry of that id is answered with it rather than tried again. A refusal over the
 	// session to resume names its kind in the answer's own field, and the remembered answer carries
-	// it too, so the retry says the same thing (shimwire.SessionRefusal).
+	// it too, so the retry says the same thing (shimwire.SessionRefusal). A refusal for the end of
+	// the start's connection is not remembered (errConnectionEnded): its sender is gone, and the
+	// same start sent again on a later connection runs anew.
 	refuse := func(cause error) shimwire.LauncherStartResult {
 		result := shimwire.LauncherStartResult{ID: command.ID, Error: cause.Error()}
 		for _, kind := range []shimwire.SessionRefusal{shimwire.SessionGone, shimwire.SessionStoreUnreachable} {
@@ -979,7 +1143,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 				break
 			}
 		}
-		m.remember(command.ID, body, result)
+		if !errors.Is(cause, errConnectionEnded) {
+			m.remember(command.ID, body, result)
+		}
 		return result
 	}
 	m.mu.Lock()
@@ -1001,6 +1167,15 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	}
 	m.mu.Unlock()
 	env := mergeEnv(os.Environ(), command.Env)
+	// What this start reads of the pod works the issue's own workspace — the lock sweep, and the
+	// creation record the recreated notice reads — and the reviewer's LEGION_WORKSPACE is its own
+	// clone of the issue (workspace.IssueWorkspace), so those read issueEnv; the child gets env.
+	issueEnv := env
+	if own := shimwire.EnvValue(env, "LEGION_WORKSPACE"); own != "" {
+		if issue := workspace.IssueWorkspace(own); issue != own {
+			issueEnv = mergeEnv(env, []string{"LEGION_WORKSPACE=" + issue})
+		}
+	}
 	// The generation's own directory comes first, since everything else of the generation lives in
 	// it: the session database's connection file and the socket its proxy binds, which the resume
 	// lookup reaches the table through and which the child must find already bound.
@@ -1046,7 +1221,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	recreated := false
 	var sessions *ompsessions.Conn
 	if command.ResumeFile != "" {
-		if recreated, sessions, err = resumable(ctx, env, command.ResumeFile, clientURL, m.stderr); err != nil {
+		if recreated, sessions, err = resumable(ctx, issueEnv, command.ResumeFile, clientURL, m.stderr); err != nil {
 			return abandon(err)
 		}
 	}
@@ -1057,16 +1232,17 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	// that had none sweeps it here, before the role's child runs git and jj against that clone,
 	// where a stale lock would fail them (gitLockSweep.learn). A launcher that runs no sweep holds
 	// none here, and the role starts on the clone as it stands.
-	m.gitLocks.learn(ctx, envValue(env, "LEGION_WORKSPACE"))
+	m.gitLocks.learn(ctx, shimwire.EnvValue(issueEnv, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
 	// The pod's own test database: the DSN this launcher serves, over whatever the daemon's start
 	// command carried, and no such variable at all when this launcher serves none (testPGEnv).
 	env = testPGEnv(env, m.cfg.TestPostgres)
-	// A start into a pod the daemon kept names the credential its slot's gh files must hold, which
-	// the daemon wrote into the slot's Secret just before: the child starts only once the kubelet's
-	// projection holds it, so its first push or comment is never made as the App the files held.
+	// A start may name the credential its role's gh files must hold: its sender names it when it
+	// has just written that credential into the role's Secret, so the child starts only once the
+	// kubelet's projection holds it, and its first push or comment is never made as the App the
+	// files held. A start that names none starts at once.
 	if command.GitHubCredential != nil {
-		if err := m.awaitGitHubCredential(ctx, env, command.Generation, *command.GitHubCredential, received); err != nil {
+		if err := m.awaitGitHubCredential(ctx, env, command.Generation, *command.GitHubCredential, mark); err != nil {
 			return abandon(err)
 		}
 	}
@@ -1074,27 +1250,72 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	// carried, when this launcher serves it, and the environment as it is when it does not
 	// (metadataEnv).
 	env = metadataEnv(env, m.metadataAddress)
+	// The shared check's bytecode pair: the one this launcher's install built, over whatever the
+	// daemon's start command or the container carried, and none where it built none or the role
+	// is told no deployment checker (bytecodeCheckerEnv).
+	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
+	// The agent's preload: named to a generation under role-init in a microVM pod, whose shim
+	// hands it to the agent alone, and taken out everywhere else (agentPreloadEnv).
+	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
 	process, err := m.command(command, env)
 	if err != nil {
 		return abandon(err)
 	}
+	// The agent's executable, by which the pod's classifier knows the role's agent (child.agent),
+	// resolved here, before the lock the child is started under.
+	agent, _ := resolveAgentExecutable(command, env)
+	if m.childStarting != nil {
+		m.childStarting(mark)
+	}
 	// The orphan reaper must see this PID as the direct child before it can observe its exit, and
 	// stopActive, which takes the lock, either sees this generation or finds the container
-	// stopping here and nothing started.
+	// stopping here and nothing started. A start that waited for its role's gh files asks its mark
+	// and its bound once more here (credentialEnded), the last moment before the child, so a stop
+	// of its generation, the end of its connection or its bound that came after the wait's own last
+	// check still starts no child. A stop read after this moment finds the child: serve handles it
+	// once this start has answered, or, where it returns first, as it returns.
 	m.mu.Lock()
+	var refusal error
 	if ctx.Err() != nil {
+		refusal = errors.New("the launcher's container is stopping; no generation starts")
+	} else if command.GitHubCredential != nil {
+		refusal = m.credentialEnded(command.Generation, *command.GitHubCredential, mark)
+	}
+	if refusal != nil {
 		m.mu.Unlock()
 		if process.status != nil {
 			_ = process.status.Close()
 			_ = process.write.Close()
 		}
-		return abandon(errors.New("the launcher's container is stopping; no generation starts"))
+		return abandon(refusal)
 	}
 	if err := process.start(); err != nil {
 		m.mu.Unlock()
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
-	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, done: make(chan struct{})}
+	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, done: make(chan struct{})}
+	// A microVM role's processes are found at its end by role-init's user namespace (child.user),
+	// opened at once: role-init cannot have left it, and before this lock is let go the reaper
+	// cannot have reaped role-init, so the number still names it even if it has already exited.
+	// A generation whose namespace cannot be held would have no sweep, so a role-init killed at the
+	// end of a stop's grace would leave its role's processes running: it does not start. Role-init
+	// and every process it has started are killed (endUnheldRoleInit), role-init is reaped here,
+	// under the lock the reaper waits on, and the start is refused with the open's error.
+	if m.namespaced && m.cfg.MicroVM {
+		user, err := holdRoleNamespace(active.pid)
+		if err != nil {
+			refusal := fmt.Errorf("hold role-init's user namespace, which the launcher ends the role's processes by: %w", err)
+			if ended := endUnheldRoleInit(active.pid); ended != nil {
+				refusal = fmt.Errorf("%w; end role-init and the processes it started: %w", refusal, ended)
+			}
+			_ = process.cmd.Wait()
+			_ = process.status.Close()
+			flushRoleOutput(process.output)
+			m.mu.Unlock()
+			return abandon(refusal)
+		}
+		active.user = user
+	}
 	m.child = active
 	result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
 	m.requests[command.ID] = request{body: body, result: result}
@@ -1105,11 +1326,28 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	return result
 }
 
-// ghRoot is the directory of the slot's gh files as this launcher sees them: the role's own gh
+// holdRoleNamespace opens the user namespace of a microVM generation's role-init, which the
+// launcher holds for the generation's sweep (child.user), or of a microVM pod's pack's init, held
+// for the pack's sweep (gitLockSweep.pack). A test replaces it with one that fails.
+var holdRoleNamespace = func(roleInit int) (*os.File, error) {
+	return os.Open("/proc/" + strconv.Itoa(roleInit) + "/ns/user")
+}
+
+// flushRoleOutput writes out the last line a generation left unfinished on each of its prefixed
+// writers, once its processes are gone.
+func flushRoleOutput(output []io.Writer) {
+	for _, each := range output {
+		if w, ok := each.(*prefixWriter); ok {
+			w.flush()
+		}
+	}
+}
+
+// ghRoot is the directory of the role's gh files as this launcher sees them: the role's own gh
 // directory of the roles directory for a role of an issue pod (RoleGHDir), and for the
 // single-role form the directory its configuration names (Config.GHDir) or else the gh bundle root
-// its start names (LEGION_GH_OWNERS_DIR), as for the controller's launcher, whose container mounts
-// it there.
+// LEGION_GH_OWNERS_DIR names in env. A check passes the container's environment; a start passes
+// its environment merged over the container's. The controller's container mounts its gh files there.
 func (m *manager) ghRoot(env []string) string {
 	switch {
 	case m.namespaced:
@@ -1117,84 +1355,112 @@ func (m *manager) ghRoot(env []string) string {
 	case m.cfg.GHDir != "":
 		return m.cfg.GHDir
 	}
-	return envValue(env, "LEGION_GH_OWNERS_DIR")
+	return shimwire.EnvValue(env, "LEGION_GH_OWNERS_DIR")
 }
 
-// awaitGitHubCredential waits, reading once a second, until the slot's hosts.yml that want names
-// holds a token whose SHA-256 is want's digest. Where the files do not hold it first, it answers
-// why it stopped waiting: the bound want names passed, counted from received, the moment the
-// start of generation reached the launcher; a stop of that generation closed the mark of its
-// start (startStops, which readCommands marks; a start no connection marked has none, and no stop
-// ends its wait); or ctx, the container's, ended. The daemon sets the bound to what remains of its
-// own wait on the start before the stop grace, so the refusal reaches it while it still waits,
-// and the stop it sends after a start it gave up on finds no child.
-func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, generation uint64, want shimwire.LauncherGitHubCredential,
-	received time.Time) error {
-	m.mu.Lock()
-	stopped := m.startStops[generation]
-	m.mu.Unlock()
-	path, err := m.slotHostsFile(env, want.HostsFile)
-	if err != nil {
+// credentialPoll is how often a start's wait reads its role's gh files (awaitGitHubCredential); a
+// test shortens it.
+var credentialPoll = time.Second
+
+// errConnectionEnded is credentialEnded's answer for a start whose connection ended before its
+// child started (startMark.connectionEnded).
+var errConnectionEnded = errors.New("the daemon connection that sent this start ended before its child started")
+
+// credentialEnded is why a start that names want must give up on its role's gh files, or nil while
+// it need not: a stop of generation read after the start closed mark.stopped; the connection that
+// read the start ended (mark.connectionEnded), so its sender is gone and the daemon reads the
+// launcher's state afresh on its next connection; or the bound want names passed, counted from
+// mark.received, the moment the connection's reader read the start. The stop is asked first, on
+// its own, since a stop followed by the connection's end closes both: its refusal is the one
+// remembered under the start's id, so the same start sent again on a later connection is refused
+// as stopped and not run. Where the connection's end stands, the stop is asked once more, since a
+// stop the reader read just before the end can have been closed between the two: the reader
+// closes a start's stopped before the connection's ended, in its one goroutine, so once ended
+// reads closed, every stop it read before the end reads closed too, and that second ask is exact.
+// A start no connection read has neither channel, so only its bound ends it here. The wait and
+// start's last check before the child both ask through this one method.
+func (m *manager) credentialEnded(generation uint64, want shimwire.LauncherGitHubCredential, mark startMark) error {
+	stopRefusal := func() error {
+		select {
+		case <-mark.stopped:
+			return fmt.Errorf("a stop of generation %d ended the wait for the role's gh files to hold the credential of this start", generation)
+		default:
+			return nil
+		}
+	}
+	if err := stopRefusal(); err != nil {
 		return err
 	}
-	bound := time.Duration(want.WaitMs) * time.Millisecond
-	expired := time.NewTimer(time.Until(received.Add(bound)))
-	defer expired.Stop()
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	for !holdsGitHubCredential(path, want.TokenDigest) {
-		select {
-		case <-ctx.Done():
-			return errors.New("the slot's gh files do not hold the credential of this start yet")
-		case <-stopped:
-			return fmt.Errorf("a stop of generation %d ended the wait for the slot's gh files to hold the credential of this start", generation)
-		case <-expired.C:
-			return fmt.Errorf("the slot's gh files did not hold the credential of this start within its bound of %s", bound)
-		case <-tick.C:
+	if m.stopAsked != nil {
+		m.stopAsked()
+	}
+	select {
+	case <-mark.connectionEnded:
+		if err := stopRefusal(); err != nil {
+			return err
 		}
+		return errConnectionEnded
+	default:
+	}
+	if bound := time.Duration(want.WaitMs) * time.Millisecond; !time.Now().Before(mark.received.Add(bound)) {
+		return fmt.Errorf("the role's gh files did not hold the credential of this start within its bound of %s", bound)
 	}
 	return nil
 }
 
-// checkGitHubCredential answers a launcher_credential_check at once, from one read of the slot's
-// hosts.yml it names: OK where it holds a token whose SHA-256 is the check's digest, false where it
-// holds another or none yet. It reads the gh directory of an issue pod's role (RoleGHDir); the
-// controller's launcher, whose gh directory only a start names, refuses the check.
-func (m *manager) checkGitHubCredential(command shimwire.LauncherCredentialCheck) shimwire.LauncherCredentialCheckResult {
-	if err := command.Validate(); err != nil {
-		return shimwire.LauncherCredentialCheckResult{ID: command.ID, Error: err.Error()}
+// awaitGitHubCredential waits, reading every credentialPoll, until the role's hosts.yml that want
+// names holds a token whose SHA-256 is want's digest. It reads the file as every reader of a role's
+// gh files does (ghconfig.DirToken): a regular file only, never itself a link, never waiting on a
+// named pipe, and no more than ghconfig.MaxFileBytes of it; Validate has refused a HostsFile that
+// is no hosts.yml under the role's gh directory. It gives up where credentialEnded answers (a stop
+// of generation read after the start, the end of the start's connection, the bound), or where ctx,
+// the container's, ended, and asks both before each read and again once a read finds the token.
+// start asks credentialEnded once more immediately before the child, so a start that is stopped,
+// past its bound or left by its connection before that moment starts no child, whatever its files
+// hold. The start's sender must set the bound to end before its own wait on the start does, so the
+// refusal reaches it while it still waits, and the stop it sends after a start it gave up on finds
+// no child.
+func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, generation uint64, want shimwire.LauncherGitHubCredential,
+	mark startMark) error {
+	dir := filepath.Join(m.ghRoot(env), filepath.Dir(filepath.FromSlash(want.HostsFile)))
+	ended := func() error {
+		if err := m.credentialEnded(generation, want, mark); err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return errors.New("the role's gh files do not hold the credential of this start yet")
+		}
+		return nil
 	}
-	if !m.namespaced {
-		return shimwire.LauncherCredentialCheckResult{ID: command.ID, Error: "the controller's launcher reads its gh directory only from a start"}
+	expired := time.NewTimer(time.Until(mark.received.Add(time.Duration(want.WaitMs) * time.Millisecond)))
+	defer expired.Stop()
+	tick := time.NewTicker(credentialPoll)
+	defer tick.Stop()
+	for {
+		if err := ended(); err != nil {
+			return err
+		}
+		token, err := ghconfig.DirToken(dir)
+		matched := err == nil && shimwire.GitHubTokenDigest(token) == want.TokenDigest
+		if matched {
+			if err := ended(); err != nil {
+				return err
+			}
+		}
+		if m.credentialRead != nil {
+			m.credentialRead(matched)
+		}
+		if matched {
+			return nil
+		}
+		select {
+		case <-mark.stopped:
+		case <-mark.connectionEnded:
+		case <-ctx.Done():
+		case <-expired.C:
+		case <-tick.C:
+		}
 	}
-	path, err := m.slotHostsFile(nil, command.HostsFile)
-	if err != nil {
-		return shimwire.LauncherCredentialCheckResult{ID: command.ID, Error: err.Error()}
-	}
-	return shimwire.LauncherCredentialCheckResult{ID: command.ID, OK: holdsGitHubCredential(path, command.TokenDigest)}
-}
-
-// slotHostsFile is the path of hostsFile, a file named relative to the slot's gh directory
-// (ghRoot), refused where it names a file outside that directory.
-func (m *manager) slotHostsFile(env []string, hostsFile string) (string, error) {
-	if !filepath.IsLocal(hostsFile) {
-		return "", fmt.Errorf("the gh file %q is not under the slot's gh directory", hostsFile)
-	}
-	return filepath.Join(m.ghRoot(env), filepath.FromSlash(hostsFile)), nil
-}
-
-// holdsGitHubCredential is whether the hosts.yml at path holds a token whose SHA-256 is digest, the
-// hex the daemon names it by; a file that cannot be read or holds no token holds none.
-func holdsGitHubCredential(path, digest string) bool {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	token, err := ghconfig.TokenFromHosts(data)
-	if err != nil {
-		return false
-	}
-	return shimwire.GitHubTokenDigest(token) == digest
 }
 
 func (m *manager) remember(id string, body []byte, result shimwire.Frame) {
@@ -1203,8 +1469,9 @@ func (m *manager) remember(id string, body []byte, result shimwire.Frame) {
 	m.requests[id] = request{body: body, result: result}
 }
 
-// command is one generation's process: in an issue pod's container, role-init as the init of
-// this role's new user, mount, PID and IPC namespaces, with the pipe it reports the shim's own
+// command is one generation's process: in an issue pod's container, role-init as the first
+// process of this role's new user, mount, PID and IPC namespaces, or in a microVM pod's
+// (cfg.MicroVM) of its user, mount and IPC namespaces, with the pipe it reports the shim's own
 // wait status on and prefixed writers of the generation's own; in the controller's pod, the shim
 // itself in the container's own namespaces, writing to the container's stdout and stderr
 // themselves (cfg.Stdout and cfg.Stderr, never the launcher's own writer, which is no file), so
@@ -1216,6 +1483,7 @@ func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProc
 		stdout, stderr := m.log.writers(m.role)
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: roleCoverFor(m.cfg.RolesDir), Role: m.role, Generation: start.Generation, Argv: start.Argv,
+			MicroVM: m.cfg.MicroVM,
 		}, env, stdout, stderr)
 		if err != nil {
 			return nil, err
@@ -1259,15 +1527,25 @@ func reapingShim(argv []string) []string {
 // the process and its output copies are done, the last line the generation left unfinished is
 // written out, so it is neither lost nor joined to the next generation's first.
 //
-// The generation's session database proxy is closed only once its process is gone, so the child is
-// served through the whole of its stop grace however the stop arrives, the daemon's stop or the
-// container's own SIGTERM; and after every process of the generation has ended (its PID namespace's
-// init gone in an issue pod, cleanExitedGeneration in the controller's PID 1), and so every
-// connection they held. A Claude Code child's keeper makes its last save between the two
-// (claudeKeeper.finish), until the stop's grace less the proxy's drain is over, so that save and
-// the keeper's own connection are done before the proxy closes. Close is bounded by sessionDrain
-// however many holders remain: off PID 1 cleanExitedGeneration returns at once and a socket holder
-// outside the child's process group outlives it, and Close closes that holder's connection once
+// In a microVM pod's container no PID namespace ends the role with role-init, and whatever ended
+// role-init — its own end, the launcher's sweep at the end of a stop's grace, the guest kernel's
+// out-of-memory kill, a role process's kill, a crash — the role's processes are swept before the
+// exit is reported (child.sweep): every process of role-init's user namespace and those nested
+// under it is killed, and the descriptor that held that namespace is let go only then. cmd.Wait
+// waits at most roleNamespaceDrain for the generation's output once role-init has exited
+// (newRoleProcess), since a process of the role that outlived role-init holds its pipes until the
+// sweep that follows.
+//
+// The generation's session database proxy is closed only once its process is gone, so the child
+// is served through the whole of its stop grace however the stop arrives, the daemon's stop or the
+// container's own SIGTERM; and after every process of the generation has ended (its PID
+// namespace's init gone in a gVisor issue pod, the sweep in a microVM one, cleanExitedGeneration
+// in the controller's PID 1), and so every connection they held. A Claude Code child's keeper
+// makes its last save between the two (claudeKeeper.finish), until the stop's grace less the
+// proxy's drain is over, so that save and the keeper's own connection are done before the proxy
+// closes. Close is bounded by sessionDrain however many holders remain: off PID 1
+// cleanExitedGeneration returns at once and a socket holder outside the child's process group
+// outlives it, and Close closes that holder's connection once
 // the drain is over rather than wait on it. It is closed before the generation's directory goes, so
 // nothing is left listening over a socket that has been removed, and between generations nothing is
 // bound at all. active.done is closed last, so endGeneration, and with it Run's stopActive, returns
@@ -1282,14 +1560,14 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if err := cmd.Wait(); err != nil && cmd.ProcessState == nil {
 		m.logf("launcher: wait for generation %d: %v", active.generation, err)
 	}
-	for _, output := range active.output {
-		if w, ok := output.(*prefixWriter); ok {
-			w.flush()
-		}
-	}
+	flushRoleOutput(active.output)
 	if !m.namespaced {
 		m.cleanExitedGeneration()
 	}
+	if err := active.sweep(); err != nil {
+		m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, err)
+	}
+	active.release()
 	exit := exitOf(cmd.ProcessState, active.generation)
 	switch {
 	case reported != nil:
@@ -1415,13 +1693,12 @@ func (m *manager) writeFiles(command shimwire.LauncherStart) (string, error) {
 	return dir, nil
 }
 
-// roleLog is the one container log an issue pod's slots share: every line a slot's launcher or
-// its child writes carries that slot's name (its --role, the name of the agent that runs in it,
-// whatever role its step is on), since `kubectl logs` shows one log for the pod's slots where one
-// container per role showed six. Whole lines are written under one lock, so two slots never
-// interleave inside a line. Each writer holds its own unfinished line, so the launcher's lines for
-// a slot and each generation of its child are written through writers of their own, and none is
-// ever joined to another's unfinished line. stdout and stderr are the
+// roleLog is the one container log an issue pod's roles share: every line a role's launcher or
+// its child writes carries that role's name, since `kubectl logs` shows one log for the pod's
+// roles where one container per role showed six. Whole lines are written under one lock, so two
+// roles never interleave inside a line. Each writer holds its own unfinished line, so the
+// launcher's lines for a role and each generation of its child are written through writers of
+// their own, and none is ever joined to another's unfinished line. stdout and stderr are the
 // container's behind the URL rule (newManagers): each line reaches them in one write, so the rule
 // reads it whole, a child's lines among them however its pipe was read, but for a line longer than
 // maxLogLine, which reaches them where logLineCut cuts it.
@@ -1573,9 +1850,11 @@ func writeCredential(path, content string) error {
 // token at <roles-dir>/session-writer/token (SessionWriterDirName), and admits only the launcher and
 // the generation's agent (sessionPeer). The token's path goes to the proxy alone, never into the
 // generation's environment or a file. The generation is refused before anything is written where
-// Yama lets a role's process trace the agent (requireTraceScope), or where no process could be
-// known as the agent (newSessionPeer): command names the agent's executable, and env, the
-// generation's environment, says whether the start is a Claude Code one.
+// no process could be known as the agent (newSessionPeer): command names the agent's executable,
+// and env, the generation's environment, says whether the start is a Claude Code one. In a gVisor
+// pod it is refused too where Yama lets a role's process trace the agent (requireTraceScope); a
+// microVM guest has no Yama, and there the check refuses an agent that is still dumpable instead
+// (sessionPeer.requireNotDumpable).
 //
 // ctx bounds the proxy's start, so a start still in progress when the container is told to stop is
 // abandoned, and its proof dial is bounded besides by proofTimeout, so an instance that never
@@ -1590,11 +1869,13 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 	generation := command.Generation
 	config := sessionproxy.Config{
 		Instance: database.Instance, ImpersonateServiceAccount: database.ImpersonateServiceAccount, NewDialer: m.cfg.SessionDialer,
-		ProofTimeout: m.proofTimeout(), Drain: sessionDrain, Log: m.stderr,
+		ProofTimeout: m.proofTimeout(), Drain: sessionDrain, Log: m.stderr, StartCurl: m.guard.starter(),
 	}
 	if database.WriterAudience != "" {
-		if err := requireTraceScope(); err != nil {
-			return nil, "", fmt.Errorf("generation %d: %v", generation, err)
+		if !m.cfg.MicroVM {
+			if err := requireTraceScope(); err != nil {
+				return nil, "", fmt.Errorf("generation %d: %v", generation, err)
+			}
 		}
 		peer, err := newSessionPeer(m, command, env)
 		if err != nil {
@@ -1672,7 +1953,7 @@ func resumable(ctx context.Context, env []string, file, clientURL string, log io
 	if err != nil {
 		return false, nil, err
 	}
-	dir := envValue(env, "LEGION_WORKSPACE")
+	dir := shimwire.EnvValue(env, "LEGION_WORKSPACE")
 	if dir == "" {
 		return false, conn, nil
 	}
@@ -1748,16 +2029,6 @@ func resumeArgv(argv []string, id, file string) []string {
 	return resumed
 }
 
-// envValue is name's value in env, the last entry naming it, "" when none does.
-func envValue(env []string, name string) string {
-	for i := len(env) - 1; i >= 0; i-- {
-		if value, ok := strings.CutPrefix(env[i], name+"="); ok {
-			return value
-		}
-	}
-	return ""
-}
-
 func mergeEnv(base, updates []string) []string {
 	values := map[string]string{}
 	order := make([]string, 0, len(base)+len(updates))
@@ -1780,23 +2051,6 @@ func mergeEnv(base, updates []string) []string {
 	out := make([]string, 0, len(order))
 	for _, name := range order {
 		out = append(out, name+"="+values[name])
-	}
-	return out
-}
-
-// withoutEnv is env with every entry naming any of names dropped. mergeEnv can only give a name a
-// value, and a launcher that must tell a generation nothing about a name has to leave it unset: a
-// role that read an empty DSN would take it for a server at libpq's defaults rather than for none.
-func withoutEnv(env []string, names ...string) []string {
-	out := make([]string, 0, len(env))
-entries:
-	for _, entry := range env {
-		for _, name := range names {
-			if strings.HasPrefix(entry, name+"=") {
-				continue entries
-			}
-		}
-		out = append(out, entry)
 	}
 	return out
 }

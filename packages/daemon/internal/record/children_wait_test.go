@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A parent's wait on its open children round-trips whole: the held start it keeps in
@@ -29,7 +30,7 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 	waiting.ChildrenWaitedAt = &waitedAt
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, waiting))
+		seedAt(t, tx, waiting, waiting.Phase)
 		got, err := records.Issue(ctx, tx, waiting.Key)
 		must(t, err)
 		if got.Phase != phase.AwaitingChildren {
@@ -54,7 +55,7 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 	returned.Phase = phase.Implementing
 	returned.ChildrenWait = nil
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, returned))
+		seedAt(t, tx, returned, returned.Phase)
 		got, err := records.Issue(ctx, tx, returned.Key)
 		must(t, err)
 		if got.ChildrenWait != nil {
@@ -67,7 +68,7 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 
 	plain := issueFixture("LEGION-221")
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, plain))
+		seedAt(t, tx, plain, plain.Phase)
 		got, err := records.Issue(ctx, tx, plain.Key)
 		must(t, err)
 		if got.ChildrenWait != nil || got.ChildrenWaitedAt != nil {
@@ -76,13 +77,50 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 	})
 }
 
+// SetChildrenWait is the one writer of a parent's wait on its children. A wait written on an issue
+// that holds none is a move into it, so the mark that outlives the phase takes the wait's moment; a
+// wait written where the parent waits already, which adds a child, and a clear leave the mark as it
+// stands, whatever phase the issue stands in: a copy of a waiting parent read for another of its
+// tasks stands where that task stands. The faults it catches are a move that leaves the mark of an
+// earlier wait (its control: the mark written only where none stood before), and a child added or
+// a clear that moves the mark, which would let leftItsPhase take a completion of a phase the wait
+// stopped (its controls: the mark written at every write of a wait, and the mark written wherever
+// the issue stands outside awaiting_children, under which the copy at testing moves it).
+func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
+	t.Parallel()
+	earlier := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
+	moved := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
+	issue := issueFixture("LEGION-222")
+	issue.Phase, issue.ChildrenWaitedAt = phase.Implementing, &earlier
+
+	wait := ChildrenWait{Start: phase.Implementing, Task: "finish it", Reason: "a child of it is open", Since: moved, Children: []string{"LEGION-230"}}
+	issue.SetChildrenWait(&wait)
+	if issue.ChildrenWait != &wait || issue.ChildrenWaitedAt == nil || !issue.ChildrenWaitedAt.Equal(moved) {
+		t.Fatalf("after the move into the wait: wait %+v, waited at %v; want the wait, at %s", issue.ChildrenWait, issue.ChildrenWaitedAt, moved)
+	}
+	// A copy of the waiting parent read for another of its tasks, which stands at testing.
+	issue.Phase = phase.Testing
+
+	kept := wait
+	kept.Since, kept.Children = moved.Add(time.Hour), []string{"LEGION-230", "LEGION-231"}
+	issue.SetChildrenWait(&kept)
+	if issue.ChildrenWait != &kept || !issue.ChildrenWaitedAt.Equal(moved) {
+		t.Fatalf("after a child was added: wait %+v, waited at %v; want the wait with both children, still at %s", issue.ChildrenWait, issue.ChildrenWaitedAt, moved)
+	}
+
+	issue.SetChildrenWait(nil)
+	if issue.ChildrenWait != nil || !issue.ChildrenWaitedAt.Equal(moved) {
+		t.Fatalf("after the clear: wait %+v, waited at %v; want none, still at %s", issue.ChildrenWait, issue.ChildrenWaitedAt, moved)
+	}
+}
+
 // A parent in awaiting_children holds none of the cap's slots, reads as not at work, and carries
 // its run. The three reads are what admit's releaseSlots, blockers.waitsOf and the engine's close
 // read of the phase, and the one thing that must be true of each is stated here.
 func TestAwaitingChildrenHoldsNoSlotIsNotAtWorkAndCarriesItsRun(t *testing.T) {
 	waiting := Issue{Key: "LEGION-231", Tree: "LEGION-230", Project: "LEGION", Phase: phase.AwaitingChildren,
 		Status: "in_progress", Parent: ParentOf("LEGION-230")}
-	if PhaseKeepsSlot(phase.AwaitingChildren) {
+	if MainRule.PhaseKeepsSlot(phase.AwaitingChildren) {
 		t.Errorf("PhaseKeepsSlot(awaiting_children) = true, want false: a parent waiting on its children holds no slot")
 	}
 	if KeepsSlot(waiting) {

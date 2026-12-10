@@ -23,7 +23,7 @@ const (
 // its first start began, as that start queues it (workflow's tellOwner).
 func stepOneTold() record.Notice {
 	return record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleImplementer, Phase: phase.Implementing,
-		Reason: "Step 1 of 2: implementer:owner.", OwnerStep: &record.NoticeStep{Task: "a", Kind: "step", Place: 1, Starts: 1}}
+		Reason: "Step 1 of 2: implementer:owner.", OwnerStep: &record.NoticeStep{Task: "a", Kind: record.PlaceStep, Place: 1, Starts: 1}}
 }
 
 // newToldRig is LEGION-1 standing at step 1 of `implementer:owner reviewer`, its run open, and the
@@ -32,7 +32,7 @@ func stepOneTold() record.Notice {
 func newToldRig(t *testing.T) *ownerHoldRig {
 	t.Helper()
 	r := newOwnerHoldRig(t, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, "implementer:owner", "reviewer")
-	r.started(t, "step", 1, false)
+	r.started(t, record.PlaceStep, 1, false)
 	r.relaunched(t, ownerHoldLaunch, ownerHoldSession)
 	return r
 }
@@ -77,18 +77,6 @@ func (r *ownerHoldRig) queuedOwnerSteps(t *testing.T) []record.Notice {
 	return noticesOfKind(t, r.pool, "LEGION-1", record.OwnerStepNotice)
 }
 
-// ownerStepsPublished is how many owner-steps the outbox has published.
-func (r *ownerHoldRig) ownerStepsPublished() int {
-	_, delivered := r.pub.snapshot()
-	published := 0
-	for _, d := range delivered {
-		if notice, ok := d.payload.(record.Notice); ok && notice.Kind == record.OwnerStepNotice {
-			published++
-		}
-	}
-	return published
-}
-
 // tell runs notice through the executor (told) and fails the test on its error, or unless the
 // owner-steps published then number want.
 func (r *ownerHoldRig) tell(t *testing.T, notice record.Notice, want int) {
@@ -96,7 +84,7 @@ func (r *ownerHoldRig) tell(t *testing.T, notice record.Notice, want int) {
 	if err := r.told(t, notice); err != nil {
 		t.Fatalf("tell the owner a %s %q: %v", notice.Kind, notice.Reason, err)
 	}
-	if got := r.ownerStepsPublished(); got != want {
+	if got := len(r.ownerStepsOut()); got != want {
 		t.Fatalf("the outbox has published %d owner-steps, want %d", got, want)
 	}
 }
@@ -106,7 +94,7 @@ func (r *ownerHoldRig) tell(t *testing.T, notice record.Notice, want int) {
 // gone. The owner-steps published then number want.
 func (r *ownerHoldRig) tellQueued(t *testing.T, want int) {
 	t.Helper()
-	queued := queuedNoticesOf(t, r.pool, "LEGION-1")
+	queued := noticesOfKind(t, r.pool, "LEGION-1", "")
 	if _, err := r.pool.Exec(context.Background(), `delete from outbox where kind = $1 and issue = 'LEGION-1'`,
 		string(record.OutboxKindNotice)); err != nil {
 		t.Fatalf("take LEGION-1's queued notices: %v", err)
@@ -116,14 +104,15 @@ func (r *ownerHoldRig) tellQueued(t *testing.T, want int) {
 			t.Fatalf("tell the owner a %s %q: %v", notice.Kind, notice.Reason, err)
 		}
 	}
-	if got := r.ownerStepsPublished(); got != want {
+	if got := len(r.ownerStepsOut()); got != want {
 		t.Fatalf("the outbox has published %d owner-steps, want %d", got, want)
 	}
 }
 
 // An owner's launch tells its step again only to a session that was not told it. The owner of
 // LEGION-1, at step 1 `implementer:owner`, is told the step at its launch 1 in its session: the
-// outbox publishes the step's owner-step to it. Then:
+// outbox publishes the step's owner-step to it, and marks its run told in that launch and session
+// (record.Store.MarkOwnerStepTold). Then:
 //
 //   - a ready of that same launch, the one the outbox's start applies for an architect that still
 //     runs, tells nothing more: the session holds the notice;
@@ -140,16 +129,16 @@ func (r *ownerHoldRig) tellQueued(t *testing.T, want int) {
 //   - a fresh session in the launch told the step, one the launch started after its resume of the
 //     session told failed, is told the step once: a mark that names a session is decided by it.
 //
-// The control is the catch-up as it stood (workflow's claimReady at its parent commit): it told
-// the step again at every ready where no owner-step was still queued, so the first two cases, the
-// ready after the fresh session's notice, and the last ready of the retry each queued one more;
-// the mark of the claim the outbox read before the publish, which named the session the
-// relaunch left, so the sixth case's ready told the fresh session the step a second time; and the
-// launch of the mark deciding a ready of that launch whatever session it ran in, so the last
-// case's fresh session was told nothing.
+// The control is the catch-up that told the step again at every ready where no owner-step was
+// still queued, so the first two cases, the ready after the fresh session's notice, and the last
+// ready of the retry each queued one more; the mark of the claim the outbox read before the
+// publish, which named the session the relaunch left, so the sixth case's ready told the fresh
+// session the step a second time; and the launch of the mark deciding a ready of that launch
+// whatever session it ran in, so the last case's fresh session was told nothing.
 func TestALaunchTellsTheOwnersStepAgainOnlyToASessionNotToldIt(t *testing.T) {
 	t.Parallel()
 	t.Run("a ready of the launch told the step", func(t *testing.T) {
+		t.Parallel()
 		r := newToldRig(t)
 		r.tell(t, stepOneTold(), 1)
 		r.ready(t, "start-running:1", ownerHoldLaunch, true)
@@ -159,6 +148,7 @@ func TestALaunchTellsTheOwnersStepAgainOnlyToASessionNotToldIt(t *testing.T) {
 	})
 
 	t.Run("the next launch of the session told the step", func(t *testing.T) {
+		t.Parallel()
 		r := newToldRig(t)
 		r.tell(t, stepOneTold(), 1)
 		r.relaunched(t, ownerHoldLaunch+1, ownerHoldSession)
@@ -169,6 +159,7 @@ func TestALaunchTellsTheOwnersStepAgainOnlyToASessionNotToldIt(t *testing.T) {
 	})
 
 	t.Run("a fresh session after the loss of the one told the step", func(t *testing.T) {
+		t.Parallel()
 		r := newToldRig(t)
 		r.tell(t, stepOneTold(), 1)
 		r.relaunched(t, ownerHoldLaunch+1, "ses_fresh")
@@ -185,6 +176,7 @@ func TestALaunchTellsTheOwnersStepAgainOnlyToASessionNotToldIt(t *testing.T) {
 	})
 
 	t.Run("a step never told", func(t *testing.T) {
+		t.Parallel()
 		r := newToldRig(t)
 		r.ready(t, "ready:1", ownerHoldLaunch, false)
 		if queued := r.queuedOwnerSteps(t); len(queued) != 1 {
@@ -193,6 +185,7 @@ func TestALaunchTellsTheOwnersStepAgainOnlyToASessionNotToldIt(t *testing.T) {
 	})
 
 	t.Run("the operator's retry", func(t *testing.T) {
+		t.Parallel()
 		r := newToldRig(t)
 		r.tell(t, stepOneTold(), 1)
 		engine := wakeEngine(r.records, nil, func() time.Time { return r.now })
@@ -213,6 +206,7 @@ func TestALaunchTellsTheOwnersStepAgainOnlyToASessionNotToldIt(t *testing.T) {
 	})
 
 	t.Run("a relaunch into a fresh session during the publish", func(t *testing.T) {
+		t.Parallel()
 		r := newToldRig(t)
 		r.runner.notices = &namingPublisher{holderPublisher: r.pub, holder: "ses_fresh"}
 		r.tell(t, stepOneTold(), 1)
@@ -224,6 +218,7 @@ func TestALaunchTellsTheOwnersStepAgainOnlyToASessionNotToldIt(t *testing.T) {
 	})
 
 	t.Run("a fresh session in the launch told the step", func(t *testing.T) {
+		t.Parallel()
 		r := newToldRig(t)
 		r.tell(t, stepOneTold(), 1)
 		// The launch's resume of the session failed, and the same launch started a fresh one.

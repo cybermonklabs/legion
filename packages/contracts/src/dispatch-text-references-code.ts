@@ -3,16 +3,14 @@
  * three contexts (a fenced code block, an indented code block, a code span), the containers each
  * is read inside, and the edges of each rule. Two deciders read exactly this and must agree
  * character for character - `packages/envoy/internal/dispatch/text/code.go` and
- * `packages/dispatch/web/src/features/refs/code-ranges.ts` - and the table is the only place
- * both are held to one body, so an edge belongs here rather than in either language's own test,
- * where it would be run against one decider alone.
+ * `packages/dispatch/web/src/features/refs/code-ranges.ts` - and this table, with
+ * `DISPATCH_CODE_RANGES` (`dispatch-code-ranges.ts`) for the code of bodies that hold no
+ * reference, is the only place both are held to one body, so an edge belongs here rather than in
+ * either language's own test, where it would be run against one decider alone.
  */
 
 import type { DispatchTextReferenceRow } from "./dispatch-text-references";
 
-/** The rows the table spreads in after `WRITTEN`, each carrying its own `refs`, `links` and
- *  `inCode`: `inCode` is what the two deciders read, and `links` what the markdown engine draws,
- *  which is nothing inside a code span or a code block. */
 export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
   // A party reference a code context holds is read and indexed as every other is, linked by no
   // renderer, and delivered to nobody: the three contexts are an indented code block, a fenced
@@ -37,10 +35,6 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
     links: [],
     inCode: ["dispatch://role/reviewer"],
   },
-  // Where a code context begins and ends is read through the containers a body holds, so a
-  // party written under a bullet or inside a quote is read as a reader of the record sees it:
-  // the indentation an ordinary nested item carries is that item's text, and a fence or an
-  // indented block written inside a quote or an item is code there.
   {
     body: "- step one\n    - ask dispatch://role/reviewer\n",
     refs: ["dispatch://role/reviewer"],
@@ -49,9 +43,6 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
     body: "1. step one\n\n    more about dispatch://role/reviewer\n",
     refs: ["dispatch://role/reviewer"],
   },
-  // A marker followed by three spaces indents its item's own content four columns, which is
-  // where that item's text starts and not where code inside it opens; five spaces leave the
-  // item one of them and the rest to an indented block inside it.
   {
     body: "-   See this:\n\n    dispatch://role/reviewer\n",
     refs: ["dispatch://role/reviewer"],
@@ -62,8 +53,6 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
     links: [],
     inCode: ["dispatch://role/reviewer"],
   },
-  // A line carrying none of the containers it stands in continues the paragraph above it and
-  // holds them open, so the line after the blank one is still the item's own text.
   {
     body: "1.  step one\nlazy line\n\n    more about dispatch://role/reviewer\n",
     refs: ["dispatch://role/reviewer"],
@@ -112,9 +101,6 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
     links: [],
     inCode: ["dispatch://role/reviewer"],
   },
-  // The edges of a fence: an info string, tildes, a closing run longer than the opener, a run
-  // too short to close one, a fence nothing closes, and the three columns of indentation one
-  // may carry.
   {
     body: "```\ndispatch://CORE-1\n```",
     refs: ["dispatch://CORE-1"],
@@ -133,6 +119,20 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
     links: [],
     inCode: ["dispatch://CORE-1"],
   },
+  // A fence is closed by a run of its own character alone, and a tilde fence's info string may
+  // hold a tilde, where a backtick fence's may hold no backtick.
+  {
+    body: "~~~\n```\ndispatch://CORE-1\n~~~",
+    refs: ["dispatch://CORE-1"],
+    links: [],
+    inCode: ["dispatch://CORE-1"],
+  },
+  {
+    body: "~~~ a~b\ndispatch://CORE-1\n~~~",
+    refs: ["dispatch://CORE-1"],
+    links: [],
+    inCode: ["dispatch://CORE-1"],
+  },
   {
     body: "```\ndispatch://CORE-1\n`````",
     refs: ["dispatch://CORE-1"],
@@ -145,6 +145,23 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
     links: [],
     inCode: ["dispatch://CORE-1"],
   },
+  // The closing run is at least as long as the opening one, with nothing but spaces and tabs
+  // after it: a run one short closes nothing, a longer one closes the fence, and a run with a
+  // word after it is the block's own text. Two backticks open no fence at all.
+  {
+    body: "````\n```\ndispatch://CORE-1\n````",
+    refs: ["dispatch://CORE-1"],
+    links: [],
+    inCode: ["dispatch://CORE-1"],
+  },
+  { body: "```\nx\n````\ndispatch://CORE-1", refs: ["dispatch://CORE-1"] },
+  {
+    body: "```\n``` x\ndispatch://CORE-1\n```",
+    refs: ["dispatch://CORE-1"],
+    links: [],
+    inCode: ["dispatch://CORE-1"],
+  },
+  { body: "``\ndispatch://CORE-1", refs: ["dispatch://CORE-1"] },
   {
     body: "```\ndispatch://CORE-1",
     refs: ["dispatch://CORE-1"],
@@ -158,8 +175,6 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
     inCode: ["dispatch://CORE-1"],
   },
   { body: "```\nx\n```\ndispatch://CORE-1", refs: ["dispatch://CORE-1"] },
-  // A backtick in the info string makes a backtick fence no fence at all, that backtick being a
-  // code span's; a tilde fence takes the same info string as code.
   {
     body: "~~~`sh\ndispatch://CORE-1\n~~~",
     refs: ["dispatch://CORE-1"],
@@ -167,8 +182,6 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
     inCode: ["dispatch://CORE-1"],
   },
   { body: "```a`b\ndispatch://CORE-1\n```", refs: ["dispatch://CORE-1"] },
-  // An indented block opens where no paragraph is open, by four columns or a tab, and holds the
-  // blank lines inside it; four columns under a paragraph are that paragraph's own text.
   {
     body: "See:\n\n    dispatch://CORE-1\n",
     refs: ["dispatch://CORE-1"],
@@ -195,8 +208,8 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
   },
   { body: "See:\n    dispatch://CORE-1\n", refs: ["dispatch://CORE-1"] },
   { body: "See:\n\n    x\n\ndispatch://CORE-1", refs: ["dispatch://CORE-1"] },
-  // A code span's run is closed by the next run of exactly its length, and a run nothing closes
-  // is literal text the next character is read on from.
+  // A line under four columns ends an indented block, however few columns short it falls.
+  { body: "    x\n   dispatch://CORE-1\n", refs: ["dispatch://CORE-1"] },
   {
     body: "Run `dispatch://CORE-1` now.",
     refs: ["dispatch://CORE-1"],
@@ -211,6 +224,16 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
   },
   {
     body: "Run `` dispatch://CORE-1 ``` ``",
+    refs: ["dispatch://CORE-1"],
+    links: [],
+    inCode: ["dispatch://CORE-1"],
+  },
+  // A span is closed by a run exactly as long as its opener: a longer run closes nothing, so
+  // neither run here opens a span, and a shorter run written before the reference is the span's
+  // own text, and so is the reference.
+  { body: "Run `` dispatch://CORE-1 ``` now.", refs: ["dispatch://CORE-1"] },
+  {
+    body: "Run `` ` dispatch://CORE-1 ``",
     refs: ["dispatch://CORE-1"],
     links: [],
     inCode: ["dispatch://CORE-1"],
@@ -357,6 +380,23 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
   {
     body: "Run `grep \\` here` then ask dispatch://role/reviewer.",
     refs: ["dispatch://role/reviewer"],
+  },
+  // So a reference after that escaped closer stands in prose: the backslash escapes nothing in a
+  // span, and the backtick after the reference opens one nothing closes.
+  { body: "Run `grep \\` dispatch://CORE-1` now.", refs: ["dispatch://CORE-1"] },
+  // Inline raw HTML hides what it holds, as CommonMark reads it: a backtick inside an HTML
+  // comment opens no span, so the party written after the comment is delivered to, and a span
+  // written after it is read from its own backtick. goldmark, the browser editor's parser and
+  // pmdoc's display read each read these bodies that way.
+  {
+    body: "Note <!-- ` --> dispatch://CORE-1 and ` here.",
+    refs: ["dispatch://CORE-1"],
+  },
+  {
+    body: "Note <!-- ` --> then `dispatch://CORE-1` here.",
+    refs: ["dispatch://CORE-1"],
+    links: [],
+    inCode: ["dispatch://CORE-1"],
   },
   // The renderer opens no quote and no list past a hundred blocks one inside another, and reads
   // the opener past them as the text it is (`maxBlockNesting` in proof-editor's

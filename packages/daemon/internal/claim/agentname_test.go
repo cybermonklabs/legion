@@ -29,8 +29,8 @@ func TestANumberedAgentsNameReadsBackToItsRole(t *testing.T) {
 	if got, want := NumberedAgentName(long, 2), Agent(strings.Repeat("r", 30)+"-2"); got != want {
 		t.Errorf("NumberedAgentName of a role of 32 bytes = %q, want %q", got, want)
 	}
-	if got, want := RoleAgentName(long+"s"), Agent(long); got != want {
-		t.Errorf("RoleAgentName of a name of 33 bytes = %q, want %q", got, want)
+	if got, want := RoleAgentName(long), Agent(long); got != want {
+		t.Errorf("RoleAgentName of a role of 32 bytes = %q, want the role itself %q: IsRoleName bounds a role to 32 bytes, so it is not cut", got, want)
 	}
 	for _, name := range []string{
 		"implementer", "implementer-1", "implementer-0", "implementer-02", "implementer-+2", "implementer-",

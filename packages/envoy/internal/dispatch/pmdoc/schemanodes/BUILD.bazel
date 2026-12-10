@@ -1,0 +1,43 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "schemanodes",
+    srcs = [
+        "install.go",
+        "schemanodes.go",
+        "store_types.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/pglisten",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "schemanodes_test",
+    srcs = [
+        "atomic_schema_test.go",
+        "read_snapshot_test.go",
+        "store_names_test.go",
+    ],
+    data = [
+        "//packages/envoy/cmd/dispatch:all_files",  # keep
+    ],
+    embed = [":schemanodes"],
+    deps = [
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

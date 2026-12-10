@@ -235,15 +235,23 @@ func TestAnOwedEditedExcerptFallsBackToTheDocumentNameUntilReconciled(t *testing
 		t.Fatalf("rendered edited excerpt = %#v; want the new plan", want)
 	}
 	// The older binary indexes no blocks, and wrote the edit's version without touching the
-	// excerpt columns, so the row still holds the version before it.
+	// excerpt columns, so the row still holds the version before it. It writes no freshness either,
+	// so the document's freshness row stands at that version too: a freshness at the edit's version
+	// beside a row stamped below it is a state no writer leaves.
 	if _, err := database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1`, design.ID); err != nil {
 		t.Fatalf("leave the edited document's blocks unindexed: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		update refs set excerpt_block_id = $2, excerpt_text = $3, excerpt_version = excerpt_version - 1
-		where from_kind = 'artifact' and from_id = $1
+		with lowered as (
+			update refs set excerpt_block_id = $2, excerpt_text = $3, excerpt_version = excerpt_version - 1
+			where from_kind = 'artifact' and from_id = $1
+			returning excerpt_version
+		)
+		insert into reference_excerpt_freshness (artifact_id, version)
+		select $1::uuid, min(excerpt_version) from lowered
+		on conflict (artifact_id) do update set version = excluded.version
 	`, design.ID, previous.BlockID, previous.Text); err != nil {
-		t.Fatalf("leave the previous version's excerpt behind: %v", err)
+		t.Fatalf("leave the previous version's excerpt and freshness behind: %v", err)
 	}
 	if marked, err := refs.MarkStaleExcerpts(ctx, database.Pool); err != nil || marked != 1 {
 		t.Fatalf("mark stale excerpts = %d, %v; want the edited document's mention", marked, err)

@@ -33,8 +33,8 @@ const (
 // secondToken and thirdToken are the other claims a paced claim is paced against: the pacing is a
 // property of the daemon's whole queue, so no test of it has one claim only.
 const (
-	secondToken claim.Token = "legion-legion-legion-209-tester"
-	thirdToken  claim.Token = "legion-legion-legion-209-reviewer"
+	secondToken claim.Token = "legion-LEGION-209-tester"
+	thirdToken  claim.Token = "legion-LEGION-209-reviewer"
 )
 
 // pacedDeps sets a machine's pacing to one pacer over one limiter of rate wakes a minute in bursts
@@ -116,7 +116,7 @@ func (h *harness) machineUnder(ctx context.Context, c Claim) *Machine {
 func (h *harness) postTo(m *Machine, ev Event) error {
 	h.t.Helper()
 	err := m.Handle(h.ctx, ev)
-	m.Wait()
+	h.settle(m)
 	return err
 }
 
@@ -271,8 +271,8 @@ func TestASpawnWhosePlaceWasLetOutLongAgoIsPacedAgain(t *testing.T) {
 	h.wantStarts(h.token, 1)
 	h.wantWakeLine(h.token, "paced=true", "queue=other", "turnsWaited=0")
 	h.wantStarts(secondToken, 0)
-	if held := second.View().WakeWaiting; held == nil || !held.At.Equal(turn.Add(wakeInterval)) {
-		t.Fatalf("the spawn whose place was let out two and a half intervals ago holds wake %+v, want one joined afresh, due one interval after the place that waits", held)
+	if held := second.View().WakeWaiting; held == nil || !held.At.Equal(turn.Add(wakeInterval+wakePart)) {
+		t.Fatalf("the spawn whose place was let out two and a half intervals ago holds wake %+v, want one joined afresh, due one turn of the pace (an interval and its part) after the place that waits", held)
 	}
 	if late := h.logs.lines("reached the wake gate an interval or more after the pacing let out the place its caller took"); len(late) != 1 ||
 		!strings.Contains(late[0], "claim="+string(secondToken)) {
@@ -923,7 +923,7 @@ func TestTheControllersClaimLaunchesAtOnce(t *testing.T) {
 // waveToken is the token of the nth claim of a wave: a daemon that must wake forty claims at
 // once is what the pacing exists for, and each of them is a claim of its own.
 func waveToken(n int) claim.Token {
-	return claim.Token(fmt.Sprintf("legion-legion-legion-209-worker-%02d", n))
+	return claim.Token(fmt.Sprintf("legion-LEGION-209-worker-%02d", n))
 }
 
 // stalePluginClaim is c as a live worker of an earlier release, which is what a plugin wave finds:
@@ -1073,11 +1073,12 @@ func TestTheControllersStalePluginIsRelaunchedWhereItIsFound(t *testing.T) {
 // What a machine tells a reader of every claim about the wake it is holding
 // (ClaimView.WakeWaiting, which the daemon's state is built from): its kind and the moment the
 // pacer estimates for its place, for as long as it waits, and nothing at all once its turn has run
-// it. The estimate is the pending turn, which carries its jitter, and one interval for each place
-// ahead (wakepace.Place.Estimate): the jitter of the turns behind the pending one is not drawn
-// yet, so a place two back is estimated one part early. The wake travels on the published view
-// rather than behind the machine's lock because the reader asking is asking about every claim at
-// once, and a claim mid-relaunch holds its lock for as long as the runtime waits out its pods.
+// it. The estimate is the pending turn, which carries its jitter, and one turn of the limiter's
+// pace for each place ahead, the interval and the mean of the jitter drawn so far
+// (wakepace.Place.Estimate, Limiter.Pace): the harness draws the same part every time, so a place
+// two back is estimated exactly. The wake travels on the published view rather than behind the
+// machine's lock because the reader asking is asking about every claim at once, and a claim
+// mid-relaunch holds its lock for as long as the runtime waits out its pods.
 func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	h.deps.PluginContract = PodUpdateContract + 1
@@ -1101,7 +1102,7 @@ func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
 		{stale, WakePluginRefresh, 2},
 	} {
 		held := waiting.m.View().WakeWaiting
-		at := reserved.Add(wakePart + time.Duration(waiting.turns)*wakeInterval)
+		at := reserved.Add(wakePart + wakeInterval + time.Duration(waiting.turns-1)*(wakeInterval+wakePart))
 		if held == nil || held.Kind != waiting.kind || !held.At.Equal(at) {
 			t.Fatalf("%s names wake %+v, want a %s wake due at %s", waiting.m.View().Token, held, waiting.kind, at)
 		}
@@ -1750,7 +1751,7 @@ func TestTheBootsReplayOfAnEarlierGenerationRelaunchesNothing(t *testing.T) {
 }
 
 // firstAhead joins n places in pacer's first queue, none bound to a machine: the places the boot's
-// pass takes for the other recorded deaths it relaunches, which wait in the first queue ahead of
+// pass takes for the other charged deaths it relaunches, which wait in the first queue ahead of
 // whatever joins it after them (WakeQueue, dispatch://INFRA-5682 R2).
 func firstAhead(pacer *wakepace.Pacer, n int) {
 	for range n {

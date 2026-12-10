@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -79,7 +80,7 @@ func TestALateSynchronizeOnlyNamesTheMoveAWaitingArrivalTook(t *testing.T) {
 			var pr *record.PullRequest
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				var err error
-				pr, err = record.NewStore().PullRequest(t.Context(), tx, "LEGION-208")
+				pr, err = record.NewStore().PullRequestOnBranch(t.Context(), tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
 				return err
 			})
 			want := "head-c"
@@ -201,7 +202,7 @@ func probePullRequest(t *testing.T, pool *pgxpool.Pool) record.PullRequest {
 	var pr *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		pr, err = record.NewStore().PullRequest(t.Context(), tx, "LEGION-208")
+		pr, err = record.NewStore().PullRequestOnBranch(t.Context(), tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
 		return err
 	})
 	if pr == nil {

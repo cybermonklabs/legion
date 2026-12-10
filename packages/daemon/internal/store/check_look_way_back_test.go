@@ -1,19 +1,21 @@
 package store
 
 import (
-	"context"
-	"os"
-	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+// checkLookWayBackExtract is the committed copy of the way back
+// docs/rollbacks/sections/rolling-back-the-release-whose-check-report-names-its-check.md gives.
+// internal/textcheck's TestTheCheckLookWayBackExtractIsTheGuidesWayBackBlock holds it to that
+// page's block, so this file reads the copy and not the page.
+const checkLookWayBackExtract = "check_look_way_back_extract.txt"
 
 // This exercises the operator's SQL and its scope, not the previous daemon's route. That
 // route needs the previous binary; this tree only holds the new explicit-field route.
@@ -28,11 +30,8 @@ func TestTheWayBackClearsTheKeptLookOfAClaimOfARunningIssueAlone(t *testing.T) {
 		{"LEGION-209", "LEGION", phase.Done},
 		{"OTHER-208", "OTHER", phase.Testing},
 	} {
-		if err := Transact(t.Context(), s.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: fixture.key, Project: fixture.project, Tree: fixture.key, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "check", Phase: fixture.phase, Generation: 1, Status: "in_progress"})
-		}); err != nil {
-			t.Fatal(err)
-		}
+		recordtest.Seed(t, s.Pool(), record.Issue{Key: fixture.key, Project: fixture.project, Tree: fixture.key, Repo: "acme/widgets", GitHubRepo: "acme/widgets",
+			DefaultBranch: "main", Title: "check", Generation: 1, Status: "in_progress"}, fixture.phase)
 		c := tmuxClaim(claim.Token("claim-" + fixture.key))
 		c.Issue, c.Tree, c.Project = fixture.key, fixture.key, fixture.project
 		c.ServingCheckLook = supervise.CheckLook{Look: 2, OpenedAt: time.Date(2026, 10, 19, 6, 0, 0, 0, time.UTC)}
@@ -40,24 +39,7 @@ func TestTheWayBackClearsTheKeptLookOfAClaimOfARunningIssueAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	guide, err := os.ReadFile("../../../../docs/kubernetes.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, section, ok := strings.Cut(string(guide), "#### Rolling back the release whose check report names its check\n")
-	if !ok {
-		t.Fatal("the release has no documented way back")
-	}
-	section, _, _ = strings.Cut(section, "\n#### ")
-	_, sql, ok := strings.Cut(section, "```sql\n")
-	if !ok {
-		t.Fatal("the way back has no SQL block")
-	}
-	sql, _, ok = strings.Cut(sql, "```")
-	if !ok {
-		t.Fatal("the way back's SQL block does not end")
-	}
-	if _, err := s.Pool().Exec(t.Context(), strings.ReplaceAll(sql, "<PROJECT>", "LEGION")); err != nil {
+	if _, err := s.Pool().Exec(t.Context(), wayBackExtractFor(t, checkLookWayBackExtract, "LEGION")); err != nil {
 		t.Fatal(err)
 	}
 	for _, fixture := range []struct {

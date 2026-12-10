@@ -70,14 +70,11 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The owner's plan", declares: []declarationSite{
 		{"internal/api/plan.go", "OwnerPlanContract"},
 	}},
-	// The release records' strip of the claims' tokens below the stranded token's entry is the
-	// same answer's own row of shapeAnswer as the pause's strip of a resume's `pause`. The
-	// running-step entry's row of shapeAnswer takes `running` off register_plan's answer for a
+	// The running-step entry's row of shapeAnswer takes `running` off register_plan's answer for a
 	// caller below the entry, as the two refusals' rows take their bodies' newer parts off.
 	{row: "The pause and plan refusals", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < pauseContract"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < OwnerPlanContract"),
-		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(strandedTokenContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(runningStepContract)"),
 	}},
 	// The replaces entry's two rows of shapeAnswer (contract_20261125170509_replaces.go), which take
@@ -133,14 +130,12 @@ var contractComparisonRows = []contractComparisonRow{
 	}},
 	{row: "A plan rating is required", compares: []comparisonSite{
 		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract >= PlanRatingContract"),
-		comparedIn("internal/api/complete_step.go", "server.completeStep", "c.PluginContract >= PlanRatingContract"),
 	}},
-	// The review commit entry's row (contract_20261129201812_review-commit.go): an owner's sign_off
-	// or request_backward_move that names no commit where its step waited for a merge forward that
-	// landed is refused from a claim at or above the entry, and taken from one below it, which
-	// cannot send the field. The Design's table holds no row of its own for this comparison.
+	// The review-commit entry's comparison is in the shared report helper: an
+	// owner's sign-off or backward move that must name its reviewed commit does so from that
+	// entry on; older callers cannot send the field.
 	{row: "A commit is required", compares: []comparisonSite{
-		comparedIn("internal/api/architect.go", "server.commitRequired", "machine.Claim().PluginContract >= entryNumber(reviewCommitContract)"),
+		comparedIn("internal/api/step_report.go", "server.commitRequired", "machine.Claim().PluginContract >= entryNumber(reviewCommitContract)"),
 	}},
 	// The daemon that knows no contract of its own marks no edge (Deps.PluginContract 0), which
 	// is the roll edge's own first term.
@@ -184,7 +179,7 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "got == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "m.claim.PluginRelaunchFor == m.deps.PluginContract"),
-		comparedIn("internal/daemon/stale_plugin.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),
+		comparedIn("internal/daemon/daemon.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),
 		comparedIn("internal/daemon/specs.go", "specs.stalePluginInstall", "c.PluginContract == api.DaemonAPIVersion()"),
 	}},
 	{row: "A current registration", compares: []comparisonSite{
@@ -200,11 +195,11 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/controller.go", "server.refuseIfStaleController", "stored.PluginContract == DaemonAPIVersion()"),
 	}},
 	// A claim of a role the deployment defines that registers from a plugin below
-	// deploymentRolesContract's entry is refused, since the answer's role is read with an
-	// enumeration of Legion's six there (TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt).
+	// deploymentRolesContract's entry, where no relaunch can move it onto a newer plugin, is refused
+	// before its machine records it, since the answer's role is read with an enumeration of
+	// Legion's six there (TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt).
 	{row: "A deployment role's registration", compares: []comparisonSite{
-		comparedIn("internal/api/claims.go", "server.register",
-			"req.PluginContract < entryNumber(deploymentRolesContract)"),
+		comparedIn("internal/api/claims.go", "server.refusedDeploymentRole", "pluginContract >= first"),
 	}},
 }
 

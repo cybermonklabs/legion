@@ -51,6 +51,7 @@ func planRecordsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.Plan
 // root here is carried at accepting, as the hand-over runs in production: the old root's linger
 // ends, its fence names the child, and the daemon's labelled todo re-admits it carrying its run.
 func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
+	t.Parallel()
 	const oldRoot, root = "LEGION-700", "LEGION-301"
 	for _, tc := range []struct {
 		name string
@@ -113,12 +114,7 @@ func seedOwnersPlanAtAcceptance(t *testing.T, tx pgx.Tx, key string, givenBy cla
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: i + 1, Role: step.Role, AgentKey: step.Key,
 			Type: roles[step.Role].Type})
 	}
-	steps = record.NameAgents(nil, nil, nil, steps)
-	store := record.NewStore()
-	if err := store.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
-		t.Fatalf("put the owner's plan of %s: %v", key, err)
-	}
-	if err := store.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 3}, record.TaskRunning); err != nil {
-		t.Fatalf("stand task a of %s at its acceptance: %v", key, err)
+	if err := replaceSeededPlan(ctx, tx, record.NewStore(), key, v, []record.PlanTask{task}, steps, phase.Accepting); err != nil {
+		t.Fatalf("stand task a of %s at its acceptance on its owner's plan: %v", key, err)
 	}
 }

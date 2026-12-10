@@ -53,8 +53,6 @@ type firstSourcePull struct {
 	updated             string
 }
 
-// firstSourceUpdated is the updated_at of a firstSourcePull that names none, and the merge time
-// of every merged one; firstSourceMerged is the same moment as a time.
 const firstSourceUpdated = "2026-11-28T12:57:00Z"
 
 var firstSourceMerged = func() time.Time {
@@ -80,20 +78,14 @@ func creditedTo(issue *string) string {
 	return *issue
 }
 
-// firstSourceHead is the head commit GitHub answers for pull request number of acme/gadgets
-// (serveFirstSourcePull).
 func firstSourceHead(number int) string {
 	return "402840284028402840284028402840284028" + strconv.Itoa(1000+number)
 }
 
-// firstSourceURL is the URL of pull request number of acme/gadgets.
 func firstSourceURL(number int) string {
 	return "https://github.com/acme/gadgets/pull/" + strconv.Itoa(number)
 }
 
-// firstSourcePullJSON is pull as GitHub writes pull request number of acme/gadgets, headed in
-// acme/gadgets itself at firstSourceHead: the answer of its read, and the pull_request of a
-// webhook (firstSourceEnvelope). A merged pull request is closed and merged, with its merge time.
 func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 	updated := cmp.Or(pull.updated, firstSourceUpdated)
 	answer := map[string]any{
@@ -321,7 +313,7 @@ func wantAttributedEachWay(t *testing.T, ctx context.Context, pool *store.Pool, 
 // one source, and the commit messages did the same with a merge commit's prose above the last
 // commit's trailer.
 func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	other, own, bystander := issues.other, issues.own, issues.bystander
@@ -337,8 +329,6 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 			want: own, from: sourceTitleBody,
 		},
 		{
-			// The shape of a production pull request rules 1 to 8 credited to an issue only its
-			// merge commit mentions: they passed the declared issue over for its repository.
 			name:   "the first source names only an issue of another repository, so nobody is credited and the walk stops",
 			number: 302,
 			pull: firstSourcePull{
@@ -438,6 +428,8 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Not parallel: the rows share the test's one database, every stored row of which each
+			// row's batch (AttributePullRequests) reads.
 			wantAttributedEachWay(t, ctx, pool, issues, tc)
 		})
 	}
@@ -458,7 +450,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 // kept that read's credit for good. Each merge stores the pull request's delivery row too
 // (completePullRequest), from the whole body it reads from GitHub, and the two rows must agree.
 func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	evidence := strings.Repeat("Evidence. ", 300)
@@ -494,6 +486,8 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Not parallel: the rows share the test's one database, every unread row of which each
+			// row's reconcile pass (runOnce) reads.
 			pull := firstSourcePull{title: "feat: the work", body: tc.earlier, branch: "topic", commits: []string{"Do the work"}}
 			fake := newFakeGitHub(t)
 			serveFirstSourcePull(t, fake, tc.number, &pull)
@@ -548,13 +542,14 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 
 // TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMentions: a row rule 8
 // credited to the issue a merge commit mentions is credited to nobody by the next reconcile pass,
-// and the move is recorded on the issue it left. An open row is read again at every pass once
-// PullRequestHeadStaleAfter has gone by, whatever rule judged it; a merged row is read again only
-// because the rule that judged it is older than AttributionRuleVersion (ListStalePullRequestHeads).
+// and the move is recorded on the issue it left. A row a read stamped, open or merged, is read
+// again only because the rule that judged it is older than AttributionRuleVersion
+// (ListStalePullRequestHeads): no pass reads an open row a read has stamped on a timer.
 func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMentions(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"open", "merged"} {
 		t.Run(state, func(t *testing.T) {
-			fastPageRetries(t)
+			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			issues := seedFirstSourceIssues(t, ctx, pool)
 			const number = 4028

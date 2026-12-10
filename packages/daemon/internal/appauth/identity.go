@@ -35,13 +35,14 @@ var ErrRoleNotDefined = errors.New("neither the deployment nor the issue's plan 
 // verdict-only role, the project controller, the sub-owner (claim.RoleSubOwner), which writes the
 // parts of a plan in Dispatch, and the role acceptance, the fresh agent that reads the whole of a
 // task's work (a review never comes from the App that wrote the change). Keep the switch
-// exhaustive over plan.LegionNames: a name of Legion's it lacks is an error naming it.
+// exhaustive over plan.LegionNames but the names an issue pod uses for itself (claim.PodNames),
+// which no claim is on: a name of Legion's it lacks is an error naming it, and acts as no App.
 func AppRoleFor(role claim.Role, deployed DeploymentApps, planned Planned) (AppRole, error) {
 	app, inDeployment := deployed[role]
 	switch plan.SourceOf(string(role), planned.Defines, inDeployment) {
 	case plan.SourceLegion:
 		switch role {
-		case claim.RoleArchitect, claim.RolePlanner, claim.RoleTester, claim.RoleReviewer, claim.RoleController, claim.RoleSubOwner, claim.RoleAcceptance:
+		case claim.RoleArchitect, claim.RolePlanner, claim.RoleTester, claim.RoleReviewer, claim.RoleController, claim.RoleSubOwner, "acceptance":
 			return Review, nil
 		case claim.RoleImplementer, claim.RoleMerger:
 			return Implement, nil

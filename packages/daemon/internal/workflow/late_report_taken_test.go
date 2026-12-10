@@ -32,7 +32,7 @@ func reviewApprovedNow(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 		if err != nil {
 			return err
 		}
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 		if err != nil {
 			return err
 		}
@@ -40,7 +40,11 @@ func reviewApprovedNow(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 		if err != nil {
 			return err
 		}
-		return engine.transition(ctx, tx, *issue, TriggerReviewApproved, record.TaskPlace{}, reviewer, pr, "")
+		s, err := firstScope(ctx, tx, engine, *issue)
+		if err != nil {
+			return err
+		}
+		return engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, reviewer, pr, "")
 	})
 
 }
@@ -153,30 +157,6 @@ func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 		accepting := record.TaskPlace{Kind: record.PlaceStep, Position: 3}
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, accepting)
 		assertFirstReportTaken(t, pool, engine, root.Key, reviewer, phase.Accepting, accepting, "a", 2)
-	})
-
-	// The twin, which shows the assertions above can pass: the same approval and first completion
-	// on a run with no plan rows, whose review's start is recorded (StartStepRecord), is taken,
-	// moves nothing and writes its report onto the ended review step.
-	t.Run("twin: no plan rows, the approval before the reviewer's first completion is taken", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Reviewing)
-		reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer, Entry: 1, EntryTask: "review this change"})
-		onStored(t, pool, engine, root.Key, engine.StartStepRecord)
-		reviewApprovedNow(t, pool, engine, root.Key)
-		assertPhase(t, pool, phase.Accepting)
-		if result := applyFacts(t, pool, engine)("first-report", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
-			t.Fatalf("the reviewer's first completion on a run with no plan rows = %+v, want it taken", result.Refusal)
-		}
-		assertPhase(t, pool, phase.Accepting)
-		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != "review-1" {
-			t.Fatalf("the reviewer's row = %+v, want review-1 recorded on it", row)
-		}
-		if got := reportsAt(t, pool, root.Key, 4); len(got) != 1 || got[0] != defaultTask+":review-1" {
-			t.Fatalf("the reports of the ended review step 4 = %v, want one, %s:review-1", got, defaultTask)
-		}
 	})
 
 	t.Run("control: a stopped task still refuses TASK_STOPPED", func(t *testing.T) {

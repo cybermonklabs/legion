@@ -104,11 +104,13 @@ func (r *changeRig) runOver(t *testing.T, keys []string, write func(ctx context.
 	return got
 }
 
-// put is a write of issue through the publishing store, which a step expects to succeed.
+// put is a write of issue through the publishing store, with the copy of where it stands at
+// issue's own phase and hold (PutStanding, the write of the workflow's one writer of that copy,
+// whose moves the state events compare), which a step expects to succeed.
 func (r *changeRig) put(t *testing.T, issue record.Issue) func(context.Context, pgx.Tx) {
 	return func(ctx context.Context, tx pgx.Tx) {
 		t.Helper()
-		if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+		if err := r.records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}); err != nil {
 			t.Fatalf("put %s: %v", issue.Key, err)
 		}
 	}
@@ -417,7 +419,7 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 		put := func(issue record.Issue) func(context.Context, pgx.Tx) {
 			return func(ctx context.Context, tx pgx.Tx) {
 				t.Helper()
-				if err := off.PutIssue(ctx, tx, issue); err != nil {
+				if err := off.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}); err != nil {
 					t.Fatalf("put %s: %v", issue.Key, err)
 				}
 			}
@@ -444,16 +446,18 @@ const stepRoleField = record.StateFieldStepRole
 // which goes to null. A write that moves neither queues nothing. The task moves first and the issue
 // after it, in one transaction, as the workflow writes them (its moveTask, then WriteIssue), so the
 // change is read against what the route served before the transaction, not against the plan rows
-// the move already wrote.
+// the move already wrote. The step role is the role of the step's open run (pods.StepRoleSQL), so
+// each move ends the run of the step the task leaves and opens the run of the step it enters, as
+// the delivered start of that step opens it.
 func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.T) {
 	r := newChangeRig(t)
 	issue := changeIssue("LEGION-50", phase.Step)
 	at := func(position int) record.TaskPlace {
 		return record.TaskPlace{Kind: record.PlaceStep, Position: position}
 	}
+	var open record.Run
 	r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
 		t.Helper()
-		issue.StepRole = "checker"
 		r.put(t, issue)(ctx, tx)
 		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-50",
 			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-50-architect", GivenAt: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
@@ -467,6 +471,7 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			t.Fatalf("put the plan of %s: %v", issue.Key, err)
 		}
+		open = startStep(t, ctx, tx, issue, at(2), "checker")
 		// The plan was written after the issue, so the issue is written again: the workflow writes
 		// the issue last in every transaction that moves its task.
 		r.put(t, issue)(ctx, tx)
@@ -474,10 +479,14 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 	moveTo := func(p phase.Phase, place record.TaskPlace, role string) func(context.Context, pgx.Tx) {
 		return func(ctx context.Context, tx pgx.Tx) {
 			t.Helper()
-			if err := r.records.MoveTask(ctx, tx, issue.Key, issue.Generation, "a", place, record.TaskRunning); err != nil {
+			if err := r.records.MoveTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, place, record.TaskRunning); err != nil {
 				t.Fatalf("move the task of %s to %+v: %v", issue.Key, place, err)
 			}
-			issue.Phase, issue.StepRole = p, claim.Role(role)
+			endStep(t, ctx, tx, open)
+			if place.Kind == record.PlaceStep {
+				open = startStep(t, ctx, tx, issue, place, role)
+			}
+			issue.Phase = p
 			r.put(t, issue)(ctx, tx)
 		}
 	}
@@ -497,6 +506,80 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 	}
 }
 
+// The route and the state events name one step role for an issue whose task its owner stopped at
+// a step, though a stopped task has no running step (record.Issue.Running): the route serves the
+// role of the run the stop ended (record.Issue.ObservedStepRole, pods.StepRoleSQL), which is the
+// value the issue's write recorded and the event compares (issues.observed_step_role). The
+// checker's step 2 of `implementer checker linter` runs, and the route names the checker; the stop
+// ends its run and holds the issue, task-stopped, from step, and the one transaction that writes it
+// queues a change of the phase alone, while the route still names the checker after it.
+func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) {
+	r := newChangeRig(t)
+	issue := changeIssue("LEGION-51", phase.Step)
+	checkerStep := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+	var open record.Run
+	r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
+		t.Helper()
+		r.put(t, issue)(ctx, tx)
+		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-51",
+			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-51-architect", GivenAt: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+		tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Check the widget.",
+			State: record.TaskRunning, Place: checkerStep}}
+		var steps []record.PlanStep
+		for position, role := range []string{"implementer", "checker", "linter"} {
+			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: position + 1, Role: role, Type: "testing"})
+		}
+		steps[0].Type = "implementation"
+		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			t.Fatalf("put the plan of %s: %v", issue.Key, err)
+		}
+		open = startStep(t, ctx, tx, issue, checkerStep, "checker")
+		r.put(t, issue)(ctx, tx)
+	})
+	if served := r.view(t, issue.Key)[stepRoleField]; served != `"checker"` {
+		t.Fatalf("premise: the route serves %s's step role as %s with its task running at the checker's step, want \"checker\"", issue.Key, served)
+	}
+
+	stop := func(ctx context.Context, tx pgx.Tx) {
+		t.Helper()
+		if err := r.records.StopTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, "the owner stopped it"); err != nil {
+			t.Fatalf("stop the task of %s: %v", issue.Key, err)
+		}
+		endStep(t, ctx, tx, open)
+		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
+		r.put(t, issue)(ctx, tx)
+	}
+	assertMoved(t, issue.Key, r.commit(t, issue.Key, stop), record.StateFieldPhase)
+	if served := r.view(t, issue.Key)[stepRoleField]; served != `"checker"` {
+		t.Fatalf("after the stop the route serves %s's step role as %s, want \"checker\", the role the state events name", issue.Key, served)
+	}
+}
+
+// startStep opens the run of the step at place of task a of issue, by the claim of role, as the
+// delivered start of that step opens it (record.Store.StartRun): the runs the step role the route
+// serves and the state events compare are read from (pods.StepRoleSQL). It writes through a store
+// whose state events are off, so every state change the steps read is an issue write's.
+func startStep(t *testing.T, ctx context.Context, tx pgx.Tx, issue record.Issue, place record.TaskPlace, role string) record.Run {
+	t.Helper()
+	token, err := claim.AgentToken("legion", issue.Key, claim.Agent(role))
+	must(t, err)
+	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	run, err := startTestRun(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, place, token, role, record.RunEntry{}, at)
+	if err != nil {
+		t.Fatalf("start the run of %s at %+v: %v", issue.Key, place, err)
+	}
+	return run
+}
+
+// endStep ends run, as the move or the stop of its task ends it (record.Store.EndRun), through a
+// store whose state events are off.
+func endStep(t *testing.T, ctx context.Context, tx pgx.Tx, run record.Run) {
+	t.Helper()
+	if ended, err := endTestRun(ctx, tx, run.Ref); err != nil || !ended {
+		t.Fatalf("end the run %+v = %t, %v; want it ended", run.Ref, ended, err)
+	}
+}
+
 // A write of a slot queues, in its own transaction, one state change naming the slot when it moved
 // the index the state route serves at the slot's issue: from null to the index for a grant, from
 // one index to the other for a move, and from the index to null for a release, whether ordinary
@@ -510,7 +593,8 @@ func TestASlotWriteQueuesOneStateEventNamingTheSlotItMoved(t *testing.T) {
 	recordIssue := func(t *testing.T, key string) {
 		t.Helper()
 		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().PutIssue(ctx, tx, changeIssue(key, phase.Implementing))
+			seedAt(t, tx, changeIssue(key, phase.Implementing), phase.Implementing)
+			return nil
 		}); err != nil {
 			t.Fatalf("record %s: %v", key, err)
 		}
@@ -629,9 +713,7 @@ func TestATreeReleaseQueuesOneStateEventForEachSlotItFrees(t *testing.T) {
 			for _, key := range append([]string{root}, members...) {
 				issue := changeIssue(key, phase.Implementing)
 				issue.Tree = root
-				if err := records.PutIssue(ctx, tx, issue); err != nil {
-					return err
-				}
+				seedAt(t, tx, issue, issue.Phase)
 			}
 			for key, index := range slots {
 				if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: admitted}); err != nil {

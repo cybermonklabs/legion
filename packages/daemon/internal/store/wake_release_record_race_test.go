@@ -264,7 +264,7 @@ func TestAWakeWhileANewerReleaseIsRecordedClosesTheOldResumeAndTakesItsOwn(t *te
 		var w woken
 		w.err = Transact(wakeCtx, store.Pool(), func(wakeCtx context.Context, tx pgx.Tx) error {
 			var err error
-			if w.newest, w.closed, err = records.ClosePodGoneResume(wakeCtx, tx, rootIssue, releasedToken, claim.RoleImplementer); err != nil {
+			if w.newest, w.closed, err = records.ClosePodGoneResume(wakeCtx, tx, rootIssue, releasedToken); err != nil {
 				return err
 			}
 			w.taken, err = records.TakePodWake(wakeCtx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeBackstop, at, 0)
@@ -340,7 +340,7 @@ func TestADeliveryWakeTakesNothingWhileAReleaseMarkStands(t *testing.T) {
 		return n
 	}
 
-	wake, err := store.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, 1, at, 0)
+	wake, err := store.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, 1, at, 0)
 	if err != nil || wake.Taken || !wake.InRelease {
 		t.Fatalf("the delivery wake before the stop records the role = %+v, %v; want nothing taken and the release named: the teardown is about to take the pod",
 			wake, err)
@@ -352,7 +352,7 @@ func TestADeliveryWakeTakesNothingWhileAReleaseMarkStands(t *testing.T) {
 	// The stops record their roles. The mark still stands, and the wake still takes nothing.
 	stoppedByTheRelease(t, store, claim.RoleImplementer, boundary)
 	stoppedByTheRelease(t, store, claim.RoleArchitect, stop)
-	wake, err = store.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, 1, at, 0)
+	wake, err = store.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, 1, at, 0)
 	if err != nil || wake.Taken || !wake.InRelease {
 		t.Fatalf("the delivery wake after the stops record their roles = %+v, %v; want nothing taken and the release named",
 			wake, err)
@@ -371,7 +371,7 @@ func TestADeliveryWakeTakesNothingWhileAReleaseMarkStands(t *testing.T) {
 	if err := store.ClearIssueRelease(ctx, "legion", rootIssue); err != nil {
 		t.Fatalf("clear the release's mark: %v", err)
 	}
-	wake, err = store.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, 1, at.Add(2*time.Minute), 0)
+	wake, err = store.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, 1, at.Add(2*time.Minute), 0)
 	if err != nil || !wake.Taken || wake.InRelease || wake.StartQueued {
 		t.Fatalf("the delivery wake once the teardown finished = %+v, %v; want the wake taken", wake, err)
 	}
@@ -463,7 +463,7 @@ func TestARecordedReleaseRetellsTheStartOfAHeldWakeTakenUnderItsMark(t *testing.
 	if taken, err := store.TakePodWake(ctx, "legion", rootIssue, reviewer, claim.RoleReviewer, pods.WakeChecks, at.Add(-time.Hour), 0); err != nil || !taken {
 		t.Fatalf("take the reviewer's wake before the mark = %t, %v; want it taken", taken, err)
 	}
-	before, _, found, err := store.OpenPodResume(ctx, "legion", rootIssue, reviewer)
+	before, _, found, err := store.OpenPodResume(ctx, "legion", rootIssue, rootToken(claim.RoleReviewer))
 	if err != nil || !found {
 		t.Fatalf("the reviewer's open resume = %t, %v; want the one its wake recorded", found, err)
 	}

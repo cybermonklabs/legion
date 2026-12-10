@@ -55,8 +55,9 @@ type Supervisor interface {
 // registers the project's controller (registerController), and only under `controller:
 // operator`: a daemon that launches its own controller registers no other, so such a token is the
 // unknown one it is. A claim of a role the deployment defines that registers from a plugin below
-// deploymentRolesContract's entry is refused once its machine has recorded the registration,
-// since that plugin cannot read the claim's role in the answer.
+// deploymentRolesContract's entry, where no relaunch can move it onto a plugin that reads the
+// claim's role in the answer, is refused before its machine records anything
+// (refusedDeploymentRole).
 func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	var req claim.RegisterRequest
 	if !s.readRegisterBody(w, r, &req) || !s.requireFields(w, r,
@@ -95,6 +96,13 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		s.registerLaunchedController(w, r, req, launch, m)
 		return
 	}
+	// The answer's `role` is the claim's own role, and the role cannot be left out of it, as the
+	// state's band leaves out a stranded claim of a role the deployment defines. So a plugin that
+	// cannot read such a role is refused here, before the machine is asked, so that a refused
+	// registration stores no capability and enrolls nothing (refusedDeploymentRole).
+	if s.refusedDeploymentRole(w, r, m.Claim(), launch, req.PluginContract) {
+		return
+	}
 	secret := rand.Text()
 	// The decision is the machine's and runs to its end, or to the daemon's stop: a caller that hangs
 	// up mid-request does not get to leave a registration half-recorded.
@@ -113,27 +121,6 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := m.Claim()
-	// The answer's `role` is the claim's own role, and a plugin below deploymentRolesContract's
-	// entry reads it with an enumeration of Legion's six, so it refuses the whole answer for a
-	// role the deployment defines. A registration from such a plugin is stale, and gets here only
-	// where the machine let it stand because no relaunch can move the process onto the current
-	// plugin (supervise's staleRegistration); every other stale registration was refused above.
-	// The role cannot be left out of the answer, as the state's band leaves out a stranded claim
-	// of such a role, so that plugin is answered a refusal it reads, after the machine recorded
-	// the registration, which keeps the machine's record of the process true. The plugin's own
-	// declaration is read, not its header: a plugin states the same number in the header from
-	// shapedAnswersContract on, and one below that states none.
-	if !claim.IsBuiltin(c.Role) && req.PluginContract < entryNumber(deploymentRolesContract) {
-		first := entryNumber(deploymentRolesContract)
-		s.log.Warn("api: refused the registration of a role of the deployment from a plugin below "+
-			"the contract that reads such a role", "claim", c.Token, "role", c.Role,
-			"generation", launch.Generation, "pluginContract", req.PluginContract, "contract", first)
-		s.refuse(w, r, http.StatusConflict, fmt.Sprintf("the role %s is one this deployment "+
-			"defines, and the plugin speaks daemon API contract %d, which reads a claim's role as "+
-			"one of Legion's six; a plugin of contract %d or later registers it",
-			c.Role, req.PluginContract, first))
-		return
-	}
 	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
 		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
 	s.writeAnswer(w, r, AnswerRegister, http.StatusOK, claim.RegisterResponse{
@@ -148,17 +135,66 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// refusedDeploymentRole answers the registration of c, the claim of launch, from a plugin of
+// contract pluginContract with a 409 that plugin reads, and reports true, where the plugin cannot
+// read c's role in the answer and no relaunch can move the process onto a plugin that can. A
+// plugin below deploymentRolesContract's entry reads a registration's `role` with an enumeration
+// of Legion's six (floorRole), so it refuses the whole answer for any role outside those six.
+// Such a registration is stale, and its machine refuses it itself and relaunches the process onto
+// the current plugin, which reads the role, unless no relaunch can move the process's plugin: a
+// claim whose launch installs no plugin, whose plugin is its pod image's own, and every claim of a
+// daemon that can relaunch onto no plugin (supervise's staleRegistration, which lets the
+// registration stand there). Those two are refused here, and the Warn line and the sentence name
+// the remedy: a newer pod image, or a plugin source in `runtime.kubernetes.plugins`. A read of
+// whether the claim's launch installs a plugin that fails (it can read the plan of the claim's
+// issue) decides nothing, as at the machine: one Warn line names its error, unless the caller hung
+// up, and the claim is judged as one whose launch installs a plugin. The plugin's own declaration
+// is read, not its header: a plugin states the same number in the header from
+// shapedAnswersContract on, and one below that states none.
+func (s *server) refusedDeploymentRole(w http.ResponseWriter, r *http.Request, c supervise.Claim, launch BootToken,
+	pluginContract int) bool {
+	first := entryNumber(deploymentRolesContract)
+	if floorRole(c.Role) || pluginContract >= first {
+		return false
+	}
+	installs, err := supervise.InstallsPlugin(r.Context(), c, s.noPluginInstall)
+	if err != nil && r.Context().Err() == nil {
+		s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so its registration is not refused as one whose launch installs no plugin",
+			"claim", c.Token, "role", c.Role, "pluginContract", pluginContract, "error", err)
+	}
+	noInstall := err == nil && !installs
+	var remedy string
+	switch {
+	case noInstall:
+		remedy = "this claim's launch installs no plugin, so a newer pod image brings one"
+	case !s.pluginRelaunchable:
+		remedy = "this daemon relaunches onto no plugin until runtime.kubernetes.plugins names one"
+	default:
+		return false
+	}
+	s.log.Warn("api: refused the registration of a role outside Legion's six from a plugin below "+
+		"the contract that reads such a role", "claim", c.Token, "role", c.Role,
+		"generation", launch.Generation, "pluginContract", pluginContract, "contract", first,
+		"remedy", remedy)
+	s.refuse(w, r, http.StatusConflict, fmt.Sprintf("the role %s is outside Legion's six, "+
+		"and the plugin speaks daemon API contract %d, which reads a claim's role as one of Legion's "+
+		"six; a plugin of contract %d or later registers it, and %s", c.Role, pluginContract, first, remedy))
+	return true
+}
+
 // replacedSession is the session a registration of session on claim c replaces, which the answer
 // names as `replaces` (claim.RegisterResponse.Replaces): the session c abandoned when it last
 // forgot one (supervise.Claim.Abandoned), and "" where c abandoned none, where the abandoned
 // session is the one registering now (a relaunch that found no file abandoned it and its agent
-// registered it again), or where an operator's release freed its names
+// registered it again), where an operator's release freed its names
 // (supervise.AbandonedSession.Released), after which another claim may register that session
-// and the messages sent to it are that claim's. c is the claim as the machine left it once it
-// accepted the registration. The record stays until the claim's next forget, so each later
-// registration of the claim names the same session again.
+// and the messages sent to it are that claim's, or where the abandoned session was another agent's
+// than the one c records now (supervise.AbandonedSession.OfAnotherAgent): the agent registering
+// is new on its step and the earlier agent's unread messages are not its own to take. c is the
+// claim as the machine left it once it accepted the registration. The record stays until the
+// claim's next forget, so each later registration of the claim names the same session again.
 func replacedSession(c supervise.Claim, session string) string {
-	if a := c.Abandoned; a.Session != session && a.Released.IsZero() {
+	if a := c.Abandoned; a.Session != session && a.Released.IsZero() && !a.OfAnotherAgent(c.SessionAgent) {
 		return a.Session
 	}
 	return ""
@@ -483,38 +519,30 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 }
 
 // ReleaseRecord is one release of an issue pod as a reader of the records sees it: the run it
-// released, the roles of the claims it suspended, each once, the tokens of those claims, when it
-// completed, and how many bytes of unpushed work it saved as a bundle (zero when the workspace
-// held none). Two claims of one issue can hold one role, so `claims` names what `roles` cannot.
-// `claims` is absent on a release that suspended no claim, on a record the release before
-// 20261128145836 wrote, and below the stranded token's entry (strandedTokenContract,
-// withoutRecordClaims).
+// released, the roles whose claims it suspended, when it completed, and how many bytes of
+// unpushed work it saved as a bundle (zero when the workspace held none).
 type ReleaseRecord struct {
 	ID          int64    `json:"id"`
 	Issue       string   `json:"issue"`
 	Generation  uint64   `json:"generation"`
 	Roles       []string `json:"roles"`
-	Claims      []string `json:"claims,omitempty"`
 	At          string   `json:"at"`
 	BundleBytes int      `json:"bundleBytes"`
 }
 
 // ResumeRecord is one wake of a released pod and what it cost: the release it ended (0 when no
-// release row is recorded for it), the role the wake was for, the claim it brought back and what
-// woke it, when the daemon took the wake, when the replacement pod was Ready and when the woken
-// claim took its first turn — each absent until it is observed — and whether the wake went ten
-// minutes with no turn. Claim is the claim's token (store.PodResume.Claim): two claims of one
-// issue can hold one role, and each can be woken, so the role does not say which came back. It is
-// absent below the stranded token's entry (strandedTokenContract, withoutRecordClaims). Pause is
-// the project pause that held the wake (store.PodResume.Pause), absent for a wake no pause held: a
-// held wake pairs with no release, and its wait to the first turn measures the pause, so a reader
-// of the release measurements counts it apart (decision 15 of dispatch://INFRA-3759).
+// release row is recorded for it), the role the wake was for and what woke it, when the daemon
+// took the wake, when the replacement pod was Ready and when the woken role took its first
+// turn — each absent until it is observed — and whether the wake went ten minutes with no turn.
+// Pause is the project pause that held the wake (store.PodResume.Pause), absent for a wake no
+// pause held: a held wake pairs with no release, and its wait to the first turn measures the
+// pause, so a reader of the release measurements counts it apart (decision 15 of
+// dispatch://INFRA-3759).
 type ResumeRecord struct {
 	ID          int64  `json:"id"`
 	Release     int64  `json:"release"`
 	Issue       string `json:"issue"`
 	Role        string `json:"role"`
-	Claim       string `json:"claim,omitempty"`
 	Kind        string `json:"kind"`
 	At          string `json:"at"`
 	PodReadyAt  string `json:"podReadyAt,omitempty"`
@@ -624,14 +652,12 @@ func releaseRecordsBody(records store.PodReleaseRecords) ReleaseRecordsResponse 
 			roles = []string{}
 		}
 		body.Releases = append(body.Releases, ReleaseRecord{ID: release.ID, Issue: release.Issue,
-			Generation: release.Generation, Roles: roles, Claims: release.Claims, At: recordedAt(release.At),
-			BundleBytes: release.BundleBytes})
+			Generation: release.Generation, Roles: roles, At: recordedAt(release.At), BundleBytes: release.BundleBytes})
 	}
 	for _, resume := range records.Resumes {
 		body.Resumes = append(body.Resumes, ResumeRecord{ID: resume.ID, Release: resume.Release, Issue: resume.Issue,
-			Role: resume.Role, Claim: resume.Claim, Kind: resume.Kind, At: recordedAt(resume.At),
-			PodReadyAt: recordedAt(resume.PodReadyAt), FirstTurnAt: recordedAt(resume.FirstTurnAt), Stuck: resume.Stuck,
-			Pause: resume.Pause})
+			Role: resume.Role, Kind: resume.Kind, At: recordedAt(resume.At), PodReadyAt: recordedAt(resume.PodReadyAt),
+			FirstTurnAt: recordedAt(resume.FirstTurnAt), Stuck: resume.Stuck, Pause: resume.Pause})
 	}
 	for _, hold := range records.Holds {
 		body.Holds = append(body.Holds, HoldRecord{ID: hold.ID, Issue: hold.Issue, Reason: hold.Reason,

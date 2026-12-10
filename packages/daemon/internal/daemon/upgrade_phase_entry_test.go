@@ -60,7 +60,7 @@ var appliedWithTheFixture = []int{20261112215432, 20261124060500, 20261125181828
 
 // upgradeProject is the Dispatch project of the tree the upgrade is read on, and upgradeRoot its
 // root. Each shape is a member of that one tree, standing in testing, so the role every shape is
-// read on is the tester (phase.RoleFor).
+// read on is the tester (record.TodaysRole).
 const (
 	upgradeProject = "UPGRADE"
 	upgradeRoot    = "UPGRADE-800"
@@ -78,8 +78,8 @@ const (
 // newest; that is harmless here, since it adds pull_requests.state_read_at and the phase entry
 // touches no pull_requests column. Neither column is one any statement of the phase entry reads
 // or writes. Every version above that release's newest (olderReleasesNewestMigration) is withheld
-// with the phase entry, but those appliedWithTheFixture names, so Store.Migrate, which decides
-// each migration on its own row, applies the phase entry and those it withheld.
+// with the phase entry, so Store.Migrate, which decides each migration on its own row, applies the
+// phase entry and those it withheld.
 //
 // It is built this way because the old shape is reachable no other way: the three assignment
 // columns are created by the migrations under this one and dropped by this one, so a record as
@@ -358,8 +358,10 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 
 	// The tree is written with that release's own columns as well: this release's issue writer
 	// (record.Store.PutIssue) names columns migrations above that release's newest add —
-	// issues.view_of (20261114064234) and the held start of awaiting_children (20261114232555) —
-	// which the fixture withholds with the phase entry, so the upgrade under test adds them.
+	// issues.view_of (20261114064234), the held start of awaiting_children (20261114232555),
+	// issues.priority (20261124060500), and the close wait's columns and tree_generation
+	// (20261201223437_done_by_checks) — which the fixture withholds with the phase entry, so the
+	// upgrade under test adds them.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := putPreEntryIssue(ctx, tx, root); err != nil {
 			return err
@@ -529,6 +531,9 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), engine: engine, admission: admission,
 		handlers: []intake.Handler{engine, admission}, dispatchProject: upgradeProject, bootID: "test-boot",
 		log: log, entrySweep: 10 * time.Millisecond}
+	if err := w.openUncountedRuns(ctx); err != nil {
+		t.Fatalf("open the uncounted runs of the upgraded record at boot: %v", err)
+	}
 	swept := func() (n int) {
 		t.Helper()
 		if err := pool.QueryRow(ctx, `select count(*) from processed_events
@@ -765,8 +770,8 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 // served, both were set, and they differed, because the task that minted the row's token never
 // reached the worker. The upgrade leaves no such pair. The claim serves entry 0 — the fill wrote
 // it no served entry, and nothing has delivered the work the sweep just sent — and the entry
-// fence compares only when both sides name one (api/handoff.go), so the turn in flight completes
-// instead of being refused for work the role was never given.
+// fence compares only when both sides name one (intake.EntryFence, record.EntriesDiffer), so the
+// turn in flight completes instead of being refused for work the role was never given.
 //
 // The supervisor here is the outbox tests' own (newOutboxSupervisor): its store is a fake, so the
 // machine the route reads holds the claim the upgrade left and no write of this call goes back

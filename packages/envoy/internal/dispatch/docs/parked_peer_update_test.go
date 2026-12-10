@@ -12,7 +12,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,8 +44,8 @@ func TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks(t *testing.T)
 	if err := crdt.ApplyUpdateV1(writer, crdt.EncodeStateAsUpdateV1(alpha.Doc, nil), nil); err != nil {
 		t.Fatalf("copy the peer's document: %v", err)
 	}
-	first := docstest.Transact(writer, typeParagraph(writer, "first"))
-	second := docstest.Transact(writer, typeParagraph(writer, "second"))
+	first := docspeer.Transact(writer, typeParagraph(writer, "first"))
+	second := docspeer.Transact(writer, typeParagraph(writer, "second"))
 
 	if err := alpha.Write(ygsync.EncodeUpdate(second)); err != nil {
 		t.Fatalf("send the second keystroke: %v", err)

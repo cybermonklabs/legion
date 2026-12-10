@@ -30,17 +30,17 @@ import (
 // the controller while no session holds its claim, as for a kept one: its delivery asks the gates
 // as they stand when it runs (the daemon's readNoticeTree and controllerNotice).
 //
-// The clear drops the merge forward of the issue's pull request with the run, so it is a write of
-// that pull request (ownersMergeForwardWritten), which ends a merge forward asked of the owner
-// while the owner's architect may still run: the pull request's row is read before the clear and
-// after it, and the owner's slot is written back to its own App where the clear ended such an ask.
-// An issue out of the workflow or held (record.Issue.ActiveInWorkflow) has no such ask open before
-// the clear or after it, nor a step of the owner's to tell again, so its pull request is not read.
+// The clear drops the merge forward of the issue's pull requests with the run, so it is a write of
+// each of them (ownerMergeWritten), which ends a merge forward asked of the owner while the
+// owner's architect may still run: each task's pull request row is read before the clear and after
+// it, and the owner's slot is written back to its own App where the clear ended such an ask. An
+// issue out of the workflow or held (record.Issue.ActiveInWorkflow) has no such ask open before the
+// clear or after it, nor a step of the owner's to tell again, so its pull requests are not read.
 func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, now time.Time) error {
-	var before *record.PullRequest
+	var before []record.PullRequest
 	if issue.ActiveInWorkflow() {
 		var err error
-		if before, err = e.store.PullRequestRow(ctx, tx, issue.Key); err != nil {
+		if before, err = e.store.TaskPullRequestRows(ctx, tx, issue.Key); err != nil {
 			return err
 		}
 	}
@@ -51,22 +51,33 @@ func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.publishEmptied(ctx, tx, emptied, now); err != nil {
 		return fmt.Errorf("clear the generation of %s: %w", issue.Key, err)
 	}
-	if before == nil {
-		return nil
+	for i := range before {
+		// ownerMergeWritten writes nothing for a record whose ask was not open.
+		if !before[i].MergeForwardOpen() {
+			continue
+		}
+		after, err := e.store.PullRequestRowByNumber(ctx, tx, before[i].Repo, before[i].Number)
+		if err != nil {
+			return err
+		}
+		if after == nil {
+			// The clear deleted a merged or closed pull request, which holds no open ask.
+			continue
+		}
+		if err := e.ownerMergeWritten(ctx, tx, &before[i], *after); err != nil {
+			return err
+		}
 	}
-	after, err := e.store.PullRequestRow(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	return e.ownersMergeForwardWritten(ctx, tx, issue, issue, before, after)
+	return nil
 }
 
 // ClearTreeGeneration empties them for every issue of tree, and forgets first as ClearGeneration
 // says. A root set back to todo starts a new generation of the whole tree, and its children
 // carried the old one's pull request, gate and handoffs into it — a child re-entered at the new
-// generation read a handoff of the last.
-func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, now time.Time) error {
-	emptied, err := e.store.ClearTreeGeneration(ctx, tx, tree, e.forgetSuperseded)
+// generation read a handoff of the last. generation is the generation the root, tree, leaves
+// (record.Store.ClearTreeGeneration).
+func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, now time.Time) error {
+	emptied, err := e.store.ClearTreeGeneration(ctx, tx, tree, generation, e.forgetSuperseded)
 	if err != nil {
 		return err
 	}
@@ -89,7 +100,7 @@ func (e *Engine) forgetSuperseded(ctx context.Context, tx pgx.Tx, tree string, o
 }
 
 // dropSupersededChanges deletes in tx each changes request of queued, on issues of tree, that the
-// person's approval followed (Store.DropQueuedChanges), asked as its delivery would ask it
+// person's approval followed (Store.DropOutboxRows), asked as its delivery would ask it
 // (NoticeSuperseded) of the gates of the issue it was made on, read in one read, and writes one
 // line for each once tx commits, naming the approved version. A request no approval followed
 // stays, and is delivered as it would have been, asked again then of the gates as they stand. A
@@ -127,7 +138,7 @@ func (e *Engine) dropSupersededChanges(ctx context.Context, tx pgx.Tx, tree stri
 	if len(spent) == 0 {
 		return nil
 	}
-	return e.store.DropQueuedChanges(ctx, tx, spent)
+	return e.store.DropOutboxRows(ctx, tx, spent)
 }
 
 // publishEmptied queues in tx, due at now, one publication of the empty set of design-gate

@@ -65,15 +65,6 @@ const (
 	// last Server.Apply on a room no peer is in returns (New). A peer that returns within it
 	// rejoins the warm room rather than reloading the document.
 	roomIdleTimeout = time.Minute
-	// peerWriteQueueBytes is how many bytes ygo may queue for one browser beyond its handshake
-	// before it closes the browser (Server.PeerWriteQueueBytes). Most of what it queues is other
-	// browsers' updates it relays, each at most the 64 MiB ygo reads in one frame
-	// (Server.MaxMessageBytes' default), so a browser is closed only once it has fallen two whole
-	// largest edits behind. A frame that crosses the budget is still queued and the budget is
-	// credited as frames are written, so a browser that reads keeps up whatever its document's
-	// size, and one that stops reading holds a bounded queue rather than every update the room
-	// sends it.
-	peerWriteQueueBytes = 128 << 20
 )
 
 // DefaultSettle is the settle delay of a service whose Deps.Settle names none (zero or less): how
@@ -106,6 +97,12 @@ type Deps struct {
 	UnrecordedMarkTTL time.Duration
 	MaxLiveRooms      int
 	MaxDocConnections int
+	// DeferBlockIndexBlocks is the number of blocks above which a document write leaves its block
+	// index to the block-index reconciliation (deferBlockIndexBlocks, IndexDocumentReferences).
+	// Zero or less means deferBlockIndexBlocks, 2,000, and a deployment leaves it zero. Only a
+	// test sets another, so that a write past the bound needs a document of a few blocks rather
+	// than two thousand.
+	DeferBlockIndexBlocks int
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
 	TestHooks bool
@@ -119,7 +116,7 @@ type Deps struct {
 	// it on the wall clock whatever Clock is.
 	ShutdownDrainDeadline clock.Deadline
 	// PeerWriteDeadline is the end a test gives ygo's deadline on each write to a document socket
-	// (Server.PeerWriteTimeout), in place of the fork's ten seconds from the write's start; the
+	// (Server.PeerWriteTimeout), in place of peerWriteTimeout from the write's start; the
 	// zero value is production's, and a deployment leaves it zero. ygo counts the deadline from
 	// each write, so a moment becomes the span from New to it (socketWriteTimeout), which ends
 	// every later write's deadline no sooner than that moment. A test hands its give-up, so a page
@@ -129,22 +126,25 @@ type Deps struct {
 	// whose request context was cancelled with a cause (Server.CloseFrameTimeout), the
 	// admission-revoked close among them (schemaAdmission.cancel), in place of the fork's one
 	// second; the zero value is production's, and a deployment leaves it zero. It becomes a span
-	// as PeerWriteDeadline does. A test hands its give-up, so a close that waits behind a message
-	// a loaded machine is slow to send, or that the machine is slow to write, still goes out,
-	// where the second would end the socket with no close frame.
+	// as PeerWriteDeadline does, and that span also bounds the close a refused socket gets before
+	// anything of the document is sent (closeRefusedSocket), in place of its own one second. A test
+	// hands its give-up, so a close that waits behind a message a loaded machine is slow to send,
+	// or that the machine is slow to write, still goes out, where the second would end the socket
+	// with no close frame.
 	CloseFrameDeadline clock.Deadline
 	// Clock is the clock a room query's wait, its flush answer's timeout and an answer's send
-	// bound run on (roomQueries), a published write's loss check (publishedLossTimeout,
-	// recordPublishedLoss), VerifyMark's wait for a mark (MarkWait, markTimerOn), a cold read's
-	// fold (coldReadTimeout), the compaction queue's waits (compactionQueue), an issue's
-	// settlement budget at its close (SettleIssueDocuments), Shutdown's drain budget
-	// (ShutdownDrainBudget) and each room's settlement timer (scheduleSettleAfterLocked); nil
-	// means the real clock. A test hands a clocktest fake and moves it past the wait; with a fake,
-	// every settlement waits until the test moves the fake past its delay. It is also, when set,
-	// the clock the reference excerpt reconciliation reads the moment it stamps and judges a
-	// document's retry at (excerptMoment): nil, as production leaves it, hands those statements no
-	// moment, so the database's own now() does both; a Clock that is set, clock.Real() included,
-	// puts them on that clock.
+	// bound run on (roomQueries), the awareness relay's send bound (roomSyncSendTimeout,
+	// relayClock), a conditional edit's release bound (conditionalEditReleaseTimeout), a published
+	// write's loss check (publishedLossTimeout, recordPublishedLoss), VerifyMark's wait for a mark
+	// (MarkWait, markTimerOn), a cold read's fold (coldReadTimeout), the compaction queue's waits
+	// (compactionQueue), an issue's settlement budget at its close (SettleIssueDocuments),
+	// Shutdown's drain budget (ShutdownDrainBudget) and each room's settlement timer
+	// (scheduleSettleAfterLocked); nil means the real clock. A test hands a clocktest fake and
+	// moves it past the wait; with a fake, every settlement waits until the test moves the fake
+	// past its delay. It is also, when set, the clock the reference excerpt reconciliation reads
+	// the moment it stamps and judges a document's retry at (excerptMoment): nil, as production
+	// leaves it, hands those statements no moment, so the database's own now() does both; a Clock
+	// that is set, clock.Real() included, puts them on that clock.
 	Clock clock.Clock
 	// BuildCommit is the commit this process's binary was built from (cmd/dispatch's buildCommit),
 	// the empty string for an unstamped build. The block-index tick keys its build's event cursor
@@ -248,6 +248,10 @@ type Service struct {
 	// (markVersionedDocuments, readEventsAfterCursor, refs.PlanBlocks). A test sets another to run
 	// a build of that rule beside this one.
 	markingRule int
+	// blockIndexBound is Deps.DeferBlockIndexBlocks, deferBlockIndexBlocks when that is zero or
+	// less: the number of blocks above which IndexDocumentReferences leaves a version's blocks to
+	// the block-index reconciliation.
+	blockIndexBound int
 	// eventHorizon is the event log's safe horizon the block-index tick reads, which
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.
 	horizonOnce  sync.Once
@@ -402,6 +406,16 @@ type Service struct {
 	// Nil outside tests; tests return an error from it to kill that transaction and find that
 	// none of the three survived it.
 	afterBlockIndexWrite func(artifactID string) error
+	// afterExcerptRead runs in reconcileReferenceExcerpts once it has read one document outside a
+	// transaction and cut its excerpts, and before it opens the transaction that takes the
+	// document owner's lock to record them. Nil outside tests; tests use it to commit a newer
+	// version in that window.
+	afterExcerptRead func(artifactID string)
+	// afterExcerptLock runs in recordReconciledExcerpts inside the recording transaction right
+	// after lockArtifactOwner has taken the document owner's lock and before it checks the latest
+	// version or records the excerpts. Nil outside tests; tests use it to start a concurrent
+	// version write and observe it waiting on the owner lock.
+	afterExcerptLock func(artifactID string)
 	// beforeSettleCommit runs once a settlement's room has taken in the versions the settlement
 	// appended and before the settlement's transaction commits (commitSettlement). Nil outside
 	// tests; tests use it to find the room ahead of the store's head in that window.
@@ -705,40 +719,50 @@ func logTo(logger *slog.Logger) *slog.Logger {
 	return logger
 }
 
+// artifactOwner is what a write to a document reads of it: its issue (nil for a project's own
+// document), its project, and, where lockArtifactOwner loaded it, its slug, name, whether it is
+// its issue's spec (Primary) and whether it is retired (Retired); another reader may set the owner
+// fields alone. Retired (artifact_retirements, RetireDocument) is read in the statement after the
+// owner's lock, which the retirement takes too: a writer that holds the lock reads a retirement
+// that committed before it, and no retirement commits until the writer's transaction ends.
 type artifactOwner struct {
 	IssueKey *string
 	Project  string
 	Slug     string
 	Name     string
+	Retired  bool
+	Primary  bool
 }
 
 // lockArtifactOwner loads an artifact's owner, then takes that owner's lock (store.LockOwner): the
 // artifact itself for a project document, its issue otherwise. The lock is a transaction advisory
 // lock, so it serialises this writer against every other writer of the owner without taking a row
 // lock, and so without giving the transaction a transaction id or blocking the `for key share` a
-// child insert takes - see lockDocumentRoom for why that is the rule. Whether the issue is open is
-// read in the statement after the lock, sent with it (store.LockOwnerAndRead), so a close committed
-// while this waited is seen.
+// child insert takes - see lockDocumentRoom for why that is the rule. Whether the issue is open,
+// and whether the document is retired (artifactOwner.Retired), are read in the statement after
+// the lock, sent with it (store.LockOwnerAndRead), so a close or a retirement committed while this
+// waited is seen.
 func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, bool, error) {
 	var owner artifactOwner
 	if err := tx.QueryRow(ctx, `
-		select issue_key, coalesce(project_key, ''), slug, name
+		select issue_key, coalesce(project_key, ''), slug, name, is_primary
 		from artifacts where id = $1
-	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name); err != nil {
+	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name, &owner.Primary); err != nil {
 		return artifactOwner{}, false, fmt.Errorf("load document owner: %w", err)
 	}
 	if owner.IssueKey == nil {
 		if err := store.LockOwnerAndRead(ctx, tx, store.ArtifactOwner(artifactID), `
-			select true from artifacts where id = $1 and issue_key is null
-		`, []any{artifactID}, new(bool)); err != nil {
+			select exists (select 1 from artifact_retirements r where r.artifact_id = a.id) from artifacts a where a.id = $1 and a.issue_key is null
+		`, []any{artifactID}, &owner.Retired); err != nil {
 			return artifactOwner{}, false, fmt.Errorf("lock and read document artifact: %w", err)
 		}
 		return owner, true, nil
 	}
 	var open bool
 	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(*owner.IssueKey), `
-		select closed_at is null from issues where key = $1
-	`, []any{*owner.IssueKey}, &open); err != nil {
+		select i.closed_at is null, exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+		from issues i, artifacts a where i.key = $1 and a.id = $2
+	`, []any{*owner.IssueKey, artifactID}, &open, &owner.Retired); err != nil {
 		return artifactOwner{}, false, fmt.Errorf("lock and read document issue: %w", err)
 	}
 	return owner, open, nil
@@ -896,12 +920,12 @@ func (s *Service) discardSuppressedSlot(room string, slot *suppressSlot) {
 }
 
 // consumeSuppressedPersistence takes the suppression slot of the writer whose update this is, and
-// reports whether the room's persistence leaves update to that writer. Slots are queued in the order
-// their writers prepare them, and updates reach the room's worker in the order ygo hands them on,
-// and the two need not agree: a published write and a settlement's repair each prepare a slot
-// before their transaction, and the document's lock can take the second one's first. So an update
-// takes its own slot wherever it stands in the queue: the one a repair's commit recorded it on
-// (recordSuppressedCommit), or the one a published write or a catch-up finished with it
+// reports whether the room's persistence leaves update to that writer (taken). Slots are queued in
+// the order their writers prepare them, and updates reach the room's worker in the order ygo hands
+// them on, and the two need not agree: a published write and a settlement's repair each prepare a
+// slot before their transaction, and the document's lock can take the second one's first. So an
+// update takes its own slot wherever it stands in the queue: the one a repair's commit recorded it
+// on (recordSuppressedCommit), or the one a published write or a catch-up finished with it
 // (finishSuppressedPersistence), both set before ygo hands the update on. It waits for that
 // slot's writer to finish, which holds off the worker's removal of the update's class
 // (finishUpdateClass) until then.
@@ -920,14 +944,21 @@ func (s *Service) discardSuppressedSlot(room string, slot *suppressSlot) {
 // update whose bytes match a repair's - a deletion leaves an update that carries no struct, only
 // its own deletes, so a browser's deletion of the items a repair deleted leaves the repair's bytes
 // - takes that repair's slot, and is stored all the same, its own class not being stored
-// (StoreUpdateContext).
-func (s *Service) consumeSuppressedPersistence(room string, update []byte) bool {
+// (StoreUpdateStored).
+//
+// A slot its writer discarded (discardSuppressedPersistence) is taken too, by that writer's own
+// committed update alone: the writer stored nothing of it - a block-id backfill whose store write
+// failed, a settlement that ends without storing its stamp - and the room's persistence does not
+// store it either. So taken answers for a discarded slot as for a finished one, and discarded is
+// true only for an update that took a discarded slot: an update no committed transaction holds
+// (StoreUpdateStored).
+func (s *Service) consumeSuppressedPersistence(room string, update []byte) (taken, discarded bool) {
 	for {
 		s.suppressMu.Lock()
 		slots := s.suppressed[room]
 		if len(slots) == 0 {
 			s.suppressMu.Unlock()
-			return false
+			return false, false
 		}
 		slot := slots[0]
 		for _, candidate := range slots {
@@ -957,20 +988,20 @@ func (s *Service) consumeSuppressedPersistence(room string, update []byte) bool 
 			// A discarded repair's slot is consumed by that repair's own update alone.
 			if !bytes.Equal(slot.committed, update) {
 				s.suppressMu.Unlock()
-				return false
+				return false, false
 			}
 			s.consumeSlotLocked(room, at)
-			discarded := slot.discarded
+			discarded = slot.discarded
 			s.suppressMu.Unlock()
-			return discarded
+			return discarded, discarded
 		}
 		if !bytes.Equal(slot.update, update) {
 			s.suppressMu.Unlock()
-			return false
+			return false, false
 		}
 		s.consumeSlotLocked(room, at)
 		s.suppressMu.Unlock()
-		return true
+		return true, false
 	}
 }
 
@@ -1084,6 +1115,10 @@ func New(deps Deps) *Service {
 	if connectionCap <= 0 {
 		connectionCap = maxRoomConnections
 	}
+	blockIndexBound := deps.DeferBlockIndexBlocks
+	if blockIndexBound <= 0 {
+		blockIndexBound = deferBlockIndexBlocks
+	}
 	// The Go memory limit is the process's, set before New runs (GOMEMLIMIT, or the runtime's
 	// default of none), so the budget is read once here.
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
@@ -1115,6 +1150,7 @@ func New(deps Deps) *Service {
 		shutdownDrain:     deps.ShutdownDrainDeadline,
 		buildCommit:       deps.BuildCommit,
 		markingRule:       refs.BlockIndexMarkingRule,
+		blockIndexBound:   blockIndexBound,
 		reads:             newDocumentReads(readBudget),
 		roomCap:           roomCap,
 		connectionCap:     connectionCap,
@@ -1156,6 +1192,16 @@ func New(deps Deps) *Service {
 	// update's call takes the room's queued updates with it into one transaction, a row each
 	// (room_appends.go), so the suppression slots still match one update apiece.
 	srv.PersistCoalesceWindow = -1
+	// A browser's edit is answered applied only once a committed transaction holds what the room
+	// integrated of it: ygo holds the SyncStatus of each frame a peer sends until the room's
+	// persistence has settled every commit the room made by then, and answers 1 only when the
+	// adapter reported each of them stored (StoreUpdateStored; room_appends.go, "The report").
+	// Once one commit of a room instance is reported not stored, each later answer of that
+	// instance is 0. The bytes a frame parks are outside the report (storeParked): their answer
+	// stays with ygo's AnswerParkedNotApplied, which is off, so ygo answers such a frame on the
+	// room's integrated commits alone. Only the answer waits: the room relays an update to its
+	// other peers as soon as it applies it.
+	srv.AnswerOnceStored = true
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),
 	// which ygo reads as each room loads. It is also the most a room's peers can park in it, about
@@ -1163,12 +1209,15 @@ func New(deps Deps) *Service {
 	// ygo's check of each update the service broadcasts (Server.BroadcastUpdate) takes no pending
 	// queue: the room has already applied the update (reearth/ygo#268, in the pinned fork).
 	srv.MaxPendingItems = service.maxPendingItems
+	srv.MaxMessageBytes = maxMessageBytes
+	srv.PeerWriteQueueSize = peerWriteQueueFrames
 	srv.PeerWriteQueueBytes = peerWriteQueueBytes
-	// ygo's deadlines on each write to a socket and on the close frame a cancelled socket is sent:
-	// the fork's own ten seconds and one second, unless a test hands an end of its own
-	// (Deps.PeerWriteDeadline, Deps.CloseFrameDeadline).
-	srv.PeerWriteTimeout = socketWriteTimeout(deps.PeerWriteDeadline)
-	srv.CloseFrameTimeout = socketWriteTimeout(deps.CloseFrameDeadline)
+	// The deadline on each write to a socket: what the slowest reader the budget admits needs to
+	// drain it (peerWriteTimeout), unless a test hands an end of its own (Deps.PeerWriteDeadline).
+	srv.PeerWriteTimeout = socketWriteTimeout(deps.PeerWriteDeadline, peerWriteTimeout)
+	// The deadline on the close frame a cancelled socket is sent: the fork's own one second, unless
+	// a test hands an end of its own (Deps.CloseFrameDeadline).
+	srv.CloseFrameTimeout = socketWriteTimeout(deps.CloseFrameDeadline, 0)
 	// A room whose last peer leaves, or that only Server.Apply touches, stays resident until it has
 	// been idle for roomIdleTimeout: ygo stamps a room idle when its last peer leaves, and when an
 	// Apply on a room no peer is in returns (reearth/ygo#269). Idle eviction refuses a room any
@@ -1237,13 +1286,13 @@ func New(deps Deps) *Service {
 }
 
 // socketWriteTimeout is the span ygo arms on a write to a document socket under end, a Deps
-// deadline in place of one of ygo's own (Deps.PeerWriteDeadline, Deps.CloseFrameDeadline): zero,
-// which ygo reads as its own default, for the zero value; for a moment, the span from now to it on
+// deadline in place of production's (Deps.PeerWriteDeadline, Deps.CloseFrameDeadline): production
+// for the zero value, where 0 leaves ygo its own default; for a moment, the span from now to it on
 // the real clock, which ygo's socket deadlines run on, so every write after New ends no sooner
 // than that moment; and for no end the longest span a duration holds, since ygo reads zero or
 // less as its default and has no value for none.
-func socketWriteTimeout(end clock.Deadline) time.Duration {
-	span, bounded := end.Within(clock.Real(), 0)
+func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Duration {
+	span, bounded := end.Within(clock.Real(), production)
 	if !bounded {
 		return math.MaxInt64
 	}
@@ -1710,6 +1759,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 	// production, so a test whose service runs on a fake fires the settlement by moving the fake
 	// past delay, and reads the deadline it was armed for (Armed).
 	owner, record := weak.Make(s), weak.Make(state)
+	due := s.clock.Now().Add(delay)
 	timer := s.clock.AfterFunc(delay, func() {
 		s := owner.Value()
 		if s == nil {
@@ -1731,7 +1781,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 		}
 		s.settleRoom(room, generation)
 	})
-	state.settle = timer
+	state.settle, state.settleDue = timer, due
 	s.attachSettleTimer(timerID, timer)
 }
 
@@ -2849,11 +2899,12 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 // documentRemoved is documentRemovedChannel's handler, on its room-sync lane (roomSync.handlers):
 // the document artifactID was removed, in a transaction of any process - this one's or another's
 // - whose commit announced it (AnnounceDocumentRemoved). It is what the same lane's pass after a
-// LISTEN calls too, for each room whose row it reads gone (recheckRemovedRooms). The row has
-// gone, so a room of it here is a room over nothing: its next append would meet a foreign key
-// that no longer resolves, and a settlement would commit against a row that is not there. The
+// LISTEN calls too, for each room whose row it reads gone or retired (recheckRemovedRooms). The
+// row has gone, so a room of it here is a room over nothing: its next append would meet a foreign
+// key that no longer resolves, and a settlement would commit against a row that is not there. The
 // room is closed, through the same eviction the removing process runs over its own room after
-// the commit (api.removeArtifact).
+// the commit (api.removeArtifact). A retirement announces itself the same way (RetireDocument):
+// its row stays, and a room of it would take typing no version holds, so that room is closed too.
 //
 // A process holding no room of the document has nothing to close, which is read first
 // (residentLoadedRooms reads residence the same way): every process hears this, the removing
@@ -2915,31 +2966,35 @@ func (s *Service) recheckResidentIssues(ctx context.Context) {
 	}
 }
 
-// residentArtifactsStatement reads which of the documents in $1 still have an artifacts row. It
-// reads no kind: a row whose kind changed is no removal, and only a row that has gone is one
+// residentArtifactsStatement reads which of the documents in $1 still have an artifacts row that
+// is not retired. It reads no kind: a row whose kind changed is no removal, and only a row that
+// has gone, or one a retirement marked (artifact_retirements, RetireDocument), is one
 // (recheckRemovedRooms). $1 holds the resident rooms' own names, which are canonical uuids
 // because the admission refuses a socket whose room is spelled any other way (ServeHTTP): every
 // element is cast to uuid here, and one Postgres could not read as a uuid would error the whole
 // statement, taking the answer for every other room with it.
-const residentArtifactsStatement = `select id::text from artifacts where id = any($1::uuid[])`
+const residentArtifactsStatement = `select a.id::text from artifacts a where a.id = any($1::uuid[]) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
-// recheckRemovedRooms is the removal lane's work after each LISTEN stands: a removal notified
-// while the hub had no connection reached nobody, and nothing says it again - the announcement
-// is sent once, and the row it named has gone, so no later read of that document brings it
-// back. This reads the rows of the rooms this process holds, in one statement, and every room
-// the answer leaves out is a document that has gone: it is closed through the lane's own
-// handler (documentRemoved), which reads residence again and logs only a close that failed.
-// A close that succeeds writes no line at all (Evict, evictRoom, forgetEvicted write none), so
-// a room this pass took is a room that left nothing in the log to find. A room left open over a
-// deleted row takes a person's typing that no append can store, the doc_updates foreign key
-// refusing it.
+// recheckRemovedRooms is the removal lane's work after each LISTEN stands: a removal or a
+// retirement notified while the hub had no connection reached nobody, and nothing says it again -
+// the announcement is sent once (AnnounceDocumentRemoved), and neither a row that has gone nor a
+// retired one is read by any later write of that document. This reads the rows of the rooms this
+// process holds, in one statement, and every room the answer leaves out is a document that has
+// gone or is retired: it is closed through the lane's own handler (documentRemoved), which reads
+// residence again and logs only a close that failed. A close that succeeds writes no line at all
+// (Evict, evictRoom, forgetEvicted write none), so a room this pass took is a room that left
+// nothing in the log to find. A room left open over a deleted row takes a person's typing that no
+// append can store, the doc_updates foreign key refusing it; one left open over a retired
+// document takes typing that settlement stores and writes no version of, and nothing tells the
+// person.
 //
-// The catch-up's sweep after the same LISTEN closes such a room too, where the room holds
-// stored updates: the removal took them with the document, so the room stands above the head
-// of an empty history, which reads as a history replaced under it (roomCatchUps.sweep,
-// storedHistoryReplaced). Whichever pass reads the room first closes it. This one closes it
-// for what it is, and it is the only one that closes a room holding nothing stored, which
-// stands at that empty history's head and reads as current.
+// The catch-up's sweep after the same LISTEN closes a removed document's room too, where the room
+// holds stored updates: the removal took them with the document, so the room stands above the
+// head of an empty history, which reads as a history replaced under it (roomCatchUps.sweep,
+// storedHistoryReplaced). Whichever pass reads the room first closes it. This one closes it for
+// what it is, and it is the only one that closes a room holding nothing stored, which stands at
+// that empty history's head and reads as current, and the room of a retired document, whose
+// stored history stays.
 func (s *Service) recheckRemovedRooms(ctx context.Context) {
 	rooms := s.residentLoadedRooms()
 	if len(rooms) == 0 {
@@ -2960,7 +3015,7 @@ func (s *Service) recheckRemovedRooms(ctx context.Context) {
 	}
 	// The usual answer holds every room asked for and builds nothing to read itself by: id is
 	// the artifacts primary key and each room is asked about once, so a row count that matches
-	// is every document still there.
+	// is every document still there and not retired.
 	if len(held) == len(rooms) {
 		return
 	}

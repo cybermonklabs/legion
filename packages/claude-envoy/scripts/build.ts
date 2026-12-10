@@ -356,8 +356,6 @@ async function bundleFromPackageRoot(outdir: string): Promise<string[]> {
     sourcemap: "none",
     naming: "[name].[ext]",
     metafile: true,
-    // A bundle that imports the package's manifest inlines `pluginManifest()` in its place, so it
-    // states the contract the committed manifest leaves out; any other manifest loads as it is.
     plugins: [
       {
         name: "plugin-manifest",
@@ -398,8 +396,6 @@ const PLUGIN_SOURCES = [
   "skills",
 ] as const
 
-/** `path`, absolute, with the symlinks of its deepest existing ancestor resolved and the missing
- *  rest joined on, so a directory `--out` has yet to create compares like one that exists. */
 async function resolvedPath(path: string): Promise<string> {
   let existing = resolve(path)
   const missing: string[] = []
@@ -478,9 +474,6 @@ export const CODEX_EXPLICIT_SKILLS: Readonly<
   },
 }
 
-/** `SKILL.md` as Codex takes it: its `disable-model-invocation` line gone, and, when that line
- *  said `true`, the `agents/openai.yaml` that says the same thing in Codex's terms; null for a
- *  skill that sets nothing. */
 export function codexSkill(
   name: string,
   source: string,
@@ -514,9 +507,6 @@ export function codexSkill(
   return { skill, openaiYaml }
 }
 
-/** `out` as the Codex plugin's package: `codex/`'s files, this package's skills as Codex takes
- *  them (`codexSkill`), and `dist/` — copied from `dist` when given, the bundles a checked build
- *  already holds, else built afresh. */
 export async function buildCodexPlugin(out: string, dist?: string): Promise<void> {
   await mkdir(out, { recursive: true })
   for (const source of CODEX_SOURCES) {
@@ -562,8 +552,6 @@ type Mode =
   | { readonly kind: "out"; readonly dir: string }
   | { readonly kind: "codex-out"; readonly dir: string; readonly dist?: string }
 
-/** The one mode `args` names, or null for none, more than one, an unknown argument, or a flag
- *  with no directory after it. */
 export function parseMode(args: readonly string[]): Mode | null {
   const isValue = (value: string | undefined): value is string =>
     value !== undefined && !value.startsWith("--")

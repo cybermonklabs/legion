@@ -28,28 +28,40 @@ func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 	const root = "LEGION-208"
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()})
+	roles := plan.BuiltinRoles()
+	give := func(version int, named ...string) {
+		t.Helper()
+		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			v := record.PlanVersion{Issue: root, Generation: 1, Version: version, ArtifactID: planDoc, Source: record.PlanSourceOwner,
+				GivenBy: rootArchitect208, GivenAt: time.Date(2026, 11, 20, 9, version, 0, 0, time.UTC)}
+			task := record.PlanTask{Issue: root, Generation: 1, Task: "a", PlanVersion: version, BlockText: "Build the widget.", State: record.TaskWaiting}
+			steps := make([]record.PlanStep, len(named))
+			for i, role := range named {
+				steps[i] = record.PlanStep{Issue: root, Generation: 1, Task: "a", Position: i + 1, Role: role, Type: roles[role].Type}
+			}
+			return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
+		}); err != nil {
+			t.Fatalf("seed version %d of the plan of %s: %v", version, root, err)
+		}
+	}
+	give(2, "implementer", "reviewer", "tester")
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, root, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+	}); err != nil {
+		t.Fatalf("seed the place of task a of %s: %v", root, err)
+	}
+	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt), and its
+	// architect, the plan's giver, is live.
 	h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 		Project: testProject, Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
 		LastDispatchSeq: 3})
-	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
-	roles := plan.BuiltinRoles()
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		store := record.NewStore()
-		v := record.PlanVersion{Issue: root, Generation: 1, Version: 3, ArtifactID: planDoc, Source: record.PlanSourceOwner,
-			GivenBy: architect.token, GivenAt: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
-		task := record.PlanTask{Issue: root, Generation: 1, Task: "a", PlanVersion: 3, BlockText: "Build the widget.", State: record.TaskWaiting}
-		steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
-			{Issue: root, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: roles["implementer"].Type},
-			{Issue: root, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: roles["reviewer"].Type},
-		})
-		if err := store.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		return store.MoveTask(ctx, tx, root, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
-	}); err != nil {
-		t.Fatalf("seed the plan of %s: %v", root, err)
-	}
+	newLiveClaim(t, h, root, claim.RoleArchitect)
 	seedEntry(t, h, root, claim.RoleTester, 1)
+	// The tester's run of step 3 under version 2, which stores the tester as its role, ended when
+	// version 3 took that step off the line: the run its late fail is of (record.Store.RunOfClaim).
+	ranStep(t, h, root, "a", 3, freshSessionToken(t, root, claim.RoleTester), false)
+	give(3, "implementer", "reviewer")
 	tester := newLiveClaim(t, h, root, claim.RoleTester)
 	written := tester.writeHandoff("test", 1)
 	fail := func(returnTo *int) HandoffCompleteRequest {

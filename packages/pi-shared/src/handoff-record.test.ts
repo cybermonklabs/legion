@@ -1,26 +1,25 @@
 import { afterEach, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
-import { lstat, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { lstat, realpath, utimes, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { LEGION_ROLES, type LegionRole } from "@legion/contracts";
-import { LEGION_PHASES, type LegionPhase } from "@legion/contracts/legion-api";
+import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import { DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { fakeLatestHandoff } from "@legion/envoy-client/test/fake-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   versionControlEnvironment,
   versionControlIdentity,
   versionControlNames,
 } from "@legion/test-fixtures/version-control-environment";
 import {
+  captureHandoffReport,
   findHandoffReport,
   findPushedBranchHead,
   type HandoffReport,
-  handoffReporter,
   type JjRunner,
   type LatestHandoff,
   paneLatestHandoff,
@@ -45,8 +44,10 @@ const env = { LEGION_WORKSPACE: "/workspaces/LEGION-208", LEGION_ISSUE: ISSUE };
 
 /** A jj that answers the report's commands — the commit the workspace stands on, `STANDING`, and
  * the branch's tip at origin, `TIP`, when the branch carries `STANDING`, which it does unless
- * `pushed` is false — and records each call's args. */
-function fakeJj(pushed = true): { jj: JjRunner; calls: string[][] } {
+ * `pushed` is false — and records each call's args. `branch` is what the read of
+ * `legion/LEGION-208@origin` alone answers: the commit the branch stands at, or `""` where the
+ * branch is not on origin at all; a jj given none is asked no such read. */
+function fakeJj(pushed = true, branch?: string): { jj: JjRunner; calls: string[][] } {
   const calls: string[][] = [];
   const jj: JjRunner = async (args, cwd) => {
     expect(cwd).toBe(env.LEGION_WORKSPACE);
@@ -54,10 +55,24 @@ function fakeJj(pushed = true): { jj: JjRunner; calls: string[][] } {
     const revision = args[2];
     if (revision === "@-") return STANDING;
     if (revision === `${REMOTE} & ${STANDING}::`) return pushed ? TIP : "";
+    if (revision === REMOTE && branch !== undefined) return branch;
     throw new Error(`unexpected jj ${args.join(" ")}`);
   };
   return { jj, calls };
 }
+
+/** The pane's jj reads: what the workspace stands on, whether `legion/LEGION-208@origin` carries
+ * that commit, and the branch at origin alone. */
+const READ_STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"];
+const READ_CARRIED = ["log", "-r", `${REMOTE} & ${STANDING}::`, "--no-graph", "-T", "commit_id"];
+const READ_BRANCH = ["log", "-r", REMOTE, "--no-graph", "-T", "commit_id"];
+
+/** The refusal of an implementer's round whose `@-`, `STANDING`, the branch at origin does not
+ * carry, beside a record naming `named`. */
+const pushRefusal = (named: string) =>
+  new Error(
+    `the commit this workspace stands on, ${STANDING}, is not on legion/LEGION-208@origin: push it with \`jj bookmark set legion/LEGION-208 -r @- && jj git push --bookmark legion/LEGION-208\`; the handoff's \`head\` must name that pushed commit, and the newest implement handoff of LEGION-208 (version 3) names ${named}, so when that is another commit, write the handoff again with \`head\` set to ${STANDING} (\`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\`); then complete again`
+  );
 
 /** A Dispatch whose every phase answers `record`, recording each read. */
 const recordingDispatch = (record: typeof RECORD = RECORD) => fakeLatestHandoff(async () => record);
@@ -76,10 +91,7 @@ test("the implementer's round reports the newest implement record and the pushed
   // The commit reported is the head the record names, which is the commit the workspace stands
   // on, behind the tip the branch stands at. jj is asked what the workspace stands on and whether
   // the branch carries it, and never about the record's head.
-  expect(calls).toEqual([
-    ["log", "-r", "@-", "--no-graph", "-T", "commit_id"],
-    ["log", "-r", `${REMOTE} & ${STANDING}::`, "--no-graph", "-T", "commit_id"],
-  ]);
+  expect(calls).toEqual([READ_STANDING, READ_CARRIED]);
 });
 
 test("every file-backed role reports the head its phase's record names", async () => {
@@ -135,42 +147,27 @@ test("a record naming no head, or one of another shape, leaves those three witho
 });
 
 test("every other completion reports the commit the workspace stands on, and reads no record", async () => {
-  // Retro and the merger's READY write no record. The architect leaves no phase, so it reports @-
-  // wherever its issue stands, in another role's file-backed phase too.
+  // Retro and the merger's READY write no record, and neither does the architect's admitted or
+  // accepting. Each role here works the issue's phase, so no daemon need name it.
   for (const [phase, role] of [
     ["retro", "implementer"],
     ["merging", "merger"],
     ["admitted", "architect"],
     ["accepting", "architect"],
-    ["implementing", "architect"],
-    ["reviewing", "architect"],
   ] as const) {
     const { jj, calls } = fakeJj();
     const { latestHandoff, reads } = recordingDispatch();
     await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({
       commit: STANDING,
     });
-    expect(calls).toEqual([["log", "-r", "@-", "--no-graph", "-T", "commit_id"]]);
-    expect(reads).toEqual([]);
-  }
-});
-
-// The fresh agent of the role `acceptance` completes `accepting` with a verdict, writes no handoff
-// record, and names the commit it reviewed in handoff_complete's `commit`: its report asks Dispatch
-// for no record, which the daemon would not read for that phase, and reads no `@-`, which can move
-// between its review and its call, so the commit it sends is the one it named.
-test("the fresh agent of acceptance's report reads no record and no workspace", async () => {
-  for (const [phase, role] of [["accepting", "acceptance"]] as const) {
-    const { jj, calls } = fakeJj();
-    const { latestHandoff, reads } = recordingDispatch();
-    await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({});
-    expect(calls).toEqual([]);
+    expect(calls).toEqual([READ_STANDING]);
     expect(reads).toEqual([]);
   }
 });
 
 // A role of the deployment completes the step it works, `step`, which ends with no handoff record,
-// so it reports the commit its workspace stands on wherever its issue stands.
+// so it reports the commit its workspace stands on wherever its issue stands, the daemon naming
+// `step` as the phase its completion is of.
 test("a role of the deployment reports the commit the workspace stands on, and reads no record", async () => {
   for (const [phase, role] of [
     ["step", "checker"],
@@ -179,7 +176,9 @@ test("a role of the deployment reports the commit the workspace stands on, and r
   ] as const) {
     const { jj, calls } = fakeJj();
     const { latestHandoff, reads } = recordingDispatch();
-    await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({
+    await expect(
+      findHandoffReport({ phase, completionPhase: "step", role, env, jj, latestHandoff })
+    ).resolves.toEqual({
       commit: STANDING,
     });
     expect(calls).toEqual([["log", "-r", "@-", "--no-graph", "-T", "commit_id"]]);
@@ -189,15 +188,21 @@ test("a role of the deployment reports the commit the workspace stands on, and r
 
 test("a reviewer whose review moved its issue on reports its own newest review record and the head it names", async () => {
   // A request for changes moves the issue to implementing at once, an approval to its task's next
-  // step, or to its retro where the review is the task's last step, once the pull request is
-  // mergeable (accepting, in the default steps, which this test reads), and the reviewer completes
-  // after it: the daemon records that completion on reviewing, the phase the reviewer left, and
-  // reads its review record back.
+  // step once the pull request is mergeable (accepting, in the default steps, which this test
+  // reads), and the reviewer completes after it: the daemon names reviewing, the phase of the
+  // reviewer's run, which it records that completion on, and reads its review record back.
   for (const phase of ["implementing", "accepting"] as const) {
     const { jj, calls } = fakeJj();
     const { latestHandoff, reads } = recordingDispatch();
     await expect(
-      findHandoffReport({ phase, role: "reviewer", env, jj, latestHandoff })
+      findHandoffReport({
+        phase,
+        completionPhase: "reviewing",
+        role: "reviewer",
+        env,
+        jj,
+        latestHandoff,
+      })
     ).resolves.toEqual({ commit: HEAD, handoffId: RECORD.id, handoffVersion: RECORD.version });
     expect(reads).toEqual(["LEGION-208 review"]);
     expect(calls).toEqual([]);
@@ -208,7 +213,14 @@ test("a tester whose issue moved on to reviewing reports its own newest test rec
   const { jj, calls } = fakeJj();
   const { latestHandoff, reads } = recordingDispatch();
   await expect(
-    findHandoffReport({ phase: "reviewing", role: "tester", env, jj, latestHandoff })
+    findHandoffReport({
+      phase: "reviewing",
+      completionPhase: "testing",
+      role: "tester",
+      env,
+      jj,
+      latestHandoff,
+    })
   ).resolves.toEqual({ commit: HEAD, handoffId: RECORD.id, handoffVersion: RECORD.version });
   expect(reads).toEqual(["LEGION-208 test"]);
   expect(calls).toEqual([]);
@@ -229,180 +241,13 @@ const RECORDS: Readonly<Record<HandoffWord, { id: string; version: number; head:
   review: { id: "review-record", version: 3, head: "d4".repeat(20) },
 };
 
-/** What a completion sends beside its summary: the newest record of a phase's word (its id, its
- * version and the head its body names), `@-` (the commit the workspace stands on, and no record),
- * or nothing at all, thrown with words that say why (a part of them). */
-type Sends = { readonly record: HandoffWord } | "@-" | { readonly thrown: string };
-
-/** What the completion reads of the shared workspace: nothing, `@-` alone, or `@-` and then
- * whether `legion/<issue>@origin` carries it, the implementer's workspace check. */
-type WorkspaceReads = "nothing" | "@-" | "@- and origin";
-
-/** What the daemon answers the completion sent, from a finished role (the table's doc comment). */
-type DaemonAnswer =
-  | "200"
-  | "409 HANDOFF_NOT_CURRENT_PHASE"
-  | "409 HANDOFF_RECORD_REQUIRED"
-  | "409 ACCEPTANCE_IS_SIGN_OFF"
-  | "409 CHECK_LOOK_NOT_SERVED"
-  | "404 ISSUE_NOT_FOUND"
-  | "no request";
-
-interface CompletionRow {
-  readonly sends: Sends;
-  readonly reads: WorkspaceReads;
-  readonly daemon: DaemonAnswer;
-}
-
-const row = (sends: Sends, reads: WorkspaceReads, daemon: DaemonAnswer): CompletionRow => ({
-  sends,
-  reads,
-  daemon,
-});
+/** What the daemon answers a completion, documented beside a row that sends it (LEFT_WITHOUT_HEAD's
+ * doc comment). */
+type DaemonAnswer = "409 HANDOFF_NOT_CURRENT_PHASE" | "409 HANDOFF_RECORD_REQUIRED";
 
 /** The part of the push refusal the implementer's round meets in implementing, where its workspace
  * stands on a commit `legion/LEGION-208@origin` does not carry. */
 const PUSH_IT = "is not on legion/LEGION-208@origin: push it";
-
-/**
- * Every role's completion while the issue stands in each phase it can stand in, with the shared
- * workspace standing on `SIBLING` and Dispatch holding a record of every file-backed word.
- *
- * `sends` and `reads` are what `findHandoffReport` does, and the test holds it to them. `daemon`
- * documents the contract and is not asserted here: what the daemon answers that completion from a
- * finished role, one whose completion of the phase it is of was already taken, read from
- * `packages/daemon/internal`. `phase.Of(role, at)` is the phase a completion is of
- * (`completedPhase` mirrors it). Where it is `at`, the role works the issue's phase
- * (`phase.RoleFor(at)`, or at `step` the issue's `stepRole`), and the engine takes a completion naming a new record, or for retro and
- * merging a commit: 200. Otherwise workflow's `leftItsPhase` records a left phase's completion
- * only while the role's phases row holds no completion of it and some role works the issue's
- * phase, so a finished role's is answered `409 HANDOFF_NOT_CURRENT_PHASE`, and so is every one
- * while no role works the issue's phase (admitted, awaiting_person, awaiting_children, held, and
- * integrating, which the Go daemon has no phase for). Three answers come first: the completion
- * route answers a completion of a done issue that names no check, from a session working no retro
- * after the close, `409 CHECK_LOOK_NOT_SERVED` (the `legion` tool asks this module there for every
- * call but the report of that retro, which it posts with a rating, no commit and no record, so the
- * report the route takes from the retro's agent is no finished role's), one of an issue it does not
- * record (`unrecorded`) `404 ISSUE_NOT_FOUND`, and the engine answers every architect's
- * `409 ACCEPTANCE_IS_SIGN_OFF`, since the architect accepts with sign_off. A row that sends
- * nothing makes no request.
- */
-const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, CompletionRow>>>> = {
-  planner: {
-    admitted: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_person: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_children: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    planning: row({ record: "plan" }, "nothing", "200"),
-    implementing: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    testing: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    reviewing: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    step: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    accepting: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    retro: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    merging: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    integrating: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    done: row({ record: "plan" }, "nothing", "409 CHECK_LOOK_NOT_SERVED"),
-    held: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    unrecorded: row({ record: "plan" }, "nothing", "404 ISSUE_NOT_FOUND"),
-  },
-  implementer: {
-    admitted: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_person: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_children: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    planning: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    implementing: row({ thrown: PUSH_IT }, "@- and origin", "no request"),
-    testing: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    reviewing: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    step: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    accepting: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    retro: row("@-", "@-", "200"),
-    merging: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    integrating: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    done: row({ record: "implement" }, "nothing", "409 CHECK_LOOK_NOT_SERVED"),
-    held: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    unrecorded: row({ record: "implement" }, "nothing", "404 ISSUE_NOT_FOUND"),
-  },
-  tester: {
-    admitted: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_person: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_children: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    planning: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    implementing: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    testing: row({ record: "test" }, "nothing", "200"),
-    reviewing: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    step: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    accepting: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    retro: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    merging: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    integrating: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    done: row({ record: "test" }, "nothing", "409 CHECK_LOOK_NOT_SERVED"),
-    held: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    unrecorded: row({ record: "test" }, "nothing", "404 ISSUE_NOT_FOUND"),
-  },
-  reviewer: {
-    admitted: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_person: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_children: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    planning: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    implementing: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    testing: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    reviewing: row({ record: "review" }, "nothing", "200"),
-    step: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    accepting: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    retro: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    merging: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    integrating: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    done: row({ record: "review" }, "nothing", "409 CHECK_LOOK_NOT_SERVED"),
-    held: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    unrecorded: row({ record: "review" }, "nothing", "404 ISSUE_NOT_FOUND"),
-  },
-  merger: {
-    admitted: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_person: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_children: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    planning: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    implementing: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    testing: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    reviewing: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    step: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    accepting: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    retro: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    merging: row("@-", "@-", "200"),
-    integrating: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    done: row("@-", "@-", "409 CHECK_LOOK_NOT_SERVED"),
-    held: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    unrecorded: row("@-", "@-", "404 ISSUE_NOT_FOUND"),
-  },
-  architect: {
-    admitted: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    awaiting_person: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    awaiting_children: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    planning: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    implementing: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    testing: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    reviewing: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    step: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    accepting: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    retro: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    merging: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    integrating: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    done: row("@-", "@-", "409 CHECK_LOOK_NOT_SERVED"),
-    held: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    unrecorded: row("@-", "@-", "404 ISSUE_NOT_FOUND"),
-  },
-};
-
-/** The role that works each phase, as the daemon's `phase.RoleFor` answers; a phase absent here is
- * one no role works, or `step`, whose role is the issue's `stepRole`. */
-const WORKER: Readonly<Partial<Record<LegionPhase, LegionRole>>> = {
-  planning: "planner",
-  implementing: "implementer",
-  testing: "tester",
-  reviewing: "reviewer",
-  accepting: "architect",
-  retro: "implementer",
-  merging: "merger",
-};
 
 /** The shared workspace once the issue has moved on: it stands on `SIBLING`, which
  * `legion/LEGION-208@origin` does not carry. `asked` names each read, `@-` or `origin`. */
@@ -447,65 +292,187 @@ function standingBesideRecord(report: HandoffReport | Error): boolean {
   return !(report instanceof Error) && report.handoffId !== undefined && report.commit === SIBLING;
 }
 
-test("every role in every phase: a phase the issue has left runs no workspace check, and reads its head from its record", async () => {
+/** The phases a daemon names as the phase a completion is of (`completionPhase`): the phase of a
+ * run's place on its task's line. */
+const COMPLETION_PHASES = [
+  "planning",
+  "implementing",
+  "testing",
+  "reviewing",
+  "accepting",
+  "retro",
+  "merging",
+  "step",
+] as const;
+
+/** The word and the writer of each file-backed phase's record, as the daemon's `phase.Handoff`
+ * names them. */
+const WRITTEN: Readonly<Partial<Record<LegionPhase, { word: HandoffWord; role: LegionRole }>>> = {
+  planning: { word: "plan", role: "planner" },
+  implementing: { word: "implement", role: "implementer" },
+  testing: { word: "test", role: "tester" },
+  reviewing: { word: "review", role: "reviewer" },
+};
+
+// Every role, a role of the deployment among them, completing each phase a daemon can name for its
+// claim while the issue stands in each phase it can stand in, with the shared workspace standing
+// on `SIBLING` and Dispatch holding a record of every file-backed word. The phase the daemon names
+// decides what is sent, and the issue's phase only whether that is the issue's own phase: a phase
+// whose record the role does not write sends `@-` and reads no record; the role's own record of a
+// phase the issue has left is sent as it stands, with the head it names and no workspace read (the
+// module doc's left-phase rule); and of the issue's own phase only the implementer's round in
+// implementing runs the workspace check, which `SIBLING` fails.
+test("every completion phase the daemon names, wherever the issue stands: a phase the issue has left runs no workspace check, and reads its head from its record", async () => {
   const wrong: string[] = [];
   let rows = 0;
-  for (const role of LEGION_ROLES) {
-    for (const phase of LEGION_PHASES) {
-      rows += 1;
-      const want = COMPLETIONS[role][phase];
-      const { sends } = want;
-      const at = `the ${role} at ${phase}`;
-      // The module doc's left-phase rule, read off the table: a role whose phase the issue has
-      // left runs no workspace check, and a left phase with a record reports that record and
-      // reads nothing of the workspace. Dispatch holds a record naming a head for every word here,
-      // so neither shape the rule sends `@-` alone for is a row of this table (LEFT_WITHOUT_HEAD
-      // below holds them): `@-` is sent for a left phase only where that phase writes no record
-      // (the merger's merging, the implementer's retro).
-      if (WORKER[phase] !== role) {
-        if (want.reads === "@- and origin") wrong.push(`${at} runs the workspace check`);
-        if (typeof sends === "object" && "record" in sends && want.reads !== "nothing") {
-          wrong.push(`${at} sends its ${sends.record} record and reads ${want.reads}`);
+  for (const role of [...LEGION_ROLES, "checker"]) {
+    for (const completionPhase of COMPLETION_PHASES) {
+      for (const phase of LEGION_PHASES) {
+        rows += 1;
+        const at = `the ${role} completing ${completionPhase} at ${phase}`;
+        const { jj, asked } = siblingWorkspace();
+        const dispatch = everyRecord();
+        const report = await findHandoffReport({
+          phase,
+          completionPhase,
+          role,
+          env,
+          jj,
+          latestHandoff: dispatch.latestHandoff,
+        }).catch((error: Error) => error);
+        const sent = report instanceof Error ? `nothing: ${report.message}` : sentLine(report);
+        const reads = asked.length === 0 ? "nothing" : asked.join(" and ");
+        if (
+          completionPhase !== phase &&
+          (reads === "@- and origin" || standingBesideRecord(report))
+        ) {
+          wrong.push(`${at} breaks the left-phase rule: it sent ${sent}, reading ${reads}`);
         }
-      }
-      const { jj, asked } = siblingWorkspace();
-      const dispatch = everyRecord();
-      const report = await findHandoffReport({
-        phase,
-        role,
-        env,
-        jj,
-        latestHandoff: dispatch.latestHandoff,
-      }).catch((error: Error) => error);
-      const sent = report instanceof Error ? `nothing: ${report.message}` : sentLine(report);
-      // The rule read off what was sent: no row sends the workspace's `@-` beside a left phase's
-      // record.
-      if (WORKER[phase] !== role && standingBesideRecord(report)) {
-        wrong.push(`${at} sends the workspace's @- beside its record: ${sent}`);
-      }
-      const reads = asked.length === 0 ? "nothing" : asked.join(" and ");
-      let wanted: string;
-      let right: boolean;
-      if (sends === "@-") {
-        wanted = sentLine({ commit: SIBLING });
-        right = sent === wanted && dispatch.reads.length === 0;
-      } else if ("record" in sends) {
-        const { id, version, head } = RECORDS[sends.record];
-        wanted = sentLine({ commit: head, handoffId: id, handoffVersion: version });
-        right = sent === wanted && dispatch.reads.join() === `LEGION-208 ${sends.record}`;
-      } else {
-        wanted = `nothing: …${sends.thrown}…`;
-        right = sent.startsWith("nothing: ") && sent.includes(sends.thrown);
-      }
-      if (!right || reads !== want.reads) {
-        wrong.push(
-          `${at} sent ${sent}, reading ${reads} of the workspace and [${dispatch.reads.join(", ")}] of Dispatch; want ${wanted}, reading ${want.reads}`
-        );
+        const written = WRITTEN[completionPhase];
+        let wanted = sentLine({ commit: SIBLING });
+        let wantedReads = "@-";
+        let wantedDispatch = "";
+        if (written !== undefined && written.role === role) {
+          wantedDispatch = `LEGION-208 ${written.word}`;
+          if (completionPhase === phase && role === "implementer") {
+            wanted = `nothing: …${PUSH_IT}…`;
+            wantedReads = "@- and origin";
+          } else {
+            const { id, version, head } = RECORDS[written.word];
+            wanted = sentLine({ commit: head, handoffId: id, handoffVersion: version });
+            wantedReads = "nothing";
+          }
+        }
+        const right =
+          report instanceof Error
+            ? wanted.startsWith("nothing: ") && sent.includes(PUSH_IT)
+            : sent === wanted;
+        if (!right || reads !== wantedReads || dispatch.reads.join() !== wantedDispatch) {
+          wrong.push(
+            `${at} sent ${sent}, reading ${reads} of the workspace and [${dispatch.reads.join(", ")}] of Dispatch; want ${wanted}, reading ${wantedReads} and [${wantedDispatch}]`
+          );
+        }
       }
     }
   }
-  expect(rows).toBe(LEGION_ROLES.length * LEGION_PHASES.length);
+  expect(rows).toBe((LEGION_ROLES.length + 1) * COMPLETION_PHASES.length * LEGION_PHASES.length);
   expect(wrong).toEqual([]);
+});
+
+// The daemon names the phase of the run the claim runs or last ran, which neither the role nor the
+// issue's phase decides. An implementer whose last run is another task's implementing step, while
+// the issue stands in merging for the task that merges, reports that implement record, where the
+// role and merging alone gave its retro and `@-`; and one whose run is the retro of the task that
+// merges, while the issue stands in testing for another task, reports `@-` and reads no record,
+// where the role and testing alone gave its implement record.
+test("the pane reports the record of the phase the daemon names for the claim, not one the role and the issue's phase give", async () => {
+  const implementing = siblingWorkspace();
+  const records = everyRecord();
+  await expect(
+    findHandoffReport({
+      phase: "merging",
+      completionPhase: "implementing",
+      role: "implementer",
+      env,
+      jj: implementing.jj,
+      latestHandoff: records.latestHandoff,
+    })
+  ).resolves.toEqual({
+    commit: RECORDS.implement.head,
+    handoffId: RECORDS.implement.id,
+    handoffVersion: RECORDS.implement.version,
+  });
+  expect(records.reads).toEqual(["LEGION-208 implement"]);
+  expect(implementing.asked).toEqual([]);
+
+  const retro = siblingWorkspace();
+  const none = everyRecord();
+  await expect(
+    findHandoffReport({
+      phase: "testing",
+      completionPhase: "retro",
+      role: "implementer",
+      env,
+      jj: retro.jj,
+      latestHandoff: none.latestHandoff,
+    })
+  ).resolves.toEqual({ commit: SIBLING });
+  expect(none.reads).toEqual([]);
+  expect(retro.asked).toEqual(["@-"]);
+});
+
+// A daemon before the completion-phase entry names no completionPhase. The pane then takes the
+// issue's phase where the role works it, which that daemon reads the completion against: the
+// tester's own record in testing, `@-` for the implementer's retro, and `@-` for a role of the
+// deployment at the step the record names it for (`stepRole`). Any other completion is refused
+// naming the daemon's upgrade before Dispatch or the workspace is read: the tester's once the
+// issue moved on to reviewing, a role of the deployment at a step the record names another role
+// for, and the merger's on a done issue.
+test("against a daemon that names no completion phase, the issue's phase stands where the role works it, and any other completion is refused naming the upgrade", async () => {
+  const tester = fakeJj();
+  const testRecord = recordingDispatch();
+  await expect(
+    findHandoffReport({
+      phase: "testing",
+      role: "tester",
+      env,
+      jj: tester.jj,
+      latestHandoff: testRecord.latestHandoff,
+    })
+  ).resolves.toEqual({ commit: HEAD, handoffId: RECORD.id, handoffVersion: RECORD.version });
+  expect(testRecord.reads).toEqual(["LEGION-208 test"]);
+  expect(tester.calls).toEqual([]);
+
+  for (const [phase, role, stepRole] of [
+    ["retro", "implementer", undefined],
+    ["step", "checker", "checker"],
+  ] as const) {
+    const { jj, calls } = fakeJj();
+    const { latestHandoff, reads } = recordingDispatch();
+    await expect(
+      findHandoffReport({ phase, role, stepRole, env, jj, latestHandoff })
+    ).resolves.toEqual({ commit: STANDING });
+    expect(reads).toEqual([]);
+    expect(calls).toEqual([READ_STANDING]);
+  }
+
+  for (const [phase, role, stepRole] of [
+    ["reviewing", "tester", undefined],
+    ["step", "checker", "auditor"],
+    ["done", "merger", undefined],
+  ] as const) {
+    const { jj, calls } = fakeJj();
+    const { latestHandoff, reads } = recordingDispatch();
+    await expect(
+      findHandoffReport({ phase, role, stepRole, env, jj, latestHandoff })
+    ).rejects.toThrow(
+      new Error(
+        `handoff_complete cannot tell which phase the ${role}'s completion is of: the daemon's record names no completionPhase for this claim, and the issue stands in ${phase}, which the ${role} does not work. A daemon before contract entry 20261207105549_completion-phase names none: upgrade the Legion daemon, then complete again. A daemon from that entry names none only for a claim that runs no run at the issue's generation, which has no phase of it to complete`
+      )
+    );
+    expect(reads).toEqual([]);
+    expect(calls).toEqual([]);
+  }
 });
 
 /** What Dispatch holds of the implement phase the implementer left, in the two shapes the
@@ -525,16 +492,16 @@ interface LeftWithoutHeadRow {
 }
 
 /**
- * The implementer's completion of the implement phase it left, in each shape the left-phase rule
- * sends `@-` alone for, with the shared workspace standing on `SIBLING`. It is a second table
- * beside COMPLETIONS, whose role-by-phase key holds one Dispatch for every cell (a record naming a
- * head for every word), so it cannot hold these. Each shape has a row for an implementer that left
- * implementing before it completed and one whose completion of implementing was taken; a record
- * naming no head is one written before records carried `head`, or one that is not JSON at all.
- * Every row sends `@-` and no record, reading `@-` alone of the workspace. `daemon` documents the
- * contract, as COMPLETIONS' does, and is not asserted here: the workflow records a left phase's
- * completion only for a role whose row holds no completion of it (`leftItsPhase`), so it refuses
- * the unfinished implementer's, which it would record and which names no record,
+ * The implementer's completion of the implement phase it left, the phase the daemon names for its
+ * claim (`completionPhase`), in each shape the left-phase rule sends `@-` alone for, with the
+ * shared workspace standing on `SIBLING`. The grid of every completion phase holds one Dispatch for
+ * every cell (a record naming a head for every word), so it cannot hold these. Each shape has a row
+ * for an implementer that left implementing before it completed and one whose completion of
+ * implementing was taken; a record naming no head is one written before records carried `head`,
+ * or one that is not JSON at all. Every row sends `@-` and no record, reading `@-` alone of the
+ * workspace. `daemon` documents the contract and is not asserted here: the workflow records a left
+ * phase's completion only for a role whose row holds no completion of it (`leftItsPhase`), so it
+ * refuses the unfinished implementer's, which it would record and which names no record,
  * `409 HANDOFF_RECORD_REQUIRED`, and answers the finished one's `409 HANDOFF_NOT_CURRENT_PHASE`;
  * neither is recorded. internal/api's handoff_test.go holds the route to both
  * (TestHandoffCompleteRefusesAnImplementersLeftCompletionNamingNoRecord).
@@ -594,6 +561,7 @@ test("an implementer whose left implement phase has no record, or a record namin
     });
     const report = await findHandoffReport({
       phase,
+      completionPhase: "implementing",
       role: "implementer",
       env,
       jj,
@@ -642,13 +610,21 @@ test("no record of the phase the role works, or a Dispatch that does not answer,
       findHandoffReport({ phase: "testing", role: "tester", env, jj, latestHandoff })
     ).rejects.toThrow(new Error(message));
   }
-  // A phase the role left is refused the same way when Dispatch does not answer, or refuses the
-  // read: only a record Dispatch says is not there is the daemon's to answer (the test below).
+  // A phase the claim's run has left is refused the same way when Dispatch does not answer, or
+  // refuses the read: only a record Dispatch says is not there is the daemon's to answer (the test
+  // below).
   for (const [answer, message] of refusals.slice(1)) {
     const { jj, calls } = fakeJj();
     const { latestHandoff } = fakeLatestHandoff(answer);
     await expect(
-      findHandoffReport({ phase: "held", role: "tester", env, jj, latestHandoff })
+      findHandoffReport({
+        phase: "held",
+        completionPhase: "testing",
+        role: "tester",
+        env,
+        jj,
+        latestHandoff,
+      })
     ).rejects.toThrow(new Error(message));
     expect(calls).toEqual([]);
   }
@@ -657,30 +633,35 @@ test("no record of the phase the role works, or a Dispatch that does not answer,
 test("a phase the role left with no record reports @- and no record, for the daemon to answer", async () => {
   // A role on a held or an admitted issue can meet one: the daemon answers such a completion
   // HANDOFF_NOT_CURRENT_PHASE, or HANDOFF_RECORD_REQUIRED where it would record it, so the tool
-  // does not tell the worker to write a record first. Only `@-` is read, and never the branch.
-  for (const [phase, role, word] of [
-    ["held", "tester", "test"],
-    ["admitted", "planner", "plan"],
-    ["testing", "implementer", "implement"],
-    ["implementing", "reviewer", "review"],
+  // does not tell the worker to write a record first. Only `@-` is read, and never the branch. The
+  // daemon names the phase each claim's run has left.
+  for (const [phase, completionPhase, role, word] of [
+    ["held", "testing", "tester", "test"],
+    ["admitted", "planning", "planner", "plan"],
+    ["testing", "implementing", "implementer", "implement"],
+    ["implementing", "reviewing", "reviewer", "review"],
   ] as const) {
     const { jj, calls } = fakeJj(false);
     const { latestHandoff, reads } = fakeLatestHandoff(async () => {
       throw new DispatchServiceError("HANDOFF_NOT_FOUND", 404, `no handoff for ${word}`);
     });
-    await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({
+    await expect(
+      findHandoffReport({ phase, completionPhase, role, env, jj, latestHandoff })
+    ).resolves.toEqual({
       commit: STANDING,
     });
     expect(reads).toEqual([`LEGION-208 ${word}`]);
-    expect(calls).toEqual([["log", "-r", "@-", "--no-graph", "-T", "commit_id"]]);
+    expect(calls).toEqual([READ_STANDING]);
   }
 });
 
-// The reads a report takes before the issue's phase is known (legion-phase-ops' stepReport): the
-// report of the phase a role left (`left`) is the one findHandoffReport answers at a phase the role
-// does not work, for a role with a file-backed phase whose newest record names a head, names none
-// or is not there, for a role with no such phase, and for the fresh agent of acceptance; and the
-// read of `@-` (`standing`) is the commit the workspace stands on alone.
+// The capture a completion makes before its phase is known (legion-phase-ops' handoff_complete,
+// pi-legion's complete_step with no owner-step notice): captured with no role, then resolved for
+// a role at a phase it left with the phase its completion is of, it answers what
+// findHandoffReport answers there, for a role with a file-backed phase whose newest record names a
+// head, names none or is not there, for a role with no such phase, and for the fresh agent of
+// acceptance; captured for a role with no file-backed phase it reads the commit the workspace
+// stands on alone.
 test("the reads with no phase are the report of the phase the role left and @- alone", async () => {
   const answers = [
     ["a record naming its head", async () => RECORD],
@@ -693,39 +674,44 @@ test("the reads with no phase are the report of the phase the role left and @- a
     ],
   ] as const;
   const left = [
-    ["tester", "held"],
-    ["planner", "testing"],
-    ["reviewer", "implementing"],
-    ["implementer", "testing"],
-    ["merger", "retro"],
-    ["architect", "accepting"],
-    ["checker", "testing"],
-    ["acceptance", "testing"],
+    ["tester", "held", "testing"],
+    ["planner", "testing", "planning"],
+    ["reviewer", "implementing", "reviewing"],
+    ["implementer", "testing", "implementing"],
+    ["merger", "retro", "merging"],
+    ["architect", "accepting", "accepting"],
+    ["checker", "testing", "step"],
+    ["acceptance", "testing", "accepting"],
   ] as const;
   for (const [what, answer] of answers) {
-    for (const [role, at] of left) {
-      const reporter = handoffReporter({
+    for (const [role, at, completionPhase] of left) {
+      const resolve = await captureHandoffReport({
         env,
         jj: fakeJj(false).jj,
         latestHandoff: fakeLatestHandoff(answer).latestHandoff,
       });
       const phased = await findHandoffReport({
         phase: at,
+        completionPhase,
         role,
         env,
         jj: fakeJj(false).jj,
         latestHandoff: fakeLatestHandoff(answer).latestHandoff,
       });
-      await expect(reporter.left(role), `${role}, ${what}`).resolves.toEqual(phased);
+      await expect(
+        resolve({ phase: at, completionPhase }, role),
+        `${role}, ${what}`
+      ).resolves.toEqual(phased);
     }
   }
   const { jj, calls } = fakeJj();
   const { latestHandoff, reads } = recordingDispatch();
-  await expect(handoffReporter({ env, jj, latestHandoff }).standing()).resolves.toEqual({
+  const resolve = await captureHandoffReport({ env, jj, latestHandoff }, "checker");
+  await expect(resolve({ phase: "step", stepRole: "checker" }, "checker")).resolves.toEqual({
     commit: STANDING,
   });
   expect(reads).toEqual([]);
-  expect(calls).toEqual([["log", "-r", "@-", "--no-graph", "-T", "commit_id"]]);
+  expect(calls).toEqual([READ_STANDING]);
 });
 
 test("an implementer whose @- is not on its branch at origin is refused naming the push and the record", async () => {
@@ -738,15 +724,8 @@ test("an implementer whose @- is not on its branch at origin is refused naming t
     const { latestHandoff } = recordingDispatch({ ...RECORD, body: body(named) });
     await expect(
       findHandoffReport({ phase: "implementing", role: "implementer", env, jj, latestHandoff })
-    ).rejects.toThrow(
-      new Error(
-        `the commit this workspace stands on, ${STANDING}, is not on legion/LEGION-208@origin: push it with \`jj bookmark set legion/LEGION-208 -r @- && jj git push --bookmark legion/LEGION-208\`; the handoff's \`head\` must name that pushed commit, and the newest implement handoff of LEGION-208 (version 3) names ${named}, so when that is another commit, write the handoff again with \`head\` set to ${STANDING} (\`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\`); then complete again`
-      )
-    );
-    expect(calls).toEqual([
-      ["log", "-r", "@-", "--no-graph", "-T", "commit_id"],
-      ["log", "-r", `${REMOTE} & ${STANDING}::`, "--no-graph", "-T", "commit_id"],
-    ]);
+    ).rejects.toThrow(pushRefusal(named));
+    expect(calls).toEqual([READ_STANDING, READ_CARRIED]);
   }
 });
 
@@ -764,10 +743,7 @@ test("an implementer whose pushed @- its record does not name is refused naming 
         `the newest implement handoff of LEGION-208 (version 3) names ${named} as its head, not the commit this workspace stands on, ${STANDING}, which legion/LEGION-208@origin carries: write the handoff again with \`head\` set to ${STANDING} (\`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\`), then complete again`
       )
     );
-    expect(calls).toEqual([
-      ["log", "-r", "@-", "--no-graph", "-T", "commit_id"],
-      ["log", "-r", `${REMOTE} & ${STANDING}::`, "--no-graph", "-T", "commit_id"],
-    ]);
+    expect(calls).toEqual([READ_STANDING, READ_CARRIED]);
   }
 });
 
@@ -785,6 +761,146 @@ test("an implementer whose record names no readable head is refused naming what 
     // Nothing of the workspace is read: the record is what has to change.
     expect(calls).toEqual([]);
   }
+});
+
+/** The issue's pull request as the daemon's record holds it once it merged at the commit the
+ * workspace stands on. */
+const MERGED: NonNullable<LegionIssue["pullRequest"]> = {
+  repo: "acme/widgets",
+  number: 1247,
+  head: STANDING,
+  state: "merged",
+};
+
+// GitHub deletes `legion/<issue>` once the issue's pull request merged, so the branch is not on
+// origin at all and carries no commit, the merged head among them. The daemon applies an
+// implementing completion with no open pull request when its record holds that pull request
+// merged, so the pane does not refuse a round at that head for the push.
+test("an implementer standing on the merged head of the branch GitHub deleted reports it as its record names it", async () => {
+  const { jj, calls } = fakeJj(false, "");
+  const { latestHandoff } = recordingDispatch(PUSHED_RECORD);
+  await expect(
+    findHandoffReport({
+      phase: "implementing",
+      role: "implementer",
+      env,
+      jj,
+      latestHandoff,
+      pullRequest: MERGED,
+    })
+  ).resolves.toEqual({ commit: STANDING, handoffId: RECORD.id, handoffVersion: RECORD.version });
+  expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
+});
+
+// No push to the deleted branch reaches the merged pull request, so the merged head is the
+// round's commit, whatever the record names: a workspace standing on another commit is told to
+// stand on that head.
+test("an implementer standing on another commit than the merged head of its deleted branch is refused naming that head", async () => {
+  for (const named of [STANDING, TIP]) {
+    const { jj, calls } = fakeJj(false, "");
+    const { latestHandoff } = recordingDispatch({ ...RECORD, body: body(named) });
+    await expect(
+      findHandoffReport({
+        phase: "implementing",
+        role: "implementer",
+        env,
+        jj,
+        latestHandoff,
+        pullRequest: { ...MERGED, head: TIP },
+      })
+    ).rejects.toThrow(
+      new Error(
+        `the pull request on legion/LEGION-208 merged at ${TIP}, as the daemon's record of LEGION-208 holds it, and legion/LEGION-208 is not on origin, so this round's commit is ${TIP}, not the commit this workspace stands on, ${STANDING}. Work beyond ${TIP} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${TIP} with no push of legion/LEGION-208: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${TIP}:refs/tags/legion-merged/LEGION-208\` and run \`jj -R "$LEGION_WORKSPACE" new ${TIP}\`; write the handoff again with \`head\` set to ${TIP} where it names another commit (\`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\`), then complete again`
+      )
+    );
+    expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
+  }
+});
+
+test("an implementer whose branch is not on origin and whose pull request has no merged head is refused naming the push", async () => {
+  // No pull request, an open one and one closed without a merge, each at `@-`, and merged ones
+  // whose record holds no head or a head that is no commit's 40 lower-case hexadecimal
+  // characters: a branch not on origin is a push the round forgot, and the branch is not read
+  // again.
+  const cases: readonly LegionIssue["pullRequest"][] = [
+    undefined,
+    { ...MERGED, state: "open" },
+    { ...MERGED, state: "closed" },
+    { repo: MERGED.repo, number: MERGED.number, state: "merged" },
+    { ...MERGED, head: STANDING.toUpperCase() },
+    { ...MERGED, head: "HEAD; true" },
+  ];
+  for (const pullRequest of cases) {
+    const { jj, calls } = fakeJj(false, "");
+    const { latestHandoff } = recordingDispatch(PUSHED_RECORD);
+    await expect(
+      findHandoffReport({
+        phase: "implementing",
+        role: "implementer",
+        env,
+        jj,
+        latestHandoff,
+        pullRequest,
+      })
+    ).rejects.toThrow(pushRefusal(STANDING));
+    expect(calls).toEqual([READ_STANDING, READ_CARRIED]);
+  }
+});
+
+// A push would make again the branch GitHub deleted, so a round at the merged head whose record
+// names another head is told to write the record again, and nothing of a push.
+test("an implementer at the merged head of its deleted branch whose record names another head is refused naming the rewrite, with no push", async () => {
+  const { jj, calls } = fakeJj(false, "");
+  const { latestHandoff } = recordingDispatch({ ...RECORD, body: body(TIP) });
+  await expect(
+    findHandoffReport({
+      phase: "implementing",
+      role: "implementer",
+      env,
+      jj,
+      latestHandoff,
+      pullRequest: MERGED,
+    })
+  ).rejects.toThrow(
+    new Error(
+      `the newest implement handoff of LEGION-208 (version 3) names ${TIP} as its head, not the merged head this workspace stands on, ${STANDING}, at which the pull request on legion/LEGION-208 merged, as the daemon's record of LEGION-208 holds it: write the handoff again with \`head\` set to ${STANDING} (\`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\`), then complete again`
+    )
+  );
+  expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
+});
+
+test("an implementer at the merged head whose branch is still on origin without @- is refused naming the push", async () => {
+  // A branch on origin was not deleted: at a commit that does not carry `@-` it is a push the
+  // round forgot, whatever the pull request's state.
+  const { jj, calls } = fakeJj(false, TIP);
+  const { latestHandoff } = recordingDispatch(PUSHED_RECORD);
+  await expect(
+    findHandoffReport({
+      phase: "implementing",
+      role: "implementer",
+      env,
+      jj,
+      latestHandoff,
+      pullRequest: MERGED,
+    })
+  ).rejects.toThrow(pushRefusal(STANDING));
+  expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
+});
+
+test("an implementer whose pull request merged and whose record names no readable head is refused naming what to write, before the workspace is read", async () => {
+  const { jj, calls } = fakeJj(false, "");
+  const { latestHandoff } = recordingDispatch({ ...RECORD, body: body() });
+  await expect(
+    findHandoffReport({
+      phase: "implementing",
+      role: "implementer",
+      env,
+      jj,
+      latestHandoff,
+      pullRequest: MERGED,
+    })
+  ).rejects.toThrow("the newest implement handoff of LEGION-208 (version 3) names no head");
+  expect(calls).toEqual([]);
 });
 
 test("the workspace and a well-formed issue key are required before jj or Dispatch is asked", async () => {
@@ -836,7 +952,7 @@ test("the branch head is the issue bookmark at origin, and empty when the remote
     return findPushedBranchHead({ env, jj });
   };
   await expect(answer(TIP)).resolves.toBe(TIP);
-  expect(calls).toEqual([["log", "-r", REMOTE, "--no-graph", "-T", "commit_id"]]);
+  expect(calls).toEqual([READ_BRANCH]);
   // A planner step that runs before the branch's first push: no branch at the remote, and no error.
   await expect(answer("")).resolves.toBe("");
 
@@ -853,15 +969,11 @@ test("the branch head is the issue bookmark at origin, and empty when the remote
   );
 });
 
-const scratch: string[] = [];
-afterEach(async () => {
-  for (const directory of scratch.splice(0)) await rm(directory, { recursive: true, force: true });
-});
+const scratchDir = temporaryDirectories("legion-handoff");
 afterEach(forgetBrokerClients);
 
 test("the pane's Dispatch reads the phase's newest record as the session's config names it", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-record-"));
-  scratch.push(root);
+  const root = scratchDir("record");
   const file = { path: path.join(root, "envoy.json"), error: null } as const;
   const requests: Array<{ url: string; authorization: string | null; userAgent: string | null }> =
     [];
@@ -942,8 +1054,7 @@ test("the pane's Dispatch reads the phase's newest record as the session's confi
 // bearer at all and trades its own identity at the secrets broker. There is one credential field,
 // so this pane presents the DPoP token the trade minted rather than an empty bearer.
 test("a pane whose Dispatch is the broker's reads the record under its own session's token", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-broker-"));
-  scratch.push(root);
+  const root = scratchDir("broker");
   const file = { path: path.join(root, "envoy.json"), error: null } as const;
   const trades: URLSearchParams[] = [];
   const brokerToken = fixtureSecret("broker");
@@ -1009,43 +1120,21 @@ const withoutJj = skipWithout("jj");
 restoreEnvironment(versionControlNames);
 
 /**
- * A stand-in shared public leak check under `root`, whose path {@link isolatedHome} names: a
- * script that reads its standard input, as the real check does, so nothing is left in a pipe when
- * it exits, and clears the write it was asked about. It answers what a passing check answers, and
- * nothing else.
- *
- * The first of the two rows below pushes, and a push runs under whatever `git` is first on
- * `PATH`. In an issue pod that is Legion's wrapper (`/opt/legion/bin/git`), which points a push at
- * a hook that runs the leak guard, and the guard refuses a push it can resolve no shared check
- * for. With no check named, that push stops with `LEAK CHECK SETUP ERROR` and the row fails
- * before it tests anything, while the same row passes on a runner whose git has no such wrapper.
- * The stand-in makes the two one run.
- */
-function passingLeakCheck(root: string): string {
-  const check = path.join(root, "public-leak-check.sh");
-  writeFileSync(check, "#!/bin/sh\ncat >/dev/null 2>&1\nexit 0\n", { mode: 0o700 });
-  return check;
-}
-
-/**
  * The environment this file's real jj and git run in, and the one it puts on the test process: the
  * shared isolation fixture over a home under `root`, so neither the developer's
  * `~/.jjconfig.toml`, nor their `~/.gitconfig`, nor the system gitconfig decides a result. It
  * reaches the test process too, because `pathJj` — the code under test — starts jj with the
  * process's own environment.
  *
- * The leak check is named for the children alone, not put on this process: it is a file under
- * `root`, which this file's own cleanup removes, and a name left on the process would outlive it
- * for whatever test file runs next.
+ * Its children are named no shared public leak check. In an issue pod the `git` first on `PATH` is
+ * Legion's wrapper, whose pre-push hook runs the leak guard, and that hook clears a push that can
+ * only write to a local path: the rows' pushes go to the bare `origin.git` under `root`, so they
+ * pass there as they do on a runner whose git has no such wrapper.
  */
 function isolatedHome(root: string): Record<string, string> {
   const isolated = versionControlEnvironment(path.join(root, "home"));
   Object.assign(process.env, isolated);
-  return {
-    PATH: process.env.PATH ?? "",
-    ...isolated,
-    PUBLIC_LEAK_CHECK: passingLeakCheck(root),
-  };
+  return { PATH: process.env.PATH ?? "", ...isolated };
 }
 
 /** Runs `program` in `cwd` with the test's own environment, failing on a non-zero exit. */
@@ -1085,8 +1174,7 @@ function git(cwd: string, env: Record<string, string>, ...args: string[]): Promi
 test.skipIf(withoutJj)(
   "against a real jj workspace, the implementer's report refuses an @- the branch does not carry and a record naming another commit, and names @- once it is pushed and recorded",
   async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-record-"));
-    scratch.push(root);
+    const root = scratchDir("jj");
     const workspace = path.join(root, "workspace");
     const childEnv = isolatedHome(root);
     const paneEnv = { ...versionControlIdentity, LEGION_WORKSPACE: workspace, LEGION_ISSUE: ISSUE };
@@ -1208,8 +1296,7 @@ test.skipIf(withoutJj)(
 test.skipIf(withoutJj)(
   "against a real jj workspace that is a git worktree, the implementer's report answers a commit made with git commit and pushed with git push",
   async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-worktree-"));
-    scratch.push(root);
+    const root = scratchDir("worktree");
     const origin = path.join(root, "origin.git");
     const seed = path.join(root, "seed");
     const clone = path.join(root, "clone");
@@ -1291,6 +1378,97 @@ test.skipIf(withoutJj)(
   60_000
 );
 
+// GitHub deletes `legion/<issue>` once the issue's pull request merged, and keeps the pull
+// request's own head ref; the pane's next fetch takes `legion/<issue>@origin` away, so the branch
+// carries no commit at all. The revsets are jj's, so the row deletes the branch in a real bare
+// origin, as GitHub does, and fetches it as the pane does. Under jj's default
+// `git.abandon-unreachable-commits`, which the row's repository keeps while Legion's clones set it
+// false, that fetch abandons the pushed commit and moves the workspace off it, so the row stands on
+// the merged head again as the merged-head refusal tells a round to: it fetches the head into a
+// local tag with git, in a colocated workspace as the pod's workspace is a git worktree, and runs
+// `jj new` on it.
+test.skipIf(withoutJj)(
+  "against a real jj workspace whose branch was deleted at origin, the implementer's report names the merged head it stands on, refuses the push without a merge, and names the merged head from a later commit",
+  async () => {
+    const root = scratchDir("merged");
+    const origin = path.join(root, "origin.git");
+    const workspace = path.join(root, "workspace");
+    const childEnv = isolatedHome(root);
+    const paneEnv = { ...versionControlIdentity, LEGION_WORKSPACE: workspace, LEGION_ISSUE: ISSUE };
+    /** The commit the workspace stands on. */
+    const standing = () =>
+      jj(workspace, childEnv, "log", "-r", "@-", "--no-graph", "-T", "commit_id");
+    await git(root, childEnv, "init", "--bare", "--quiet", origin);
+    await jj(root, childEnv, "git", "init", "--colocate", workspace);
+    await jj(workspace, childEnv, "git", "remote", "add", "origin", origin);
+    await writeFile(path.join(workspace, "README.md"), "base\n");
+    await jj(workspace, childEnv, "describe", "-m", "the base");
+    await jj(workspace, childEnv, "new");
+    await jj(workspace, childEnv, "bookmark", "set", "main", "-r", "@-");
+    await jj(workspace, childEnv, "git", "push", "--bookmark", "main");
+    await writeFile(path.join(workspace, "main.py"), 'print("hi")\n');
+    await jj(workspace, childEnv, "describe", "-m", "implement: the change");
+    await jj(workspace, childEnv, "new");
+    const change = await standing();
+    await jj(workspace, childEnv, "bookmark", "set", `legion/${ISSUE}`, "-r", "@-");
+    await jj(workspace, childEnv, "git", "push", "--bookmark", `legion/${ISSUE}`);
+
+    // GitHub's merge keeps the pull request's head ref and deletes the branch, at origin and not
+    // by the pane; then the pane's fetch. The control: jj no longer knows the branch at origin.
+    await git(root, childEnv, "--git-dir", origin, "update-ref", "refs/pull/1/head", change);
+    await git(root, childEnv, "--git-dir", origin, "branch", "--quiet", "-D", `legion/${ISSUE}`);
+    await jj(workspace, childEnv, "git", "fetch");
+    expect(
+      await jj(workspace, childEnv, "log", "-r", REMOTE, "--no-graph", "-T", "commit_id")
+    ).toBe("");
+    // The refusal's remedy: the merged head fetched into a local tag, and a new change on it. The
+    // clone holds that tag at an earlier commit, as at an earlier merged head, which an unforced
+    // fetch refuses to move and the forced refspec moves.
+    const tag = `refs/tags/legion-merged/${ISSUE}`;
+    await git(root, childEnv, "-C", workspace, "fetch", "--quiet", "origin", `main:${tag}`);
+    await expect(
+      git(root, childEnv, "-C", workspace, "fetch", "origin", `${change}:${tag}`)
+    ).rejects.toThrow("would clobber existing tag");
+    await git(root, childEnv, "-C", workspace, "fetch", "--quiet", "origin", `+${change}:${tag}`);
+    expect(await git(root, childEnv, "-C", workspace, "rev-parse", tag)).toBe(change);
+    await jj(workspace, childEnv, "new", change);
+    expect(await standing()).toBe(change);
+
+    // The head the implementer's record names, as that round wrote it.
+    let head = change;
+    const { latestHandoff } = fakeLatestHandoff(async () => ({ ...RECORD, body: body(head) }));
+    const merged = { state: "merged", head: change } as const;
+    const report = (pullRequest: LegionIssue["pullRequest"]) =>
+      findHandoffReport({
+        phase: "implementing",
+        role: "implementer",
+        env: paneEnv,
+        jj: pathJj,
+        latestHandoff,
+        pullRequest,
+      });
+    await expect(report(merged)).resolves.toEqual({
+      commit: change,
+      handoffId: RECORD.id,
+      handoffVersion: RECORD.version,
+    });
+    await expect(report(undefined)).rejects.toThrow(
+      `the commit this workspace stands on, ${change}, is not on legion/${ISSUE}@origin: push it`
+    );
+
+    // Work beyond the merged head, recorded at its own commit: no push to the deleted branch
+    // reaches the pull request, so the round is told to stand on the merged head.
+    await writeFile(path.join(workspace, "main.py"), 'print("bye")\n');
+    await jj(workspace, childEnv, "describe", "-m", "implement: beyond the merge");
+    await jj(workspace, childEnv, "new");
+    const later = await standing();
+    head = later;
+    await expect(report(merged)).rejects.toThrow(
+      `the pull request on legion/${ISSUE} merged at ${change}, as the daemon's record of ${ISSUE} holds it, and legion/${ISSUE} is not on origin, so this round's commit is ${change}, not the commit this workspace stands on, ${later}. Work beyond ${change} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${change} with no push of legion/${ISSUE}: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${change}:refs/tags/legion-merged/${ISSUE}\` and run \`jj -R "$LEGION_WORKSPACE" new ${change}\``
+    );
+  }
+);
+
 // A git lock an interrupted git or jj left in the workspace fails every jj that snapshots a change
 // into the working copy (jj rewrites the git index then). In a pod the roles container's launcher
 // sweeps such a lock once it is more than 15 minutes old and no process of the container holds it
@@ -1299,8 +1477,7 @@ test.skipIf(withoutJj)(
 test.skipIf(withoutJj)(
   "a jj that fails on a stale git lock names it, its age, and when it goes",
   async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-lock-"));
-    scratch.push(root);
+    const root = scratchDir("lock");
     const workspace = path.join(root, "workspace");
     const childEnv = isolatedHome(root);
     await jj(root, childEnv, "git", "init", "--colocate", workspace);

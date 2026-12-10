@@ -1,166 +1,87 @@
 package record
 
 import (
+	"context"
 	"fmt"
-	"slices"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // ReportedPlace is the place of a task that the owner's report of step names (complete_step's
-// step): the step at that place, from 1, and the retro for 0.
-func ReportedPlace(step int) TaskPlace {
-	if step == 0 {
+// step): the step at that place, from 1, and the retro for 0. The route refuses a negative step
+// before it asks.
+func ReportedPlace(position int) TaskPlace {
+	if position == 0 {
 		return TaskPlace{Kind: PlaceRetro}
 	}
-	return TaskPlace{Kind: PlaceStep, Position: step}
+	return TaskPlace{Kind: PlaceStep, Position: position}
 }
 
-// UnstoredAcceptanceStep is the place, from 1, of the owner's acceptance on the line of a run with
-// no plan rows: today's line, phase.Order, whose steps are the default steps of a project that names
-// none (`planner implementer tester reviewer acceptance:owner`), so step 5. The owner-step notice of
-// such a run names its acceptance there (the workflow's todaysWalk), and the owner's report of that
-// acceptance names it so (OwnerStepRuns).
-func UnstoredAcceptanceStep() int {
-	return slices.Index(LineSteps(phase.Order), phase.Accepting) + 1
+// OwnerWorksPlace says whether the owner does place of a task on steps: the role the one rule of who
+// works a place names there (PlaceRoleAt) is the architect's, by the plan rows of the run, never by
+// the claim an older run of the place was started under. The owner's report fence
+// (workflow's ownerOfStep), the text of a task's standing (workflow's standingText) and a stop at
+// the owner's step (workflow's stoppedAtOwnerStep) read it.
+func OwnerWorksPlace(steps []PlanStep, place TaskPlace) bool {
+	return PlaceRoleAt(steps, place) == claim.RoleArchitect
 }
 
-// placePhase is the phase an issue stands in while its task runs at place on steps: the phase the
-// step's role runs as at a step (plan.RunsAs, the phase plan.Line gives the step), retro at the
-// retro, merging at the merge and admitted at no act, where a task waits for its first step; ""
-// for a step the task does not hold.
-func placePhase(place TaskPlace, steps []PlanStep) phase.Phase {
-	switch place.Kind {
-	case PlaceStep:
-		if place.Position >= 1 && place.Position <= len(steps) {
-			return plan.RunsAs(steps[place.Position-1].Role)
-		}
-		return ""
-	case PlaceRetro:
-		return phase.Retro
-	case PlaceMerge:
-		return phase.Merging
+// ReportRole is the role the work at place of a task on steps is reported as: the role of the step
+// at that place (StepOfPlace), the implementer at a retro that has no implementation step to name
+// it, and "" for a place that is neither. It is the role of the work, not of the claim that does
+// it: a step of the key owner reports as its step's role from the owner's architect claim.
+func ReportRole(steps []PlanStep, place TaskPlace) claim.Role {
+	if step, ok := StepOfPlace(steps, place); ok {
+		return claim.Role(step.Role)
 	}
-	return phase.Admitted
-}
-
-// RunsAt says whether a task in state, standing at place on steps, runs there now: it runs, and
-// issue stands, unheld, in the phase of that place (placePhase). The owner's report of its own step
-// reads it (OwnerStepRuns).
-func RunsAt(issue Issue, state TaskState, place TaskPlace, steps []PlanStep) bool {
-	return state == TaskRunning && issue.Phase == placePhase(place, steps)
-}
-
-// OwnerStepRuns says whether the owner's report of step (from 1, and 0 for the retro:
-// ReportedPlace) of task on issue finds that step running with the owner as its agent (runs), and
-// where it does not, refusal, the sentence of OWNER_STEP_NOT_RUNNING that refuses the report
-// (ownerStepNotRunning). On plan rows (stored) the task stands at that place in state and runs
-// there now (RunsAt), and the owner does the place (PlaceWorker). A run with no plan rows walks the
-// default steps, whose one step of the owner's is its acceptance: the report names that step
-// (UnstoredAcceptanceStep) while the issue stands, unheld, in accepting (Issue.OwnersPlace). The
-// route complete_step and the workflow's check of the report under the fact's lock both read it
-// (api's completeStep, workflow's ownerStepRefusal), so the two judge by one rule and say one
-// sentence.
-func OwnerStepRuns(issue Issue, task string, stored bool, state TaskState, step int, place TaskPlace, steps []PlanStep) (refusal string, runs bool) {
-	named := ReportedPlace(step)
-	if !stored {
-		if step == UnstoredAcceptanceStep() && issue.Phase == phase.Accepting && issue.OwnersPlace() {
-			return "", true
-		}
-	} else if worker, ok := PlaceWorker(task, place, steps); ok && place == named && worker.Owner() && RunsAt(issue, state, place, steps) {
-		return "", true
+	if place.Kind == PlaceRetro {
+		return claim.RoleImplementer
 	}
-	return ownerStepNotRunning(issue, task, stored, state, named, place, steps), false
+	return ""
 }
 
-// ownerStepNotRunning is the sentence of OWNER_STEP_NOT_RUNNING, the refusal of the owner's report
-// of the place named of task on issue while the task, in state, stands at place on steps, its
-// plan's rows (no rows where stored is false, an issue with no plan rows), where OwnerStepRuns does
-// not hold. It names where the task stands and who works that place, so the owner reads which
-// report, if any, is its own now; where the task stands at the step named and the owner does it,
-// what keeps that step from running is the task's state or the issue's phase (a hold), and it
-// names those.
-func ownerStepNotRunning(issue Issue, task string, stored bool, state TaskState, named, place TaskPlace, steps []PlanStep) string {
-	key := issue.Key
-	reported := fmt.Sprintf("%s of task %s of %s", PlaceWords(named), task, key)
-	if !stored {
-		acceptance := ReportedPlace(UnstoredAcceptanceStep())
-		return fmt.Sprintf("%s is not a step of yours that runs now: %s runs with no plan rows, whose one step of yours is its acceptance, %s, "+
-			"which runs while it stands in accepting, and it stands in %s. This report changed nothing.", reported, key, PlaceWords(acceptance), issue.Phase)
-	}
-	worker, ok := PlaceWorker(task, place, steps)
-	switch {
-	case !ok:
-		return fmt.Sprintf("%s is not a step of yours that runs now: %s stands at %s, which no agent works. This report changed nothing.", reported, key, PlaceWords(place))
-	case place == named && worker.Owner():
-		return fmt.Sprintf("%s is not a step of yours that runs now: %s stands in %s, and its task %s is %s at %s, so that step does not run. This report changed nothing.",
-			reported, key, issue.Phase, task, state, PlaceWords(place))
-	}
-	return fmt.Sprintf("%s is not a step of yours that runs now: %s stands at %s (%s), whose agent is %s. This report changed nothing.",
-		reported, key, PlaceWords(place), worker.Role, agentWords(worker, steps))
-}
-
-// OwnersRunNotRunning is the sentence of OWNER_STEP_NOT_RUNNING for the owner's report of step
-// whose run, the one the owner-step notice named (Notice.OwnerStep: task and count of starts), is
-// not the run of that step that is open now: open names the run that is (its task and count of
-// starts), and ok false where no run of the issue is open. A report read for a run that ended,
-// delayed past it, or of a task stopped and replaced at the same place, is so refused, and the
-// step's open run is left as it stands.
-func OwnersRunNotRunning(key string, step int, task string, run int64, open StepEntry, ok bool) string {
-	reported := fmt.Sprintf("%s of task %s of %s, run %d", PlaceWords(ReportedPlace(step)), task, key, run)
-	if !ok {
-		return fmt.Sprintf("%s is not a run of yours that runs now: no run of a step of %s is open. This report changed nothing.", reported, key)
-	}
-	return fmt.Sprintf("%s is not a run of yours that runs now: the run open now is run %d of %s of task %s. This report changed nothing.",
-		reported, open.Starts, PlaceWords(open.Place.TaskPlace()), open.Place.Task)
-}
-
-// NotTheOwner is the sentence of NOT_THE_OWNER, the refusal of a report of a step of key's task
+// NotTheOwner is the sentence of NOT_THE_OWNER, the refusal of a report of a step of issue's task
 // whose key is owner from by, a claim that is not the owner's, owner (OwnerClaim): the steps of the
-// key owner are the issue's own architect's, and an architect above the issue, which sign_off and
-// request_backward_move take in accepting, reports none of them. The route complete_step and the
-// workflow's check of the report under the fact's lock both write it.
-func NotTheOwner(key string, owner, by claim.Token) string {
-	return fmt.Sprintf("the steps of the key owner of %s are its own architect's, %s, and this report is of %s. This report changed nothing.", key, owner, by)
+// key owner are the issue's own architect's, and an architect above the issue reports none of them.
+// The route complete_step and the workflow's check of the report under the fact's lock both write
+// it.
+func NotTheOwner(issue string, owner, by claim.Token) string {
+	return fmt.Sprintf("%s is owned by %s, not %s: only its own owner reports its steps; nothing was recorded", issue, owner, by)
 }
 
-// SignOffNotTheOwners is the sentence of SIGNOFF_NOT_THE_OWNERS, the refusal of a sign-off of
-// issue in accepting where the acceptance its task stands at, place of task on steps, is not the
-// owner's own step (Issue.OwnersPlace): a step `acceptance` with no key, whose agent, the fresh
-// agent of acceptance, ends it by its own verdict. The workflow's signOff writes it.
-func SignOffNotTheOwners(issue Issue, task string, place TaskPlace, steps []PlanStep) string {
-	worker, _ := PlaceWorker(task, place, steps)
-	return fmt.Sprintf("%s (%s) of task %s of %s is not a step of yours: its agent is %s, which ends it with its own verdict, and a sign-off takes only an acceptance whose agent is the owner. This sign-off changed nothing.",
-		PlaceWords(place), worker.Role, task, issue.Key, agentWords(worker, steps))
-}
-
-// ReturnTarget is the step, from 1, that the failed step at position of a task on steps returns
-// its work to when its report names none: the first step before it whose recorded type is
-// implementation. ok is false where no step before it has that type, and for a position that is no
-// step of steps: the work then returns nowhere. A step of a role the deployment defines may stand
-// before its task's implementer, and a stored type that no plan gives may stand anywhere; each
-// reaches that answer. The workflow's return of a failed step (Walk.returnTarget) and the owner's
-// fail of its acceptance (api's ownersAcceptance) both read it.
-func ReturnTarget(steps []PlanStep, position int) (int, bool) {
-	if position < 1 || position > len(steps) {
-		return 0, false
+// RetroStepRun is the newest run of the retro of issue's run generation (step_starts of the kind
+// retro), and whether one started: the actual task and attempt the retro of the run that owes it was
+// started as, which a later plan or a later start of a task of the same name never replaces. A run
+// owes one retro, but a release before can replace a task by a task of another id at the same place
+// and count, so the retro of each task is read: the open
+// one where one is open, the run's one retro, else the one that started last. Two open retros of one
+// run is an error.
+func (s *Postgres) RetroStepRun(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (Run, bool, error) {
+	runs, err := queryRuns(ctx, tx, `select distinct on (task) `+runColumns+` from step_starts
+		where issue = $1 and generation = $2 and kind = 'retro' order by task, starts desc`,
+		issue, int64(generation))
+	if err != nil {
+		return Run{}, false, fmt.Errorf("read the retro step of %s run %d: %w", issue, generation, err)
 	}
-	for i, step := range steps[:position-1] {
-		if step.Type == plan.TypeImplementation {
-			return i + 1, true
+	if len(runs) == 0 {
+		return Run{}, false, nil
+	}
+	chosen, open := runs[0], 0
+	for _, run := range runs {
+		if run.Mark == RunOpen {
+			chosen, open = run, open+1
 		}
 	}
-	return 0, false
-}
-
-// agentWords is the agent of worker, a place of a task whose rows are steps (PlaceWorker), as a
-// sentence names it: `the owner` where the owner does the place, and its name (Worker.Name)
-// otherwise.
-func agentWords(worker Worker, steps []PlanStep) string {
-	if worker.Owner() {
-		return "the owner"
+	if open > 1 {
+		return Run{}, false, fmt.Errorf("%s run %d has open retro steps on two tasks", issue, generation)
 	}
-	return string(worker.Name(steps))
+	if open == 0 {
+		for _, run := range runs[1:] {
+			if run.StartedAt.After(chosen.StartedAt) {
+				chosen = run
+			}
+		}
+	}
+	return chosen, true, nil
 }

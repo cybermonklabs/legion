@@ -18,10 +18,14 @@ import (
 // reads the catalog through. Each savepoint it begins is a spySavepoint. The first statement sent
 // on the transaction itself once a savepoint has begun, a savepoint of its own included, first
 // reads current_setting('statement_timeout') and keeps it in after: in censusTable the first such
-// statement is boundedWrites' first read of the catalog, sent after the reads' savepoint.
+// statement is boundedWrites' first read of the catalog, sent after the reads' savepoint. With
+// holders set, lockHolders' read of the table's lock holders (lockHoldersQuery) runs holders, a
+// select of the rows the test has it answer, so a row can have censusTable meet a holder no test
+// can start on demand, such as an autovacuum.
 type spyTx struct {
 	pgx.Tx
 	plant      string
+	holders    string
 	savepoints []*spySavepoint
 	after      string
 }
@@ -53,6 +57,9 @@ func (s *spyTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comma
 
 func (s *spyTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	s.note(ctx)
+	if s.holders != "" && sql == lockHoldersQuery {
+		return s.Tx.Query(ctx, s.holders)
+	}
 	return s.Tx.Query(ctx, sql, args...)
 }
 
@@ -162,7 +169,7 @@ func TestCensusTableRunsOnlyTheTablesReadsUnderTheReadBound(t *testing.T) {
 				writes = &writeReading{c: &classifier{ctx: ctx, census: spy, catalog: spy}, statements: classified.statements, changedBy: map[string]string{}, reviewed: reviewedTriggers}
 			}
 			entry := &MigrationCensus{}
-			if err := (Locking{}).censusTable(ctx, spy, row.touched, readBoundOptions(row.tableLimit, row.readTimeout), lockBound{setting: lockTimeoutSetting}, entry, writes); err != nil {
+			if err := (Locking{}).censusTable(ctx, spy, row.touched, readBoundOptions(row.tableLimit, row.readTimeout), lockBounds{statements: lockBound{setting: lockTimeoutSetting}}, entry, writes); err != nil {
 				t.Fatalf("censusTable: %v", err)
 			}
 			if len(spy.savepoints) == 0 {
@@ -241,7 +248,7 @@ func TestCensusTableFailsByNameWhenTheEndOfItsReadsOutlastsTheReadBound(t *testi
 			entry := &MigrationCensus{}
 			done := make(chan error, 1)
 			go func() {
-				done <- locking.censusTable(ctx, spy, TouchedTable{Name: "things"}, readBoundOptions(CensusTableLimit, row.readTimeout), lockBound{setting: lockTimeoutSetting}, entry, &writeReading{})
+				done <- locking.censusTable(ctx, spy, TouchedTable{Name: "things"}, readBoundOptions(CensusTableLimit, row.readTimeout), lockBounds{statements: lockBound{setting: lockTimeoutSetting}}, entry, &writeReading{})
 			}()
 			if !row.fails {
 				testwait.Until(t, "the plant to wait for the advisory lock the test holds", func() (bool, bool) {

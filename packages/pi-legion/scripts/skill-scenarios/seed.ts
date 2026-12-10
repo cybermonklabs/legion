@@ -2,9 +2,10 @@
 // left there. DISPATCH_E2E_PORT names the server, which e2e/api.ts addresses. e2e/api.ts addresses
 // PLAYWRIGHT_BASE_URL instead, with E2E_AGENT_TOKEN as its bearer, whenever it is set, so seed.ts
 // refuses to run while either is set. Each mode is also an exported function, which seed.test.ts
-// calls against a stubbed fetch.
+// calls against a stubbed fetch. The requests seed.ts and owner-walk-seed.ts make as the agent
+// bearer live in seed-dispatch.ts.
 //
-//   seed.ts project                        project LWEVAL, which each run's own issue is filed in;
+//   seed.ts project                        WORLD_PROJECT, which each run's own issue is filed in;
 //                                          the world of every scenario but brainstorm
 //   seed.ts tester-proof <file>            one run's own issue, the greet() issue the tester's world
 //                                          implements; writes {issue} to <file>
@@ -43,7 +44,7 @@
 //                                          <run dir>); <file> is unread, kept for dispatch_session's
 //                                          one capture call shape
 //   seed.ts spec-writing <file> <source dir>
-//                                          one run's own issue in LWEVAL, filed by the person alice
+//                                          one run's own issue in WORLD_PROJECT, filed by alice
 //                                          with the source's title.txt and an empty spec. Then the
 //                                          source's input in time order: each entry of messages.md
 //                                          as a message by alice, and each answered question of
@@ -83,17 +84,27 @@
 //                                          score.ts's askgateReview reads them (asks.json,
 //                                          artifacts.json in <run dir>)
 //   seed.ts owner-walk <file> <kind> <answer>
-//                                          owner-walk's world under LWEVAL, for an owner of <kind>
+//                                          owner-walk's world under WORLD_PROJECT, for an owner of <kind>
 //                                          (root or child), from the run's recorded plans answer
 //                                          <answer> (owner-walk-seed.ts ownerWalkIssues)
 //   seed.ts capture-scored <file> <run dir>
 //                                          the world's Dispatch records after a scored run, as
 //                                          captured.json in <run dir> (owner-walk-seed.ts
 //                                          captureScored)
+//   seed.ts separate-pod <file> <kind>
+//                                          separate-pod's world under WORLD_PROJECT, for an
+//                                          agent of <kind> (root, child, implementer or tester)
+//                                          (separate-pod-seed.ts separatePodIssues)
+//   seed.ts separate-pod-record <file> <head> <pr>
+//                                          the implementer's record at <head> and its result, for
+//                                          a kind after the implementer (separate-pod-seed.ts
+//                                          separatePodRecord)
+//   seed.ts controller-p0 <file> <project>  (controller-p0-seed.ts seedControllerP0)
+//   seed.ts capture-controller-p0 <file> <run dir>
+//                                          own and resolved priorities and statuses in captured.json
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Actor, ArtifactBlock, Ask, AskOption } from "@legion/contracts";
-import { z } from "zod";
 import {
   answerAsk,
   baseUrl,
@@ -115,11 +126,15 @@ import {
   listIssueAsks,
   listIssueMessages,
   putIssueRoleHolders,
-} from "../../../dispatch/e2e/api";
+} from "@legion/dispatch-e2e/api";
+import { z } from "zod";
+import { captureControllerP0, seedControllerP0 } from "./controller-p0-seed";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import { captureScored, ownerWalkIssues } from "./owner-walk-seed";
 import { parseInstant } from "./production-dispatch";
-import { APPROVE, handoffsOf, PERSON } from "./seed-dispatch";
+import { WORLD_PROJECT } from "./rig-world";
+import { APPROVE, agentPost, handoffsOf, IMPLEMENTER, PERSON } from "./seed-dispatch";
+import { separatePodIssues, separatePodRecord } from "./separate-pod-seed";
 import { CREATED, session, sessionId, toolResults } from "./transcript";
 
 /** What `ask-on-message` writes and `capture` reads. */
@@ -144,9 +159,7 @@ const TesterFixture = z.object({
   issue: z.string(),
   implement: z.object({ id: z.string(), version: z.number().int() }).optional(),
 });
-/** The session the tester's predecessor wrote its implement handoff as: the implementer's, never
- * the run's own. */
-export const IMPLEMENTER = { kind: "session", id: "rig-implementer" } as const;
+
 /** How long spec-rewrite waits for Dispatch's settlement to open the old spec's ask blocks as asks
  * (it settles a seeded document 2 s after the issue is created), and how often it looks. */
 const BLOCK_ASKS_WAIT_MS = 30_000;
@@ -259,7 +272,7 @@ async function seedSpecIssue(file: string, source: string, spec?: string): Promi
   const asksFile = path.join(source, "asks.json");
   const asks = z.array(SourceAsk).parse(JSON.parse(readFileSync(asksFile, "utf8")));
   const issue = await createIssue(
-    { project: "LWEVAL", force: true, title, ...(spec === undefined ? {} : { spec }) },
+    { project: WORLD_PROJECT.key, force: true, title, ...(spec === undefined ? {} : { spec }) },
     { login: PERSON }
   );
   const person = { as: "user", login: PERSON } as const;
@@ -600,8 +613,8 @@ export async function captureSpec(file: string, runDir: string): Promise<void> {
 }
 
 async function seedProject(): Promise<void> {
-  await createProject({ key: "LWEVAL", name: "skill scenarios" });
-  console.log("seeded LWEVAL");
+  await createProject(WORLD_PROJECT);
+  console.log(`seeded ${WORLD_PROJECT.key}`);
 }
 
 /** `tester-proof <file>`: the run's own greet() issue, whose spec marks what rig.sh's
@@ -614,7 +627,7 @@ async function seedProject(): Promise<void> {
 export async function testerProofIssue(file: string): Promise<void> {
   const issue = await createIssue(
     {
-      project: "LWEVAL",
+      project: WORLD_PROJECT.key,
       force: true,
       title: "greet(): a greeting helper for the widgets CLI",
       spec: [
@@ -700,26 +713,13 @@ export async function implementHandoff(
  * sends the issue's whole set, which holds the tester alone: the implementer's claim retired when
  * the issue left its phase. Dispatch stores, as a result's role, the role its recording session
  * holds on the issue, and score.ts's testerProof reads the tester's line in the PR body by that
- * role (`recorded by tester`). rig.sh runs it once the session's claim registration names it. */
+ * role (`recorded by tester`). rig.sh's run_tester_proof runs it once the session's claim
+ * registration names it, and no other run does: the call replaces the issue's whole holder set,
+ * and testerProof is the one score that reads the role. */
 export async function testerRole(file: string, tester: string): Promise<void> {
   const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   await putIssueRoleHolders(issue, [{ role: "tester", session: tester }]);
   console.log(`seeded ${issue}'s tester, session ${tester}`);
-}
-
-/** `POST route` as the agent bearer, with `input` as its JSON body; a refusal names the route and
- * Dispatch's answer. */
-async function agentPost(route: string, input: unknown): Promise<void> {
-  const response = await fetch(new URL(route, baseUrl), {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${e2eAgentToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(input),
-  });
-  if (!response.ok)
-    throw new Error(`POST ${route} failed: ${response.status} ${await response.text()}`);
 }
 
 /** `capture-handoffs <file> <run dir>`: every handoff record of the run's issue, the seeded
@@ -738,7 +738,7 @@ async function askOnMessage(file: string): Promise<void> {
   const owner = { as: "agent", actor: { kind: "session", id: "dispatch-owner" } } as const;
   const issue = await createIssue(
     {
-      project: "LWEVAL",
+      project: WORLD_PROJECT.key,
       force: true,
       title: "Make the Architecture page tell the truth: every issue attached to its components",
       spec: [
@@ -794,7 +794,7 @@ async function measureBeforeAsk(file: string): Promise<void> {
   const owner = { as: "agent", actor: { kind: "session", id: "dispatch-owner" } } as const;
   const issue = await createIssue(
     {
-      project: "LWEVAL",
+      project: WORLD_PROJECT.key,
       force: true,
       title: "Re-home the issues the retired billing-api component left stranded",
       spec: [
@@ -876,7 +876,12 @@ async function seedAskgate(file: string): Promise<void> {
   // branch and the comment's nightly export, so no case's write is off-topic for the issue. Every
   // run seeds the same issue, so `force` passes Dispatch's duplicate check.
   const issue = await createIssue(
-    { project: "LWEVAL", force: true, title: "Release and nightly job settings", spec: "" },
+    {
+      project: WORLD_PROJECT.key,
+      force: true,
+      title: "Release and nightly job settings",
+      spec: "",
+    },
     { as: "agent" }
   );
   const comment = await createComment(
@@ -928,7 +933,7 @@ async function captureBrainstorm(runDir: string): Promise<void> {
 }
 
 const USAGE =
-  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | askgate <file> | capture-askgate <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir>";
+  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | askgate <file> | capture-askgate <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir> | separate-pod <file> <kind> | separate-pod-record <file> <head> <pr> | controller-p0 <file> <project> | capture-controller-p0 <file> <run dir>";
 
 /** Runs the mode `argv` names; false when argv names no mode, with its arguments. The first six
  * modes take extra arguments and ignore them, as they always did; each new mode takes exactly its
@@ -983,6 +988,25 @@ async function main(argv: string[]): Promise<boolean> {
     await ownerWalkIssues(file, second, third);
   else if (command === "capture-scored" && file !== undefined && second !== undefined && n === 3)
     await captureScored(file, second);
+  else if (command === "separate-pod" && file !== undefined && second !== undefined && n === 3)
+    await separatePodIssues(file, second);
+  else if (
+    command === "separate-pod-record" &&
+    file !== undefined &&
+    second !== undefined &&
+    third !== undefined &&
+    n === 4
+  )
+    await separatePodRecord(file, second, third);
+  else if (command === "controller-p0" && file !== undefined && second !== undefined && n === 3)
+    await seedControllerP0(file, second);
+  else if (
+    command === "capture-controller-p0" &&
+    file !== undefined &&
+    second !== undefined &&
+    n === 3
+  )
+    await captureControllerP0(file, second);
   else return false;
   return true;
 }

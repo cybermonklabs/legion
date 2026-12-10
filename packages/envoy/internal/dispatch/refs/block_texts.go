@@ -6,10 +6,7 @@ import (
 	"math"
 )
 
-// BlockVersion is what the block index recorded of one block at one version of its document
-// (BlockIndexing.Queue writes document_block_texts and document_indexed_versions).
 type BlockVersion struct {
-	// Exists is whether the document has the version.
 	Exists bool
 	// Indexed is whether a block-aware build indexed the version, so its blocks' texts are on
 	// record; Earliest is the document's earliest indexed version, or 0 when none is.
@@ -39,7 +36,7 @@ func BlockTextAt(ctx context.Context, q Queryer, artifactID, blockID string, ver
 		       (select min(version) from document_indexed_versions where artifact_id = $1),
 		       (select text from document_block_texts where artifact_id = $1 and block_id = $2 and version <= $3
 		        order by version desc limit 1),
-		       (select max(version) from document_block_texts where artifact_id = $1 and block_id = $2 and text is null)
+		       `+removedAtSQL("$1", "$2")+`
 	`, artifactID, blockID, version).Scan(&read.Exists, &read.Indexed, &earliest, &read.Text, &removed); err != nil {
 		return BlockVersion{}, fmt.Errorf("read block %q of %s at version %d: %w", blockID, artifactID, version, err)
 	}
@@ -53,6 +50,15 @@ func BlockTextAt(ctx context.Context, q Queryer, artifactID, blockID string, ver
 		read.RemovedVersion = *removed
 	}
 	return read, nil
+}
+
+// removedAtSQL is the latest version of document artifact that recorded block block deleted, as
+// a scalar expression over the SQL artifact and block, null where none did: BlockVersion's
+// RemovedVersion, and the version below which a lens on a block no current version holds names
+// it (pinnedParentSQL).
+func removedAtSQL(artifact, block string) string {
+	return `(select max(removal.version) from document_block_texts removal
+		where removal.artifact_id = ` + artifact + ` and removal.block_id = ` + block + ` and removal.text is null)`
 }
 
 // CurrentBlockText is the whole text of block blockID of document artifactID as its latest

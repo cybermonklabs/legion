@@ -284,20 +284,20 @@ func (r *rolePromptRuleLive) seed() {
 	r.board.show(r.issue, "in_progress")
 	r.board.place(r.child, "in_progress", r.issue, false)
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.issue,
 			Project: r.cfg.Project, Title: "the issue whose architect and planner this proof reads the command line of",
 			Phase: phase.Planning, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-		}); err != nil {
+		}, phase.Planning); err != nil {
 			return err
 		}
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.child, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.issue, Parent: &r.issue,
 			Project: r.cfg.Project, Title: "the child whose own architect this proof reads the command line of",
 			Phase: phase.Planning, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1,
-		}); err != nil {
+		}, phase.Planning); err != nil {
 			return err
 		}
 		return r.admit(ctx, tx, r.issue, r.child)

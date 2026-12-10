@@ -156,13 +156,16 @@ func parseInput(markdown string) (*pmdoc.Node, error) {
 	return parseReplacing(nil, markdown)
 }
 
-// parseFragmentInput parses text written into a document - an insert's, or an accepted
-// suggestion's - where a leading `---` is a rule rather than front matter, except that a closed
-// front-matter block is front matter where the text lands at the document's start
-// (pmdoc.ParseFragment). A block id the text repeats is refused, as parseInput refuses it. Its
-// tables' short rows are padded on budget, which the write's other markdown shares.
-func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
-	return uploadedInput(pmdoc.ParseFragment(markdown, opensDocument, budget))
+// parseFragmentInput parses text written into live, the document as the write found it - an
+// insert's, a replace's `with`, or an accepted suggestion's - where a leading `---` is a rule
+// rather than front matter, except that a closed front-matter block is front matter where the
+// text lands at the document's start (pmdoc.ParseFragmentHolding). The text may hold an element
+// this build reads but cannot create yet where live holds one already, as an upload of the whole
+// document may, and is refused one live holds none of. A block id the text repeats is refused, as
+// parseInput refuses it. Its tables' short rows are padded on budget, which the write's other
+// markdown shares.
+func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
+	return uploadedInput(pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live))
 }
 
 // opensDocument reports whether text written at position lands where the document begins: before
@@ -251,8 +254,8 @@ func uploadedInput(tree *pmdoc.Node, err error) (*pmdoc.Node, error) {
 	return asUploaded(tree), nil
 }
 
-// asUploaded is a copy of tree as an upload is taken: without anchor marks, and with every
-// server-owned typed-block attribute at its default, since the server owns those.
+// asUploaded is a copy of tree as an upload is taken: without anchor marks, and without any
+// server-owned typed-block attribute, since the server owns those (pmdoc.StripServerOwnedAttrs).
 func asUploaded(tree *pmdoc.Node) *pmdoc.Node {
 	out := pmdoc.StripAnchorMarks(tree)
 	pmdoc.StripServerOwnedAttrs(out)
@@ -269,8 +272,8 @@ func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
 // already as held (pmdoc.UpdateHolding), with margin, the margin records the document keeps, in
 // its marks map under their keys, in the order of the keys. A rebuild from the latest saved
 // version puts back what that version holds, an element this build may not create yet among it,
-// and an upload's rebuild (rebuildUpload) puts back the tree and the margin its fork holds. held
-// and margin nil are encodeDocumentTree.
+// and the shared automatic rebuild (rebuildUpload) puts back the tree and the margin its fork
+// holds. held and margin nil are encodeDocumentTree.
 func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
@@ -421,16 +424,14 @@ func documentRenderingWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 	return markdown, offsets, layout, documentSchemaError(err)
 }
 
-// replicaRenderingOf is tree's rendering as a room's replica keeps one (replicaRendering): the
-// markdown and the layout recorded with it, rendered once (documentRenderingWithLayout). A tree
-// that does not render has none, and the rendering's error, a document outside the schema among
-// them.
+// replicaRenderingOf is tree's markdown, block offsets and layout from the same whole render.
+// A tree that does not render has no rendering and returns the document's rendering error.
 func replicaRenderingOf(tree *pmdoc.Node) (*replicaRendering, error) {
-	markdown, _, layout, err := documentRenderingWithLayout(tree)
+	markdown, offsets, layout, err := documentRenderingWithLayout(tree)
 	if err != nil {
 		return nil, err
 	}
-	return &replicaRendering{markdown: markdown, layout: layout}, nil
+	return wholeReplicaRendering(markdown, offsets, layout), nil
 }
 
 // documentRenderingValidWithLayout is documentRenderingWithLayout of a tree readForkTree already
@@ -479,20 +480,19 @@ func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) 
 	return tree, nil
 }
 
-// renderDocumentForUpdate is renderDocument of the document whose fragment is fragment, read
-// without pmdoc.Read's deep copy (readFragmentForRendering), recording the rendering's layout from
-// the same render: for the update observer's render, which runs the render and discards the tree
-// before releasing the replica's lock (renderedReplica.updateChangesMarkdown), so nothing retains
-// the tree past this call to alias a later reader - a caller that reads tree past the call (the
-// ask blocks updateChangesMarkdown hands classify, walked before the lock is released) aliases
-// none of it by doing so, since tree itself, not a copy of it, is what the caller walks.
-func renderDocumentForUpdate(fragment *crdt.YXmlFragment) (string, *pmdoc.Node, *pmdoc.Layout, error) {
+// renderDocumentForUpdate reads and renders the replica's fragment without copying its values.
+// The result carries the markdown, block offsets and layout of one render. The caller holds the
+// replica lock until it is done with the tree, including any walk to find the update's asks.
+func renderDocumentForUpdate(fragment *crdt.YXmlFragment) (*pmdoc.Node, *replicaRendering, error) {
 	tree, err := readFragmentForRendering(fragment)
 	if err != nil {
-		return "", nil, nil, err
+		return nil, nil, err
 	}
-	markdown, _, layout, err := documentRenderingWithLayout(tree)
-	return markdown, tree, layout, err
+	rendered, err := replicaRenderingOf(tree)
+	if err != nil {
+		return tree, nil, err
+	}
+	return tree, rendered, nil
 }
 
 // renderFragmentMarkdown is renderDocumentForUpdate's read and render without its layout and

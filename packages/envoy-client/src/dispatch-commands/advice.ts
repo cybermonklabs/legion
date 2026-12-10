@@ -79,9 +79,9 @@ export function movedApprovalDocuments<
  *
  * A carried review is Dispatch's own bookkeeping of an earlier approval, so its line says so and
  * prints no reason: the stored reason is Dispatch's sentence, its time is when Dispatch recorded
- * the carry, and the version it names is the one the carry's reason names, which is the version
- * the person read. `carried_from_version` is set on a carried review and on no other, so it is
- * what tells the two apart.
+ * the carry, and the version it names is the one Dispatch recorded on the carry (the review's
+ * `carries_version`), which is the version the person read. `carried_from_version` is set on a
+ * carried review and on no other, whatever a reason says, so it is what tells the two apart.
  */
 export function standingReviewLines(advice: WriteAdvice | undefined): string[] {
   const review = advice?.standing_review;
@@ -270,7 +270,7 @@ export function renderAdvice(
   if (superseded !== undefined && (tool === "dispatch_doc_edit" || tool === "dispatch_artifact")) {
     const gates = Array.isArray(superseded.design_gates) ? superseded.design_gates : [];
     const parts = [
-      `Stored version ${superseded.version}, superseding version ${superseded.approved_version}, which ${superseded.approved_by} approved. That approval is stale until someone approves version ${superseded.version} or a later write stores the text of version ${superseded.approved_version} again exactly, with no decision block in it decided since.`,
+      `Stored version ${superseded.version}, superseding version ${superseded.approved_version}, which ${superseded.approved_by} approved. That approval is stale until someone approves version ${superseded.version} or a later write stores the text of version ${superseded.approved_version} again exactly, with no ask block in it decided since.`,
     ];
     if (gates.length > 0) {
       const named = gates.map((gate) => `${gate.issue}, step ${gate.step}`).join("; ");

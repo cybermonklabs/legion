@@ -3,19 +3,22 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -41,20 +44,109 @@ func holdTestHookLock(t *testing.T, database *store.Store) (*pgx.Conn, int32) {
 	return conn, key
 }
 
+// startTestHookCall sends the disconnect hook, which acts on every process holding the test-hook
+// lock, from a goroutine of its own, and answers the channel its answer comes on. The request
+// carries the test's context, which ends as the test does, so a call still waiting then ends with
+// it, and the test's cleanup waits for that goroutine to return.
+func startTestHookCall(t *testing.T, handler http.Handler) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/live/_test/disconnect", nil, "alice").WithContext(t.Context())
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		answered <- response
+	}()
+	t.Cleanup(func() { testwait.Receive(t, "the test hook's call to return", returned) })
+	return answered
+}
+
+// requireHookUnanswered fails the test at once when the hook call whose answer comes on answered
+// has answered; while says what the call should still be waiting for. It reads the channel
+// without waiting: the caller has proven by then that only a defect lets the call answer.
+func requireHookUnanswered(t *testing.T, answered <-chan *httptest.ResponseRecorder, while string) {
+	t.Helper()
+	select {
+	case response := <-answered:
+		t.Fatalf("the hook answered %d %s: %s", response.Code, while, response.Body.String())
+	default:
+	}
+}
+
+// awaitHookWaitingOnOthers waits until the hook call whose answer comes on answered holds this
+// process's own acknowledgement (testHookFanout.waiting): from then on it waits on the other
+// processes holding the test-hook lock alone. The call armed its timeout on the server's clock as
+// it began, before it waited for this process's listener to hold its lock and sent itself, so its
+// own acknowledgement says that timeout is armed too. The wait fails at once should the call
+// answer instead.
+func awaitHookWaitingOnOthers(t *testing.T, served *server, answered <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	hooks := served.testHooks
+	testwait.Until(t, "the hook call to hold this process's own acknowledgement", func() (string, bool) {
+		requireHookUnanswered(t, answered, "while another process still owed its acknowledgement")
+		hooks.mu.Lock()
+		defer hooks.mu.Unlock()
+		for _, wait := range hooks.waiting {
+			if _, acked := wait.acks[hooks.key]; acked && hooks.key != 0 {
+				return "the call holds lock key " + strconv.Itoa(int(hooks.key)) + "'s acknowledgement", true
+			}
+		}
+		return fmt.Sprintf("own lock key %d; %d call(s) waiting, none holding its acknowledgement", hooks.key, len(hooks.waiting)), false
+	})
+}
+
+// awaitHookTimersAt waits until at least n timers due at at are pending on fake, the server's
+// clock, and fails at once should the hook call whose answer comes on answered answer first. what
+// names the timer the test waits to see armed.
+func awaitHookTimersAt(t *testing.T, fake *clocktest.Fake, answered <-chan *httptest.ResponseRecorder, what string, at time.Time, n int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s: %d timer(s) armed for %s on the server's clock", what, n, at.Format(time.RFC3339Nano)), func() ([]time.Time, bool) {
+		requireHookUnanswered(t, answered, "while waiting for "+what)
+		armed := fake.Armed()
+		return armed, timersAt(armed, at) >= n
+	})
+}
+
+// timersAt counts the deadlines of armed that fall at at.
+func timersAt(armed []time.Time, at time.Time) int {
+	n := 0
+	for _, deadline := range armed {
+		if deadline.Equal(at) {
+			n++
+		}
+	}
+	return n
+}
+
 // A hook answers only once every process holding the test-hook lock has acted, so a process that
 // holds it and never acknowledges is reported rather than passed over: the caller answers
-// 504 TEST_HOOK_TIMEOUT once the timeout has run out, naming that process's key. The server runs
-// a two-second timeout of its own (Deps.TestHookTimeout) rather than the production ten: long
-// enough that a loaded machine still takes the caller's own lock inside it.
+// 504 TEST_HOOK_TIMEOUT once its timeout (testHookTimeout) has run out, naming that process's key,
+// and not before. The timeout and the call's poll of the held locks run on the server's clock, a
+// fake that stands still until the test moves it. Once the call holds this process's own
+// acknowledgement, and so waits on the silent process alone, and has armed its first poll, the
+// test moves the fake to a nanosecond before the timeout. The poll that move fires finds the
+// silent process's lock still held, and the call goes round still waiting and arms its next poll
+// for the timeout's own moment, beside the timeout: a call that gave up before its timeout answers
+// instead, which the wait for that poll fails on at once. Only the move to the timeout itself
+// brings the answer.
 func TestATestHookNamesTheProcessThatNeverAcknowledged(t *testing.T) {
 	t.Parallel()
-	const timeout = 2 * time.Second
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true, testHookTimeout: timeout})
+	fake := clocktest.New(time.Now())
+	started := fake.Now()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, clock: fake})
 	_, silent := holdTestHookLock(t, database)
 
-	called := time.Now()
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/live/_test/disconnect", nil, "alice")
-	waited := time.Since(called)
+	deadline := started.Add(testHookTimeout)
+	answered := startTestHookCall(t, handler)
+	awaitHookWaitingOnOthers(t, served, answered)
+	awaitHookTimersAt(t, fake, answered, "the call's first poll of the held locks", started.Add(testHookPoll), 1)
+	atDeadline := timersAt(fake.Armed(), deadline)
+	fake.Set(deadline.Add(-time.Nanosecond))
+	awaitHookTimersAt(t, fake, answered, "the call's poll at its timeout, armed once the poll a nanosecond before the timeout left it waiting", deadline, atDeadline+1)
+	fake.Set(deadline)
+	response := testwait.Receive(t, "the hook's answer once its timeout has run out", answered)
 	if response.Code != http.StatusGatewayTimeout {
 		t.Fatalf("disconnect hook with a silent process: status=%d body=%s, want 504", response.Code, response.Body.String())
 	}
@@ -65,60 +157,56 @@ func TestATestHookNamesTheProcessThatNeverAcknowledged(t *testing.T) {
 	if body.Code != "TEST_HOOK_TIMEOUT" || !strings.Contains(body.Error, strconv.Itoa(int(silent))) {
 		t.Fatalf("timeout answer = %+v, want TEST_HOOK_TIMEOUT naming the silent process %d", body, silent)
 	}
-	if waited < timeout {
-		t.Fatalf("the hook gave up after %v, before its %v timeout", waited, timeout)
-	}
 }
 
 // A process that dies while a call waits for it takes its lock with its connection, and the call
 // stops waiting for it: it answers once the processes still holding the lock have acknowledged,
-// rather than waiting out its timeout. Until then it does not answer, since that process was alive
-// when the call was sent. Both are read off facts rather than a clock. The silent process listens
-// for calls as every process with the hooks on does, so it hears this one once it is sent, which
-// is after the call read the held locks, its own among them: from then on the call waits for it.
-// It stays alive for alive more, a window in which a correct call answers nothing, and the test
-// marks the close before it closes the connection, so an answer that came while the lock was
-// still held finds no mark.
-//
-// The call's timeout (Deps.TestHookTimeout) is a day, which no step of that sequence reaches
-// however slowly a loaded machine takes it. The call starts its timeout before it waits for its
-// own listener and sends (testHookFanout.call), so the production ten seconds would let a slow
-// start and the hold above end a correct call with 504 TEST_HOOK_TIMEOUT. A call that never
-// stopped waiting for the dead process waits out the day instead, and the wait for its answer
-// (testwait.Receive) fails the row by name at the test binary's deadline.
+// not at its timeout, which the server's clock, a fake, never reaches here. Until then it does not
+// answer, since that process was alive when the call was sent. The call reads the held locks again
+// on each poll (testHookPoll), on that clock, and arms its next poll only once a poll has returned
+// and the call has gone round still owing an acknowledgement, so the test moves the fake to each
+// poll in turn: the third poll armed shows the first two found the silent process's lock held and
+// left the call waiting on it, with no answer, and nothing but a move of the fake or an
+// acknowledgement the silent process never sends can end that wait. A call that passed over a live
+// process answers at its own acknowledgement or at the first poll instead, which each wait fails
+// on at once. The test then closes the silent process's connection, waits for its lock to go, and
+// moves the fake to the third poll, which finds it gone. A call that never stopped waiting for the
+// dead process waits for a timeout the fake never reaches, and the wait for its answer
+// (testwait.Receive) fails the row by name.
 func TestATestHookStopsWaitingForAProcessWhoseLockIsGone(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true, testHookTimeout: 24 * time.Hour})
-	conn, _ := holdTestHookLock(t, database)
-	if _, err := conn.Exec(context.Background(), "listen "+testHooksChannel); err != nil {
-		t.Fatalf("listen for test-hook calls on the silent process's connection: %v", err)
-	}
-	const alive = 500 * time.Millisecond
-	var closing atomic.Bool
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		if _, err := conn.WaitForNotification(t.Context()); err != nil {
-			return
-		}
-		time.Sleep(alive)
-		closing.Store(true)
-		_ = conn.Close(context.Background())
-	}()
-	// Before holdTestHookLock's own close of the connection, which the goroutine reads until it
-	// ends.
-	t.Cleanup(func() { testwait.Receive(t, "the silent process's goroutine to end", ended) })
+	fake := clocktest.New(time.Now())
+	started := fake.Now()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, clock: fake})
+	conn, silent := holdTestHookLock(t, database)
 
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/live/_test/disconnect", nil, "alice")
-	}()
+	answered := startTestHookCall(t, handler)
+	awaitHookWaitingOnOthers(t, served, answered)
+	poll := started.Add(testHookPoll)
+	awaitHookTimersAt(t, fake, answered, "the call's first poll of the held locks", poll, 1)
+	for range 2 {
+		fake.Set(poll)
+		poll = poll.Add(testHookPoll)
+		awaitHookTimersAt(t, fake, answered, "the call's next poll, armed once the poll before it found the silent process's lock held", poll, 1)
+	}
+	requireHookUnanswered(t, answered, "while the silent process still held its lock")
+	ctx := testwait.Context(t)
+	if err := conn.Close(ctx); err != nil {
+		t.Fatalf("close the silent process's connection: %v", err)
+	}
+	// The lock goes once the server has ended the closed connection's backend, which the third
+	// poll must find gone.
+	testwait.Until(t, "the silent process's lock to go with its connection", func() ([]int32, bool) {
+		held, err := served.testHooks.heldKeys(ctx)
+		if err != nil {
+			t.Fatalf("read the held test-hook locks: %v", err)
+		}
+		return held, !slices.Contains(held, silent)
+	})
+	fake.Set(poll)
 	response := testwait.Receive(t, "the hook's answer once the silent process's lock went", answered)
 	if response.Code != http.StatusOK {
 		t.Fatalf("disconnect hook after the silent process died: status=%d body=%s, want 200", response.Code, response.Body.String())
-	}
-	if !closing.Load() {
-		t.Fatal("the hook answered while the silent process still held its lock, want it to wait for that process until its lock went")
 	}
 }
 
@@ -130,15 +218,16 @@ func TestATestHookStopsWaitingForAProcessWhoseLockIsGone(t *testing.T) {
 // (testHookFanout.call): a call sent sooner answers 200 without this process, which never hears
 // it, so a viewer here waits for a frame that never comes. The process takes its lock only once
 // it listens (testHookFanout.dial), so from then on every call reaches it and waits for its
-// acknowledgement. The wait is the one the caller makes for its own lock (awaitOwnLock), bounded
-// by the test binary's deadline (testwait.Receive): how long a loaded machine takes to connect is
-// not under test.
+// acknowledgement. The wait is the one the caller makes for its own lock (awaitOwnLock), on the
+// shared wait's context (testwait.Context), whose one bound is the test binary's deadline: how
+// long a loaded machine takes to connect is not under test. Its cleanups wait for the process's
+// background work and its document service's shutdown through the shared wait too.
 func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	t.Helper()
 	second := storetest.SecondProcess(t, database)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
 		Store:            second,
 		Identity:         headerIdentity(second),
@@ -154,15 +243,8 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(served.waitBackground)
-	listening, stop := context.WithCancel(t.Context())
-	defer stop()
-	took := make(chan error, 1)
-	go func() {
-		_, err := served.testHooks.awaitOwnLock(listening)
-		took <- err
-	}()
-	if err := testwait.Receive(t, "the second process's test-hook listener to take its lock", took); err != nil {
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	if _, err := served.testHooks.awaitOwnLock(testwait.Context(t)); err != nil {
 		t.Fatalf("the second process's test-hook listener did not take its lock: %v", err)
 	}
 	server := httptest.NewServer(mux)

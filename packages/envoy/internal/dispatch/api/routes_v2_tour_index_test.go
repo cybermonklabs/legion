@@ -32,6 +32,7 @@ func indexTourSteps() []tourStep {
 // list, and the page a request names - the same routes, in the same order - where it names a limit
 // and an offset; a limit of 0 and a negative offset are refused, naming the bound (R1.4).
 func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	read := func(target string) routeIndexV2 {
 		t.Helper()
@@ -74,6 +75,7 @@ func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
 // route whose query takes a limit carries its bounds in its index entry and in its operation's
 // x-list, the two alike, and GET /api/v2/asks, which names none, carries 50 and 200.
 func TestTheV2IndexAndDocumentStateTheBoundsOfEveryList(t *testing.T) {
+	t.Parallel()
 	tree, _ := readOpenAPITreeOf(t, apiV2)
 	document, _ := tree.(map[string]any)
 	entries := map[string]routeIndexV2Entry{}

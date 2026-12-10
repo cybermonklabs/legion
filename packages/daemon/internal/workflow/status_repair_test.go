@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -24,7 +25,7 @@ import (
 func TestTheStatusRepairQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "todo", "todo"))
+	seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "todo", "todo"), phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
 	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ControllerTick{})
@@ -45,7 +46,7 @@ func TestTheStatusRepairQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 func TestTheStatusRepairWritesThePhasesStatusAndNotTheRecords(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Reviewing, "in_progress", "in_progress"))
+	seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Reviewing, "in_progress", "in_progress"), phase.Reviewing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
 	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ControllerTick{})
@@ -66,15 +67,15 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 		{name: "an issue of another project", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			other := repairIssue("OTHER-1", "OTHER-1", phase.Implementing, "todo", "todo")
 			other.Project = "OTHER"
-			seedIssue(t, pool, other)
+			seedAt(t, pool, other, phase.Implementing)
 			seedSlot(t, pool, record.Slot{Issue: "OTHER-1", Index: 0})
 		}},
 		{name: "an issue a person parked, which the daemon no longer works", seed: func(t *testing.T, pool *pgxpool.Pool) {
-			seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "backlog", "backlog"))
+			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "backlog", "backlog"), phase.Implementing)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		}},
 		{name: "an issue a merge closed", seed: func(t *testing.T, pool *pgxpool.Pool) {
-			seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Done, "done", "done"))
+			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Done, "done", "done"), phase.Done)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		}},
 		// Admitted and held are the phases an issue waits in rather than works in, so each keeps
@@ -86,7 +87,7 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 		{name: "an issue held", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			held := repairIssue("LEGION-208", "LEGION-208", phase.Held, "in_progress", "todo")
 			held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
-			seedIssue(t, pool, held)
+			seedAt(t, pool, held, phase.Held)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		}},
 		// PhaseStatus(phase.Done) is "done", so the phase rule alone would queue a done write for
@@ -94,13 +95,13 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 		// a record the daemon already closed stands exactly this way, at phase done with a status
 		// of the workflow, and six issues of the live deployment stand there now.
 		{name: "an issue reopened under a closed record, its root slotted", seed: func(t *testing.T, pool *pgxpool.Pool) {
-			seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Done, "in_progress", "in_progress"))
+			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Done, "in_progress", "in_progress"), phase.Done)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		}},
 		// The tree is never opened here, so it does not run (record.TreeRuns): a slot row is no
 		// longer what says it does, and the fixture grants neither.
 		{name: "an issue whose tree the daemon is not running", seed: func(t *testing.T, pool *pgxpool.Pool) {
-			seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", "todo"))
+			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", "todo"), phase.Implementing)
 		}},
 		// The lingering root is seeded as the daemon leaves one: beginLinger sets the root's phase
 		// to done and arms its deadline. The member is the case the rule exists for, since for the
@@ -108,12 +109,12 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 		{name: "an issue whose tree's root lingers", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			root := repairIssue("LEGION-208", "LEGION-208", phase.Done, "done", "done")
 			root.LingerUntil = &lingerUntil
-			seedIssue(t, pool, root)
-			seedIssue(t, pool, repairIssue("LEGION-209", "LEGION-208", phase.Implementing, "in_progress", "todo"))
+			seedAt(t, pool, root, phase.Done)
+			seedAt(t, pool, repairIssue("LEGION-209", "LEGION-208", phase.Implementing, "in_progress", "todo"), phase.Implementing)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		}},
 		{name: "an issue whose status write is already queued", seed: func(t *testing.T, pool *pgxpool.Pool) {
-			seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", "todo"))
+			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", "todo"), phase.Implementing)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 			seedOutboxRow(t, pool, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""))
 		}, want: []statusRow{{"LEGION-208", "in_progress", "todo"}}},
@@ -137,7 +138,7 @@ func TestTheStatusRepairSkipsARecordedStatusOutOfTheWorkflow(t *testing.T) {
 	for _, shown := range []string{"backlog", "icebox", "triage", "done"} {
 		t.Run(shown, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", shown))
+			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", shown), phase.Implementing)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
 			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ControllerTick{})
@@ -151,7 +152,7 @@ func TestTheStatusRepairSkipsARecordedStatusOutOfTheWorkflow(t *testing.T) {
 func TestTheBootQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Testing, "testing", "in_progress"))
+	seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Testing, "testing", "in_progress"), phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
 	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.DaemonBooted{Boot: 1})
@@ -168,12 +169,12 @@ func TestTheBootQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 func TestTheStatusRepairLogsEachRepairAndEveryRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "todo", "todo"))
+	seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "todo", "todo"), phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 	// Its root holds no slot, so it is passed over.
-	seedIssue(t, pool, repairIssue("LEGION-300", "LEGION-300", phase.Implementing, "in_progress", "todo"))
+	seedAt(t, pool, repairIssue("LEGION-300", "LEGION-300", phase.Implementing, "in_progress", "todo"), phase.Implementing)
 	// Its write is already queued, so it waits for the outbox rather than for the repair.
-	seedIssue(t, pool, repairIssue("LEGION-400", "LEGION-400", phase.Testing, "testing", "in_progress"))
+	seedAt(t, pool, repairIssue("LEGION-400", "LEGION-400", phase.Testing, "testing", "in_progress"), phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-400", Index: 1})
 	seedOutboxRow(t, pool, "LEGION-400", record.OrdinaryStatusWrite("testing", "in_progress", ""))
 
@@ -204,8 +205,34 @@ func TestTheStatusRepairLogsEachRepairAndEveryRun(t *testing.T) {
 	}
 }
 
-// repairIssue is one issue of the status repair's tests: key, a member of tree, standing in at,
-// with the record's own status and the status Dispatch last showed.
+// A sign_off holds its issue's lock as an acceptance from its read of Dispatch until its fact
+// commits, and between its retro write and that commit the record holds the issue in accepting
+// with Dispatch at retro: a status the repair would correct to needs_review, over the write the
+// fact is about to record. The repair leaves the issue alone while that acceptance is under way,
+// names it in the run line's accepting list, and repairs it once the acceptance is over.
+func TestTheStatusRepairLeavesAnIssueWhoseAcceptanceIsUnderWay(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Accepting, "needs_review", "retro"), phase.Accepting)
+	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
+	var logged bytes.Buffer
+	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
+	engine.cfg.IssueLocks = &issuelock.Locks{}
+
+	accepted := engine.cfg.IssueLocks.Accept("LEGION-208")
+	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
+	assertQueuedStatusWrites(t, pool)
+	if want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[] pending=[] accepting=[LEGION-208]`; !strings.Contains(logged.String(), want) {
+		t.Fatalf("the run under the acceptance logged %q, want a line with %q", logged.String(), want)
+	}
+
+	accepted()
+	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
+	assertQueuedStatusWrites(t, pool, statusRow{"LEGION-208", "needs_review", "retro"})
+}
+
+// repairIssue is one issue of the status repair's tests: key, a member of tree, standing in at
+// (which seedAt writes), with the record's own status and the status Dispatch last showed.
 func repairIssue(key, tree string, at phase.Phase, status, shown string) record.Issue {
 	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: tree,
 		Project: "LEGION", Title: key, Phase: at, Generation: 1, Status: status, DispatchStatus: shown,

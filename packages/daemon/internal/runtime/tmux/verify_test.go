@@ -14,21 +14,24 @@ const statTail = "S 1 4242 4242 0 -1 4194560 812 0 0 0 3 1 0 0 20 0 1 0 1234567 
 // Field 22, counted only after the last `)`, since comm may hold spaces and parentheses
 // (proc-stat.ts:1-28, proc-stat.test.ts:8-28).
 func TestParseProcStatStartTicks(t *testing.T) {
-	for _, line := range []string{
-		"4242 (sh) " + statTail + "\n",
-		"4242 (tmux: server) " + statTail,
-		"4242 (a) b (c)) " + statTail,
-	} {
-		ticks, err := parseProcStatStartTicks(line)
-		if err != nil || ticks != 1234567 {
-			t.Errorf("parseProcStatStartTicks(%q) = (%d, %v), want 1234567", line, ticks, err)
+	for _, state := range []string{"S", "Z", "unknown"} {
+		tail := strings.Replace(statTail, "S ", state+" ", 1)
+		for _, line := range []string{
+			"4242 (sh) " + tail + "\n",
+			"4242 (tmux: server) " + tail,
+			"4242 (a) b (c)) " + tail,
+		} {
+			ticks, gotState, err := parseProcStatStartTicks(line)
+			if err != nil || ticks != 1234567 || gotState != state {
+				t.Errorf("parseProcStatStartTicks(%q) = (%d, %q, %v), want (1234567, %q, nil)", line, ticks, gotState, err, state)
+			}
 		}
 	}
 	for line, want := range map[string]string{
 		"4242 sh S 1 2":     "comm terminator",
 		"4242 (sh) S 1 2 3": "starttime",
 	} {
-		if _, err := parseProcStatStartTicks(line); err == nil || !strings.Contains(err.Error(), want) {
+		if _, _, err := parseProcStatStartTicks(line); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("parseProcStatStartTicks(%q) error = %v, want one naming %s", line, err, want)
 		}
 	}
@@ -36,7 +39,7 @@ func TestParseProcStatStartTicks(t *testing.T) {
 	if err != nil {
 		t.Skipf("no /proc here: %v", err)
 	}
-	if ticks, err := parseProcStatStartTicks(string(self)); err != nil || ticks == 0 {
+	if ticks, _, err := parseProcStatStartTicks(string(self)); err != nil || ticks == 0 {
 		t.Errorf("this process's own stat line: (%d, %v)", ticks, err)
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// UnownedIssue is one open P0 issue with neither a claim nor a route.
 type UnownedIssue struct {
 	Key   string `json:"key"`
 	Title string `json:"title"`
@@ -34,20 +33,11 @@ const (
 	// descent's done seeds repeat.
 	doneP0Predicate = `priority = 0 and status = 'done'`
 
-	// openP0Rule keeps, of the issues the descent reaches, the ones not done: the open P0 issues.
 	openP0Rule = `status <> 'done'`
 
-	// unownedP0Rule is the rule every unowned read below holds an issue to: an open P0, with no
-	// claim and no route.
 	unownedP0Rule = openP0Rule + ` and claimed_by is null and route is null`
 )
 
-// openP0Descent is the term every read of the open P0 issues starts with (here and openP0KeysQuery
-// in store.go): refs.IssueInheritingDescent, the one descent by the priority-resolution rule, from
-// two seeds, the open and the done issues whose own priority is 0. p0 holds each of them at depth
-// 0, and each issue under one of them that takes its P0, at its depth below it, with its key, which
-// the descent writes first, and the columns its readers read. The two seeds hold no issue in common,
-// so no row comes twice.
 var openP0Descent = `with recursive ` + refs.IssueInheritingDescent("p0",
 	`c.project_key, c.number, c.title, c.status, c.claimed_by, c.route`,
 	openP0Predicate, doneP0Predicate) + `

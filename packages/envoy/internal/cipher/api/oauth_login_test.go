@@ -86,14 +86,41 @@ func (m *deviceMachine) login(t *testing.T) *oauth2.DeviceAuthResponse {
 	return da
 }
 
-// poll exchanges an approved device code for its tokens in one poll: the code is already approved,
-// so the first poll is the only one. x/oauth2 sends it once the interval has passed, a second on
-// its own ticker (DeviceAccessToken waits the interval before each poll), which no clock of
-// Envoy's reaches.
+// firstPollWait is how long x/oauth2 waits before its first device-code poll at the shortest
+// interval it takes, one second (da.Interval = 1): DeviceAccessToken bounds its polls by the
+// code's advertised expiry and sends its first only on the first tick of the interval, so a code
+// advertised to live no longer than that tick failed every poll, as a real client's would. redeem
+// sends its one request without waiting the tick, and holds it to the same deadline
+// (da.Expiry.Add(-firstPollWait)), so such a code still fails.
+const firstPollWait = time.Second
+
+// redeem sends one device-code token request for da on the machine's own *http.Client (its DPoP
+// transport, and an edge machine's throughBalancer) to its config's token URL, a replica's or the
+// edge's where at or newEdgeMachine moved it, and answers what the broker said. It sends nothing
+// past the code's advertised expiry less firstPollWait, and answers an error naming that expiry
+// once it has passed.
+func (m *deviceMachine) redeem(t *testing.T, da *oauth2.DeviceAuthResponse) (*oauth2.Token, error) {
+	t.Helper()
+	ctx := context.WithValue(testwait.Context(t), oauth2.HTTPClient, m.ctx.Value(oauth2.HTTPClient))
+	if !da.Expiry.IsZero() {
+		deadline := da.Expiry.Add(-firstPollWait)
+		if !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("no device token request sent: the code is advertised to expire at %s, less than %s from now, before x/oauth2's first poll",
+				da.Expiry.Format(time.RFC3339Nano), firstPollWait)
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	return ciphertest.RedeemDeviceCode(ctx, m.config, da)
+}
+
+// poll exchanges an approved device code for its tokens in one request (redeem): every caller
+// decides the code before it polls, so the broker's first answer is its last, and a poll that
+// waited for x/oauth2's ticker would only wait.
 func (m *deviceMachine) poll(t *testing.T, da *oauth2.DeviceAuthResponse) *oauth2.Token {
 	t.Helper()
-	da.Interval = 1
-	tok, err := m.config.DeviceAccessToken(m.ctx, da)
+	tok, err := m.redeem(t, da)
 	if err != nil {
 		t.Fatalf("device token: %v", err)
 	}
@@ -156,6 +183,7 @@ func oauthErrorCode(t *testing.T, err error) (string, string) {
 // The named reverts: answer the credential's approved scopes on the issued lookup, and it answers
 // the empty list; store no dispatch_scopes with the record, and both lookups answer null.
 func TestADispatchSignInIsLookedUpApprovedAndListed(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	_, da, looked := openDispatchSignIn(t, rig, "a Dispatch session", []string{oauthwire.ScopePerson})
 	if looked.State != "pending" || looked.DispatchScopes == nil || !slices.Equal(*looked.DispatchScopes, []string{oauthwire.ScopePerson}) {
@@ -193,6 +221,7 @@ func TestADispatchSignInIsLookedUpApprovedAndListed(t *testing.T) {
 }
 
 func TestADeviceLoginIsApprovedThroughDispatchsRoutesAndIssuesACredential(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m := newDeviceMachine(t, rig)
 	da := m.login(t)
@@ -220,6 +249,16 @@ func TestADeviceLoginIsApprovedThroughDispatchsRoutesAndIssuesACredential(t *tes
 	if approved.CredentialID == nil {
 		t.Fatalf("approve = %s, want a credential id", body)
 	}
+	// The stored expiry moved a minute off the one the approval stamped, so a token answering an
+	// expiry its redemption computed anew, rather than the stored one, fails below even when the
+	// redemption comes within the approval's second.
+	moved, err := rig.Store.Pool.Exec(testwait.Context(t), `update launcher_credentials set expires_at = expires_at - interval '1 minute' where id = $1`, *approved.CredentialID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := moved.RowsAffected(); n != 1 {
+		t.Fatalf("moving credential %s's expiry a minute earlier updated %d rows, want 1", *approved.CredentialID, n)
+	}
 
 	tok := m.poll(t, da)
 	if tok.AccessToken == "" || tok.RefreshToken == "" {
@@ -245,6 +284,7 @@ func TestADeviceLoginIsApprovedThroughDispatchsRoutesAndIssuesACredential(t *tes
 // TestADeviceLoginsCodeIsTypedAsAPersonTypesIt: Dispatch's lookup and approval take the code as a
 // person types it, in lower case with a space for the dash, and find and approve the login.
 func TestADeviceLoginsCodeIsTypedAsAPersonTypesIt(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m := newDeviceMachine(t, rig)
 	da := m.login(t)
@@ -265,6 +305,7 @@ func TestADeviceLoginsCodeIsTypedAsAPersonTypesIt(t *testing.T) {
 }
 
 func TestOnlyTheNamedPersonApprovesADeviceLogin(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m := newDeviceMachine(t, rig)
 	da := m.login(t)
@@ -278,6 +319,7 @@ func TestOnlyTheNamedPersonApprovesADeviceLogin(t *testing.T) {
 }
 
 func TestADeviceLoginNamingAServiceIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m := newDeviceMachine(t, rig)
 	_, err := m.authorize(m.request(t, "", "legion-daemon"), m.thumbprint(t))
@@ -287,6 +329,7 @@ func TestADeviceLoginNamingAServiceIsRefused(t *testing.T) {
 }
 
 func TestADeviceRequestObjectIsSingleUse(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m := newDeviceMachine(t, rig)
 	request := m.request(t, rig.Operator, "")
@@ -300,6 +343,7 @@ func TestADeviceRequestObjectIsSingleUse(t *testing.T) {
 }
 
 func TestADeviceLoginsKeyMustBeItsRequestObjects(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m := newDeviceMachine(t, rig)
 	other := newDeviceMachine(t, rig)
@@ -314,9 +358,17 @@ func TestADeviceLoginsKeyMustBeItsRequestObjects(t *testing.T) {
 }
 
 func TestARefreshMovesTheCredentialsExpiry(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
-	m, tok, credentialID := approvedLogin(t, rig)
 	ctx := context.Background()
+	// The login's credential made an hour before its approval, so its issuance and its refresh
+	// stand an hour apart rather than within one second: launcher_credentials_approver_unchanged
+	// refuses an update of created_at once the row is in, so the row takes it from the column's
+	// default, here on this test's own database.
+	if _, err := rig.Store.Pool.Exec(ctx, `alter table launcher_credentials alter column created_at set default now() - interval '1 hour'`); err != nil {
+		t.Fatal(err)
+	}
+	m, tok, credentialID := approvedLogin(t, rig)
 	// An earlier expiry than a fresh refresh would give, so the move is visible.
 	if _, err := rig.Store.Pool.Exec(ctx, `update launcher_credentials set expires_at = now() + interval '1 day' where id=$1`, credentialID); err != nil {
 		t.Fatal(err)
@@ -359,6 +411,7 @@ func TestARefreshMovesTheCredentialsExpiry(t *testing.T) {
 }
 
 func TestARevokedMachineRefusesItsNextCallAndItsRefresh(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m, tok, credentialID := approvedLogin(t, rig)
 	status, body := enrollSession(t, rig, m.key, credentialID)
@@ -391,6 +444,7 @@ func TestARevokedMachineRefusesItsNextCallAndItsRefresh(t *testing.T) {
 // names, as a revoke does: the key enrolls nothing more, the sessions it enrolled end, and the
 // audit row names the reuse.
 func TestReusingARotatedRefreshTokenRevokesTheMachine(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m, tok, credentialID := approvedLogin(t, rig)
 	if status, body := enrollSession(t, rig, m.key, credentialID); status != http.StatusCreated {
@@ -471,6 +525,7 @@ func (m *deviceMachine) refreshAt(t *testing.T, tok *oauth2.Token, target, host 
 // broker's BROKER_PUBLIC_URL, as every other broker proof does, whatever Host and
 // X-Forwarded-Proto the hop in front of the broker sends.
 func TestTheTokenEndpointChecksDPoPAgainstThePublicURL(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m, tok, _ := approvedLogin(t, rig)
 	// A proxy that rewrites Host, over plain http: the proof names the public URL.
@@ -487,6 +542,7 @@ func TestTheTokenEndpointChecksDPoPAgainstThePublicURL(t *testing.T) {
 }
 
 func TestAnUnrefreshedLoginLapses(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m, tok, credentialID := approvedLogin(t, rig)
 	ctx := context.Background()
@@ -508,6 +564,7 @@ func TestAnUnrefreshedLoginLapses(t *testing.T) {
 // TestARefreshOfALapsedCredentialIsRefused pins the refresh's liveness check on its own: a
 // credential past its expiry is not revived by a refresh token that has not itself expired.
 func TestARefreshOfALapsedCredentialIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m, tok, credentialID := approvedLogin(t, rig)
 	if _, err := rig.Store.Pool.Exec(context.Background(), `update launcher_credentials set expires_at = now() - interval '1 minute' where id=$1`, credentialID); err != nil {
@@ -522,6 +579,7 @@ func TestARefreshOfALapsedCredentialIsRefused(t *testing.T) {
 // TestADeviceCodeOfARevokedLoginIsRefused pins the device code grant's liveness check: a login
 // revoked between its approval and its poll issues no tokens.
 func TestADeviceCodeOfARevokedLoginIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m := newDeviceMachine(t, rig)
 	da := m.login(t)
@@ -530,8 +588,7 @@ func TestADeviceCodeOfARevokedLoginIsRefused(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("revoke = %d: %s", status, body)
 	}
-	da.Interval = 1 // x/oauth2's own poll interval, as in poll above
-	_, err := m.config.DeviceAccessToken(m.ctx, da)
+	_, err := m.redeem(t, da)
 	if code, _ := oauthErrorCode(t, err); code != "invalid_grant" {
 		t.Fatalf("poll of a revoked login = %s, want invalid_grant", code)
 	}
@@ -543,12 +600,12 @@ func TestADeviceCodeOfARevokedLoginIsRefused(t *testing.T) {
 }
 
 func TestADeniedDeviceLoginIsAccessDenied(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m := newDeviceMachine(t, rig)
 	da := m.login(t)
 	rig.DecideMachineLogin(t, da.UserCode, false)
-	da.Interval = 1 // x/oauth2's own poll interval, as in poll above
-	_, err := m.config.DeviceAccessToken(m.ctx, da)
+	_, err := m.redeem(t, da)
 	if code, _ := oauthErrorCode(t, err); code != "access_denied" {
 		t.Fatalf("poll of a denied login = %s, want access_denied", code)
 	}
@@ -557,6 +614,7 @@ func TestADeniedDeviceLoginIsAccessDenied(t *testing.T) {
 // TestADeviceLoginSpendsItsPersonsBucket pins the per-login limit the old route spends: the rig's
 // limits allow five logins per person in a burst, so the sixth naming the same person is 429.
 func TestADeviceLoginSpendsItsPersonsBucket(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	for i := range 6 {
 		m := newDeviceMachine(t, rig)
@@ -580,6 +638,7 @@ func TestADeviceLoginSpendsItsPersonsBucket(t *testing.T) {
 // all answer, and /healthz answers while they run. A lock on oauth_device_codes, which each
 // login's transaction writes first, holds both transactions open until both have begun.
 func TestDeviceLoginsNeedOnlyTheirTransactionsConnection(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithPoolMaxConns(2))
 	ctx := context.Background()
 	// The lock holder and the watcher each get a connection of their own, outside the pool the
@@ -714,6 +773,7 @@ func activeTokens(t *testing.T, rig *ciphertest.Rig, credentialID string) int {
 // from its liveness check until its new tokens commit: a revoke that arrives in that window waits,
 // then ends the tokens the refresh just issued, so none stays active for the revoked login.
 func TestARevokeQueuedBehindARefreshEndsItsNewTokens(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m, tok, credentialID := approvedLogin(t, rig)
 	holder := lockCredential(t, rig, credentialID)
@@ -743,6 +803,7 @@ func TestARevokeQueuedBehindARefreshEndsItsNewTokens(t *testing.T) {
 // TestARefreshQueuedBehindARevokeIsRefused pins the other order: a refresh that reaches the
 // credential's row after a revoke took it finds the login ended and issues nothing.
 func TestARefreshQueuedBehindARevokeIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m, tok, credentialID := approvedLogin(t, rig)
 	holder := lockCredential(t, rig, credentialID)
@@ -769,6 +830,7 @@ func TestARefreshQueuedBehindARevokeIsRefused(t *testing.T) {
 // replaced with that login's own launcher proof. The retired login enrolls nothing more and its
 // refresh is refused, while the session it enrolled stays live and renews with its own key.
 func TestARetiredMachineLoginKeepsItsSessions(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m, tok, credentialID := approvedLogin(t, rig)
 	sessionKey := newSigningKey(t)
@@ -838,6 +900,7 @@ func TestARetiredMachineLoginKeepsItsSessions(t *testing.T) {
 // its grace), after the retire is a plain invalid_grant: the retire deleted the family, so neither
 // presentation reaches the reuse path, the credential is not revoked, and its session stays live.
 func TestARetiredLoginsRefreshTokensRevokeNothing(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	m, rotated, credentialID := approvedLogin(t, rig)
 	latest, err := m.refresh(rotated)

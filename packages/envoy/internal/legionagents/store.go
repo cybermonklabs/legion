@@ -14,18 +14,22 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 // ReadTimeout bounds each call the store makes on the bucket: the JetStream MaxWait its handle
 // carries, which every get and put waits at most (openHandle), and the idle bound of a listing's
-// scan (list). The listener bounds a route's whole read with it too (legionAgentReadContext in
-// cmd/listener), as roleHolderReadTimeout bounds the session bucket's, and a listing's scan takes
-// that context, so a route answers inside the listener's 10 s HTTP write timeout while NATS does
-// not.
+// scan on the real clock (list). A test sets an option in place of each (WithReadWait, the
+// handle's MaxWait; WithScanClock, the clock the scan's idle bound runs on); production opens the
+// store with neither, so both are ReadTimeout on the real clock there. The listener bounds a
+// route's whole read with it too (legionAgentReadContext in cmd/listener), as
+// roleHolderReadTimeout bounds the session bucket's, and a listing's scan takes that context, so a
+// route answers inside the listener's 10 s HTTP write timeout while NATS does not.
 const ReadTimeout = 2 * time.Second
 
-// openTimeout bounds the bucket's open, which creates it on a first start, as store.Open's.
+// openTimeout bounds the bucket's open, which creates it on a first start, as store.Open's, unless
+// a test sets another (WithOpenWait).
 const openTimeout = 10 * time.Second
 
 // Store reads and writes the registry. It keeps no cache: every read is a key read or a filtered
@@ -36,15 +40,24 @@ type Store struct {
 	kv   bus.KeyValue
 	now  func() time.Time
 	log  *slog.Logger
+	// scanClock is the clock a listing's scan idle bound runs on (WithScanClock); nil is the real
+	// clock (kvwatch.ScanExistingKeysOn).
+	scanClock clock.Clock
+	// readWait is the JetStream MaxWait of the store's handle (WithReadWait), which Reopen opens
+	// its next handle under too.
+	readWait time.Duration
 }
 
 // Option configures a Store.
 type Option func(*options)
 
 type options struct {
-	replicas int
-	now      func() time.Time
-	log      *slog.Logger
+	replicas  int
+	now       func() time.Time
+	log       *slog.Logger
+	scanClock clock.Clock
+	readWait  time.Duration
+	openWait  time.Duration
 }
 
 // WithReplicas sets the bucket's replica count when Open creates it, the listener's NATS replicas.
@@ -65,6 +78,32 @@ func WithLogger(log *slog.Logger) Option {
 	return func(o *options) { o.log = log }
 }
 
+// WithScanClock sets the clock the idle bound of a listing's scan runs on (ReadTimeout, list): a
+// listing whose watch delivers no key for ReadTimeout on c gives up as timed out. nil, or no
+// WithScanClock, is the real clock (kvwatch.ScanExistingKeysOn reads a nil clock as clock.Real()),
+// the clock production's listings run on. A test sets a clocktest.Fake it never moves, so each
+// listing ends with its last key or its caller's context however slowly the machine runs, never on
+// the wall clock.
+func WithScanClock(c clock.Clock) Option {
+	return func(o *options) { o.scanClock = c }
+}
+
+// WithReadWait sets the JetStream MaxWait of the store's handle (openHandle), which bounds each
+// get and put the store makes on the bucket; Reopen opens its next handle under it too. Zero or
+// less, or no WithReadWait, is ReadTimeout, the wait production's calls make. A test whose rows
+// need each call answered sets the time left to its shared give-up (testwait.GiveUpAt).
+func WithReadWait(d time.Duration) Option {
+	return func(o *options) { o.readWait = d }
+}
+
+// WithOpenWait sets the JetStream MaxWait of the bucket's open (Open's create or raise of the
+// bucket, bus.EnsureKeyValue), openTimeout (10 s) unless a test sets it: a test whose rows need
+// each call answered sets the time left to its shared give-up, so an open the server answers late
+// is not ended at 10 s. A d of zero or less keeps openTimeout. No deployment sets it.
+func WithOpenWait(d time.Duration) Option {
+	return func(o *options) { o.openWait = d }
+}
+
 // Open opens the registry's bucket on conn, creating it when it does not exist: file storage, no
 // TTL, one value per key, the replicas WithReplicas names. ctx bounds the open's waits on the
 // cluster (bus.EnsureKeyValue).
@@ -73,7 +112,13 @@ func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) 
 	for _, opt := range opts {
 		opt(&o)
 	}
-	js, err := conn.JetStream(nats.MaxWait(openTimeout))
+	if o.readWait <= 0 {
+		o.readWait = ReadTimeout
+	}
+	if o.openWait <= 0 {
+		o.openWait = openTimeout
+	}
+	js, err := conn.JetStream(nats.MaxWait(o.openWait))
 	if err != nil {
 		return nil, fmt.Errorf("open legion agent registry JetStream: %w", err)
 	}
@@ -85,20 +130,21 @@ func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) 
 	}); err != nil {
 		return nil, fmt.Errorf("open legion agent KV bucket: %w", err)
 	}
-	kv, err := openHandle(ctx, conn)
+	kv, err := openHandle(ctx, conn, o.readWait)
 	if err != nil {
 		return nil, err
 	}
-	return &Store{kv: kv, now: o.now, log: o.log}, nil
+	return &Store{kv: kv, now: o.now, log: o.log, scanClock: o.scanClock, readWait: o.readWait}, nil
 }
 
-// openHandle opens the bucket on conn under ReadTimeout, the JetStream MaxWait every call through
-// the legacy handle waits at most: a get, a put, a delete. A listing watches through the bucket's
-// jetstream handle instead, which this MaxWait does not reach, so what bounds its consumer create
-// and its wait for the next key is the read's own context, and ReadTimeout as the scan's idle
-// bound (list).
-func openHandle(ctx context.Context, conn *nats.Conn) (bus.KeyValue, error) {
-	js, err := conn.JetStream(nats.MaxWait(ReadTimeout))
+// openHandle opens the bucket on conn under wait, the JetStream MaxWait every call through the
+// legacy handle waits at most: a get, a put, a delete. Open passes the store's wait, ReadTimeout
+// unless WithReadWait set another, and Reopen the same one. A listing watches through the
+// bucket's jetstream handle instead, which this MaxWait does not reach, so what bounds its
+// consumer create and its wait for the next key is the read's own context, and ReadTimeout on the
+// store's scan clock as the scan's idle bound (list, WithScanClock).
+func openHandle(ctx context.Context, conn *nats.Conn, wait time.Duration) (bus.KeyValue, error) {
+	js, err := conn.JetStream(nats.MaxWait(wait))
 	if err != nil {
 		return bus.KeyValue{}, fmt.Errorf("open legion agent registry JetStream: %w", err)
 	}
@@ -113,7 +159,7 @@ func openHandle(ctx context.Context, conn *nats.Conn) (bus.KeyValue, error) {
 // a closed connection the registry reads and writes on the new one; its requests are made under
 // ctx, the hook's run. A failure leaves the store on the connection it had.
 func (s *Store) Reopen(ctx context.Context, conn *nats.Conn) error {
-	kv, err := openHandle(ctx, conn)
+	kv, err := openHandle(ctx, conn, s.readWait)
 	if err != nil {
 		return err
 	}
@@ -166,10 +212,9 @@ func (s *Store) Get(ctx context.Context, sessionID string) (Agent, error) {
 	return agents[slices.IndexFunc(agents, func(agent Agent) bool { return agent.SessionID == sessionID })], nil
 }
 
-// ByRoleToken answers every session of the role token, one agent's claim token, newest first, each
-// with its replacement: the first is the claim's current session. A token no session holds answers
-// none, and a key of the token's that does not decode fails the read with ErrMalformedRecord
-// (list).
+// ByRoleToken answers every session of the role token, newest first, each with its replacement:
+// the first is the role's current holder. A token no session holds answers none, and a key of the
+// token's that does not decode fails the read with ErrMalformedRecord (list).
 func (s *Store) ByRoleToken(ctx context.Context, token string) ([]Agent, error) {
 	if err := ValidateRoleToken(token); err != nil {
 		return nil, err
@@ -217,10 +262,11 @@ func (s *Store) read(ctx context.Context, sessionID string) (Entry, uint64, erro
 }
 
 // list reads every key under prefix, an issue's or a role token's, from one watch filtered to it
-// (kvwatch.ScanExistingKeys, which fails a watch that did not deliver every key the filter held).
-// The scan takes ctx, so the whole of it -- the watch's consumer create and every wait for the
-// next key -- ends with the caller's read, and its idle bound is ReadTimeout, so a scan under a
-// context that cannot end gives up no later than one of the store's other calls would.
+// (kvwatch.ScanExistingKeysOn, which fails a watch that did not deliver every key the filter
+// held). The scan takes ctx, so the whole of it -- the watch's consumer create and every wait for
+// the next key -- ends with the caller's read, and its idle bound is ReadTimeout on the store's
+// scan clock (WithScanClock, the real one in production), so a scan under a context that cannot
+// end gives up no later than one of the store's other calls would.
 //
 // It answers only the entries of their keys: one stored under prefix and the session id it names,
 // which names what prefix names (of: the issue or the role token). The write stores each entry
@@ -233,7 +279,7 @@ func (s *Store) list(ctx context.Context, prefix string, of func(Entry) bool) ([
 		return nil, err
 	}
 	var entries []Entry
-	_, err := kvwatch.ScanExistingKeys(ctx, s.bucket(), prefix+"*", "list legion agents under "+prefix, ReadTimeout, s.log, func(found kvwatch.Entry) error {
+	_, err := kvwatch.ScanExistingKeysOn(ctx, s.bucket(), prefix+"*", "list legion agents under "+prefix, ReadTimeout, s.scanClock, s.log, func(found kvwatch.Entry) error {
 		var entry Entry
 		if err := json.Unmarshal(found.Value, &entry); err != nil {
 			return fmt.Errorf("%w: key %s: %w", ErrMalformedRecord, found.Key, err)
@@ -321,12 +367,10 @@ type prepared struct {
 }
 
 // prepare is entry as the registry will store it: refused with a *ConflictError when the session
-// is recorded for another Legion project, issue or claim token, and carrying the recorded_at of
-// its first write, or now when this is its first. A write of a recorded session on another role's
-// step is no conflict: its role changes as its agent's steps do, and its keys stay where they
-// are. earlier holds the entries a batch prepared before this one, which its writes will have
-// stored by the time this one's are made; the revision such an entry carries is stale by then, so
-// this one's claim reads the key again (write).
+// is recorded for another Legion project, issue or role, and carrying the recorded_at of its first
+// write, or now when this is its first. earlier holds the entries a batch prepared before this one,
+// which its writes will have stored by the time this one's are made; the revision such an entry
+// carries is stale by then, so this one's claim reads the key again (write).
 func (s *Store) prepare(ctx context.Context, entry Entry, earlier map[string]prepared) (prepared, error) {
 	current, found := earlier[entry.SessionID]
 	if !found {
@@ -344,7 +388,7 @@ func (s *Store) prepare(ctx context.Context, entry Entry, earlier map[string]pre
 		return prepared{entry: entry}, nil
 	}
 	if !sameSession(current.entry, entry) {
-		return prepared{}, &ConflictError{SessionID: entry.SessionID, Issue: current.entry.Issue, RoleToken: current.entry.RoleToken}
+		return prepared{}, &ConflictError{SessionID: entry.SessionID, Issue: current.entry.Issue, Role: current.entry.Role}
 	}
 	entry.RecordedAt = current.entry.RecordedAt
 	return prepared{entry: entry, revision: current.revision}, nil
@@ -355,8 +399,8 @@ func (s *Store) prepare(ctx context.Context, entry Entry, earlier map[string]pre
 // create for a session the bucket holds no key for, an update at that revision for a recorded one.
 // So of two writes moving one session to different issues only one claims it, and the index keys,
 // which every listing reads, are written only by the write that holds the session key. A claim
-// another write moved the key under is read again: a session now recorded for another issue or
-// claim is a *ConflictError, and one recorded for the same one is claimed again at the new revision. A
+// another write moved the key under is read again: a session now recorded for another issue or role
+// is a *ConflictError, and one recorded for the same one is claimed again at the new revision. A
 // write that ends after its claim leaves the session key alone, which refuses a move as any recorded
 // session does, and which the same write sent again completes: every write of a recorded session
 // writes its index keys again. Validate's bounds keep every key well inside what NATS takes, so no

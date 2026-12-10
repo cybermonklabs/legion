@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -92,13 +93,17 @@ func TestAStartWrittenOverAnOwedRowStillReachesTheWorker(t *testing.T) {
 	}
 
 	// The phase is entered again: its transition raises the implementer's entry and writes that
-	// entry's task on the role's phases row (workflow.Engine.enter), and writes the start the one
-	// way the engine writes one (workflow.Engine.started), both in its own transaction.
+	// entry's task on the run its start opens (workflow.Engine.enter, recordtest.SeedEntry), and
+	// writes the start the one way the engine writes one (workflow.Engine.started), both in its own
+	// transaction.
 	next := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 		Generation: issue.Generation, Phase: issue.Phase, Task: nextTask, Entry: nextEntry}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token,
-			Entry: nextEntry, EntryTask: nextTask, EntryRaisedAt: clock}); err != nil {
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token}); err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedEntry(ctx, tx, records, issue.Key, claim.RoleImplementer,
+			record.RunEntry{Entry: nextEntry, Task: nextTask}, clock); err != nil {
 			return err
 		}
 		return workflow.StartOrOwe(ctx, tx, records, issue.Key, next, clock)
@@ -127,7 +132,7 @@ func TestAStartWrittenOverAnOwedRowStillReachesTheWorker(t *testing.T) {
 			got, nextTask)
 	}
 	if got.Pending.Task != nextTask || got.Pending.Entry != nextEntry {
-		t.Fatalf("the task the start gave = %+v, want %q of entry %d: a completion of an entry behind it is refused HANDOFF_STALE_ENTRY at any head but the one the record holds (intake.EntryFence)",
+		t.Fatalf("the task the start gave = %+v, want %q of entry %d: a completion of any entry behind it is refused HANDOFF_STALE_ENTRY",
 			got.Pending, nextTask, nextEntry)
 	}
 	if len(runtime.Calls()) != 0 {

@@ -27,8 +27,9 @@ import (
 // The owner's complete_step of step 1 moves the issue to reviewing; the reviewer, whose slot holds
 // the review App, approves the pull request on the fake GitHub, which takes the approval, since
 // GitHub refuses an App's approval only of a pull request that App opened, and the approval reaches
-// the daemon as Envoy relays GitHub's review. It moves the issue past reviewing, to the owner's
-// retro, and the owner's rated report and the merge end the walk at done.
+// the daemon as Envoy relays GitHub's review. It moves the issue past reviewing, to merging with
+// the owner's retro beside the merge (lastStepInto), and the owner's rated report and the merge end
+// the walk at done.
 //
 // The control is a mutation of the release's code, run by hand: the owner's slot left on the review
 // App while it does `implementer:owner` (record.OwnersPlaceActsAs answering no act at a step, the
@@ -70,7 +71,7 @@ func TestAReviewerApprovesTheOwnersPullRequest(t *testing.T) {
 			r.key, author, status, body, r.d.state().Issues[r.key].Phase)
 	}
 	r.approve(reviewer, r.number)
-	r.waitPhase(phase.Retro)
+	r.waitPhase(r.lastStepInto())
 	if author != implementerLogin {
 		t.Fatalf("the pull request %s's owner opened from its slot names %s as its author, want the implement App %s", r.key, author, implementerLogin)
 	}
@@ -121,7 +122,12 @@ func (r *ownerStepsRig) submitApproval(bearer string) (int, string) {
 		r.t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+bearer)
-	response, err := http.DefaultClient.Do(request)
+	// A transport of its own: the daemon in this process calls the fake GitHub over
+	// http.DefaultTransport, whose idle connections another test's httptest.Server.Close closes
+	// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	response, err := (&http.Client{Transport: transport}).Do(request)
 	if err != nil {
 		r.t.Fatalf("submit the approval of %s's pull request: %v", r.key, err)
 	}

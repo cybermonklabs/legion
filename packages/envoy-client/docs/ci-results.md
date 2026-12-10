@@ -1,7 +1,10 @@
 # A CI job's result, and its read
 
-These two calls are part of the `dispatch` command, which the package's
-[README](../README.md) ("The `dispatch` command") describes.
+These calls, `dispatch result --project`, and `dispatch results` with `--project` or `--issue`,
+are part of the `dispatch` command, which the package's [README](../README.md)
+("The `dispatch` command") describes. The jobs of `ci-results.yaml` make neither `dispatch
+result --project` nor `dispatch results`: each uploads its report, and Dispatch reads the run
+("A run Dispatch reads", below).
 
 `dispatch result --project <KEY> --check <id> --verdict pass|fail|could_not_run --commit <sha>`
 is a CI job's record of its result of a check of the spec files, and the one call that is no
@@ -50,19 +53,25 @@ with exit 2, and names the flag. An empty variable of the step gives such a valu
 
 The airlock proxy can refuse the write itself, and then nothing reached Dispatch. Before any byte
 of the write left the proxy, an outage (`outage`: a 408, a 429 or a 5xx) is asked again within
-the write's bound, and every other status ends the write at once. A tunnel it refuses at the
-CONNECT reaches the command as Bun's `ERR_PROXY_TUNNEL`, whose message carries the status line: a
-407 for a grant that ended, or a proxy password that names none, ends the write at once and prints
-`AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused the connection (407 Proxy Authentication
-Required); nothing was sent to Dispatch`, and an outage, such as a 503, is a connection that never
-opened, asked again within the write's bound as a refused connection is, and then printed the same
-way. An answer the proxy gives itself inside an open connection, before any byte of the write
-left it, carries `Cipher-Proxy-Forwarded: false` and its `Cipher-Proxy-Code`: it prints `<code>:
-<the proxy's words>; nothing was stored`, the words quoted through the client's bounded excerpt,
-one line with each piece of the placeholder redacted; an outage of it (`503 GRANT_UNREADABLE`,
-`502 UPSTREAM_UNREACHABLE` for a dial to Dispatch that failed) is asked again within the bound
-first, since nothing reached Dispatch and the write is keyed, and any other status ends the write
-at once. Each exits 1, and none is a `write_outcome_unknown`, but where an earlier attempt of the
+the write's bound, and every other status ends the write at once. The command prints such a
+refusal as one JSON line, `{"airlock_refused":{"status":<status>,"code":<code>,"said":"<words>"}}`,
+so a program reads its status and the airlock's own code and never its words;
+`said` is the line a person reads. A tunnel it refuses at the CONNECT reaches the command as Bun's
+`ERR_PROXY_TUNNEL`, whose message carries the status line and which keeps the answer's headers,
+the `Cipher-Proxy-Code` among them (`code`, null at the CONNECT where the answer names none): a
+407 for a grant that ended (`GRANT_NOT_LIVE`), or a proxy password that names none, ends the
+write at once, and `said` is `AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused the connection
+(407 Proxy Authentication Required); nothing was sent to Dispatch`; an outage, such as a 503, is
+a connection that never opened, asked again within the write's bound as a refused connection is,
+and then printed the same way. An answer the proxy gives itself inside an open connection, before
+any byte of the write left it, carries `Cipher-Proxy-Forwarded: false`: its line's `code` is its
+`Cipher-Proxy-Code`, or `HTTP_<status>` where it names none, and its `said` is `<code>: <the
+proxy's words>; nothing was stored`, the words quoted through the client's bounded excerpt, one
+line with each piece of the
+placeholder redacted; an outage of it (`503 GRANT_UNREADABLE`, `502 UPSTREAM_UNREACHABLE` for a
+dial to Dispatch that failed) is asked again within the bound first, since nothing reached
+Dispatch and the write is keyed, and any other status ends the write at once. Each exits 1, and
+none is a `write_outcome_unknown`, but where an earlier attempt of the
 same write may have reached Dispatch, which leaves its outcome unknown. An answer the proxy gives
 itself after the
 write may have reached Dispatch, a connection to Dispatch that broke after the write was sent
@@ -74,8 +83,9 @@ the run's token
 (`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`, `tokenNotChecked`) turns away before
 anything is stored is asked again after the answer's `Retry-After`, or a second. Every CI write
 reaches Dispatch from a broker pod's address, so the jobs that write at one time share that
-check's bucket of the address. The whole call has one bound, 60 s from its start: one timeout,
-made where the call starts, is the signal every await of it runs under (`ResultBound`). The write
+check's bucket of the address. The whole call has one bound, 60 s from its start
+(`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`): one timeout, made where the call starts, is
+the signal every await of it runs under (`ResultBound`). The write
 client's deadline is that signal, its asks again under the key and the command's rounds start no
 later than 7 s before its end, a reserve greater than the 5 s Dispatch's check of a token waits on
 the broker, and a call turned away until then prints which turned it away with the last answer,
@@ -98,7 +108,48 @@ the `[` of every `##[` as `\x5b`, or as `\u005b` inside JSON, so no such text st
 own or names a workflow command. A refusal that starts with `::` has that first `:` written as
 `\x3a`.
 `dispatch results --project <KEY> --commit <sha> [--check <id>]` is a session's read of those
-results, one line each, newest first, or the stored results as JSON with `--json`.
+results and of the results Dispatch's own read of a CI-results run writes ("A run Dispatch reads",
+below) alike, one line each, newest first, or the stored results array as JSON with `--json`. With
+`--reads` (and no `--check`) it prints instead each read Dispatch recorded of a CI-results run of
+the project at that commit, newest first: the run and its attempt, its workflow file and event,
+the outcome, with a refusal's code and reason or a recorded read's count of results, and the time
+of the read, or one line that says no read is recorded; with `--json` it prints the `run_reads`
+array as JSON (or a one-line notice when an older Dispatch build answered no `run_reads`, in text
+and with `--json` alike).
+`dispatch results --issue <KEY>` escapes each line it prints (`escapeLineText` in
+`dispatch-commands/check-results.ts`): each character `printable` escapes as `\n`, `\uXXXX` or
+`\u{X…}`, and the `[` of every `##[` as `\x5b`. So a result's reading, a CI run's output among
+them, is one line, its line breaks written as `\n`, and no line of it names a workflow command
+or reads as a line of the command's own, such as another check's head line or an
+`A pass stands:` line. A result whose `not_counted` says why it counts for nothing prints
+`It counts for nothing: <reason>` under its reading. The `--json` forms of `dispatch results`
+print by the rule in JSON's escapes (`printableJson`).
+
+## A run Dispatch reads
+
+`ci-results.yaml` reports its jobs' results with no results token and no `dispatch result`. Each
+of its jobs uploads its own test report as the artifact `spec-report--<job id>--<attempt>`, a zip of the one
+file `report.jsonl`, the job's `go test -json` output, kept 7 days, and Dispatch reads the run
+itself, with its own GitHub App, once the run completes. It reads a push run of
+`ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`, and a scheduled run of
+`ci-results.yaml` at `main`, of a project's default repository. It hears of a run from GitHub's
+`workflow_run` event, and its CI reconcile pass reads each such run that no event brought: one
+created in the last 7 days at each pass, and at a process's first pass and once a day after one
+created in the last 72 days, since GitHub lets a run be re-run up to 30 days after its creation,
+an attempt can last up to 35 days, and the re-run's report is kept 7. It reads the spec files at
+the run's commit, takes the checks whose `test.job` is a job of the run, and gives each check the
+outcome of its test in that job's report, as `cmd/ci-report` plans a job's `dispatch result`
+calls from its report (`PlanReports` in `packages/envoy/internal/dispatch/specreport`): a check
+whose test the report does not hold, holds as skipped, or holds twice gets no result. It writes
+every result of an attempt at once, or records why it refused the run and writes none, and a
+second read of that attempt writes nothing.
+`dispatch results --project` reads these results as it reads a job's own, and each names
+Dispatch's read as its recorder (below). `packages/envoy/cmd/dispatch/README.md` ("CI reconcile")
+describes the read. `delivery.CIResults.Read` (`packages/envoy/internal/dispatch/delivery/ci_results.go`)
+gives each condition of the read and the code it refuses a run with, and the description of
+`GET /api/v1/projects/{key}/results` in the
+[HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) gives
+what Dispatch answers of each read it recorded.
 
 ## The Go producer and the broker's grant
 
@@ -125,6 +176,18 @@ The job needs `id-token: write` and the GitHub runner's `ACTIONS_ID_TOKEN_REQUES
 
 A job whose runner writes its signed identity to a file can instead set `AGENT_SECRETS_MACHINE_TOKEN_FILE`. The Go identity source rereads it; no TypeScript metadata client trades this identity. Do not put a bearer, signing key or session login in the command's arguments. A personal `DISPATCH_TOKEN` is not a results credential and cannot replace the placeholder.
 
+The job must be written in the workflow the broker's result entry names, at the repository's default branch. The entry is `<repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person>` in `BROKER_EXCHANGE_RESULT_WORKFLOWS`, its workflow ref the default branch's, such as `refs/heads/main`, and the broker takes a run only where the job's `job_workflow_ref` is exactly that workflow at that ref and the run's `ref` matches the pattern. The workflow on the pushed branch calls it as a reusable workflow (the called file declares `on: workflow_call`):
+
+```yaml
+jobs:
+  results:
+    permissions:
+      id-token: write
+    uses: <owner>/<name>/.github/workflows/ci-results.yaml@main
+```
+
+A job written in the branch's own copy of that workflow, or in the copy at any other ref, is refused `invalid_request`, since a push to that ref changes it. The caller's `inputs` and `secrets` are the branch's to choose, so the called workflow takes none that decides what it records.
+
 The broker needs its result-workflow entry, the existing airlock proxy and certificate configuration, and a profile in its profiles file (`BROKER_PROFILES_FILE`) whose proxy block binds the actual Dispatch host and allows the results write:
 
 ```json
@@ -146,9 +209,9 @@ A failure to prove the job, trade its token or obtain the required scope runs no
 
 ## Stored statement and scope
 
-`stored.attestation` is a bare, unsigned in-toto Statement v1 (`https://in-toto.io/Statement/v1`) with predicate type `https://github.com/cybermonklabs/legion/attestations/spec-check-result/v1` (`spec_results.go` in `packages/envoy/internal/dispatch/api`). The statement is the immutable result row in a standard envelope, not a claim of cryptographic signing. A later DSSE envelope would have to sign exactly this stored statement.
+`stored.attestation` is a bare, unsigned in-toto Statement v1 (`https://in-toto.io/Statement/v1`) with predicate type `https://github.com/cybermonklabs/legion/attestations/spec-check-result/v1` (`specresults.go` in `packages/envoy/internal/dispatch/specresults`). The statement is the immutable result row in a standard envelope, not a claim of cryptographic signing. A later DSSE envelope would have to sign exactly this stored statement.
 
-Dispatch derives the subject SHA, project, workflow, job, check run and run attempt from what GitHub and the broker authenticated. A request cannot substitute another commit or job. The recorder is the authenticated workflow run and session, **not** the person named in the broker's configuration; that person did not run the job and is not attributed as its recorder. Each accepted invocation appends a result. Retries of the same keyed write do not append it twice.
+Dispatch derives the subject SHA, project, workflow, job, check run and run attempt from what GitHub and the broker authenticated. A request cannot substitute another commit or job. The recorder is the authenticated workflow run and session, **not** the person named in the broker's configuration; that person did not run the job and is not attributed as its recorder. A result Dispatch wrote from its own read of a run (above) names that read as its recorder instead: the session `dispatch:ci-results-read`, the principal of the run's workflow, and `recorder.read`, the run's `repository`, its `run_id` and the `attempt` read, which no result of the command carries. Each accepted invocation appends a result. Retries of the same keyed write do not append it twice.
 
 A results-only credential reaches no other Dispatch route. A normal session can read the stored results, but cannot write one.
 

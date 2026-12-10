@@ -28,23 +28,14 @@ func seedRuleSuspendedOwner(t *testing.T, pool *pgxpool.Pool, project string, is
 	}
 }
 
-// The boot's resume by rule marks its one row for the issue's admission slot where the phase it
-// resumes holds one, and writes it unmarked where that phase holds none (StartOrOwe, over
-// record.PhaseKeepsSlot).
+// The boot's resume by rule marks its one start row for a slot when StartOrOwe finds the issue
+// needs a slot in the phase it resumes (record.SlotRule.KeepsSlotAt). In accepting, retro and
+// merging, that requires a live binding. The merger in this fixture has no live binding, so
+// its start is unmarked and runnable as soon as the boot writes it. The other issue needs a
+// slot but holds none. Its start waits for the slot rather than putting a worker to work on
+// an issue admission has not admitted.
 //
-// A start is one row since INFRA-1573, and that row carries the worker's task, so the mark now
-// decides when the worker comes back. A started issue holds a slot while it stands in a phase
-// that keeps one (record.KeepsSlot), except while it waits on another issue (blockers.waitsOf),
-// and accepting, retro and merging keep none, so the resume of a worker in one of those phases
-// waits for nothing: the row is runnable the moment the boot writes it, and the merger is
-// reached. What the mark buys is the other issue: one at work whose tree runs but which holds no
-// slot — a member of a re-admitted tree still waiting in the line while the cap is full — whose
-// row waits for the slot instead of putting a worker to work on an issue admission has not
-// admitted, and runs when the slot comes.
-//
-// The worker read here that runs on no slot is the merger of an issue standing in merging: its
-// own merge is what ends the phase, and it works it on no row of the cap's, since merging keeps
-// none.
+// The unbound merger can work without a slot. Its own merge ends the phase.
 //
 // The two issues differ in their phase and in the mark their resume carries: each is a root of
 // its own running tree whose phase owner the daemon's rule suspended.
@@ -56,19 +47,18 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 		t.Fatal(err)
 	}
 	const unslotted, merging = "LEGION-208", "LEGION-209"
-	seedIssue(t, pool, record.Issue{Key: unslotted, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: unslotted, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: unslotted, Project: "LEGION", Title: "waiting for a slot", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", Rank: "U"})
+		Status: "in_progress", Rank: "U"}, phase.Implementing)
 	seedTreeLifecycle(t, pool, unslotted)
-	seedIssue(t, pool, record.Issue{Key: merging, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: merging, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: merging, Project: "LEGION", Title: "merging its reviewed head", Phase: phase.Merging, Generation: 1,
-		Status: "retro", Rank: "V"})
+		Status: "retro", Rank: "V"}, phase.Merging)
 	seedRuleSuspendedOwner(t, pool, project, unslotted, claim.RoleImplementer)
 	seedRuleSuspendedOwner(t, pool, project, merging, claim.RoleMerger)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	now := engine.now()
-	// The issue in merging holds no row: merging keeps none (record.KeepsSlot), so the lifecycle
-	// of its tree is opened on its own rather than by a slot of the cap's.
+	// The merging issue has no live binding. Open its tree's lifecycle without seeding a slot.
 	seedTreeLifecycle(t, pool, merging)
 
 	if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
@@ -80,7 +70,7 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 		t.Fatalf("the start rows of %s = %+v, want one row for its merger carrying its resume task", merging, slotted)
 	}
 	if slotted[0].needsSlot || !slotted[0].claimable {
-		t.Fatalf("the boot's resume of %s = %+v, want it marked for no admission slot and runnable at once: the issue stands in merging, which keeps no row a marked start could wait on",
+		t.Fatalf("the boot's resume of %s = %+v, want it marked for no admission slot and runnable at once: the merging issue has no live binding",
 			merging, slotted[0])
 	}
 
@@ -106,12 +96,13 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 }
 
 // The boot's resume by rule leaves a root's architect alone, at admitted as in accepting, though
-// phase.RoleFor answers the architect for both (dispatch://INFRA-2614, R2). The architect's claim
+// the architect works both: admitted is its own, and accepting is the owner's acceptance, the step
+// its claim works (record.PlaceRole; dispatch://INFRA-2614, R2). The architect's claim
 // is started with its tree by admission and sent the work of its entry by admission's sweep, so
 // the phase owners the boot reads (suspendedPhaseOwners) name no architect, and the boot writes
 // no start for one whatever source suspended its claim. The control is a phase worker of a
 // running tree, which the same boot resumes.
-func TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
+func TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	project, err := claim.ProjectToken("LEGION")
@@ -128,9 +119,9 @@ func TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting(t *
 		{accepting, phase.Accepting, claim.RoleArchitect},
 		{working, phase.Implementing, claim.RoleImplementer},
 	} {
-		seedIssue(t, pool, record.Issue{Key: seeded.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		seedAt(t, pool, record.Issue{Key: seeded.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: seeded.key, Project: "LEGION", Title: "a root in " + string(seeded.stand), Phase: seeded.stand, Generation: 1,
-			Status: "in_progress", Rank: seeded.key})
+			Status: "in_progress", Rank: seeded.key}, seeded.stand)
 		seedTreeLifecycle(t, pool, seeded.key)
 		seedRuleSuspendedOwner(t, pool, project, seeded.key, seeded.role)
 	}

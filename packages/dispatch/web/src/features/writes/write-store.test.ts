@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
@@ -1630,7 +1630,8 @@ test("a write lands within 2 s of the network returning, and KEY_IN_FLIGHT honou
 });
 
 // A write Dispatch never answers is asked again after 1 s, 2 s, 4 s, 8 s and 16 s, and never more
-// than 30 s apart after that, however long the outage lasts.
+// than 30 s apart after that, however long the outage lasts. Failures that leave the visible
+// retry state unchanged leave its snapshot alone too.
 test("the backoff doubles from 1 s and is capped at 30 s", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
@@ -1640,7 +1641,13 @@ test("the backoff doubles from 1 s and is capped at 30 s", async () => {
       times.push(Date.now() - start);
       return Promise.reject(dropped());
     }).catch(() => {});
-    await tick(1_000 + 2_000 + 4_000 + 8_000 + 16_000 + 30_000 + 30_000 + 500);
+    await tick(0);
+    const retrying = row(writes);
+    expect(retrying?.retried).toBe(true);
+    await tick(1_000);
+    expect(times).toHaveLength(2);
+    expect(row(writes)).toBe(retrying);
+    await tick(2_000 + 4_000 + 8_000 + 16_000 + 30_000 + 30_000 + 500);
     const gaps = times.slice(1).map((at, index) => at - (times[index] ?? 0));
     // Each gap is read at the 100 ms the clock moves by.
     expect(gaps.map((gap) => Math.round(gap / 1_000))).toEqual([1, 2, 4, 8, 16, 30, 30]);
@@ -2338,6 +2345,65 @@ const claimedWrite = defineWriteKind<{ readonly text: string }>({
     surface.undone += 1;
   },
 });
+
+// The surface of the press may hold an ordinary refusal; it need not be a conflict.
+test.each(["unclaims it", "settles it", "reloads"] as const)(
+  "the store keeps a held refusal until the surface %s",
+  async (action) => {
+    await onFakeClock(async () => {
+      const { tab, writes } = storeOf();
+      const send = spyOn(api, "send").mockRejectedValue(verdict);
+      try {
+        const outcome = writes.run({
+          detail: null,
+          inline: () => "claim",
+          kind: plainWrite,
+          label: "CORE-1 set to done",
+          presentation: "indicator",
+          request: patch,
+        });
+        expect(await outcome.catch((error: unknown) => error)).toBe(verdict);
+        const refused = row(writes);
+        expect(refused).toMatchObject({ claimed: true, refusal: verdict, status: "refused" });
+        if (refused === undefined) throw new Error("The store did not keep the held refusal.");
+        const { id, key, label } = refused;
+        expect(tab.kept(key)).toMatchObject({ state: { status: "refused" } });
+
+        if (action === "unclaims it") {
+          writes.unclaim(id);
+          expect(row(writes)).toMatchObject({ claimed: false, id, label, status: "refused" });
+          writes.retry(id);
+          await settle();
+          expect(send).toHaveBeenCalledTimes(2);
+          expect(row(writes)).toMatchObject({
+            claimed: false,
+            id,
+            refusal: verdict,
+            status: "refused",
+          });
+        } else if (action === "settles it") {
+          expect(writes.settle(id)).toBe(true);
+          expect(writes.rows()).toEqual([]);
+          expect(tab.kept(key)).toBeUndefined();
+        } else {
+          const after = new Writes(signedIn(), tab.page(), memoryFiles());
+          after.resume("alice");
+          expect(row(after)).toMatchObject({
+            claimed: false,
+            key,
+            label,
+            refusal: { message: verdict.message },
+            status: "refused",
+          });
+          expect(send).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        send.mockRestore();
+        tab.close();
+      }
+    });
+  }
+);
 
 /** Dispatch's refusal of a write over a text another person has since replaced: the same body is
  *  refused the same way every time it is sent. */

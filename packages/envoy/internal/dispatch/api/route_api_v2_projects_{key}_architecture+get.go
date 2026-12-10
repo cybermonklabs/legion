@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/architecture", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/projects/{key}/architecture"),
 		Description: "A project's component tree with the work attached: " +
 			"its sources' sync bookkeeping, each component with its source repository, " +
 			"per-component counts and issue rows, the issues outside the model - unassigned or declared not " +

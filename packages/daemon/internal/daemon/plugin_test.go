@@ -729,7 +729,7 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	sup.deps.PluginContract = 24
 	sup.deps.PluginRelaunchable = true
 	sup.deps.Limits.LaunchFailures = 2
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	// The terminal hook carries the deployment's limits into the fact, as the boot's attach does
 	// (workflowRuntime.attach), so the notice below names each count against its own limit.

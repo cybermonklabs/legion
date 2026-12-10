@@ -17,65 +17,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimSecrets writes what a tmux launch leaves under the secrets directory for token: the boot
-// token file, the file of each secret every launch carries (launchSecretVariables, written as
-// runtime/tmux's secretFiles writes them), and the gh directory with its two files.
-func claimSecrets(t *testing.T, stateDir string, token claim.Token) {
+// launchFiles writes what a tmux launch leaves under the secrets directory for token: the boot
+// token's file, the file of its Envoy bearer, and the gh directory with its two files.
+func launchFiles(t *testing.T, stateDir string, token claim.Token) {
 	t.Helper()
-	writeFile(t, runtime.SecretFilePath(stateDir, string(token)))
-	for _, variable := range launchSecretVariables {
-		writeFile(t, runtime.SecretFilePath(stateDir, string(token)+"-"+strings.ToLower(variable)))
+	for _, name := range []string{string(token), string(token) + "-envoy_token"} {
+		writeFile(t, runtime.SecretFilePath(stateDir, name))
 	}
 	for _, name := range []string{ghconfig.HostsFile, ghconfig.ConfigFile} {
 		writeFile(t, filepath.Join(runtime.GHConfigDir(stateDir, token), name))
-	}
-}
-
-// claimFiles are the names claimSecrets leaves for token, sorted.
-func claimFiles(token claim.Token) []string {
-	names := []string{string(token), string(token) + "-gh"}
-	for _, variable := range launchSecretVariables {
-		names = append(names, string(token)+"-"+strings.ToLower(variable))
-	}
-	slices.Sort(names)
-	return names
-}
-
-// An agent's name may hold a "-" of its own, so one claim's token can begin another's: the agent
-// code's `…-code` begins the agent code-checker's `…-code-checker`. A claim's files are the names
-// its launch writes and no others, so the end of `…-code` removes every file of its own — its boot
-// token, each launch secret and its gh directory — and none of the running `…-code-checker`'s:
-// neither its own files, nor a file of a secret whose name holds no "_" (`…-code-checker-token`),
-// which no rule about how secrets are named could tell from a file of `…-code`'s.
-func TestTheEndOfAClaimLeavesTheFilesOfAClaimWhoseTokenItsOwnBegins(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	project, _ := claim.ProjectToken("omp")
-	code, err := claim.AgentToken(project, "LEGION-1", "code")
-	if err != nil {
-		t.Fatal(err)
-	}
-	checker, err := claim.AgentToken(project, "LEGION-1", "code-checker")
-	if err != nil {
-		t.Fatal(err)
-	}
-	claimSecrets(t, stateDir, code)
-	claimSecrets(t, stateDir, checker)
-	writeFile(t, runtime.SecretFilePath(stateDir, string(checker)+"-token"))
-
-	store := pruningStore{dir: runtime.SecretsDir(stateDir), log: quietLogger()}
-	store.written(supervise.Claim{Token: code})
-
-	want := append(claimFiles(checker), string(checker)+"-token")
-	slices.Sort(want)
-	got := secretEntries(t, stateDir)
-	if !slices.Equal(got, want) {
-		t.Fatalf("after the end of %s the secrets directory holds %v, want %v: the files of the running %s and none of %s's", code, got, want, checker, code)
-	}
-	for _, name := range claimFiles(code) {
-		if slices.Contains(got, name) {
-			t.Errorf("the ended claim's %s is still there", name)
-		}
 	}
 }
 
@@ -95,26 +45,25 @@ func secretEntries(t *testing.T, stateDir string) []string {
 }
 
 // A claim's gh directory (runtime.GHConfigDir) is one of its secret files: it goes, whole, when the
-// claim is written with no process, with the boot token and grant files — while the daemon's own
-// provider-env directory and another claim's gh directory, which no write of this claim names,
-// stay. The provider-env directory is the one subdirectory that is nobody's claim's, and a prune
-// must never take it.
+// claim is written with no process, with the boot token's and the Envoy bearer's files — while the
+// daemon's own provider-env directory and another claim's gh directory, which no write of this
+// claim names, stay. The provider-env directory is the one subdirectory that is nobody's claim's,
+// and a prune must never take it.
 func TestTheClaimPruneTakesTheGhDirectoryOfAClaimWrittenWithNoProcess(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	project, _ := claim.ProjectToken("omp")
 	ended, _ := claim.NewToken(project, "LEGION-1", claim.RoleTester)
 	live, _ := claim.NewToken(project, "LEGION-2", claim.RoleImplementer)
-	claimSecrets(t, stateDir, ended)
-	claimSecrets(t, stateDir, live)
+	launchFiles(t, stateDir, ended)
+	launchFiles(t, stateDir, live)
 	writeFile(t, filepath.Join(config.ProviderEnvDir(stateDir), "ANTHROPIC_API_KEY"))
 	writeFile(t, runtime.SecretFilePath(stateDir, runtime.DispatchTokenFileName))
 
 	store := pruningStore{dir: runtime.SecretsDir(stateDir), log: quietLogger()}
 	store.written(supervise.Claim{Token: ended})
 
-	want := append([]string{runtime.DispatchTokenFileName, "provider-env"}, claimFiles(live)...)
-	slices.Sort(want)
+	want := []string{runtime.DispatchTokenFileName, string(live), string(live) + "-envoy_token", string(live) + "-gh", "provider-env"}
 	if got := secretEntries(t, stateDir); !slices.Equal(got, want) {
 		t.Fatalf("after the claim's write the secrets directory holds %v, want %v", got, want)
 	}
@@ -163,7 +112,7 @@ func TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles(t *testing.T) {
 	stateDir := t.TempDir()
 	project, _ := claim.ProjectToken("omp")
 	ended, _ := claim.NewToken(project, "LEGION-1", claim.RoleTester)
-	claimSecrets(t, stateDir, ended)
+	launchFiles(t, stateDir, ended)
 	held := secretEntries(t, stateDir)
 	ctx := context.Background()
 
@@ -195,7 +144,7 @@ func TestBootsPruneTakesTheGhDirectoriesOfClaimsWithNoProcess(t *testing.T) {
 	suspended, _ := claim.NewToken(project, "LEGION-3", claim.RoleArchitect)
 	live, _ := claim.NewToken(project, "LEGION-2", claim.RoleImplementer)
 	for _, token := range []claim.Token{crashed, suspended, live} {
-		claimSecrets(t, stateDir, token)
+		launchFiles(t, stateDir, token)
 	}
 	writeFile(t, filepath.Join(config.ProviderEnvDir(stateDir), "ANTHROPIC_API_KEY"))
 	writeFile(t, runtime.SecretFilePath(stateDir, runtime.DispatchTokenFileName))
@@ -207,8 +156,7 @@ func TestBootsPruneTakesTheGhDirectoriesOfClaimsWithNoProcess(t *testing.T) {
 		}},
 	}, quietLogger())
 
-	want := append([]string{runtime.DispatchTokenFileName, "provider-env"}, claimFiles(live)...)
-	slices.Sort(want)
+	want := []string{runtime.DispatchTokenFileName, string(live), string(live) + "-envoy_token", string(live) + "-gh", "provider-env"}
 	if got := secretEntries(t, stateDir); !slices.Equal(got, want) {
 		t.Fatalf("after boot's prune the secrets directory holds %v, want %v", got, want)
 	}
@@ -268,7 +216,7 @@ func TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt(t *testing.T) {
 			stateDir := tc.stateDir(t)
 			project, _ := claim.ProjectToken("omp")
 			ended, _ := claim.NewToken(project, "LEGION-1", claim.RoleTester)
-			claimSecrets(t, stateDir, ended)
+			launchFiles(t, stateDir, ended)
 			gh := runtime.GHConfigDir(stateDir, ended)
 			if err := os.Symlink(outside, filepath.Join(gh, "outside")); err != nil {
 				t.Fatal(err)
@@ -307,5 +255,121 @@ func TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt(t *testing.T) {
 				t.Errorf("the prune logged %q, want the gh directory's removal refused (permission denied)", logged.String())
 			}
 		})
+	}
+}
+
+// launchWrites writes, through the writers a launch calls, each file a tmux launch of token leaves
+// under the secrets directory of stateDir: the boot token's file and the file of each launch
+// secret, named for it lowercased (launchSecretNames of a deployment that names all three), the
+// system prompt (runtime.WriteSystemPrompt), the copy of the prompt of a role of a plan
+// (writePlanRolePrompt) and the gh directory with its two files. It answers what each file it wrote
+// holds, by path. It writes no file whose path, or whose directory's path, an entry already takes:
+// the boot token's file of a claim whose token ends in `-gh` takes the path of the gh directory of
+// the token before it.
+func launchWrites(t *testing.T, stateDir string, token claim.Token) map[string]string {
+	t.Helper()
+	text := "the work of " + string(token)
+	writers := map[string]func() (string, error){
+		runtime.ClaimFile(token, runtime.SystemPromptFile): func() (string, error) { return runtime.WriteSystemPrompt(stateDir, string(token), text) },
+		planRolePromptName(token):                          func() (string, error) { return writePlanRolePrompt(stateDir, token, text) },
+	}
+	deployment := config.Config{EnvoyTokenFile: "/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/run/legion/NATS_NKEY_SEED",
+		PrivateNameRulesFile: "/etc/legion/private-names.toml", PrivateNameRulesNamedBy: "private_name_rules_file"}
+	files := []string{string(token)}
+	for _, secret := range launchSecretNames(deployment, lookup(nil)) {
+		files = append(files, runtime.ClaimFile(token, strings.ToLower(secret)))
+	}
+	for _, name := range files {
+		writers[name] = func() (string, error) { return runtime.WriteSecretFile(stateDir, name, name, text) }
+	}
+	wrote := map[string]string{}
+	keep := func(path string) {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrote[path] = string(body)
+	}
+	for name, write := range writers {
+		if _, err := os.Lstat(runtime.SecretFilePath(stateDir, name)); err == nil {
+			continue
+		}
+		path, err := write()
+		if err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		keep(path)
+	}
+	gh := runtime.GHConfigDir(stateDir, token)
+	if info, err := os.Lstat(gh); err == nil && !info.IsDir() {
+		return wrote
+	}
+	for _, name := range []string{ghconfig.HostsFile, ghconfig.ConfigFile} {
+		path := filepath.Join(gh, name)
+		writeFile(t, path)
+		keep(path)
+	}
+	return wrote
+}
+
+// A claim owns the names a launch writes for its token, each whole (runtime.ClaimOwns), so a prune
+// of one claim leaves every file of a claim whose token extends its own with a "-": a role of an
+// owner's plan that extends Legion's reviewer, a second agent of the implementer, a role whose name
+// ends in `-gh`, whose boot token's file bears the name of the reviewer's gh directory, and a claim
+// of an issue of the Dispatch project CONTROLLER beside the project controller. Each pair is pruned
+// both ways, by the prune of a claim written with no process and by boot's prune with the other
+// claim's process alive: the pruned claim's files go, and the other's stay as they were. A prune
+// that took every name of a token followed by "-" would take the longer token's files with the
+// shorter's, and boot's would keep a dead longer token's files for the shorter's live process.
+func TestThePruneOfAClaimLeavesEveryFileOfAClaimWhoseTokenExtendsItsOwn(t *testing.T) {
+	t.Parallel()
+	project, _ := claim.ProjectToken("omp")
+	agent := func(issue string, name claim.Agent) claim.Token {
+		token, err := claim.AgentToken(project, issue, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	for _, pair := range []struct {
+		name        string
+		short, long claim.Token
+	}{
+		{"a role of a plan that extends the reviewer", agent("LEGION-43", "reviewer"), agent("LEGION-43", "reviewer-security")},
+		{"a second agent of the implementer", agent("LEGION-43", "implementer"), agent("LEGION-43", "implementer-2")},
+		{"a role whose name ends in -gh", agent("LEGION-43", "reviewer"), agent("LEGION-43", "reviewer-gh")},
+		{"an issue of the project CONTROLLER", claim.ControllerToken(project), agent("CONTROLLER-1", "reviewer")},
+	} {
+		for _, way := range []struct{ ended, live claim.Token }{{pair.short, pair.long}, {pair.long, pair.short}} {
+			for _, prune := range []struct {
+				name string
+				run  func(dir string)
+			}{
+				{"the claim's prune", func(dir string) {
+					pruningStore{dir: dir, log: quietLogger()}.written(supervise.Claim{Token: way.ended})
+				}},
+				{"boot's prune", func(dir string) {
+					pruneAllBut(dir, []supervise.Claim{{Token: way.ended}, {Token: way.live, Locator: pluginTestLocator(way.live)}}, quietLogger())
+				}},
+			} {
+				t.Run(pair.name+", "+prune.name+" of "+string(way.ended), func(t *testing.T) {
+					t.Parallel()
+					stateDir := t.TempDir()
+					live := launchWrites(t, stateDir, way.live)
+					ended := launchWrites(t, stateDir, way.ended)
+					prune.run(runtime.SecretsDir(stateDir))
+					for path, want := range live {
+						if got, err := os.ReadFile(path); err != nil || string(got) != want {
+							t.Errorf("the live %s's file %s holds %q (%v), want %q", way.live, path, got, err, want)
+						}
+					}
+					for path := range ended {
+						if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+							t.Errorf("the pruned %s's file %s is still there (%v)", way.ended, path, err)
+						}
+					}
+				})
+			}
+		}
 	}
 }

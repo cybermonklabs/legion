@@ -5,20 +5,22 @@
 
 prints on its standard output, one line each and nothing else, what the leg's `go test` is to be
 given: the packages .github/go-legs.yaml lists for leg <leg> of job <job> under <module> (a
-directory of the repository, `packages/daemon`), each as `./<directory>/`, in the file's order,
+directory of the repository, `packages/envoy`), each as `./<directory>/`, in the file's order,
 which is the order go test starts them in; or, for a leg that runs a group of one package's tests,
 that group's `-run=^(<name>|…)$` and then the package. <legs> is how many legs the job's matrix
 runs, `${{ strategy.job-total }}`; the build flags are the leg's own `go test`'s (`-race`), under
 which a split package's tests are listed, so the listing is the build the run then reuses. A leg's
 go test step pipes what this prints to xargs:
 
-    python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs go test …
+    python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs go test …
 
-The rules the legs and the groups keep, and what is refused as an error and what passes with a
-warning, are in .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs and
-#why-internaldaemons-tests-run-in-three-legs. In short: every package of the module in exactly one
-place of the file, every top-level test of a split package in exactly one group, and a leg that
-runs a group runs that package alone. A module's `twice` names, each with why, the packages two
+The native package-placement rules, errors and warnings are in
+.github/ci-notes/ci-job-envoy-go.md#how-the-native-package-assignments-are-validated.
+The split-test rules are in
+.github/ci-notes/ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated.
+In short: every package of the module is in exactly one place of the file.
+Every top-level test of a split package is in exactly one group, and a leg that runs a group runs that package alone.
+A module's `twice` names, each with why, the packages two
 jobs each run once in a mode of its own, a plain leg and a race leg: such a package is in the legs
 of exactly two jobs, once in each (in one leg, or split by groups across legs of that job), and is
 refused anywhere else (.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs). Every module's
@@ -81,9 +83,6 @@ PATTERN_LIMIT = 100_000
 
 
 class Place:
-    """One place .github/go-legs.yaml names a package: a leg of a job, with the group of that
-    package's tests the leg runs where it runs a group, or `elsewhere` with the job that runs it
-    outside the legs."""
 
     def __init__(self, package: str, job: str, leg=None, group=None, runner=None):
         self.package, self.job, self.leg, self.group, self.runner = package, job, leg, group, runner
@@ -107,9 +106,6 @@ def module_entry(module: str, path: Path) -> dict:
 
 
 def item(listed) -> tuple:
-    """A leg's entry as (package, group): `- <package>` is (package, None), the whole package, and
-    `- <package>: <group>` is (package, group), the group of its tests that leg runs. An entry of
-    neither shape is (None, None), which places() reports once."""
     if isinstance(listed, str):
         return listed, None
     if isinstance(listed, dict) and len(listed) == 1:
@@ -120,8 +116,6 @@ def item(listed) -> tuple:
 
 
 def job_packages(legs: dict) -> list:
-    """Each package a job's legs run, once, in the file's order: a package several legs run a
-    group of the tests of is one package, which those legs together run once."""
     found = []
     for packages in (legs or {}).values():
         for listed in packages or []:
@@ -136,8 +130,6 @@ def groups_path(module: str, package: str) -> str:
 
 
 def read_groups(module: str, package: str) -> dict:
-    """A split package's groups file, each group number to its test names. LookupError when the
-    file is missing or is not that shape."""
     path = groups_path(module, package)
     try:
         document = yaml.safe_load((ROOT / path).read_text())
@@ -152,8 +144,6 @@ def read_groups(module: str, package: str) -> dict:
 
 
 def places(entry: dict) -> tuple:
-    """Every Place the entry names, and the entries of no shape `item` reads, each as
-    (job, leg, the entry as written)."""
     named, malformed = [], []
     for job, legs in entry.items():
         if job in (TWICE, UNLISTED):
@@ -172,9 +162,6 @@ def places(entry: dict) -> tuple:
 
 
 def once(expected: list, where: dict) -> tuple:
-    """What keeps `where` from holding each of `expected` exactly once: (missing, twice, unknown)
-    - the expected names no key holds, those a key holds more than once, and the keys that are not
-    expected. `where` maps a name to the places that hold it."""
     held = set(expected)
     missing = [name for name in expected if not where.get(name)]
     twice = [name for name in expected if len(where.get(name, [])) > 1]
@@ -183,14 +170,10 @@ def once(expected: list, where: dict) -> tuple:
 
 
 def package_argument(package: str) -> str:
-    """A package as a go command names it, from the module's root."""
     return "./" if package == "." else f"./{package}/"
 
 
 def split_problems(module: str, package: str, held: list, legs_path: str) -> list:
-    """What keeps a package named in several places from being one package split by test across
-    legs of one job: each place a group of it, the places all in one job, and each group in one
-    leg."""
     shown = ", ".join(place.shown() for place in held)
     if any(place.group is None for place in held) or len({place.job for place in held}) > 1:
         return [f"{module}/{package} is in {len(held)} places of {legs_path} ({shown}), so it would run in each: "
@@ -205,8 +188,6 @@ def split_problems(module: str, package: str, held: list, legs_path: str) -> lis
 
 
 def twice_problems(module: str, package: str, held: list, legs_path: str) -> list:
-    """What keeps a package `twice` names from running once in the legs of each of two jobs: in
-    one leg of each, or in one and split by groups across legs of the other (split_problems)."""
     by_job = {}
     for place in held:
         by_job.setdefault(place.job, []).append(place)
@@ -229,19 +210,14 @@ def leg_numbers(legs: dict) -> list:
 
 
 def leg_key(legs: dict, leg: str):
-    """The key the file gives a job's leg `leg` (the matrix's number, as text), or None."""
     return next((number for number in leg_numbers(legs) if str(number) == leg), None)
 
 
 def last_leg(legs: dict):
-    """The key of a job's last leg, the highest number the file gives it, so `legs[last_leg(legs)]`
-    is that leg's list."""
     return leg_numbers(legs)[-1]
 
 
 def unlisted(entry: dict, packages: list) -> list:
-    """The packages of `packages` no place of the entry names and `twice` does not name, in go
-    list's order: the last leg of the job the entry's `unlisted` names runs them."""
     held = {place.package for place in places(entry)[0]} | set(entry.get(TWICE) or {})
     return [package for package in packages if package not in held]
 
@@ -270,12 +246,6 @@ def unlisted_problems(entry: dict, legs_path: str) -> list:
 
 
 def problems(module: str, entry: dict, packages: list, legs_path: str = LEGS) -> list:
-    """What keeps the entry from running each of `packages` (directories under the module) in
-    exactly one place: a package in two (unless the two are groups of its tests, split_problems,
-    or legs of two jobs `twice` names it for, twice_problems), a place, or a `twice` entry, that
-    names no package, an `unlisted` that names no leg that can run a package no place names
-    (unlisted_problems; the leg runs such a package, with a warning), and an entry of no shape
-    this script reads."""
     named, malformed = places(entry)
     found = [f"{legs_path} gives job {job} leg {leg} the entry {written!r}, which is neither "
              f"`- <package>` nor `- <package>: <group>`: write it as one of the two"
@@ -391,7 +361,7 @@ def group_problems(module: str, package: str, groups: dict, tests: list) -> tupl
                for group, names in sorted(running.items()) if not names]
     warnings += [f"{name} is a test of {module}/{package} (`go test -list .`) that no group of {path} names, so "
                  f"group {placed(name, list(groups))} runs it, in this leg and in every other: add it to a group "
-                 f"to choose where, or rebalance the file with .github/scripts/go_legs_groups.py"
+                 f"to choose where, or rebalance the file with go_legs_groups.py, beside this script"
                  for name in missing]
     warnings += [f"group {', '.join(map(str, where[name]))} of {path} names {name}, which `go test -list .` does "
                  f"not print as a test of {module}/{package}, so it runs nothing: take it out, or follow the test "
@@ -405,9 +375,6 @@ def group_problems(module: str, package: str, groups: dict, tests: list) -> tupl
 
 
 def leg_problems(job: str, legs: dict, launched: int, legs_path: str = LEGS) -> list:
-    """What keeps a job's legs in the file from being the legs its matrix runs, 1 to `launched`,
-    each listing at least one package, and a leg that runs a group of a package's tests from
-    running anything else."""
     found = []
     numbers = [str(number) for number in leg_numbers(legs)]
     if numbers != [str(number) for number in range(1, launched + 1)]:
@@ -427,15 +394,11 @@ def leg_problems(job: str, legs: dict, launched: int, legs_path: str = LEGS) -> 
 
 
 def say(problems: list, kind: str, path: str) -> None:
-    """Each problem as a GitHub annotation of its kind on the file it is about."""
     for problem in problems:
         print(f"::{kind} file={path}::{problem}", file=sys.stderr)
 
 
 def run_group(module: str, job: str, leg: str, package: str, group: int, by_legs: list, flags: list) -> int:
-    """A leg that runs one group of a package's tests: its -run and its package, once the file's
-    groups are the groups the job's legs run (`by_legs`) and the groups and the package's own
-    listing agree on which test runs where."""
     path = groups_path(module, package)
     try:
         groups = read_groups(module, package)

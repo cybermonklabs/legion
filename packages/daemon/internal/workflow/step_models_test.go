@@ -148,8 +148,8 @@ func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
 		pool := migratedPool(t)
 		openTree(t, pool)
 		parent := "LEGION-208"
-		seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-			Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1})
+		seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+			Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1}, phase.Reviewing)
 		seedPR(t, pool, record.PullRequest{Issue: "LEGION-209", Repo: "acme/other", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head",
 			HeadUpdatedAt: time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC), Failing: []string{}, Generation: 1, State: record.PullRequestOpen})
 		engine := testEngine(config.DesignGateRootIssues, nil)

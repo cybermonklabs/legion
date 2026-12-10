@@ -79,14 +79,15 @@ func readBudgetFor(memoryLimit int64) int64 {
 // on the service's clock (Deps.Clock), so a test drives it with a fake.
 var coldReadTimeout = 60 * time.Second
 
-// documentRead is everything the four reads of a document no room holds answer (Text,
-// TextWithToken, TextWithBlocks and BlockPath), rendered from one tree of one stored state, the
-// state stamp names. Nothing writes it once it is built: a read hands out its strings, a copy of
-// its blocks (a caller writes References into its slice) and a copy of a path's entries. A table
-// block's DescendantIDs and Table, and a path's table position (its Row, Column, Header and Cells),
-// are handed out as they are, shared with every later read of the same stored head, so no caller
-// may write through them; none does, and copying them would cost every hit an allocation for a
-// table's size.
+// documentRead is the rendering, tokens, blocks and paths of one document tree. A cold entry
+// belongs to the stored state its stamp names; a resident entry belongs to a room's fragment
+// generation. Nothing writes the entry once built. Reads hand out its strings, a copy of its
+// blocks (a caller writes References into its slice) and a copy of a path's entries. Table
+// metadata is shared with later reads of the same entry and must not be written through.
+//
+// tree is the tree the entry was rendered from, kept only for a document holding an ask block
+// (TextWithAsks). It is shared too: the attributes are taken off a copy of the path to each
+// block that holds one (withoutAskServerAttributes).
 type documentRead struct {
 	artifactID string
 	stamp      DocumentStamp
@@ -94,6 +95,7 @@ type documentRead struct {
 	token      string
 	blocks     []model.ArtifactBlock
 	paths      map[string]pmdoc.BlockPath
+	tree       *pmdoc.Node
 	weight     int64
 }
 
@@ -184,7 +186,7 @@ const (
 // is counted where each part of the rendering holds it - a block, a path's key, a table's list of
 // the blocks it holds - but not again on the path entries that name it. Storage that paths share
 // is counted once however many share it (tablePositionsWeight), and so is a table block's rows
-// (blockTableWeight).
+// (blockTableWeight). A kept tree is counted whole (treeWeight).
 func (read *documentRead) measure() int64 {
 	weight := readEntryOverhead + int64(len(read.artifactID)+len(read.stamp.Row)+len(read.markdown)+len(read.token))
 	weight += int64(cap(read.blocks)) * int64(unsafe.Sizeof(model.ArtifactBlock{}))
@@ -208,7 +210,32 @@ func (read *documentRead) measure() int64 {
 			positions[path.Table] = struct{}{}
 		}
 	}
-	return weight + tablePositionsWeight(positions)
+	return weight + tablePositionsWeight(positions) + treeWeight(read.tree)
+}
+
+// Overheads treeWeight counts besides attribute heaps: a node's struct, a mark's slot
+// and a child's slot.
+const (
+	treeNodeOverhead  = int64(unsafe.Sizeof(pmdoc.Node{}))
+	treeMarkOverhead  = int64(unsafe.Sizeof(pmdoc.Mark{}))
+	treeChildOverhead = int64(unsafe.Sizeof((*pmdoc.Node)(nil)))
+)
+
+// treeWeight estimates the retained heap of a tree. A nil tree holds none.
+func treeWeight(node *pmdoc.Node) int64 {
+	if node == nil {
+		return 0
+	}
+	weight := treeNodeOverhead + int64(len(node.Type)+len(node.Text)) + node.Attrs.HeapBytes()
+	weight += int64(cap(node.Marks)) * treeMarkOverhead
+	for _, mark := range node.Marks {
+		weight += int64(len(mark.Type)) + mark.Attrs.HeapBytes()
+	}
+	weight += int64(cap(node.Children)) * treeChildOverhead
+	for _, child := range node.Children {
+		weight += treeWeight(child)
+	}
+	return weight
 }
 
 // blockTableWeight is the bytes a table block's rows hold beside the strings they name: a cell's
@@ -263,28 +290,37 @@ func tablePositionsWeight(positions map[*pmdoc.TablePosition]struct{}) int64 {
 	return weight
 }
 
-// buildDocumentRead renders tree, the document as of stamp, into everything the four reads answer,
-// with one render, one placement walk, which lays each table out once for its paths and its rows,
-// and one token encoding for the document and its blocks, none of which validates the tree again:
-// its caller validated it once (pmdoc.ValidDocument). Its error is the one any of them gives when
-// it refuses the tree, a document outside the schema, as the read computing it from the tree
-// would: the placement walk's as it is, the descendants', a block token's or the rendering's
-// through documentSchemaError (renderedBlocks), and the document token's as nodeToken returns it,
-// after the rendering's.
+// buildDocumentRead makes the cold cache's entry, named by artifactID and the stored stamp,
+// and measures its weight. A refusal leaves the caller to answer from the tree.
 func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument) (*documentRead, error) {
+	read, err := assembleDocumentRead(tree, nil)
+	if err != nil {
+		return nil, err
+	}
+	read.artifactID, read.stamp = artifactID, stamp
+	read.weight = read.measure()
+	return read, nil
+}
+
+// assembleDocumentRead reads tree's placement once for all paths and table rows, then makes
+// the blocks and their tokens. rendered may supply the markdown and offsets of that exact
+// tree; otherwise this renders it. A refusal preserves each read's own error from the tree.
+func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *replicaRendering) (*documentRead, error) {
 	paths, rows, err := tree.BlockPathsAndTableRows()
 	if err != nil {
 		return nil, err
 	}
-	rendered, err := renderedBlocks(tree, rows)
+	content, err := assembleRenderedBlocks(tree, rows, rendered)
 	if err != nil {
 		return nil, err
 	}
-	if rendered.tokenErr != nil {
-		return nil, rendered.tokenErr
+	if content.tokenErr != nil {
+		return nil, content.tokenErr
 	}
-	read := &documentRead{artifactID: artifactID, stamp: stamp, markdown: rendered.markdown, token: rendered.token, blocks: rendered.blocks, paths: paths}
-	read.weight = read.measure()
+	read := &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths}
+	if pmdoc.HoldsAskBlock(tree.Node()) {
+		read.tree = tree.Node()
+	}
 	return read, nil
 }
 

@@ -8,11 +8,19 @@
  *  what only a browser against a server can say: that a write lands in the store and comes back
  *  after a reload, that a count moves with no reload at all, and that two pages agree about one
  *  relation.
+ *
+ *  @stack real every row reads what the server decides about a priority: the two faults are its own
+ *  queries over statuses and the `advances` tuples, a priority a child inherits is its walk down
+ *  the parent chain, each write is read back out of the store after a reload, the margin is the
+ *  history the server answers, the rail's count falls under an open page with no reload, and
+ *  another person's write of a priority reaches that open page as the server's event
  */
 import { readFileSync } from "node:fs";
 
 import { PRIORITY_ID_MAX } from "@legion/contracts";
+import { devices } from "@playwright/test";
 
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 
 import {
@@ -28,11 +36,13 @@ import {
   patchIssue,
   patchPriority,
 } from "./api";
-import { actionBar, placeCaretAtEnd } from "./editor";
+import { actionBar, expectParagraphReadings, placeCaretAtEnd, placeCaretIn } from "./editor";
+import { barAction, controlRow } from "./filters";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
 import { settledValue } from "./settled";
+import { expectControlSizes, readBar } from "./table-controls";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -131,6 +141,26 @@ const FIRST_DESCRIPTION =
 /** A description that nests emphasis 4,000 deep, 24,001 characters: the text #4835 measured at
  *  about 55 s of the browser's parser, which the server reads as its own characters. */
 const NESTED = `${"*a ".repeat(4_000)}b${" c*".repeat(4_000)}`;
+
+/** A description of the one markdown corpus (`pmdoc/testdata/corpus/`): the text `x`, a hard break
+ *  and the inline HTML `<i>a</i>` in its first paragraph, then a second paragraph of plain words. */
+const BREAK_BEFORE_HTML = fixture("hard-break-before-inline-html-then-a-paragraph");
+
+/** The text a paragraph of the editor draws on each side of its hard break's `<br>`, which the
+ *  commonmark preset's `hardbreakSchema` draws as `br[data-type="hardbreak"]`, or null where the
+ *  paragraph draws no hard break. ProseMirror's own nodes after an atom that ends a paragraph, an
+ *  `img` and a `br` of no type, hold no text. */
+function aroundBreak(paragraph: Locator): Promise<readonly string[] | null> {
+  return paragraph.evaluate((drawn) => {
+    const nodes = [...drawn.childNodes];
+    const at = nodes.findIndex(
+      (node) => node instanceof HTMLBRElement && node.dataset.type === "hardbreak"
+    );
+    if (at < 0) return null;
+    const text = (some: readonly ChildNode[]) => some.map((node) => node.textContent).join("");
+    return [text(nodes.slice(0, at)), text(nodes.slice(at + 1))];
+  });
+}
 
 async function seedPriorities(): Promise<Seeded> {
   await Promise.all([
@@ -1795,7 +1825,7 @@ test("at 1280 by 800 the priorities pages draw production's owners and descripti
     // The description, closed: its start, the paragraphs run together, in at most two lines
     // ending in '…' where it runs on - a clamp of two lines whose text holds more than it shows,
     // or a text cut and ended in '…' - with the reference read as its short name, the issue's key
-    // or its title, and never as its `dispatch://` address.
+    // alone, and never as its `dispatch://` address or with the issue's title.
     const summary = (await cellUnder(table, row, "Priority")).getByText(/^Start with/).first();
     await expect(summary).toBeVisible();
     const closed = await settledValue("the closed row's excerpt", () =>
@@ -1821,11 +1851,11 @@ test("at 1280 by 800 the priorities pages draw production's owners and descripti
     soft(
       {
         address: closed.text.includes("dispatch://"),
-        shortName:
-          closed.text.includes(seed.rollout) || closed.text.includes("Daemon rollout to the fleet"),
+        key: closed.text.includes(seed.rollout),
+        title: closed.text.includes("Daemon rollout to the fleet"),
       },
-      `a closed row reads the reference by its short name (${closed.text.slice(0, 80)})`
-    ).toEqual({ address: false, shortName: true });
+      `a closed row reads the reference by its short name, its key alone (${closed.text.slice(0, 80)})`
+    ).toEqual({ address: false, key: true, title: false });
     // Open, the row draws the whole of it: both paragraphs.
     await row.getByRole("button", { name: new RegExp(`^Open #4 ${long.title}$`) }).click();
     const opened = page.getByRole("textbox", { exact: true, name: "Description of #4" });
@@ -1871,14 +1901,10 @@ test("at 1280 by 800 the priorities pages draw production's owners and descripti
   }
 });
 
-// The New priority form, opened in the priorities table's control row, takes a line of its own
-// there rather than run the row past its width (`NewPriority`, `ControlRow`). At 700 and 720 px
-// wide the row is just over 40rem, the width from which its first line is one line, and that line
-// cannot hold the search box, New priority, the form, Columns and View; at 1280 by 800 it can.
-// At each size, with the form open, the row's scroll width is its client width, and Cancel, the
-// form's last control, stands inside the row's box.
+// The New priority form stands under the priorities table's control row (R8). At each size
+// neither scrolls sideways, and Cancel stays within the bar's horizontal edges.
 // SLOW(>=2s): two priorities written, and the page loaded and its form opened at three sizes.
-test("with the New priority form open the priorities control row scrolls nothing sideways at 700, 720 and 1280 px, and Cancel stands inside it", async ({
+test("with the New priority form below the priorities control row neither scrolls sideways at 700, 720 and 1280 px, and Cancel fits the same width", async ({
   browser,
 }) => {
   const first = await createPriority({ owner: "alice", title: "Ship the daemon everywhere" });
@@ -1890,16 +1916,21 @@ test("with the New priority form open the priorities control row scrolls nothing
     const cancel = page
       .locator('form[aria-label="New priority"]')
       .getByRole("button", { exact: true, name: "Cancel" });
-    // How far the control row Cancel stands in runs past its own width, and whether Cancel's box
-    // lies inside the row's, to within half a pixel of rounding.
+    // Check the form's new place, both scroll widths, and Cancel within half a pixel of the
+    // row's horizontal edges.
     const fit = () =>
       cancel.evaluate((button) => {
-        const row = button.closest('[data-control="control-row"]');
-        if (row === null) throw new Error("Cancel stands in no control row");
+        const form = button.closest("form");
+        const row = form?.previousElementSibling;
+        if (form === null || !row?.matches('[data-control="control-row"]')) {
+          throw new Error("The form does not stand immediately below the control row");
+        }
         const box = row.getBoundingClientRect();
         const own = button.getBoundingClientRect();
         return {
           cancelInside: own.left >= box.left - 0.5 && own.right <= box.right + 0.5,
+          formBelow: form.getBoundingClientRect().top >= box.bottom - 0.5,
+          formPast: form.scrollWidth - form.clientWidth,
           past: row.scrollWidth - row.clientWidth,
         };
       });
@@ -1910,12 +1941,12 @@ test("with the New priority form open the priorities control row scrolls nothing
         `#1 ${first.title}`,
         `#2 ${second.title}`,
       ]);
-      await page.getByRole("button", { exact: true, name: "New priority" }).click();
+      await (await barAction(page, "New priority")).click();
       await expect(cancel).toBeVisible();
       soft(
         await settledValue(`at ${size.width} px: the control row with the form open`, fit),
-        `at ${size.width} px the control row with the New priority form open scrolls nothing sideways, and Cancel stands inside it`
-      ).toEqual({ cancelInside: true, past: 0 });
+        `at ${size.width} px the form stands below the bar, neither scrolls sideways, and Cancel fits`
+      ).toEqual({ cancelInside: true, formBelow: true, formPast: 0, past: 0 });
     }
   } finally {
     await context.close();
@@ -1935,10 +1966,11 @@ test("with the New priority form open the priorities control row scrolls nothing
 // the focus and Enter presses it, and the focus is on New priority; then the form is opened again,
 // a title of that size's own is typed and Enter in the title box adds it, and the focus is on New
 // priority once the form goes and still there once the new priority is listed.
+// Where the bar moves New priority into More, the closed More trigger is the return stop.
 // SLOW(>=2s): the first priority written through the empty page and a second through the API, and
 // the page loaded and its form opened and cancelled, and opened again and a priority added through
 // it, at six sizes.
-test("the empty page's first Add puts the keyboard focus on the table's New priority, and Cancel and Add priority of the New priority form put it back on New priority at 390, 600, 640, 680, 720 and 1280 px", async ({
+test("the empty page's first Add puts the keyboard focus on the table's New priority or More, and Cancel and Add priority return it there at 390, 600, 640, 680, 720 and 1280 px", async ({
   browser,
 }) => {
   // The row starts from the emptied database (`e2e/test.ts`), which holds no priority, so the
@@ -1952,10 +1984,26 @@ test("the empty page's first Add puts the keyboard focus on the table's New prio
     const cancel = form.getByRole("button", { exact: true, name: "Cancel" });
     const title = form.getByRole("textbox", { exact: true, name: "Title of the new priority" });
     const table = page.getByRole("table", { exact: true, name: "Priorities table" });
-    // The New priority the table's control row draws, which takes the empty state's place.
-    const tableOpener = section(page, "Priorities")
-      .locator('[data-control="control-row"]')
-      .getByRole("button", { exact: true, name: "New priority" });
+    const bar = controlRow(section(page, "Priorities"));
+    const more = bar.getByRole("button", { exact: true, name: "More" });
+    const inline = bar.getByRole("button", { exact: true, name: "New priority" });
+    const inMenu = page.getByRole("menuitem", { exact: true, name: "New priority" });
+    const expectedOpener = async () => {
+      await expect(bar).toBeVisible();
+      const width = await bar.evaluate((node) => node.getBoundingClientRect().width);
+      // R8 puts this action in More below 640 px of the bar, not the viewport.
+      const narrow = width < 640;
+      await expect(inline, `New priority in the line of the ${width}px bar`).toHaveCount(
+        narrow ? 0 : 1
+      );
+      return narrow ? more : inline;
+    };
+    const openForm = async () => {
+      const returnTo = await expectedOpener();
+      await returnTo.click();
+      if (returnTo === more) await inMenu.click();
+      return returnTo;
+    };
 
     const first = "Ship the daemon everywhere";
     await page.setViewportSize(PHONE);
@@ -1966,8 +2014,8 @@ test("the empty page's first Add puts the keyboard focus on the table's New prio
     await title.press("Enter");
     await expectRowOrder(table, [`#1 ${first}`]);
     await soft(
-      tableOpener,
-      `at ${PHONE.width} px the empty page's first Add puts the keyboard focus on the table's New priority once the priority is listed`
+      await expectedOpener(),
+      `at ${PHONE.width} px the empty page's first Add puts focus on the table's More trigger`
     ).toBeFocused();
 
     const second = await createPriority({ owner: "bob", title: "Cut the review queue" });
@@ -1985,30 +2033,30 @@ test("the empty page's first Add puts the keyboard focus on the table's New prio
       await page.setViewportSize(size);
       await page.goto(PRIORITIES_PATH);
       await expectRowOrder(table, listed);
-      await opener.click();
+      const afterCancel = await openForm();
       await cancel.focus();
       await expect(cancel).toBeFocused();
       await page.keyboard.press("Enter");
       await expect(form).toHaveCount(0);
       await soft(
-        opener,
-        `at ${size.width} px Cancel puts the keyboard focus back on New priority`
+        afterCancel,
+        `at ${size.width} px Cancel returns focus to New priority or its More trigger`
       ).toBeFocused();
 
       const added = `Added at ${size.width} px`;
-      await opener.click();
+      const afterAdd = await openForm();
       await title.fill(added);
       await title.press("Enter");
       await expect(form).toHaveCount(0);
       await soft(
-        opener,
-        `at ${size.width} px Add priority puts the keyboard focus back on New priority`
+        afterAdd,
+        `at ${size.width} px Add priority returns focus to New priority or its More trigger`
       ).toBeFocused();
       listed.push(`#${listed.length + 1} ${added}`);
       await expectRowOrder(table, listed);
       await soft(
-        opener,
-        `at ${size.width} px the keyboard focus is still on New priority once the added priority is listed`
+        afterAdd,
+        `at ${size.width} px the keyboard focus is still on New priority or its More trigger once the added priority is listed`
       ).toBeFocused();
     }
   } finally {
@@ -2030,7 +2078,8 @@ test("on a phone the priorities tab keeps each place and title together as wide 
   browser,
 }) => {
   const seed = await seedPriorities();
-  const context = await asUser(browser, "alice");
+  // With touch on, as on a phone: below 1280 px the 44 px floor holds only for a coarse pointer.
+  const context = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await context.newPage();
     await page.setViewportSize(PHONE);
@@ -2702,12 +2751,11 @@ test("the fault tabs draw a holder's claim whole, and no status bar of these pag
   }
 });
 
-// INFRA-2947 R15 and check 0abe1d81 (Verification v69): a project's Issues tab, the one page
-// outside the priorities pages this change reaches. At 1280 by 800 the search box, View, Columns
-// and Filters each stand 34 px high; at 900 px wide the search box takes a row of its own above
-// the other controls; and at 390 by 844 each of those controls is at least 44 px high.
+// R8: the project List draws 28 px controls with a fine pointer and 36 px controls with a
+// coarse pointer, each with a 44×44 px touch area. At 900 px the search box still shares the
+// toolbar's one line, rather than taking a row of its own.
 // SLOW(>=2s): a project and one issue written, and the tab read at three sizes.
-test("a project's Issues tab draws its toolbar 34 px high at 1280, its search box on a row of its own at 900, and each control 44 px or more on a phone", async ({
+test("a project's Issues tab draws 28 px controls at 1280, one line at 900, and 36 px controls with 44×44 px touch areas on a phone", async ({
   browser,
 }) => {
   await createProject({ key: "TOOLS", name: "Tools" });
@@ -2742,56 +2790,65 @@ test("a project's Issues tab draws its toolbar 34 px high at 1280, its search bo
         })
     );
   const named = ["Search issues", "View", "Columns", "Filters"];
+  const soft = expect.configure({ soft: true });
+  const assertNamed = (controls: readonly { name: string }[], where: string) => {
+    // Each control the check names is drawn, so no clause below passes on a missing one.
+    soft(
+      named.filter((name) => !controls.some((control) => control.name.startsWith(name))),
+      `${where}: the toolbar draws ${named.join(", ")}`
+    ).toEqual([]);
+  };
+  const open = async (page: Page, size: { height: number; width: number }) => {
+    await page.setViewportSize(size);
+    await page.goto("/projects/TOOLS/issues");
+    await expect(page.getByRole("searchbox", { exact: true, name: "Search issues" })).toBeVisible();
+  };
+  const readSizes = async (page: Page, where: string, coarse: boolean) => {
+    const pointer = coarse ? "coarse" : "fine";
+    expect(
+      await page.evaluate((kind) => matchMedia(`(pointer: ${kind})`).matches, pointer),
+      `${where}: primary pointer is not ${pointer}`
+    ).toBe(true);
+    const bar = controlRow(page.getByTestId("main-content")).filter({
+      has: page.getByRole("searchbox", { exact: true, name: "Search issues" }),
+    });
+    const controls = await settledValue(
+      `${where}: the Issues tab's controls`,
+      async () => (await readBar(bar, coarse)).controls
+    );
+    assertNamed(controls, where);
+    expectControlSizes(controls, `${where}: the Issues tab's toolbar`, coarse);
+  };
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const soft = expect.configure({ soft: true });
-    const search = page.getByRole("searchbox", { exact: true, name: "Search issues" });
-    const read = async (size: { height: number; width: number }, where: string) => {
-      await page.setViewportSize(size);
-      await page.goto("/projects/TOOLS/issues");
-      await expect(search).toBeVisible();
-      const controls = await settledValue(`${where}: the Issues tab's toolbar`, () =>
-        toolbar(page)
-      );
-      // Each control the check names is drawn, so no clause below passes on a missing one.
-      soft(
-        named.filter((name) => !controls.some((control) => control.name.startsWith(name))),
-        `${where}: the toolbar draws ${named.join(", ")}`
-      ).toEqual([]);
-      return controls;
-    };
+    await open(page, DESKTOP);
+    await readSizes(page, "at 1280", false);
 
-    // At 1280 by 800, each control 34 px high, to within half a pixel of rounding.
-    const desktop = await read(DESKTOP, "at 1280");
-    soft(
-      desktop
-        .filter((control) => Math.abs(control.height - 34) > 0.5)
-        .map((control) => `${control.name.slice(0, 20)} ${Math.round(control.height)}`),
-      "at 1280 every control of the Issues tab's toolbar is 34 px high"
-    ).toEqual([]);
-
-    // At 900 px wide, the search box on a row of its own, above every other control.
-    const narrow = await read({ height: 800, width: 900 }, "at 900");
+    await open(page, { height: 800, width: 900 });
+    const narrow = await settledValue("at 900: the Issues tab's toolbar", () => toolbar(page));
+    assertNamed(narrow, "at 900");
     const box = narrow.find((control) => control.name === "Search issues");
     if (box === undefined) throw new Error("at 900 the toolbar draws no search box");
+    const centre = (box.top + box.bottom) / 2;
     soft(
       narrow
-        .filter((control) => control !== box && control.top < box.bottom - 0.5)
+        .filter((control) => Math.abs((control.top + control.bottom) / 2 - centre) > 1)
         .map((control) => control.name.slice(0, 20)),
-      "at 900 the search box takes a row of its own above the other controls"
-    ).toEqual([]);
-
-    // At 390 by 844, each control at least 44 px high.
-    const phone = await read(PHONE, "at 390");
-    soft(
-      phone
-        .filter((control) => control.height < 43.5)
-        .map((control) => `${control.name.slice(0, 20)} ${Math.round(control.height)}`),
-      "at 390 every control of the Issues tab's toolbar is at least 44 px high"
+      "at 900 every control shares the search box's line"
     ).toEqual([]);
   } finally {
     await context.close();
+  }
+
+  // Use a phone touch context: a narrow mouse viewport does not enable the 44 px floor.
+  const phoneContext = await asUser(browser, "alice", devices["iPhone 13"]);
+  try {
+    const page = await phoneContext.newPage();
+    await open(page, PHONE);
+    await readSizes(page, "at 390", true);
+  } finally {
+    await phoneContext.close();
   }
 });
 
@@ -3033,6 +3090,71 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       await page.waitForTimeout(5_000);
       soft(await stored(priority.id), `a keystroke in ${where} writes nothing`).toBe(text);
     }
+  } finally {
+    await context.close();
+  }
+});
+
+// A person's save keeps a hard break that stands right before inline HTML: the editor writes it
+// as Go's writer writes it, a backslash, a line ending and the HTML
+// (`packages/proof-editor/src/hard-break-before-html.ts`). The store and the page are read with
+// soft assertions, so a run against a writer that drops the break shows what each holds.
+// SLOW(>=2s): a priority written, its page read twice, and a write awaited.
+test("a person's edit of a description keeps a hard break before inline HTML, stored and drawn as a line break", async ({
+  browser,
+}) => {
+  const { markdown, reading } = BREAK_BEFORE_HTML;
+  // The corpus file's first paragraph: `x` and the break's backslash, a line ending, the HTML.
+  // Its two lines without that backslash are what the page draws on each side of the break.
+  const breakParagraph = markdown.split("\n\n")[0];
+  const sides = breakParagraph.split("\\\n");
+  // The one word of the second paragraph the person rewrites, and what they type in its place.
+  const [word, typed] = ["here", "changed"];
+  const priority = await createPriority({
+    description: markdown,
+    owner: "alice",
+    title: "Hard break before HTML",
+  });
+  const stored = async () =>
+    (await listPriorities()).priorities?.find((one) => one.id === priority.id)?.description ?? "";
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const soft = expect.configure({ soft: true });
+    await priorityPage(page);
+    await page.goto(`/priorities/${priority.id}`);
+
+    // The editor draws the description as the engine reads it: two paragraphs, the first holding
+    // `x`, the break and the HTML as its own characters.
+    const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+    const paragraphs = editor.locator("p");
+    await expectParagraphReadings(editor, reading.paragraphs);
+    expect(await aroundBreak(paragraphs.first()), "the break as the page opens").toEqual(sides);
+
+    // One word of the second paragraph rewritten with the editor's own keys, then left: leaving
+    // writes the description at once.
+    await placeCaretIn(editor, "after", word);
+    for (let at = 0; at < word.length; at += 1) await page.keyboard.press("Backspace");
+    await page.keyboard.type(typed);
+    const edited = reading.paragraphs[1].text.replace(word, typed);
+    await expect(paragraphs.last()).toHaveText(edited);
+    await editor.blur();
+
+    // The store holds the break before the HTML as the corpus file spells it, not a space where
+    // its line ending stood.
+    await expect.poll(stored).toContain(typed);
+    const written = await stored();
+    soft(written, "the break stored before the HTML").toContain(breakParagraph);
+    soft(written, "a space stored for the break's line ending").not.toContain(
+      breakParagraph.replace("\n", " ")
+    );
+
+    // Loaded again from the store, the page draws a line break between `x` and the HTML, and no
+    // backslash.
+    await page.reload();
+    await expect(paragraphs.last()).toHaveText(edited);
+    soft(await aroundBreak(paragraphs.first()), "the break drawn after a reload").toEqual(sides);
+    await soft(paragraphs.first(), "a backslash drawn after a reload").not.toContainText("\\");
   } finally {
     await context.close();
   }

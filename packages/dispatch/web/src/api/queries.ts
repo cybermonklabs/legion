@@ -1,4 +1,4 @@
-import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
   infiniteQueryOptions,
@@ -9,11 +9,15 @@ import {
 } from "@tanstack/react-query";
 
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
-import { projectIssuesQueryKey } from "../features/project/issue-filters";
 import type { AdvancesListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
-import { api, REFERENCE_TARGETS_MAX, REFERENCE_TARGETS_MAX_QUERY_CHARS } from "./client";
+import {
+  api,
+  isGitHubTokenUnavailable,
+  REFERENCE_TARGETS_MAX,
+  REFERENCE_TARGETS_MAX_QUERY_CHARS,
+} from "./client";
 import { liveSocketFor } from "./live-socket";
 import type {
   DeliveryLiveView,
@@ -99,10 +103,10 @@ export const issueQuery = (key: string | undefined) =>
   });
 
 /** What each requirement of the issue's spec lacks (`GET /api/v1/issues/{key}/coverage`), which
- *  the Spec tab draws beside the requirement. It hangs under the issue's own key for the
- *  reader's sake, not for its invalidation: every issue target in `event-refresh` is `exact`,
- *  so the events that move it — a document version, a recorded result — name this key
- *  themselves. */
+ *  the Spec tab draws on each requirement's own block of the live spec
+ *  (`features/doc/requirement-marks.tsx`). It hangs under the issue's own key for the reader's
+ *  sake, not for its invalidation: every issue target in `event-refresh` is `exact`, so the
+ *  events that move it — a document version, a recorded result — name this key themselves. */
 export const issueCoverageQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "coverage"],
@@ -145,6 +149,17 @@ export const issueStepsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "steps"],
     queryFn: () => api.listSteps(key),
+  });
+
+/** The issue's asks as the issue page's tree reads them (`features/issue-page/useIssueTree.ts`):
+ *  every ask, open or closed (`listIssueAsks` with `all`), under the key the margin, a document's
+ *  ask blocks and the feed's ask rules read and refresh (`["asks", key]`). One definition, so a
+ *  view that observes the same read takes the key from here and cannot drift from it; such a
+ *  view, like the tree, adds how it is kept fresh (`EVENT_FRESH`). */
+export const issueAsksQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["asks", key],
+    queryFn: () => api.listIssueAsks(key, "all"),
   });
 
 /** Each version of each phase handoff of one issue, without its body
@@ -272,8 +287,8 @@ export const myRepliesCountQuery = () =>
 export const inboxThreadsKey = [...myRepliesKey, "inbox"] as const;
 
 /** Every thread row in the reader's Inbox, in one unpaged read: the Reply and Agent rows of the
- *  list, read or not, less what they have dismissed. A thread stays here until it is dismissed,
- *  so reading one leaves its row where it is. The Inbox page and its drawer read this and
+ *  list, read or not, less what they have dismissed explicitly or by their own answer or reply.
+ *  Reading a thread does not take it away. The Inbox page and its drawer read this and
  *  nothing else does - a surface that wants one owner's unread set reads `myRepliesOwnerQuery`
  *  below. */
 export const inboxThreadsQuery = () =>
@@ -314,6 +329,16 @@ export const agentMessagesQuery = (sessionId: string) =>
   queryOptions({
     queryKey: ["agents", sessionId, "messages"],
     queryFn: () => api.listAgentMessages(sessionId),
+  });
+
+/** A broadcast with each recipient's message, its delivery attempts and the replies, for where each
+ *  of it got to. Keyed under ["broadcast"], the prefix every issue-less message event refreshes
+ *  (`event-refresh`), so a recipient's delivery receipt or reply lands without a poll. The
+ *  broadcast's page, the Agents page's sent broadcast and the compose dialog read this one key. */
+export const broadcastQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["broadcast", id],
+    queryFn: () => api.getBroadcast(id),
   });
 
 /** Every native project, shared by the shell, project routes, and settings. */
@@ -375,12 +400,25 @@ export const boardMoveMutationKey = (project: string): readonly unknown[] => [
   project,
 ];
 
+/** The one query key for a project's issue list: the plain list, or the server-filtered list
+ *  when labels are active. List and Board build their keys here, so one set of labels is one
+ *  key in both; `api/queries.ts` then forks on `open`, so the open-only read of a view that
+ *  hides closed issues is a key of its own under the same prefix. */
+export function projectIssuesQueryKey(
+  project: string,
+  labels: readonly string[]
+): readonly unknown[] {
+  return labels.length === 0
+    ? ["issues", "project", project]
+    : ["issues", "project", project, "labels", labels];
+}
+
 /**
  * A project's issue list - plain, or server-filtered by labels - shared by the Board, the List
- * and the issue header's label picker. Every observer sets the query's function,
- * so each one takes it from here. A fetch that starts while a board move on the project is
- * unanswered waits for the answer: until then the server may not have applied the move, and its
- * list would put the card back where it came from.
+ * and the issue header's label picker. Every observer sets the query's function, so each one
+ * takes it from here. A fetch that starts while a board move on the project is unanswered waits
+ * for the answer: until then the server may not have applied the move, and its list would put
+ * the card back where it came from.
  */
 export const projectIssuesQuery = (project: string, labels: readonly string[], open = false) =>
   queryOptions({
@@ -504,6 +542,22 @@ const LIVE = {
   staleTime: Number.POSITIVE_INFINITY,
 } as const;
 
+/** What every GitHub read shares: the issue header's pull request links and their checks
+ *  (`features/issue/GitHubLink.tsx`) and a reference's GitHub card (`features/refs/Unfurl.tsx`).
+ *  No Dispatch event changes GitHub's answer, so `meta.github` keeps the event feed's whole-cache
+ *  refresh away from it (`api/query-refresh.ts`), and a shown read asks again on its own
+ *  interval instead, which TanStack runs only while the page is visible. The page's `staleTime`
+ *  (`APP_QUERY_DEFAULTS`), 30 s like the interval, keeps a remount inside it from asking again. A
+ *  repository Dispatch holds no App installation for (`isGitHubTokenUnavailable`) is not asked
+ *  again on the interval, and the shared retry rule does not retry it (`isRetryableQueryError`):
+ *  no read changes it until a person installs the App, and each read costs an installation
+ *  lookup on the App's own rate limit. */
+const GITHUB = {
+  meta: { github: true },
+  refetchInterval: (query: { readonly state: { readonly error: unknown } }) =>
+    isGitHubTokenUnavailable(query.state.error) ? false : 30_000,
+} as const;
+
 /** The body each delivery view's kind is answered with: the GET route's it mirrors. */
 interface DeliveryLiveBodies {
   readonly timeline: DeliveryTimelineWithMeasures;
@@ -528,8 +582,9 @@ function subscribeLive<K extends keyof DeliveryLiveBodies>(
   >;
 }
 
-/** `api/legion-issue.ts` builds its live query of an issue's Legion state from these two. */
-export { LIVE, subscribeLive };
+/** `api/legion-issue.ts` builds its live query of an issue's Legion state from these two; the
+ *  GitHub reads take `GITHUB`. */
+export { GITHUB, LIVE, subscribeLive };
 
 /** The delivery timeline, live: the window, the search and every facet, applied by Dispatch
  *  (LEGION-567's plan, "API"), keyed by the view so a filter change subscribes its own entry. */

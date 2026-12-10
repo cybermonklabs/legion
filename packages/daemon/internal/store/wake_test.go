@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -18,6 +17,12 @@ import (
 
 // releasedToken is the implementer claim of the released pod these tests read.
 const releasedToken = claim.Token("legion-legion-legion-208-implementer")
+
+// rootToken is the claim token the released pod's role holds, for the store tests whose pod is
+// rootIssue's: `legion-<project>-<issue, lowercased>-<role>`, as claim.NewToken builds it.
+func rootToken(role claim.Role) claim.Token {
+	return claim.Token("legion-legion-legion-208-" + string(role))
+}
 
 // seedReleasedPod is one issue pod as a release leaves it: the running tree, and the
 // implementer's claim suspended with the source `released`, its session kept.
@@ -64,7 +69,7 @@ func reopenStore(t *testing.T, store *Store) *Store {
 	return reopened
 }
 
-// A listener's report reads the claim it names by its claim token and by the session it kept,
+// A listener's report reads the claim it names by its role token and by the session it kept,
 // whatever the claim's state, since the report marks it in any of them. What the read says of the
 // claim is what decides the wake: it is released until another path takes it over, and a
 // suspension of any other source is somebody else's to resume.
@@ -112,11 +117,11 @@ func TestAListenersReportReadsItsClaimByTokenAndBySessionInAnyState(t *testing.T
 	}
 }
 
-// One open resume per claim is the whole of the dedupe: the second wake of a claim whose pod is
-// already coming back writes nothing and answers false, and the wake of another claim of the same
-// pod is taken, since a wake resumes one claim. A claim whose resume has its first turn stamped is
-// free to be woken again, which is a pod that came back, ran and was released afresh.
-func TestAClaimTakesOneWakeWhileItsPodIsComingBack(t *testing.T) {
+// One open resume per role is the whole of the dedupe: the second wake of a role whose pod is
+// already coming back writes nothing and answers false, and the wake of another role of the same
+// pod is taken, since a wake resumes one claim. A role whose resume has its first turn stamped
+// is free to be woken again, which is a pod that came back, ran and was released afresh.
+func TestARoleTakesOneWakeWhileItsPodIsComingBack(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
@@ -150,11 +155,11 @@ func TestAClaimTakesOneWakeWhileItsPodIsComingBack(t *testing.T) {
 	})
 }
 
-// Two wakes of one claim in transactions of their own — the workflow's, under the apply-fact
+// Two wakes of one role in transactions of their own — the workflow's, under the apply-fact
 // lock, and the outbox's delivery wake, which runs in one of its own — take once. The index
 // decides it inside each transaction, where a read could be overtaken between its answer and the
 // insert, so the record holds one resume and the caller writes one start row.
-func TestTwoWakesOfOneClaimInSeparateTransactionsTakeOnce(t *testing.T) {
+func TestTwoWakesOfOneRoleInSeparateTransactionsTakeOnce(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
@@ -170,7 +175,7 @@ func TestTwoWakesOfOneClaimInSeparateTransactionsTakeOnce(t *testing.T) {
 		}
 	}
 	if taken != 1 {
-		t.Fatalf("wakes taken = %d, want 1: one open resume per claim", taken)
+		t.Fatalf("wakes taken = %d, want 1: one open resume per role", taken)
 	}
 	var resumes int
 	if err := store.Pool().QueryRow(ctx, `select count(*) from pod_resumes where issue = $1 and role = 'implementer'`,
@@ -193,12 +198,12 @@ func TestABackstopSurvivesTheDaemonAndFiresOnce(t *testing.T) {
 	armed := time.Now().UTC().Truncate(time.Millisecond)
 	due := armed.Add(time.Hour)
 	if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-		Claim: releasedToken, Role: claim.RoleImplementer, ArmedAt: armed, DueAt: due}); err != nil {
+		Role: claim.RoleImplementer, ArmedAt: armed, DueAt: due}); err != nil {
 		t.Fatalf("arm the backstop: %v", err)
 	}
 	// A release retried after a failure arms the one backstop, not two.
 	if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-		Claim: releasedToken, Role: claim.RoleImplementer, ArmedAt: armed.Add(time.Minute), DueAt: due.Add(time.Minute)}); err != nil {
+		Role: claim.RoleImplementer, ArmedAt: armed.Add(time.Minute), DueAt: due.Add(time.Minute)}); err != nil {
 		t.Fatalf("arm the backstop again: %v", err)
 	}
 	if open, err := store.DuePodBackstops(ctx, "legion", due.Add(-time.Minute)); err != nil || len(open) != 0 {
@@ -211,7 +216,7 @@ func TestABackstopSurvivesTheDaemonAndFiresOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the due backstops after the restart: %v", err)
 	}
-	if len(due2) != 1 || due2[0].Issue != rootIssue || due2[0].Claim != releasedToken || due2[0].Role != claim.RoleImplementer {
+	if len(due2) != 1 || due2[0].Issue != rootIssue || due2[0].Role != claim.RoleImplementer {
 		t.Fatalf("due backstops after the restart = %+v, want the one armed before it", due2)
 	}
 	if !due2[0].DueAt.UTC().Equal(due) {
@@ -247,7 +252,7 @@ func TestAnArmedBackstopWithNoArmTimeIsRefused(t *testing.T) {
 	ctx := context.Background()
 	due := time.Now().UTC().Add(-time.Minute)
 	if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-		Claim: releasedToken, Role: claim.RoleImplementer, DueAt: due}); err == nil {
+		Role: claim.RoleImplementer, DueAt: due}); err == nil {
 		t.Fatalf("arming a backstop with no arm time answered no error, want it refused")
 	}
 	if open, err := store.DuePodBackstops(ctx, "legion", due.Add(time.Hour)); err != nil || len(open) != 0 {
@@ -263,7 +268,7 @@ func TestTakingAReleasedPodOverCancelsItsBackstops(t *testing.T) {
 	ctx := context.Background()
 	at := time.Now().UTC()
 	if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-		Claim: releasedToken, Role: claim.RoleImplementer, ArmedAt: at, DueAt: at}); err != nil {
+		Role: claim.RoleImplementer, ArmedAt: at, DueAt: at}); err != nil {
 		t.Fatalf("arm the backstop: %v", err)
 	}
 	if err := store.CancelPodBackstopsOf(ctx, "legion", rootIssue, ""); err != nil {
@@ -330,7 +335,7 @@ func TestTakingAWakeRecordsItAgainstTheNewestReleaseOnce(t *testing.T) {
 		t.Fatalf("record the release: %v", err)
 	}
 	if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-		Claim: releasedToken, Role: claim.RoleImplementer, ArmedAt: at.Add(-time.Hour), DueAt: at}); err != nil {
+		Role: claim.RoleImplementer, ArmedAt: at.Add(-time.Hour), DueAt: at}); err != nil {
 		t.Fatalf("arm the backstop: %v", err)
 	}
 	taken, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, pods.WakeDelivery, at, 0)
@@ -511,7 +516,7 @@ func TestAWakeCancelsTheWokenRolesBackstopAlone(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-			Claim: claim.Token("legion-legion-legion-208-" + string(role)), Role: role, ArmedAt: at, DueAt: at.Add(time.Hour)}); err != nil {
+			Role: role, ArmedAt: at, DueAt: at.Add(time.Hour)}); err != nil {
 			t.Fatalf("arm the %s backstop: %v", role, err)
 		}
 	}
@@ -537,22 +542,34 @@ func TestAWakeCancelsTheWokenRolesBackstopAlone(t *testing.T) {
 	}
 }
 
-// ReleasedOwnersWithNoBackstop selects a released architect claim of an issue in accepting only
-// where the issue has no plan rows (the default acceptance, which is the owner's) or the step at
-// its task's place has the key owner: an accepting issue whose step is acceptance with no key, or
-// with another key, is worked by a separate acceptance agent rather than the owner, so its
-// architect gets no backstop.
+// ReleasedOwnersWithNoBackstop selects an issue whose own architect, the owner, a release released
+// while it runs a step of its own: a run open under the owner's claim (step_starts.claim), such as
+// the acceptance of `acceptance:owner`, with no open backstop of the architect. An accepting issue
+// whose step is `acceptance` with no key is worked by a separate acceptance agent, whose claim holds
+// the open run, so its released architect gets no backstop; nor does an owner that already has an
+// open backstop, or an owner whose claim the release did not release.
+//
+// The fault it catches is a selector that reads every released architect of an accepting issue,
+// as the release before this one did: ACME-11's architect is then selected.
 func TestReleasedOwnersWithNoBackstopSelectsOnlyOwnersAcceptances(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := record.NewStore()
+	at := time.Now().UTC().Truncate(time.Millisecond)
 
-	seedAccepting := func(issueKey string, agentKey *string) {
+	// seedAccepting writes issueKey in accepting at the acceptance step of task a, the step
+	// `acceptance` with agentKey, its run open under the claim of runner, and the issue's architect
+	// claim in state, suspended by released where state is supervise.StateSuspended.
+	seedAccepting := func(issueKey, agentKey string, runner claim.Role, state supervise.ClaimState) {
 		t.Helper()
-		ownerToken, err := claim.NewToken("legion", issueKey, claim.RoleArchitect)
+		owner, err := claim.NewToken("legion", issueKey, claim.RoleArchitect)
 		if err != nil {
 			t.Fatalf("owner token for %s: %v", issueKey, err)
+		}
+		runs, err := claim.NewToken("legion", issueKey, runner)
+		if err != nil {
+			t.Fatalf("%s token for %s: %v", runner, issueKey, err)
 		}
 		inTx(t, st, func(tx pgx.Tx) error {
 			issue := record.Issue{Key: issueKey, Project: "LEGION", Tree: issueKey, Title: issueKey,
@@ -561,47 +578,53 @@ func TestReleasedOwnersWithNoBackstopSelectsOnlyOwnersAcceptances(t *testing.T) 
 			if err := records.PutIssue(ctx, tx, issue); err != nil {
 				return err
 			}
-			if agentKey == nil {
-				return nil
-			}
 			v := record.PlanVersion{Issue: issueKey, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
-				Source: record.PlanSourceOwner, GivenBy: ownerToken, GivenAt: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)}
+				Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)}
 			task := record.PlanTask{Issue: issueKey, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Verify.", State: record.TaskWaiting}
 			steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
-				{Issue: issueKey, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
-				{Issue: issueKey, Generation: 1, Task: "a", Position: 2, Role: "acceptance", AgentKey: *agentKey, Type: plan.TypeReview},
+				{Issue: issueKey, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+				{Issue: issueKey, Generation: 1, Task: "a", Position: 2, Role: "acceptance", AgentKey: agentKey, Type: "review"},
 			})
 			if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
 				return err
 			}
-			return records.MoveTask(ctx, tx, issueKey, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+			id := storedTaskID(t, tx, records, issueKey, 1, "a")
+			place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+			if err := records.MoveTask(ctx, tx, id, place, record.TaskRunning); err != nil {
+				return err
+			}
+			_, err := records.StartRun(ctx, tx, id, place, record.RunStart{Claim: runs, StartedAt: at,
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: ref.Task().String(), Step: ref.Position(), Kind: ref.Kind(), Role: string(claim.RoleAcceptance),
+						Type: "review", Agent: string(runs), Generation: ref.Generation(), StartedAt: &at}
+				}})
+			return err
 		})
-		c := supervise.Claim{Token: ownerToken, Project: "legion", Tree: issueKey, Issue: issueKey,
+		c := supervise.Claim{Token: owner, Project: "legion", Tree: issueKey, Issue: issueKey,
 			Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, Session: "s-" + issueKey,
-			State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, PluginContract: 47}
+			State: state, PluginContract: 47}
+		if state == supervise.StateSuspended {
+			c.SuspendedBy = supervise.SuspendedByReleased
+		}
 		if err := st.PutClaim(ctx, c); err != nil {
-			t.Fatalf("seed released architect for %s: %v", issueKey, err)
+			t.Fatalf("seed the architect of %s: %v", issueKey, err)
 		}
 	}
 
-	ownerKey := "owner"
-	noKey := ""
-	otherKey := "fresh"
-	seedAccepting("ACME-10", nil)
-	seedAccepting("ACME-11", &ownerKey)
-	seedAccepting("ACME-12", &noKey)
-	seedAccepting("ACME-13", &otherKey)
+	seedAccepting("ACME-10", "owner", claim.RoleArchitect, supervise.StateSuspended)
+	seedAccepting("ACME-11", "", claim.RoleAcceptance, supervise.StateSuspended)
+	seedAccepting("ACME-12", "owner", claim.RoleArchitect, supervise.StateSuspended)
+	if err := st.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: "ACME-12",
+		Role: claim.RoleArchitect, ArmedAt: at, DueAt: at.Add(time.Hour)}); err != nil {
+		t.Fatalf("arm the backstop of ACME-12's owner: %v", err)
+	}
+	seedAccepting("ACME-13", "owner", claim.RoleArchitect, supervise.StateWorking)
 
 	got, err := st.ReleasedOwnersWithNoBackstop(ctx, "legion")
 	if err != nil {
 		t.Fatalf("ReleasedOwnersWithNoBackstop: %v", err)
 	}
-	var gotIssues []string
-	for _, b := range got {
-		gotIssues = append(gotIssues, b.Issue)
-	}
-	want := []string{"ACME-10", "ACME-11"}
-	if !slices.Equal(gotIssues, want) {
-		t.Fatalf("ReleasedOwnersWithNoBackstop selected %v, want %v (no plan rows or acceptance:owner alone)", gotIssues, want)
+	if want := []string{"ACME-10"}; !slices.Equal(got, want) {
+		t.Fatalf("ReleasedOwnersWithNoBackstop selected %v, want %v (the released owner running its own acceptance, with no backstop)", got, want)
 	}
 }

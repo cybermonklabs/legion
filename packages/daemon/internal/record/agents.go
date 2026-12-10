@@ -69,13 +69,12 @@ type KeyName struct {
 // own (`implementer-2`) and so a slot of its own. A key holds the name an earlier row of it held,
 // and, since a version replaces the rows of each task it gives and so can leave no row that names
 // the key, the name the lasting record holds for it, and the name whose claim holds its session
-// (NameClaimsOf). That holds whatever release wrote the rows: a claim of a release before the
-// claim recorded its session's agent records, once 20261128190001 has run, the agent
-// that ran on it last where that release kept its latest start, else the agent the rows gave its
-// name last, so where that agent is a key's, the name stays the key's after the last row that said
-// so is gone. Where the agent recorded is one with no key that the release before gave a key's name
-// in a later version, the name stays the key's only while the key's earlier row, or its lasting
-// record, stands. A name only agents with no key held is free for their role, a numbered one as
+// (NameClaimsOf). A claim records its session's agent, the agent that ran on it last where its
+// latest start was kept, else the agent the rows gave its name last, so where that agent is a
+// key's, the name stays the key's after the last row that said so is gone. Where the agent
+// recorded is one with no key that was given a key's name in a later version, the name stays the
+// key's only while the key's earlier row, or its lasting record, stands. A name only agents with
+// no key held is free for their role, a numbered one as
 // much as the role's own: a new task's agent with no key takes the name of a stopped task's agent
 // of its role, and the claim of that name starts it in a session of its own
 // (supervise.Claim.SessionAgent), so each later agent with no key of a role needs no new number,
@@ -96,9 +95,9 @@ type KeyName struct {
 //     whether or not the version names the other key, and no name passes from one key to another.
 //  3. Each step with no key takes the name of the latest earlier row of its task, place and role
 //     with no key, where that row holds one, unless pass 2 or an earlier step of this pass gave
-//     that name, or a key holds it. A row that holds no name gives none: the first form of
-//     20261128145833 left every row it found at the empty string, and a step named "" has no
-//     claim token, so such a step is named by pass 4.
+//     that name, or a key holds it. A row that holds no name gives none: a row that names no
+//     agent holds the empty string, and a step named "" has no claim token, so such a step is
+//     named by pass 4.
 //  4. Each agent still with no name, in the order of its first step, takes the role of that first
 //     step, cut to 32 bytes (claim.RoleAgentName), where no agent of steps has that name, no key
 //     holds it and neither an earlier row nor the name's stored claim held it on another role; and
@@ -114,8 +113,8 @@ type KeyName struct {
 //     session is that agent's, and where that agent was a step's at the same task and place, the
 //     claim would resume it, since the agent of a step with no key is `step:<place>:<task>`
 //     whatever its role. Pass 3 never gives a name this pass passes over: it gives a step only a
-//     name its own role held at its place, and in the rows this rule and the release before
-//     write, a name stands on two roles only where a key's agent moved to another role under it,
+//     name its own role held at its place, and in the written rows a name stands on two roles only
+//     where a key's agent moved to another role under it,
 //     a name keyHeld passes over while those rows stand. A key that holds a name keeps it, since
 //     pass 2 names it first.
 //

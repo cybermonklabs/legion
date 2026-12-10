@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"reflect"
 	"testing"
 
@@ -17,10 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// countedClaim is the implementer's claim of the issue these tests count, on its phases row and
-// live in the state they project, so the state shows the implementer's view. It is the claim each
-// implementer entry writes on that row (Engine.stepToken): the implementer's own token.
-const countedClaim = "legion-legion-legion-208-implementer"
+// countedClaim is the implementer's own claim of the issue these tests count: the claim that works
+// its step (record.Run.Claim). It is live in the state they project, so the state shows the
+// implementer's view.
+func countedClaim(t *testing.T) claim.Token {
+	return wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
+}
 
 // countedReturns is what three reviews that requested changes and two failed tests count, at
 // review_round_cap 3 (stepEngine): five passes, three rounds, the cap told at 3, and each move
@@ -48,16 +49,11 @@ func reviewsReject(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 	}
 }
 
-// implementerCounts is the counts of returns key's implementer's phases row holds.
-func implementerCounts(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record.ReturnCounts {
+// implementerCounts is the counts of returns key's implementer's phases row now holds (rowNowOf,
+// record.RoleRowNow: the row of the step whose run raised the implementer's highest entry).
+func implementerCounts(t *testing.T, pool *pgxpool.Pool, key string) record.ReturnCounts {
 	t.Helper()
-	var row record.PhaseRow
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := engine.store.Phases(ctx, tx, key)
-		row = record.PhaseRowOf(rows, claim.RoleImplementer)
-		return err
-	})
-
+	row := rowNowOf(t, pool, key, claim.RoleImplementer)
 	return record.ReturnCounts{Pass: row.Pass, Rounds: row.Rounds, ConflictRounds: row.ConflictRounds, BackwardMoves: row.BackwardMoves, CapTold: row.CapTold}
 }
 
@@ -69,23 +65,6 @@ func sameReturnCounts(got, want record.ReturnCounts) bool {
 	return reflect.DeepEqual(got, want)
 }
 
-// countsAsToday says why key's counts are not want on its implementer's phases row with no task
-// row of the plan beside them, nil when they are: where an issue with no plan rows keeps them.
-func countsAsToday(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, want record.ReturnCounts) error {
-	t.Helper()
-	if got := implementerCounts(t, pool, engine, key); !sameReturnCounts(got, want) {
-		return fmt.Errorf("the implementer's phases row of %s counts %+v, want %+v", key, got, want)
-	}
-	var tasks int
-	if err := pool.QueryRow(t.Context(), "select count(*) from plan_tasks where issue = $1", key).Scan(&tasks); err != nil {
-		return err
-	}
-	if tasks != 0 {
-		return fmt.Errorf("%s has %d plan task rows, want none", key, tasks)
-	}
-	return nil
-}
-
 // implementerView is the implementer's view of key in the served state, its claim live.
 func implementerView(t *testing.T, pool *pgxpool.Pool, key string) api.PhaseView {
 	t.Helper()
@@ -93,7 +72,7 @@ func implementerView(t *testing.T, pool *pgxpool.Pool, key string) api.PhaseView
 	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 		var err error
 		state, err = projection.Project(t.Context(), projection.Inputs{Tx: tx, Store: record.NewStore(), Project: "LEGION", Claims: []supervise.Claim{
-			{Token: countedClaim, Issue: key, Role: claim.RoleImplementer, State: supervise.StateIdle, Session: "ses_implementer"},
+			{Token: countedClaim(t), Issue: key, Role: claim.RoleImplementer, State: supervise.StateIdle, Session: "ses_implementer"},
 		}, Now: stepClock})
 		return err
 	}); err != nil {
@@ -113,7 +92,7 @@ func TestAnIssueWithPlanRowsCountsOnItsTask(t *testing.T) {
 	pool := migratedPool(t)
 	engine := stepEngine(nil)
 	root := stepRoot(t, pool, phase.Admitted)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: countedClaim})
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: countedClaim(t)})
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	testsFail(t, pool, engine, root.Key, 2)
@@ -129,45 +108,10 @@ func TestAnIssueWithPlanRowsCountsOnItsTask(t *testing.T) {
 	if !sameReturnCounts(counts, countedReturns) {
 		t.Fatalf("the task of %s counts %+v, want %+v", root.Key, counts, countedReturns)
 	}
-	if got := implementerCounts(t, pool, engine, root.Key); !sameReturnCounts(got, record.ReturnCounts{}) {
+	if got := implementerCounts(t, pool, root.Key); !sameReturnCounts(got, record.ReturnCounts{}) {
 		t.Fatalf("the implementer's phases row of %s counts %+v, want nothing: an issue with plan rows counts on its task", root.Key, got)
 	}
 	if view := implementerView(t, pool, root.Key); view.Pass != 5 || view.Rounds != 3 || !reflect.DeepEqual(view.BackwardMoves, countedReturns.BackwardMoves) {
 		t.Fatalf("the served implementer view of %s counts pass %d, rounds %d, moves %v; want the task's 5, 3 and %v", root.Key, view.Pass, view.Rounds, view.BackwardMoves, countedReturns.BackwardMoves)
 	}
-}
-
-// An issue with no plan rows counts as it did before plans: the same returns on today's line
-// count on the implementer's phases row, and no task row is written. The control is the same
-// issue given plan rows in the middle of its run: the returns after that count on the task, so
-// the first check of this test, the implementer's row, fails for it.
-func TestAnIssueWithNoPlanRowsCountsAsToday(t *testing.T) {
-	t.Parallel()
-	t.Run("no plan rows", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := stepEngine(nil)
-		root := stepRoot(t, pool, phase.Implementing)
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: countedClaim})
-		testsFail(t, pool, engine, root.Key, 2)
-		reviewsReject(t, pool, engine, root.Key, 3)
-		if err := countsAsToday(t, pool, engine, root.Key, countedReturns); err != nil {
-			t.Fatal(err)
-		}
-		if view := implementerView(t, pool, root.Key); view.Pass != 5 || view.Rounds != 3 || !reflect.DeepEqual(view.BackwardMoves, countedReturns.BackwardMoves) {
-			t.Fatalf("the served implementer view of %s counts pass %d, rounds %d, moves %v; want the phases row's 5, 3 and %v", root.Key, view.Pass, view.Rounds, view.BackwardMoves, countedReturns.BackwardMoves)
-		}
-	})
-
-	t.Run("control: plan rows given mid-run fail the check of the implementer's row", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := stepEngine(nil)
-		root := stepRoot(t, pool, phase.Implementing)
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: countedClaim})
-		testsFail(t, pool, engine, root.Key, 2)
-		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-		reviewsReject(t, pool, engine, root.Key, 3)
-		if got := implementerCounts(t, pool, engine, root.Key); sameReturnCounts(got, countedReturns) {
-			t.Fatalf("the implementer's phases row of %s counts %+v, every return: the check cannot see the returns its plan rows count", root.Key, got)
-		}
-	})
 }

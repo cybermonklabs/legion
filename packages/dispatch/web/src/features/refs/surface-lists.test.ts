@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DISPATCH_READING_SURFACES,
@@ -10,7 +10,7 @@ import {
 } from "@legion/contracts";
 import * as ts from "typescript";
 
-import { referencesLaneFiles } from "../../../../e2e/reference-lane";
+import { referencesLaneFiles } from "../../__tests__/reference-lane";
 import { stripComments } from "../../__tests__/strip-comments";
 
 /**
@@ -104,6 +104,11 @@ const SCANNED_ROOTS = ["packages/dispatch/web/src", "packages/proof-editor/src"]
  *  covered box mounts - rather than a box of its own, so the walk reads no box out of it. */
 const SHARED_FIELD = "packages/dispatch/web/src/features/conversation/MentionField.tsx";
 
+/** The editor library's own entry point. It supplies no writing box - `createProofEditor`
+ *  delegates to `constructProofEditor` - and only a host does, so the walk reads no box out of
+ *  it. */
+const EDITOR_LIBRARY = "packages/proof-editor/src/lib.ts";
+
 /** One construct of a box the walk looks for, as a file's syntax tree holds it
  *  (`constructSitesOf`), and the words a failure calls it by. */
 interface Construct {
@@ -118,12 +123,13 @@ interface Construct {
 }
 
 /** The two editors that host the picker in their own way: a document's body through
- *  `createProofEditor`, an agent's live conversation through assistant-ui's composer input. A box
- *  made of one picks its row beside the mount rather than on it (the document body's picker, the
- *  live conversation's triggers). Only a call is a mount, so `createProofEditor`'s own
- *  declaration in the editor package is none. */
+ *  `createProofEditor`, or `constructProofEditor` where the host binds the construction itself,
+ *  and an agent's live conversation through assistant-ui's composer input. A box made of one
+ *  picks its row beside the mount rather than on it (the document body's picker, the live
+ *  conversation's triggers). Only a call is a mount, so the declarations of `createProofEditor`
+ *  and `constructProofEditor` in the editor package are none. */
 const EDITOR_MOUNT: Construct = {
-  calls: ["createProofEditor"],
+  calls: ["createProofEditor", "constructProofEditor"],
   elements: ["ComposerPrimitive.Input"],
   name: "an editor mount",
 };
@@ -296,7 +302,7 @@ const HAND_NAMED_TEXTS: readonly HandNamedText[] = [
   },
   {
     field: "heading",
-    what: "A decision's heading: the words its writer put above the passage. The server sends no tree beside it; its tree is the first heading of the decision's `text_tree` (`decisionHeadingTree`).",
+    what: "A decision's heading: an ask's question, else the words of the first block of the decision's own content that holds any. The server sends no tree beside it; its tree is that block of the decision's `text_tree`, or the `text_tree` of an ask's entry, which holds the question (`decisionHeadingTree`).",
     tree: {
       file: "packages/dispatch/web/src/features/issue/DecisionsPanel.tsx",
       written: "headingTree",
@@ -628,9 +634,9 @@ interface Site {
 }
 
 /** Every site of a box's construct, in every scanned file but the shared field's own
- *  (`SHARED_FIELD`). */
+ *  (`SHARED_FIELD`) and the editor library's entry point (`EDITOR_LIBRARY`). */
 const WRITING_SITES = [...TREE_BY_FILE.values()]
-  .filter((tree) => tree.fileName !== SHARED_FIELD)
+  .filter((tree) => tree.fileName !== SHARED_FIELD && tree.fileName !== EDITOR_LIBRARY)
   .flatMap((tree) => constructSitesOf(tree, WRITING_CONSTRUCTS));
 
 const WRITING_FILES = new Set(DISPATCH_WRITING_BOXES.flatMap((row) => row.files));
@@ -2157,6 +2163,10 @@ const FEATURES = "packages/dispatch/web/src/features";
  * (`every entry of the list of fields that hold no stored text is still a draw the walk finds`),
  * so the list cannot outlive the code it speaks for.
  */
+// Includes the page's class strings for a question's later paragraphs and Define's prose
+// (`ON_PAGE.prose`), Dispatch's own reason a rewrite failed, Define's name of the block a
+// citation names, and the two pieces Quote reply's Markdown of a selection is joined from
+// (`selectionMarkdown`), which a box takes as its value.
 const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string }[] = [
   {
     file: "packages/dispatch/web/src/components/DisplayMenu.tsx",
@@ -2171,17 +2181,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   },
   {
     file: `${FEATURES}/agents/AgentsPage.tsx`,
-    holds: "a count of the group's agents, from the page's own selection of sessions",
-    written: "groupCountLabel(agents, selected)",
-  },
-  {
-    file: `${FEATURES}/agents/AgentsPage.tsx`,
     holds: "a count of the sessions the reader selected",
     written: "selectionSummary(selection)",
   },
   {
-    file: `${FEATURES}/agents/AgentsPage.tsx`,
-    holds: "the page's own word for why a selected session gets no broadcast",
+    file: `${FEATURES}/agents/BroadcastComposer.tsx`,
+    holds: "the composer's own word for why a selected session gets no broadcast",
     written: "note.reason",
   },
   {
@@ -2194,6 +2199,17 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     holds:
       "the issue page's box's words for a refusal (`OutlineRefusal`): the composer's words for a refused send or upload, the host's own line for a mark it could not write again, the server's error message, or the wording around it",
     written: "message",
+  },
+  {
+    file: `${FEATURES}/conversation/MentionComposer.tsx`,
+    holds:
+      "the address the composer put in the draft, written into the outgoing comment on its own line",
+    written: "seed.text",
+  },
+  {
+    file: `${FEATURES}/conversation/MentionComposer.tsx`,
+    holds: "the composer's own reason Send is unavailable, not the text of the draft",
+    written: "submitReason",
   },
   {
     file: `${FEATURES}/conversation/held-sends.ts`,
@@ -2226,6 +2242,16 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "tone.text",
   },
   {
+    file: `${FEATURES}/inbox/ComposeDialog.tsx`,
+    holds: "the server's or the send's own words for why a broadcast leaves a recipient out",
+    written: "outcome.reason",
+  },
+  {
+    file: `${FEATURES}/inbox/ComposeDialog.tsx`,
+    holds: "the unsent draft joined to its recipients for the comment request, drawn nowhere",
+    written: "prose",
+  },
+  {
     file: `${FEATURES}/inbox/useInboxSelection.ts`,
     holds: "the server's own words for why it refused a snooze",
     written: "first.reason",
@@ -2235,6 +2261,18 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     holds:
       "the page's own words for one of the issue's actions, or for its write while it saves (`CONTROL_LABELS`, `ANSWER_LINES`), as the old header's Pin, Close and Reopen draw theirs",
     written: "action.text",
+  },
+  {
+    file: `${FEATURES}/issue-page/LegionBlock.tsx`,
+    holds:
+      "the Legion block's heading, the page's own word (`CONTROL_LABELS.legion.heading`), as its region's name and its heading",
+    written: "LEGION.heading",
+  },
+  {
+    file: `${FEATURES}/issue-page/NodeRow.tsx`,
+    holds:
+      "the page's own word for an answer, the label of a node's answer line (`CONTROL_LABELS`)",
+    written: "CONTROL_LABELS.answer",
   },
   {
     file: `${FEATURES}/issue-page/NodeRow.tsx`,
@@ -2248,14 +2286,14 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "title",
   },
   {
+    file: `${FEATURES}/issue-page/useTreeKeymap.ts`,
+    holds: "the page's own word for an answer, in the label of the answer key (`CONTROL_LABELS`)",
+    written: "CONTROL_LABELS.answer",
+  },
+  {
     file: `${FEATURES}/issue/AssigneeControl.tsx`,
     holds: "the assignee badge's text colour, a class of the theme's badge tone",
     written: "tone.text",
-  },
-  {
-    file: `${FEATURES}/issue/DecisionsPanel.tsx`,
-    holds: "a tree's words joined to match an anchor quote against, drawn nowhere",
-    written: "current.text",
   },
   {
     file: `${FEATURES}/issue/PriorityControl.tsx`,
@@ -2266,6 +2304,11 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/issue/RelatedItems.tsx`,
     holds: "the server's own words for why no related-item check was made",
     written: "notMadeText(check.reason, title, check.searchQuery)",
+  },
+  {
+    file: `${FEATURES}/issue/decision-text.ts`,
+    holds: "a tree's words joined to match an anchor quote against, drawn nowhere",
+    written: "current.text",
   },
   {
     file: `${FEATURES}/issue/event-description.ts`,
@@ -2306,15 +2349,50 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "named",
   },
   {
-    file: `${FEATURES}/refs/RefPickerList.tsx`,
-    holds: "the picker's own name for a group of rows",
-    written: "group.heading",
+    file: `${FEATURES}/refs/post-citation.ts`,
+    holds:
+      "a post's kind in its citation, the page's own word for it (`CITATION_WORDS`), its answer part's among them",
+    written: "kind",
   },
   {
     file: `${FEATURES}/verification/VerificationTab.tsx`,
     holds:
       "the page's words for the server's reason it cannot say where a result's commit stands, a word of its model the page words, or shows as given when it is new",
     written: "reasonWords(stands.reason, stands.repo)",
+  },
+  {
+    file: `${FEATURES}/ask-body/AskBody.tsx`,
+    holds: "the new page's class string for a question's later paragraphs, never a text",
+    written: "ON_PAGE.prose",
+  },
+  {
+    file: `${FEATURES}/inbox/DefinePopover.tsx`,
+    holds: "the new page's class string for Define's meaning and answer, never a text",
+    written: "ON_PAGE.prose",
+  },
+  {
+    file: `${FEATURES}/inbox/DefinePopover.tsx`,
+    holds:
+      "Define's name of the block a citation names (`citationLabel`): the block's own label, or the heading it stands under, as a reference's name is drawn (`RefLink`'s `named`)",
+    written: "citationLabel(text.markdown, text.blocks ?? [], blockId)",
+  },
+  {
+    file: `${FEATURES}/inbox/RewriteBadge.tsx`,
+    holds:
+      "the server's own reason a rewrite failed or was not applied (`TextRewrite.reason`), which Dispatch writes, or the badge's own words",
+    written: "reason",
+  },
+  {
+    file: `${FEATURES}/threads/selection-markdown.ts`,
+    holds:
+      "Quote reply's Markdown of the words a reader selected, as it is being written (`selectionMarkdown`): the quote a reply or answer box takes as its value (`quoteInto`), which the page never draws as characters",
+    written: "this.text",
+  },
+  {
+    file: `${FEATURES}/threads/selection-markdown.ts`,
+    holds:
+      "the words of that Markdown an inline mark wraps (`wrapSince`): a bold's, an italic's, a link's, written back into the same quote and drawn nowhere",
+    written: "core",
   },
 ];
 
@@ -2848,95 +2926,57 @@ function handsWithTree(tree: ts.SourceFile, field: string, written: string): boo
   return found;
 }
 
-/** The gate that holds the `dispatch_references` filter, which starts the reference rows on a
- *  pull request: an EXCLUDED filter, kept by hand (`excluded(filter, why, patterns)`), whose
- *  patterns CI's filter engine writes as they are written there into the filters file the
- *  `changes` job's paths-filter step reads, a file made at run time that no commit holds. */
-const REFERENCE_GATE = ".github/ci-gates/dispatch-references.py";
+/** The BUILD file that declares the targets the reference rows run as: the shard legs of every
+ *  lane (`e2e_<lane>_shard_<n>`), the references lane's among them, which run in the pull-request
+ *  lane's shard job after that lane's own rows (`.github/workflows/dispatch-browser.yaml`). A pull
+ *  request runs them where the first job of CI finds a changed file in their `data`, which is
+ *  `:e2e_data` for every lane. */
+const REFERENCE_BUILD = "packages/dispatch/BUILD.bazel";
 
-/** A quoted string of Python source at `start`, whose quote is `source[start]`, read to its
- *  closing quote with each escape taken as written: the string's characters and where the source
- *  goes on after it, or `undefined` where `start` holds no quote or the string never closes. */
-function pythonString(
-  source: string,
-  start: number
-): { readonly value: string; readonly end: number } | undefined {
-  const quote = source[start];
-  if (quote !== "'" && quote !== '"') return undefined;
-  let value = "";
-  for (let at = start + 1; at < source.length; at++) {
-    const character = source[at];
-    if (character === "\\") {
-      value += source[at + 1] ?? "";
-      at++;
-    } else if (character === quote) {
-      return { end: at + 1, value };
-    } else {
-      value += character;
-    }
-  }
-  return undefined;
+/** The text of `source` from the line `opening` matches to the next `close` after it, or "" where
+ *  either is missing. */
+function block(source: string, opening: RegExp, close: string): string {
+  const at = source.search(opening);
+  if (at === -1) return "";
+  const end = source.indexOf(close, at);
+  return end === -1 ? "" : source.slice(at, end);
 }
 
 /**
- * The patterns of `dispatch_references`, read from its gate (`REFERENCE_GATE`): the quoted
- * strings of the list that is the third argument of its `excluded('dispatch_references', why,
- * [...])` call, its comments skipped, as CI's filter engine writes them. A gate that is absent,
- * that holds no such call, or whose call the reading cannot follow reads as no filter at all, so
- * the guard row below that reads the filter fails rather than this passing over nothing. The
- * paths-filter step reads its patterns with the `some-with-excludes` quantifier, so a `!` pattern
- * is an exclusion: a file is in the filter when a pattern without `!` matches it and no `!`
- * pattern does.
+ * The package files the reference rows' targets hold in their `data`, read from `REFERENCE_BUILD`:
+ * the shard legs' list names the `references` lane beside the others and holds `:e2e_data` for all
+ * of them, with no branch for one lane, and that list holds `:all_files`, which is every file of
+ * the package (`glob(["**"])`). A chain the reading cannot follow reads as no data, so the guard
+ * row below fails rather than this passing over nothing.
  */
-function referenceFilter(): { include: Bun.Glob[]; exclude: Bun.Glob[] } {
+function referenceData(): { readonly globs: readonly Bun.Glob[] } {
   let source = "";
   try {
-    source = readFileSync(join(REPO_ROOT, REFERENCE_GATE), "utf8");
+    source = readFileSync(join(REPO_ROOT, REFERENCE_BUILD), "utf8");
   } catch {
-    source = "";
+    return { globs: [] };
   }
-  const call = /\bexcluded\(\s*(['"])dispatch_references\1\s*,\s*/u.exec(source);
-  const why = call === null ? undefined : pythonString(source, call.index + call[0].length);
-  const opening = why === undefined ? null : /^\s*,\s*\[/u.exec(source.slice(why.end));
-  const patterns: string[] = [];
-  if (why !== undefined && opening !== null) {
-    let at = why.end + opening[0].length;
-    let closed = false;
-    while (at < source.length && !closed) {
-      const character = source[at] ?? "";
-      if (character === "]") {
-        closed = true;
-      } else if (character === "#") {
-        const lineEnd = source.indexOf("\n", at);
-        at = lineEnd === -1 ? source.length : lineEnd;
-        continue;
-      } else if (character === "'" || character === '"') {
-        const pattern = pythonString(source, at);
-        if (pattern === undefined) break;
-        patterns.push(pattern.value);
-        at = pattern.end;
-        continue;
-      }
-      at++;
-    }
-    if (!closed) patterns.length = 0;
+  const legs = block(source, /^\[\n {4}step_test\(\n {8}name = "e2e_%s_shard_%d" %/mu, "\n]");
+  const data = block(source, /^ {4}name = "e2e_data",$/mu, "\n)");
+  const everyFile = block(source, /^ {4}name = "all_files",$/mu, "\n)");
+  const legsData = /\n {8}data = \[\n([^\]]*)\n {8}\],/u.exec(legs)?.[1] ?? "";
+  if (
+    !legs.includes('"references",') ||
+    !legsData.includes('":e2e_data"') ||
+    /\bif\b/u.test(legsData) ||
+    !data.includes('":all_files"') ||
+    !/srcs = glob\(\["\*\*"\]\)/u.test(everyFile)
+  ) {
+    return { globs: [] };
   }
-  return {
-    include: patterns.filter((pattern) => !pattern.startsWith("!")).map((p) => new Bun.Glob(p)),
-    exclude: patterns
-      .filter((pattern) => pattern.startsWith("!"))
-      .map((pattern) => new Bun.Glob(pattern.slice(1))),
-  };
+  return { globs: [new Bun.Glob("packages/dispatch/**")] };
 }
 
-const REFERENCE_FILTER = referenceFilter();
+const REFERENCE_DATA = referenceData();
 
 /** Whether a pull request that changes `file` starts the reference rows. */
-function inReferenceFilter(file: string): boolean {
-  return (
-    REFERENCE_FILTER.include.some((glob) => glob.match(file)) &&
-    !REFERENCE_FILTER.exclude.some((glob) => glob.match(file))
-  );
+function inReferenceData(file: string): boolean {
+  return REFERENCE_DATA.globs.some((pattern) => pattern.match(file));
 }
 
 /** The file, or the file and the list it is missing from: a failure a person can act on
@@ -3033,14 +3073,17 @@ describe("the walk reads the dashboard's source", () => {
     expect(READER_MODULES.filter((file) => !SCANNED_FILES.includes(file))).toEqual([]);
   });
 
-  test("reads the reference rows' filter in its gate", () => {
-    // A guard on the reading of the gate: were it to find no filter, no covered row's file would
-    // be in it, and every covered row below would fail for a reason none of them has. The filter
-    // the reading found names every spec file the reference rows' lane runs.
-    expect(REFERENCE_FILTER.include.length).toBeGreaterThan(20);
+  test("reads the reference rows' data in their targets", () => {
+    // A guard on the reading of the BUILD file: were it to find no data, no covered row's file
+    // would be in it, and every covered row below would fail for a reason none of them has. The
+    // data the reading found holds every spec file the reference rows' lane runs, and each of
+    // those files is there, since a name the lane's arm holds that names no file is a filter that
+    // matches nothing, which Playwright does not refuse.
+    expect(REFERENCE_DATA.globs.length).toBeGreaterThan(0);
     const lane = referencesLaneFiles().map((file) => `packages/dispatch/${file}`);
     expect(lane.length).toBeGreaterThan(10);
-    expect(lane.filter((file) => !inReferenceFilter(file))).toEqual([]);
+    expect(lane.filter((file) => !inReferenceData(file))).toEqual([]);
+    expect(lane.filter((file) => !existsSync(join(REPO_ROOT, file)))).toEqual([]);
   });
 });
 
@@ -4380,14 +4423,14 @@ describe("every row of the writing list is a box the dashboard still draws", () 
         expect(
           picked ? label : `no mount in a file of ${label} picks its row: ${row.files.join(", ")}`
         ).toBe(label);
-        // A pull request runs the reference rows only where it changes a path the
-        // `dispatch_references` filter names (`REFERENCE_GATE`), so a covered box's file the filter
-        // misses is one a pull request can take the picker out of with none of those rows run.
+        // A pull request runs the reference rows only where it changes a file in the data of their
+        // targets (`REFERENCE_BUILD`), so a covered box's file outside it is one a pull request can
+        // take the picker out of with none of those rows run.
         for (const file of row.files) {
           expect(
-            inReferenceFilter(file)
+            inReferenceData(file)
               ? file
-              : `${file} (named by ${label}) is not in the dispatch_references filter of ${REFERENCE_GATE}`
+              : `${file} (named by ${label}) is in the data of no reference row's target in ${REFERENCE_BUILD}`
           ).toBe(file);
         }
       }

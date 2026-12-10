@@ -18,9 +18,10 @@ import (
 //     choice of token_command is the runbook's, not the daemon's;
 //   - a session's measurements: a process measures at most CAPABILITY_ATTEMPTS times
 //     (pi-legion's capability-schedule.ts);
-//   - a new overlay mount: an issue pod that lacks it has drifted (driftedInPod, PodDrift), its
-//     roles run on and its update round opens, and only a pod no round covers, the controller's,
-//     reads StaleAddress (movedInPod);
+//   - a new overlay mount: an issue pod that lacks it has drifted (driftedInPod) in a kind that
+//     drains (runtime.DriftRoleOverlays), so no update round opens and its roles run without the
+//     file until the pod's release, and only a pod no round covers, the controller's, reads
+//     StaleAddress (movedInPod);
 //   - a rename under a role's home: the home overlay is mounted with userxattr, so the rename no
 //     longer panics gVisor (launcher's homeOverlayOptions);
 //   - a root's label taken off: a running tree goes on, and a root awaiting a person leaves the
@@ -34,7 +35,7 @@ func TestTheOperatorGuidesAgreeOnEachPairAsTheCodeDoes(t *testing.T) {
 		troubleshooting = "docs/site/src/content/docs/legion/troubleshooting.md"
 		deployment      = "docs/deployment.md"
 		kubernetes      = "docs/kubernetes.md"
-		testingGuide    = "docs/testing.md"
+		testingGuide    = "docs/testing/bun-tests.md"
 	)
 	type text struct {
 		path       string
@@ -69,7 +70,7 @@ func TestTheOperatorGuidesAgreeOnEachPairAsTheCodeDoes(t *testing.T) {
 			texts: []text{{
 				path: deployment,
 				want: []string{
-					"This runbook's daemon uses no raw key secret.",
+					"This runbook's daemon holds no App private key.",
 					"Each App needs its own `app_id` and exactly one credential source, and this runbook's is `token_command`.",
 				},
 				gone: []string{"Raw key secrets are not used.", "with no second credential source"},
@@ -92,9 +93,9 @@ func TestTheOperatorGuidesAgreeOnEachPairAsTheCodeDoes(t *testing.T) {
 				{
 					path: runningLegion,
 					want: []string{
-						"Adding the mount to a running deployment opens no update round and replaces no issue pod: a role's overlays are drift that drains",
-						"and the issue's next pod, made after the pod's idle release, mounts the file.",
-						"The controller's pod, which no round covers, is replaced at the restart",
+						"Adding the mount to a running deployment replaces no issue pod: that drift drains, so no update round opens",
+						"and run without the new file; the issue's next pod mounts it.",
+						"The controller's pod, which no round covers, is still replaced for a moved mount of a file its own `role_config_files` names",
 					},
 					gone: []string{
 						"replaces every affected issue pod at the restart: each of its running roles, named or not, loses its turn",
@@ -139,8 +140,8 @@ func TestTheOperatorGuidesAgreeOnEachPairAsTheCodeDoes(t *testing.T) {
 			texts: []text{{
 				path: troubleshooting,
 				want: []string{
-					"Its pull requests' changes come in only through the daemon's read of an issue's pull request, at the daemon's start and after every handoff",
-					"So an issue that waits on a GitHub event stands still until the next such read.",
+					"The daemon's read of an issue's pull request, at the daemon's start and after every handoff ([GitHub events wait](#github-events-wait)), still brings in an opened pull request, a new head, the head's mergeability and merge state, and a deciding review.",
+					"Nothing brings in a merge or a CI settlement, so an issue that waits on one of those does not move.",
 				},
 				gone: []string{"nothing brings its pull requests' changes in"},
 			}},
@@ -194,40 +195,6 @@ func TestTheConfigReferenceSaysWhatAnAppAndARoleTake(t *testing.T) {
 		}
 		if strings.Contains(description, tc.gone) {
 			t.Errorf("%s's description still says %q", tc.key, tc.gone)
-		}
-	}
-}
-
-// Stage 4b's `done` checkpoint finds nothing of tree 1 in the workflow at the merge: the
-// children-first-acceptance checkpoint parks children 3 and 4 before the sign-off, which the
-// daemon refuses while an issue beneath the root is in the workflow (SIGNOFF_CHILD_IN_WORKFLOW).
-// So the merge's own close runs (workflow's closeMerged), and the only wait it can log is
-// "workflow: a merged issue's close waits for the issues beneath it". The README and the driver
-// say so, and neither names the earlier log lines, which no daemon code writes now.
-func TestTheStage4bDoneCheckpointHasTheMergeCloseTree1AtOnce(t *testing.T) {
-	const wait = "workflow: a merged issue's close waits for the issues beneath it"
-	gone := []string{"a merged root's close waits for the rest of its tree", "a merged root closes once its last child left the workflow"}
-	readme := proseOf(shippedText(t, "scripts/e2e/README.md"))
-	for _, phrase := range []string{
-		"**The merge closes tree 1 at once**, since nothing of its tree is in the workflow.",
-		"So no `" + wait + "` line names tree 1, and its architect gets no `pr-merged` notice, which is that wait's own:",
-	} {
-		if !strings.Contains(readme, phrase) {
-			t.Errorf("scripts/e2e/README.md omits %q", phrase)
-		}
-	}
-	driver := shippedText(t, "scripts/e2e/stage4b-sandbox-tree.sh")
-	if want := `merge_waits=$(log_lines "` + wait + `"`; !strings.Contains(driver, want) {
-		t.Errorf("scripts/e2e/stage4b-sandbox-tree.sh omits %q", want)
-	}
-	for _, phrase := range append(gone, "**The merge does not close tree 1**") {
-		if strings.Contains(readme, phrase) {
-			t.Errorf("scripts/e2e/README.md still says %q", phrase)
-		}
-	}
-	for _, phrase := range gone {
-		if strings.Contains(driver, phrase) {
-			t.Errorf("scripts/e2e/stage4b-sandbox-tree.sh still waits for %q", phrase)
 		}
 	}
 }

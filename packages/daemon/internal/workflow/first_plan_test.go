@@ -2,29 +2,32 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // firstPhaseRead is the phase admission reads that the first step of key's run starts in, before
 // that step settles the plan (record.ReadFirstPhases), under an open design gate of key's tree and
-// engine's default steps, as admission hands them (Engine.DefaultSteps).
+// engine's prediction, as admission hands it (Engine.FirstSteps), with key read in the same
+// transaction.
 func firstPhaseRead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) phase.Phase {
 	t.Helper()
-	issue := issueOf(t, pool, engine, key)
 	approved := 1
-	gates := map[string]record.TreeGate{issue.Tree: {Rows: map[record.DesignStep]record.DesignGate{
-		record.DesignStepSpec: {LatestVersion: 1, ApprovedVersion: &approved}}}}
 	var phases map[string]phase.Phase
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		phases, err = record.ReadFirstPhases(ctx, tx, engine.store, []record.Issue{issue}, gates, engine.DefaultSteps(), TakesNoPlan)
+		issue, err := engine.store.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", key, err, issue != nil)
+		}
+		gates := map[string]record.TreeGate{issue.Tree: {Rows: map[record.DesignStep]record.DesignGate{
+			record.DesignStepSpec: {LatestVersion: 1, ApprovedVersion: &approved}}}}
+		phases, err = record.ReadFirstPhases(ctx, tx, engine.store, []record.Issue{*issue}, gates, engine.FirstSteps())
 		return err
 	})
 	read, ok := phases[key]
@@ -36,7 +39,7 @@ func firstPhaseRead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 
 // The phase admission reads that the first step of a run starts in (record.ReadFirstPhases) is the
 // phase that step starts the run in (planFirstStep), since both take the plan by the one rule of
-// that choice (record.FirstPlan): with no plan the project's default steps, today's line and a
+// that choice (record.ReadFirstPlan): with no plan the project's default steps, today's line and a
 // project's own; the owner's plan of the run's own generation; the owner's plan of generation 0
 // carried to a child; a plan only an earlier owner gave, passed over for the owner's of generation
 // 0; and an issue whose group runs the default steps, whose owner's plan is passed over. Each row
@@ -47,7 +50,8 @@ func firstPhaseRead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 // the owner's plan of the run's own generation, the one of generation 0 carried to a child, and
 // the owner's of generation 0 over an earlier owner's. The row of a group that runs the default
 // steps gives a plan that is passed over, and wants planning whether or not the plans are read.
-// The order of the rule's sources is record's FirstPlan test's to hold.
+// The order of the rule's sources is record's first-plan test's to hold
+// (TestFirstPlanTakesItsOwnGenerationThenTheNewestOwnersThenTheDefaultSteps).
 func TestAdmissionReadsThePhaseTheFirstStepStartsIn(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -88,7 +92,7 @@ func TestAdmissionReadsThePhaseTheFirstStepStartsIn(t *testing.T) {
 					ownersPlan(t, child, 1, 1, givenTask(t, "Build the widget.", "tester", "reviewer"))))
 				recordedAt(t, pool, child, child)
 				given := ownersPlan(t, child, 0, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"))
-				given.GivenBy = claim.Token(treeRoleToken(t, child, claim.RoleArchitect))
+				given.GivenBy = subArchitect(t, child)
 				mustTake(t, "the owner's version 2 at generation 0", applyFacts(t, pool, engine)(planID(child, 0, 2), given))
 				return child
 			},

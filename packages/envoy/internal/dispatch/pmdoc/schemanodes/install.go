@@ -26,7 +26,6 @@ const RetryInterval = 30 * time.Second
 // Run's goroutine and must not block, and reading the store blocks. RegisterWake is the whole of
 // what the server registers on the hub.
 type Installer struct {
-	// Store is read for the schema's nodes, in one transaction of its own (Read).
 	Store Beginner
 	// Wake is signalled when a supertag write announces itself. An installer with no wake
 	// reads the store once.
@@ -72,9 +71,6 @@ func InstallFromStore(ctx context.Context, db Beginner) error {
 	return pmdoc.Install(value)
 }
 
-// Run installs the store's schema at once, then each time the wake is signalled, until ctx ends.
-// A read that fails, and a value the install refuses, is read again after the retry interval
-// unless a wake comes first.
 func (i *Installer) Run(ctx context.Context) {
 	for {
 		var retry <-chan time.Time

@@ -42,11 +42,12 @@ import (
 
 const (
 	defaultConfigPath = "./legion.yaml"
-	// stopTimeout bounds the wait for a stopping daemon, which returns at most 24 s after its stop
-	// begins once its boot is recorded: its stop budget, the close of the workflow's NATS
-	// connection, the boot's stamp and the store's close (the daemon package's stopBudget). A
-	// signal before then waits out the boot step under way first, each bounded by the boot's own
-	// 30 s (the daemon package's Run).
+	// stopTimeout bounds the wait for a stopping daemon, which returns at most 26 s after its stop
+	// begins once it is ready: its stop budget, the close of the workflow's NATS connection, the
+	// boot's stamp, the store's close and, last, the release of the project's hold (the daemon
+	// package's stopBudget and lockReleaseTimeout). A signal before then waits out the boot step
+	// under way first, each bounded by the boot's own 30 s, and then the stamp of a boot it
+	// recorded already (the daemon package's Run).
 	stopTimeout = 30 * time.Second
 	// aliveInterval is how often a wait re-asks whether a process is gone.
 	aliveInterval = 20 * time.Millisecond
@@ -237,18 +238,13 @@ func pluginsLine(cfg config.Config) string {
 		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
 			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
 	}
-	// The roles Claude Code runs here: Legion's phase workers that worker_backends puts on it, in
-	// claim.Roles' order (the default steps' order), then each role of the deployment it puts
-	// there, in the file's order; the loader refuses any other.
+	// The roles Claude Code runs here: each issue role worker_backends puts on it, Legion's in
+	// claim.Roles' order (the default steps' order), then each role of the deployment, in the
+	// file's order (config.Config.IssueRoles); the loader refuses any other.
 	var claude []string
-	for _, role := range runtime.Backends[runtime.BackendClaude].Roles {
+	for _, role := range cfg.IssueRoles() {
 		if cfg.BackendFor(role) == runtime.BackendClaude {
 			claude = append(claude, string(role))
-		}
-	}
-	for _, role := range cfg.Roles {
-		if cfg.BackendFor(role.Name) == runtime.BackendClaude {
-			claude = append(claude, string(role.Name))
 		}
 	}
 	if len(claude) == 0 {
@@ -279,10 +275,10 @@ func pluginsLine(cfg config.Config) string {
 // top level — in the words boot logs it with: what the key would have been refused for, and what
 // to change. A deprecation is the first thing an operator reads that way, and the exit stays 0,
 // since such a key is ignored and never refused. Then one line per warning boot logs of what the
-// file configures that a later release refuses (daemon.CheckStart): under kubernetes, an operator
-// pod volume named as the slot volume of an agent an issue's plan can name beside its role's own,
-// such as `state-implementer-2` (sandbox.PodVolumeWarnings), which this release takes, so the
-// exit stays 0 there too.
+// file configures that the daemon takes and warns of (daemon.CheckStart): under kubernetes, an
+// operator pod volume named as the slot volume of an agent an issue's plan can name beside its
+// role's own, such as `state-implementer-2` (sandbox.PodVolumeWarnings), so the exit stays 0
+// there too.
 // Then per project, in key order: one line naming its `production_check` and what the word
 // decides (productionCheckLine), so an operator reads back which projects open a production
 // check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back
@@ -291,10 +287,12 @@ func pluginsLine(cfg config.Config) string {
 // (watchedWorkflowsLine); a project that names none prints no such line. After them, one line
 // naming the models a role an owner's plan defines may name (modelsLine of
 // config.Config.ListedModels): the file's `models`, then each model a role of `roles` names, the
-// list the owner is told and register_plan judges a plan by. Then one line per role the
+// list the owner is told and register_plan judges a plan by. Then, where the file sets
+// `plan_guidance`, one line naming the path boot reads the owners' guidance from and who carries
+// it (planGuidanceLine); a file that sets none prints no such line. Then one line per role the
 // deployment defines in `roles`, in the file's order (roleLine): its type, its model, the GitHub
-// App it works as and its prompt file, which the check reads as the start does
-// (config.CheckRolePrompts). After them, one line per configured repository rename
+// App it names and its prompt file, which the check reads as boot does (config.ReadRolePrompt,
+// through daemon.CheckStart). After them, one line per configured repository rename
 // (`repository_renames`), so an operator reads back what the daemon will treat as one repository
 // before a transfer moves the events onto the new name; a file that configures none prints no
 // such line. Then one line per deployment capability the file alone leaves open, in the words
@@ -331,9 +329,6 @@ func pluginsLine(cfg config.Config) string {
 func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	cfg, err := config.LoadForValidation(configPath, nil)
 	if err == nil {
-		err = config.CheckRolePrompts(cfg.Roles)
-	}
-	if err == nil {
 		applyLinkedPlugins(&cfg)
 	}
 	var checked daemon.CheckedNATS
@@ -366,7 +361,10 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, line)
 		}
 	}
-	fmt.Fprintln(stdout, modelsLine(cfg.ListedModels()))
+	fmt.Fprintln(stdout, modelsLine(cfg))
+	if line, ok := planGuidanceLine(cfg); ok {
+		fmt.Fprintln(stdout, line)
+	}
 	for _, role := range cfg.Roles {
 		fmt.Fprintln(stdout, roleLine(role))
 	}
@@ -403,6 +401,17 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// planGuidanceLine is the line `legion config check` prints for the owners' plan guidance:
+// the path boot reads it from, resolved against the file's directory, and that it reaches each
+// owner's system prompt and binds no plan. ok is false, and there is no line, while the file sets
+// no `plan_guidance`.
+func planGuidanceLine(cfg config.Config) (string, bool) {
+	if cfg.PlanGuidancePath == "" {
+		return "", false
+	}
+	return "plan_guidance: " + cfg.PlanGuidancePath + " — each owner's system prompt carries this guidance after its addressing; Legion requires none of it", true
+}
+
 // designGateSteps is the deployment's design-gate steps as the OK line names them: the step
 // names in the order the file resolved them to, comma-separated, and `none` where the
 // deployment gates no step.
@@ -427,8 +436,11 @@ func productionCheckLine(key string, project config.Project) string {
 }
 
 // modelsLine is `legion config check`'s line for the models a role an owner's plan defines may
-// name (config.Config.ListedModels), in their order, or `none` where there is no such model.
-func modelsLine(models []string) string {
+// name (config.Config.ListedModels), in their order, or `none` where there is no such model. Each
+// is shown as the state's settings show it (config.Config.ModelsShown), so a token pasted where a
+// model goes is named by its key here too, as on the role's own line (roleLine).
+func modelsLine(cfg config.Config) string {
+	models := cfg.ModelsShown()
 	if len(models) == 0 {
 		return "models: none"
 	}
@@ -436,10 +448,10 @@ func modelsLine(models []string) string {
 }
 
 // roleLine is `legion config check`'s line for one role of `roles`: its type, its model (the
-// overlay's default where the file names none), the GitHub App it works as and its prompt file as
-// the loader resolved it.
+// overlay's default where the file names none, and its key where it holds a token's run,
+// config.Role.ModelShown), the GitHub App it names and its prompt file as the loader resolved it.
 func roleLine(role config.Role) string {
-	model := role.Model
+	model := role.ModelShown()
 	if model == "" {
 		model = "the overlay's default"
 	}
@@ -473,7 +485,7 @@ func controllerAccountLine(pod config.PodConfig, cache config.RepositoryCacheCon
 // acceptance for a project that names none), as the file would write the list (plan.Words), and
 // what they decide.
 func defaultStepsLine(key string, project config.Project) string {
-	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's retro and merge",
+	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it",
 		key, strings.Join(plan.Words(project.RunsByDefault()), ", "))
 }
 
@@ -504,9 +516,10 @@ func reservedUnder(request, limit string) string {
 }
 
 // start runs a legion in this process until its context is done. The registry entry is this
-// process's one claim on the team — there is no second record to disagree with it — so `legion
-// stop`, `legion status` and `legion legions` read one answer and not the daemon's own opinion
-// of itself.
+// process's one claim on the team on this host — there is no second record on the host to
+// disagree with it — so `legion stop`, `legion status` and `legion legions` read one answer and
+// not the daemon's own opinion of itself. The daemon's claim on the project in its database is
+// the store's hold, which daemon.Run takes once its store opens.
 //
 // Every error start writes to stderr passes the URL rule the log's handler applies to every
 // record (printRefusal).
@@ -657,9 +670,8 @@ func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
 
 // stopLegion is `legion stop`: it stops the daemon registered for configPath's project.
 func stopLegion(configPath string, stdout, stderr io.Writer) int {
-	// The file names the team and nothing else here, so its App key commands do not run. A refusal
-	// is printed as `legion start`'s is (printRefusal), with URL userinfo cut from it.
-	cfg, err := config.LoadForValidation(configPath, nil)
+	// Stop only needs the project. Print refusals as `legion start` does, with URL userinfo cut.
+	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
 		printRefusal(stderr, "legion stop", err)
 		return 1
@@ -750,10 +762,19 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	fmt.Fprintf(stdout, "admission: %d issues hold a slot, cap %d, %d waiting; %d live trees; %d issues\n",
 		len(state.Admission.Active), state.Admission.Cap, len(state.Admission.Waiting),
 		len(state.Admission.Trees), len(state.Issues))
+	// What the slots in use are spent on, as the daemon wrote it (api.Admission.Slots, its line):
+	// one sentence the tick notice carries too, printed as it stands so the two never differ. A
+	// daemon that serves no reading, one before the contract that added it, prints no line.
+	if slots := state.Admission.Slots; slots != nil {
+		fmt.Fprintln(stdout, slots.Line)
+	}
 	// The P0 issues, which hold their slots outside the cap, and the bound they hold them under
 	// (the P0 start's contract entry); a state served below that entry carries neither, and says nothing of them.
 	if line := p0AdmissionLine(state.Admission); line != "" {
 		fmt.Fprintln(stdout, line)
+	}
+	if state.Admission.Rank != nil {
+		fmt.Fprintln(stdout, admissionRankLine(*state.Admission.Rank))
 	}
 	// The project's pause: a paused line while it stands, a last-pause line while the project runs
 	// after one has ended, and neither before any pause, as the state carries one key at most.
@@ -778,6 +799,9 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	fmt.Fprintln(stdout, entrySummary(state.Issues))
 	fmt.Fprintln(stdout, pendingSummary(state.PendingStatusWrites))
 	fmt.Fprintln(stdout, heldSummary(state.HeldOutboxRows))
+	for _, line := range branchRefusedLines(state.Issues) {
+		fmt.Fprintln(stdout, line)
+	}
 	fmt.Fprintln(stdout, strandedSummary(state.StrandedClaims, strandedSuspenders(ctx, op, state.StrandedClaims)))
 	if wakes := wakesWaitingSummary(state.WakesWaiting); wakes != "" {
 		fmt.Fprintln(stdout, wakes)
@@ -859,12 +883,27 @@ func heldAdmissionSummary(held []api.HeldIssue) string {
 	return fmt.Sprintf("admission.held: %d %s — %s", len(held), noun, strings.Join(words, ", "))
 }
 
+// admissionRankLine reports an unread decision before any details of the last successful read.
+func admissionRankLine(rank api.AdmissionRankView) string {
+	if rank.ReadAt == nil {
+		if rank.Unread != nil {
+			return "rank: not read yet: " + rank.Unread.Reason
+		}
+		return "rank: not read yet"
+	}
+	if rank.Unread != nil {
+		return "rank: not read: " + rank.Unread.Reason
+	}
+	return fmt.Sprintf("rank: %s, read %s", strings.ReplaceAll(string(rank.Setting), "_", " "),
+		rank.ReadAt.UTC().Format(time.RFC3339Nano))
+}
+
 // waitingLineLines are the lines an operator reads for the issues waiting for an admission slot
 // (api.State.Admission.Waiting), under the counts the `admission:` line gives: a header with how
 // many wait, then one line per issue — its key, its place in the line, the part of the line it
 // waits in and the daemon's own rendered sentence for why it waits there
-// (api.WaitingLineView.Reason) — in the order `waiting` publishes them, which is the order
-// admission promotes them in.
+// (api.WaitingLineView.Reason) — in the order `waiting` publishes them. The reasons say when
+// the daemon has no current order and cannot start an issue from the line.
 //
 // It names waitingLineNamedCap issues and then how many more there are, the shape every capped
 // list of these commands prints (claims.go's issuesOrNone): the line on a live deployment runs to
@@ -1057,7 +1096,8 @@ func experimentLine(name string, counts map[armDraw]int) string {
 // what act it was answered.
 //
 // The second count reads the published line rather than judging the wait a second time. An
-// answered root stands in that line, within its priority, among the issues whose work came back, oldest first
+// answered root stands in that line, within its band of Dispatch's delivery rank, among the issues
+// whose work came back, oldest first
 // (record.Waiting carries every answered root there, whatever its design gate
 // says), until the pass that resumes it. Two answered roots are in no line this summary reads:
 // one of another Dispatch project, whose line this daemon does not build, and every one of them
@@ -1125,8 +1165,11 @@ type issueCheck struct {
 func openChecks(issues map[string]api.Issue) []issueCheck {
 	var checks []issueCheck
 	for key, issue := range issues {
-		if issue.Check != nil {
+		if len(issue.ProductionChecks) == 0 && issue.Check != nil {
 			checks = append(checks, issueCheck{issue: key, check: *issue.Check})
+		}
+		for _, check := range issue.ProductionChecks {
+			checks = append(checks, issueCheck{issue: key, check: check})
 		}
 	}
 	slices.SortFunc(checks, func(a, b issueCheck) int {
@@ -1260,92 +1303,61 @@ func mergeWaitsSummary(waits []issueMergeWait) string {
 		len(waits), oldest.issue, number, head, reading)
 }
 
-// issueRound is one update round an issue has open, and the claims in it: the round a pod's
-// drift opened over every claim of the pod (`pod:<pod uid>`), which is the one round this daemon
-// opens. One role's own plugin round (`plugin:<daemon contract>`) is an earlier daemon's, and a
-// boot takes every claim out of one it finds (internal/daemon's endPluginRounds), so this reads
-// one only in the moments before that pass.
+// issueRound is one update round an issue has open, and the claims in it, by role: the round a
+// pod's drift opened over every role of the issue (`pod:<pod uid>`), which is the one round this
+// daemon opens. One role's own plugin round (`plugin:<daemon contract>`) is an earlier daemon's,
+// and a boot takes every claim out of one it finds (internal/daemon's endPluginRounds), so this
+// reads one only in the moments before that pass.
 type issueRound struct {
-	issue  string
-	round  string
-	claims []roundClaim
-}
-
-// roundClaim is one claim in an update round: the role it holds, its name in its issue
-// (api.ClaimNameInIssue), and the head its worker reported when it answered the round, "" before
-// it answers (api.ClaimView.UpdateHead).
-type roundClaim struct {
-	role legionclaim.Role
-	name string
-	head string
-}
-
-// issueClaim is one claim of an issue that the state serves: the role it holds and its view.
-type issueClaim struct {
-	role legionclaim.Role
-	view api.ClaimView
-}
-
-// issueClaims is each claim of issue that the state serves, in one order: its architect, its
-// workers by role, and its other claims (api.Issue.OtherClaims), where the second claim of a role
-// stands, such as the `implementer-2` a plan that runs the role twice starts beside the role's own
-// agent in a slot of the same pod, or the agent of another role's name that holds the role for a
-// step. A controller's claim is on no issue (internal/projection puts it on none) and is read with
-// `legion claims list` instead.
-func issueClaims(issue api.Issue) []issueClaim {
-	claims := make([]issueClaim, 0, 1+len(issue.Workers)+len(issue.OtherClaims))
-	if issue.Architect != nil {
-		claims = append(claims, issueClaim{role: legionclaim.RoleArchitect, view: *issue.Architect})
-	}
-	for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
-		claims = append(claims, issueClaim{role: role, view: issue.Workers[role].Claim})
-	}
-	for _, other := range issue.OtherClaims {
-		claims = append(claims, issueClaim{role: other.Role, view: other.Claim})
-	}
-	return claims
+	issue string
+	round string
+	roles []string
 }
 
 // openRounds is every update round the state's issues have open, by issue and then round, each
-// with its claims by role and then name, so the role's own claim comes before each other claim of
-// its role: a round is the daemon holding a process back from replacement until its worker has
-// pushed its work and answered. Each claim of each issue is read (issueClaims).
+// with its claims in role order: a round is the daemon holding a process back from replacement
+// until its worker has pushed its work and answered.
 func openRounds(issues map[string]api.Issue) []issueRound {
 	rounds := map[string]*issueRound{}
-	add := func(issue string, role legionclaim.Role, view api.ClaimView) {
+	var keys []string
+	add := func(issue, role string, view api.ClaimView) {
 		if view.UpdateRound == "" {
 			return
 		}
 		key := issue + " " + view.UpdateRound
 		if _, open := rounds[key]; !open {
 			rounds[key] = &issueRound{issue: issue, round: view.UpdateRound}
+			keys = append(keys, key)
 		}
-		rounds[key].claims = append(rounds[key].claims, roundClaim{
-			role: role, name: api.ClaimNameInIssue(role, view.Token), head: view.UpdateHead,
-		})
+		named := role
+		if view.UpdateHead != "" {
+			// The head is the worker's own word, which nothing verifies, so it is quoted: a
+			// newline in it would otherwise forge a row of this summary (claims.go's
+			// quotedOrNone).
+			named += " answered at " + strconv.Quote(view.UpdateHead)
+		}
+		rounds[key].roles = append(rounds[key].roles, named)
 	}
 	for key, issue := range issues {
-		for _, c := range issueClaims(issue) {
-			add(key, c.role, c.view)
+		if issue.Architect != nil {
+			add(key, string(legionclaim.RoleArchitect), *issue.Architect)
+		}
+		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
+			add(key, string(role), issue.Workers[role].Claim)
 		}
 	}
-	keys := slices.Sorted(maps.Keys(rounds))
+	slices.Sort(keys)
 	open := make([]issueRound, len(keys))
 	for i, key := range keys {
 		open[i] = *rounds[key]
-		slices.SortFunc(open[i].claims, func(a, b roundClaim) int {
-			return cmp.Or(cmp.Compare(a.role, b.role), cmp.Compare(a.name, b.name))
-		})
 	}
 	return open
 }
 
 // roundsSummary is the one line an operator reads for the update rounds still open: how many, and
-// each by issue, round and the claims in it, with the head a claim's worker reported when it
-// answered. A claim is named as api.ClaimNameInIssue names it: its role, and its token beside it
-// for the claim of an agent not named for its role, so two claims of one role on one issue read
-// apart. While a round is open the daemon holds those claims' next tasks and replaces nothing, so
-// a round that does not end is work that is not moving.
+// each by issue, round and the roles in it, with the head a role reported when it answered. While
+// a round is open the daemon holds those roles' next tasks and replaces nothing, so a round that
+// does not end is work that is not moving.
 func roundsSummary(issues map[string]api.Issue) string {
 	rounds := openRounds(issues)
 	if len(rounds) == 0 {
@@ -1353,67 +1365,54 @@ func roundsSummary(issues map[string]api.Issue) string {
 	}
 	named := make([]string, len(rounds))
 	for i, round := range rounds {
-		claims := make([]string, len(round.claims))
-		for j, c := range round.claims {
-			claims[j] = c.name
-			if c.head != "" {
-				// The head is the worker's own word, which nothing verifies, so it is quoted: a
-				// newline in it would otherwise forge a row of this summary (claims.go's
-				// quotedOrNone).
-				claims[j] += " answered at " + strconv.Quote(c.head)
-			}
-		}
-		named[i] = fmt.Sprintf("%s on %s: %s", round.issue, round.round, strings.Join(claims, ", "))
+		named[i] = fmt.Sprintf("%s on %s: %s", round.issue, round.round, strings.Join(round.roles, ", "))
 	}
 	return fmt.Sprintf("open update rounds: %d — %s", len(rounds), strings.Join(named, "; "))
 }
 
-// claimCall is one claim's open tool call: the issue and role whose claim it is, the claim's name
-// (api.ClaimName), and the record of the call (api.StepView).
+// claimCall is one claim's open tool call: the issue and role whose claim it is, and the record
+// of the call (api.StepView).
 type claimCall struct {
 	issue string
-	role  legionclaim.Role
-	name  string
+	role  string
 	step  api.StepView
 }
 
 // openCalls is every working claim of the state whose agent is in a tool call the daemon has seen
-// the start of and no end of, by issue, then role, then the claim's name, so the role's own claim
-// comes before each other claim of its role: a working claim whose openCallWord is non-empty.
-// openCallsSummary names each of these rows with that word. That is the shape a stalled turn
-// leaves behind: the daemon reads the same record to decide a turn has stopped moving, and this is
-// where an operator reads it. Only a claim in state `working` has a turn in flight
+// the start of and no end of, by issue and then role: a working claim whose openCallWord is
+// non-empty. openCallsSummary names each of these rows with that word. That is the shape a stalled
+// turn leaves behind: the daemon reads the same record to decide a turn has stopped moving, and
+// this is where an operator reads it. Only a claim in state `working` has a turn in flight
 // (supervise.StateWorking): a retired or suspended claim keeps the step it was last in on its
-// record, on purpose, so a call open there is no agent in a call. Each claim of each issue is read
-// (issueClaims). A controller's claim is in none of these — internal/projection puts it on no
-// issue — and is read with `legion claims list` instead.
+// record, on purpose, so a call open there is no agent in a call. A controller's claim is in none
+// of these — internal/projection puts it on no issue — and is read with `legion claims list`
+// instead.
 func openCalls(issues map[string]api.Issue) []claimCall {
 	var calls []claimCall
-	open := func(issue string, role legionclaim.Role, view api.ClaimView) {
+	open := func(issue, role string, view api.ClaimView) {
 		if view.State != string(supervise.StateWorking) || openCallWord(view.Step) == "" {
 			return
 		}
-		name := api.ClaimName(issue, role, view.Token)
-		calls = append(calls, claimCall{issue: issue, role: role, name: name, step: *view.Step})
+		calls = append(calls, claimCall{issue: issue, role: role, step: *view.Step})
 	}
 	for key, issue := range issues {
-		for _, c := range issueClaims(issue) {
-			open(key, c.role, c.view)
+		if issue.Architect != nil {
+			open(key, string(legionclaim.RoleArchitect), *issue.Architect)
+		}
+		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
+			open(key, string(role), issue.Workers[role].Claim)
 		}
 	}
 	slices.SortFunc(calls, func(a, b claimCall) int {
-		return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.role, b.role),
-			cmp.Compare(a.name, b.name))
+		return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.role, b.role))
 	})
 	return calls
 }
 
 // openCallsSummary is the one line an operator reads for the agents in a tool call right now: how
-// many, and each by its claim's name with the call its stream named and when that call started
+// many, and each by issue and role with the call its stream named and when that call started
 // (claims.go's openCallWord, Go-quoted because the tool and the call id are the agent's own
-// word). The name is api.ClaimName's: the issue and the role, and the claim's token beside them
-// for the claim of an agent not named for its role, so two claims of one role on one issue read
-// apart. A call that has been open for hours is this issue's whole shape — the daemon's backstop
+// word). A call that has been open for hours is this issue's whole shape — the daemon's backstop
 // ends such a turn, and until it does this line says which agent is in one.
 //
 // The call's arguments are in no column of it: the daemon keeps their length and a fingerprint
@@ -1425,7 +1424,7 @@ func openCallsSummary(issues map[string]api.Issue) string {
 	}
 	named := make([]string, len(calls))
 	for i, call := range calls {
-		named[i] = call.name + " " + strconv.Quote(openCallWord(&call.step))
+		named[i] = fmt.Sprintf("%s %s %s", call.issue, call.role, strconv.Quote(openCallWord(&call.step)))
 	}
 	return fmt.Sprintf("agents in a tool call: %d — %s", len(calls), strings.Join(named, "; "))
 }
@@ -1442,6 +1441,26 @@ func heldSummary(held []api.HeldOutboxRow) string {
 		len(held), longest.Kind, longest.ID, longest.Issue, time.Duration(longest.WaitedSeconds)*time.Second, longest.WaitsOn)
 }
 
+// branchRefusedLines is the block an operator reads for the issues whose branch row was refused
+// for good (api.Issue.BranchRefused): how many, then one line for each in key order, with the row,
+// what it wrote, the refusal's kind, when, and the row's error. The block says none when none
+// stands, as the held rows' line does.
+func branchRefusedLines(issues map[string]api.Issue) []string {
+	var lines []string
+	for _, key := range slices.Sorted(maps.Keys(issues)) {
+		refused := issues[key].BranchRefused
+		if refused == nil {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("  %s row %d, %s refused as %s at %s: %s",
+			key, refused.Row, refused.Write, refused.Kind, refused.At.UTC().Format(time.RFC3339), terminalText(refused.Reason)))
+	}
+	if len(lines) == 0 {
+		return []string{"refused issue branches: none"}
+	}
+	return append([]string{fmt.Sprintf("refused issue branches: %d", len(lines))}, lines...)
+}
+
 // strandedPhrases is how `legion state` names each move that brings a stranded claim back
 // (api.StrandedClaim.Move) before the claims it brings back.
 var strandedPhrases = map[api.StrandedMove]string{
@@ -1453,11 +1472,9 @@ var strandedPhrases = map[api.StrandedMove]string{
 }
 
 // strandedSummary is the one line an operator reads for the claims nothing will wake: how many,
-// and each by its name (api.ClaimName: its issue and role, and its token beside them for
-// the claim of an agent not named for its role) under the move that brings it back
-// (api.StrandedClaim.Move, which the boot's log line groups by too). A suspended phase worker's
-// move is the troubleshooting page's "A tree does not move after a restart" for its suspendedBy,
-// which `legion claims list --json` shows;
+// and each by issue and role under the move that brings it back (api.StrandedClaim.Move, which the
+// boot's log line groups by too). A suspended phase worker's move is the troubleshooting page's "A
+// tree does not move after a restart" for its suspendedBy, which `legion claims list --json` shows;
 // a released one is a pod whose wake was taken and whose replacement never took a turn, which is
 // the daemon's own log of that wake to read, not a suspension to lift.
 func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) string {
@@ -1475,10 +1492,10 @@ func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) str
 }
 
 // entryBehind is one issue the plain state names for its phase entry: the issue, the role it is
-// named for, the entry the phases row of the role of its current phase stands on and the entry
-// that role was given (record.Issue.RoleAt: phase.RoleFor, or at step the role of the running
-// step, the role the state's two numbers are of), and, for a root's architect, the arms the state
-// names for it.
+// named for, the entry the open run of the role of its current phase raised and the entry that
+// role was given (the architect at admitted, at step the role of the running step, and the role
+// of the phase on today's line otherwise: the role the state's two numbers are of), and, for a
+// root's architect, the arms the state names for it.
 type entryBehind struct {
 	issue string
 	role  legionclaim.Role
@@ -1506,22 +1523,28 @@ type entryBehind struct {
 // issue whose tree is its own key (api.Issue.Tree, claim.IsTreeRoot), and the numbers it carries
 // past its architect's phases are its phase worker's, which the line names for no root. The
 // numbers are named for the role a phase worker works on any other issue, which is
-// dispatch://INFRA-2800's line; a role of the architect's, a child at admitted among them, which
-// phase.RoleFor names the architect's phase, is named for nothing. At step the role is the one
-// that runs the issue's step, which the state names (api.Issue.StepRole) and no phase does, and
-// so is the role of an issue held from step, which carries no number as every held issue does.
-// Where the state names who works the issue's place (api.Issue.PlaceRole), that role is read: at
-// a step the owner does it is the architect, whose own claim the step's entry is not, so such an
-// issue is named for nothing. An
-// issue whose current phase names no role at all carries neither number and is never named for
+// dispatch://INFRA-2800's line; a role of the architect's, a child at admitted among them, whose
+// phase the architect works, is named for nothing. The role is read as the projection reads it
+// where no step's run is open (record.Issue.RunWorkerAt), from the plan's line, since the state
+// serves no role beside the two numbers: the architect at admitted, which no step runs; at step
+// the role that runs the issue's step, which the state names (api.Issue.StepRole) and no phase
+// does, as record.Issue.ObservedStepRole records it; and at every other phase the role that works
+// it on today's line (record.TodaysRole), which is Legion's own step's role there whatever the
+// plan. Where the state names the role of the claim that works the issue's place
+// (api.Issue.PlaceRole), that role is read: at a step the owner does it is the architect, whose own
+// claim the step's entry is not, so such an issue is named for nothing. An issue whose current
+// phase names no role at all, a held one among them, carries neither number and is never named for
 // them: the projection writes them only where a role works the issue's phase, and that is the role
 // this reads back for the line.
 func entriesBehind(issues map[string]api.Issue) []entryBehind {
 	var behind []entryBehind
 	for _, key := range slices.Sorted(maps.Keys(issues)) {
 		issue := issues[key]
-		role := phase.RoleFor(issue.Phase)
-		if issue.Phase == phase.Step || issue.Phase == phase.Held && issue.HeldFrom == string(phase.Step) {
+		role := record.TodaysRole(issue.Phase)
+		switch issue.Phase {
+		case phase.Admitted:
+			role = legionclaim.RoleArchitect
+		case phase.Step:
 			role = legionclaim.Role(issue.StepRole)
 		}
 		if issue.PlaceRole != "" {
@@ -1563,7 +1586,7 @@ func entriesBehind(issues map[string]api.Issue) []entryBehind {
 // skips and sends nothing to at all (admit's owedEntryRoles, which states each skip), whose
 // difference stands until something outside that pass moves it.
 //
-// The daemon's own "a role was behind the entry its phases row names" log line names the roles
+// The daemon's own "a role was behind the entry it stands on" log line names the roles
 // that pass sends the work to and no others, so a difference of that last kind on such an issue is
 // read here and nowhere else. A root is named for the arms the state serves instead
 // (entriesBehind), whatever its numbers say.
@@ -1611,10 +1634,8 @@ func wakesWaitingSummary(wakes []api.WakeWaiting) string {
 // operator claim routes serve it, and this reads them with the bearer --operator-token-file
 // names, on the daemon op already names. Without that flag, and when the daemon refuses the
 // bearer or answers nothing, the lookup is empty and every stranded claim reads as the plain
-// suspension it is, which `legion claims list --json` tells apart. The lookup is by claim token,
-// which each stranded claim of the state carries, so two claims of one role on one issue each
-// read their own suspender. The state is the operator's one unguarded read, so nothing here fails
-// the command.
+// suspension it is, which `legion claims list --json` tells apart. The state is the operator's
+// one unguarded read, so nothing here fails the command.
 func strandedSuspenders(ctx context.Context, op operator, stranded []api.StrandedClaim) api.Suspenders {
 	if len(stranded) == 0 || op.bearer == "" {
 		return nil
@@ -1781,8 +1802,7 @@ func terminalText(text string) string {
 // the port. --port on its own reads a daemon on this box without a configuration to load, which
 // is how a proof script reads a legion whose file it did not write. A wildcard bind is dialled
 // the same way `legion status` dials it — one rule for both commands that read a configured
-// bind. The file is read by the validating loader: finding an address is no reason to run both
-// GitHub Apps' private_key_command, which config.Load does on every read.
+// bind. Looking up the address does not read prompt files or obtain GitHub App credentials.
 func stateAddress(configPath string, port int) (string, error) {
 	if configPath == "" && port != 0 {
 		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
@@ -1790,7 +1810,7 @@ func stateAddress(configPath string, port int) (string, error) {
 	if configPath == "" {
 		configPath = defaultConfigPath
 	}
-	cfg, err := config.LoadForValidation(configPath, nil)
+	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
 		return "", err
 	}
@@ -1986,7 +2006,7 @@ func get(ctx context.Context, route string) ([]byte, error) {
 	if err != nil {
 		return nil, refuse(err)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := daemonClient().Do(request)
 	if err != nil {
 		return nil, refuse(err)
 	}
@@ -2004,8 +2024,13 @@ func get(ctx context.Context, route string) ([]byte, error) {
 // processEnvironment is this process's environment by name, the last entry for a name winning as
 // it does for a child the process starts.
 func processEnvironment() map[string]string {
-	env := map[string]string{}
-	for _, pair := range os.Environ() {
+	return environmentOf(os.Environ())
+}
+
+// environmentOf is environ by name, the last entry for a name winning as exec reads it.
+func environmentOf(environ []string) map[string]string {
+	env := make(map[string]string, len(environ))
+	for _, pair := range environ {
 		if name, value, ok := strings.Cut(pair, "="); ok {
 			env[name] = value
 		}

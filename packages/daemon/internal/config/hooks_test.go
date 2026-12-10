@@ -11,13 +11,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // A file that names `hooks:` runs the hooks it names and no default beside them, read whole and
 // in file order: the first over every move back (`moves: any`) with its words in the key, the
 // second over two named moves with the file they are read from. The file the second names is
-// never written here, because this loader reads no hook's file: the path is resolved against
+// never written here, because this loader reads no file it names: the path is resolved against
 // the configuration's directory and kept (boot reads the words, ReadHookPrompt).
 func TestLoadReadsTheHooks(t *testing.T) {
 	path := writeConfigFile(t, minimalFile+`hooks:
@@ -92,14 +91,12 @@ func TestLoadRunsTheShippedHookWithoutTheKey(t *testing.T) {
 func aHook(mappings string) string { return minimalFile + "hooks: [" + mappings + "]\n" }
 
 // A task in another order than today's moves back by its own order, so a hook's `moves` names a
-// move between any two different workflow phases: testing-reviewing, the move back of a task whose
-// review comes before its test, loads. A step of a role the deployment defines runs as step, so a
-// move into or out of step loads, and so does step-step, the move back from one such step to
-// another; and so does testing-testing, the move back of a role at two steps of one task from its
-// later step to its earlier. Retro paired with itself is refused, since it is no move, by its place
-// in the list, as every word that is no move is. The twin: a move back of today's line still loads.
+// move between different workflow phases, or between distinct steps that both run as step:
+// testing-reviewing loads when the review comes before the test. A phase paired with itself
+// other than step-step is refused as no move, by its place in the list. The twin: a move back of
+// today's line and a move from a deployment or issue-plan role's step both load.
 func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
-	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "step-implementing", "implementing-step", "step-step", "testing-testing"} {
+	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "step-implementing", "implementing-step", "step-step"} {
 		cfg, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+move+"], roles: [tester], prompt: Words.}")), noEnv)
 		if err != nil {
 			t.Fatalf("Load(moves: [%s]): %v", move, err)
@@ -108,70 +105,23 @@ func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 			t.Fatalf("Hooks of moves: [%s] = %+v, want the one move", move, cfg.Hooks)
 		}
 	}
-	// A phase that is in no line, and a pair of a phase a step never runs as with itself, are no
-	// moves the daemon counts.
-	_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: [retro-retro], roles: [tester], prompt: Words.}")), noEnv)
-	want := `hooks[0].moves entry 1 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step and in a phase a step runs as moved back to itself, which a role at two steps of one task makes`
+	_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: [testing-testing], roles: [tester], prompt: Words.}")), noEnv)
+	want := `hooks[0].moves entry 1 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step`
 	if err == nil || err.Error() != want {
-		t.Fatalf("Load(moves: [retro-retro]) error = %v, want %q", err, want)
-	}
-}
-
-// A task can name one role at two steps, the steps of one agent or of two, and its line then makes
-// a move back from implementing: `implementer:a reviewer implementer:a`, one implementer agent,
-// and `implementer reviewer implementer`, two, each go back from the second implementer step to
-// the reviewer step, implementing-reviewing, and the engine counts that move (workflow's
-// Walk.MovesBack), so a hook that names it fires and the loader takes it. So do the tester and the
-// owner's acceptance between two implementer steps, and the move back from the second implementer
-// step to the first, implementing-implementing. Each row's steps are held to the plan's checks
-// first (plan.Refusals takes them, and plan.Line puts the move's to before its from), so the
-// premise is theirs and not this file's.
-func TestAHookNamingAMoveBackOfARoleAtTwoStepsLoads(t *testing.T) {
-	d := plan.Deployment{Roles: plan.BuiltinRoles()}
-	for _, tc := range []struct{ move, steps string }{
-		{"implementing-testing", "implementer:a tester implementer:a"},
-		{"implementing-reviewing", "implementer:a reviewer implementer:a"},
-		{"implementing-accepting", "implementer:a acceptance:owner implementer:a"},
-		{"implementing-implementing", "implementer:a reviewer implementer:a"},
-		{"implementing-testing", "implementer tester implementer"},
-		{"implementing-reviewing", "implementer reviewer implementer"},
-		{"implementing-accepting", "implementer acceptance:owner implementer"},
-		{"implementing-implementing", "implementer reviewer implementer"},
-	} {
-		steps, err := plan.ParseSteps(tc.steps)
-		if err != nil {
-			t.Fatalf("ParseSteps(%q): %v", tc.steps, err)
-		}
-		p := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
-		if refused := plan.Refusals(p, d); len(refused) != 0 {
-			t.Fatalf("the plan %q is refused %+v, want it taken: the row's premise", tc.steps, refused)
-		}
-		from, to, _ := phase.ParsePair(tc.move)
-		line := plan.Line(steps)
-		if at := slices.Index(line, to); at < 0 || !slices.Contains(line[at+1:], from) {
-			t.Fatalf("the line %v of %q makes no move back %s, want %s before a later %s: the row's premise", line, tc.steps, tc.move, to, from)
-		}
-		cfg, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+tc.move+"], roles: [implementer], prompt: Words.}")), noEnv)
-		if err != nil {
-			t.Errorf("Load(moves: [%s]), the move back of %q: %v, want it loaded", tc.move, tc.steps, err)
-			continue
-		}
-		if len(cfg.Hooks) != 1 || !reflect.DeepEqual(cfg.Hooks[0].Moves, []string{tc.move}) {
-			t.Errorf("Hooks of moves: [%s] = %+v, want the one move", tc.move, cfg.Hooks)
-		}
+		t.Fatalf("Load(moves: [testing-testing]) error = %v, want %q", err, want)
 	}
 }
 
 // A hook that names a move no task's line makes back would never fire, so the loader refuses it,
-// naming the move and the bound of the tasks the moves back are read off
-// (plan.MostEnumeratedSteps): each step phase, step among them, to retro or to merging, and retro
-// to merging, since the retro and the merge end every line, in that order. These 13 are written
-// out here, not read from the code under test. The twin: each of the other 49 pairs of MovePairs
-// loads, a move back of today's line, one of another order, one from the implementer's second
-// step, the self-pair of each phase a step runs as and one of a step of a role the deployment
+// naming the move and why: each step phase, step among them, to retro or to merging, and retro to
+// merging, since the retro and the merge end every line. A task names its steps in any order, so a
+// tester, a reviewer or an acceptance before the implementer makes implementing to testing,
+// reviewing or accepting a move back. These 13 and the reason each refusal names are written out
+// here, not read from the code under test. The twin: each of the other 44 pairs of MovePairs loads,
+// a move back of today's line, one of another order and one of a step of a role the deployment
 // defines alike.
 func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
-	never := []string{
+	noLine := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
 		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
 		"retro-merging",
@@ -180,20 +130,21 @@ func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 	loaded := 0
 	for _, move := range phase.MovePairs() {
 		_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+move+"], roles: [tester], prompt: Words.}")), noEnv)
-		if !slices.Contains(never, move) {
+		if !slices.Contains(noLine, move) {
 			if err != nil {
 				t.Errorf("Load(moves: [%s]): %v, want the move back loaded", move, err)
 			}
 			loaded++
 			continue
 		}
-		want := fmt.Sprintf(`hooks[0].moves names %q, which no task's line makes as a move back, so the hook would never fire: retro and merging end every line, in that order; the moves back are read off each task of at most %d steps that Legion takes (plan.MostEnumeratedSteps), and a longer task makes no move back those do not`, move, plan.MostEnumeratedSteps)
+		why := "retro and merging end every line"
+		want := fmt.Sprintf(`hooks[0].moves names %q, which no task's line makes as a move back, so the hook would never fire: %s`, move, why)
 		if err == nil || err.Error() != want {
 			t.Errorf("Load(moves: [%s]) error = %v, want %q", move, err, want)
 		}
 	}
-	if loaded != 49 {
-		t.Errorf("%d pairs were read as moves back, want 49: the 44 of the pairs of two phases and of step, and the self-pair of each of the five phases a step runs as, which a role at two steps of one task makes", loaded)
+	if loaded != 44 {
+		t.Errorf("%d pairs were read as moves back, want 44", loaded)
 	}
 }
 

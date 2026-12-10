@@ -42,7 +42,7 @@ func (r *correctionRig) childStatusWrite(seq int64, status, resolved string) {
 	parent := correctionKey
 	written := dispatch.Issue{Key: rerunChildKey, Project: correctionProject, Title: rerunChildTitle, Status: status, Parent: &parent,
 		Rank: rerunChildRank, LastSeq: seq, ResolvedRepo: resolved}
-	event := intake.OwnStatusWrite(written)
+	event := intake.OwnStatusWrite(written, claim.RoleArchitect, "")
 	fact := r.prepared(intake.ObservedIssue(written))
 	fact.Delivered = &event
 	applyFact(r.t, r.pool, "api", fmt.Sprintf("status/own-write-%d", seq), fact, r.engine, r.admission)
@@ -79,9 +79,10 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 		if err := r.records.PutGate(ctx, tx, openSpecGate(correctionKey, 1)); err != nil {
 			return err
 		}
-		return r.records.PutIssue(ctx, tx, record.Issue{Key: rerunChildKey, Tree: correctionKey, Parent: &root, Project: correctionProject,
+		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: rerunChildKey, Tree: correctionKey, Parent: &root, Project: correctionProject,
 			Title: rerunChildTitle, Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: rerunChildRank,
-			LastDispatchSeq: 2, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+			LastDispatchSeq: 2, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Planning)
+		return err
 	}); err != nil {
 		t.Fatalf("record the child of %s: %v", correctionKey, err)
 	}

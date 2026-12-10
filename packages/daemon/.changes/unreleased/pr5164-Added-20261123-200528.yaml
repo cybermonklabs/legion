@@ -1,43 +1,43 @@
 kind: Added
 body: |-
-  A deployment defines roles of its own under `roles` in `legion.yaml`. Each holds its `type` and
-  `prompt_file`, and may hold its `model` and `github_app`. A role's name holds no run of 8 hex
-  digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits,
-  so a name such as `checker2025` or `codereviewer2` is refused. `role_types` adds types to
-  Legion's five.
-  `worker_backends`, `role_config_files`, `worker_stall_backstop_hours`, each hook's `roles`
-  and `projects.<KEY>.default_steps` take such a role, and `legion config check` prints one line
-  for each. An owner's plan names such a role as a step. The step runs in the phase `step`, on the
+  `role_config_files`, each hook's `roles` and `projects.<KEY>.default_steps` take a role the
+  deployment defines under `roles`, as `worker_backends` and `worker_stall_backstop_hours` do.
+  An owner's plan names such a role as a step. The step runs in the phase `step`, on the
   role's prompt, model, backend and App. Its completion reports pass or fail and the commit its
   workspace stands on. A fail may name `return_to`, the place of an earlier step of the task. A
   move back counts no review round. A review's request for changes counts one, and so does the fail
-  of a review step whose agent is not the owner. A hook's `moves` may name each of the 49 moves
+  of a review step whose agent is not the owner. A hook's `moves` may name each of the 41 moves
   back that some task's order makes, the moves of a step among them. The loader refuses the other
-  13 pairs. A task whose role the deployment no longer defines stops, and a todo does not start it
-  again while the role is gone. The daemon API contract gains an entry for this change. State names
-  the role of a running step (`stepRole`) and the roles that wait for the issue's pod
-  (`startWaitsForPod`). A caller whose contract lacks the entry reads `step` as `implementing`. A
-  plugin whose contract lacks the entry is refused, with a `409`, the registration of a claim of
-  such a role. A state event names the step role as its field `stepRole` whenever a write moves it,
-  a move from one step of the deployment to another included.
+  16 pairs. A task whose role the deployment no longer defines stops, and a todo does not start it
+  again while the role is gone. `legion claims spawn` and the operator's spawn route take a role the
+  deployment defines as well as Legion's six, and refuse a name of the role grammar the deployment
+  does not define: `role "checker" is not a spawnable role; deployment-defined roles: none`. Any
+  other name is refused as one that is `not one of architect, planner, implementer, tester,
+  reviewer, merger, or a role of this deployment`. The controller's agent actions (stop, retry,
+  suspend, resume, a fresh session and a compact) take a claim of such a role. The daemon API
+  contract gains the entry `deployment-role-steps` for this change, above the entry
+  `deployment-roles`: a move back takes the target `step` and may name `returnTo`, the place of
+  the step it returns to.
+
+  Queued starts use one project-scoped claim and pod slot in the idle view, state and launch
+  path. A start of a numbered agent uses that agent's slot rather than its step's role.
 
   Roll this release's worker image out before the first `roles` entry. Each workflow role's launch
   carries `LEGION_ROLE_IDENTITIES`, the table of each role's git identity, and once the deployment
-  defines a role the table holds that role beside Legion's six. The `legion` of an earlier release
-  refuses the whole table when it holds a key outside Legion's six roles: its `legion jj` prints
+  defines a role the table holds that role beside Legion's six. A `legion` that takes no role but
+  Legion's six refuses the whole table when it holds a key outside them: its `legion jj` prints
   `LEGION_ROLE_IDENTITIES is a table with "<role>", which is no role; the push runs with no author
-  step`, and its push step re-authors no commit, for any role. An issue pod keeps the worker image
-  it was built on until its update round replaces it. So pin this release's worker image first,
-  and add the first `roles` entry once the daemon's log names no issue pod that runs another image
-  than the configured one (`runs image <image>, the configured image is <image>`).
+  step`, and its push step re-authors no commit, for any role. This release's `legion` reads the
+  table and re-authors the commits of each role of it, a role of the deployment among them, as
+  that role's App. An issue pod keeps the worker image it was built on until its update round
+  replaces it. So pin this release's worker image first, and add the first `roles` entry once the
+  daemon's log names no issue pod that runs another image than the configured one (`runs image
+  <image>, the configured image is <image>`).
 
-  The migration `20261124192838_deployment_roles` widens the role and phase checks, and an
-  earlier release cannot read a row at `step` or of such a role. Before a rollback past this
-  release, finish or stop each issue whose plan names such a role. `docs/kubernetes.md`, "Rolling
-  back the release whose deployment defines roles", gives the way back, with the SQL that clears
-  the project's queued outbox rows an earlier release cannot decode. The migration
-  `20261127224354_observed_step_role` adds `issues.observed_step_role`, the step role an issue's
-  last write served, and its header gives its way back.
+  Before a rollback past this release, clear the project's queued outbox rows an earlier release
+  cannot decode, besides the way back of the migration `20261130141605_deployment_roles`:
+  `docs/rollbacks/20261130141605_deployment_roles.md`,
+  "Rolling back the release whose deployment defines roles", gives the SQL.
 time: 2026-11-23T20:05:28Z
 custom:
     Issue: pr5164

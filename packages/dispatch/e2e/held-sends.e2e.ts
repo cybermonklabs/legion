@@ -1,3 +1,4 @@
+/** @stack real sends refused by the server and held across pages */
 import { agentRow, openAgents, plannerSession, seedAgents } from "./agents";
 import { createComment, createIssue, createProject } from "./api";
 import { openFromSidebar } from "./editor";

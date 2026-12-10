@@ -10,31 +10,37 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A restart of a phase asked for one claim (api's restartWorkedPhase) names that claim, and the
-// workflow holds it to the claim the record names on the role's step when the fact applies: the
-// start the restart queues hands the step's entry to that claim, so a step entered for another
-// claim since the caller read it is refused with nothing changed — the issue stays where it stood
-// and no start is queued. That holds for the operator's restart of an issue standing in its phase
-// (intake.RestartPhase) and for the retry of one held from it (intake.RetryOrEscalate). The control
-// of each is the same fact naming the claim the step is: the phase is restarted. A retry naming no
-// claim, the architect's own, is never held to one. An issue held from admitted, where the
-// architect works, for a stopped task, is refused as its plan's hold before any claim is read.
+// A restart of a phase asked for one claim (api's restartWorkedPhase) names that claim's token
+// whole, the role's own included, and the workflow holds it to the claim the record names on the
+// role's step when the fact applies (stepMovedRefusal): the start the restart queues hands the
+// step's entry to that claim, so a step entered for another claim since the caller read it is
+// refused with nothing changed — the issue stays where it stood and no start is queued. That holds
+// for the operator's restart of an issue standing in its phase (intake.RestartPhase) and for the
+// retry of one held from it (intake.RetryOrEscalate), and for the tester's own claim, whose step
+// key a's agent works now. The control of each is the same fact naming the claim the step is: the
+// phase is restarted. A retry naming no claim, the architect's own, is never held to one. An issue
+// held from admitted, where the architect works, for a stopped task, is refused as its plan's hold
+// before any claim is read.
 func TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks(t *testing.T) {
 	t.Parallel()
-	keyed := claim.Token(token(t, entryIssue, claim.RoleImplementer))
-	other := claim.Token(token(t, entryIssue, claim.RoleReviewer))
+	keyed := wakeTokenOf(t, entryIssue, claim.RoleImplementer)
+	other := wakeTokenOf(t, entryIssue, claim.RoleReviewer)
+	own := wakeTokenOf(t, entryIssue, claim.RoleTester)
 	for _, tc := range []struct {
 		name  string
 		held  bool
 		fact  intake.Fact
-		moved bool
+		moved claim.Token
 	}{
 		{name: "a restart of the claim on the step", fact: intake.RestartPhase{Issue: entryIssue, Role: claim.RoleTester, Claim: keyed}},
-		{name: "a restart of a claim the step is no longer", fact: intake.RestartPhase{Issue: entryIssue, Role: claim.RoleTester, Claim: other}, moved: true},
+		{name: "a restart of a claim the step is no longer", fact: intake.RestartPhase{Issue: entryIssue, Role: claim.RoleTester, Claim: other}, moved: other},
+		{name: "a restart of the role's own claim, whose step is a keyed agent's", fact: intake.RestartPhase{Issue: entryIssue, Role: claim.RoleTester, Claim: own}, moved: own},
 		{name: "a retry of the held phase for the claim on the step", held: true,
 			fact: intake.RetryOrEscalate{Issue: entryIssue, Decision: intake.RetryDecision, Claim: keyed}},
 		{name: "a retry of the held phase for a claim the step is no longer", held: true,
-			fact: intake.RetryOrEscalate{Issue: entryIssue, Decision: intake.RetryDecision, Claim: other}, moved: true},
+			fact: intake.RetryOrEscalate{Issue: entryIssue, Decision: intake.RetryDecision, Claim: other}, moved: other},
+		{name: "a retry of the held phase for the role's own claim, whose step is a keyed agent's", held: true,
+			fact: intake.RetryOrEscalate{Issue: entryIssue, Decision: intake.RetryDecision, Claim: own}, moved: own},
 		{name: "the architect's retry, which names no claim", held: true,
 			fact: intake.RetryOrEscalate{Issue: entryIssue, Decision: intake.RetryDecision}},
 	} {
@@ -46,13 +52,17 @@ func TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks(t *testing.T) {
 				issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Testing}
 			}
 			seedIssue(t, pool, issue)
+			seedStepsPlan(t, pool, issue.Key, issue.Generation, "implementer:a", "tester:a")
+			seedAt(t, pool, issue, issue.Phase)
 			seedTreeLifecycle(t, pool, entryIssue)
 			seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: seededEntry})
+			seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
+				keyed, record.RunEntry{Entry: seededEntry}, stepClock, true)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 
 			result := applyFacts(t, pool, engine)("restart", tc.fact)
 			starts := superviseRowsOf(t, pool, entryIssue, "start")
-			if !tc.moved {
+			if tc.moved == "" {
 				if result.Refusal != nil || len(starts) != 1 || starts[0].Role != claim.RoleTester {
 					t.Fatalf("the restart = %+v queuing %+v, want it applied with the tester's one start", result.Refusal, starts)
 				}
@@ -60,7 +70,7 @@ func TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks(t *testing.T) {
 				return
 			}
 			if result.Refusal == nil || result.Refusal.Code != "PHASE_NOT_RESTARTED" {
-				t.Fatalf("the restart for %s = %+v, want PHASE_NOT_RESTARTED: the step is %s's", other, result.Refusal, keyed)
+				t.Fatalf("the restart for %s = %+v, want PHASE_NOT_RESTARTED: the step is %s's", tc.moved, result.Refusal, keyed)
 			}
 			if len(starts) != 0 {
 				t.Fatalf("the refused restart queued %+v, want nothing", starts)
@@ -92,15 +102,4 @@ func TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks(t *testing.T) {
 			t.Fatalf("%s stands in %s, want it still held for its stopped task", root.Key, issue.Phase)
 		}
 	})
-}
-
-// token is the claim token of issue's role in the project these tests use, as a string. This
-// branch's tests name a keyed agent's claim by it.
-func token(t *testing.T, issue string, role claim.Role) string {
-	t.Helper()
-	got, err := claim.NewToken("legion", issue, role)
-	if err != nil {
-		t.Fatalf("token of %s %s: %v", issue, role, err)
-	}
-	return string(got)
 }

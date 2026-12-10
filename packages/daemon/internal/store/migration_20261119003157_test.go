@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -91,11 +92,11 @@ func TestTheOutboxTakesTheConflictConfirmAndMergeForwardKindsWith20261119003157(
 		t.Fatalf("queue a role_holders_publish row after the migration: %v", err)
 	}
 	t.Logf("after the migration the outbox takes all %d kinds, conflict_confirm, merge_forward and phase_ended among them", len(kinds)+1)
-	if err := queue("quiesce"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a row of a kind that is none = %v, want the constraint to refuse it", err)
+	if err := queue("quiesce"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a row of a kind that is none = %v, want the outbox kinds' foreign key to refuse it (23503)", err)
 	}
-	if err := queue("ready_merge"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a ready_merge row = %v, want the constraint to refuse it: the merge lane's kinds went with the merge the daemon no longer submits", err)
+	if err := queue("ready_merge"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a ready_merge row = %v, want the outbox kinds' foreign key to refuse it (23503): the merge lane's kinds went with the merge the daemon no longer submits", err)
 	}
 }
 
@@ -135,7 +136,7 @@ func TestAPullRequestKeepsItsConflictReadAndMergeForwardFrom20261119003157(t *te
 		var pr *record.PullRequest
 		if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			pr, err = record.NewStore().PullRequest(ctx, tx, issue)
+			pr, err = record.NewStore().PullRequestOnBranch(ctx, tx, issue, claim.IssueBranch(issue))
 			return err
 		}); err != nil || pr == nil {
 			t.Fatalf("read the pull request of %s after 20261119003157: %+v, %v", issue, pr, err)
@@ -172,7 +173,7 @@ func TestAPullRequestKeepsItsConflictReadAndMergeForwardFrom20261119003157(t *te
 		Base: "main", HeadSHA: "h7", Failing: []string{}, State: record.PullRequestOpen, ConflictingHead: "h6",
 		ConflictRead: &record.ConflictRead{Head: "h7", Base: "main", At: firstRead},
 		MergeForward: &record.MergeForward{Head: "h6", Base: "main", Phase: phase.Accepting, Why: "merge-next",
-			AskedAt: firstRead.Add(-time.Hour), Landed: "h7", ReviewAsked: true}}
+			AskedAt: firstRead.Add(-time.Hour), Landed: "h7"}}
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, written)
 	}); err != nil {

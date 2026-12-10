@@ -1,11 +1,8 @@
 package workflow
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -23,19 +21,6 @@ func refusalCode(result intake.Result) string {
 		return ""
 	}
 	return result.Refusal.Code
-}
-
-// jsonLogLines is each line of logged, an engine's log written by slog's JSON handler, that match
-// accepts, decoded, in the order logged; a line that is no JSON object is passed over.
-func jsonLogLines(logged *bytes.Buffer, match func(entry map[string]any) bool) []map[string]any {
-	var lines []map[string]any
-	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		var entry map[string]any
-		if json.Unmarshal([]byte(line), &entry) == nil && match(entry) {
-			lines = append(lines, entry)
-		}
-	}
-	return lines
 }
 
 // A review the review App submits decides a round only when the Legion footer it was written
@@ -73,15 +58,15 @@ func reviewBodyOfEntry(said, session, head string, entry int64) string {
 }
 
 // roundReviewBody is the body of session's review of the round that stands, as the reviewer
-// writes it for the task it was given: its footer names the entry LEGION-208's reviewer row holds
-// when the review is built (record.PhaseRow.Entry), the number that task names. It is the one
-// helper of this package through which a fixture of the reviewer's own review ("ses-reviewer",
-// the session seedRoundOneRows records on the reviewer's claim) names its entry, and through which
-// a fixture of another session's review names the same entry, so that only the session tells the
-// two apart. Build the review after the round's entry is raised.
+// writes it for the task it was given: its footer names the entry LEGION-208's reviewer stands on
+// when the review is built, its run's (entryOf, record.RunEntry.Entry), the number that task names.
+// It is the one helper of this package through which a fixture of the reviewer's own review
+// ("ses-reviewer", the session seedRoundOneRows records on the reviewer's claim) names its entry,
+// and through which a fixture of another session's review names the same entry, so that only the
+// session tells the two apart. Build the review after the round's entry is raised.
 func roundReviewBody(t *testing.T, pool *pgxpool.Pool, session, said, head string) string {
 	t.Helper()
-	return reviewBodyOfEntry(said, session, head, phaseRowOf(t, pool, claim.RoleReviewer).Entry)
+	return reviewBodyOfEntry(said, session, head, entryOf(t, pool, "LEGION-208", claim.RoleReviewer).Entry.Entry)
 }
 
 // commentBody is reviewBody for the reviewer's COMMENT: its Legion footer names the reviewer's
@@ -123,11 +108,15 @@ func mergingEngineAt(now time.Time) *Engine {
 // applyFacts applies each fact to pool through engine, failing the test on an error, and returns
 // the fact's result. The boot's open of each run no start counted comes before each fact
 // (bootBefore), as it comes before any fact the daemon applies, and what the fact left is kept
-// for the next pass's check (factLeft).
+// for the next pass's check (factLeft). A plan given carries the read of the plan in force that
+// register_plan makes before its fact (heldAsRead), from the plans given through the same apply.
 func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
+	documents := map[string]plan.Plan{}
 	return func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
 		bootBefore(t, pool, engine)
+		fact = namedReport(t, pool, fact)
+		fact = heldAsRead(t, pool, documents, fact)
 		result, err := intake.ApplyFact(context.Background(), pool, "api", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
@@ -135,6 +124,70 @@ func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string
 		factLeft(t, pool)
 		return result
 	}
+}
+
+// heldAsRead is fact, where it is a plan given that carries no read of the plan in force
+// (intake.PlanGiven.Held), with the read register_plan makes before its fact (api's heldAt): the
+// version in force at its generation, and, where the version given is a later version of the same
+// document, that version's tasks as the plan given at that version holds them. documents is every
+// plan given through the same apply, by issue, document and version, which stands for what
+// Dispatch serves of each version; heldAsRead adds fact's own. A version in force no give wrote,
+// one a test seeded, reads as blocks that name no part, parent or owner. A fact that carries a
+// read keeps it, so a test can give the read of a version that is no longer in force.
+func heldAsRead(t *testing.T, pool *pgxpool.Pool, documents map[string]plan.Plan, fact intake.Fact) intake.Fact {
+	t.Helper()
+	given, ok := fact.(intake.PlanGiven)
+	if !ok {
+		return fact
+	}
+	documents[documentKey(given.Issue, given.Plan.ArtifactID, given.Plan.Version)] = given.Plan
+	if given.Held.ArtifactID != "" {
+		return fact
+	}
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("read the plan in force of %s as register_plan reads it: %v", given.Issue, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	stored, err := record.NewStore().Plan(ctx, tx, given.Issue, given.Generation)
+	if err != nil {
+		t.Fatalf("read the plan in force of %s at generation %d as register_plan reads it: %v", given.Issue, given.Generation, err)
+	}
+	if stored == nil || stored.Version.ArtifactID == "" {
+		return fact
+	}
+	inForce := stored.Version
+	given.Held = intake.HeldPlan{ArtifactID: inForce.ArtifactID, Version: inForce.Version}
+	if inForce.ArtifactID == given.Plan.ArtifactID && inForce.Version < given.Plan.Version {
+		if read, ok := documents[documentKey(given.Issue, inForce.ArtifactID, inForce.Version)]; ok {
+			given.Held = intake.HeldPlanOf(read)
+		}
+	}
+	return given
+}
+
+// documentKey is the key heldAsRead keeps the plan given at version of issue's document artifactID
+// under.
+func documentKey(issue, artifactID string, version int) string {
+	return issue + " " + artifactID + "@" + strconv.Itoa(version)
+}
+
+// namedReport is fact with the check instance a report names, as the route sends it: the route
+// refuses a report without check_opened_at and gives the fact the OpenedAt of the open check it
+// matched (api's checkReport). A test's report that names no instance is given the OpenedAt of the
+// issue's check as it stands, so it names that check; one that names an instance keeps it, and an
+// issue with no check keeps a report as it is.
+func namedReport(t *testing.T, pool *pgxpool.Pool, fact intake.Fact) intake.Fact {
+	t.Helper()
+	report, ok := fact.(intake.CheckReport)
+	if !ok || !report.OpenedAt.IsZero() {
+		return fact
+	}
+	if check := productionCheck(t, pool, report.Issue); check != nil {
+		report.OpenedAt = check.OpenedAt
+	}
+	return report
 }
 
 // messageBodies is every Dispatch message the outbox holds, in order.

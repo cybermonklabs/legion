@@ -68,11 +68,15 @@ func (r *handOverCorrectionRig) seed() {
 	until := handOverCorrectionMoment.Add(time.Hour)
 	parent := handOverCorrectionRoot
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		seed := func(issue record.Issue) error {
+			_, err := seedIssueAt(ctx, tx, r.records, issue, issue.Phase)
+			return err
+		}
 		for _, put := range []error{
-			r.records.PutIssue(ctx, tx, record.Issue{Key: handOverCorrectionRoot, Repo: "acme/widgets", DefaultBranch: "main",
+			seed(record.Issue{Key: handOverCorrectionRoot, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Tree: handOverCorrectionRoot, Project: "LEGION", Title: handOverCorrectionRoot,
 				Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true, LingerUntil: &until}),
-			r.records.PutIssue(ctx, tx, record.Issue{Key: handOverCorrectionChild, Repo: "acme/widgets", DefaultBranch: "main",
+			seed(record.Issue{Key: handOverCorrectionChild, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Tree: handOverCorrectionRoot, Project: "LEGION", Title: handOverCorrectionChild, Parent: &parent,
 				Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "todo", Rank: "B", LastDispatchSeq: 4}),
 			r.records.PutHandover(ctx, tx, record.Handover{Issue: handOverCorrectionChild, Tree: handOverCorrectionRoot, Generation: 1}),
@@ -95,8 +99,8 @@ func (r *handOverCorrectionRig) seed() {
 func (r *handOverCorrectionRig) complete(shown dispatch.Issue) *outboxDispatch {
 	r.t.Helper()
 	client := &outboxDispatch{issue: shown}
-	row := mustOutboxRow(r.t, handOverCorrectionChild, record.HandOverStatusWrite("todo", "in_progress", handOverCorrectionRoot, 1),
-		handOverCorrectionMoment)
+	row := leasedOutboxRow(r.t, r.pool, r.records, mustOutboxRow(r.t, handOverCorrectionChild,
+		record.HandOverStatusWrite("todo", "in_progress", handOverCorrectionRoot, 1), handOverCorrectionMoment))
 	runner := &outbox{pool: r.pool, records: r.records, dispatch: client, handlers: []intake.Handler{r.engine, r.admission}, log: quietLogger()}
 	runner.prepareHandover = func(_ context.Context, handover intake.Handover) (intake.Handover, error) {
 		if branch, ok := handOverCorrectionRepositories[handover.ResolvedRepo]; ok {

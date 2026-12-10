@@ -88,6 +88,57 @@ describe("a provider's own refusal text", () => {
   });
 });
 
+/** OpenAI's `cyber_policy` refusal as Oh My Pi writes it into the message (the `errorMessage` of
+ * LINUX-2216 entry `e0ac4216`, LINUX-2224's subagent entry `e3ce1bc3` and LINUX-1961 entry
+ * `50f3686d`, one text in all three; dispatch://LINUX-2309/artifact/refused-turns-md, part 2). */
+const CYBER_POLICY_REFUSAL =
+  "cyber_policy: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. Otherwise, confirm that the access_programs.cyber parameter is set to the appropriate tier, and note that some cybersecurity requests are still limited, even when Daybreak is on.";
+/** The error of a call the host's hold held (`cyberPolicyHoldMessage`,
+ * `packages/coding-agent/src/session/cyber-policy-closure.ts:13-18` at Oh My Pi `7d9fff6d`). */
+const CYBER_POLICY_HOLD =
+  "OpenAI refused content of this session (cyber_policy); no request goes to openai/gpt-6.2-sol or another OpenAI route until the root session's next input from outside it.";
+const CYBER_POLICY: ProviderTurnOutcome = { kind: "content-filter", category: "cyber_policy" };
+
+describe("OpenAI's cyber_policy texts", () => {
+  test("OpenAI's cyber_policy refusal is a content filter", () => {
+    // `finalize` may add the code after the text (`packages/ai/src/error/finalize.ts:88-92`).
+    for (const text of [CYBER_POLICY_REFUSAL, `${CYBER_POLICY_REFUSAL} (code=cyber_policy)`]) {
+      expect(classifyProviderTurn(errorTurn(text))).toEqual(CYBER_POLICY);
+      expect(classifyProviderError(text)).toEqual(CYBER_POLICY);
+    }
+  });
+
+  test("the host's cyber_policy reasons are a content filter, wrapped or not", () => {
+    // The reason of the host's switch before a call on a held route
+    // (`session/turn-recovery.ts:2630-2642` at Oh My Pi `7d9fff6d`), and of its walk after the
+    // refused call (`Request failed: <errorMessage>`, `:3241`).
+    for (const reason of [
+      "OpenAI refused this turn's content (cyber_policy)",
+      `Request failed: ${CYBER_POLICY_REFUSAL}`,
+      `Request failed: ${CYBER_POLICY_REFUSAL} (code=cyber_policy)`,
+      `Request failed: ${CYBER_POLICY_HOLD}`,
+    ]) {
+      expect(classifyProviderError(reason)).toEqual(CYBER_POLICY);
+    }
+  });
+
+  test("the hold's own text is a content filter", () => {
+    expect(classifyProviderTurn(errorTurn(CYBER_POLICY_HOLD))).toEqual(CYBER_POLICY);
+    expect(classifyProviderError(CYBER_POLICY_HOLD)).toEqual(CYBER_POLICY);
+  });
+
+  test("the host's other words for the same refusal are a content filter, in any case", () => {
+    // The host's own pattern (`packages/ai/src/error/flags.ts:268` at Oh My Pi `7d9fff6d`).
+    for (const text of [
+      "Trusted Access for Cyber is required for this request",
+      "This content was FLAGGED FOR POSSIBLE CYBERSECURITY RISK.",
+      "CYBER_POLICY",
+    ]) {
+      expect(classifyProviderError(text)).toEqual(CYBER_POLICY);
+    }
+  });
+});
+
 describe("a structured stop the provider sent", () => {
   test("a content_filter stop is a content filter with no text to read", () => {
     expect(
@@ -121,6 +172,10 @@ describe("a provider failure that is no refusal", () => {
       expect(classifyProviderTurn(errorTurn(text))).toEqual({ kind: "provider-error" });
     }
     expect(classifyProviderTurn({ stopReason: "error" })).toEqual({ kind: "provider-error" });
+    // A word that only contains `cyber_policy` is no cyber_policy refusal.
+    expect(classifyProviderError("my_cyber_policy_flag failed")).toEqual({
+      kind: "provider-error",
+    });
   });
 });
 
@@ -210,24 +265,103 @@ describe("an error text on its own", () => {
   });
 });
 
+/** The shorter text is small enough that rescanning to the end from each prefix still fails
+ * at the assertion, not the command's guard. At 16,000 repetitions one such call took 12.3 s
+ * (see `GOOGLE_FINISH_REASON` in `provider-refusal.ts`). */
+const REPETITIONS = 250;
+
+/** How many groups of calls the row times, and how many pairs of calls each group holds. A pair
+ * calls the classifier on the two texts back to back, the shorter text first in one pair and
+ * second in the next. A group gives the ratio of the two texts' least times within it. The count
+ * of groups is odd, so the median is one group's ratio. */
+const GROUPS = 21;
+const PAIRS_PER_GROUP = 5;
+
+/** Doubling the text takes about twice the work for a linear scan and about four times the
+ * work when each prefix starts a scan to the end. The bound falls between them. */
+const LINEAR_GROWTH_BOUND = 3;
+
+/** The real time one call of the classifier on `text` takes, in milliseconds. */
+function workOf(text: string): number {
+  const started = performance.now();
+  classifyProviderError(text);
+  return performance.now() - started;
+}
+
+/** The median, over `GROUPS` groups of `PAIRS_PER_GROUP` pairs of calls timed back to back, of
+ * the classifier's least time on `twice` in the group divided by its least time on `once` in the
+ * group, with the lowest and highest of those ratios. */
+function groupedGrowth(
+  once: string,
+  twice: string
+): { median: number; lowest: number; highest: number } {
+  const ratios: number[] = [];
+  for (let group = 0; group < GROUPS; group++) {
+    let leastOnce = Infinity;
+    let leastTwice = Infinity;
+    for (let pair = 0; pair < PAIRS_PER_GROUP; pair++) {
+      if ((group + pair) % 2 === 0) {
+        leastOnce = Math.min(leastOnce, workOf(once));
+        leastTwice = Math.min(leastTwice, workOf(twice));
+      } else {
+        leastTwice = Math.min(leastTwice, workOf(twice));
+        leastOnce = Math.min(leastOnce, workOf(once));
+      }
+    }
+    ratios.push(leastTwice / leastOnce);
+  }
+  ratios.sort((a, b) => a - b);
+  return {
+    median: ratios[(GROUPS - 1) / 2],
+    lowest: ratios[0],
+    highest: ratios[GROUPS - 1],
+  };
+}
+
 describe("an error text a provider chose the length of", () => {
   /** The text a provider error carries is the provider's own, and nothing bounds its length: the
    * host hands `message.errorMessage` through as it arrived, and the fallback reason is that text
    * behind `Request failed: `. A gateway that answers an error with its own page makes it long,
    * so every pattern this module runs must stay linear in that length. CodeQL reported the two
    * Google patterns as polynomial (`js/polynomial-redos`, two high alerts) at the head before the
-   * patterns were bounded, and reports neither since. */
+   * patterns were bounded, and reports neither since.
+   *
+   * The row compares the classifier's own work on a text and one twice as long, not its time
+   * against a deadline. It times the two texts in groups of pairs of calls, back to back, and
+   * reads the median, over the groups, of the ratio of each text's least time in its group. The
+   * host runs a call at one of two speeds, the slower about twice as slow, and moves between them
+   * while the row runs, so the two texts' least times over the whole row can come from different
+   * speeds: under load, the least of 50 calls on each text read up to 3.52 times with the bounded
+   * patterns, past the bound. A group is short, so its calls share one speed. Within it, the
+   * least time leaves out a call the host stopped to run another process or the collector, and a
+   * broken classifier's long calls are stopped often. The median then leaves out a group whose
+   * calls did not share a speed.
+   *
+   * Measured under the calibrated load on Bun 1.4.4, in Jobs of the cluster's builds namespace (two
+   * CPUs and 8 GiB, gVisor), going from 250 to 500 repetitions: with the bounded patterns the
+   * median read 2.00 to 2.05 in 300 fresh processes of one pod (infra-6555-gpgood2), whose short
+   * texts ran at the fast speed in about a third of them (0.052 ms and 0.059 ms at their tenth
+   * percentile) and where the least of 50 calls read 3.12, 3.43 and 3.49, each with the short
+   * text at the fast speed and the long one at the slow. With both Google patterns unbounded
+   * (`[^)]*`), it read at least 4.35 in 300 (infra-6555-gpbroken1 to -gpbroken6), and the row
+   * failed 300 of 300 runs with a median of at least 4.04 (infra-6555-prrb1 to -prrb6). */
 
   test("classifies a long text that almost matches a Google filter in linear time", () => {
     for (const prefix of [
       "Request blocked by Google (",
       "Generation was blocked by content filters (",
     ]) {
-      const text = prefix.repeat(16_000);
-      const started = performance.now();
-      expect(classifyProviderError(text)).toEqual({ kind: "provider-error" });
-      const spent = performance.now() - started;
-      expect({ prefix, spent: spent < 1_000 }).toEqual({ prefix, spent: true });
+      const once = prefix.repeat(REPETITIONS);
+      const twice = prefix.repeat(2 * REPETITIONS);
+      // Compile the patterns and flatten both strings before any timed call.
+      expect(classifyProviderError(once)).toEqual({ kind: "provider-error" });
+      expect(classifyProviderError(twice)).toEqual({ kind: "provider-error" });
+
+      const growth = groupedGrowth(once, twice);
+      expect(
+        { prefix, linear: growth.median < LINEAR_GROWTH_BOUND },
+        `the classifier's work on ${2 * REPETITIONS} repetitions is a median ${growth.median.toFixed(2)} times its work on ${REPETITIONS} over ${GROUPS} groups of ${PAIRS_PER_GROUP} pairs of calls (from ${growth.lowest.toFixed(2)} to ${growth.highest.toFixed(2)})`
+      ).toEqual({ prefix, linear: true });
     }
   });
 });

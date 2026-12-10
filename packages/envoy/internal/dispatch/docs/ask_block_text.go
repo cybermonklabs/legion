@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/reearth/ygo/crdt"
@@ -42,6 +42,13 @@ type AskBlockEdit struct {
 	Options  *[]model.AskOption
 	Multiple *bool
 	Urgency  *string
+	// QuestionMarkdown is whether Question is markdown rather than plain text: a rewrite's
+	// question, which reads the block's question as the document holds it
+	// (AskBlockQuestionMarkdown) and writes it back with its pictures, links and marks.
+	// The row still takes the plain text the block parses back to, and a write that would drop
+	// a picture or a link the question holds is refused (refuseDroppedInlines). Every other edit
+	// writes its question as the plain text a person or an agent sends.
+	QuestionMarkdown bool
 }
 
 // ErrAskBlockUnrepresentable reports text the `:::ask` block cannot carry unchanged. The ask row
@@ -89,13 +96,13 @@ func (s *Service) SetAskBlockText(
 		if err != nil {
 			return err
 		}
-		// A block read leniently is weighed on its empty question alone. No document edit
-		// repairs it: a delete may not leave a decision it changes unreadable
-		// (validateEditedAskBlocks), and one asking nothing is unreadable, so the deletes the
-		// content rule's refusal names are a step no caller can take yet, and a refusal must
-		// name only the step that applies now. That step is the question, which this route
-		// writes into the block whatever the content rule says, since no document edit writes
-		// a paragraph inside a decision (refuseEmptyQuestionEdit holds that reason). Every
+		// A block read leniently is weighed on its empty question alone. No delete repairs it: a
+		// delete may not leave a decision it changes unreadable (validateEditedAskBlocks), and
+		// one asking nothing is unreadable, so the deletes the content rule's refusal names are a
+		// step no caller can take yet, and a refusal must name only the step that applies now.
+		// That step is the question, which this route writes into the block whatever the content
+		// rule says, as an insert anchored on one of its paragraphs writes it beside that
+		// paragraph where the block keeps that rule (refuseEmptyQuestionEdit holds both). Every
 		// other block is weighed on its content rule instead: for one that reads as a decision
 		// the rule is decided once, before the edit is built, and askBlockChildren then yields
 		// the question's paragraphs and at most one list, which keeps it. A block that breaks
@@ -118,16 +125,18 @@ func (s *Service) SetAskBlockText(
 			// leaves the block at most one list, and writes at most one itself.
 			SeveralOptionLists: len(askBlockLists(block.node)) > 1,
 		}
-		attributes := pmdoc.Attrs{}
+		var attributes pmdoc.BlockValues
+		patch := pmdoc.AskOfValues(&attributes)
 		if edit.Multiple != nil {
 			want.Multiple = *edit.Multiple
-			attributes["multiple"] = *edit.Multiple
+			patch.SetMultiple(*edit.Multiple)
 		}
 		if edit.Urgency != nil {
 			want.Urgency = *edit.Urgency
-			attributes["urgency"] = *edit.Urgency
+			patch.SetUrgency(pmdoc.AskUrgency(*edit.Urgency))
 		}
-		if edit.Question != nil {
+		// A markdown question's plain reading is the written block's, taken once it is built.
+		if edit.Question != nil && !edit.QuestionMarkdown {
 			want.Question = normalizeAskQuestion(*edit.Question)
 		}
 		if edit.Options != nil {
@@ -146,9 +155,23 @@ func (s *Service) SetAskBlockText(
 			if err != nil {
 				return err
 			}
+			if edit.QuestionMarkdown {
+				if err := refuseDroppedInlines(block.node, &pmdoc.Node{Type: block.node.Type, Children: children}); err != nil {
+					return err
+				}
+			}
 			next, err = pmdoc.SetBlockBody(tree, blockID, children, attributes)
 			if err != nil {
 				return err
+			}
+			if edit.QuestionMarkdown && edit.Question != nil {
+				// The row takes the question as the written block reads it back: the plain
+				// text of the markdown the rewrite wrote, as settlement reads every block.
+				written, err := askBlockOf(next, blockID)
+				if err != nil {
+					return err
+				}
+				want.Question = written.question
 			}
 		} else {
 			// Attributes alone: every child keeps its nodes, its marks and its identity.
@@ -188,8 +211,6 @@ func (s *Service) SetAskBlockText(
 	return *stored, nil
 }
 
-// askBlockBodyChanges reports whether edit still names a part of the body to rewrite, after the
-// parts it names but does not change have been dropped (withoutUnchanged).
 func askBlockBodyChanges(current askBlock, edit AskBlockEdit) bool {
 	edit = withoutUnchanged(current, edit)
 	return edit.Question != nil || edit.Options != nil
@@ -199,13 +220,25 @@ func askBlockBodyChanges(current askBlock, edit AskBlockEdit) bool {
 // idempotent retry sends the whole ask back, and rebuilding nodes that already say the same thing
 // would mint fresh inner block ids and orphan the anchors inside them for no change at all.
 func withoutUnchanged(current askBlock, edit AskBlockEdit) AskBlockEdit {
-	if edit.Question != nil && normalizeAskQuestion(*edit.Question) == current.question {
+	if edit.Question != nil && asksQuestion(current, edit) {
 		edit.Question = nil
 	}
 	if edit.Options != nil && reflect.DeepEqual(normalizeAskOptions(*edit.Options), current.options) {
 		edit.Options = nil
 	}
 	return edit
+}
+
+// asksQuestion reports whether current already asks edit's question: its plain text, or, for a
+// markdown question, the markdown its paragraphs render to. A block whose paragraphs cannot be
+// rendered is taken as asking another.
+func asksQuestion(current askBlock, edit AskBlockEdit) bool {
+	question := normalizeAskQuestion(*edit.Question)
+	if !edit.QuestionMarkdown {
+		return question == current.question
+	}
+	markdown, err := questionMarkdownOf(current.node)
+	return err == nil && question == markdown
 }
 
 // askBlockChildren is the block's children after edit: the parts it names rebuilt, the parts it
@@ -230,10 +263,12 @@ func withoutUnchanged(current askBlock, edit AskBlockEdit) AskBlockEdit {
 // of it is refused on its empty question (refuseEmptyQuestionEdit). An options edit of such a
 // block is refused, since the merge pairs each sent option with the item of one list
 // (mergeAskOptions) and such a block gives it no way to say which, so rebuilding across them
-// would move a person's words from one list into another.
+// would move a person's words from one list into another. The readings the block closes with
+// (pmdoc.TypedContent) are no part of the question or the options, and close it as they stand.
 func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
+	content, readings := pmdoc.TypedContent(current.node)
 	paragraphs := []*pmdoc.Node{}
-	for _, child := range current.node.Children {
+	for _, child := range content {
 		if child.Type != "bullet_list" {
 			paragraphs = append(paragraphs, child)
 		}
@@ -243,7 +278,11 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 	edit = withoutUnchanged(current, edit)
 
 	if edit.Question != nil {
-		rebuilt, err := questionBlocks(normalizeAskQuestion(*edit.Question), budget)
+		build := questionBlocks
+		if edit.QuestionMarkdown {
+			build = questionMarkdownBlocks
+		}
+		rebuilt, err := build(normalizeAskQuestion(*edit.Question), budget)
 		if err != nil {
 			return nil, err
 		}
@@ -267,7 +306,8 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 	}
 
 	children := append([]*pmdoc.Node{}, paragraphs...)
-	return append(children, lists...), nil
+	children = append(children, lists...)
+	return append(children, readings...), nil
 }
 
 // askBlockLists is every bullet list block holds, in document order.
@@ -281,9 +321,6 @@ func askBlockLists(block *pmdoc.Node) []*pmdoc.Node {
 	return lists
 }
 
-// optionListOf is the list an options edit writes, out of the lists a block holds: its one list,
-// or nil where it holds none and every option sent is new. A block holding more than one is
-// refused the edit (askBlockChildren).
 func optionListOf(lists []*pmdoc.Node) *pmdoc.Node {
 	if len(lists) != 1 {
 		return nil
@@ -307,18 +344,141 @@ func questionBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, 
 	if refusal != "" {
 		return nil, &ErrAskBlockUnrepresentable{Field: "question", Reason: refusal}
 	}
+	return rebuilt, refuseNonParagraphs(rebuilt)
+}
+
+// refuseNonParagraphs refuses a question that reads as anything but paragraphs, or as nothing at
+// all: it is no question.
+func refuseNonParagraphs(rebuilt []*pmdoc.Node) error {
 	for _, node := range rebuilt {
 		if node.Type != "paragraph" {
-			return nil, &ErrAskBlockUnrepresentable{
+			return &ErrAskBlockUnrepresentable{
 				Field:  "question",
 				Reason: "the text reads as a " + node.Type + " rather than a question paragraph",
 			}
 		}
 	}
 	if len(rebuilt) == 0 {
-		return nil, &ErrAskBlockUnrepresentable{Field: "question", Reason: "the question is empty"}
+		return &ErrAskBlockUnrepresentable{Field: "question", Reason: "the question is empty"}
 	}
-	return rebuilt, nil
+	return nil
+}
+
+// questionMarkdownBlocks is the paragraphs a markdown question is written as
+// (AskBlockEdit.QuestionMarkdown): the markdown parsed on budget, the write's, by the document's
+// own pipeline, as an upload parses it, so its pictures, links and marks are the document's own
+// and its paragraphs carry the attributes and block ids a parse gives. Markdown that reads as
+// anything but paragraphs, or as nothing at all, is no question, and is refused.
+func questionMarkdownBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
+	doc, err := pmdoc.ParseFragment(question, false, budget)
+	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, &ErrAskBlockUnrepresentable{Field: "question", Reason: "the text would leave the document's markdown unreadable"}
+	}
+	return doc.Children, refuseNonParagraphs(doc.Children)
+}
+
+// AskBlockQuestionMarkdown is the question of the ask block blockID of markdown as the document
+// holds it: its paragraphs' own markdown, with their pictures, links and marks, which an ask's row
+// leaves out (parseAskBlock reads the text alone). A rewrite of a decision block reads it
+// (reviewer.BuildRecord) and writes its own back the same way (AskBlockEdit.QuestionMarkdown). It
+// is AskBlockWording's question.
+func AskBlockQuestionMarkdown(markdown, blockID string) (string, error) {
+	question, _, err := AskBlockWording(markdown, blockID)
+	return question, err
+}
+
+// AskBlockWording is the wording of the ask block blockID of markdown, read in one parse: its
+// question as the document holds it (AskBlockQuestionMarkdown), and its options as settlement's
+// parse reads them (parseAskBlock), each item's label and description, which an ask's row holds.
+// A block whose one parse failure is an empty question is read leniently, as an ask edit reads
+// it (askBlockToEdit). A Define of a decision block drawn at a past version of its document reads
+// the block's wording at that version (the server's defineSubject).
+func AskBlockWording(markdown, blockID string) (string, []model.AskOption, error) {
+	tree, err := pmdoc.Parse(markdown)
+	if err != nil {
+		return "", nil, fmt.Errorf("parse the document: %w", err)
+	}
+	block, _, err := askBlockToEdit(tree, blockID)
+	if err != nil {
+		return "", nil, err
+	}
+	question, err := questionMarkdownOf(block.node)
+	if err != nil {
+		return "", nil, err
+	}
+	return question, block.options, nil
+}
+
+// questionMarkdownOf is the markdown the question paragraphs of an ask block render to, trimmed
+// as a question is (normalizeAskQuestion); the option lists and the readings the block closes
+// with (pmdoc.TypedContent), which are no part of its question, are left out.
+func questionMarkdownOf(block *pmdoc.Node) (string, error) {
+	content, _ := pmdoc.TypedContent(block)
+	paragraphs := []*pmdoc.Node{}
+	for _, child := range content {
+		if child.Type != "bullet_list" {
+			paragraphs = append(paragraphs, child)
+		}
+	}
+	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: paragraphs})
+	if err != nil {
+		return "", err
+	}
+	return normalizeAskQuestion(markdown), nil
+}
+
+// refuseDroppedInlines refuses a markdown question's write (AskBlockEdit.QuestionMarkdown) whose
+// question paragraphs, after, leave out a picture or a link the block's, before, hold: each
+// picture's address must still be a picture's, and each link's address a link's. A rewrite keeps
+// them, and the reviewer weighs the markdown it read before it writes (reviewer.Preserve); this
+// is the write's own guard, over the trees, which a picture written as
+// a bare address or a link written as plain text cannot pass.
+func refuseDroppedInlines(before, after *pmdoc.Node) error {
+	pictures, links := inlineTargets(before)
+	keptPictures, keptLinks := inlineTargets(after)
+	for _, picture := range pictures {
+		if !slices.Contains(keptPictures, picture) {
+			return &ErrAskBlockUnrepresentable{Field: "question", Reason: fmt.Sprintf("it drops the picture %q", picture)}
+		}
+	}
+	for _, link := range links {
+		if !slices.Contains(keptLinks, link) {
+			return &ErrAskBlockUnrepresentable{Field: "question", Reason: fmt.Sprintf("it drops the link %q", link)}
+		}
+	}
+	return nil
+}
+
+// inlineTargets is the address of every picture and of every link in the question paragraphs
+// of an ask block (the option lists and the readings it closes with, pmdoc.TypedContent, left
+// out), in document order. A link whose mark spans several text nodes is named once for each.
+func inlineTargets(block *pmdoc.Node) (pictures, links []string) {
+	var walk func(node *pmdoc.Node)
+	walk = func(node *pmdoc.Node) {
+		if node.Type == "image" {
+			attrs, _ := node.Attrs.Core.(pmdoc.ImageAttrs)
+			pictures = append(pictures, attrs.Src.Value())
+		}
+		for _, mark := range node.Marks {
+			if mark.Type == "link" {
+				attrs, _ := mark.Attrs.Core.(pmdoc.LinkAttrs)
+				links = append(links, attrs.Href.Value())
+			}
+		}
+		for _, child := range node.Children {
+			walk(child)
+		}
+	}
+	content, _ := pmdoc.TypedContent(block)
+	for _, child := range content {
+		if child.Type != "bullet_list" {
+			walk(child)
+		}
+	}
+	return pictures, links
 }
 
 // parsedBlockBody is what the document's own markdown pipeline makes of nodes, which hold text as
@@ -387,8 +547,6 @@ func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText
 	return compareAskBlockText(reparsed, want)
 }
 
-// decidedWording is writeDecidedWording for ask as it stands, for a repair to make again on
-// another tree (repairLive): a block it cannot give the wording is left as it is.
 func decidedWording(ask model.Ask) func(*pmdoc.Node) bool {
 	return func(node *pmdoc.Node) bool {
 		changed, err := writeDecidedWording(node, ask)
@@ -420,9 +578,11 @@ func writeDecidedWording(node *pmdoc.Node, ask model.Ask) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	written := &pmdoc.Node{Type: node.Type, Attrs: maps.Clone(node.Attrs), Children: children}
-	written.Attrs["multiple"] = decided.Multiple
-	written.Attrs["urgency"] = decided.Urgency
+	written := attributesOf(node)
+	written.Children = children
+	view := pmdoc.AskOf(written)
+	view.SetMultiple(decided.Multiple)
+	view.SetUrgency(pmdoc.AskUrgency(decided.Urgency))
 	reads, err := parseAskBlock(written)
 	if err != nil {
 		return false, err
@@ -464,9 +624,6 @@ func askBlockToEdit(tree *pmdoc.Node, blockID string) (block askBlock, emptyQues
 	return lenient, true, nil
 }
 
-// collectedAskBlock is the ask block blockID of tree as settlement's own collector reads it,
-// either parsed or, in unreadable, with the node and the reason the parse refused it. err is the
-// collector's own refusal of the tree, or that the tree holds no such block.
 func collectedAskBlock(tree *pmdoc.Node, blockID string) (askBlock, *invalidAskBlock, error) {
 	blocks, invalid, err := collectAskBlocksForSettlement(tree)
 	if err != nil {
@@ -601,7 +758,6 @@ func normalizeAskQuestion(question string) string {
 	return strings.TrimSpace(strings.Join(parts, "\n\n"))
 }
 
-// normalizeAskOptions trims each label and description, as parseAskBlock does.
 func normalizeAskOptions(options []model.AskOption) []model.AskOption {
 	normalized := make([]model.AskOption, 0, len(options))
 	for _, option := range options {
@@ -621,32 +777,31 @@ func normalizeAskOptions(options []model.AskOption) []model.AskOption {
 // paragraphs are, and an edit carrying none is refused with that step, since the block's own
 // sentence names none and an agent reading it has nowhere to go.
 //
-// This is where the reason the rest of this package names lives: no document edit writes a decision
-// a question, since a delete writes no words and an insert anchored on a block of a decision
-// lands beside that decision rather than in it (pmdoc.ValidDocument.BlockBoundary reads the
-// document-level block holding the anchor); and a decision left asking nothing is refused every
-// document edit that changes it (validateEditedAskBlocks). So the question is written here or
-// nowhere, and a refusal that names a document edit of such a decision names a step no caller can
-// take.
+// A document edit that deletes writes no words, and a decision left asking nothing is refused
+// every document edit that changes it (validateEditedAskBlocks), so no delete repairs such a
+// block. An insert anchored on one of its paragraphs writes a question into it, beside that
+// paragraph (pmdoc.ValidDocument.BlockBoundary), which is the other repair - where the decision
+// keeps its content rule.
 //
 // An ask asking nothing has no text in the paragraphs the write replaces, so replacing them
 // loses no word. It can still lose what is no word - an image, a link whose text is empty - so a
 // paragraph that writes more than the text in it is refused before the write, and the refusal
-// quotes it and names the two places the question can be written without losing it: an upload of
-// the document as a new version, which carries a block whose question it writes and is the path
-// an agent has, and the document editor, where a person writes the question beside the
-// paragraph. The upload is named with the owner the document belongs to, since the command does
-// not address the document without one, and both spellings of that owner stand in one clause,
-// since an agent holding a project document would read a step it cannot run were the issue named
-// alone. It carries --force, because the command refuses an upload under the name of a document
-// the owner already holds and this upload is one. The refusal says a document edit reaches this
-// block for nothing: an agent reading it
-// has been told to change a document with a document edit rather than to upload its name again
-// (the dispatch_artifact tool's own description), and only the reason above lets it do otherwise
-// here. The block and the paragraph are quoted as data (quotedAskChild), never written into the
-// reason raw.
+// quotes it and names where the question can be written without losing it. A decision that keeps
+// its content rule takes it from a document edit inserting the question after that paragraph's
+// block, the path an agent has, and from the document editor, where a person writes it. Where the
+// decision breaks its content rule (pmdoc.AskContentError, which reads the decisions nested in its
+// options too) it takes it from the editor alone: the insert leaves it breaking that rule, and a
+// document edit that leaves a decision it changes so is refused (validateEditedAskBlocks), so the
+// refusal gives the rule's own reason, which refuses that insert too. The condition is the rule,
+// not the paragraph's place: an insert beside a paragraph before the options of a decision
+// holding an empty paragraph or a second bullet list after them, or an option holding a decision
+// that breaks the rule, is refused just the same, and every paragraph of a decision keeping the
+// rule stands before its options. The block and the paragraph are quoted as data
+// (quotedAskChild), never written into the reason raw. The readings the block closes with stay as
+// they are (askBlockChildren), so none is weighed.
 func refuseEmptyQuestionEdit(block askBlock, edit AskBlockEdit) error {
-	for _, child := range block.node.Children {
+	content, _ := pmdoc.TypedContent(block.node)
+	for _, child := range content {
 		if child.Type == "bullet_list" || writesNothingButItsText(child) {
 			continue
 		}
@@ -654,16 +809,22 @@ func refuseEmptyQuestionEdit(block askBlock, edit AskBlockEdit) error {
 		if err != nil {
 			return err
 		}
-		return &ErrAskBlockUnrepresentable{Field: "block", Reason: fmt.Sprintf(
-			"ask block %q has an empty question, and writing a question into it would delete what one of its "+
-				"paragraphs holds, which is no text: %s; no document edit writes a paragraph into a "+
-				"decision, so none reaches this block - upload the document again "+
-				"as a new version with the question written beside that paragraph (dispatch artifact "+
-				"--issue <KEY>, or --project <KEY> for a project's document, --name <the document> "+
-				"--content-file - --force, and --precondition-json '{\"document\":\"<the token dispatch doc-read "+
-				"prints>\"}' where the command has that flag, which names the text the upload replaces), or write the question beside it in "+
-				"the document editor; either keeps what the paragraph holds",
-			block.id, quoted)}
+		loses := fmt.Sprintf("ask block %q has an empty question, and writing a question into it would delete what one of its "+
+			"paragraphs holds, which is no text: %s; ", block.id, quoted)
+		if broken := pmdoc.AskContentError(block.node); broken != nil {
+			return &ErrAskBlockUnrepresentable{Field: "block", Reason: loses + broken.Error() +
+				", and a document edit that leaves it so is refused, so no insert of the question applies - " +
+				"write the question in the document editor, which keeps what the paragraph holds"}
+		}
+		// A paragraph the document has yet to stamp an id into has no block an insert names.
+		insert := "after that paragraph's block once the document has settled its block ids (a few seconds)"
+		if id := child.ID(); id != "" {
+			insert = fmt.Sprintf("after %q", "block:"+id)
+		}
+		return &ErrAskBlockUnrepresentable{Field: "block", Reason: loses + fmt.Sprintf(
+			"write the question beside that paragraph instead - a document edit inserting it %s (dispatch doc-edit) "+
+				"writes it into the decision, and so does the document editor; either keeps what the paragraph holds",
+			insert)}
 	}
 	if edit.Question != nil && normalizeAskQuestion(*edit.Question) != "" {
 		return nil
@@ -683,16 +844,12 @@ func quotedAskChild(child *pmdoc.Node) (string, error) {
 		return "", fmt.Errorf("render a block of a broken ask: %w", err)
 	}
 	name := "a block with no id"
-	if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+	if id := child.ID(); id != "" {
 		name = fmt.Sprintf("block %q", id)
 	}
 	return fmt.Sprintf("%s (%s) reads %q", name, child.Type, strings.TrimSpace(markdown)), nil
 }
 
-// renderBlock is the markdown of one block, rendered as the whole of a document holding it alone:
-// the renderer takes a document, and a caller quoting a block in a refusal or weighing two blocks
-// by what they write (rendersTheSame) has one block. A tree the renderer refuses is its caller's
-// to read, as pmdoc.Render leaves it.
 func renderBlock(block *pmdoc.Node) (string, error) {
 	return pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block}})
 }
@@ -706,9 +863,9 @@ func renderBlock(block *pmdoc.Node) (string, error) {
 // edit deletes, in one edit, the blocks the refusal names (planAskRepair), and the ask edit
 // follows. A decision reaching here asks something: one whose question a person emptied is
 // weighed on that question instead, and an edit carrying one writes it (refuseEmptyQuestionEdit).
-// Where a decision nested in this one holds no paragraph with text, no document edit repairs
-// that one either, for the reason refuseEmptyQuestionEdit holds, so the refusal says what it
-// needs is words written, and names the editor. Until the document settles its block ids (a
+// Where a decision nested in this one holds no paragraph with text, no delete repairs that one
+// either, for the reason refuseEmptyQuestionEdit holds, so the refusal says what it needs is
+// words written, and names the editor. Until the document settles its block ids (a
 // child with no id, or an id repeated in the tree, which ApplyOps would restamp first) the
 // refusal names no delete and asks for a retry. Where no one edit of deletes leaves every
 // decision it changes readable, the refusal names no delete and no decision to edit: it says the
@@ -734,7 +891,7 @@ func refuseAskContentEdit(tree *pmdoc.Node, block askBlock) error {
 		if err != nil {
 			return err
 		}
-		if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id == "" {
+		if child.ID() == "" {
 			settled = false
 		}
 		parts = append(parts, quoted)

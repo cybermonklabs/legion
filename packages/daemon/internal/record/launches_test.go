@@ -192,12 +192,11 @@ func TestKeepFinalKeepsTheFirstFinal(t *testing.T) {
 }
 
 // A step's end reads each launch of its agent from the generation its start read. AgentLaunches
-// answers the claim's generation now, whether the claim records a process now, the role it holds,
-// and each launch row of that claim from since on, in generation order, with its newest read and
-// its final. A launch of another claim is none of them, and a claim the store does not hold has
-// none and no role. A step's start reads the launch row of the claim's generation now alone
-// (AgentLaunchNow): of a claim with rows at several generations that one row, and of a claim with
-// no row at its generation none.
+// answers the claim's generation now, whether the claim records a process now, and each launch
+// row of that claim from since on, in generation order, with its newest read and its final. A
+// launch of another claim is none of them, and a claim the store does not hold has none. A step's
+// start reads the launch row of the claim's generation now alone (AgentLaunchNow): of a claim with
+// rows at several generations that one row, and of a claim with no row at its generation none.
 func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
@@ -237,8 +236,8 @@ func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 		}
 		now, err := store.AgentLaunchNow(t.Context(), tx, agent)
 		must(t, err)
-		if now.Generation != 5 || !now.Live || now.Role != claim.RoleReviewer {
-			t.Fatalf("AgentLaunchNow = generation %d, live %t, role %q; want the claim's generation 5, live, role %s", now.Generation, now.Live, now.Role, claim.RoleReviewer)
+		if now.Generation != 5 || !now.Live {
+			t.Fatalf("AgentLaunchNow = generation %d, live %t; want the claim's generation 5, live", now.Generation, now.Live)
 		}
 		assertLaunches(t, "AgentLaunchNow", now.Launches, Launch{Generation: 5, Newest: &newest})
 		bare, err := store.AgentLaunchNow(t.Context(), tx, unlaunched)
@@ -258,9 +257,9 @@ func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 		assertLaunches(t, "with no process", got.Launches, Launch{Generation: 5, Newest: &newest})
 		unknown, err := store.AgentLaunches(t.Context(), tx, "legion-legion-legion-404-reviewer", 0)
 		must(t, err)
-		if unknown.Generation != 0 || unknown.Live || unknown.Role != "" || len(unknown.Launches) != 0 {
-			t.Fatalf("AgentLaunches of a claim the store does not hold = generation %d, live %t, role %q, %s; want nothing",
-				unknown.Generation, unknown.Live, unknown.Role, launchesText(unknown.Launches))
+		if unknown.Generation != 0 || unknown.Live || len(unknown.Launches) != 0 {
+			t.Fatalf("AgentLaunches of a claim the store does not hold = generation %d, live %t, %s; want nothing",
+				unknown.Generation, unknown.Live, launchesText(unknown.Launches))
 		}
 	})
 }
@@ -269,11 +268,7 @@ func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 // from zero, and FromZero is the first generation that does. A live launch is the start's own,
 // so the next generation is the first. A claim with no process whose generation has a launch row
 // ran that launch before the step, so the next generation is the first again. A claim with no
-// process and no row at its generation has not launched it, so that generation is the first. A
-// claim that holds another role than the step's, a key's agent whose earlier step was of that
-// role, runs the step only in the launch that takes the step's role: its launch now, live or not
-// launched yet, is none of the step's, so the start keeps no live launch and no read, and the next
-// generation is the first.
+// process and no row at its generation has not launched it, so that generation is the first.
 func TestAgentLaunchesGiveTheStartTotalsAndTheirFirstLaunchFromZero(t *testing.T) {
 	at := time.Date(2026, 11, 24, 4, 0, 0, 0, time.UTC)
 	read := launchRead(3, at, opus(2))
@@ -283,22 +278,18 @@ func TestAgentLaunchesGiveTheStartTotalsAndTheirFirstLaunchFromZero(t *testing.T
 		used     *LaunchRead
 		want     StartTotals
 	}{
-		{"a live launch with a read", AgentLaunches{Generation: 5, Live: true, Role: claim.RoleTester, Launches: []Launch{{Generation: 2}, {Generation: 5}}},
+		{"a live launch with a read", AgentLaunches{Generation: 5, Live: true, Launches: []Launch{{Generation: 2}, {Generation: 5}}},
 			&read, StartTotals{Generation: 5, Live: true, Read: &read, FromZero: 6}},
-		{"a live launch with no usable read", AgentLaunches{Generation: 5, Live: true, Role: claim.RoleTester, Launches: []Launch{{Generation: 5}}},
+		{"a live launch with no usable read", AgentLaunches{Generation: 5, Live: true, Launches: []Launch{{Generation: 5}}},
 			nil, StartTotals{Generation: 5, Live: true, FromZero: 6}},
-		{"a launch that ended before the step", AgentLaunches{Generation: 5, Role: claim.RoleTester, Launches: []Launch{{Generation: 2}, {Generation: 5, Final: &read}}},
+		{"a launch that ended before the step", AgentLaunches{Generation: 5, Launches: []Launch{{Generation: 2}, {Generation: 5, Final: &read}}},
 			nil, StartTotals{Generation: 5, FromZero: 6}},
-		{"a generation not launched yet", AgentLaunches{Generation: 5, Role: claim.RoleTester, Launches: []Launch{{Generation: 2}, {Generation: 3}}},
+		{"a generation not launched yet", AgentLaunches{Generation: 5, Launches: []Launch{{Generation: 2}, {Generation: 3}}},
 			nil, StartTotals{Generation: 5, FromZero: 5}},
 		{"a claim never launched", AgentLaunches{}, nil, StartTotals{}},
-		{"a live launch of another role", AgentLaunches{Generation: 5, Live: true, Role: claim.RoleImplementer, Launches: []Launch{{Generation: 5}}},
-			&read, StartTotals{Generation: 5, FromZero: 6}},
-		{"a generation of another role not launched yet", AgentLaunches{Generation: 5, Role: claim.RoleImplementer, Launches: []Launch{{Generation: 3}}},
-			nil, StartTotals{Generation: 5, FromZero: 6}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := tc.launches.StartTotals(claim.RoleTester, tc.used)
+			got := tc.launches.StartTotals(tc.used)
 			if got.Generation != tc.want.Generation || got.Live != tc.want.Live || got.FromZero != tc.want.FromZero || !sameRead(got.Read, tc.want.Read) {
 				t.Fatalf("StartTotals = {generation %d live %t read %s fromZero %d}, want {generation %d live %t read %s fromZero %d}",
 					got.Generation, got.Live, readText(got.Read), got.FromZero,
@@ -308,11 +299,11 @@ func TestAgentLaunchesGiveTheStartTotalsAndTheirFirstLaunchFromZero(t *testing.T
 	}
 }
 
-// A step's start keeps what it read of its agent on its row (KeepStartTotals), and the end reads
-// it back with the start (StepStarts, EndStepStart). The next start of that place is another run,
-// so it clears what the run before kept: its end must not count from an earlier run's read. So
+// A step's start keeps what it read of its agent on its run (KeepStartTotals), and the end reads
+// it back with the run (LatestRun, EndRun). The next start of that place is another run, which
+// keeps nothing of what the run before kept: its end must not count from an earlier run's read. So
 // does the boot's open of a run no start counted, which read nothing. Keeping start totals for a
-// place no start raised is refused.
+// run the store does not hold is refused.
 func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
@@ -323,9 +314,9 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 	kept := StartTotals{Generation: 2, Live: true, Read: &read, FromZero: 3}
 	startTotalsOf := func(tx pgx.Tx) *StartTotals {
 		t.Helper()
-		start, err := store.StepStarts(t.Context(), tx, "LEGION-1", testing3)
+		latest, _, err := store.LatestRun(t.Context(), tx, "LEGION-1", testing3)
 		must(t, err)
-		return start.StartTotals
+		return latest.StartTotals
 	}
 	sameStart := func(what string, got *StartTotals, want *StartTotals) {
 		t.Helper()
@@ -335,33 +326,33 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 		}
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		raise(t, tx, "LEGION-1", testing3, tester, at)
+		first := start(t, tx, "LEGION-1", testing3, tester, at)
 		sameStart("a start that kept none", startTotalsOf(tx), nil)
-		must(t, store.KeepStartTotals(t.Context(), tx, "LEGION-1", testing3, kept))
+		must(t, store.KeepStartTotals(t.Context(), tx, first.Ref, kept))
 		sameStart("the start's own read", startTotalsOf(tx), &kept)
-		ended, closed, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3)
-		if err != nil || !closed {
-			t.Fatalf("EndStepStart = %t, %v; want the run ended now", closed, err)
-		}
-		sameStart("the end's read of its start", ended.StartTotals, &kept)
-		raise(t, tx, "LEGION-1", testing3, tester, at.Add(time.Hour))
+		sameStart("the end's read of its run", end(t, tx, first.Ref).StartTotals, &kept)
+		second := start(t, tx, "LEGION-1", testing3, tester, at.Add(time.Hour))
 		sameStart("the next start", startTotalsOf(tx), nil)
 
-		must(t, store.KeepStartTotals(t.Context(), tx, "LEGION-1", testing3, kept))
-		if _, err := tx.Exec(t.Context(), `update step_starts set run = 'uncounted' where issue = 'LEGION-1'`); err != nil {
-			t.Fatalf("mark the place uncounted, as the roll forward of a rollback does: %v", err)
+		must(t, store.KeepStartTotals(t.Context(), tx, second.Ref, kept))
+		if _, err := tx.Exec(t.Context(), `update step_starts set run = 'uncounted' where issue = 'LEGION-1' and run = 'open'`); err != nil {
+			t.Fatalf("mark the place's latest run uncounted, as the roll forward of a rollback does: %v", err)
 		}
-		opened, err := store.OpenUncountedStep(t.Context(), tx, "LEGION-1", testing3, func(starts int64) StepRecord {
-			return StepRecord{ID: fmt.Sprint(starts), Task: "default", Step: 3, Kind: "step", Role: "tester", Agent: tester, Generation: 1}
-		})
+		opened, err := store.OpenUncountedStep(t.Context(), tx, second.Ref.Task(), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, RunStart{Claim: tester,
+			Record: func(ref StepRef) StepRecord {
+				return StepRecord{ID: fmt.Sprint(ref.Starts()), Task: "default", Step: 3, Kind: "step", Role: "tester", Agent: tester, Generation: 1}
+			}})
 		if err != nil || !opened {
 			t.Fatalf("OpenUncountedStep = %t, %v; want the uncounted run opened", opened, err)
 		}
 		sameStart("the boot's open of an uncounted run", startTotalsOf(tx), nil)
 
-		err = store.KeepStartTotals(t.Context(), tx, "LEGION-1", StepPlace{Task: "default", Kind: "step", Place: 4}, kept)
-		if err == nil || !strings.Contains(err.Error(), "no start") {
-			t.Fatalf("KeepStartTotals of a place no start raised = %v, want a refusal naming no start", err)
+		missing := start(t, tx, "LEGION-1", StepPlace{Task: "default", Kind: "step", Place: 4}, tester, at)
+		_, err = tx.Exec(t.Context(), `delete from step_starts where `+runKey, missing.Ref.keyArgs()...)
+		must(t, err)
+		err = store.KeepStartTotals(t.Context(), tx, missing.Ref, kept)
+		if err == nil || !strings.Contains(err.Error(), "no such run") {
+			t.Fatalf("KeepStartTotals of a run no start began = %v, want a refusal naming no such run", err)
 		}
 	})
 }

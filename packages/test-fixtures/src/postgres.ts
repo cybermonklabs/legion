@@ -9,14 +9,10 @@ import { SQL } from "bun";
 // the Dispatch stack of packages/envoy-client is given. A suite that takes its database from here
 // reads neither variable itself.
 
-/** The environment variables that may name the test server. */
 export type ServerVariable = "LEGION_TEST_PG_DSN" | "DISPATCH_TEST_DATABASE_URL";
 
-/** A database made for one caller on the test server. */
 export interface OwnDatabase {
-  /** Its name: the caller's prefix, an underscore and 32 random hex digits. */
   readonly name: string;
-  /** The server's URL with this database as its path, which a client or a child process opens. */
   readonly url: string;
   /**
    * Drops the database with force, so a connection a client or a child left open does not keep
@@ -25,7 +21,6 @@ export interface OwnDatabase {
   drop(): Promise<void>;
 }
 
-/** Whether `variable` names a test server, for a suite that runs only where one is. */
 export function available(variable: ServerVariable = "LEGION_TEST_PG_DSN"): boolean {
   const server = process.env[variable];
   return server !== undefined && server !== "";
@@ -41,6 +36,13 @@ export function available(variable: ServerVariable = "LEGION_TEST_PG_DSN"): bool
  * naming `prefix` where that is not a lowercase letter followed by at most 29 lowercase letters,
  * digits and underscores: the name goes into the statement unquoted and must fit PostgreSQL's 63
  * bytes. Neither refusal prints the server's URL, which carries its password.
+ *
+ * If creation fails, even while closing the administrative connection after CREATE committed,
+ * it attempts to drop that exact owned name before rejecting with the original error. If that
+ * cleanup also fails, it rejects with an AggregateError whose `cause` and first error are the
+ * original error. Its second error names the database, says its drop failed, and has the drop's
+ * error as its `cause`, so Bun's renderer, which prints the member errors and not the aggregate's
+ * own message, still names the database.
  */
 export async function ownDatabase(
   prefix: string,
@@ -70,15 +72,33 @@ export async function ownDatabase(
   }
   const name = `${prefix}_${randomUUID().replaceAll("-", "")}`;
   url.pathname = `/${name}`;
-  await onServer(server, `create database ${name} strategy file_copy`);
+  const drop = () => onServer(server, `drop database if exists ${name} with (force)`);
+  try {
+    await onServer(server, `create database ${name} strategy file_copy`);
+  } catch (acquisitionError) {
+    try {
+      await drop();
+    } catch (rollbackError) {
+      throw new AggregateError(
+        [
+          acquisitionError,
+          new Error(`Dropping owned database ${name} failed after its creation failed`, {
+            cause: rollbackError,
+          }),
+        ],
+        `Failed to clean up owned database ${name} after its acquisition failed`,
+        { cause: acquisitionError }
+      );
+    }
+    throw acquisitionError;
+  }
   return {
     name,
     url: url.toString(),
-    drop: () => onServer(server, `drop database if exists ${name} with (force)`),
+    drop,
   };
 }
 
-/** Runs one statement on the server's own database, over a connection of its own. */
 async function onServer(server: string, statement: string): Promise<void> {
   const admin = new SQL(server);
   try {

@@ -1,7 +1,7 @@
-package record
+package record_test
 
 import (
-	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -10,94 +10,74 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ownersPlanOf is the plan of issue at generation written as steps (`role` or `role:owner`), its one
-// task a running at place, each step of its built-in role's type (plan.BuiltinRoles).
-func ownersPlanOf(issue string, generation uint64, steps string, place TaskPlace) (PlanVersion, []PlanTask, []PlanStep) {
-	v := PlanVersion{Issue: issue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
-	tasks := []PlanTask{{Issue: issue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning, Place: place}}
-	types := plan.BuiltinRoles()
-	var rows []PlanStep
-	for i, step := range strings.Fields(steps) {
-		role, key, _ := strings.Cut(step, ":")
-		rows = append(rows, PlanStep{Issue: issue, Generation: generation, Task: "a", Position: i + 1, Role: role, Type: types[role].Type, AgentKey: key})
-	}
-	return v, tasks, rows
-}
-
-// The owner's slot acts as the role of the step it does, and
-// only then: the issues are read back from the store, so the role the slot acts as is decided on
-// the issue's own plan rows. `implementer:owner reviewer` at step 1 acts as the implementer;
-// `implementer reviewer:owner` at step 2 as the reviewer, and at step 1, a step of another agent,
-// as nothing; `implementer acceptance:owner` at accepting as acceptance. The owner's retro is done
-// as the role of the task's last step of the type implementation where that step is the owner's: so
-// `implementer:owner reviewer` acts as the implementer at its retro, the App that opened its pull
-// request, and the same retro held acts as nothing. Where the task has no such step the owner does
-// the retro as itself, so `tester` and `acceptance:owner` act as nothing there; where another agent
-// does that step, `implementer reviewer`, the retro is that agent's and the owner acts as nothing.
-// An issue with no plan rows acts as nothing in accepting; and the owner's implementer step while
-// the issue is held from it acts as nothing, since the owner does no step then.
+// The daemon calls OwnerActOfRun on these same persisted tasks and kept runs.
 func TestTheOwnersSlotActsAsTheStepItDoes(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
-	ctx := context.Background()
 	records := NewStore()
-	step := func(position int) TaskPlace { return TaskPlace{Kind: PlaceStep, Position: position} }
-	type planned struct {
-		steps string
-		place TaskPlace
-	}
-	cases := []struct {
-		key    string
-		phase  phase.Phase
-		hold   *Hold
-		plan   *planned
-		want   claim.Role
-		acting bool
+	for i, tc := range []struct {
+		name, words string
+		at          phase.Phase
+		position    int
+		hold        *Hold
+		want        claim.Role
+		acting      bool
 	}{
-		{"LEGION-301", phase.Implementing, nil, &planned{"implementer:owner reviewer", step(1)}, claim.RoleImplementer, true},
-		{"LEGION-302", phase.Reviewing, nil, &planned{"implementer reviewer:owner", step(2)}, claim.RoleReviewer, true},
-		{"LEGION-303", phase.Implementing, nil, &planned{"implementer reviewer:owner", step(1)}, "", false},
-		{"LEGION-304", phase.Retro, nil, &planned{"tester", TaskPlace{Kind: PlaceRetro}}, "", false},
-		{"LEGION-308", phase.Retro, nil, &planned{"implementer:owner reviewer", TaskPlace{Kind: PlaceRetro}}, claim.RoleImplementer, true},
-		{"LEGION-309", phase.Retro, nil, &planned{"acceptance:owner", TaskPlace{Kind: PlaceRetro}}, "", false},
-		{"LEGION-310", phase.Retro, nil, &planned{"implementer reviewer", TaskPlace{Kind: PlaceRetro}}, "", false},
-		{"LEGION-311", phase.Held, &Hold{From: phase.Retro, Reason: HoldEscalated}, &planned{"implementer:owner reviewer", TaskPlace{Kind: PlaceRetro}}, "", false},
-		{"LEGION-305", phase.Accepting, nil, &planned{"implementer acceptance:owner", step(2)}, claim.RoleAcceptance, true},
-		{"LEGION-306", phase.Accepting, nil, nil, "", false},
-		{"LEGION-307", phase.Held, &Hold{From: phase.Implementing, Reason: HoldEscalated}, &planned{"implementer:owner reviewer", step(1)}, "", false},
-	}
-	inTx(t, st, func(tx pgx.Tx) {
-		for _, tc := range cases {
-			issue := issueFixture(tc.key)
-			issue.Phase, issue.Hold = tc.phase, tc.hold
-			must(t, records.PutIssue(ctx, tx, issue))
-			if tc.plan != nil {
-				v, tasks, steps := ownersPlanOf(issue.Key, issue.Generation, tc.plan.steps, tc.plan.place)
-				putPlan(t, tx, v, tasks, steps)
-			}
-		}
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		for _, tc := range cases {
-			issue, err := records.Issue(ctx, tx, tc.key)
-			if err != nil || issue == nil {
-				t.Fatalf("read %s: %+v, %v", tc.key, issue, err)
-			}
-			var steps []PlanStep
-			if p, err := records.Plan(ctx, tx, tc.key, issue.Generation); err != nil {
-				t.Fatalf("read the plan of %s: %v", tc.key, err)
-			} else if p != nil {
-				steps = p.Steps["a"]
-			}
-			if role, acting := OwnerActsAs(*issue, steps); role != tc.want || acting != tc.acting {
-				where := "no plan rows"
-				if tc.plan != nil {
-					where = tc.plan.steps
+		{"owner implementation", "implementer:owner reviewer", phase.Implementing, 1, nil, claim.RoleImplementer, true},
+		{"owner review", "implementer reviewer:owner", phase.Reviewing, 2, nil, claim.RoleReviewer, true},
+		{"another agent's step", "implementer reviewer:owner", phase.Implementing, 1, nil, "", false},
+		{"tester-only retro", "tester", phase.Retro, 0, nil, "", false},
+		{"owner implementation retro", "implementer:owner reviewer", phase.Retro, 0, nil, claim.RoleImplementer, true},
+		{"acceptance-only retro", "acceptance:owner", phase.Retro, 0, nil, "", false},
+		{"fresh implementation retro", "implementer reviewer", phase.Retro, 0, nil, "", false},
+		{"held owner retro", "implementer:owner reviewer", phase.Held, 0, &Hold{From: phase.Retro, Reason: HoldEscalated}, "", false},
+		{"owner acceptance", "implementer acceptance:owner", phase.Accepting, 2, nil, claim.RoleAcceptance, true},
+		{"converted default acceptance", "", phase.Accepting, 5, nil, claim.RoleAcceptance, true},
+		{"parked with genuinely no plan rows", "", phase.Done, 0, nil, "", false},
+		{"held implementation", "implementer:owner reviewer", phase.Held, 1, &Hold{From: phase.Implementing, Reason: HoldEscalated}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := fmt.Sprintf("LEGION-%d", 301+i)
+			inTx(t, st, func(tx pgx.Tx) {
+				ctx := t.Context()
+				issue := issueFixture(key)
+				issue.Hold = tc.hold
+				seedAt(t, tx, issue, phase.Admitted)
+				if tc.words != "" {
+					var steps []PlanStep
+					roles := plan.BuiltinRoles()
+					for j, word := range strings.Fields(tc.words) {
+						role, key, _ := strings.Cut(word, ":")
+						steps = append(steps, PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: j + 1, Role: role, AgentKey: key, Type: roles[role].Type})
+					}
+					putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt},
+						[]PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskWaiting}}, NameAgents(nil, nil, nil, steps))
 				}
-				t.Errorf("OwnerActsAs(%s on %s at %+v in %s) = (%q, %v), want (%q, %v)", tc.key, where, issue.StepRole, tc.phase, role, acting, tc.want, tc.acting)
-			}
-		}
-	})
+				issue = seedAt(t, tx, issue, tc.at)
+				stored, err := records.Plan(ctx, tx, key, issue.Generation)
+				must(t, err)
+				if tc.words == "" && tc.at == phase.Done {
+					must(t, records.DeletePlan(ctx, tx, key, issue.Generation))
+					stored = nil
+				}
+				owner, err := OwnerClaim(issue)
+				must(t, err)
+				runs, err := records.OpenRuns(ctx, tx, []string{key})
+				must(t, err)
+				var role claim.Role
+				var acting bool
+				for _, run := range runs {
+					if role, acting = OwnerActOfRun(issue, owner, run, stored, nil); acting {
+						break
+					}
+				}
+				if role != tc.want || acting != tc.acting {
+					t.Fatalf("OwnerActOfRun(%s) = %q,%t, want %q,%t; runs %+v", tc.words, role, acting, tc.want, tc.acting, runs)
+				}
+			})
+		})
+	}
 }

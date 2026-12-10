@@ -2,74 +2,39 @@
  * The rig's reading of the Legion daemon: `daemon-pane.go`, run with `go run -overlay` as a main
  * inside a checkout's daemon module, which is how it reaches the daemon's internal packages. The
  * rig asks it rather than restating the daemon: a change to the daemon reaches the rig by
- * construction. The exceptions are `daemon-pane.go`'s own copies of the daemon's table of the
- * handoff words, its resolution of the real gh, its join and write of a system prompt and the parts
- * of a step of a role of the deployment (`stepPromptPaths`), which the program carries because one
- * program runs against each label's checkout of the daemon module, and an older one names them
- * otherwise or lacks them; each one's comment says so, and `daemon-pane_test.go`, which
- * `goInDaemonModule` runs with the program in this checkout's module, holds the last to the
- * daemon's own method. An architect's prompt is composed by the daemon's own function, in
- * `daemon-pane-architect.go`, which is built in only where the checkout declares that function
- * (`daemonPaneOverlay`). `workerPane` builds a phase worker's whole pane environment over it,
- * `composeRolePrompt` the prompt a launch of any role starts with, and `composeStepPrompt` the
- * prompt a launch of a step of a role of the rig's deployment starts with.
+ * construction. Its restatements support older checkouts: handoffWords, rolePhases, realGH,
+ * rolePrompt, systemPromptArgument, stepPromptPaths, deploymentRolesLine, productionCheckLine,
+ * ownsPlan, readPlanGuidance and planGuidanceCopy. The tests in testdata/daemon-pane_test.go hold
+ * the prompt, role, production-check and guidance restatements to this checkout's daemon
+ * (`goInDaemonModule` compiles it with the program under `go test -c`).
+ * `workerPane` builds a phase worker's whole pane environment over it, `composeRolePrompt` the
+ * prompt a launch of any role starts with, and `composeStepPrompt` the prompt a launch of a step
+ * of a role of the rig's deployment starts with.
  */
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { LegionRole } from "@legion/contracts";
 import { DEFAULT_ENVOY_URL } from "@legion/envoy-client/envoy-settings";
 import { sessionConfigFile, sessionEnvoySettings } from "@legion/envoy-client/session-settings";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { RIG_WORLD } from "./rig-world";
 
 /** This checkout's daemon module, the one the rig reads unless a run names another checkout's. */
 export const DAEMON_MODULE = path.resolve(import.meta.dir, "../../../daemon");
 
 const PROGRAM = path.join(import.meta.dir, "daemon-pane.go");
 
-/** The part of daemon-pane.go that calls daemon.ArchitectAddressing, the daemon's composition of
- * what an architect is told after its addressing. */
-const ARCHITECT_PART = path.join(import.meta.dir, "daemon-pane-architect.go");
-
-/** A declaration of daemon.ArchitectAddressing: gofmt puts the `func` of a top-level function in
- * column 0, where a comment naming it has `//`. */
-const ARCHITECT_ADDRESSING = /^func ArchitectAddressing\(/m;
-
-/** The files `go run -overlay` builds daemon-pane.go with in `module`, each keyed by its name under
- * `<module>/cmd/daemon-pane/` (`goInDaemonModule`): the program, and `daemon-pane-architect.go`
- * beside it where a file of the module's internal/daemon package, not a test's, declares
- * daemon.ArchitectAddressing. A checkout older than that function lacks it, and a build with a call
- * it cannot resolve fails in every mode, so there the program is built alone: it serves every mode
- * and role as it did, and refuses an architect's prompt, naming the function the checkout lacks.
- * A checkout that declares the function with other parameters fails the build in every mode, as
- * one whose AddressingFragment takes other parameters does. */
-export function daemonPaneOverlay(module: string): Record<string, string> {
-  const overlay: Record<string, string> = { "main.go": PROGRAM };
-  const daemon = path.join(module, "internal", "daemon");
-  const declared = readdirSync(daemon).some(
-    (file) =>
-      file.endsWith(".go") &&
-      !file.endsWith("_test.go") &&
-      ARCHITECT_ADDRESSING.test(readFileSync(path.join(daemon, file), "utf8"))
-  );
-  if (declared) overlay["architect.go"] = ARCHITECT_PART;
-  return overlay;
-}
-
-/** Runs `go <command> -overlay <overlay> ./cmd/daemon-pane ...args` in `module`, a checkout's
- * daemon module, where the overlay puts each of `files` (a file's name under
- * `<module>/cmd/daemon-pane/`, and the rig's file that stands there), with `input` on its stdin
- * (the caller's own stdin when there is none), and returns its stdout. It throws, with what the
- * command printed, when the command exits other than 0. */
+/** Runs `./cmd/daemon-pane` in `module` and returns its stdout: for `run`, the program, `go run`,
+ * with `args`; for `test`, its test binary, built by `go test -c`, with `args`, the binary's flags
+ * (`-test.run`, `-test.v`). `input` is its stdin, the caller's own when there is none. Each key of
+ * `files` is a path of the module, and the overlay stands the rig's file its value names there:
+ * `daemon-pane.go` as `cmd/daemon-pane/main.go`, for a test `daemon-pane_test.go` as
+ * `cmd/daemon-pane/main_test.go` beside it, and a file of the module for a run against a daemon
+ * that differs from this checkout's in that file alone. The
+ * `cmd/daemon-pane` directory is the overlay's alone, never made in the checkout, and `go test`
+ * runs a test binary and its vet in the package's directory on disk, so a test is built with vet
+ * off and its binary run in the run's scratch directory. */
 export function goInDaemonModule(
   module: string,
   files: Record<string, string>,
@@ -78,54 +43,85 @@ export function goInDaemonModule(
   input?: string
 ): string {
   const scratch = mkdtempSync(path.join(os.tmpdir(), "daemon-pane-"));
-  const directory = path.join(module, "cmd", "daemon-pane");
-  // `go test` vets the package and runs its test binary in the package's own directory, which
-  // only the overlay holds, so a test run makes that directory, empty, and removes it after.
-  const made = command === "test" && !existsSync(directory);
   try {
     const overlay = path.join(scratch, "overlay.json");
     const replace = Object.fromEntries(
-      Object.entries(files).map(([name, file]) => [path.join(directory, name), file])
+      Object.entries(files).map(([name, file]) => [path.join(module, name), file])
     );
     writeFileSync(overlay, JSON.stringify({ Replace: replace }));
-    if (made) mkdirSync(directory);
-    const go = ["go", command, "-overlay", overlay, "./cmd/daemon-pane", ...args];
-    const result = Bun.spawnSync(go, {
-      cwd: module,
-      stdin: input === undefined ? "inherit" : new TextEncoder().encode(input),
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    if (result.exitCode !== 0) {
-      const printed = [result.stderr.toString().trim(), result.stdout.toString().trim()];
-      throw new Error(
-        `go ${command} ./cmd/daemon-pane ${args.join(" ")} in ${module} exited ${result.exitCode}: ${printed.filter((text) => text !== "").join("\n")}`
+    if (command === "run") {
+      return spawnOrThrow(
+        ["go", "run", "-overlay", overlay, "./cmd/daemon-pane", ...args],
+        module,
+        input
       );
     }
-    return result.stdout.toString();
+    const binary = path.join(scratch, "daemon-pane.test");
+    const built = spawnOrThrow(
+      ["go", "test", "-c", "-vet=off", "-o", binary, "-overlay", overlay, "./cmd/daemon-pane"],
+      module
+    );
+    // `go test -c` exits 0 and writes no binary for a package with no test file.
+    if (!existsSync(binary)) {
+      throw new Error(`go test -c in ${module} wrote no test binary: ${built.trim()}`);
+    }
+    return spawnOrThrow([binary, ...args], scratch, input);
   } finally {
-    if (made && existsSync(directory)) rmdirSync(directory);
     rmSync(scratch, { recursive: true, force: true });
   }
 }
 
-/** Runs daemon-pane.go in `module`, with daemon-pane-architect.go where the module's daemon
- * declares the function it calls (`daemonPaneOverlay`), with `args`, `input` on its stdin (the
- * caller's own stdin when there is none), and returns its stdout. */
+/** Runs `argv` in `cwd`, `input` on its stdin (the caller's own when there is none), and
+ * returns its stdout, or throws with its stderr and its stdout, where a test binary reports a
+ * failed test, when it exits other than 0. */
+function spawnOrThrow(argv: readonly string[], cwd: string, input?: string): string {
+  const result = Bun.spawnSync([...argv], {
+    cwd,
+    stdin: input === undefined ? "inherit" : new TextEncoder().encode(input),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode !== 0) {
+    const report = [result.stderr.toString().trim(), result.stdout.toString().trim()]
+      .filter((text) => text !== "")
+      .join("\n");
+    throw new Error(`${argv.join(" ")} in ${cwd} exited ${result.exitCode}: ${report}`);
+  }
+  return result.stdout.toString();
+}
+
+/** Runs daemon-pane.go in `module` with `args`, `input` on its stdin (the caller's own stdin when
+ * there is none), and returns its stdout. */
 export function runDaemonPane(module: string, args: readonly string[], input?: string): string {
-  return goInDaemonModule(module, daemonPaneOverlay(module), "run", args, input);
+  return goInDaemonModule(module, { "cmd/daemon-pane/main.go": PROGRAM }, "run", args, input);
 }
 
 /** The prompt a launch of `role` starts with, as the daemon in `module` composes it (daemon-pane.go
  * `prompt`): the role's parts, a blank line, then its addressing, which for an architect goes on
- * with what the module's daemon tells every architect after it (daemon.ArchitectAddressing): the
- * roles of the rig's deployment and the models, for the architect of a tree's root (`root`) then
- * the design gate steps, and the production check, byte for byte as the daemon writes the prompt
- * file. The claim is the rig's: its issue is the root of its tree, or a child under that root.
- * Throws for an architect in a checkout whose daemon declares no ArchitectAddressing
- * (`daemonPaneOverlay`). */
-export function composeRolePrompt(module: string, role: LegionRole, root: boolean): string {
-  return runDaemonPane(module, ["prompt", role, root ? "root" : "child"]);
+ * with the roles of the rig's deployment where the module's daemon has the key `roles`, for the
+ * architect of a tree's root (`root`) then with the design gate steps, and for every architect ends
+ * with the production check where the module's daemon has the key `production_check`, byte for
+ * byte as the daemon writes the prompt file. The claim is the rig's: its issue is the root of its
+ * tree, or a child under that root, in the world's repository (`RIG_WORLD`). `planGuidance` is the
+ * path of a deployment's plan guidance file: an owner's prompt then ends with a blank line and
+ * the daemon's copy of that file, and any other role's is unchanged; a checkout whose daemon has
+ * no key `plan_guidance` refuses it. */
+export function composeRolePrompt(
+  module: string,
+  role: LegionRole,
+  root: boolean,
+  options: { planGuidance?: string } = {}
+): string {
+  const guidance =
+    options.planGuidance === undefined ? [] : ["--plan-guidance", options.planGuidance];
+  return runDaemonPane(module, [
+    "prompt",
+    role,
+    root ? "root" : "child",
+    RIG_WORLD.repository,
+    RIG_WORLD.defaultBranch,
+    ...guidance,
+  ]);
 }
 
 /** The two roles of the rig's deployment (daemon-pane.go's `rigRoles`): the checker, whose steps
@@ -135,15 +131,22 @@ export type RigRole = "checker" | "critic";
 /** The prompt a launch of a step of `role` starts with, as the daemon in `module` composes it
  * (daemon-pane.go `prompt step`): the headless part every phase worker is told, the role's own
  * prompt file, `promptFile`, then the daemon's part every phase worker ends with, a blank line, then
- * the addressing of the rig's claim of that role on a child issue, byte for byte as the daemon
- * writes the prompt file. It throws where the module's daemon has no key `roles`, since no launch
- * of that daemon starts a role of a deployment. */
+ * the addressing of the rig's claim of that role on a child issue in the world's repository
+ * (`RIG_WORLD`), byte for byte as the daemon writes the prompt file. It throws where the module's
+ * daemon has no key `roles`, since no launch of that daemon starts a role of a deployment. */
 export function composeStepPrompt(
   module: string,
   promptFile: string,
   role: RigRole = "checker"
 ): string {
-  return runDaemonPane(module, ["prompt", "step", path.resolve(promptFile), role]);
+  return runDaemonPane(module, [
+    "prompt",
+    "step",
+    path.resolve(promptFile),
+    RIG_WORLD.repository,
+    RIG_WORLD.defaultBranch,
+    role,
+  ]);
 }
 
 /** The claim a pane is launched for and the rig's stand-ins for what the daemon knows at boot
@@ -167,6 +170,9 @@ interface PaneRequest {
   readonly path: string;
   readonly ghPath?: string;
   readonly systemPrompt?: boolean;
+  /** The issue's repository and its default branch: rig-world.json's (`RIG_WORLD`). */
+  readonly repository: string;
+  readonly defaultBranch: string;
 }
 
 /** What the daemon tells the pane: every variable, PATH included, and, for a request that asks for
@@ -182,10 +188,12 @@ export interface DaemonPane {
  * (`@legion/contracts/held-secrets`). */
 export const RIG_GH_TOKEN = fixtureSecret("gh");
 
-/** Where a worker pane runs: the run directory that stands for the daemon's state directory and
- * the issue's workspace, the stand-in daemon's port, and the Oh My Pi profile. */
+/** Where a worker pane runs: the stand-in daemon's port and the Oh My Pi profile, with state
+ * and workspace paths that default to `state` and `ws` under the run directory (`rig`). */
 export interface WorkerLaunch {
   readonly rig: string;
+  readonly stateDir?: string;
+  readonly workspace?: string;
   readonly port: number;
   readonly profile: string;
 }
@@ -244,8 +252,8 @@ export async function workerPane(
     env[key] = value;
   }
   const home = env.HOME ?? os.homedir();
-  const stateDir = path.join(launch.rig, "state");
-  const workspace = path.join(launch.rig, "ws");
+  const stateDir = launch.stateDir ?? path.join(launch.rig, "state");
+  const workspace = launch.workspace ?? path.join(launch.rig, "ws");
   const profileEnv = {
     ...env,
     OMP_PROFILE: launch.profile,
@@ -268,6 +276,8 @@ export async function workerPane(
     path: env.PATH ?? "",
     systemPrompt: source.systemPrompt,
     ghPath: source.ghPath,
+    repository: RIG_WORLD.repository,
+    defaultBranch: RIG_WORLD.defaultBranch,
   };
   const pane = JSON.parse(
     runDaemonPane(source.daemonModule, ["pane"], JSON.stringify(request))

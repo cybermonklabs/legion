@@ -21,6 +21,7 @@ import (
 func listingModels(models ...string) *Engine {
 	engine := returnEngine()
 	engine.cfg.Deployment.Models = models
+	engine.cfg.Deployment.ModelsShown = (config.Config{Models: models}).ModelsShown()
 	return engine
 }
 
@@ -41,7 +42,6 @@ func proberAtStep2(t *testing.T, pool *pgxpool.Pool, model string) record.Issue 
 	before := listingModels("m-a", "m-b")
 	root := stepRoot(t, pool, phase.Admitted)
 	planProbedOnModel(t, pool, before, root, model, "implementer", "prober")
-	seedTreeLifecycle(t, pool, root.Key)
 	move(t, pool, before, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	pass := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
 		Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "built", Commit: stepCommitW, HandoffRecord: "impl-1", HandoffVersion: 1}
@@ -154,15 +154,14 @@ func TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists(t *testing
 
 // The move into a step of a role the plan in force defines on a model the deployment no longer
 // lists starts no role and stops the task, as a move into the step of a role the deployment lost
-// does (lostAt): a root that waited on a person before its first step at the boot is stopped
-// there, so the gate's opening into `prober implementer` starts no prober on m-b, the task stops
-// naming step 1, the role and the model, and the owner is told once.
+// does (lostAt): the root stands in admitted before its first step, so opening its gate into
+// `prober implementer` starts no prober on m-b. The task stops naming step 1, the role and the
+// model, and the owner is told once.
 func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Admitted)
 	planProbedOnModel(t, pool, listingModels("m-a", "m-b"), root, "m-b", "prober", "implementer")
-	seedTreeLifecycle(t, pool, root.Key)
 	after := listingModels("m-a")
 
 	move(t, pool, after, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -177,5 +176,29 @@ func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask(t *testing.T)
 	stopped := noticesOf(t, pool, root.Key, "task-stopped")
 	if len(stopped) != 1 || stopped[0].Role != "prober" || stopped[0].Reason != "task a of "+root.Key+" was stopped: "+why {
 		t.Fatalf("the task-stopped notices = %+v, want exactly one, the prober's, with the reason", stopped)
+	}
+}
+
+// Task-stop notices use the same safe configured list as plan refusals.
+func TestATaskStopWithholdsTokenShapedConfiguredModels(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := proberAtStep2(t, pool, "m-b")
+	pasted := "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"
+	after := listingModels("m-a", pasted)
+	applyRefusingNothing(t, pool, after, intake.DaemonBooted{Boot: 1})
+	const why = "step 2 names the role prober, whose model m-b the deployment no longer lists; it lists m-a, models entry 2"
+	task := taskOf(t, pool, after, root.Key)
+	if task.State != record.TaskStopped || task.StoppedReason != why {
+		t.Fatalf("the stopped task = %+v, want reason %q", task, why)
+	}
+	stopped := noticesOf(t, pool, root.Key, "task-stopped")
+	if len(stopped) != 1 || stopped[0].Reason != "task a of "+root.Key+" was stopped: "+why {
+		t.Fatalf("the task-stopped notices = %+v, want the redacted reason", stopped)
+	}
+	for i := 0; i+8 <= len(pasted); i++ {
+		if strings.Contains(task.StoppedReason+stopped[0].Reason, pasted[i:i+8]) {
+			t.Fatal("the task stop printed part of the fake token-shaped configured model")
+		}
 	}
 }

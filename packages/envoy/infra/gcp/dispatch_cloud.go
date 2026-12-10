@@ -99,8 +99,10 @@ type dispatchDatabase struct {
 	// signing is the signing-key set, one generated key per generation of
 	// signingKeyGenerations and in that order: the first signs every new cookie, every one
 	// verifies.
-	signing       []*random.RandomPassword
-	agentToken    *random.RandomPassword
+	signing []*random.RandomPassword
+	// agentToken is the shared agent token, DISPATCH_AGENT_TOKEN, and "" with sharedAgentToken
+	// false.
+	agentToken    pulumi.StringOutput
 	listenerToken *random.RandomPassword
 	principal     pulumi.StringOutput
 	// poolRoot is the path every principal of the cluster's Workload Identity pool starts with,
@@ -179,8 +181,12 @@ func newDispatchNetwork(ctx *pulumi.Context, comp *Dispatch, s dispatchSettings,
 			if err != nil {
 				return nil, err
 			}
+			// minPortsPerVm keeps each node at 1,024 ports at least, and dynamic port allocation
+			// doubles a node's ports on demand up to 65,536. Google refuses dynamic port allocation
+			// while endpoint-independent mapping is on, so the NAT turns that off.
 			_, err = compute.NewRouterNat(ctx, s.hostname, &compute.RouterNatArgs{
 				Router: router.Name, Region: pulumi.String(s.region), NatIpAllocateOption: pulumi.String("AUTO_ONLY"), SourceSubnetworkIpRangesToNat: pulumi.String("ALL_SUBNETWORKS_ALL_IP_RANGES"),
+				MinPortsPerVm: pulumi.Int(1024), EnableDynamicPortAllocation: pulumi.Bool(true), MaxPortsPerVm: pulumi.Int(65536), EnableEndpointIndependentMapping: pulumi.Bool(false),
 			}, child)
 			if err != nil {
 				return nil, err
@@ -220,7 +226,7 @@ func newDispatchCluster(ctx *pulumi.Context, comp *Dispatch, name string, s disp
 	child := pulumi.Parent(comp)
 	// The cluster's Workload Identity pool; GKE accepts only the project's own, <project id>.svc.id.goog.
 	workloadPool := vpc.project.ProjectId().Elem().ApplyT(func(id string) string { return id + ".svc.id.goog" }).(pulumi.StringOutput)
-	cluster, err := container.NewCluster(ctx, s.hostname, &container.ClusterArgs{
+	clusterArgs := &container.ClusterArgs{
 		Name: pulumi.String(s.hostname), Location: pulumi.String(s.region), EnableAutopilot: pulumi.Bool(true), Network: vpc.network.ID(), Subnetwork: vpc.subnetwork.ID(),
 		IpAllocationPolicy:   &container.ClusterIpAllocationPolicyArgs{},
 		PrivateClusterConfig: &container.ClusterPrivateClusterConfigArgs{EnablePrivateNodes: pulumi.Bool(true), EnablePrivateEndpoint: pulumi.Bool(false)},
@@ -232,7 +238,11 @@ func newDispatchCluster(ctx *pulumi.Context, comp *Dispatch, name string, s disp
 		},
 		WorkloadIdentityConfig: &container.ClusterWorkloadIdentityConfigArgs{WorkloadPool: workloadPool},
 		DeletionProtection:     pulumi.Bool(s.deletionProtection),
-	}, child)
+	}
+	if s.rbacSecurityGroup != "" {
+		clusterArgs.AuthenticatorGroupsConfig = &container.ClusterAuthenticatorGroupsConfigArgs{SecurityGroup: pulumi.String(s.rbacSecurityGroup)}
+	}
+	cluster, err := container.NewCluster(ctx, s.hostname, clusterArgs, child)
 	if err != nil {
 		return nil, err
 	}
@@ -437,9 +447,13 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 		}
 		signing = append(signing, key)
 	}
-	agentToken, err := random.NewRandomPassword(ctx, s.hostname+"-agent-token", &random.RandomPasswordArgs{Length: pulumi.Int(48), Special: pulumi.Bool(false)}, child)
-	if err != nil {
-		return nil, err
+	agentToken := pulumi.String("").ToStringOutput()
+	if s.sharedAgentToken {
+		token, err := random.NewRandomPassword(ctx, s.hostname+"-agent-token", &random.RandomPasswordArgs{Length: pulumi.Int(48), Special: pulumi.Bool(false)}, child)
+		if err != nil {
+			return nil, err
+		}
+		agentToken = token.Result
 	}
 	// The listener binds 0.0.0.0 in a pod of its own, where its API refuses to start without a
 	// bearer, and its credential is its own, never a key of the Secret holding the database URL

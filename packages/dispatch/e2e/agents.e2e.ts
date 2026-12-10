@@ -1,7 +1,10 @@
+/** @stack real sends a BTW message and asserts the exchange; Clear is a write re-read after a
+ *  reload; needs a session reply delivered live */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { CreateBroadcastInput, Message } from "../web/src/api/types";
 import {
+  agentFilter,
   agentGroupToggle,
   agentRow,
   BROADCAST_REFUSED,
@@ -9,6 +12,8 @@ import {
   type FakeSession,
   getSentMessages,
   isBroadcastInput,
+  openAgentFilter,
+  openAgentFilters,
   pickAgentFilter,
   postedBroadcasts,
   QUEUED,
@@ -40,7 +45,8 @@ import { inboxList } from "./inbox-pane";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
-import { expect, type Locator, type Page, test } from "./test";
+import { closeControlPanel } from "./table-controls";
+import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -244,10 +250,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     // themselves - a question whose next move is a person's, on an issue assigned to them - and
     // what waits on the session, on anybody's issue. A card with no open asks shows neither.
     const needsYou = plannerCard.getByRole("link", { name: "Needs you 1" });
-    await expect(needsYou).toHaveAttribute(
-      "href",
-      `/?agent=${planner.session_id}&section=needs-you`
-    );
+    await expect(needsYou).toHaveAttribute("href", `/?agent=${planner.session_id}`);
     const waitingOnAgent = plannerCard.getByRole("link", { name: "Waiting on agent 2" });
     // The Inbox opens on the reader's own work, and these two questions are on two people's
     // issues, so the link clears the filter: nothing it counted is left out of the list it
@@ -275,6 +278,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
 
     const plannerToggle = plannerCard.getByRole("button", { exact: true, name: "Planner" });
     await plannerToggle.click();
+    await page.mouse.move(0, 0);
     await expect(plannerCard.getByRole("form", { name: "Comment composer" })).toBeVisible();
     // Until a message is typed the hint's line says why Send waits; then it says how to send.
     await expect(plannerCard).toContainText("Type a message first.");
@@ -314,19 +318,19 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       path: testInfo.outputPath(`agents-expanded-${width}.png`),
     });
 
-    // Each pill's number is the number of rows the list its link opens holds. Needs you opens
-    // the reader's own questions waiting on them, from this session: its one row. The Inbox's
-    // reading column writes the row it selects into that address as `?item=` (INFRA-575), so
-    // each list here carries the selection beside the filter its link named, and a question's
-    // text is read in the list column, which the column beside it repeats for the selected row.
+    // Needs you opens both turns for this session, but its badge counts only the reader's
+    // turn. At reading-column widths the Inbox can add `item` to the URL without changing
+    // the narrowing. Scope the text checks to the list because the pane repeats the selected row.
     const selected = "(?:item=[^&]+&)?";
     const list = inboxList(page);
     await needsYou.click();
     await expect(page).toHaveURL(
-      new RegExp(`\\?agent=${planner.session_id}&${selected}section=needs-you$`, "u")
+      new RegExp(`\\?agent=${planner.session_id}(?:&item=[^&]+)?$`, "u")
     );
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(1);
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
     await expect(list.getByText("First", { exact: true })).toBeVisible();
+    await expect(list.getByText("Second", { exact: true })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Inbox section" })).toHaveCount(0);
     await page.goBack();
     await expect(plannerCard.getByRole("link", { name: "Needs you 1" })).toBeVisible();
 
@@ -337,8 +341,8 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       new RegExp(`\\?agent=${planner.session_id}&${selected}assignee=everyone$`, "u")
     );
     const inbox = page.locator("main");
-    const chip = inbox.getByRole("link", { name: "Clear agent filter" });
-    await expect(chip).toHaveText("Asks from Planner · clear");
+    const chip = inbox.getByRole("button", { name: "Remove Asks from Planner filter" });
+    await expect(chip).toHaveText("Asks from Planner×");
     await expect(inbox.locator('[data-inbox-section="agent"]')).toHaveCount(2);
     await expect(list.getByText("Second", { exact: true })).toBeVisible();
     await expect(list.getByText("Fourth", { exact: true })).toBeVisible();
@@ -350,7 +354,9 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     // Clearing the agent keeps the filter the pill arrived with, and the row it was reading.
     await chip.click();
     await expect(page).toHaveURL(new RegExp(`/\\?${selected}assignee=everyone$`, "u"));
-    await expect(inbox.getByRole("link", { name: "Clear agent filter" })).toHaveCount(0);
+    await expect(
+      inbox.getByRole("button", { name: "Remove Asks from Planner filter" })
+    ).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -378,6 +384,7 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     await page.goto("/agents");
     const card = agentRow(page, planner.session_id);
     await card.getByRole("button", { exact: true, name: "Planner" }).click();
+    await page.mouse.move(0, 0);
     const composer = card.getByRole("textbox", { name: "Comment" });
     await expect(composer).toBeVisible();
     // The session ends after the page listed it, with no record left in the registry or the
@@ -621,6 +628,13 @@ test("opening a row marks read the newer of two replies written in one milliseco
     body: "Question A",
     delivery: "aside",
   });
+  // Write Alice's follow-up before any session reply exists, so it marks no reply read.
+  // Its assigned time still puts A first, where the page meets the older session reply.
+  const followUp = await createAgentMessage(planner.session_id, {
+    body: "Follow-up on A",
+    delivery: "aside",
+    in_reply_to: askA.id,
+  });
   const answerA = (await replyToMessageDelivery(
     askA.id,
     { attempt: 1, body: "Answer A" },
@@ -635,13 +649,6 @@ test("opening a row marks read the newer of two replies written in one milliseco
     { attempt: 1, body: "Answer B" },
     plannerActor
   )) as Message;
-  // Alice's follow-up moves exchange A above B in the server's order, so the page meets the older
-  // reply first: a comparison to the millisecond would keep it.
-  const followUp = await createAgentMessage(planner.session_id, {
-    body: "Follow-up on A",
-    delivery: "aside",
-    in_reply_to: answerA.id,
-  });
   const second = Math.floor((Date.now() - 120_000) / 1000) * 1000;
   const at = (offsetSeconds: number, fraction = "") =>
     `${new Date(second + offsetSeconds * 1000).toISOString().slice(0, 19)}${fraction}Z`;
@@ -832,6 +839,7 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await expect(chips).toHaveText(["Reviewer ✕", "Planner A ✕", "Planner B ✕"]);
 
     await row("Planner B").uncheck();
+    await page.mouse.move(0, 0);
     await expect(header).toBeChecked({ indeterminate: true });
     await expect(header).toHaveJSProperty("indeterminate", true);
     await count("1 of 2 matching selected · 1 more selected outside the filter");
@@ -878,6 +886,66 @@ test("the header checkbox selects and clears only the rows the filters match, by
   } finally {
     await alice.close();
   }
+});
+
+/** The select-all header's height before a tick and once Clear selection is drawn, at 1024x768
+ *  in a context with touch or with a mouse; and the first row of the list does not move. Below
+ *  1280 px, where a pointer of the device is coarse, every button keeps its 44 px floor
+ *  (`styles.css`'s `touch-floor`), so a header lower than that would grow under Clear selection
+ *  as it appears and move every row of the list (R4). Chromium reads touch as a coarse pointer. */
+async function headerAcrossATick(
+  browser: Browser,
+  hasTouch: boolean
+): Promise<{ after: number; before: number }> {
+  const session = (id: string, title: string): FakeSession => ({
+    capabilities: ["aside", "btw"],
+    dir: `/workspaces/${id}`,
+    machine_id: "build-host",
+    roles: ["planner"],
+    session_id: `${id}-session`,
+    title,
+  });
+  await setLiveSessions([session("planner-a", "Planner A"), session("planner-b", "Planner B")]);
+  const alice = await asUser(browser, "alice", { hasTouch });
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 768, width: 1024 });
+    await page.goto("/agents");
+    const agents = page.getByRole("region", { name: "Agents" });
+    const header = agents
+      .getByRole("checkbox", { name: "Select all matching agents" })
+      .locator("xpath=..");
+    const height = async () => Math.round((await header.boundingBox())?.height ?? Number.NaN);
+    const first = shownAgentRows(page).first();
+    await expect(first).toBeVisible();
+    const top = async () => Math.round((await first.boundingBox())?.y ?? Number.NaN);
+    const before = await top();
+    const heightBefore = await height();
+    await agents.getByRole("checkbox", { name: "Select Planner B for broadcast" }).check();
+    await expect(agents.getByRole("button", { name: "Clear selection" })).toBeVisible();
+    await expect.poll(top, { message: "ticking a row moved the first row" }).toBe(before);
+    return { after: await height(), before: heightBefore };
+  } finally {
+    await alice.close();
+  }
+}
+
+test("at 1024 px ticking a row moves no row: the select-all header keeps its height as Clear selection appears", async ({
+  browser,
+}) => {
+  expect(
+    await headerAcrossATick(browser, true),
+    "with touch the select-all header is not Clear selection's 44 px before and after a tick"
+  ).toEqual({ after: 44, before: 44 });
+});
+
+test("at 1024 px ticking a row moves no row with a mouse: the select-all header stays 32 px", async ({
+  browser,
+}) => {
+  expect(
+    await headerAcrossATick(browser, false),
+    "with a mouse the select-all header is not its own 32 px before and after a tick"
+  ).toEqual({ after: 32, before: 32 });
 });
 
 // Select-all ticks rows in `toggleMatching`'s order, and the chips name the selection in the order
@@ -1020,11 +1088,17 @@ function wholeAbove(box: { y: number; height: number } | null, composerTop: numb
   return box !== null && box.y >= 0 && box.y + box.height <= composerTop;
 }
 
-/** Whole cards above the composer, of the rows a reader sees. */
+/** Measure the elements from one query, not indexed locators, because scrolling redraws the
+ *  window. Detached or undrawn rows have no layout box and must not count as zero-sized cards
+ *  above the composer. */
 async function wholeCardsAbove(agents: Locator, composer: Locator): Promise<number> {
   const composerTop = (await composer.boundingBox())?.y ?? 0;
-  const boxes = await Promise.all(
-    (await shownAgentRows(agents.page()).all()).map((card) => card.boundingBox())
+  const boxes = await shownAgentRows(agents.page()).evaluateAll((cards) =>
+    cards.map((card) => {
+      if (card.getClientRects().length === 0) return null;
+      const { height, y } = card.getBoundingClientRect();
+      return { height, y };
+    })
   );
   return boxes.filter((box) => wholeAbove(box, composerTop)).length;
 }
@@ -1327,7 +1401,8 @@ async function openNoticeFixture(page: Page, sessions: FakeSession[]) {
 test("with half the recipients unable to take the mode, the compact composer keeps its budget, and the last exclusion and its reason can be read on a phone, in the notice and on its own chip", async ({
   browser,
 }) => {
-  const alice = await asUser(browser, "alice");
+  // A phone's touch screen keeps the 44 px floor below 1280 px, which the row budget counts on.
+  const alice = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await alice.newPage();
     // Planners 21 to 40 advertise `aside` only, so the fixture's BTW excludes them. Every earlier
@@ -1417,7 +1492,8 @@ test("with half the recipients unable to take the mode, the compact composer kee
 test("on a phone the closed composer keeps its budget and its one chip one line when the first chosen agent's title is seventy characters", async ({
   browser,
 }) => {
-  const alice = await asUser(browser, "alice");
+  // With touch on, as on a phone: one line of a chip is then its 44 px floor.
+  const alice = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await alice.newPage();
     const long = "Planner 01 · Legion architect · INFRA-5201 · Dispatch layout rule and its seed";
@@ -2249,6 +2325,100 @@ test("an agent row's directory is still shown beside the longest name in use, so
         `against ${Math.round(control?.width ?? 0)}px in the same row with a short name`
     ).toBeGreaterThan(0);
     await expect(directory).toBeVisible();
+  } finally {
+    await context.close();
+    await setLiveSessions([]);
+  }
+});
+
+test("the Agents filters fit a phone beside a 59-character machine name, and the Machine dropdown holds the whole name @phone", async ({
+  browser,
+}) => {
+  // A 59-character machine id: a control sized to its text at this length is wider than a 390 px
+  // phone, which zooms out to fit it. Counted here rather than trusted, since a shorter name would
+  // prove nothing about the strip's width.
+  const machine59 = "legion-pod-sjawhar-legion-infra-341-dispatch-web-builder-01";
+  expect(machine59).toHaveLength(59);
+
+  const onLongMachine: FakeSession = {
+    capabilities: ["aside", "btw"],
+    dir: "/workspaces/filters",
+    last_seen: Date.now(),
+    machine_id: machine59,
+    roles: ["implementer"],
+    session_id: "long-machine-session",
+    title: "Filter bar",
+  };
+  // A second session on a short machine name, so the pick below has a row to take away.
+  const onShortMachine: FakeSession = {
+    ...onLongMachine,
+    machine_id: "build-host",
+    session_id: "short-machine-session",
+    title: "Other machine",
+  };
+  await setLiveSessions([onLongMachine, onShortMachine]);
+
+  // Dispatch activity of its own, so both rows sit under `Active`, at the top of the list where
+  // the window draws them.
+  await createProject({ key: "MACH", name: "Machines" });
+  const issue = await createIssue({ project: "MACH", title: "Agent filter widths" });
+  for (const session of [onLongMachine, onShortMachine]) {
+    await createComment(
+      issue.key,
+      { body: `Working from ${session.dir}.` },
+      { actor: { id: session.session_id, kind: "session" }, as: "agent" }
+    );
+  }
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto("/agents");
+    await expect(agentRow(page, onLongMachine.session_id)).toBeVisible();
+    await expect(shownAgentRows(page)).toHaveCount(2);
+
+    // Nothing on the page is wider than the screen, so the browser never zooms out, and each
+    // filter fits inside that screen on its own. Each filter is a `MultiSelect` in the panel the
+    // control row's one **Filter** trigger opens: a trigger reads `Machine · 1` and never an
+    // option's own text, so what is measured here is the control and not what it holds.
+    await assertPageFits(page);
+    const viewport = page.viewportSize()?.width ?? 0;
+    await openAgentFilters(page);
+    for (const filter of ["machine", "role"] as const) {
+      const trigger = agentFilter(page, filter);
+      await expect(trigger).toBeVisible();
+      const box = await trigger.boundingBox();
+      expect(
+        Math.round(box?.width ?? 0),
+        `the ${filter} filter is ${Math.round(box?.width ?? 0)}px wide in a ${viewport}px viewport`
+      ).toBeLessThanOrEqual(viewport);
+    }
+
+    // The name the control's width cuts short is one hover away, inside it: the machine filter's
+    // own option carries the whole name, and the list it is drawn in is still inside the screen.
+    const machine = agentFilter(page, "machine");
+    await openAgentFilter(page, "machine");
+    const option = page.getByRole("option", { exact: true, name: machine59 });
+    await expect(option).toBeVisible();
+    await expect(option.locator("[title]")).toHaveAttribute("title", machine59);
+    const drawn = await option.boundingBox();
+    const right = Math.round((drawn?.x ?? 0) + (drawn?.width ?? 0));
+    expect(
+      right,
+      `the machine option ends at ${right}px in a ${viewport}px viewport`
+    ).toBeLessThanOrEqual(viewport);
+    await assertPageFits(page);
+
+    // And picking it filters by that whole name while the trigger keeps its own width, and the
+    // row's chip that names the pick leaves the page as wide as the screen.
+    await option.click();
+    await expect(machine).toHaveText("Machine · 1");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+    await closeControlPanel(page);
+    await expect(shownAgentRows(page)).toHaveCount(1);
+    await expect(agentRow(page, onLongMachine.session_id)).toBeVisible();
+    await assertPageFits(page);
   } finally {
     await context.close();
     await setLiveSessions([]);

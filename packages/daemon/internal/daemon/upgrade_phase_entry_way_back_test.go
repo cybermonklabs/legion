@@ -37,10 +37,7 @@ import (
 // blocks, which the two tests below hold to the headers and internal/textcheck's
 // TestTheWayBackExtractIsTheGuidesWayBackBlock and
 // TestTheArchitectEntryWayBackExtractIsTheGuidesWayBackBlock hold equal to the blocks the guide
-// carries. The split is what takes docs/kubernetes.md out of this job's filter: a declared read
-// applies to every compiled source file of a run, so a test that reads the guide starts the
-// whole daemon Go lane on a documentation-only edit however the run selects it, and only a test
-// that does not read it at all stops doing that.
+// carries.
 //
 // Finding a block in the guide — the fenced block holding the one line only that rollback's
 // block holds, wherever the edits above it move it — is those other tests' job, on the guide
@@ -57,10 +54,7 @@ const (
 	claimHandshakeMigrationFile          = "internal/store/migrations/20261114020537_claim_entry_handshake.up.sql"
 	entryVerbatimMigrationFile           = "internal/store/migrations/20261114061900_phase_entry_verbatim.up.sql"
 	reviewedHeadMigrationFile            = "internal/store/migrations/20261116234034_phase_reviewed_head.up.sql"
-	planStepAgentMigrationFile           = "internal/store/migrations/20261128145833_plan_step_agent.up.sql"
-	// wayBackExtract, the copy of the phase entry's block, and architectEntryWayBackExtract, the
-	// copy of contract 146's, are read from this package's own directory, where each file sits
-	// beside the code it is about and needs no declared read of its own.
+	// wayBackExtract and architectEntryWayBackExtract are read from this package's own directory.
 	wayBackExtract               = "upgrade_way_back_extract.txt"
 	architectEntryWayBackExtract = "upgrade_architect_entry_way_back_extract.txt"
 	// wayBackGuideFile is the guide the extracts copy. The failures below name it, so a failing
@@ -363,21 +357,36 @@ func wayBackBlockDifference(header, extract string) string {
 func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Token, issue string) {
 	t.Helper()
 	ctx := context.Background()
-	// A rollback past the phase entry runs, before the phase entry's own block, the way back of
-	// each migration recorded above it, newest first (docs/kubernetes.md). Three of them strip a key
-	// this release writes on a start row, which the release before decodes strictly and would
-	// refuse: the way back of the claim session's agent takes `agent` off every queued supervise
-	// row, the agent a step's start names (record.SuperviseRequest.Agent); the way back of the plan
-	// step's agent takes `claim` off every queued row, the claim each phase worker's start names
-	// (record.SuperviseRequest.Claim); and the way back of the reviewed commit's migration deletes
-	// `roundNamed`, the key a reviewer's start carries. The rows here name no agent, which the
-	// shape they are judged against holds, so the test runs the last two. That
-	// rollback's own steps are what make the rows readable to the release before.
-	for _, file := range []string{planStepAgentMigrationFile, reviewedHeadMigrationFile} {
-		newer := strings.Split(strings.TrimSuffix(wayBackBlockOfTheHeader(t, file), "\n"), "\n")
-		if _, err := pool.Exec(ctx, strings.Join(newer[1:len(newer)-1], "\n"), pgx.QueryExecModeSimpleProtocol); err != nil {
-			t.Fatalf("run the way back's block of %s as the one transaction an operator runs: %v", file, err)
+	// A rollback past the phase entry runs, before the phase entry's own block, the ways back of
+	// the migrations above it that write step-run rows or keys the older release rejects on queued
+	// supervise starts: step_runs, task_held's planTask and claim_session_agent's agent, newest
+	// first, as docs/kubernetes.md's phase-entry rollback requires. reviewed_head's roundNamed
+	// follows them. The frozen old decoder below must still read every remaining payload.
+	allMigrations, err := migrations.All()
+	if err != nil {
+		t.Fatalf("list the embedded migrations: %v", err)
+	}
+	for _, suffix := range []string{"_step_runs.up.sql", "_task_held.up.sql", "_claim_session_agent.up.sql"} {
+		var found string
+		for _, m := range allMigrations {
+			if strings.HasSuffix(m.Name, suffix) {
+				found, err = migrations.WayBack(m.Version)
+				if err != nil {
+					t.Fatalf("read the way back of %s: %v", m.Name, err)
+				}
+				break
+			}
 		}
+		if found == "" {
+			t.Fatalf("no embedded migration ends %s", suffix)
+		}
+		if _, err := pool.Exec(ctx, found, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatalf("run the way back of %s: %v", suffix, err)
+		}
+	}
+	newer := strings.Split(strings.TrimSuffix(wayBackBlockOfTheHeader(t, reviewedHeadMigrationFile), "\n"), "\n")
+	if _, err := pool.Exec(ctx, strings.Join(newer[1:len(newer)-1], "\n"), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("run the way back's block of %s as the one transaction an operator runs: %v", reviewedHeadMigrationFile, err)
 	}
 	recovery := wayBackRecovery(t, wayBackBlockOfTheHeader(t, phaseEntryMigrationFile))
 	if _, err := pool.Exec(ctx, recovery, pgx.QueryExecModeSimpleProtocol); err != nil {
@@ -503,10 +512,6 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 				gone.table, gone.column)
 		}
 	}
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
 	var armed, recorded int
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version where version = $1::bigint", phaseEntryMigration).Scan(&armed); err != nil {
 		t.Fatalf("read whether the phase entry migration is still recorded: %v", err)
@@ -517,11 +522,12 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
 		t.Fatalf("count the versions recorded after the recovery: %v", err)
 	}
-	// The three deletes are the phase entry block's and the two ways back run before it, the plan
-	// step's agent's and the reviewed commit's.
-	if recorded != len(all)-3 {
-		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the three ways back each delete one version, and store.apply decides each migration on its own row",
-			recorded, len(all)-3)
+	// Each of step_runs, task_held, claim_session_agent, reviewed_head and phase_entry deletes
+	// its own version, and step_runs' deletes the owner's steps' too (20261208192307, whose
+	// columns it drops), so the roll-forward must apply all six again.
+	if recorded != len(allMigrations)-6 {
+		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the five ways back delete six versions, the step runs' its own and the owner's steps'",
+			recorded, len(allMigrations)-6)
 	}
 }
 
@@ -578,7 +584,11 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	records := record.NewStore()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := tx.Exec(ctx, `insert into issues (key, tree, parent, project, title, phase, generation, status, dispatch_status, rank,
+			last_dispatch_seq, repo, default_branch, github_repo)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11, $12, $13)`,
+			issue.Key, issue.Tree, parent, issue.Project, issue.Title, string(issue.Phase), int64(issue.Generation),
+			issue.Status, issue.DispatchStatus, issue.Rank, issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
 			return err
 		}
 		return records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 10, AdmittedAt: time.Now().UTC()})
@@ -605,8 +615,8 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if err != nil {
 		t.Fatalf("roll forward onto the record the older daemon left: %v", err)
 	}
-	if applied != 3 {
-		t.Fatalf("the roll-forward applied %d migrations, want the phase entry migration, the reviewed commit's and the plan step's agent's run a second time: each way back deletes its version row, and store.apply decides each migration on its own row",
+	if applied != 6 {
+		t.Fatalf("the roll-forward applied %d migrations, want the six rolled-back migrations run a second time: each way back deletes its version row, and the step runs' the owner's steps' too",
 			applied)
 	}
 	var entry int64
@@ -627,6 +637,9 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if given != 0 || served != 0 {
 		t.Fatalf("the claim of %s was given entry %d and served entry %d, want 0 and 0: it serves no token, so the fill counts it as holding none of that entry's work",
 			key, given, served)
+	}
+	if err := w.openUncountedRuns(ctx); err != nil {
+		t.Fatalf("open the uncounted runs of the rolled-forward record at boot: %v", err)
 	}
 
 	elsewhere := func() (n int) {
@@ -664,11 +677,7 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 // operator comes back to, declares as well. It is a copy because neither release's own type is
 // in the tree. Judging the payloads the strip leaves by this shape answers for 0b297211 too:
 // that release's decoder knows every key this struct knows and freshSession besides, so a
-// payload this one accepts it accepts. A row this branch's release queued can carry `claim`
-// besides, which the way back of 20261128145833_plan_step_agent takes off before this rollback
-// runs (its header, and upgradeRecoveryReadsAnswer runs it), and `agent`, which the way back of
-// 20261128190001_claim_session_agent takes off first of all (its header); the rows this test
-// queues name no agent, so no payload this shape judges carries either.
+// payload this one accepts it accepts.
 type preEntrySuperviseRequest struct {
 	Op            record.SuperviseOp    `json:"op"`
 	Tree          string                `json:"tree"`

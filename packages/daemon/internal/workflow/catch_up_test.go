@@ -96,7 +96,7 @@ func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, gate carried %t", at, gateCarried), func(t *testing.T) {
 				pool := migratedPool(t)
 				root := record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Root", Phase: at, Generation: 2, Status: "in_progress", Rank: "U"}
-				seedIssue(t, pool, root)
+				seedAt(t, pool, root, at)
 				if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
 					return record.NewStore().PutHandedOverRoot(context.Background(), tx, record.HandedOverRoot{Issue: root.Key, Generation: 2, GateCarried: gateCarried})
 				}); err != nil {
@@ -110,8 +110,13 @@ func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
 				if _, err := pool.Exec(t.Context(), "delete from outbox"); err != nil {
 					t.Fatal(err)
 				}
+				// The root closed and reopened: its re-admission's clear of the whole tree raises the
+				// tree's run with its generation (record.Postgres.ClearTreeGeneration).
 				root.Generation = 3
-				seedIssue(t, pool, root)
+				seedAt(t, pool, root, at)
+				if _, err := pool.Exec(t.Context(), `update issues set tree_generation = generation where key = $1`, root.Key); err != nil {
+					t.Fatal(err)
+				}
 				claimReady(t, pool, engine, root.Key, claim.RoleArchitect, 2)
 				if got := lastCatchUp(t, pool); got.HandedOver || got.Carried {
 					t.Fatalf("the root's later generation in %s: catch-up still says handed over %t, carried %t", at, got.HandedOver, got.Carried)
@@ -291,10 +296,10 @@ func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) 
 			pool := migratedPool(t)
 			root := seedAdmittedTree(t, pool, 1)
 			root.Phase, root.Status = tc.root, tc.rootStatus
-			seedIssue(t, pool, root)
+			seedAt(t, pool, root, tc.root)
 			parent := root.Key
-			seedIssue(t, pool, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Child", Parent: &parent,
-				Phase: tc.child, Generation: 1, Status: tc.childStatus, Rank: "V"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Child", Parent: &parent,
+				Phase: tc.child, Generation: 1, Status: tc.childStatus, Rank: "V"}, tc.child)
 			claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), root.Key, claim.RoleArchitect, 1)
 			got := catchUps(t, pool)
 			want := fmt.Sprintf("gen=1 launch=1 gates=spec(gated=true,unregistered=true) issues=LEGION-1,LEGION-2 reason=%s", tc.want)
@@ -521,8 +526,8 @@ func TestTreeCatchUpIsTheQueuedCatchUpsTreeReadWithoutAWrite(t *testing.T) {
 	pool := migratedPool(t)
 	root := seedAdmittedTree(t, pool, 1)
 	parent := root.Key
-	seedIssue(t, pool, record.Issue{Key: "LEGION-3", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Waiting", Parent: &parent,
-		Phase: phase.Accepting, Generation: 1, Status: "in_progress", Rank: "W"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-3", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Waiting", Parent: &parent,
+		Phase: phase.Accepting, Generation: 1, Status: "in_progress", Rank: "W"}, phase.Accepting)
 	claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), root.Key, claim.RoleArchitect, 1)
 	var queued record.Notice
 	for _, payload := range noticeRows(t, pool) {
@@ -567,7 +572,7 @@ func TestAReadyTesterHoldingAnEndedLooksTaskIsSentItsPhaseTask(t *testing.T) {
 	pool := migratedPool(t)
 	issue := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 2, Status: "testing", Rank: "U", HandedOver: true}
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: issue.Key, Index: 0})
 	putProductionCheck(t, pool, record.ProductionCheck{
 		Issue: issue.Key, Project: "LEGION", Tree: issue.Tree, Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42",

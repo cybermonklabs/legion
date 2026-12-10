@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -105,44 +104,6 @@ func standsAt(issue record.Issue) (record.StepPlace, bool) {
 	return place, ok
 }
 
-// runsTheDefaultTask writes the plan rows key holds as an issue of this release whose owner gave no
-// plan (workflow's defaultRows, written at its first step): the task default of today's steps,
-// running at the step of the phase key stands in.
-func runsTheDefaultTask(key string) func(*testing.T, *pgxpool.Pool, *Admission, intake.Handler) {
-	return func(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {
-		t.Helper()
-		inTx(t, pool, func(tx pgx.Tx) {
-			ctx, records := context.Background(), record.NewStore()
-			stored, err := records.Issue(ctx, tx, key)
-			if err != nil || stored == nil {
-				t.Fatalf("read %s: %v", key, err)
-			}
-			at, ok := standsAt(*stored)
-			if !ok {
-				t.Fatalf("%s stands in %s, which runs no step", key, record.StandsAt(*stored))
-			}
-			roles := plan.BuiltinRoles()
-			var steps []record.PlanStep
-			for i, step := range (config.Project{}).RunsByDefault() {
-				steps = append(steps, record.PlanStep{Issue: key, Generation: stored.Generation, Task: "default", Position: i + 1, Role: step.Role,
-					AgentKey: step.Key, Type: roles[step.Role].Type})
-			}
-			steps = record.NameAgents(nil, nil, nil, steps)
-			v := record.PlanVersion{Issue: key, Generation: stored.Generation, Source: record.PlanSourceDefault, GivenAt: fixedNow}
-			task := record.PlanTask{Issue: key, Generation: stored.Generation, Task: "default", BlockText: "The project's default steps.",
-				StepsByDefault: true, State: record.TaskWaiting}
-			for _, put := range []error{
-				records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps),
-				records.MoveTask(ctx, tx, key, stored.Generation, "default", record.TaskPlace{Kind: record.PlaceStep, Position: at.Place}, record.TaskRunning),
-			} {
-				if put != nil {
-					t.Fatalf("write the task default of %s: %v", key, put)
-				}
-			}
-		})
-	}
-}
-
 // assertNoRunOpenWhereItsIssueNoLongerStands fails, naming what, for each run the store holds open
 // that is over: its issue stands at another place or in another generation, or its tree's run is
 // over — the root lingers — and the run is not a merge that can still land in that tree (the
@@ -200,7 +161,7 @@ func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool
 			}
 			mergeCanLand := false
 			if stands.Key != root.Key && (stands.Phase == phase.Merging || stands.Phase == phase.Held && stands.Hold != nil && stands.Hold.From == phase.Merging) {
-				pr, err := records.PullRequest(ctx, tx, stands.Key)
+				pr, err := records.PullRequestOnBranch(ctx, tx, stands.Key, claim.IssueBranch(stands.Key))
 				if err != nil {
 					t.Fatalf("read the pull request of %s: %v", run.issue, err)
 				}
@@ -218,40 +179,27 @@ func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool
 	})
 }
 
-// runningFinishingTree is the finishing tree (seedFinishingTree) with each issue that stands in a
-// step running it: a start of this release counted for each, as the transition or the promotion
-// that started it writes.
-func runningFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handler) {
-	t.Helper()
-	pool, admission, engine := seedFinishingTree(t)
-	for _, key := range []string{finishedRoot, planning, heldTesting, inRetro, awaiting, inAccepting} {
-		countStart(t, pool, engine, key)
-	}
-	return pool, admission, engine
-}
-
 // The end of a step's run reads what the fact changed and no other issue's runs: a fact that takes
 // one issue out of its step makes as many statements reading as many rows with 200 runs open in
 // the store, each of an issue of its own tree standing in its step, as with 2. The fact ends the
 // one run it should, so the measure is of a settle that ran.
 func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
+	t.Parallel()
 	type cost struct{ statements, rows int64 }
 	measure := func(t *testing.T, others int) cost {
 		t.Helper()
-		pool, _, engine := runningFinishingTree(t)
+		pool, _, engine := seedFinishingTree(t)
 		inTx(t, pool, func(tx pgx.Tx) {
 			ctx, records := context.Background(), record.NewStore()
 			for i := range others {
+				// Each other issue stands in testing as its walk leaves it there (seedPut): its
+				// task default at the tester's step, the runs of the steps before ended and the
+				// tester's run open.
 				key := fmt.Sprintf("LEGION-%d", 6000+i)
 				other := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key, Project: testProject,
 					Title: key, Phase: phase.Testing, Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: "Z", LastDispatchSeq: 1}
-				if err := records.PutIssue(ctx, tx, other); err != nil {
+				if err := seedPut(ctx, tx, records, other); err != nil {
 					t.Fatalf("seed %s: %v", key, err)
-				}
-				if _, err := records.RaiseStepStarts(ctx, tx, key, stepPlaces[phase.Testing], func(starts int64) record.StepRecord {
-					return record.StepRecord{ID: fmt.Sprintf("%s-%d", key, starts), Task: "default", Step: 3, Kind: "step", Role: "tester", Type: "testing", Generation: 1}
-				}); err != nil {
-					t.Fatalf("open the run of %s: %v", key, err)
 				}
 			}
 		})
@@ -262,7 +210,7 @@ func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
 			t.Fatalf("park %s: %v", planning, err)
 		}
 		measured := cost{counter.sent.Load(), counter.rows.Load()}
-		assertStepWrites(t, pool, planning, start("step", 1, 1, 1), end("stopped", "step", 1, 1, 1))
+		assertStepWrites(t, pool, planning, end("stopped", "step", 1, 1, 1))
 		var open int
 		if err := pool.QueryRow(context.Background(), `select count(*) from step_starts where run = 'open' and issue ~ '^LEGION-6[0-9]{3}$'`).Scan(&open); err != nil || open != others {
 			t.Fatalf("open runs of the other issues = %d, %v; want all %d still open", open, err, others)
@@ -284,7 +232,10 @@ func parkFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, e
 }
 
 // wayOut is a way out of a step that neither the workflow nor admission knows: a handler of its
-// own that takes the planning child out of the workflow by a bare write of its record.
+// own that takes the planning child out of the workflow by a bare write of the rows where it
+// stands is computed from, the store's writes and none of the workflow's: its task left where it
+// stood, as a leave leaves it (workflow's endTasks), and its record at backlog, its own state
+// done, with the copy of its phase done (record.Store.PutStanding).
 type wayOut struct{}
 
 func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
@@ -293,8 +244,20 @@ func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Resul
 	if err != nil || child == nil {
 		return intake.Result{}, err
 	}
-	child.Phase, child.Status = phase.Done, "backlog"
-	return intake.Result{}, records.PutIssue(ctx, tx, *child)
+	stored, err := records.Plan(ctx, tx, planning, child.Generation)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if stored == nil {
+		return intake.Result{}, fmt.Errorf("%s at generation %d has no plan rows, which its seed writes", planning, child.Generation)
+	}
+	for _, task := range stored.Tasks {
+		if err := records.MoveTask(ctx, tx, task.ID, task.Place, record.TaskLeft); err != nil {
+			return intake.Result{}, err
+		}
+	}
+	child.OwnState, child.Status = record.IssueDone, "backlog"
+	return intake.Result{}, records.PutStanding(ctx, tx, *child, record.PhaseCopy{Phase: phase.Done})
 }
 
 // Every way out of a step ends its run, whatever fact takes the issue out and whatever writes it:
@@ -307,6 +270,7 @@ func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Resul
 // which issue it keeps there, and fails when that issue's step moved or its run ended. A kind of
 // fact the table has no row for fails by name.
 func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
+	t.Parallel()
 	type row struct {
 		name   string
 		source string
@@ -347,12 +311,12 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 			Entry: record.StepEntry{Place: stepPlaces[phase.Accepting], Starts: 1}}, leaves: inAccepting}},
 		// A first plan is taken only before the issue's work (workflow's planGiven), so a plan of a
 		// child whose step runs is refused, and the child keeps its step. The stop of the task a
-		// child of this release runs, the task default its first step wrote, holds the child for
-		// the stopped task, which stands in no step.
+		// child of this release runs, the task default its seed wrote as its first step writes it
+		// (seedPut), holds the child for the stopped task, which stands in no step.
 		"PlanGiven": {{name: "an owner's plan of a child whose work started is refused and keeps its step", arrange: none,
 			fact: intake.PlanGiven{Issue: planning, Generation: 1, GivenBy: ownersArchitect(t, finishedRoot), Plan: plan.Plan{ArtifactID: "plan-artifact", Version: 1,
 				Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}}, Text: "Build the widget."}}}}, keeps: planning}},
-		"TaskStopped": {{name: "the owner stops the task of a child in planning", arrange: runsTheDefaultTask(planning),
+		"TaskStopped": {{name: "the owner stops the task of a child in planning", arrange: none,
 			fact: intake.TaskStopped{Issue: planning, Task: "default", By: ownersArchitect(t, finishedRoot), Generation: 1}, leaves: planning}},
 		"PullRequestMerged": {{name: "a member's merge lands while its tree lingers", arrange: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 			seedAwaitingPullRequest(t, pool)
@@ -361,10 +325,10 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		"LingerExpired": {{name: "the linger's close stops a merge that can no longer land", arrange: parked, source: "timer",
 			fact: intake.LingerExpired{Issue: finishedRoot, Generation: lingerOfRoot}, lingerClosed: true}},
 		// A head that conflicts with its base moves no issue (dispatch://INFRA-4374): the second
-		// read that confirms the conflict asks the implementer to merge the base forward while the
-		// merger keeps merging's step (workflow's mergeForward, which writes no transition), and
-		// the one that answers no state releases the first read (workflow's conflictConfirmDone).
-		// Neither ends the step's run.
+		// read that confirms the conflict asks the merger to merge the base forward in merging's
+		// step (workflow's mergeForward, which writes no transition), and the one that answers no
+		// state releases the first read (workflow's conflictConfirmDone). Neither ends the step's
+		// run.
 		"PullRequestMergeability": {{name: "a confirmed conflict asks the merge forward and keeps the step", arrange: conflictReadOfAwaiting,
 			source: "github", fact: intake.PullRequestMergeability{Repo: "acme/widgets", Number: 5, Base: "main", HeadSHA: "head-5",
 				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: fixedNow,
@@ -380,17 +344,6 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 					t.Fatalf("%s's pull request holds first read %+v and merge forward %+v, want the first read released and nothing asked", awaiting, pr.ConflictRead, pr.MergeForward)
 				}
 			}}},
-		// A launch the issue's pod refused is told on the issue and to the controller, and, with no
-		// start of the claim in the outbox, the claim's start is queued, to wait for the pod
-		// (workflow's podRefusedLaunch): it moves no issue, so the step's run stays open.
-		"PodRefusedLaunch": {{name: "a launch its pod refused is told and its start queued, and keeps the step", arrange: none, source: "supervise",
-			fact: intake.PodRefusedLaunch{Issue: inRetro, Role: claim.RoleImplementer, Pod: "pod-1",
-				Detail: "the pod pod-1 was built without checker, the role of its step"}, keeps: inRetro}},
-		// The end of a start row of a claim whose launch its pod refused reads the claim's starts
-		// again and queues one where none stands (workflow's refusedStartEnded): it moves no issue,
-		// so the step's run stays open.
-		"RefusedStartEnded": {{name: "a refused claim's ended start row queues its start, and keeps the step", arrange: none, source: "outbox",
-			fact: intake.RefusedStartEnded{Issue: inRetro, Role: claim.RoleImplementer}, keeps: inRetro}},
 		"ControllerTick": {
 			{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}},
 			// A Dispatch child opened under a member in the middle of its phase holds it: the pass
@@ -414,7 +367,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	for _, kind := range kinds {
 		for _, tc := range moves[kind] {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
-				pool, admission, engine := runningFinishingTree(t)
+				pool, admission, engine := seedFinishingTree(t)
 				tc.arrange(t, pool, admission, engine)
 				var before, kept record.Issue
 				if tc.leaves != "" {
@@ -427,7 +380,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				if source == "" {
 					source = "api"
 				}
-				if _, err := intake.ApplyFact(context.Background(), pool, source, "the-way-out", tc.fact, engine, admission); err != nil {
+				if _, err := applyRankedFact(t, context.Background(), pool, source, "the-way-out", tc.fact, engine, admission); err != nil {
 					t.Fatalf("apply %s: %v", kind, err)
 				}
 				if tc.leaves != "" {
@@ -451,7 +404,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 					t.Logf("%s kept %s in %s with its run open", kind, tc.keeps, record.StandsAt(after))
 					if tc.then != nil {
 						inTx(t, pool, func(tx pgx.Tx) {
-							pr, err := record.NewStore().PullRequest(context.Background(), tx, tc.keeps)
+							pr, err := record.NewStore().PullRequestOnBranch(context.Background(), tx, tc.keeps, claim.IssueBranch(tc.keeps))
 							if err != nil || pr == nil {
 								t.Fatalf("read the pull request of %s = %v, %v", tc.keeps, pr, err)
 							}
@@ -464,8 +417,8 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		}
 	}
 	t.Run("a way out neither the workflow nor admission knows", func(t *testing.T) {
-		pool, admission, engine := runningFinishingTree(t)
-		if _, err := intake.ApplyFact(context.Background(), pool, "controller", "the-unknown-way-out", intake.ControllerTick{}, engine, admission, wayOut{}); err != nil {
+		pool, admission, engine := seedFinishingTree(t)
+		if _, err := applyRankedFact(t, context.Background(), pool, "controller", "the-unknown-way-out", intake.ControllerTick{}, engine, admission, wayOut{}); err != nil {
 			t.Fatalf("apply the unknown way out: %v", err)
 		}
 		if got := issue(t, pool, planning); got.Phase != phase.Done {
@@ -491,9 +444,15 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
 		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
 		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},
-		intake.ControllerTick{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{}, intake.LingerDeadline{},
-		intake.Handover{}, intake.CloseRoot{}, intake.MergeHoldsChanged{Project: "LEGION", Event: "dispatch-71"}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
-		intake.BasisChangesRead{}, intake.ReparentRead{},
+		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
+		intake.LingerDeadline{},
+		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
+		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
+		// An older issue's merge read, which names no issue here, so it moves nothing.
+		intake.MergeRead{},
+		// A role's report of a defect and the architect's withdrawal of one, which name no issue
+		// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.
+		intake.DefectReport{}, intake.DefectWithdrawal{},
 		// A change of the P0 bound, which records it and makes the pass every fact that is not a
 		// Dispatch issue makes.
 		intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}},

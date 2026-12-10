@@ -21,8 +21,7 @@ import {
   type DispatchWriteRetry,
 } from "../dispatch-http";
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
-import type { AgentArtifactRef, LocalPicture } from "../dispatch-picture-tools";
-import type { ToolImage } from "../dispatch-pictures";
+import type { AgentArtifactRef, LocalPicture, ToolImage } from "../dispatch-pictures";
 import type { Reading } from "./as-of";
 import { linkBaseOf } from "./links";
 
@@ -240,7 +239,8 @@ export function optionalString(args: Record<string, unknown>, name: string): str
 }
 
 /** A field the server reads as a tri-state: absent leaves it, null clears it, a string sets it.
- *  `assignee` is one, and `--clear-assignee` is how the command sends its null. */
+ *  `assignee` and `parent` are two, and `--clear-assignee` and `--clear-parent` are how the
+ *  command sends their null. */
 export function optionalNullableString(
   args: Record<string, unknown>,
   name: string

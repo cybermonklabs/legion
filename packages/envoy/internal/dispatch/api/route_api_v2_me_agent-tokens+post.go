@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/me/agent-tokens", Auth: authAny, Versions: onlyV2,
+		CreatesCredential: true,
 		Description: "Mint a personal agent token: scopes is the set the new token holds, defaulting " +
 			"to every scope the caller's own credential holds but p0, which a token holds only where the body names " +
 			"it, and [] is a token that holds none. A blank name is 400 " +

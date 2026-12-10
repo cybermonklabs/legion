@@ -33,12 +33,14 @@ var v2SpecWriterRoutes = []string{
 	"PUT /api/v2/asks/{id}/state",
 	"POST /api/v2/issues",
 	"PATCH /api/v2/issues/{key}",
+	"POST /api/v2/issues/{key}/status-writes",
 }
 
 // TestTheV2SpecWriterRoutesDeclareTheRefusal: each /api/v2 route of v2SpecWriterRoutes declares the
 // check's refusal on its row (specWriterNotArchitectRefusal), so the /api/v2 document lists 403
 // DOCUMENT_WRITER_NOT_ARCHITECT on its operation, and no other /api/v2 route declares it.
 func TestTheV2SpecWriterRoutesDeclareTheRefusal(t *testing.T) {
+	t.Parallel()
 	mounted := map[string]bool{}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		if route.Version != apiV2 {
@@ -78,6 +80,7 @@ type v2SpecWriteRow struct {
 // before it (specWriterRig.requireRefused). The rows' names are the routes they hold, so a route
 // of v2SpecWriterRoutes with no row fails the test.
 func TestV2SpecWriteRefusesAWorkerOnEveryRoute(t *testing.T) {
+	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
 	attempt := func(at specWriteAt, kind specWriteKind, what string, send func(t *testing.T) *httptest.ResponseRecorder) specWriteAttempt {
 		return specWriteAttempt{what: fmt.Sprintf("%s's %s on /api/v2", at.writer, what), kind: kind, send: send, refusal: at.refusal()}
@@ -133,6 +136,14 @@ func TestV2SpecWriteRefusesAWorkerOnEveryRoute(t *testing.T) {
 				return at.rig.send(t, at.writer, http.MethodPatch, "/api/v2/issues/"+at.issue.key, map[string]any{"status": "done"})
 			})
 		}},
+		{route: "POST /api/v2/issues/{key}/status-writes", document: "spec.md", run: func(t *testing.T, at specWriteAt) {
+			at.requireCloseRefused(t, func(t *testing.T) *httptest.ResponseRecorder {
+				return at.rig.send(t, at.writer, http.MethodPost, "/api/v2/issues/"+at.issue.key+"/status-writes", map[string]any{
+					"status": "done", "expected_sequence": readMarkedIssueState(t, at.rig.database, at.issue.key).lastSeq,
+					"write_id": "0b9c1e7a-55f4-4d2e-9a6b-3c2f1d0e8a71",
+				})
+			})
+		}},
 	}
 	for _, name := range v2SpecWriterRoutes {
 		if !slices.ContainsFunc(rows, func(row v2SpecWriteRow) bool { return row.route == name }) {
@@ -155,6 +166,7 @@ func TestV2SpecWriteRefusesAWorkerOnEveryRoute(t *testing.T) {
 // version, the suggestion still open and the ask still open; a person's accept of the same
 // suggestion is taken and writes a version.
 func TestV2SpecWriteKeepsThePersonScopeRefusals(t *testing.T) {
+	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
 	rig := server.rig(t, specWriterRigShape{})
 	spec := rig.c.documents["spec.md"].id

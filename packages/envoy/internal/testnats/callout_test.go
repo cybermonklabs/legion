@@ -35,9 +35,10 @@ func TestTheCalloutFixtureSendsUnknownClientsToTheService(t *testing.T) {
 // to the auth service, wherever the service's own connection is, sealed to the service's key, and
 // admits a listed static user without asking; and the members share JetStream, clustered: a
 // stream of three copies made through one member holds a copy on each. It fails when a member
-// admits a client it should send to the service (the server enforces no callout), when a request
-// from a member the service is not connected to never reaches it (the members are not routed), or
-// when the stream cannot hold three copies (JetStream is not clustered across them).
+// admits a client it should send to the service (the server enforces no callout), when a member
+// the service is not connected to never hears the service's subscription (the members are not
+// routed: the wait for it ends unmet), when a request from such a member never reaches the
+// service, or when the stream cannot hold three copies (JetStream is not clustered across them).
 func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -59,6 +60,13 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
 	})
 	require.NoError(t, err)
 	require.NoError(t, service.Flush())
+	// A member sends the service its request through the route that brought it the service's
+	// subscription, so it can send one only once that subscription has reached it
+	// (Cluster.AwaitInterest). A member asked before then sends the request to no one and refuses
+	// the client once its authorization timeout ends (CalloutAuthTimeout, 2 s). The connect below,
+	// which ConnectSeed lets wait for the server's answer, then ends refused with no request sent,
+	// and the wait for that member's request ends unmet.
+	cluster.AwaitInterest(t, natsserver.AuthCalloutSubject)
 
 	for i, url := range cluster.URLs() {
 		before := requests.Load()
@@ -66,7 +74,7 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
 		if err == nil {
 			unknown.Close()
 		}
-		require.ErrorIs(t, err, natsgo.ErrAuthorization, "member %s admitted a client with no credential", cluster.Name(i))
+		require.ErrorIs(t, err, natsgo.ErrAuthorization, "member %s did not return the expected refusal", cluster.Name(i))
 		testwait.Eventually(t, "the authorization request from member "+cluster.Name(i), func() bool {
 			return requests.Load() == before+1
 		})
@@ -83,6 +91,9 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
 	defer static.Close()
 	js, err := static.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
+	// AwaitReady checks the current meta leader's peer records; a later leader may still
+	// lack a member's statistics needed to place all three copies.
+	cluster.AwaitStatistics(t)
 	_, err = js.AddStream(&natsgo.StreamConfig{Name: "THREE", Subjects: []string{"example.three"}, Replicas: 3})
 	require.NoError(t, err)
 	info := testnats.AwaitSettledStream(t, js, "THREE")

@@ -1,10 +1,11 @@
 # Legion
 
-Legion runs teams of coding agents on the issues you hand it, and brings each one back done: as a pull
-request that is ready to merge, where the work changes code. Root processes own issue trees: each root issue gets an architect
-that writes its spec and splits the work, and the daemon runs over each change the steps its plan
-names (in the default steps a planner, an implementer, a tester, a reviewer and the architect's own
-acceptance), then a merger where there is a pull request; the architect can do any step itself. The Legion daemon keeps the durable state, gives each agent
+Legion runs teams of coding agents on the issues you hand it, and brings each one back done: as a
+pull request that is ready to merge, where the work changes code. Root processes own issue trees:
+each root issue gets an architect that writes its spec and splits the work, and the daemon runs
+over each change the steps its plan names (in the default steps a planner, an implementer, a
+tester, a reviewer and the architect's own acceptance), then a merger where there is a pull
+request; the architect can do any step itself. The Legion daemon keeps the durable state, gives each agent
 its credentials and routes the events between them. Issues, specs and every decision a person makes
 live in Dispatch. Legion is for people who want agents to work tracked issues end to end while they
 keep the decisions: what to build, whether the spec is right, the answers to the agents' questions,
@@ -22,11 +23,12 @@ it for you, and an agent that finds a problem outside its issue asks you before 
 Each admitted issue gets an architect, which writes the spec, splits the work and asks you what
 only you can answer. Once you approve the spec, the daemon runs the phase workers of the steps the
 architect's plan names, in the order it names them (planner, implementer, tester and reviewer in
-the default steps), and then the merger where there is a pull request; the architect can do any step itself. Each agent is an [Oh My Pi](https://github.com/cybermonklabs/oh-my-pi) session, or a
+the default steps), and then the merger where there is a pull request; the architect can do any
+step itself. Each agent is an [Oh My Pi](https://github.com/cybermonklabs/oh-my-pi) session, or a
 Claude Code one for a phase worker the deployment puts there, in a tmux pane on one host or, on
 Kubernetes, in the one [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) pod of
-its issue, and each step of the planner, the implementer, the tester or the reviewer, one the architect does itself among them, records a handoff on
-the issue in Dispatch for the next step,
+its issue, and each step of the planner, the implementer, the tester or the reviewer, one the
+architect does itself among them, records a handoff on the issue in Dispatch for the next step,
 and a restarted agent, to read. The daemon writes the issue's status back to Dispatch as it moves
 from Todo through the statuses of the steps it runs (In Progress, Testing, Needs Review and Retro
 in the default steps) to Done. The architect accepts the change where its plan has that step, the
@@ -134,17 +136,26 @@ bun run docs:dev
 | `STRATEGY.md` | What Legion and Dispatch are for, their key metrics, tracks, commitments, and the boundaries that need the owner's decision. The design principles are the `## Design principles` section of `AGENTS.md`. |
 | `docs/` | Beside the site: the Kubernetes runtime's reference (`kubernetes.md`), plans and learnings. |
 | `scripts/` | The live end-to-end proofs (`scripts/e2e/`) and repository tooling. |
-| `patches/` | Patches Bun applies at install: three editor dependencies, and nats.js (`packages/envoy-client/README.md` says why). |
+| `patches/` | Dependency patches Bun applies at install. The `patchedDependencies` field in [`package.json`](package.json) lists them. |
 | `.github/` | CI and release workflows, and the checks they run. |
 | `.dispatch/architecture/` | Legion's architecture model, which Dispatch imports for the project. |
 
 ## Development
 
-You need Bun at the version `.bun-version` pins and Go at the minimum version `go.work`
-names. The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
-`GOTOOLCHAIN=local` refuses instead. `go.work` binds the two Go modules, `packages/daemon` and
-`packages/envoy`; the TypeScript packages and the documentation site are Bun workspaces of the
-root `package.json`.
+You need Bun at the version `.bun-version` pins, Go at the minimum version `go.work` names, and
+Bazel at the version `.bazelversion` pins (via Bazelisk) when running Bazel targets or Gazelle.
+The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
+`GOTOOLCHAIN=local` refuses instead. `go.work` binds the four Go modules, `packages/daemon`,
+`packages/envoy`, `packages/envoy/infra` and `tools/` (whose quality report publishes no release),
+so each resolves the same version of every module it shares with another. Its `replace` holds
+`github.com/gorilla/websocket` for all four at the version the pinned ygo fork needs
+(`.github/ci-notes/ci.md`, "The gorilla/websocket hold"). The TypeScript packages and the
+documentation site are Bun workspaces of the root `package.json`.
+
+For Go changes, install [Bazelisk v1.31.0](https://github.com/bazelbuild/bazelisk/releases/tag/v1.31.0),
+the version CI uses: download the binary for your OS and architecture, make it executable on
+Unix, and put it on `PATH` as `bazel` ([official installation instructions](https://github.com/bazelbuild/bazelisk/blob/v1.31.0/README.md#installation)).
+From this checkout, it reads `.bazelversion` and downloads the pinned Bazel before running it.
 
 ```sh
 bun install                                                  # every workspace
@@ -160,6 +171,11 @@ go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
+bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
+bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
+bazel/affected.sh origin/main HEAD                           # test targets bazel-diff reaches between base and head (hashes both commits, stores nothing between runs)
+bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
+go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 
@@ -169,8 +185,10 @@ added or changed, run by name, such as
 `go -C packages/daemon test ./internal/api -run '^TestName$'`,
 `(cd packages/<package> && bun test <file> -t '<test name>')` and `bun test scripts/<file>`. It
 also lets a role compile what it touched there, as one package's `bun run typecheck` does, and
-run `go -C packages/daemon vet -tags e2e ./...`. It sends a whole module's test run, such as
-`go -C packages/daemon test ./...` and `go -C packages/envoy test ./...`, and a whole
+vet the packages it touched, such as
+`go -C packages/daemon vet -tags e2e ./internal/<package>/`. It sends a whole module's test run,
+vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy test ./...`,
+`go -C packages/daemon vet -tags e2e ./...` and `go -C packages/daemon build ./...`, and a whole
 Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
 set, to CI. It names no other whole-package
 `(cd packages/<package> && bun run typecheck && bun run test)`, whose test run is a whole-package
@@ -184,6 +202,15 @@ in `.github/workflows/ci-job-dispatch-ui.yaml` says. Where the project's deploym
 name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
 and the vet out too, those instructions win.
 
+In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
+of `$LEGION_TEST_PG_DSN`, the pod's own server.
+The stage scripts migrate the database `LEGION_E2E_PG_DSN` names.
+Give each run its own database.
+Under the pod's gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper`
+in `packages/envoy` fail, and `internal/dispatch/pmdoc`'s timing tests read `+Inf times`: cite CI's
+run at the head for them. The pod has no Docker, and `DISPATCH_TEST_NO_CONTAINERS=1` skips the
+container tests in Envoy's `internal/dispatch/files` and `internal/tests3` packages.
+
 The Bun test scripts that run a package's files side by side name their worker count:
 `--parallel=4` in `packages/pi-legion`, and `--parallel=8` in `packages/dispatch`'s `test:web` and
 `test:harness`. A bare `--parallel` starts one worker per CPU. On a 180-CPU machine whose user may
@@ -196,8 +223,9 @@ machine's CPU count, so the harness that starts it (`packages/pi-shared/test/omp
 `ompEnv`) sets each pool to four, the size CI's runners give it: one such omp held 269 threads
 on a 64-CPU machine and holds 40 with the pools set.
 
-pi-legion's `test` script also names `--timings=test-timings.json`, each test file's duration on
-CI's runner, so that its four workers start the slowest files first. Without it Bun hands the
+pi-legion's `test:main` script, the first command of its `test` script, also names
+`--timings=test-timings.json`, each test file's duration on CI's runner, so that its four workers
+start the slowest files first. Without it Bun hands the
 files out in its own order, and the step lasted as long as the worker that drew a long file last:
 in five runs of 2026-11-27 that gave Bun no durations, the 224 s
 `legion-stall-watchdog-omp.test.ts` started 142 s to 298 s into the step and ended it each time
@@ -207,11 +235,16 @@ duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=
 --update-timings` writes each file's duration into the copy.
 
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
-environment (`LEGION_TEST_PG_DSN` for the daemon's). On a host without Docker, the daemon's NATS
-tests use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
+environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector-textsearch row of
+`.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
+shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
+use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
-(`go test -p 1`). That server's JetStream store must be on this host, writable by the user running
-the tests, and named by an absolute path (`nats-server -js -sd /abs/path`): one `testnats` row
+(`go test -p 1`). In a Legion issue pod, which has no nats-server, start one with
+`go run github.com/nats-io/nats-server/v2@v2.15.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`
+on ports no other role of the pod holds. That server's JetStream store must be on this host,
+writable by the user running the tests, and named by an absolute path
+(`nats-server -js -sd /abs/path`): one `testnats` row
 plants a directory in the store the monitoring endpoint reports. That server, and any nats-server
 an Envoy of your own runs against, must be 2.12 or later, since an older one answers a retry of a
 publish its full stream refused as a duplicate it does not hold. The suites that run the real Oh My
@@ -248,9 +281,9 @@ skills, and `CONTRIBUTING.md` the pull request process. The documentation site's
 Apache License 2.0; see [LICENSE](LICENSE). Code copied from other projects keeps its own license in
 a `LICENSE` file beside it.
 
-Every artifact this repository ships — each release, and the documentation site, which the
-`.github/workflows/docs-pages.yaml` builds and deploys on a push to `main` whose change selects
-the `docs` build rather than on a release — carries the licenses of the third-party
+Every artifact this repository ships — each release, and the documentation site, which
+`.github/workflows/docs-pages.yaml` builds and deploys on each push to `main` rather than on a
+release — carries the licenses of the third-party
 code in it, written at build time from what the build included, and the build fails when a
 dependency's license cannot be determined:
 

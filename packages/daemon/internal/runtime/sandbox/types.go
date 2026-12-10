@@ -63,19 +63,28 @@ type SandboxConfig struct {
 	// issues, so they never move the controller's pod, which has none.
 	CanaryIssues []string
 	// MicroVM is where a microVM pod runs, its disk and its metadata endpoint; nil when the
-	// configuration names none. New refuses a nil one, or one naming no ComputeClass or no
-	// StorageClass, while an issue pod runs in a microVM (AnyMicroVM), which every project whose
-	// controller's pod runs in one has: its type is microvm.
+	// configuration names none. New refuses a nil one, or one naming no ComputeClass, no
+	// StorageClass, no RuntimeClass or no positive DefaultMemory, while an issue pod runs in a
+	// microVM (AnyMicroVM), which every project whose controller's pod runs in one has: its type is
+	// microvm.
 	MicroVM *MicroVM
 }
 
 // MicroVM is runtime.kubernetes.sandbox.microvm: the GKE ComputeClass whose nodes run the microVM
 // pods; the StorageClass of the microVM issue pods' disks, runtime.kubernetes.storage_class where
 // the block names none, which the loader fills in (the controller's disk stays on
-// runtime.kubernetes.storage_class in either sandbox, diskSpec); whether an issue pod keeps its
+// runtime.kubernetes.storage_class in either sandbox, diskSpec); the RuntimeClass and the guest
+// memory of every microVM pod, an issue's and the controller's; whether an issue pod keeps its
 // volume; and the metadata endpoint their launchers serve, nil for none.
 type MicroVM struct {
 	ComputeClass, StorageClass string
+	// RuntimeClass is microvm.runtime_class, the RuntimeClass every microVM pod runs under, which
+	// the loader settles for a block that names none.
+	RuntimeClass string
+	// DefaultMemory is microvm.default_memory, the guest memory in MiB that every microVM pod asks
+	// its Kata hypervisor for (kataDefaultMemoryAnnotation), which the loader settles for a block
+	// that names none.
+	DefaultMemory int
 	// KeepVolume is microvm.keep_volume. It applies to an issue pod that runs in a microVM alone:
 	// that pod's volume is then a claim that the issue's Sandbox owns, and the claim outlives the
 	// pod. A gVisor pod and the controller's pod ignore it.
@@ -169,8 +178,9 @@ type ProvisionTokens interface {
 // Store is the durable state the runtime reads: the daemon's store (store.Store), or a test's
 // fake.
 type Store interface {
-	// TreeLive is whether tree's lifecycle is open, or its cleanup reserved and unconfirmed: the
-	// tree's issue Sandboxes are then its cleanup's alone, never the orphan sweep's.
+	// TreeLive is whether tree's lifecycle is open, or its cleanup reserved and unconfirmed: the orphan
+	// sweep then deletes none of the tree's issue Sandboxes; its cleanup, an issue's close or release and a
+	// replacing launch (replaceSupersededSandbox) do.
 	TreeLive(ctx context.Context, project, tree string) (bool, error)
 	// IssueRunsElsewhere names a stored claim of issue whose tree is not tree and that may hold a
 	// process now, a locator or a state with one (token:state), or "" when none does: a Sandbox
@@ -186,19 +196,14 @@ type Store interface {
 	// daemon's orphan sweep still knows, suspended and failed ones included. The sweep reads it under
 	// the controller's pod turn, since the known set it was handed was read before it listed.
 	ClaimUnretired(ctx context.Context, token claim.Token) (bool, error)
-	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
-	// in), with the role of its first step: every step of the issue's generation but the owner's,
-	// whose agent holds no name on the issue. An issue with no plan rows has none. The slots of an
-	// issue pod are the runtime's roles and each of these names no role has (issueSlots); a slot
-	// no claim has run in yet holds the App of its agent's first role.
-	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
 	// Claims is every stored claim, including retired claims whose session files can
 	// remain on a Sandbox-owned volume until its cleanup reaps it.
 	Claims(ctx context.Context) ([]supervise.Claim, error)
-	// ReadClaim is token's stored claim, a retired one included, as Claims reads each claim, and
-	// false with no error where the store holds none: a write of one slot judges that slot by its
-	// own claim alone (WriteSlotCredential).
-	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
+	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
+	// in), with the role of its first step: every step of the issue's generation but the owner's,
+	// whose agent holds no name on the issue. An issue with no plan rows, and one of another
+	// project's record, have none.
+	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
 }
 
 // Options is what a Runtime is built from. Every field without a stated default is required.
@@ -236,9 +241,18 @@ type Options struct {
 	// Dispatch is the Dispatch credential a launch's role holds, configured exactly when
 	// DispatchURL is (DispatchCredential).
 	Dispatch DispatchCredential
+	// ListenerBroker is whether the daemon holds no Envoy bearer, so no launch carries ENVOY_TOKEN
+	// and each role reaches the listener with a broker token it trades for its pod's exchange
+	// identity (config.Config.ListenerPresentsBrokerToken). A launch that keeps a pod built before
+	// that identity has neither, and waits for the pod's update round (relaunch's
+	// listenerCredential).
+	ListenerBroker bool
 	// NATSURLs are ENVOY_NATS_URL, comma-joined; none leaves it unset.
 	NATSURLs []string
 	Tools    Tools
+	// GitHubSessionRESTBudget is every role's hourly REST allowance per agent session, including
+	// the controller's. Zero uses ghconfig.DefaultSessionRESTBudget.
+	GitHubSessionRESTBudget int
 	// AgentSecrets enrolls every pod with the secrets broker; nil enrolls none. See AgentSecrets.
 	AgentSecrets *AgentSecrets
 	// ControllerSlackChannels is the project's slack_channels, which the controller this runtime
@@ -255,13 +269,21 @@ type Options struct {
 	ControllerWatchedWorkflows []WatchedWorkflow
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
-	// RoleApps is the reader of a role's App that GitHubCredential reads (the daemon's roleApps):
-	// Deployed is each role the deployment defines in its settings (`roles`) with the GitHub App it
-	// acts as, and Plan reads a role the plan in force of an issue defines. The roles of Deployed,
-	// sorted by name, follow Legion's six in the runtime's issue roles (issueRolesOf), and each takes
-	// overlays (RoleConfigFiles) as one of Legion's does. A walk's memo of bundles reads both
-	// (appauth.NewBundles). A nil Deployed is a deployment that defines no role.
+	// RoleApps is the reader of a role's App (the daemon's roleApps): Deployed is each role the
+	// deployment defines in its settings (`roles`) with the GitHub App it acts as, and Plan reads a
+	// role the plan in force of an issue defines, which acts as the App of its type there. The
+	// runtime reads a pod's Apps over Deployed (podAppRoles) in its drift check (movedGhDirs), and
+	// the App of a slot's role on its issue over both (namesApp), and the daemon builds the
+	// runtime's bundle source over the same reader (internal/daemon's sandboxRuntime,
+	// appauth.GitHubBundles). A nil Deployed is a deployment that defines no role.
 	RoleApps appauth.RoleApps
+	// ActsAs, when set, names the App role a tree slot's gh credential holds in place of the role
+	// its claim runs (runtime.SlotRole): in a pod's build (builtSlotBundle) and in each write of a
+	// slot's Secret by a launch, a refresh or WriteSlotCredential (effectiveSlotApp). An architect
+	// slot keeps the architect's App until its pod's connected launcher advertises credential
+	// checks. A launch into a pod it keeps whose launcher does not wait for its credential asks it
+	// too (slotAppChanges). Nil keeps each claim's own role's App.
+	ActsAs runtime.ActsAs
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's
 	// PI_CONFIG_FILES), so each outranks those (mainEnvironment, roleOperatorEnv), and the shim
@@ -275,13 +297,14 @@ type Options struct {
 	// arms its own unit was drawn into (runtime.SpawnSpec.Variants) last in PI_CONFIG_FILES,
 	// after the operator's own and the role's own, so they outrank both (roleOperatorEnv); this
 	// list is every arm any role could be given, which is what the readers that hold a pod or the
-	// deployment and no tree take — the pod's own overlay drift (movedRoleOverlays), what a kept
-	// pod holds (heldRoleOverlays) and the image probe, which reads one value per role per arm
-	// (probeManifest). The files are the operator's mounts', as a role's own are. The daemon
-	// hands them over whatever each experiment's mode is, since a unit already drawn into an arm
-	// names its files under any mode. Every project declares the memory experiment, so the list
-	// always holds its two arms, and a project that writes no `memory` block and no experiment of
-	// its own names no file in any arm. Nil is none.
+	// deployment and no tree take — the pod's own overlay drift (movedRoleOverlays), the files of
+	// every arm a pod's settings overlays record holds (settingsOverlaysRecord), which a launch
+	// that keeps the pod tells where the pod's template cannot show the file, and the image probe,
+	// which reads one value per role per arm (probeManifest). The files are the operator's
+	// mounts', as a role's own are. The daemon hands them over whatever each experiment's mode
+	// is, since a unit already drawn into an arm names its files under any mode. Every project
+	// declares the memory experiment, so the list always holds its two arms, and a project that
+	// writes no `memory` block and no experiment of its own names no file in any arm. Nil is none.
 	// A variant's InstructionsPath is the daemon's to compose into the prompt
 	// (runtime.ComposePrompt) and is not read here.
 	ExperimentVariants []runtime.Variant
@@ -328,9 +351,9 @@ type Options struct {
 	// token (controllerPod.launcherContainer).
 	SessionStore ompsessions.Store
 	// Agent is the command the shim wraps, before the Oh My Pi arguments the runtime appends
-	// (`--extension <envoy plugin> --extension <legion plugin> --model <the spec's model, or
-	// @default>`, `--resume`, `--mode rpc`, `--append-system-prompt <the generation's prompt
-	// file>`); Oh My Pi itself when nil.
+	// (agentArgv: `--extension <envoy plugin> --extension <legion plugin> --model <model>`, the
+	// model runtime.SpawnSpec.OhMyPiModel answers, `--resume`, `--mode rpc`,
+	// `--append-system-prompt <the generation's prompt file>`); Oh My Pi itself when nil.
 	Agent []string
 	// Setup is the deployment's setup command (runtime.kubernetes.setup), an argv each role runs
 	// before each start of its Oh My Pi — after a stale-plugin relaunch's install, in the role's
@@ -345,17 +368,39 @@ type Options struct {
 	// every process in it, so a server a role started would die with that generation and take
 	// every sibling role's test database with it.
 	TestPostgres bool
+	// TestPostgresDisk is runtime.kubernetes.test_postgres_disk: the size of the disk of its own
+	// that every issue pod serving TestPostgres keeps the cluster on, nil while the deployment
+	// sets none and the cluster stays in the testpg emptyDir. The disk is a generic ephemeral
+	// volume on the issue disk's StorageClass (claimSpec), which the kubelet's ephemeral-storage
+	// limit does not count, so a test database that fills it cannot get its pod evicted, and its
+	// launcher is told so (--test-postgres-disk, launcher.Config.TestPostgresDisk). It is read
+	// only where TestPostgres is set.
+	//
+	// It is no part of the pod shape a template records (podShapeRecord): a pod created after it
+	// is set gets the disk, and a running pod keeps its emptyDir until something else replaces it,
+	// so setting it opens no update round of every pod.
+	TestPostgresDisk *resource.Quantity
 	// MemoryGuard is what the memory guard in an issue pod's launcher runs by
 	// (runtime.kubernetes.memory_guard.issue_pods), handed to it on the daemon's answer to each
-	// of its roles' hellos (LauncherResolver). Nil is a deployment that turned the guard off, and
-	// the launcher reads the absent member as "run none", as it reads a daemon that does not know
-	// the guard. The controller's pod never takes it, however it is set: that pod's settings are
-	// ControllerMemoryGuard's.
+	// of its roles' hellos (LauncherResolver) where that hello says its guard acts again after a
+	// give-up (shimwire.LauncherHello.ActsAfterGiveUp). Nil is a deployment that turned the guard
+	// off, and the launcher reads the absent member as "run none", as it reads a daemon that does
+	// not know the guard. The controller's pod never takes it, however it is set: that pod's
+	// settings are ControllerMemoryGuard's.
 	//
 	// It is no part of the pod shape a template records (podShapeRecord): nothing of a running
 	// pod is built from it, since a launcher is told it on every hello, a reconnect after a
 	// daemon restart included, so a changed setting reaches every pod without replacing one.
 	MemoryGuard *shimwire.LauncherMemoryGuard
+	// IssuePodsActPercentSet is whether the deployment sets the issue pods' act share
+	// (config.MemoryGuardConfig.IssuePodsActPercentSet), by which configureProber settles what an
+	// issue pod's launcher whose hello does not say that its guard acts again after a give-up is
+	// handed in MemoryGuard's place: MemoryGuard itself where the deployment sets the share, and
+	// else MemoryGuard at shimwire.MemoryGuardIssueEarlierActDefault, with MemoryGuard's floor,
+	// wait and interval, so a MemoryGuard set alone reaches every issue pod's launcher. Where
+	// MemoryGuard is nil, neither launcher is handed any settings, however this is set. No shape
+	// records it either, for MemoryGuard's reason.
+	IssuePodsActPercentSet bool
 	// ControllerMemoryGuard is what the memory guard in the launcher of the project controller's
 	// pod runs by (runtime.kubernetes.memory_guard.controller_pod), the launcher that is PID 1 of
 	// that pod's one container, handed to it on the daemon's answer to each of its hellos
@@ -407,28 +452,21 @@ type Options struct {
 	// it short to see ticks; the test rig's default (testOptions) is out of reach, so a test sees
 	// none it did not ask for.
 	GitHubRefreshInterval time.Duration
-	// GitHubCredential is the daemon's function for a role's gh files (appauth.Credential,
-	// appauth.GitHubCredential): hosts.yml and config.yml rendered from the role's App token. It
-	// is called for every launcher role when the pod's role Secrets are written
-	// (writeLauncherSecrets), and again for each by the refresher (refreshGitHubCredentials), which
-	// rewrites the Secret when the render changed: every workflow role of an issue pod and the
-	// controller's, which acts as the review App. A walk of either reads a role's App once per ask
-	// and builds through its ForApp (appauth.Bundles). Required: configure refuses nil as it
+	// GitHubBundles is the daemon's source of a role's gh files (appauth.GitHubBundles): each call
+	// is a fresh memo (appauth.Bundles) of hosts.yml and config.yml rendered from the role's App
+	// token. A launch takes one when the pod's role Secrets are written (writeLauncherSecrets) and
+	// asks it for every launcher role, and the refresher (refreshGitHubCredentials) takes one per
+	// walk and asks it again for each, and rewrites the Secret when the render changed: every
+	// workflow role of an issue pod. Each ask names the claim's issue, whose plan can define the
+	// role and then decides its App (appauth.RoleApps.Of). Required: configure refuses nil as it
 	// refuses a nil Tokens.
-	GitHubCredential *appauth.Credential
-	// ActsAs answers the role whose App a claim's slot holds while the claim does work other than
-	// its stored role's (runtime.ActsAs). runtime.Acting is the one ask of it: runtime.SlotRole
-	// answers from that ask at each write of a slot's gh files, and a launch into a pod it keeps
-	// whose launcher does not wait for its credential asks it too (slotAppChanges). Optional: nil
-	// gives every slot the role SlotRole's caller reads, the role of the step a launch is for, and
-	// at a refresh the role the slot's process was launched as, else the claim's stored role.
-	ActsAs runtime.ActsAs
+	GitHubBundles func() *appauth.Bundles
 	// ControllerCredential is the daemon's function for the controller's own gh bundle
 	// (appauth.ControllerCredential). The refresher asks it for the owner the Secret holds
 	// (refreshGitHubCredential); a launch asks for none, taking the first owner, which is the
 	// default the Secret then records, and a refresh whose render holds no directory for that
 	// default is refused rather than written. Required: configure refuses nil as it refuses a nil
-	// GitHubCredential.
+	// GitHubBundles.
 	ControllerCredential runtime.ControllerCredential
 	// GitHubDirs are the directories the gh bundle of a pod created now for repo would hold
 	// (appauth.GitHubDirs), sorted: one per GitHub owner the daemon serves, lowercased and with
@@ -446,7 +484,7 @@ type Options struct {
 	// alone for the project controller's, so what a mint of an App the pod does not run found
 	// leaves its answer untouched. It is read on every
 	// drift evaluation, so it must be cheap and must mint nothing. Required: configure refuses
-	// nil as it refuses a nil GitHubCredential.
+	// nil as it refuses a nil GitHubBundles.
 	GitHubDirs func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and
 	// AdoptWorkingCopy, go through it.

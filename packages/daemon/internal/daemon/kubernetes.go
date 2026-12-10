@@ -16,6 +16,8 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/sjawhar/envoy/tlstimeout"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -214,8 +216,8 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
-	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames, p.installed, p.left,
-		o.githubAPI, p.memoryGuardKills, p.volumeReports, nil)
+	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames, p.installed, p.left, o.githubAPI,
+		p.memoryGuardKills, p.volumeReports, nil)
 	p.clusterCheck = boot.clusterCheck
 	p.claimsCheck = func(ctx context.Context, st *store.Store) error {
 		legacy, err := st.HasLegacySandboxClaims(ctx, p.project)
@@ -352,14 +354,21 @@ func kubeClient(k config.Kubernetes) (*rest.Config, error) {
 // lookup is the daemon's environment, which can name the NATS nkey seed (launchSecrets).
 // credential is the launch's Dispatch credential (readBoot): the bearer dispatch_token_file holds,
 // or under dispatch_token_broker the role's own trade (sandbox.DispatchCredential.Broker) and the
-// transition token. The Options' RoleApps holds the deployment's roles alone, which `legion
-// probe-boot` reads for the pod's issue roles (ProbeBoot); the factory replaces it with the boot's
-// one reader of a claim's App (roleApps), which holds the same roles and reads a role of an
-// issue's plan too.
+// transition token.
 func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, credential sandbox.DispatchCredential, lookup func(string) (string, bool), log *slog.Logger) (sandbox.Options, error) {
 	issueVolume, err := resource.ParseQuantity(k.IssueVolume)
 	if err != nil {
 		return sandbox.Options{}, fmt.Errorf("runtime.kubernetes.issue_volume: %w", err)
+	}
+	// The test database's own disk, parsed once here as the issue volume is; nil while the file
+	// sets none, which keeps the cluster in the pod's emptyDir.
+	var testPostgresDisk *resource.Quantity
+	if k.TestPostgresDisk != "" {
+		size, err := resource.ParseQuantity(k.TestPostgresDisk)
+		if err != nil {
+			return sandbox.Options{}, fmt.Errorf("runtime.kubernetes.test_postgres_disk: %w", err)
+		}
+		testPostgresDisk = &size
 	}
 	var tolerations []corev1.Toleration
 	for _, t := range k.Scheduling.Tolerations {
@@ -406,7 +415,10 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
 		Dispatch: credential,
-		NATSURLs: cfg.NatsURLs,
+		// With no envoy_token_file, a role's listener credential is its pod's exchange identity,
+		// and a launch into a kept pod built before it waits for the pod's round.
+		ListenerBroker: cfg.ListenerPresentsBrokerToken(),
+		NATSURLs:       cfg.NatsURLs,
 		// The controller this runtime launches reads the project's watched workflows from its
 		// registration's answer, and is relaunched when they change (sandbox's address record), so
 		// its new registration answers the new list.
@@ -416,7 +428,6 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		ControllerSlackChannels: cfg.Projects[cfg.Project].SlackChannels,
 		Tools:                   workerImageTools,
 		Pod:                     sandbox.Pod(k.Pod),
-		RoleApps:                appauth.RoleApps{Deployed: deploymentApps(cfg.Roles)},
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		ProviderKeys:            providerSecretKeys(cfg.ProviderKeys),
 		LaunchSecrets:           launchSecretNames(cfg, lookup),
@@ -424,36 +435,44 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		SessionStore:            k.SessionStore,
 		Setup:                   k.Setup,
 		TestPostgres:            k.TestPostgres,
+		TestPostgresDisk:        testPostgresDisk,
 		// The guard's settings reach an accepted launcher on the answer to its hello (sandbox
 		// Runtime.LauncherResolver), each pod kind's from its own block: an issue pod's launchers
 		// runtime.kubernetes.memory_guard.issue_pods, the controller pod's launcher
 		// runtime.kubernetes.memory_guard.controller_pod. Nil is what the launcher reads as "run no
 		// guard", so a deployment that turned a kind off and a daemon built before the guard write
-		// the same ack (shimwire.LauncherHelloAck.MemoryGuard, INFRA-3557).
-		MemoryGuard:           launcherMemoryGuard(k.MemoryGuard.IssuePods),
-		ControllerMemoryGuard: launcherMemoryGuard(k.MemoryGuard.ControllerPod),
-		LeakCheckSetting:      cfg.LeakCheck,
-		Contracts:             sandboxContracts(),
-		BootTimeout:           cfg.WorkerBootTimeout,
-		RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
-		BusyBackoff:           busyBackoffFirst,
-		TerminationGrace:      cfg.WorkerStopTimeout,
-		ProbeInterval:         cfg.ProbeInterval,
-		SlowCommandTimeout:    cfg.SlowCommandTimeout,
-		AgentSecrets:          agentSecrets,
-		RepositoryCache:       cache,
-		VolumeTrim:            volumeTrim,
-		Log:                   log,
+		// the same ack (shimwire.LauncherHelloAck.MemoryGuard, INFRA-3557). An issue pod launcher
+		// whose hello does not say that its guard acts again after a give-up gets issue_pods'
+		// settings at an act share the runtime settles by whether the file sets one.
+		MemoryGuard:             launcherMemoryGuard(k.MemoryGuard.IssuePods),
+		IssuePodsActPercentSet:  k.MemoryGuard.IssuePodsActPercentSet,
+		ControllerMemoryGuard:   launcherMemoryGuard(k.MemoryGuard.ControllerPod),
+		LeakCheckSetting:        cfg.LeakCheck,
+		GitHubSessionRESTBudget: cfg.GitHubSessionRESTBudget,
+		Contracts:               sandboxContracts(),
+		BootTimeout:             cfg.WorkerBootTimeout,
+		RegistrationIntervals:   cfg.WorkerBootRegistrationDeadlineIntervals,
+		BusyBackoff:             busyBackoffFirst,
+		TerminationGrace:        cfg.WorkerStopTimeout,
+		ProbeInterval:           cfg.ProbeInterval,
+		SlowCommandTimeout:      cfg.SlowCommandTimeout,
+		AgentSecrets:            agentSecrets,
+		RepositoryCache:         cache,
+		VolumeTrim:              volumeTrim,
+		Log:                     log,
 	}
 	opts.ExperimentVariants = experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	return opts, nil
 }
 
 // sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against: this
-// daemon's contract, which each pod it makes records, and the floor and first floor of
-// internal/api's version.go (dispatch://INFRA-4754 R5).
+// daemon's contract, which each pod it makes records, the floor and first floor of internal/api's
+// version.go, the number of the entry from which a pod's shim adopts a
+// task's own branch (api.DaemonAPITaskBranchAdoption), and that of the entry from which a pod's
+// shim and launcher leave a workspace read's merged heads out (api.DaemonAPIWorkspaceMergedHeads).
 func sandboxContracts() sandbox.Contracts {
-	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor, FirstFloor: api.DaemonAPIFirstFloor}
+	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
+		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads()}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the
@@ -469,11 +488,15 @@ func launcherMemoryGuard(g config.MemoryGuardPodConfig) *shimwire.LauncherMemory
 }
 
 // sandboxConfig is runtime.kubernetes.sandbox as the runtime takes it: the settled block, member
-// for member, the microVM storage class already defaulted to runtime.kubernetes.storage_class.
+// for member, the microVM storage class already defaulted to runtime.kubernetes.storage_class and
+// the runtime class and guest memory to the loader's defaults.
 func sandboxConfig(c config.SandboxConfig) sandbox.SandboxConfig {
 	settled := sandbox.SandboxConfig{Type: sandbox.SandboxType(c.Type), CanaryIssues: c.CanaryIssues}
 	if m := c.MicroVM; m != nil {
-		settled.MicroVM = &sandbox.MicroVM{ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, KeepVolume: m.KeepVolume}
+		settled.MicroVM = &sandbox.MicroVM{
+			ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, RuntimeClass: m.RuntimeClass, DefaultMemory: m.DefaultMemory,
+			KeepVolume: m.KeepVolume,
+		}
 		if endpoint := m.Metadata; endpoint != nil {
 			settled.MicroVM.Metadata = &sandbox.MetadataEndpoint{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
 		}
@@ -527,18 +550,24 @@ func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, s
 	if k == nil || k.AgentSecrets == nil {
 		return nil, nil, nil
 	}
-	// Every call this client makes to the broker carries a Proof header of its own, so a 3xx
-	// answered for the broker - by the broker, or by anyone who can answer for it - must not
-	// hand that proof to a host this deployment never named. The refusal is written here as
-	// internal/modeltoken writes it, since envoy's redirects package is internal to that
-	// module; its comment is where the whole reason is.
-	broker := &http.Client{
-		Timeout:       30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	client := &cipher.Client{URL: k.AgentSecrets.URL, HTTP: broker, TokenFile: k.AgentSecrets.TokenFile, Log: log}
+	client := &cipher.Client{URL: k.AgentSecrets.URL, HTTP: secretsBrokerClient(), TokenFile: k.AgentSecrets.TokenFile, Log: log}
 	go func() { _ = client.Start(context.Background()) }()
 	return brokerEnroller{client: client}, newRegistrar(*k.AgentSecrets, client), client
+}
+
+// secretsBrokerClient is the HTTP client of the daemon's agent-secrets login (newSecretsLogin):
+// a 30 s bound on each call, over http.DefaultTransport with a record of each TLS handshake
+// timeout it meets (tlsTimeouts), which hands the call the transport's own error. Every call this
+// client makes to the broker carries a Proof header of its own, so a 3xx answered for the broker -
+// by the broker, or by anyone who can answer for it - must not hand that proof to a host this
+// deployment never named. The refusal is written here as internal/modeltoken writes it, since
+// envoy's redirects package is internal to that module; its comment is where the whole reason is.
+func secretsBrokerClient() *http.Client {
+	return &http.Client{
+		Timeout:       30 * time.Second,
+		Transport:     tlstimeout.Transport(http.DefaultTransport, tlsTimeouts),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
 // brokerEnroller is cipher.Client as supervise.Enroller; an *cipher.APIError is a
@@ -617,11 +646,12 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 // sandboxRuntime builds the Agent Sandbox runtime, whose informers run for ctx (supervision's
 // lifetime), over the worker stream and with the workflow's App tokens as every pod's provisioning
 // token source (the implement App's, minted for the repository's owner) and every tree role's gh
-// bundle (gitHubCredential, minted as the App the role acts as, roleApps, the boot's one reader of
-// a claim's App, naming the App of each role the deployment defines and reading, from the store, a
-// role the plan of a claim's issue defines, a directory for each owner the role's App is
-// installed on, read from GitHub at every bundle, and one for each owner a configured rename
-// moved a repository away from while served answers the name it moved to is served), with the
+// bundle (appauth.GitHubBundles, minted as the App the role acts as on its issue, which roleApps,
+// the boot's one reader of a claim's App, names: the App of each role the deployment defines, or
+// of the type of a role the plan of the claim's issue defines, read from the store; a directory
+// for each owner the role's App is installed on, read from GitHub at every bundle, and one for
+// each owner a configured rename moved a repository away from while served answers the name it
+// moved to is served), with the
 // controller's own bundle beside it
 // (appauth.ControllerCredential), which a controller's launch and its refresh both ask by owner,
 // and the directory set those directories are compared with (appauth.GitHubDirs), which the
@@ -658,14 +688,15 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 // factory built and put into opts.LeakCheck, so the test checks that reader and not one it built
 // itself (controllerSweepKindRuntime).
 func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Repository) bool,
-	serving func(ghrepo.Repository) ghrepo.Repository, renames ghrepo.Renames, installed *appauth.Installed, left *appauth.LeftOut,
-	githubAPI string, kills *memoryGuardKills, reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
+	serving func(ghrepo.Repository) ghrepo.Repository, renames ghrepo.Renames, installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
+	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories = listener, address, st, cached
 		// The boot's one reader of a role's App, which the credential and each walk's memo of
 		// bundles read alike: the deployment's roles, and a role of an issue's plan from the store.
 		opts.RoleApps = roleApps
+		opts.ActsAs = ownerActsAs(st.Pool(), record.NewStore())
 		// Each role's start in a pod whose Sandbox owns the issue's kept volume records that pod
 		// with its volume, which the issue's update round reads, and no role starts there until
 		// it is recorded.
@@ -700,11 +731,7 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 			// every launch's addressing reads its role's App's owners out of beside the drift
 			// check.
 			opts.Tokens = newImplementTokens(apps, serving)
-			opts.GitHubCredential = appauth.GitHubCredential(apps, served, renames, installed, left, opts.RoleApps, opts.Log)
-			// While an owner acts as another role, its slot holds that role's App: ownerActsAs
-			// answers which, for each of the owner's acts it lists, and every write of a slot's gh
-			// files, the refresh's and a launch's, asks it through runtime.SlotRole.
-			opts.ActsAs = ownerActsAs(st.Pool(), record.NewStore())
+			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.RoleApps, opts.Log)
 			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, opts.Log)
 			opts.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 				return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
@@ -765,8 +792,7 @@ func (m *memoryGuardKills) bind(pool *store.Pool, handlers []intake.Handler) {
 }
 
 // killed applies one kill of issue's pod as one intake fact (runtime.MemoryGuardKilled), crediting
-// it to token, the claim of the slot whose launcher connection carried the report (a claim token
-// names its agent, whatever role the agent's step is on), and to podUID, the pod that launcher
+// it to token, the role whose connection carried the report, and to podUID, the pod that launcher
 // runs in, both the session's and never the report's. It runs on the launcher's own frame loop
 // under that loop's bounded context, so an apply that cannot be made is returned to the launcher
 // session, which logs it and drops the report. Every launcher's frame loop runs beside the others
@@ -777,7 +803,7 @@ func (m *memoryGuardKills) bind(pool *store.Pool, handlers []intake.Handler) {
 // The event id is the kill's own identity, the guard's id and its sequence
 // (memoryGuardKillEventID), and never the daemon's receipt: a launcher that wrote a report on a
 // connection it then lost sends it again on the next, and ApplyFact applies one id once, so the
-// claim is told of one kill once however often its report arrives.
+// role is told of one kill once however often its report arrives.
 func (m *memoryGuardKills) killed(ctx context.Context, issue string, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error {
 	return m.apply(ctx, report, intake.MemoryGuardKill{Issue: issue, Token: token, PodUID: podUID, Report: report}, issue, podUID)
 }

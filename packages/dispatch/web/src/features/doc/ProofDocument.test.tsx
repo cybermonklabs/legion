@@ -1,8 +1,8 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
@@ -21,6 +21,8 @@ import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { colorForLogin } from "./connection";
+import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "./ProofDocument";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -79,6 +81,155 @@ test("ProofDocument creates the editor on the synced document as the signed-in u
     expect(editors[0]?.root.getAttribute("aria-multiline")).toBe("true");
     expect(editors[0]?.root.getAttribute("role")).toBe("textbox");
   } finally {
+    view.unmount();
+  }
+});
+
+test("ProofDocument reveals the editor once bound even when the live document holds no block", async () => {
+  const { connections, editors, sync, view } = renderProofDocument({
+    fake: fakeDocumentRuntime(),
+  });
+
+  try {
+    await sync();
+    expect(connections[0]?.doc.getXmlFragment("prosemirror").length).toBe(0);
+    await waitFor(() => expect(editors).toHaveLength(1));
+    await act(async () => {
+      await settle();
+    });
+    expect(editors[0]?.revealed).toBe(true);
+    expect(editors[0]?.root.style.display).not.toBe("none");
+  } finally {
+    view.unmount();
+  }
+});
+
+/** Puts `count` paragraphs into `doc`'s fragment, each under a block id of its own: the document
+ *  a room holds before its sync. */
+function withParagraphs(doc: Y.Doc, count: number): void {
+  doc.getXmlFragment("prosemirror").insert(
+    0,
+    Array.from({ length: count }, (_, index) => {
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.setAttribute("blockId", `block-${index}`);
+      paragraph.insert(0, [new Y.XmlText(`Paragraph ${index}.`)]);
+      return paragraph;
+    })
+  );
+}
+
+// The editor builds a batch of blocks at a time, and its handle arrives only after the last
+// batch, many tasks after the first put the editor in the parent and began taking the reader's
+// edits (`@legion/proof-editor`'s `progressive-build.ts`). A teardown in those tasks - here a
+// socket the server refuses, which tears the editor down and admits the document again into the
+// same parent (`onOutsideSchema`) - tears down the editor being built: the next editor is the
+// parent's only one, and the torn-down document takes no edit, from the reader or from the rest
+// of the old build. The documents' own editor builds here, since only its write path shows that.
+test("ProofDocument tears down an editor still building: the parent holds one editor, and the torn-down document takes no edit", async () => {
+  const fake = fakeDocumentRuntime();
+  const firstBatch = Promise.withResolvers<void>();
+  const lastBatches = Promise.withResolvers<void>();
+  const views: EditorView[] = [];
+  const builds: Promise<EditorHandle>[] = [];
+  const holdingTheFirstBuild: CreateEditor = (root, options) => {
+    const first = builds.length === 0;
+    const building = createEditor(root, {
+      ...options,
+      // The first editor's build waits after its first batch, most of its document still to
+      // build, until the row lets it go.
+      betweenBatches: first
+        ? async (batchesDone) => {
+            if (batchesDone === 1) {
+              firstBatch.resolve();
+              await lastBatches.promise;
+            }
+          }
+        : undefined,
+      onConstructed: (construction) => {
+        views.push(construction.view);
+        options.onConstructed?.(construction);
+      },
+    });
+    builds.push(building);
+    return building;
+  };
+  const { callbacks, connections, refuse, view } = renderProofDocument({
+    fake: { ...fake, runtime: { ...fake.runtime, createEditor: holdingTheFirstBuild } },
+  });
+
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    const torn = connections[0];
+    if (torn === undefined) throw new Error("the document opened no connection");
+    withParagraphs(torn.doc, 40);
+    await act(async () => {
+      callbacks[0]?.onSynced();
+      await firstBatch.promise;
+    });
+    const article = within(view.container).getByRole("article");
+    expect(article.querySelectorAll(".ProseMirror")).toHaveLength(1);
+
+    act(() => refuse());
+    let lateWrites = 0;
+    torn.doc.on("update", () => {
+      lateWrites += 1;
+    });
+    await waitFor(() => expect(connections).toHaveLength(2));
+    const next = connections[1];
+    if (next === undefined) throw new Error("the document was never admitted again");
+    withParagraphs(next.doc, 3);
+    await act(async () => {
+      callbacks[1]?.onSynced();
+      await builds[1];
+    });
+    expect(article.getAttribute(DOCUMENT_DRAWN_ATTRIBUTE)).toBe("true");
+
+    // The first build is still held after its first batch.
+    const shown = [...article.querySelectorAll(".ProseMirror")];
+    expect(shown).toHaveLength(1);
+    await act(async () => {
+      for (const editable of shown) {
+        const typedInto = views.find((candidate) => candidate.dom === editable);
+        if (typedInto === undefined) throw new Error("the parent holds an editor no build made");
+        typedInto.dispatch(typedInto.state.tr.insertText("Typed. ", 1));
+      }
+      lastBatches.resolve();
+      await builds[0];
+    });
+
+    expect(lateWrites).toBe(0);
+    // The reader's presence is published on the live connection alone.
+    expect(torn.awareness.getLocalState()?.user).toBeUndefined();
+    expect(next.awareness.getLocalState()?.user).toMatchObject({ name: "alice" });
+    expect(next.doc.getXmlFragment("prosemirror").toString()).toContain("Typed. Paragraph 0.");
+  } finally {
+    lastBatches.resolve();
+    view.unmount();
+  }
+});
+
+// An admission or a close that lands while the editor builds reaches the editor being built,
+// which is on the screen and takes edits from its first batch, long before its build answers the
+// handle (`createEditor`'s `onConstructed`).
+test("ProofDocument gives an admission and a close that land during the build to the editor being built", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const letGo = fake.holdBuilds();
+  const { admit, editors, rerender, sync, view } = renderProofDocument({ fake });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(editors[0]?.access).toBe("edit");
+
+    act(() => admit(true));
+    expect(editors[0]?.access).toBe("read");
+    rerender({ isClosed: true });
+    expect(editors[0]?.access).toBe("comment");
+    // The build has not answered its handle, so the document is not drawn yet.
+    const article = within(view.container).getByRole("article");
+    expect(article.hasAttribute(DOCUMENT_DRAWN_ATTRIBUTE)).toBe(false);
+  } finally {
+    letGo();
     view.unmount();
   }
 });
@@ -250,6 +401,19 @@ test("ProofDocument highlights a routed search term again after route and docume
       expect(highlight?.ranges.map((range) => range.toString())).toEqual(["astrolabe"]);
     });
 
+    rerender({ highlightTerm: "astrolabe reads" });
+    const tokenized = document.createElement("template");
+    tokenized.innerHTML =
+      "<p>The <span>astro</span><span>labe</span> reads altitude.</p>" +
+      "<p>The astro<br>labe reads altitude.</p>" +
+      "<p>The astro</p><p>labe reads altitude.</p>";
+    act(() => editors[0]?.root.replaceChildren(tokenized.content));
+    await waitFor(() => {
+      const highlight = highlights.get("dispatch-search");
+      expect(highlight?.ranges.map((range) => range.toString())).toEqual(["astrolabe reads"]);
+      expect(highlight?.ranges[0]?.startContainer.isConnected).toBe(true);
+    });
+
     editors[0]?.root.replaceChildren(document.createTextNode("The sextant reads altitude."));
     rerender({ highlightTerm: "sextant" });
     await waitFor(() => {
@@ -297,6 +461,7 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
     design_gates: [],
+    due_date: null,
     external_links: [],
     key: "CORE-1",
     labels: [],
@@ -586,6 +751,54 @@ test("ProofDocument compares a selected version with the current settled text wh
     });
   } finally {
     view.unmount();
+  }
+});
+
+// A version the read answers with a stored file's bytes rather than text, a version a document
+// keeps from the file it was before a Markdown upload made it one, with the change view asked for:
+// that read is done, so the page draws `VersionView`'s failure for the version, never "Loading
+// version…" for good and never a change view against no text.
+test("ProofDocument shows the version failure, not a diff, when showDiff is true and the version is a stored file", async () => {
+  const document = {
+    ...artifact,
+    versions: [
+      {
+        authors: [{ id: "alice", kind: "user" as const }],
+        created_at: "2026-09-09T00:00:00Z",
+        named: false,
+        number: 1,
+        summary: null,
+      },
+    ],
+  };
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["artifact", artifact.id, "text"], {
+    markdown: "Use Postgres",
+    version: 2,
+    unsettled: false,
+  });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+    blob: new Blob(['{"markdown":"","number":1,"version":{"number":1},"blocks":[]}'], {
+      type: "application/json",
+    }),
+    mime: "application/json",
+    version: 1,
+  });
+  const { sync, view } = renderProofDocument({ document, queryClient, showDiff: true, version: 1 });
+
+  try {
+    await sync();
+    const version = await within(view.container).findByTestId("version-view");
+    expect(
+      await within(version).findByText("Could not load this document version.")
+    ).toBeInTheDocument();
+    expect(within(view.container).queryByText("Loading version…")).not.toBeInTheDocument();
+    expect(within(view.container).queryByTestId("change-view")).not.toBeInTheDocument();
+    expect(getArtifactVersion).toHaveBeenCalledWith(artifact.id, 1);
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
   }
 });
 

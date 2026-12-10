@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -39,8 +40,27 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 	}
 }
 
+// The two workflow files whose runs Dispatch records the results of, as GitHub's path names each
+// (workflow_run.path): CIResultsPath is the reusable workflow whose jobs run the checks and upload
+// their reports, run on a schedule at main or called, and CIResultsPushPath is its caller on a push
+// of a branch, whose one job calls main's copy of it. GithubEnvelopes relays a run of either
+// whatever pull requests it names, and Dispatch's reader of such a run (package delivery's
+// CIResults) holds a run to these two paths.
+const (
+	CIResultsPath     = ".github/workflows/ci-results.yaml"
+	CIResultsPushPath = ".github/workflows/ci-results-push.yaml"
+)
+
+// GithubEnvelopes is the envelopes the listener publishes for one GitHub delivery, in the order it
+// publishes them, and none for a delivery it publishes nowhere.
+//
+// A workflow_run that names a pull request is published nowhere, since the pull request's checks
+// settlement carries it, unless it is a run of CIResultsPath or CIResultsPushPath: Dispatch hears of
+// a CI-results run from its workflow_run event, and a push run of a branch that an open pull
+// request of the repository's own has as its head names that pull request.
 func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
-	if input.Event == "workflow_run" && len(sliceValue(nested(input.Body, "workflow_run", "pull_requests"))) > 0 {
+	if input.Event == "workflow_run" && len(sliceValue(nested(input.Body, "workflow_run", "pull_requests"))) > 0 &&
+		!IsCIResultsPath(nestedString(input.Body, "workflow_run", "path")) {
 		return nil
 	}
 	if _, _, ok := githubActionsJob(input.Event, input.Body); ok {
@@ -135,6 +155,15 @@ func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope) (
 	return item, true
 }
 
+// IsCIResultsPath reports whether path, a workflow run's path as GitHub names it, is CIResultsPath or
+// CIResultsPushPath, compared exactly as GitHub names a path. GithubEnvelopes relays a run of such a
+// path whatever pull requests it names, and Dispatch's intake (package delivery's Intake) hands a
+// completed one to the reader of CI-results runs, so the runs the listener relays and the runs the
+// intake reads are told by one test.
+func IsCIResultsPath(path string) bool {
+	return path == CIResultsPath || path == CIResultsPushPath
+}
+
 // CIHead names one pull request head of the CI state aggregator: the identity a record's key is
 // built from (cistore.Key). It is here rather than in cistore so that a writer of the CI store
 // (Dispatch's CI reconcile) can speak to it through an interface without importing the store.
@@ -158,6 +187,18 @@ type CIVerifyRequest struct {
 	Stream   int64
 }
 
+// CIReadRequest is one read request of the CI store: a head whose record the listener holds on a
+// check run or a suite that has not finished, quiet long enough that the webhook of its end may be
+// lost, which it asks Dispatch's CI verify loop to read from GitHub whole; and the KV revision of
+// the request as the loop read it, which the loop deletes it at once it has answered
+// (cistore.Writer.DoneReading), and when the bucket stored it, which tells a head a pull request
+// moved on from after the listener asked from one its row has not learned yet.
+type CIReadRequest struct {
+	Head     CIHead
+	Revision uint64
+	Created  time.Time
+}
+
 // CIObservation is a per-PR check_run or check_suite fact for the CI state
 // aggregator.
 type CIObservation struct {
@@ -169,9 +210,15 @@ type CIObservation struct {
 	CheckName  string
 	CheckRunID uint64
 	SuiteID    string
-	URL        string
-	Status     string
-	Conclusion string
+	// SuiteListsNoPullRequest says GitHub's check suite object carried a pull_requests list and it
+	// was empty: GitHub names no pull request on a fork's suite, and names its pull request on the
+	// suite of a head in the pull request's own repository. A suite object with no such list, and
+	// every check run, leave it false. The CI store holds a workflow run waiting for approval only
+	// on such a suite (cistore's suiteHolds).
+	SuiteListsNoPullRequest bool
+	URL                     string
+	Status                  string
+	Conclusion              string
 	// ObservedAt orders observations of one run: completed_at, else started_at
 	// (check runs) or updated_at (suites).
 	ObservedAt string
@@ -192,6 +239,12 @@ type CIObservation struct {
 //
 // A check suite the verdict App created (VerdictAppsOwnSuite) maps to nothing, in every action,
 // and the listener logs a line for each one left out, a requested suite's too.
+//
+// A check suite whose App cannot hold a head (GithubSuiteCanHold) maps to nothing too, whatever
+// the verdict App setting, and the listener logs a line for each one it leaves out. The App
+// is the body's check_suite.app.id, which the delivery's signature covers; the delivery's target
+// headers, which it does not, choose nothing here. Each check run maps whatever its App, the merge
+// window's `merge-window` run included.
 func GithubCIObservations(event string, body map[string]any, verdictAppID string) []CIObservation {
 	numbers := githubCIPullRequests(event, body)
 	if len(numbers) == 0 {
@@ -221,6 +274,11 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 		case "requested", "rerequested":
 			return nil
 		}
+		if !GithubSuiteCanHold(obs.AppID) {
+			log.Printf("ci: left out a check suite whose App cannot hold a head suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
+				obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
+			return nil
+		}
 	}
 	out := make([]CIObservation, 0, len(numbers))
 	for _, number := range numbers {
@@ -236,6 +294,23 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 // verdict App id nothing is the App's own.
 func VerdictAppsOwnSuite(observation CIObservation, verdictAppID string) bool {
 	return verdictAppID != "" && observation.CheckName == "" && observation.AppID == verdictAppID
+}
+
+// GithubActionsAppID is the id of the GitHub App GitHub Actions runs as (15368), the same on every
+// repository. An Actions suite that is not completed holds its head, run or none (cistore's
+// suiteHolds).
+const GithubActionsAppID = "15368"
+
+// GithubSuiteCanHold reports whether a check suite of the App appID can hold a head: GitHub
+// Actions' (GithubActionsAppID), or a suite that names no App, which may be Actions'. Both writers
+// of the CI record, the listener's webhook route (GithubCIObservations) and Dispatch's CI
+// reconcile, record only such suites, and cistore's suiteHolds holds a head only on one of them
+// that is not completed. Another App's suite is no CI result of the head: GitHub creates one for
+// each App that may write checks, on every push, and the merge window's App completes its own
+// when it posts its run. Recorded, that suite would change a settled record, re-arm it, and
+// publish the head a second time. Every check run is recorded whatever its App.
+func GithubSuiteCanHold(appID string) bool {
+	return appID == "" || appID == GithubActionsAppID
 }
 
 // IsGithubAppID reports whether id is a GitHub App's id as GitHub's JSON gives it and an
@@ -300,6 +375,9 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 		}
 	} else {
 		obs.SuiteID = nestedNumberString(object, "id")
+		if listed, ok := object["pull_requests"].([]any); ok {
+			obs.SuiteListsNoPullRequest = len(listed) == 0
+		}
 		obs.ObservedAt = text("updated_at")
 		if obs.SuiteID == "" {
 			return CIObservation{}, false
@@ -387,36 +465,53 @@ func GithubStatusObservation(object map[string]any, owner, repo, number, sha str
 	}, true
 }
 
+// LegionVerdictCheck is the check run the Legion daemon writes on a head from its verdict.
+const LegionVerdictCheck = "legion-verdict"
+
 // ReviewerVerdict is what the shared rule says about one check run's name and the App that
-// created it, against the review App's id.
+// created it, against the verdict App's id.
 type ReviewerVerdict int
 
 const (
-	// VerdictNotAVerdict: the check is not a verdict check (`tester`, `architect`); record it.
+	// VerdictNotAVerdict: the check is not a verdict check (`legion-verdict`, `tester`,
+	// `architect`); record it.
 	VerdictNotAVerdict ReviewerVerdict = iota
-	// VerdictNoReviewerApp: a verdict check while the review App's id is unset; drop it.
-	VerdictNoReviewerApp
+	// VerdictNoVerdictApp: a verdict check while the verdict App's id is unset; drop it.
+	VerdictNoVerdictApp
 	// VerdictUntrusted: a verdict check another App created; drop it.
 	VerdictUntrusted
-	// VerdictTrusted: a verdict check the review App created; record it.
+	// VerdictTrusted: a `tester` or `architect` run the verdict App created; record it.
 	VerdictTrusted
+	// VerdictAppsOwnRun: the verdict App's own `legion-verdict` run, the Legion daemon's output
+	// rather than a CI result; drop it.
+	VerdictAppsOwnRun
 )
 
-// ReviewerVerdictDecision decides one check run: a verdict check says a review passed or failed,
-// so it is recorded only when the review App created it. The caller logs what it drops; the rule
-// itself logs nothing, so every caller of it decides alike.
+// ReviewerVerdictDecision decides one check run. A `tester` or `architect` run says a review
+// passed or failed, so it is recorded only when the verdict App created it. A `legion-verdict` run
+// is recorded from no App: the verdict App's is the Legion daemon's own output, which a record
+// that kept it would settle a head on and wake a role on a second time, and any other App's is
+// untrusted. The caller logs what it drops; the rule itself logs nothing, so every caller of it
+// decides alike.
 //
 // The rule is about check runs only. A check suite has no name, and its recorder runs before the
-// gate, so a suite never goes through it.
-func ReviewerVerdictDecision(checkName, appID, reviewerAppID string) ReviewerVerdict {
-	if checkName != "tester" && checkName != "architect" {
+// gate, so a suite never goes through it. A commit status carries no App, so a status named for a
+// verdict check never stands in for one: it is an entry of its own kind, and never goes through
+// the rule.
+func ReviewerVerdictDecision(checkName, appID, verdictAppID string) ReviewerVerdict {
+	switch checkName {
+	case LegionVerdictCheck, "tester", "architect":
+	default:
 		return VerdictNotAVerdict
 	}
-	if reviewerAppID == "" {
-		return VerdictNoReviewerApp
+	if verdictAppID == "" {
+		return VerdictNoVerdictApp
 	}
-	if appID != reviewerAppID {
+	if appID != verdictAppID {
 		return VerdictUntrusted
+	}
+	if checkName == LegionVerdictCheck {
+		return VerdictAppsOwnRun
 	}
 	return VerdictTrusted
 }
@@ -643,6 +738,7 @@ var githubEventKinds = map[string]string{
 	"issue_comment":               "comment",
 	"pull_request_review":         "review",
 	"pull_request_review_comment": "comment",
+	"merge_group":                 "merge_group",
 }
 
 // githubJobKind is the kind a finished Actions job on the default branch, of a run with no pull
@@ -1092,7 +1188,12 @@ func githubPayload(event string, body map[string]any) string {
 			// a state in the action: a label, an edit, a lock and every other action can come after
 			// a close, so Dispatch stores the state from this field (delivery's
 			// recordPullRequestHead).
-			"state":            nestedString(body, "pull_request", "state"),
+			"state": nestedString(body, "pull_request", "state"),
+			// draft is GitHub's draft flag, and stack_read says this listener read the pull request's
+			// stack (below): Dispatch's merge window takes a payload without them for an older
+			// listener's, which leaves the draft unknown and the stack as it was.
+			"draft":            strconv.FormatBool(boolValue(nested(body, "pull_request", "draft"))),
+			"stack_read":       "true",
 			"merged":           strconv.FormatBool(boolValue(nested(body, "pull_request", "merged"))),
 			"merge_commit_sha": nestedString(body, "pull_request", "merge_commit_sha"),
 			// merged_at is when GitHub merged the pull request, null and so absent until it has:
@@ -1103,6 +1204,32 @@ func githubPayload(event string, body map[string]any) string {
 			"updated_at": nestedString(body, "pull_request", "updated_at"),
 		}
 		addCappedBody(data, nestedString(body, "pull_request", "body"))
+		// GitHub puts a stack object in the event of a pull request in a stack; with none, the pull
+		// request is in no stack, which stack_read above lets a reader tell from an older listener.
+		if _, ok := nested(body, "pull_request", "stack").(map[string]any); ok {
+			data["stack_number"] = nestedNumberString(body, "pull_request", "stack", "number")
+			data["stack_base_ref"] = nestedString(body, "pull_request", "stack", "base", "ref")
+			data["stack_position"] = nestedNumberString(body, "pull_request", "stack", "position")
+			data["stack_size"] = nestedNumberString(body, "pull_request", "stack", "size")
+		}
+	case "merge_group":
+		// A merge group GitHub asks checks of, or destroys, for Dispatch's merge window and the merge
+		// queue's webhook cancel; its other actions are published nowhere. A destroyed group carries
+		// GitHub's reason (dequeued, invalidated or merged); GitHub sends none with checks_requested,
+		// and payloadJSON drops the empty value.
+		if action != "checks_requested" && action != "destroyed" {
+			return ""
+		}
+		data = map[string]string{
+			"kind":     "merge_group",
+			"action":   action,
+			"repo":     repo,
+			"head_sha": nestedString(body, "merge_group", "head_sha"),
+			"head_ref": nestedString(body, "merge_group", "head_ref"),
+			"base_sha": nestedString(body, "merge_group", "base_sha"),
+			"base_ref": nestedString(body, "merge_group", "base_ref"),
+			"reason":   nestedString(body, "reason"),
+		}
 	case "issues":
 		issueBody := nestedString(body, "issue", "body")
 		data = map[string]string{

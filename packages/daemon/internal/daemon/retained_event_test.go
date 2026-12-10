@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// detailDispatch answers GetIssue with each issue's detail as Dispatch shows it: in todo, handed
+// detailDispatch answers IssueRow with each issue's row as Dispatch shows it: in todo, handed
 // to Legion, at sequence seq, on its resolved repository, or, once withdrawn, moved to backlog with
 // the label off at the next sequence. It refuses the first failures reads with Dispatch's trouble,
 // and counts the reads.
@@ -39,7 +39,7 @@ type detailDispatch struct {
 	withdrawn atomic.Bool
 }
 
-func (d *detailDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *detailDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.reads++
@@ -102,7 +102,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 			root := record.Issue{Key: "LEGION-300", Tree: "LEGION-300", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress",
 				DispatchStatus: "in_progress", Rank: "A", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true, LastDispatchSeq: 1}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.PutIssue(ctx, tx, root); err != nil {
+				if _, err := seedIssueAt(ctx, tx, records, root, phase.Planning); err != nil {
 					return err
 				}
 				if err := records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()}); err != nil {
@@ -191,9 +191,9 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 }
 
 // A retained event of an issue the daemon has not recorded is applied with the repository
-// Dispatch resolves for it now, read from the issue's detail, and with the event's own actor. A
+// Dispatch resolves for it now, read from the issue's row, and with the event's own actor. A
 // read Dispatch fails leaves the event unapplied and retried, and the retry applies the issue as
-// that detail shows it, at its sequence; it is never applied with no repository, and never
+// that row shows it, at its sequence; it is never applied with no repository, and never
 // dropped for the boot snapshot to stand in for.
 func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *testing.T) {
 	t.Parallel()

@@ -31,19 +31,7 @@ func TestPutIssueKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
 	records := NewStore()
 	key := "LEGION-212"
 	left := ClaimLeft{Holder: "user:alice", Reason: ClaimLeftPerson, At: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
-	read := func() *Issue {
-		t.Helper()
-		var got *Issue
-		inTx(t, st, func(tx pgx.Tx) {
-			var err error
-			got, err = records.Issue(ctx, tx, key)
-			must(t, err)
-		})
-		if got == nil {
-			t.Fatalf("issue %s has no record", key)
-		}
-		return got
-	}
+	read := func() *Issue { return readIssue(t, st, records, key) }
 
 	first := issueFixture(key)
 	first.ClaimLeft = &ClaimLeft{Reason: ClaimLeftUnread, At: left.At.Add(-time.Hour)}

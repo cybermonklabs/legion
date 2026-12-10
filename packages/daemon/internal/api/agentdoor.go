@@ -3,9 +3,10 @@ package api
 import (
 	"fmt"
 	"net/http"
-	"strings"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -15,11 +16,12 @@ import (
 // (claim.IsRole, which refuses the controller). The six actions take the same members, so they
 // take one type.
 //
-// Claim, from the stranded token's entry (strandedTokenContract), names the agent by its claim
-// token: two claims of one issue can hold one role (record.WorkerClaim), and the issue and the
-// role reach the one that works the role's step, while a notice of provider errors can name the
-// other. It must be a claim of Issue that holds Role. Without it the request reaches the worker on
-// the role's step, as it did before that entry; a daemon below it refuses the member as unknown.
+// Claim, from the agent-door-claim contract entry, names the agent by its claim token: two claims
+// of one issue can hold one role (record.Run.Claim), and the issue and the role reach the one
+// that works the role's step, while a notice of provider errors can name the other
+// (record.Notice.Claim). It
+// must be a claim of Issue that holds Role. Without it the request reaches the worker on the role's
+// step, as it did before that entry; a daemon below it refuses the member as unknown.
 type ClaimRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
@@ -139,24 +141,15 @@ type claimTarget struct {
 // agent that works the role's step of the issue (workerToken), which the issue's role names, or
 // the claim the body names, which must be an agent's claim of the issue (claim.AgentToken refuses
 // the controller's name); no issue's role spells the controller's token (claim.ControllerToken),
-// so neither can name it.
+// so neither can name it. That claim is read from the record once the grant is the controller's,
+// so nothing of any claim is read for another grant.
 //
-// The worker's claim is read before any lock an action's acts take, so the request this door
-// hands back carries its standing, which the two recoveries run on (worksStep,
-// supervise.Standing, claimTarget.request): the recovery's first act on the machine judges again
-// under the machine's lock that the record still names the claim on the role's step, and a step
-// that moved to another claim before it is refused there with nothing of the claim changed
-// (operationFailure, compact's refusal of a claim not taken). A move after that act finds the
-// effect under way, and the phase's restart the fresh session applies names the claim, so a step
-// entered for another claim since is not restarted (restartWorkedPhase).
-//
-// A claim the body names must hold the role the body names (409 CLAIM_NOT_OF_ROLE), whether or not
-// it is the step's worker, so the log line's role is the claim's: the role's own token names a
-// claim that a re-role moved to another role's step, and that claim answers for the role it holds.
-// A named claim that is not the step's worker — another claim of the role, which two claims of one
-// issue can hold — runs on no standing, since no step's move changes which claim the body names.
-// Its phase's restart names it and is refused for a step that is another claim's, so the claim
-// comes back owing what it owed and the answer says so.
+// For the step's worker, compaction and fresh session check that the claim still works the
+// step (worksStep, supervise.Standing). The machine checks under its lock before acting,
+// except that a fresh session's suspension checks before cancelling a start in flight.
+// If the step moved, the check refuses with ErrStepLeft.
+// A claim the body names must hold the role the body names (409 CLAIM_NOT_OF_ROLE). One
+// that is not the step's worker does not depend on which claim works the step.
 func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentAction) (claimTarget, bool) {
 	var req ClaimRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -171,7 +164,7 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	if !claim.IsRole(role) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ROLE", fmt.Sprintf(
 			"role must be one of %s; the project's controller is none of them, and %s",
-			roleList(), op.invalidRole))
+			claimRoleList(), op.invalidRole))
 		return claimTarget{}, false
 	}
 	// The claim the body names is judged by its form here, with the body's other fields: that form
@@ -209,17 +202,18 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		s.writeFailure(w, r, http.StatusNotFound, "NO_CLAIM", "no claim "+string(token))
 		return claimTarget{}, false
 	}
-	if req.Claim != "" {
-		if holds := m.Claim().Role; holds != role {
+	if req.Claim != "" || !op.controllerPassesHold {
+		view := m.View()
+		if req.Claim != "" && view.Claim.Role != role {
 			s.writeFailure(w, r, http.StatusConflict, "CLAIM_NOT_OF_ROLE", fmt.Sprintf(
-				"claim %s holds the role %s of %s, not %s: name the role it holds", token, holds, req.Issue, role))
+				"claim %s holds the role %s of %s, not %s: name the role it holds", token, view.Claim.Role, req.Issue, role))
 			return claimTarget{}, false
 		}
-	}
-	if !op.controllerPassesHold {
-		if err := m.View().HeldAgainst(by); err != nil {
-			s.refuseHold(w, r, token, op, by, err, nothingChanged)
-			return claimTarget{}, false
+		if !op.controllerPassesHold {
+			if err := view.HeldAgainst(by); err != nil {
+				s.refuseHold(w, r, token, op, by, err, nothingChanged)
+				return claimTarget{}, false
+			}
 		}
 	}
 	request := r
@@ -229,13 +223,21 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by, request: request}, true
 }
 
-// roleList names the roles a claim can be on: Legion's six, in claim.Roles' order, the role
-// acceptance of the fresh agent of a step `acceptance` with no key, and each role the deployment
-// or an issue's plan defines, which a claim of an issue's step is on.
-func roleList() string {
-	names := make([]string, 0, len(claim.Roles))
-	for _, role := range claim.Roles {
-		names = append(names, string(role))
-	}
-	return strings.Join(names, ", ") + ", " + string(claim.RoleAcceptance) + ", or a role of this deployment or of an issue's plan"
+// roleList is the roles the operator's spawn route takes as its refusal names them: Legion's six,
+// in claim.Roles' order, then ", or a role of this deployment", which stands for each role the
+// deployment defines, the role a claim of an issue's step is on. The list names none of the
+// deployment's roles.
+func roleList() string { return roleNames() }
+
+// claimRoleList is the roles a claim can be on as the agent door's INVALID_ROLE names them (the
+// roles claim.IsRole takes): Legion's six, in claim.Roles' order, the role acceptance of the fresh
+// agent of a step `acceptance` with no key (claim.RoleAcceptance), then ", or a role of this
+// deployment", which stands for each role the deployment defines. The operator's spawn route
+// starts no claim of acceptance, so its refusal names the six alone (roleList).
+func claimRoleList() string { return roleNames(claim.RoleAcceptance) }
+
+// roleNames is Legion's six roles in claim.Roles' order, then each of extra, joined, then ", or a
+// role of this deployment": the one spelling of the two lists of roles a refusal names.
+func roleNames(extra ...claim.Role) string {
+	return runtime.JoinRoles(append(slices.Clone(claim.Roles), extra...)) + ", or a role of this deployment"
 }

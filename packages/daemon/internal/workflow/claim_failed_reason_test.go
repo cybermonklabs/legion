@@ -36,8 +36,8 @@ const evictedPodEnd = "Evicted: " + evictionMessage
 const budgetRanOut = "deaths with work outstanding ran out"
 
 // roleLogTail is the tail of the log the runtime quotes at the end of a death's detail
-// (sandbox's roleLog): the last lines of the claim's slot, the slot of its agent, with the
-// launcher's prefix dropped, then the container's own under the line that introduces them.
+// (sandbox's roleLog): the role's own last lines with the launcher's prefix dropped, then the
+// container's own under the line that introduces them.
 const roleLogTail = "   Compiling widgets v0.4.1 (/legion/workspaces/acme/widgets/legion-208)\n" +
 	"error: failed to write /legion/scratch/target/debug/deps/libwidgets-3f2a9c.rlib: No space left on device (os error 28)\n" +
 	"error: could not compile `widgets` (lib) due to 1 previous error\n" +
@@ -47,9 +47,8 @@ const roleLogTail = "   Compiling widgets v0.4.1 (/legion/workspaces/acme/widget
 // evictedDeath is a claim's stored account of its process's last death when the cluster evicted
 // its pod, in the shape the runtime writes it (supervise.Claim.LastDeathCause): supervise's
 // deathCause puts the verdict before the detail sandbox's Runtime.ended writes, which is the pod
-// and its phase, the pod's reason and the kubelet's message, the container's end, and the slot's
-// last lines of the log, the slot being the agent's (here the role's own name, the agent named for
-// it). Neither function is reachable from this package, so the shape is
+// and its phase, the pod's reason and the kubelet's message, the container's end, and role's
+// last lines of the log. Neither function is reachable from this package, so the shape is
 // copied from the two.
 func evictedDeath(role claim.Role) string {
 	return "gone: pod legion-legion-208 (uid 8a1f) Failed: " + evictedPodEnd +
@@ -71,8 +70,8 @@ func oomKilledDeath(role claim.Role) string {
 func TestATreeArchitectsFailedClaimNamesWhatEndedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 
 	if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "architect-failed",
 		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect, Reason: budgetRanOut, PodEnd: evictedPodEnd},
@@ -98,8 +97,8 @@ func TestATreeArchitectsFailedClaimNamesWhatEndedIt(t *testing.T) {
 func TestATreeArchitectsFailedClaimNamesTheSentenceWithNoPodEnd(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 
 	if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "architect-failed",
 		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect, Reason: budgetRanOut, Cause: supervise.CauseDied},
@@ -124,8 +123,8 @@ func TestATreeArchitectsFailedClaimNamesTheSentenceWithNoPodEnd(t *testing.T) {
 func TestAHeldPhasesWorkerDiedNamesWhatEndedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 
 	if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "implementer-failed",
 		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Reason: budgetRanOut, PodEnd: evictedPodEnd},
@@ -167,8 +166,8 @@ func TestAHeldPhasesWorkerDiedNamesTheSentenceOnceWithNoPodEnd(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 
 			if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "implementer-failed",
 				intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Reason: budgetRanOut, Cause: tc.cause},
@@ -202,8 +201,8 @@ func TestAHeldPhasesWorkerDiedNamesTheSentenceOnceWithNoPodEnd(t *testing.T) {
 func TestAHeldPhasesWorkerDiedNamesTheSentenceOnceWithAPodEnd(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 
 	death := evictedDeath(claim.RoleImplementer)
 	if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "implementer-failed",
@@ -244,8 +243,8 @@ func TestAHeldPhasesWorkerDiedNamesTheSentenceOnceWithAPodEnd(t *testing.T) {
 func TestAWorkerDiedWithNoFailureRecordNamesTheLastObservedDeath(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 
 	death := oomKilledDeath(claim.RoleArchitect)
 	if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "claim-failed",
@@ -299,8 +298,8 @@ func TestAWorkerDiedNamesNoDeathItsClaimDidNotFailOf(t *testing.T) {
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.phase, Generation: 1, Status: "in_progress", Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.phase, Generation: 1, Status: "in_progress", Rank: "U"}, tc.phase)
 
 			if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "claim-failed",
 				intake.ClaimFailed{Issue: "LEGION-208", Role: tc.role, Reason: sentence, Death: evictedDeath(tc.role), Cause: tc.cause},
@@ -330,8 +329,8 @@ func TestAWorkerDiedNamesNoDeathItsClaimDidNotFailOf(t *testing.T) {
 func TestAWorkerDiedsReasonCarriesNoLineTheRoleWrote(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 
 	const forged = "the role is fine"
 	const firstLine = "gone: pod legion-legion-208 (uid 8a1f) container roles terminated (Error, exit code 1)"
@@ -388,8 +387,8 @@ func TestAWorkerDiedsReasonCarriesTheSentenceOnOneBoundedLine(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.phase, Generation: 1, Status: "in_progress", Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.phase, Generation: 1, Status: "in_progress", Rank: "U"}, tc.phase)
 
 			if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "claim-failed",
 				intake.ClaimFailed{Issue: "LEGION-208", Role: tc.role, Reason: sentence, Cause: tc.cause},
@@ -440,8 +439,8 @@ func TestAWorkerDiedsReasonCutsTheSentenceBetweenCharacters(t *testing.T) {
 	for _, char := range []string{"é", "€", "𝄞"} {
 		t.Run(fmt.Sprintf("%d bytes a character", len(char)), func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 
 			if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "claim-failed",
 				intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect, Reason: strings.Repeat(char, 1000)},
@@ -496,8 +495,8 @@ func TestAWorkerDiedsReasonQuotesTheSentenceSoNothingInItReadsAsTheDaemons(t *te
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.phase, Generation: 1, Status: "in_progress", Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.phase, Generation: 1, Status: "in_progress", Rank: "U"}, tc.phase)
 
 			if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "claim-failed",
 				intake.ClaimFailed{Issue: "LEGION-208", Role: tc.role, Reason: sentence, PodEnd: tc.podEnd},
@@ -535,8 +534,8 @@ func TestAWorkerDiedsReasonQuotesTheSentenceSoNothingInItReadsAsTheDaemons(t *te
 func TestAWorkerDiedsReasonCutsALongDeathLineAtTheBound(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 
 	events := make([]string, 0, 40)
 	for at := range 40 {
@@ -582,8 +581,8 @@ func TestAWorkerDiedWithNoFailureRecordNamesAnEvictionOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.phase, Generation: 1, Status: "in_progress", Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.phase, Generation: 1, Status: "in_progress", Rank: "U"}, tc.phase)
 
 			if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "claim-failed",
 				intake.ClaimFailed{Issue: "LEGION-208", Role: tc.role, Reason: budgetRanOut, PodEnd: evictedPodEnd, Death: evictedDeath(tc.role)},
@@ -618,8 +617,8 @@ func TestAWorkerDiedWithNoFailureRecordNamesAnEvictionOnce(t *testing.T) {
 func TestARoleThatWorksNoPhaseKeepsTheReasonItsPathBuilds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 
 	if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "tester-failed",
 		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester, Reason: budgetRanOut, PodEnd: evictedPodEnd},

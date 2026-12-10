@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/dispatch-version-blocks/* TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock
-
 import (
 	"bytes"
 	"context"
@@ -23,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -58,7 +55,7 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 	bySlug := readVersionBlocks(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts/plan-md/versions/1?blocks=true")
 	assertPlanTask(t, bySlug, "a", "implementer reviewer", "Do the change.")
 	// Only the typed block is listed: the paragraph inside it writes no id into the stored text, so
-	// a read of the version would give it a new id each time.
+	// its id is named from the version's text and its place, and moves with any other change of it.
 	for _, answer := range []versionBlocksAnswer{v1, v2} {
 		if len(*answer.Blocks) != 1 {
 			t.Fatalf("version %d lists %+v, want its one plan task alone", answer.Number, *answer.Blocks)
@@ -69,18 +66,18 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 	// version: the stored markdown names it, so every read of every version finds the same one.
 	unnamed := createIssueDocument(t, handler, issue.Key, "unnamed.md", ":::plan_task{steps=\"implementer\"}\nX\n:::\n")
 	first := readVersionBlocks(t, handler, "/api/v1/artifacts/"+unnamed.ID+"/versions/1?blocks=true")
-	minted := onlyPlanTask(t, first).ID
+	minted := onlyBlock(t, first, "plan_task").ID
 	if minted == "" {
 		t.Fatalf("version 1 of a plan task written with no id lists it with none: %+v", first)
 	}
-	if again := onlyPlanTask(t, readVersionBlocks(t, handler, "/api/v1/artifacts/"+unnamed.ID+"/versions/1?blocks=true")).ID; again != minted {
+	if again := onlyBlock(t, readVersionBlocks(t, handler, "/api/v1/artifacts/"+unnamed.ID+"/versions/1?blocks=true"), "plan_task").ID; again != minted {
 		t.Fatalf("version 1 read twice names its plan task %q, then %q", minted, again)
 	}
 	editToVersion(t, handler, unnamed.ID, 2, map[string]any{
 		"op": "retype", "block": minted, "type": "plan_task", "attributes": map[string]any{"steps": "implementer reviewer"},
 	})
 	second := readVersionBlocks(t, handler, "/api/v1/artifacts/"+unnamed.ID+"/versions/2?blocks=true")
-	if got := onlyPlanTask(t, second).ID; got != minted {
+	if got := onlyBlock(t, second, "plan_task").ID; got != minted {
 		t.Fatalf("a task block changed its id between versions: %q in version 1, %q in version 2\nversion 2's markdown: %q", minted, got, second.Markdown)
 	}
 	assertPlanTask(t, first, minted, "implementer", "X")
@@ -124,7 +121,7 @@ func TestAVersionReadListsATaskThatMerges(t *testing.T) {
 
 	reader, _ := versionBlocksProcess(t, database)
 	version := readVersionBlocks(t, reader, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
-	block := onlyPlanTask(t, version)
+	block := onlyBlock(t, version, "plan_task")
 	if block.ID != "b" {
 		t.Fatalf("version 1 lists task %q, want b", block.ID)
 	}
@@ -167,59 +164,36 @@ func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 // A plan document can define a role with a plan_role block, and a version read lists it beside the
 // plan's tasks: the role's name as the block's id, its type and model as its attributes, and a
 // byte range whose markdown holds its body, the role's prompt, headings and lists included. This
-// build reads plan_role from block schema version 12 and creates it only from version 13
-// (pmdoc/schema/blocks.json), so the upload is first refused as this release refuses it: 400
-// INVALID_MARKDOWN, saying this build reads the block but cannot write it yet. The read is then
-// proved under the shipped manifest with plan_role's creatable_since lowered to the manifest's
-// version, on a server built after that manifest is in place, so the server's cleanup runs before
-// the manifest is put back (pmdoctest.UseBlockSchema).
+// build, at block schema version 15, reads plan_role from version 13 and creates it only from
+// version 16 (pmdoc/schema/blocks.json), so the upload is first refused as this release refuses it:
+// 400 INVALID_MARKDOWN, saying this build reads the block but cannot write it yet. The same server
+// then takes the upload once the process creates what its manifest stages for the next version
+// (pmdoc.CreateStagedForTest), as the release that creates plan_role would, and the read is proved
+// on the version it wrote.
 func TestAVersionReadListsAPlanRoleWithItsAttributes(t *testing.T) {
+	// Not parallel: the hook that lets the second upload create plan_role is process-wide.
 	const role = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	const planText = role + "\n:::plan_task{#a steps=\"implementer prober\"}\nDo it.\n:::\n"
-	refusing := newTestHandler(t)
-	refused := postUpload(t, refusing, createArtifactIssue(t, refusing).Key, map[string]any{"name": "plan.md", "content": planText})
-	if code, message := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_MARKDOWN" ||
-		!strings.Contains(message, `reads typed block "plan_role" but cannot write it yet`) {
-		t.Fatalf("the upload of a plan that defines a role, at this build: status=%d body=%.300s, want 400 INVALID_MARKDOWN saying this build reads typed block \"plan_role\" but cannot write it yet",
-			refused.Code, refused.Body.String())
-	}
-
-	// This models a store whose manifest creates plan_role at version 12, not a real version-13 build.
-	var creating pmdoc.BlockSchema
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &creating); err != nil {
-		t.Fatalf("decode the block schema: %v", err)
-	}
-	index := slices.IndexFunc(creating.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "plan_role" })
-	if index < 0 {
-		t.Fatalf("the block schema declares no plan_role: %s", pmdoc.SchemaJSON())
-	}
-	creating.Types[index].CreatableSince = creating.Version
-	pmdoctest.UseBlockSchema(t, creating)
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
+	refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": planText})
+	expectRefusal(t, "the upload of a plan that defines a role, at this build", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads typed block "plan_role" but cannot write it yet`)
+
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	plan := createIssueDocument(t, handler, issue.Key, "plan.md", planText)
 	answer := readVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
 	assertPlanTask(t, answer, "a", "implementer prober", "Do it.")
-	var roles []model.ArtifactBlock
-	for _, block := range *answer.Blocks {
-		if block.Type == "plan_role" {
-			roles = append(roles, block)
-		}
+	listed := onlyBlock(t, answer, "plan_role")
+	if listed.ID != "prober" {
+		t.Fatalf("version 1 lists the plan_role %q, want prober (markdown %q)", listed.ID, answer.Markdown)
 	}
-	if len(roles) != 1 || roles[0].ID != "prober" {
-		t.Fatalf("version 1 lists the roles %+v, want the one plan_role prober (markdown %q)", roles, answer.Markdown)
+	if attributes := blockAttributes(listed); attributes["type"] != "testing" || attributes["model"] != "listed-model" {
+		t.Fatalf("the plan_role prober carries attributes %+v, want type testing and model listed-model", listed.Attributes)
 	}
-	attributes := map[string]string{}
-	for _, attribute := range roles[0].Attributes {
-		attributes[attribute.Name] = attribute.Value
+	if listed.From < 0 || listed.To > len(answer.Markdown) || listed.To < listed.From {
+		t.Fatalf("the plan_role %+v does not index the markdown it came with (%q)", listed, answer.Markdown)
 	}
-	if attributes["type"] != "testing" || attributes["model"] != "listed-model" {
-		t.Fatalf("the plan_role prober carries attributes %+v, want type testing and model listed-model", roles[0].Attributes)
-	}
-	if roles[0].From < 0 || roles[0].To > len(answer.Markdown) || roles[0].To < roles[0].From {
-		t.Fatalf("the plan_role %+v does not index the markdown it came with (%q)", roles[0], answer.Markdown)
-	}
-	rendering := answer.Markdown[roles[0].From:roles[0].To]
+	rendering := answer.Markdown[listed.From:listed.To]
 	if !strings.HasPrefix(rendering, ":::plan_role{") || !strings.Contains(rendering, "# Prober") || !strings.Contains(rendering, "- two") || !strings.HasSuffix(rendering, ":::") {
 		t.Fatalf("the plan_role prober spans %q, want its opening line, its prompt with its heading and its list, and its closing fence", rendering)
 	}
@@ -267,19 +241,28 @@ func readVersionBlocks(t *testing.T, handler http.Handler, target string) versio
 	return answer
 }
 
-// onlyPlanTask is the one plan_task block an answer lists.
-func onlyPlanTask(t *testing.T, answer versionBlocksAnswer) model.ArtifactBlock {
+// onlyBlock is the one block of type typ an answer lists.
+func onlyBlock(t *testing.T, answer versionBlocksAnswer, typ string) model.ArtifactBlock {
 	t.Helper()
 	var found []model.ArtifactBlock
 	for _, block := range *answer.Blocks {
-		if block.Type == "plan_task" {
+		if block.Type == typ {
 			found = append(found, block)
 		}
 	}
 	if len(found) != 1 {
-		t.Fatalf("blocks %+v hold %d plan tasks, want one", *answer.Blocks, len(found))
+		t.Fatalf("blocks %+v hold %d %s blocks, want one (markdown %q)", *answer.Blocks, len(found), typ, answer.Markdown)
 	}
 	return found[0]
+}
+
+// blockAttributes is the value of each attribute block carries, by the attribute's name.
+func blockAttributes(block model.ArtifactBlock) map[string]string {
+	attributes := make(map[string]string, len(block.Attributes))
+	for _, attribute := range block.Attributes {
+		attributes[attribute.Name] = attribute.Value
+	}
+	return attributes
 }
 
 // assertPlanTask requires the answer to list the plan_task block id with that steps attribute,
@@ -294,11 +277,7 @@ func assertPlanTask(t *testing.T, answer versionBlocksAnswer, id, steps, body st
 		if block.Type != "plan_task" {
 			t.Fatalf("block %s is a %s, want a plan_task", id, block.Type)
 		}
-		attributes := map[string]string{}
-		for _, attribute := range block.Attributes {
-			attributes[attribute.Name] = attribute.Value
-		}
-		if attributes["steps"] != steps {
+		if blockAttributes(block)["steps"] != steps {
 			t.Fatalf("block %s carries attributes %+v, want steps %q", id, block.Attributes, steps)
 		}
 		if block.From < 0 || block.To > len(answer.Markdown) || block.To < block.From {
@@ -381,6 +360,7 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // the plan's version 409 DOC_NEWER_CONTENT. The test changes the manifest, a package variable, so
 // it stays serial.
 func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
+	// Not parallel: it changes pmdoc's schema manifest, a package variable, for the whole process.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	const parent = "dispatch://ACME-1/artifact/plan-md#b-default"
@@ -477,6 +457,7 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 // build at N-1, whose manifest declares no owner, answers the plan's version 409
 // DOC_NEWER_CONTENT. The test changes the manifest, a package variable, so it stays serial.
 func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
+	// Not parallel: it changes pmdoc's schema manifest, a package variable, for the whole process.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	const parent = "dispatch://ACME-1/artifact/plan-md#b-f"

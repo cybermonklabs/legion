@@ -1,13 +1,8 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import {
-  expectNoMissingHelpers,
-  nameMissingHelpers,
-  scriptCheckpoints,
-  scriptFunctions,
-} from "./script-functions";
+import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./script-functions";
 
 const dir = temporaryDirectory("script-functions-test");
 const path = join(dir, "fixture.sh");
@@ -39,41 +34,6 @@ describe("scriptFunctions", () => {
 
   test("a function the script does not define throws, naming the script", () => {
     expect(() => fn("absent")).toThrow(/fixture\.sh defines no absent\(\)/);
-  });
-});
-
-describe("scriptCheckpoints", () => {
-  const checkpoints = join(dir, "checkpoints.sh");
-  /** The fixture's checkpoints, read once the hook below has written it. */
-  let checkpoint: (name: string) => string;
-  beforeAll(() => {
-    writeFileSync(
-      checkpoints,
-      `#!/usr/bin/env bash
-begin first
-step one
-  begin indented
-begin "quoted"
-step two
-begin last
-step three
-`
-    );
-    checkpoint = scriptCheckpoints(checkpoints);
-  });
-
-  test("a checkpoint runs from its begin line to the line before the next begin", () => {
-    expect(checkpoint("first")).toBe("begin first\nstep one\n  begin indented");
-  });
-
-  test("a quoted name is named with its quotes", () => {
-    expect(checkpoint('"quoted"')).toBe('begin "quoted"\nstep two');
-  });
-
-  test("a name no begin line holds, or the last checkpoint, throws, naming the script", () => {
-    expect(() => checkpoint("absent")).toThrow(/checkpoints\.sh has no checkpoint begin absent/);
-    expect(() => checkpoint("quoted")).toThrow(/checkpoints\.sh has no checkpoint begin quoted/);
-    expect(() => checkpoint("last")).toThrow(/checkpoints\.sh has no checkpoint begin last/);
   });
 });
 
@@ -136,26 +96,4 @@ describe("nameMissingHelpers", () => {
     expect(result.stderr.toString()).not.toContain("harness: no definition");
     expectNoMissingHelpers(result.stdout.toString(), result.stderr.toString());
   });
-});
-
-// The mirror of that rule: a stage script may define no helper nothing calls. A cutover that
-// leaves one behind leaves a reader to work out which of two ways is the live one.
-describe("every helper a stage script defines is called", () => {
-  const e2e = join(import.meta.dir, "..");
-  const readers = [
-    ...new Bun.Glob("*.sh").scanSync({ cwd: e2e, absolute: true }),
-    ...new Bun.Glob("lib/*.{sh,ts,py,jq}").scanSync({ cwd: e2e, absolute: true }),
-  ].map((file) => readFileSync(file, "utf8"));
-
-  for (const name of ["stage4b-sandbox-tree.sh", "stage4a-sandbox-runtime.sh"]) {
-    test(name, () => {
-      const text = readFileSync(join(e2e, name), "utf8");
-      const defined = [...text.matchAll(/^([A-Za-z_][A-Za-z0-9_]*)\(\) \{/gm)].map((m) => m[1]);
-      const dead = defined.filter((helper) => {
-        const word = new RegExp(`\\b${helper}\\b`, "g");
-        return readers.reduce((seen, file) => seen + (file.match(word)?.length ?? 0), 0) < 2;
-      });
-      expect(dead).toEqual([]);
-    });
-  }
 });

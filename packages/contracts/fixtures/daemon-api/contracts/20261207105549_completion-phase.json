@@ -1,0 +1,72 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "completionPhase"
+      ],
+      "addValues": {
+        "completionPhase": [
+          "accepting",
+          "implementing",
+          "merging",
+          "planning",
+          "retro",
+          "reviewing",
+          "step",
+          "testing"
+        ]
+      }
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.completionPhase"
+      ],
+      "addValues": {
+        "issues.*.completionPhase": [
+          "accepting",
+          "implementing",
+          "merging",
+          "planning",
+          "retro",
+          "reviewing",
+          "step",
+          "testing"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "issues.*.completionPhase",
+      "values": [
+        "accepting",
+        "implementing",
+        "merging",
+        "planning",
+        "retro",
+        "reviewing",
+        "step",
+        "testing"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "completionPhase",
+      "values": [
+        "accepting",
+        "implementing",
+        "merging",
+        "planning",
+        "retro",
+        "reviewing",
+        "step",
+        "testing"
+      ]
+    }
+  ]
+}

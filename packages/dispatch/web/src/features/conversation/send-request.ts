@@ -1,4 +1,9 @@
-import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
+import {
+  type AgentMessageSource,
+  type ArtifactOwner,
+  api,
+  type WriteBounds,
+} from "../../api/client";
 import type {
   AnchorInput,
   AskOption,
@@ -10,11 +15,19 @@ import type {
 } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
 import { draftParties } from "../refs/party-references";
-import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { carriedBlocks, type FollowedBlocks } from "./block-spans";
+import { ownWords } from "../threads/quote-reply";
+import {
+  keyExpired,
+  retriesUnderItsKey,
+  SendExpiredError,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
+import { KEY_HOURS } from "../writes/write-words";
 import type { SeededMention } from "./composer-draft";
 import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
-import { ADDRESS_WORDS, DELIVERY_COMMANDS, MOVED_SEND_WORDS } from "./composer-words";
+import type { ComposerWords } from "./composer-words";
+import { ADDRESS_WORDS, DELIVERY_COMMANDS, MOVED_SEND_WORDS } from "./send-words";
 
 /** A send's own copy of the draft, taken when it starts: what the request is built from, and
  *  what a refusal hands back. Who it addresses is in its text, written there as a reference
@@ -108,12 +121,13 @@ export interface SentRequest {
     | undefined;
   readonly kind: ComposerKind;
   readonly owner: ComposerOwner;
+  /** The original press's source, used when a Retry or a reload builds a request from this detail. */
+  readonly messageSource?: AgentMessageSource;
   /** The mode a message with no delivery command goes in when it answers no thread
    *  (`plainDelivery`, from the addressed sessions' capabilities as Send found them). */
   readonly plainDelivery: DeliveryCapability;
-  /** A mode the reader picked outright - the live view's `Send as` - in which a message to one
-   *  session goes as written: no `/btw` or `/aside` at its start is read as a command, since the
-   *  live view sends a session its commands verbatim. */
+  /** A mode the reader picked outright. A direct message or a comment goes as written in that
+   *  mode, with no `/btw` or `/aside` at its start read as a command. */
   readonly pickedDelivery?: DeliveryCapability;
   readonly replyTo: ReplyTarget | null;
   /** The mentions the issue page's box wrote in front of the draft for the reply it answers and
@@ -167,6 +181,17 @@ export function deliveryPlan(
     body: inherited === undefined || !hasCommand ? body : parsed.body,
     delivery: inherited === undefined ? undefined : hasCommand ? parsed.delivery : inherited,
   };
+}
+
+/** Why a parsed delivery command without a message cannot be sent. A quote (`> ` lines, Quote
+ *  reply's) is the words the message answers, not a message (`ownWords`). */
+export function commandWithoutTextRefusal(
+  { body, delivery }: DeliveryPlan,
+  { after, before }: ComposerWords["refusals"]["afterCommand"]
+): string | undefined {
+  return delivery !== undefined && delivery !== "steer" && ownWords(body).trim() === ""
+    ? `${before}${DELIVERY_COMMANDS[delivery]}${after}`
+    : undefined;
 }
 
 /** The message a send to a session puts on the wire: its body with any delivery command stripped,
@@ -297,6 +322,24 @@ export function movedSendNote(stopped: CarriedAddress): string {
   });
 }
 
+/** What an earlier unconfirmed Compose send says when the editor is still at its address. */
+export function sameAddressSendNote(
+  { owner, sendKey }: Pick<SentRequest, "owner" | "sendKey">,
+  refusal: Error
+): string {
+  const recovery = owner.kind === "session" ? "the recipient's session" : "Pending changes";
+  const expired = refusal instanceof SendExpiredError || keyExpired(sendKey, Date.now());
+  const resend = expired
+    ? `Its key has already expired (${KEY_HOURS} hours old or more). ` +
+      "Sending this text again makes a new message."
+    : `Send this exact text here within ${KEY_HOURS} hours of the first attempt ` +
+      "to reuse the original key. After that, sending it again makes a new message.";
+  return (
+    `${resend} If the first message arrived, the same text can be delivered twice. ` +
+    `If you close this dialog without discarding, find this send in ${recovery}.`
+  );
+}
+
 /** A send the reader stopped whose draft they have since moved to another address, which says so
  *  (`movedSendNote`). It ends as a stopped write does, with Retry and Discard. It keeps the
  *  address the stopped write went to (`stopped`), which a host that says the note in words of its
@@ -352,10 +395,10 @@ export function requestFor(
   ) {
     return underItsKey ? refused : { ...refused, sendKey: newSendKey() };
   }
-  return {
-    ...next,
-    sendKey: underItsKey && sameMessage(refused, next) ? refused.sendKey : newSendKey(),
-  };
+  if (underItsKey && sameMessage(refused, next)) {
+    return { ...next, messageSource: refused.messageSource, sendKey: refused.sendKey };
+  }
+  return { ...next, sendKey: newSendKey() };
 }
 
 /** One attempt of `sent`, an edit or a send to an issue or a document, under `bounds`: built from
@@ -364,7 +407,8 @@ function attempt(
   sent: SentRequest & { readonly owner: Exclude<ComposerOwner, { kind: "session" }> },
   bounds: WriteBounds
 ): Promise<unknown> {
-  const { anchor, ask, draft, kind, owner, plainDelivery, replyTo, statement } = sent;
+  const { anchor, ask, draft, kind, owner, pickedDelivery, plainDelivery, replyTo, statement } =
+    sent;
   const { body, replacement } = draft;
   // A provisional mark is named by its id; a quote anchor (a closed issue's document) by its text
   // and occurrence, where the server writes the mark; a statement by its words alone, which the
@@ -408,7 +452,10 @@ function attempt(
   // draft that names nobody leaves a typed `/btw` the reader's own first word.
   const parties = draftParties(body);
   const baseBody = kind === "suggestion" && body.trim() === "" ? "Suggested replacement." : body;
-  const plan = deliveryPlan(baseBody, parties.named ? plainDelivery : undefined);
+  const plan =
+    !parties.named || pickedDelivery === undefined
+      ? deliveryPlan(baseBody, parties.named ? plainDelivery : undefined)
+      : { body: baseBody, delivery: pickedDelivery };
   // A reply under an ask names the ask (`ask_id`), and a reply to a comment names the comment
   // (`reply_to`): the server reads `reply_to` as a comment's id alone.
   const comment: CreateCommentInput = {
@@ -427,20 +474,13 @@ function attempt(
     : api.createArtifactComment(owner.artifactId, input, bounds);
 }
 
-/** The block ids an edit's save carries, given `followed`, the comment's blocks as the editor
- *  followed them, and `body`, the text the save sends: the revision the blocks route answered,
- *  and where each carried id starts in `body` once trimmed. None when the blocks route never
- *  answered, or when the spans are no longer offsets into `body`; the server then matches blocks
- *  by their text.
- *  The one place they are worked out, so a send kept across a reload carries exactly what its
- *  first attempt did (`held-sends.ts`) and Dispatch reads one body under that send's key. */
-export function carriedIdsOf(
-  followed: FollowedBlocks | undefined,
-  body: string
-): CarriedBlockIds | undefined {
-  if (followed === undefined) return undefined;
-  const carried = carriedBlocks(followed.spans, followed.value, body.trim());
-  return carried === undefined ? undefined : { base_revision: followed.revision, blocks: carried };
+/** A request that uses the direct session message POST, rather than an edit or an ask. */
+export function isSessionSend(sent: SentRequest): sent is SentRequest & {
+  readonly edit: undefined;
+  readonly kind: Exclude<ComposerKind, "ask">;
+  readonly owner: Extract<ComposerOwner, { kind: "session" }>;
+} {
+  return sent.owner.kind === "session" && sent.edit === undefined && sent.kind !== "ask";
 }
 
 /**
@@ -452,17 +492,18 @@ export function carriedIdsOf(
  * an error of the page's own.
  */
 export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
-  const { edit, kind, owner, replyTo } = sent;
+  const { edit, messageSource, owner, replyTo } = sent;
   if (edit !== undefined) {
     const body = sent.draft.body.trim();
     return (bounds) => edit.save(edit.id, body, edit.carried, bounds);
   }
-  if (owner.kind === "session") {
-    if (kind === "ask") {
-      return () => Promise.reject(new Error("The direct session channel does not support asks."));
-    }
+  if (isSessionSend(sent)) {
+    const { sessionId } = sent.owner;
     const message = agentMessage(sent);
-    return (bounds) => api.createAgentMessage(owner.sessionId, message, bounds);
+    return (bounds) => api.createAgentMessage(sessionId, message, bounds, messageSource);
+  }
+  if (owner.kind === "session") {
+    return () => Promise.reject(new Error("The direct session channel does not support asks."));
   }
   if (replyTo?.parentKind === "message" && owner.kind === "artifact") {
     return () => Promise.reject(new Error("Legacy message replies belong to an issue."));

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The slots reading (`legion state`, `admission.slots` of its JSON and the tick notice's `slots`) dates a slot holder whose claim is starting with no task: an architect retried or woken with no task, `launching` or `shim_connected`, now reads `working` since the moment its claim moved into its start, where it read `working` with no time (`slot.since` absent).
+  The claim store records that moment on the write that moves a claim into `queued`, `launch_uncertain`, `launching`, `shim_connected` or `registered` from any other state, keeps it on a move between two of them, and clears it in every other state. The reading takes it only where the claim holds no pending task and no handshake time and no start row or open wake of its role is on its way, and reads every other holder as before.
+  Migration `20261205154717_claim_starting_since` adds `claims.starting_since`, null on every claim it finds, so a claim starting at the upgrade reads with no time until its next start. Its way back, the last paragraph of the migration's header (`docs/rollbacks/20261205154717_claim_starting_since.md` gives its place), drops the column and deletes the migration's version row; a rollback runs it with every daemon of the database stopped, before the earlier image is pinned and before the way back of every older migration.
+time: 2026-12-05T16:02:58Z
+custom:
+  Issue: pr7303

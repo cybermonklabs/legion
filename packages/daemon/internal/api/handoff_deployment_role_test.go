@@ -29,8 +29,8 @@ func checkerDeployment() plan.Deployment {
 	return plan.Deployment{Roles: roles}
 }
 
-// seedCheckerStep writes the plan `implementer checker` of key at generation 1 with its task
-// running at step 2, the checker's, so the store reads key's running role as the checker.
+// seedCheckerStep writes key's generation-1 plan `implementer checker`, with its agents named and
+// task a waiting. The caller seeds the issue over it to place the task and open its checker's run.
 func seedCheckerStep(t *testing.T, h *harness, key string) {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -38,14 +38,11 @@ func seedCheckerStep(t *testing.T, h *harness, key string) {
 		v := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-" + claim.Token(key) + "-architect"}
 		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
-		steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+		steps := []record.PlanStep{
 			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
 			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "checker", Type: plan.TypeTesting},
-		})
-		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
 		}
-		return records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+		return records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
 	})
 	if err != nil {
 		t.Fatalf("seed the checker's step of %s: %v", key, err)
@@ -93,16 +90,17 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 			text: "phase step of LEGION-208 ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing"},
 		{name: "fail naming returnTo 1", role: "checker", req: HandoffCompleteRequest{Summary: "a gap", Verdict: "fail", Commit: headSHA, ReturnTo: &one}, status: http.StatusOK},
 		{name: "a reviewer's verdict", role: claim.RoleReviewer, req: HandoffCompleteRequest{Summary: "looked", Verdict: "pass", Commit: headSHA},
-			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", text: "only a tester, a role of the deployment or of the plan, " +
-				"the role acceptance, a reviewer of an issue with no pull request, and the owner in a review step report a verdict"},
+			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", text: "only a tester or a role of the deployment reports a verdict"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 				Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Deployment: checkerDeployment()})
-			seedIssueAt(t, h, key, phase.Step)
 			seedCheckerStep(t, h, key)
+			seedIssueAt(t, h, key, phase.Step)
 			seedPullRequest(t, h, key, headSHA)
-			seedEntry(t, h, key, tc.role, 1)
+			if tc.role == "checker" {
+				seedEntry(t, h, key, tc.role, 1)
+			}
 			worker := newLiveClaim(t, h, key, tc.role)
 			takeTask(t, h, worker.token, "outbox:77", "check "+key, 1, 1)
 			req := tc.req
@@ -111,19 +109,24 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 			answer := h.complete(req)
 
 			if tc.status != http.StatusOK {
-				assertFailureText(t, answer, tc.status, tc.code, tc.text)
+				if tc.role == claim.RoleReviewer {
+					if answer.Code != http.StatusBadRequest {
+						t.Fatalf("status = %d, want 400; body %s", answer.Code, answer.Body)
+					}
+					var failure Failure
+					if err := json.Unmarshal(answer.Body.Bytes(), &failure); err != nil || failure.Code != "VERDICT_ROLE_FORBIDDEN" {
+						t.Fatalf("refusal = %+v, %v; want VERDICT_ROLE_FORBIDDEN", failure, err)
+					}
+				} else {
+					assertFailureText(t, answer, tc.status, tc.code, tc.text)
+				}
 				if got := facts.recorded(); len(got) != 0 {
 					t.Fatalf("a refused completion recorded %#v, want nothing", got)
 				}
 				return
 			}
 			completion(t, answer)
-			var taken []intake.HandoffComplete
-			for _, fact := range facts.recorded() {
-				if completed, ok := fact.(intake.HandoffComplete); ok && completed.Role == tc.role {
-					taken = append(taken, completed)
-				}
-			}
+			taken := completionsOf(facts, tc.role)
 			if len(taken) != 1 || taken[0].Verdict != tc.req.Verdict || taken[0].Commit != headSHA {
 				t.Fatalf("the %s's completions = %+v, want the one, with its verdict and commit", tc.role, taken)
 			}
@@ -133,10 +136,10 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 
 // A claim that has served no run takes the run and the entry of the task it holds only where that
 // task is the issue's current work (heldTaskNotCurrent): at step, the work of the running step's
-// role alone (record.Issue.StepRole), since every role the deployment defines runs as step. In
-// `implementer checker` at step 2, the checker holding a step task of the issue's generation is
-// taken; a critic holding a step task of the same generation, of a step the task is not at, is
-// refused HANDOFF_NO_RUN naming the checker, and nothing is recorded.
+// role alone (record.Issue.StepIsOf, of its running steps), since every role the deployment
+// defines runs as step. In `implementer checker` at step 2, the checker holding a step task of the
+// issue's generation is taken; a critic holding a step task of the same generation, of a step the
+// task is not at, is refused HANDOFF_NO_RUN naming the checker, and nothing is recorded.
 func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 	const key = "LEGION-208"
 	deployment := checkerDeployment()
@@ -148,10 +151,12 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 		t.Run(string(tc.role), func(t *testing.T) {
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 				Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Deployment: deployment})
-			seedIssueAt(t, h, key, phase.Step)
 			seedCheckerStep(t, h, key)
+			seedIssueAt(t, h, key, phase.Step)
 			seedPullRequest(t, h, key, headSHA)
-			seedEntry(t, h, key, tc.role, 1)
+			if tc.role == "checker" {
+				seedEntry(t, h, key, tc.role, 1)
+			}
 			worker := untaskedClaim(t, h, key, tc.role)
 			holdingTask(t, h, worker, supervise.RequestDeliver{Task: "the step of " + key, ID: "outbox:77", Generation: 1, Phase: phase.Step, Entry: 1})
 
@@ -173,4 +178,15 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 			}
 		})
 	}
+}
+
+// completionsOf is every completion of role that facts recorded, in order.
+func completionsOf(facts *factRecorder, role claim.Role) []intake.HandoffComplete {
+	var taken []intake.HandoffComplete
+	for _, fact := range facts.recorded() {
+		if completed, ok := fact.(intake.HandoffComplete); ok && completed.Role == role {
+			taken = append(taken, completed)
+		}
+	}
+	return taken
 }

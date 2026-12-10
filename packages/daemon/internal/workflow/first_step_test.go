@@ -34,23 +34,7 @@ func engineRunningByDefault(t *testing.T, words ...string) *Engine {
 // default, whose block text says so and whose steps are steps, run by default.
 func assertDefaultPlan(t *testing.T, stored *record.StoredPlan, key string, generation uint64, steps []string) {
 	t.Helper()
-	if stored == nil {
-		t.Fatalf("%s at generation %d holds no plan rows, want the default steps", key, generation)
-	}
-	if v := stored.Version; v.Issue != key || v.Generation != generation || v.Version != 0 || v.Source != record.PlanSourceDefault ||
-		v.ArtifactID != "" || v.GivenBy != "" {
-		t.Fatalf("the version in force of %s = %+v, want version 0 of the source default with no document and no giver", key, v)
-	}
-	if len(stored.Tasks) != 1 {
-		t.Fatalf("the tasks of %s = %+v, want the one task default", key, stored.Tasks)
-	}
-	if task := stored.Tasks[0]; task.Task != plan.DefaultTask || task.PlanVersion != 0 || task.BlockText != "The project's default steps." ||
-		!task.StepsByDefault {
-		t.Fatalf("the one task of %s = %+v, want default of version 0, its text the project's default steps, run by default", key, task)
-	}
-	if got := stepsOfTask(stored, plan.DefaultTask); !reflect.DeepEqual(got, steps) {
-		t.Fatalf("the steps of default = %v, want %v", got, steps)
-	}
+	assertChosenPlan(t, stored, key, generation, "The project's default steps.", steps)
 }
 
 // An issue whose owner gives no plan stores the project's default steps at the start of its work
@@ -271,10 +255,13 @@ func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 		}
 	})
 
-	t.Run("the twin: an issue that started before the release is refused with that release's text", func(t *testing.T) {
+	t.Run("the twin: an issue recorded past admitted with no plan rows is refused with StartedBeforePlans", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Implementing)
+		// An issue that left the workflow before Legion took plans stands at done (OwnState
+		// IssueDone) with no plan rows; its generation is still refused StartedBeforePlans.
+		root := stepRoot(t, pool, phase.Done)
+		seedAt(t, pool, root, phase.Done)
 		before := planStandingOf(t, pool, engine, root.Key, root.Generation)
 		id := planID(root.Key, root.Generation, 1)
 		assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id,

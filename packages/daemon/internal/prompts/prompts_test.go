@@ -33,6 +33,29 @@ func TestComposeStepIsTheHeadlessMechanicsThePromptFileAndWorkerCommon(t *testin
 	}
 }
 
+func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
+	stateDir := t.TempDir()
+	composer, err := New(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
+		t.Run(string(role), func(t *testing.T) {
+			file := string(role) + ".md"
+			promptCopy := filepath.Join(stateDir, "role-prompts", file)
+			want := []string{
+				filepath.Join(stateDir, "prompts", "shared", "mechanics", "headless.md"),
+				promptCopy,
+				filepath.Join(stateDir, "prompts", "go", file),
+				filepath.Join(stateDir, "prompts", "go", "worker-common.md"),
+			}
+			if got := composer.ComposeStepWithPrompt(role, promptCopy).RolePromptPaths; !slices.Equal(got, want) {
+				t.Errorf("role prompt parts = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // A broken role sequence drops the shared core, uses a root prompt for a child, or makes the Go
 // daemon's instructions win before the shared role instructions. The prompt paths are what every
 // launch concatenates into the one prompt file its agent reads, so their order is the contract. The
@@ -59,7 +82,6 @@ func TestComposeOrdersSharedRolePartsBeforeTheGoDaemonParts(t *testing.T) {
 		{"tester", claim.RoleTester, false, []string{"core/common.md", "core/tester.md", "mechanics/headless.md", "tester.md"}, []string{"tester.md", "worker-common.md"}},
 		{"reviewer", claim.RoleReviewer, false, []string{"core/common.md", "core/reviewer.md", "mechanics/headless.md", "reviewer.md"}, []string{"reviewer.md", "worker-common.md"}},
 		{"merger", claim.RoleMerger, false, []string{"mechanics/headless.md", "merger.md"}, []string{"merger.md", "worker-common.md"}},
-		{"acceptance", claim.RoleAcceptance, false, []string{"core/common.md", "acceptance.md", "mechanics/headless.md"}, []string{"acceptance.md", "worker-common.md"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parts, err := composer.Compose(tc.role, tc.isRoot)
@@ -204,8 +226,8 @@ func TestASubOwnersPromptIsAnOwnersPart(t *testing.T) {
 // daemon finds the older daemon's words there. A part whose content is not the running binary's is
 // rewritten, shared or the daemon's own: a prompt that contradicts the daemon's own behaviour (who
 // posts the merge) is the defect, and nothing treats these files as the operator's to edit (the
-// operator's text is `instructions`). A part already holding the running binary's content is left
-// as it is, so an ordinary restart writes nothing.
+// operator's texts are `instructions` and `plan_guidance`). A part already holding the running
+// binary's content is left as it is, so an ordinary restart writes nothing.
 func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	stateDir := t.TempDir()
 	if _, err := New(stateDir); err != nil {

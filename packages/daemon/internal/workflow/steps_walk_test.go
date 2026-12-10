@@ -69,11 +69,12 @@ func describeWrites(writes []walkedWrite) string {
 	return text
 }
 
-// stepStartCounts is the count of starts step_starts holds for each place of key, as
-// `task/kind/place=starts`, in the order of the place.
+// stepStartCounts is the count of starts of the latest run step_starts holds for each place of key,
+// as `task/kind/place=starts`, in the order of the place.
 func stepStartCounts(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select task, kind, place, starts from step_starts where issue = $1 order by task, kind, place`, key)
+	rows, err := pool.Query(t.Context(), `select distinct on (task, kind, place) task, kind, place, starts from step_starts where issue = $1
+		order by task, kind, place, starts desc`, key)
 	if err != nil {
 		t.Fatalf("read the starts of %s: %v", key, err)
 	}
@@ -98,9 +99,11 @@ func stepStartCounts(t *testing.T, pool *pgxpool.Pool, key string) []string {
 // plan's task, the step's place in it, from 1, and the role and the type the plan's rows record
 // for it, and the retro and the merge are that task's too, at place 0. A start and the end of its
 // run have one id, computed from the count of starts of that place (step_starts), which each start
-// raises. A step the plan does not hold has no record. A task its owner stops ends the record of
-// its running step stopped. An issue with no plan rows records today's steps under the task
-// default, at their places in today's line, with the ids they always had.
+// raises. A merge GitHub made before any merger started runs no step, so the store holds no run of
+// it, and its record takes the count its place's next start would. A step the plan does not hold
+// has no record. A task its owner stops ends the record of its running step stopped. An issue with
+// no plan rows records today's steps under the task default, at their places in today's line, with
+// the ids they always had.
 func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 	t.Parallel()
 	implementer := func(attempt int64) walkedWrite {
@@ -120,6 +123,7 @@ func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		reviewRequestsChanges(t, pool, engine, root.Key)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
@@ -129,6 +133,8 @@ func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 			Branch: "legion/LEGION-208", HeadSHA: "head", MergeSHA: "merge", Failing: []string{}})
 		move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 
+		// The pull request merged before the retro ended, so no merger started: the merge has its
+		// record, and no run, so no count of its place.
 		retro := walkedWrite{start: true, task: "a", kind: record.PlaceRetro, role: "implementer", attempt: 1}
 		merge := walkedWrite{start: true, task: "a", kind: record.PlaceMerge, role: "merger", attempt: 1}
 		assertStepWrites(t, pool, root.Key, root.Generation, []walkedWrite{
@@ -139,11 +145,12 @@ func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 			retro, ended(retro, "passed", 0),
 			merge, ended(merge, "passed", 0),
 		})
-		if got, want := stepStartCounts(t, pool, root.Key), []string{"a/merge/0=1", "a/retro/0=1", "a/step/1=2", "a/step/2=2"}; !slices.Equal(got, want) {
-			t.Fatalf("the starts of %s = %v, want %v: each place of task a counted, and no place of the task default", root.Key, got, want)
+		if got, want := stepStartCounts(t, pool, root.Key), []string{"a/retro/0=1", "a/step/1=2", "a/step/2=2"}; !slices.Equal(got, want) {
+			t.Fatalf("the starts of %s = %v, want %v: each place of task a that ran counted, none of its merge, which no merger ran, and no place of the task default",
+				root.Key, got, want)
 		}
-		if got := issueAt(t, pool, root.Key); got != phase.Done {
-			t.Fatalf("%s stands at %s, want done after its merge", root.Key, got)
+		if got := issueAt(t, pool, root.Key); got != phase.Verifying {
+			t.Fatalf("%s stands at %s, want verifying after its merge: its close waits for its checks", root.Key, got)
 		}
 	})
 
@@ -169,10 +176,11 @@ func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 		applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer,
-			Claim: workerOr(t, pool, root.Key, claim.RoleImplementer, "implement-claim"), Summary: "retro done", Commit: "head", PlanRating: &record.PlanRating{Rating: 2, Reason: "The plan held no tester."}})
+			Claim: wakeTokenOf(t, root.Key, claim.RoleImplementer), Summary: "retro done", Commit: "head", PlanRating: &record.PlanRating{Rating: 2, Reason: "The plan held no tester."}})
 		var rated []record.StepRecord
 		for _, write := range stepWrites(t, pool, root.Key) {
 			if write.PlanRating != nil {
@@ -192,14 +200,19 @@ func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 
 // assertNoPlanRowsRunTodaysSteps fails unless an issue with no plan rows that engine moves out of
 // implementing records today's steps of the task default at today's places: its
-// implementer's end at step 2 and its tester's start at step 3. The implementer's run started
-// under no count of this release, so the daemon's boot before the move opens it at the count 0
-// (OpenUncountedRuns) and its end is the record of count 0; the tester's start is the first of its
-// place.
+// implementer's end at step 2 and its tester's start at step 3. The issue ran under a release that
+// counted none of its starts, so at the upgrade it takes the default plan of today's steps,
+// whatever the project's default steps say, its task running at step 2 (seedAt), and no place of
+// it holds a run (startedUncounted). The implementer's run started under no count of this release,
+// so the daemon's boot before the move opens it at the count 0 (OpenUncountedRuns) and its end is
+// the record of count 0; the tester's start is the first of its place.
 func assertNoPlanRowsRunTodaysSteps(t *testing.T, engine *Engine) {
 	t.Helper()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Implementing)
+	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
+	for _, step := range []int{1, 2} {
+		startedUncounted(t, pool, "LEGION-208", placeOf("step", step))
+	}
 	move(t, pool, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertStepWrites(t, pool, "LEGION-208", 1, []walkedWrite{
 		{task: defaultTask, kind: record.PlaceStep, step: 2, role: "implementer", typ: "implementation", result: "passed", attempt: 0},
@@ -211,11 +224,12 @@ func assertNoPlanRowsRunTodaysSteps(t *testing.T, engine *Engine) {
 }
 
 // stepOfRow is the step role's phases row of key names (record.PhaseRow.StepTask, StepPlace), as
-// `task/place`, and the row's entry, which says the row was raised at all.
+// `task/place`, and the entry of the role's run where key's task stands (roleEntryOf), which says
+// the step's entry was raised at all.
 func stepOfRow(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) (string, int64) {
 	t.Helper()
 	row := roleRowOf(t, pool, engine, key, role)
-	return fmt.Sprintf("%s/%d", row.StepTask, row.StepPlace), row.Entry
+	return fmt.Sprintf("%s/%d", row.StepTask, row.StepPlace), roleEntryOf(t, pool, engine, key, role).Entry.Entry
 }
 
 // assertRowsName fails unless each role's phases row of key was raised and names the step want
@@ -231,10 +245,10 @@ func assertRowsName(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, when 
 
 // Each phases row of an issue with plan rows names the step its role runs: the task and
 // the step's place in it, written by the start that raises the row's entry (enter), so the facts
-// of that row are the facts of that step's run. The implementer's row names its step 1, and the
-// retro's start raises a row of the implementer's own beside it, at the retro's place 0, which the
-// engine reads from then on; the merger's names the merge, at 0.
-// An issue with no plan rows keeps no task and place 0 on each row, as it always did.
+// of that row are the facts of that step's run. The implementer's row names its step 1 until the
+// retro's start raises it again, at the retro's place 0, and the merger's names the merge, at 0.
+// An issue that ran with no plan rows takes the default plan at the upgrade, and its rows name
+// the steps of that task in the same way.
 func TestEachPhaseRowNamesItsStep(t *testing.T) {
 	t.Parallel()
 	t.Run("the plan implementer reviewer", func(t *testing.T) {
@@ -243,6 +257,7 @@ func TestEachPhaseRowNamesItsStep(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
 		assertRowsName(t, pool, engine, root.Key, "after the implementer's start", map[claim.Role]string{claim.RoleImplementer: "a/1"})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		assertRowsName(t, pool, engine, root.Key, "after the reviewer's start",
@@ -255,18 +270,19 @@ func TestEachPhaseRowNamesItsStep(t *testing.T) {
 		assertRowsName(t, pool, engine, root.Key, "at the merge", map[claim.Role]string{claim.RoleMerger: "a/0", claim.RoleImplementer: "a/0"})
 	})
 
-	t.Run("an issue with no plan rows keeps no step on each row", func(t *testing.T) {
+	t.Run("an issue that ran with no plan rows names the default plan's steps after the upgrade", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
+		seedAt(t, pool, root, phase.Implementing)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 		assertPhase(t, pool, phase.Merging)
-		assertRowsName(t, pool, engine, root.Key, "at the merge of an issue with no plan rows", map[claim.Role]string{
-			claim.RoleTester: "/0", claim.RoleReviewer: "/0", claim.RoleImplementer: "/0", claim.RoleMerger: "/0"})
+		assertRowsName(t, pool, engine, root.Key, "at the merge of the upgraded issue", map[claim.Role]string{
+			claim.RoleTester: "default/3", claim.RoleReviewer: "default/4", claim.RoleImplementer: "default/0", claim.RoleMerger: "default/0"})
 	})
 }
 

@@ -64,6 +64,17 @@ func (s *supervision) backstopStalledTurns(ctx context.Context, claims []supervi
 		if c.State != supervise.StateWorking || c.UpdateRound != "" {
 			continue
 		}
+		last := c.Step.LastStep()
+		if last.IsZero() {
+			continue
+		}
+		// Either the deployment's named bound or the unnamed bound can apply. A claim still
+		// within every positive candidate needs no plan read; a disabled candidate stalls none.
+		named := s.cfg.StallBackstopFor(c.Role)
+		unnamed := s.cfg.UnnamedStallBackstopFor(c.Role)
+		if (named <= 0 || !last.Add(named).Before(now)) && (unnamed <= 0 || !last.Add(unnamed).Before(now)) {
+			continue
+		}
 		bound, err := s.stallBackstopOf(ctx, c)
 		if err != nil {
 			// A read that fails because ctx ended, the daemon stopping, says nothing of the store,
@@ -77,8 +88,7 @@ func (s *supervision) backstopStalledTurns(ctx context.Context, claims []supervi
 		if bound <= 0 {
 			continue
 		}
-		last := c.Step.LastStep()
-		if last.IsZero() || !last.Add(bound).Before(now) {
+		if !last.Add(bound).Before(now) {
 			continue
 		}
 		s.supervisor.post(c.Token, supervise.StallBackstop{Claim: c.Token, Bound: bound, Deadline: last.Add(bound), Step: c.Step})
@@ -96,7 +106,7 @@ func (s *supervision) backstopStalledTurns(ctx context.Context, claims []supervi
 func (s *supervision) stallBackstopOf(ctx context.Context, c supervise.Claim) (time.Duration, error) {
 	bound, named := s.cfg.WorkerStallBackstops[c.Role]
 	if !named {
-		return s.cfg.StallBackstopFor(c.Role), nil
+		return s.cfg.UnnamedStallBackstopFor(c.Role), nil
 	}
 	_, planned, err := s.planRole.of(ctx, c.Issue, c.Role)
 	if err != nil {

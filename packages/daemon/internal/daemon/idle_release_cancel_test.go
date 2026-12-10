@@ -36,9 +36,9 @@ func (s *releaseRecordRefused) ReleaseSuspendedClaim(ctx context.Context, projec
 	return s.outboxTrees.ReleaseSuspendedClaim(ctx, project, issue, token, row)
 }
 
-// queueRoleMessageWake takes a role message's wake of role's claim while the release stands and
-// queues the start the workflow's wake queues for it (workflow's wakeRow): the claim, the wake's
-// kind and detail, and WakeTask for a session the release stopped. It answers that start's task.
+// queueRoleMessageWake takes a role message's wake of role while the release stands and queues
+// the start the workflow's wake queues for it (workflow's wakeRow): the wake's kind and detail,
+// and WakeTask for a session the release stopped. It answers that start's task.
 func (r *idleRig) queueRoleMessageWake(t *testing.T, role claim.Role) string {
 	t.Helper()
 	ctx := context.Background()
@@ -48,7 +48,7 @@ func (r *idleRig) queueRoleMessageWake(t *testing.T, role claim.Role) string {
 	}
 	task := workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByRelease)
 	enqueueOutbox(t, r.pool, r.issues, mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree,
-		Role: role, Claim: token, Generation: 1, Task: task, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token)}, time.Now().UTC()))
+		Role: role, Generation: 1, Task: task, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token)}, time.Now().UTC()))
 	return task
 }
 
@@ -285,7 +285,7 @@ func TestACancelAfterASettlementWakeTellsTheRoleTheSettlement(t *testing.T) {
 		t.Fatalf("take the settlement's wake = %t, %v; want it taken", taken, err)
 	}
 	wake, err := record.NewOutboxRow(rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
-		Role: claim.RoleImplementer, Claim: rig.token, Generation: 1, Task: workflow.WakeTask(pods.WakeChecks, "head1 failed build", workflow.StoppedByRelease),
+		Role: claim.RoleImplementer, Generation: 1, Task: workflow.WakeTask(pods.WakeChecks, "head1 failed build", workflow.StoppedByRelease),
 		WakeKind: pods.WakeChecks, WakeDetail: "head1 failed build"}, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("encode the wake's start: %v", err)
@@ -353,7 +353,7 @@ func TestACancelWhileThePausedProjectTellsTheKeptWakeThatThePauseStoppedTheRole(
 	}
 	const detail = "head1 failed build"
 	wake, err := record.NewOutboxRow(rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
-		Role: claim.RoleImplementer, Claim: rig.token, Generation: 1, Task: workflow.WakeTask(pods.WakeChecks, detail, workflow.StoppedByRelease),
+		Role: claim.RoleImplementer, Generation: 1, Task: workflow.WakeTask(pods.WakeChecks, detail, workflow.StoppedByRelease),
 		WakeKind: pods.WakeChecks, WakeDetail: detail, Pause: pause}, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("encode the wake's start: %v", err)
@@ -412,7 +412,7 @@ func TestACancelAfterASettlementWakeKeepsACheckLookQueuedForTheRole(t *testing.T
 		t.Fatalf("take the settlement's wake = %t, %v; want it taken", taken, err)
 	}
 	enqueueOutbox(t, rig.pool, rig.issues, mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
-		Role: claim.RoleImplementer, Claim: rig.token, Generation: 1, Task: workflow.WakeTask(pods.WakeChecks, "head1 failed build", workflow.StoppedByRelease),
+		Role: claim.RoleImplementer, Generation: 1, Task: workflow.WakeTask(pods.WakeChecks, "head1 failed build", workflow.StoppedByRelease),
 		WakeKind: pods.WakeChecks, WakeDetail: "head1 failed build"}, time.Now().UTC()))
 	const lookTask = "Production check of LEGION-208: the look the merge's deploy woke."
 	opened := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)

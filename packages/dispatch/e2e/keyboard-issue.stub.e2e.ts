@@ -1,10 +1,11 @@
-/** The issue and project keyboard, in the rows that read only what the page draws: the roving
+/** @stack stub
+ *  The issue and project keyboard, in the rows that read only what the page draws: the roving
  *  the List does over its bands, what a collapsed band does to it, what `?` says is enabled
  *  where, and which scope the Board registers.
  *
  *  Each runs against a recording rather than against a harness
- *  (packages/dispatch/README.md, "The stubbed layer"). The rows that write a priority or a pin,
- *  and the ones that read the issue back to prove no write was made, stayed in
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows that write a priority
+ *  or a pin, and the ones that read the issue back to prove no write was made, stayed in
  *  `keyboard-issue.e2e.ts`.
  */
 import { expect, type Page } from "@playwright/test";

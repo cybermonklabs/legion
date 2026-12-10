@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -59,15 +57,10 @@ func roleMessageRows(t *testing.T, pool *store.Pool, issue string) []record.Outb
 // memoryGuardIssue in testing, and the claim token of that issue's tester.
 func boundMemoryGuardKills(t *testing.T) (*store.Pool, *memoryGuardKills, claim.Token) {
 	t.Helper()
-	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, record.Issue{Key: memoryGuardIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: memoryGuardIssue, Project: "LEGION", Title: memoryGuardIssue, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
-	}); err != nil {
-		t.Fatalf("record %s: %v", memoryGuardIssue, err)
-	}
+	putOutboxIssue(t, pool, records, record.Issue{Key: memoryGuardIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: memoryGuardIssue, Project: "LEGION", Title: memoryGuardIssue, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	kills := &memoryGuardKills{}
 	kills.bind(pool, []intake.Handler{engine})
@@ -257,7 +250,11 @@ func TestMemoryGuardAnUnboundHolderRefusesEveryKill(t *testing.T) {
 // different numbers in the two, Options.MemoryGuard carries issue_pods' settings, which an issue
 // pod's launchers are handed, and Options.ControllerMemoryGuard controller_pod's, which the
 // controller pod's launcher is handed, neither ever the other's; a kind turned off is none, and
-// leaves the other kind's settings as they were.
+// leaves the other kind's settings as they were. Options.IssuePodsActPercentSet carries whether
+// the file sets issue_pods' act share, by which the runtime settles the act share of an issue pod
+// launcher whose hello does not say that it acts again after a give-up, with either kind on or
+// off. At the defaults the issue pods' settings act at 75, with no act share set, and the
+// controller pod's at 85.
 func TestMemoryGuardEachPodKindsSettingsReachTheSandboxRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}
@@ -269,15 +266,21 @@ func TestMemoryGuardEachPodKindsSettingsReachTheSandboxRuntime(t *testing.T) {
 		g.Enabled = false
 		return g
 	}
+	defaults := func(act, wait int) *shimwire.LauncherMemoryGuard {
+		return &shimwire.LauncherMemoryGuard{ActPercent: act, FloorPercent: 10, WaitSeconds: wait, IntervalMilliseconds: 100}
+	}
 	for _, tc := range []struct {
 		name                      string
 		guard                     config.MemoryGuardConfig
 		wantIssue, wantController *shimwire.LauncherMemoryGuard
+		wantActSet                bool
 	}{
-		{"both on", config.MemoryGuardConfig{IssuePods: issue, ControllerPod: controller}, issueWire, controllerWire},
-		{"the issue pods' guard off", config.MemoryGuardConfig{IssuePods: off(issue), ControllerPod: controller}, nil, controllerWire},
-		{"the controller pod's guard off", config.MemoryGuardConfig{IssuePods: issue, ControllerPod: off(controller)}, issueWire, nil},
-		{"both off", config.MemoryGuardConfig{IssuePods: off(issue), ControllerPod: off(controller)}, nil, nil},
+		{"both on", config.MemoryGuardConfig{IssuePods: issue, ControllerPod: controller, IssuePodsActPercentSet: true}, issueWire, controllerWire, true},
+		{"both on with no act share set", config.MemoryGuardConfig{IssuePods: issue, ControllerPod: controller}, issueWire, controllerWire, false},
+		{"the issue pods' guard off", config.MemoryGuardConfig{IssuePods: off(issue), ControllerPod: controller, IssuePodsActPercentSet: true}, nil, controllerWire, true},
+		{"the controller pod's guard off", config.MemoryGuardConfig{IssuePods: issue, ControllerPod: off(controller), IssuePodsActPercentSet: true}, issueWire, nil, true},
+		{"both off", config.MemoryGuardConfig{IssuePods: off(issue), ControllerPod: off(controller), IssuePodsActPercentSet: true}, nil, nil, true},
+		{"the defaults", config.DefaultMemoryGuard(), defaults(75, 5), defaults(85, 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k := config.Kubernetes{
@@ -299,6 +302,9 @@ func TestMemoryGuardEachPodKindsSettingsReachTheSandboxRuntime(t *testing.T) {
 				if (member.got == nil) != (member.want == nil) || (member.got != nil && *member.got != *member.want) {
 					t.Errorf("Options.%s = %+v, want %+v", member.name, member.got, member.want)
 				}
+			}
+			if opts.IssuePodsActPercentSet != tc.wantActSet {
+				t.Errorf("Options.IssuePodsActPercentSet = %t, want %t", opts.IssuePodsActPercentSet, tc.wantActSet)
 			}
 		})
 	}

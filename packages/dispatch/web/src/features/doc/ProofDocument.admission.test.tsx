@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { deletePendingEdits, openPendingEdits } from "@legion/proof-editor/transport";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -21,7 +22,6 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { deletePendingEdits, openPendingEdits } from "./pending-edits";
 import { compiledSchemaCreatable } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -785,6 +785,45 @@ test("a reopened issue's document is admitted again and takes edits once that ad
     expect(connections).toHaveLength(1);
     expect(editors[0]?.destroyed).toBe(false);
   } finally {
+    view.unmount();
+  }
+});
+
+// An admission that arrives while `createEditor` is still building has no handle yet; once the
+// build resolves, the handle takes the access that admission decided.
+test("ProofDocument applies a read-only admission that arrives while the editor is building", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const buildStarted = Promise.withResolvers<void>();
+  const buildDone = Promise.withResolvers<void>();
+  let editorCreated: Promise<unknown> | undefined;
+  const innerCreateEditor = fake.runtime.createEditor;
+  fake.runtime.createEditor = (root, options) => {
+    const created = (async () => {
+      buildStarted.resolve();
+      await buildDone.promise;
+      return innerCreateEditor(root, options);
+    })();
+    editorCreated = created;
+    return created;
+  };
+  const { admit, connections, editors, status, sync, view } = renderProofDocument({ fake });
+
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    act(() => status("connected"));
+    act(() => admit(false));
+    await sync();
+    await buildStarted.promise;
+    act(() => admit(true));
+
+    await act(async () => {
+      buildDone.resolve();
+      await editorCreated;
+    });
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(editors[0]?.access).toBe("read");
+  } finally {
+    buildDone.resolve();
     view.unmount();
   }
 });

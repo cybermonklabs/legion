@@ -83,7 +83,11 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 			t.Fatalf("%s: %v", observed.Status, err)
 		}
 	}
-	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer, Task: "Continue. Phase: implementing.", Generation: 2}, time.Now())
+	// The two refused spawns filled the implementer's hour of failed launches. Generation 2 is the
+	// person's re-admission of the root, the todo at sequence 7, and its start of the implementer
+	// names it, which starts that hour over at once (record.SuperviseRequest.Readmission).
+	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer, Task: "Continue. Phase: implementing.", Generation: 2,
+		Readmission: &record.Readmission{Issue: root.Key, Seq: 7}}, time.Now())
 	start.ID = 9001
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start the implementer in generation 2: %v", err)
@@ -163,7 +167,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	// This test runs no admission pass of its own, so the slot is seeded here.
 	holdSlot(t, pool, issue.Key)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds // exactly what the daemon wires
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	planner, err := claim.NewToken("legion", issue.Key, claim.RolePlanner)
 	if err != nil {
 		t.Fatal(err)
@@ -313,7 +317,6 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 
 	// A person closes the issue: its tree lingers, and the close suspends the planner, keeping its
 	// session for a re-admission to resume.
-	storeSupervisedClaims(t, pool, sup, planner, implementer)
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "ev-done", intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.closed", Status: "done", Title: issue.Title, Rank: "U"}, engine); err != nil {
 		t.Fatalf("close the issue: %v", err)
 	}
@@ -382,7 +385,6 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 		return rows, attempts
 	}
 
-	storeSupervisedClaims(t, pool, sup, planner)
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "ev-done", intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.closed", Status: "done", Title: issue.Title, Rank: "U"}, engine); err != nil {
 		t.Fatalf("close the issue: %v", err)
 	}
@@ -411,12 +413,9 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 
 // The tester's own backward move while it is in a turn — running a tool, its phase not completed —
 // takes the phase back to implementing with nobody's completion. The implementer's start runs at
-// once, as at every phase change that starts a claim on the role it holds: it waits for no turn to
-// end, and hands the implementer the move's task while the tester is still working. (Only a start
-// that would give a claim another role or another agent waits for that claim's turn to end, the
-// outbox's prepareClaimForStep; each claim here is named for its role.) The tester's turn is its
-// own — nothing interrupts it and nothing stops it — and it keeps its launch, its session and its
-// capability.
+// once, as at every other phase change: it waits for no turn to end, and hands the implementer the
+// move's task while the tester is still working. The tester's turn is its own — nothing interrupts
+// it and nothing stops it — and it keeps its launch, its session and its capability.
 func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -434,7 +433,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 		t.Fatalf("seed the pull request: %v", err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	boot := func(role claim.Role, task string, p phase.Phase) (*supervise.Machine, *fake.Conn) {
 		t.Helper()
 		token, err := claim.NewToken("legion", issue.Key, role)
@@ -550,7 +549,7 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 		t.Fatal(err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	// The terminal hook carries the deployment's limits into the fact, as the boot's attach does
 	// (workflowRuntime.attach), so the notice below names each count against its own limit.
@@ -716,9 +715,7 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 		{"plan", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Summary: "plan", HandoffRecord: "plan-1", HandoffVersion: 1}},
 		{"implement", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Summary: "impl", Commit: "impl-1", HandoffRecord: "implement-1", HandoffVersion: 1}},
 	} {
-		if _, err := intake.ApplyFact(ctx, pool, "test", step.id, step.fact, engine, admission); err != nil {
-			t.Fatalf("apply %s: %v", step.id, err)
-		}
+		applyFact(t, pool, "test", step.id, step.fact, engine, admission)
 	}
 	var current phase.Phase
 	var generation uint64
@@ -754,9 +751,6 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 	// that no slot can reach and take the whole tree out of it, which is not what this test moves.
 	openTree(t, pool, "LEGION", "LEGION-208")
 	holdSlot(t, pool, "LEGION-208", "LEGION-209")
-	// The child ran each role, so the daemon's store holds a claim of each, which the leave reads
-	// (record.Store.IssueClaims) to write one suspend for each.
-	storeRoleClaims(t, pool, "LEGION-208", "LEGION-209")
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "acme/widgets", Number: 90, Branch: "legion/LEGION-209", HeadSHA: "sha",
 			HeadUpdatedAt: time.Now(), Failing: []string{}, CheckRuns: []record.AttemptRun{}})
@@ -774,7 +768,7 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 		t.Fatal(err)
 	}
 	if suspends != len(claim.Roles) {
-		t.Fatalf("suspend rows for the backlogged child = %d, want one per stored claim, a claim of each role (%d)", suspends, len(claim.Roles))
+		t.Fatalf("suspend rows for the backlogged child = %d, want one per role (%d)", suspends, len(claim.Roles))
 	}
 	if _, err := pool.Exec(ctx, "delete from outbox"); err != nil {
 		t.Fatal(err)
@@ -799,11 +793,12 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
 			t.Fatal(err)
 		}
+		row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
 		statusRows = append(statusRows, row)
 	}
 	rows.Close()
 	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-209", Status: "backlog"}}
-	runner := &outbox{dispatch: client}
+	runner := &outbox{pool: pool, records: records, dispatch: client}
 	for _, row := range statusRows {
 		if err := runner.execute(ctx, row); err != nil {
 			t.Fatal(err)
@@ -840,7 +835,7 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		t.Fatal(err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds // exactly what the daemon wires
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	clock := time.Now()
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	runner := &outbox{
@@ -1069,7 +1064,6 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 		return machine
 	}
 	rootWorker, childWorker := ready(root.Key), ready(child.Key)
-	storeSupervisedClaims(t, pool, sup, rootWorker.Claim().Token, childWorker.Claim().Token)
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), project: "legion", log: quietLogger(), now: time.Now,
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "backlog"}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}}
@@ -1198,7 +1192,7 @@ func TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask(t *testing.T) {
 
 // An operator's suspension keeps the claim's queued phase task, and a re-admission can restart
 // the issue in the phase it stood in. The operator's resume then must not send the run that is
-// over's task into the new run: it is dropped (phaseHolds compares the run), and the new run's
+// over's task into the new run: it is dropped (stepStands compares the run), and the new run's
 // start gives the worker its own task.
 func TestAnOperatorResumeAfterAReadmissionDropsTheOldRunsTask(t *testing.T) {
 	t.Parallel()
@@ -1208,7 +1202,7 @@ func TestAnOperatorResumeAfterAReadmissionDropsTheOldRunsTask(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
 	putOutboxIssue(t, pool, records, issue)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds // exactly what the daemon wires
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands // exactly what the daemon wires
 	tester := launchedClaim(t, sup, issue.Tree, issue.Key, claim.RoleTester)
 	machine, _ := sup.Machine(tester)
 

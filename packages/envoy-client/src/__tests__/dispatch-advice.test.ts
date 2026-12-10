@@ -26,7 +26,7 @@ const config = {
   error: null,
 };
 const issueSuffix =
-  "(not subscribed to DSP-42; envoy_subscribe notifications.dispatch.issue.DSP-42.> for every event on it)";
+  "(not subscribed to DSP-42; envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.> for every event on it)";
 
 function response(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -673,7 +673,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).toBe(
       `Replied on ask ${ownAsk} (comment comment-1; ask now waiting on human). ` +
         "You follow this ask: its answer and replies reach you directly. " +
-        "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP-42.>"
+        "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>"
     );
     expect(result.details.advice).toEqual(rawAdvice);
   });
@@ -739,7 +739,7 @@ describe("Dispatch write advice", () => {
       "Asked ask-new on DSP-42 (urgency med): What should we do?\n" +
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'What should'\n" +
         "You follow this ask: its answer and replies reach you directly. " +
-        "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP-42.>",
+        "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>",
       { issue: "DSP-42", ask: "ask-new", follows: { ask: "ask-new" } },
     ],
     [
@@ -771,7 +771,7 @@ const createdLine = `Created DSP-42: Created issue → http://dispatch.test/issu
 const askedLine = "Asked ask-new on DSP-42 (urgency med): Should the billing service retry?";
 const followsLine =
   "You follow this ask: its answer and replies reach you directly. " +
-  "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP-42.>";
+  "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>";
 
 function issueItem(key: string, title: string, status = "backlog"): WriteSuggestion {
   return {
@@ -802,16 +802,17 @@ function otherProjectAsk(
   project: string,
   answer: string
 ): WriteSuggestion {
+  const ask = {
+    state: "answered" as const,
+    answer: { user: "sami", selected: [], text: answer, at: "2026-09-12T13:20:00Z" },
+  };
   return {
     kind: "ask",
     owner: { kind: "issue", key, title: "Webhook retries", status: "done", project },
     id,
     snippet: "Should webhook deliveries back off?",
     href: `/issues/${key}#ask-${id}`,
-    ask: {
-      state: "answered",
-      answer: { user: "sami", selected: [], text: answer, at: "2026-09-12T13:20:00Z" },
-    },
+    ask,
   };
 }
 
@@ -1048,13 +1049,7 @@ describe("the related-item check", () => {
           state: "answered",
           answer: answer(["Exponential", "Capped"], "Back off.\nCap at an hour."),
         }),
-        askItem("DSP-3", "a3", { state: "answered", answer: answer([], "Never retry.") }),
         askItem("DSP-4", "a4", { state: "resolved", resolution }),
-        askItem("DSP-5", "a5", {
-          state: "resolved",
-          resolution: { ...resolution, kind: "resolved" },
-          answer: answer(["Linear"], null),
-        }),
         askItem("DSP-6", "a6"),
       ],
     });
@@ -1066,21 +1061,11 @@ describe("the related-item check", () => {
         "- DSP-1 [in_progress] Billing retries → http://dispatch.test/issues/DSP-1#ask-a1",
         "  Open: no answer yet.",
         "- DSP-2 [in_progress] Billing retries → http://dispatch.test/issues/DSP-2#ask-a2",
-        "  Answered by alice at 2026-09-12T13:20:00Z · options chosen: Exponential, Capped",
-        "  Answer text: Back off.",
-        "    Cap at an hour.",
-        "- DSP-3 [in_progress] Billing retries → http://dispatch.test/issues/DSP-3#ask-a3",
-        "  Answered by alice at 2026-09-12T13:20:00Z · options chosen: none",
-        "  Answer text: Never retry.",
+        "  Answered. Open the link to read the answer.",
         "- DSP-4 [in_progress] Billing retries → http://dispatch.test/issues/DSP-4#ask-a4",
-        "  Closed with no answer: retracted by user bob at 2026-09-13T08:00:00Z: Superseded.",
-        "- DSP-5 [in_progress] Billing retries → http://dispatch.test/issues/DSP-5#ask-a5",
-        "  Closed after an answer: resolved by user bob at 2026-09-13T08:00:00Z: Superseded.",
-        "  Last answer by alice at 2026-09-12T13:20:00Z · options chosen: Linear",
-        "  Answer text: none",
-        // An older server sends no state, and the item says so, as a search hit does.
+        "  Closed. Open the link to read the ask.",
         "- DSP-6 [in_progress] Billing retries → http://dispatch.test/issues/DSP-6#ask-a6",
-        "  Answer state not reported by this Dispatch; open the link to read the ask.",
+        "  Answer state not reported. Open the link to read the ask.",
       ].join("\n")
     );
   });
@@ -1270,7 +1255,7 @@ describe("dispatch_ask's standing review", () => {
     );
   });
 
-  test("a carried review names the version its carry reason gives, the carry's own time, and no reason", async () => {
+  test("a carried review names the version Dispatch recorded on the carry (its carries_version), the carry's own time, and no reason", async () => {
     const result = await askWithReview({
       by: "alice",
       at: "2026-09-14T09:05:00Z",
@@ -1279,8 +1264,9 @@ describe("dispatch_ask's standing review", () => {
       // The stored reason is Dispatch's carry sentence, which the line never prints.
       reason:
         "Carried forward from the approval of version 5: the answer to a decision block was the whole change since it.",
-      // The version the carry names is what says the review is one, with no second field to
-      // disagree with it.
+      // The line names `carried_from_version`, the version Dispatch recorded on the carry (the
+      // person's approval), whatever version the stored reason names. Only a carried review has
+      // the field, so it is what says the review is one.
       carried_from_version: 5,
     });
     const lines = result.text.split("\n");
@@ -1328,7 +1314,7 @@ describe("dispatch_ask's standing review", () => {
   });
 });
 
-describe("dispatch_doc_edit's decision block checks", () => {
+describe("dispatch_doc_edit's ask block checks", () => {
   const askBlock =
     ':::ask{urgency="med"}\nShould webhook deliveries back off exponentially?\n:::\n';
   const editArgs = {
@@ -1361,7 +1347,7 @@ describe("dispatch_doc_edit's decision block checks", () => {
             suggestions: {
               outcome: "not_made",
               related: [],
-              missing: "more than five new decision blocks in one edit",
+              missing: "more than five new ask blocks in one edit",
             },
           },
         ],
@@ -1371,11 +1357,11 @@ describe("dispatch_doc_edit's decision block checks", () => {
     expect(result.text).toBe(
       [
         appliedLine,
-        "Decision block ask-block-1:",
+        "Ask block ask-block-1:",
         "Related items (searched by keywords only: meaning search is off on this server):",
         "- DSP-7 [backlog] Webhook retries → http://dispatch.test/issues/DSP-7",
-        "Decision block ask-block-2:",
-        "No related-item check was made: more than five new decision blocks in one edit. Search before you rely on this being new: dispatch search --project DSP --query 'Which queue holds'",
+        "Ask block ask-block-2:",
+        "No related-item check was made: more than five new ask blocks in one edit. Search before you rely on this being new: dispatch search --project DSP --query 'Which queue holds'",
         "Document token: sha256:edited",
       ].join("\n")
     );
@@ -1391,7 +1377,7 @@ describe("dispatch_doc_edit's decision block checks", () => {
     expect(result.text).toBe(
       [
         appliedLine,
-        "1 new decision block:",
+        "1 new ask block:",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Should webhook deliveries'",
         "Document token: sha256:edited",
       ].join("\n")
@@ -1422,7 +1408,7 @@ describe("dispatch_doc_edit's decision block checks", () => {
     expect(result.text).toBe(
       [
         appliedLine,
-        "1 new decision block:",
+        "1 new ask block:",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Should webhook deliveries'",
         "Document token: sha256:edited",
       ].join("\n")
@@ -1444,7 +1430,7 @@ describe("dispatch_doc_edit's decision block checks", () => {
 // version, so the line is about that one write: what it stored, whose approval it staled, how that
 // approval comes back, and what the reader does next. The negative is the ordinary case - a write
 // on a document nobody approved, one whose approval was already stale, and one whose version
-// carried that approval forward (an answer to a decision block, or text the approved version held
+// carried that approval forward (an answer to an ask block, or text the approved version held
 // exactly, an undo among them) all arrive here with the field absent, and print nothing.
 //
 // The gate clause between the two is printed from `design_gates` alone, the issues whose design
@@ -1452,7 +1438,7 @@ describe("dispatch_doc_edit's decision block checks", () => {
 // a list that did not read as one all print the line without it.
 describe("a document write that superseded a person's approval", () => {
   const stored =
-    "Stored version 15, superseding version 14, which alice approved. That approval is stale until someone approves version 15 or a later write stores the text of version 14 again exactly, with no decision block in it decided since.";
+    "Stored version 15, superseding version 14, which alice approved. That approval is stale until someone approves version 15 or a later write stores the text of version 14 again exactly, with no ask block in it decided since.";
   const nextStep =
     "Meant to change the approved design? Request approval with `dispatch request-approval`. Meant a correction beside it? Tell the issue's architect, and keep the next one in a comment or in the plan.";
   const supersededLine = `${stored} ${nextStep}`;
@@ -2146,8 +2132,7 @@ describe("dispatch_related", () => {
         "- DSP-7 [backlog] Webhook retries → http://dispatch.test/issues/DSP-7",
         "Answered questions in other projects:",
         "- OPS: OPS-9 [done] Webhook retries → http://dispatch.test/issues/OPS-9#ask-a9",
-        "  Answered by sami at 2026-09-12T13:20:00Z · options chosen: none",
-        "  Answer text: Back off exponentially.",
+        "  Answered. Open the link to read the answer.",
       ].join("\n")
     );
   });
@@ -2155,7 +2140,7 @@ describe("dispatch_related", () => {
 
 // The check of a write that is a question offers the answered questions of other projects. They
 // print under a heading of their own, after every item of the asking project, so the reader sees
-// which project each one is in and what was answered there.
+// which project each one is in and can open the original ask.
 describe("the answered questions of other projects", () => {
   const question = { issue: "DSP-42", question: "Should the billing service retry?" };
   const ownItem = issueItem("DSP-9", "Billing retries", "in_progress");
@@ -2165,8 +2150,7 @@ describe("the answered questions of other projects", () => {
   ];
   const opsLines = [
     "- OPS: OPS-9 [done] Webhook retries → http://dispatch.test/issues/OPS-9#ask-a9",
-    "  Answered by sami at 2026-09-12T13:20:00Z · options chosen: none",
-    "  Answer text: Back off exponentially.",
+    "  Answered. Open the link to read the answer.",
   ];
   const opsItem = otherProjectAsk("OPS-9", "a9", "OPS", "Back off exponentially.");
 
@@ -2194,8 +2178,7 @@ describe("the answered questions of other projects", () => {
         "Answered questions in other projects:",
         ...opsLines,
         "- WEB: WEB-3 [done] Webhook retries → http://dispatch.test/issues/WEB-3#ask-a3",
-        "  Answered by sami at 2026-09-12T13:20:00Z · options chosen: none",
-        "  Answer text: Retry twice, then stop.",
+        "  Answered. Open the link to read the answer.",
         followsLine,
       ].join("\n")
     );
@@ -2215,15 +2198,7 @@ describe("the answered questions of other projects", () => {
       id: "a7",
       snippet: "Should webhook deliveries back off?",
       href: "/projects/OPS/documents/delivery-runbook?ask=a7",
-      ask: {
-        state: "answered",
-        answer: {
-          user: "sami",
-          selected: [],
-          text: "Back off exponentially.",
-          at: "2026-09-12T13:20:00Z",
-        },
-      },
+      ask: { state: "answered" },
     };
     const result = await executeWrite(
       "dispatch_ask",
@@ -2244,8 +2219,7 @@ describe("the answered questions of other projects", () => {
         ...ownLines,
         "Answered questions in other projects:",
         "- Delivery runbook (OPS/delivery-runbook) → http://dispatch.test/projects/OPS/documents/delivery-runbook?ask=a7",
-        "  Answered by sami at 2026-09-12T13:20:00Z · options chosen: none",
-        "  Answer text: Back off exponentially.",
+        "  Answered. Open the link to read the answer.",
         followsLine,
       ].join("\n")
     );
@@ -2285,7 +2259,7 @@ describe("the answered questions of other projects", () => {
     expect(result.text).toBe(
       [
         `Applied 1 ops (no new version) ${issueSuffix}`,
-        "Decision block ask-block-1:",
+        "Ask block ask-block-1:",
         "Related items (searched by meaning and keywords):",
         "- DSP-7 [backlog] Webhook retries → http://dispatch.test/issues/DSP-7",
         "Answered questions in other projects:",

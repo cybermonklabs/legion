@@ -16,12 +16,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -68,6 +71,11 @@ const (
 	// It is a jj query that moves none of the work, so the answer is small and crosses on one line.
 	TypeWorkspaceWork       = "workspace-work"
 	TypeWorkspaceWorkResult = "workspace-work-result"
+	// The start of a next change's working copy: the daemon asking a role's shim to start its
+	// workspace's working copy at the issue's branch, and the shim's answer. Its answer is one short
+	// line. The daemon sends it through runtime.Runtime.StartAtBranch.
+	TypeStartAtBranch       = "start-at-branch"
+	TypeStartAtBranchResult = "start-at-branch-result"
 	// The launcher's memory guard reports each process it ended, unasked, so the daemon can tell
 	// that process's role why it is gone (INFRA-3557). The settings the guard runs by travel the
 	// other way, on the launcher_hello_ack (LauncherMemoryGuard).
@@ -82,11 +90,6 @@ const (
 	// launcher answering each slice, the last with the outcome of its install.
 	TypeLauncherLeakCheck       = "launcher_leak_check"
 	TypeLauncherLeakCheckResult = "launcher_leak_check_result"
-	// The daemon asking a slot's launcher whether the slot's gh files hold a credential now, before
-	// it tells the slot's agent a step whose App those files must hold, and the launcher's answer,
-	// made at once from one read of the file.
-	TypeLauncherCredentialCheck       = "launcher_credential_check"
-	TypeLauncherCredentialCheckResult = "launcher_credential_check_result"
 )
 
 // SyntheticModel is the model Claude Code names on a message no model wrote, such as its own answer
@@ -215,19 +218,25 @@ type LauncherHello struct {
 	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
 	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
 	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
-	// CredentialWait says this launcher starts a child only once its slot's gh files hold the
+	// CredentialWait says this launcher starts a child only once its role's gh files hold the
 	// credential its start names (LauncherStart.GitHubCredential). A launcher of an image before
 	// that wait sends no member.
 	CredentialWait bool `json:"credentialWait,omitempty"`
-	// CredentialCheck says this launcher answers a launcher_credential_check
-	// (LauncherCredentialCheck). A launcher of an image before that frame sends no member, and the
-	// daemon sends it no check: it would end its connection on a command it does not know.
+	// CredentialCheck says this launcher answers LauncherCredentialCheck: one bounded read of a
+	// hosts.yml in its slot's gh directory, whose token it compares with the check's digest. A
+	// launcher of an image before that check sends no member.
 	CredentialCheck bool `json:"credentialCheck,omitempty"`
+	// ActsAfterGiveUp says this launcher's guard, in an issue pod, acts again at each further rise
+	// of 1% of the limit after it gave a rise up. A launcher of an image before those steps sends
+	// no member, and the daemon sends it an issue pod's act share for a guard that reads nothing
+	// after a give-up (MemoryGuardIssueEarlierActDefault) where the deployment sets none.
+	ActsAfterGiveUp bool `json:"actsAfterGiveUp,omitempty"`
 }
 
 // LauncherHelloAck admits a launcher to receive child process commands, and hands it the
 // settings its memory guard and its cache trimmer run by, when this daemon has any to hand it,
-// and whether this daemon knows a kill report the pod's own kernel made.
+// whether this daemon knows a kill report the pod's own kernel made, and whether it knows the
+// guard's report of a role's own agent.
 type LauncherHelloAck struct {
 	// MemoryGuard is absent rather than zero when no settings are sent, and that absence is what
 	// turns the guard off: a daemon built before the guard and a deployment that turned it off
@@ -255,6 +264,18 @@ type LauncherHelloAck struct {
 	// ignores it and sends its guard's reports where MemoryGuard came. It is left out when false,
 	// so an acknowledgement without it is the bytes an older daemon writes.
 	KernelKills bool `json:"kernelKills,omitempty"`
+	// AgentKills says the daemon reads a launcher_memory_kill whose cause is
+	// MemoryKillCauseGuardAgent, the memory guard's end of a role's own agent, and tells that role
+	// why its agent stopped. The daemon sets it on every issue pod launcher's acknowledgement and
+	// on no controller pod's, whose guard ends no agent; a microVM pod's launcher runs no guard and
+	// ignores it. A gVisor issue pod's guard ends a role's agent only where that role's own newest
+	// acknowledgement carried it, and its launcher sends such a report only on a connection whose
+	// own acknowledgement carried it, so a daemon built before it, which sends no member and whose
+	// LauncherMemoryKill.Validate refuses the cause, is sent none and its roles lose no agent. It is
+	// left out when false, so an acknowledgement without it is the bytes an older daemon writes,
+	// and a launcher built before it ignores the member, since Decode refuses no member it does not
+	// know.
+	AgentKills bool `json:"agentKills,omitempty"`
 }
 
 // LauncherMemoryGuard is what a launcher's memory guard runs by: it reads the pod's anonymous
@@ -293,8 +314,15 @@ type LauncherMemoryGuard struct {
 // both. The act share's default is the one a measurement may move. Every minimum is above zero
 // because a guard cannot be armed with a zero interval or wait.
 //
+// MemoryGuardIssueActDefault is an issue pod's act share, 75: the highest share below every kill
+// point read in INFRA's issue pods, five of which bound the kill point from below at 85.24% to
+// 89.65% of the limit, while two pods lived on with AnonPages at 75% or more; its band starts at
+// 65% and its urgent share is 87.5%. MemoryGuardControllerActDefault is the controller pod's, 85:
+// its guard's two starts (memoryguard.ControllerDefaults, memoryguard.ControllerRolesDirStart) and
+// the daemon's default for `runtime.kubernetes.memory_guard.controller_pod`.
+//
 // MemoryGuardControllerWaitDefault is the controller pod's wait after a kill in place of
-// MemoryGuardWaitDefault, an issue pod's (INFRA-3531, R4): its guard's start
+// MemoryGuardWaitDefault, an issue pod's (INFRA-3531, R4): its single-role guard's start
 // (memoryguard.ControllerDefaults) and the daemon's default for
 // `runtime.kubernetes.memory_guard.controller_pod`. It is below the 3.4 seconds this issue's tester
 // measured from a kill that freed nothing to the host's kill of a 4 GiB pod, so the controller's
@@ -308,6 +336,13 @@ type LauncherMemoryGuard struct {
 // would be 97.5%, at or above that kill point. Both kinds run the guard's one core, so both take
 // the same bound. The wire keeps MemoryGuardActMax, and Validate with it, so a launcher of this
 // release still takes the settings a daemon of an earlier release sends, which may name 91 to 95.
+//
+// MemoryGuardIssueEarlierActDefault is the act share the daemon sends, where the deployment sets
+// no `issue_pods.act_percent`, to an issue pod launcher whose hello does not say that its guard
+// acts again after a give-up (LauncherHello.ActsAfterGiveUp): such a guard reads nothing from a
+// give-up until the reading falls below the mark, and few busy pods rest above 85% of the limit,
+// where many rest above 75%. It is no launcher's start and no key of its own: a deployment that
+// sets the share sends that value to every issue pod launcher.
 const (
 	MemoryGuardActMin      = 50
 	MemoryGuardActMax      = 95
@@ -318,13 +353,16 @@ const (
 	MemoryGuardIntervalMin = 50
 	MemoryGuardIntervalMax = 5000
 
-	MemoryGuardActDefault      = 85
+	MemoryGuardIssueActDefault = 75
 	MemoryGuardFloorDefault    = 10
 	MemoryGuardWaitDefault     = 5
 	MemoryGuardIntervalDefault = 100
 
+	MemoryGuardControllerActDefault  = 85
 	MemoryGuardControllerWaitDefault = 1
 	MemoryGuardConfigActMax          = 90
+
+	MemoryGuardIssueEarlierActDefault = 85
 )
 
 // LauncherMemoryKill is one process of a role that was stopped because the pod was out of memory:
@@ -343,11 +381,13 @@ const (
 // (/proc/meminfo's AnonPages) when it acted, CounterBytes the cgroup's memory counter then, and
 // LimitBytes the container's memory limit.
 //
-// Cause is MemoryKillCauseGuard, empty, for the guard's own kill, the only kill a launcher that
-// predates the member reports, and MemoryKillCauseKernel or MemoryKillCauseKernelProtected for a
-// process the pod's kernel stopped, which the launcher's watch of that kernel reports with an
-// identifier and a count of its own in Guard and Sequence. It is left out when empty, so the
-// guard's report is the bytes it was before the member existed; Validate refuses any other value.
+// Cause is MemoryKillCauseGuard, empty, for the guard's own kill of a process it may end, the only
+// kill a launcher that predates the member reports; MemoryKillCauseGuardAgent for a role's own
+// agent that the guard ended where it would otherwise give a rise up; and MemoryKillCauseKernel or
+// MemoryKillCauseKernelProtected for a process the pod's kernel stopped, which the launcher's watch
+// of that kernel reports with an identifier and a count of its own in Guard and Sequence. It is
+// left out when empty, so the guard's report is the bytes it was before the member existed;
+// Validate refuses any other value.
 type LauncherMemoryKill struct {
 	Guard        string          `json:"guard"`
 	Sequence     uint64          `json:"sequence"`
@@ -362,9 +402,17 @@ type LauncherMemoryKill struct {
 }
 
 // MemoryKillCause is what stopped the process a launcher_memory_kill names, which chooses the
-// note its role is told. It is one kind with three values, since a kill has exactly one of them,
+// note its role is told. It is one kind with four values, since a kill has exactly one of them,
 // and its empty value, MemoryKillCauseGuard, is the guard's own kill, which every launcher built
 // before the member reports.
+//
+// MemoryKillCauseGuardAgent is a role's own agent, the Oh My Pi process its shim started, that a
+// gVisor issue pod's memory guard ended: where it would otherwise give a rise up, the agent that
+// grew the most, by the floor or more, since the first scan of the pod's stay near its limit. Its
+// end ends the role's turn, so the role is told why and the daemon starts the same session again.
+// A launcher sends it only on a connection whose acknowledgement carried
+// LauncherHelloAck.AgentKills, and its guard ends a role's agent only where that role's own newest
+// acknowledgement carried it.
 //
 // MemoryKillCauseKernel and MemoryKillCauseKernelProtected are a process the pod's own kernel
 // stopped because the pod ran out of memory: in a microVM pod, whose kernel is the pod's alone and
@@ -377,6 +425,7 @@ type MemoryKillCause string
 
 const (
 	MemoryKillCauseGuard           MemoryKillCause = ""
+	MemoryKillCauseGuardAgent      MemoryKillCause = "guard-agent"
 	MemoryKillCauseKernel          MemoryKillCause = "kernel"
 	MemoryKillCauseKernelProtected MemoryKillCause = "kernel-protected"
 )
@@ -647,10 +696,9 @@ type LauncherState struct {
 // the generation's credentials, the boot token among them: the launcher writes each, owner-only
 // and exclusively, into a fresh directory for this generation in its own memory-backed storage
 // before the child starts, and removes the directory when the child ends — so these credentials
-// never wait on the kubelet to propagate a Secret. Only the slot's gh files do: a start into a pod
-// the daemon kept names in GitHubCredential what they must hold, and the launcher starts the child
-// only once they hold it. Argv and Env name those files by path; no credential is ever in Argv,
-// Env, or an error.
+// never wait on the kubelet to propagate a Secret. Only the role's gh files can: a start that
+// names in GitHubCredential what they must hold starts its child only once they hold it. Argv and
+// Env name those files by path; no credential is ever in Argv, Env, or an error.
 //
 // ResumeFile is the session file the child resumes. ResumeSession is the id of a session the
 // child resumes where the daemon knows no file of it: the launcher looks the id up in the session
@@ -666,28 +714,29 @@ type LauncherStart struct {
 	Files         map[string]string `json:"files,omitempty"`
 	ResumeFile    string            `json:"resumeFile,omitempty"`
 	ResumeSession string            `json:"resumeSession,omitempty"`
-	// AgentExecutable is the agent's executable as /proc/<pid>/exe reads it once any start
-	// wrapper has exec'd it: an absolute path, such as the image's /opt/omp/bin/omp. Argv cannot
+	// AgentExecutable is the absolute path of the agent's command, such as the image's
+	// /opt/omp/bin/omp. The launcher resolves it to the executable the process runs. Argv cannot
 	// say it, because a deployment's setup wraps the agent in `/bin/sh -c <script> legion-start`.
 	// The daemon fills it for an Oh My Pi launch, and a launcher with a session writer token
 	// knows the agent's process by it (internal/launcher's sessionPeer). It is empty for a
 	// Claude Code launch, whose agent writes no session itself.
 	AgentExecutable string `json:"agentExecutable,omitempty"`
-	// GitHubCredential is what the slot's gh files must hold before the child starts, set by a
-	// launch into a pod it keeps, which wrote the slot's credential just before: the kubelet then
-	// projects the slot's Secret anew within its sync period, and a child started before that
-	// would act as the App the files held. Absent for a launch that built its pod, whose Secret was
-	// written before the pod started.
+	// GitHubCredential is what the slot's gh files must hold before the child starts.
+	// For a kept pod, the daemon writes the slot's credential and sets this field only
+	// if the launcher's hello advertised CredentialWait. The kubelet then projects the
+	// slot's Secret anew within its sync period. A new pod's Secret was written before
+	// the pod started, so its start omits this field and the child starts without a wait.
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
 }
 
-// LauncherGitHubCredential names the credential a start's slot gh files must hold: HostsFile is
-// the default owner's hosts.yml, relative to the slot's gh directory, and TokenDigest the hex
-// SHA-256 of the token the daemon wrote into it. WaitMs bounds the launcher's wait for the files
-// to hold it, counted from the moment the start reaches the launcher: the daemon sets it to what
-// remains of its own wait on the start before the stop grace (runtime/sandbox's relaunch), so the
-// launcher answers its refusal before the daemon gives up on the start. Validate refuses a
-// credential with no bound.
+// LauncherGitHubCredential names the credential the gh files of a start's role must hold:
+// HostsFile is the default owner's hosts.yml, relative to the role's gh directory, with `/`
+// between its elements, and TokenDigest the hex SHA-256 of the token the sender wrote into it,
+// which the sender names with GitHubTokenDigest. WaitMs bounds the launcher's wait for the files to
+// hold it, counted from the moment the launcher reads the start: the sender must set it to end
+// before its own wait on the start does (for the daemon, what remains of that wait before the stop
+// grace), so the launcher answers its refusal while the sender still waits. Validate refuses a
+// credential with no bound, and one whose HostsFile is no hosts.yml under the role's gh directory.
 type LauncherGitHubCredential struct {
 	HostsFile   string `json:"hostsFile"`
 	TokenDigest string `json:"tokenDigest"`
@@ -758,25 +807,6 @@ type LauncherStop struct {
 
 // LauncherStopResult is the launcher's answer to LauncherStop.
 type LauncherStopResult struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
-}
-
-// LauncherCredentialCheck asks the launcher whether its slot's gh files hold a credential now:
-// HostsFile is the default owner's hosts.yml, relative to the slot's gh directory, and TokenDigest
-// the hex SHA-256 of the token it must hold, as a start names them (LauncherGitHubCredential). The
-// launcher answers at once from one read of the file and never waits for it.
-type LauncherCredentialCheck struct {
-	ID          string `json:"id"`
-	HostsFile   string `json:"hostsFile"`
-	TokenDigest string `json:"tokenDigest"`
-}
-
-// LauncherCredentialCheckResult is the launcher's answer to LauncherCredentialCheck: OK where the
-// file holds a token of that digest, false where it holds another or none yet. Error is a check
-// the launcher could not make at all, such as a file outside the slot's gh directory.
-type LauncherCredentialCheckResult struct {
 	ID    string `json:"id"`
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
@@ -910,7 +940,7 @@ type PromptResult struct {
 // read, and internal/stream carries Retryable, HTTPStatus, Provider, Model and Code onto its own
 // PromptResult event. The daemon distinguishes failures by Code, not Message:
 // CodeSessionBusy is the agent's busy answer, and supervise's providerErrored decides on
-// HTTPStatus and Code: a `cyber_policy` failure holds the issue whatever its status, and a
+// HTTPStatus and Code: a `cyber_policy` failure clears whatever its status, and a
 // `cost_cap` one is named as the cause. Every member is modelled, read or not, so the frame
 // survives this package whole, the way every other frame does. A decode that kept only what
 // today's reader wants would quietly drop the class, the provider, the model and the status
@@ -970,13 +1000,18 @@ type ToolExecutionEnd struct {
 // when the shim's grace runs out. The shim acts on it and never forwards it.
 type Shutdown struct{}
 
-// AdoptWorkingCopy asks the shim to run the working-copy adoption in its own workspace under the
-// given jj identity. The daemon names the identity and the budget, never a command or a path.
+// AdoptWorkingCopy asks the shim to run the working-copy adoption under the given jj identity, in
+// the working copy of the task whose branch Branch is. The daemon names the identity, the branch
+// and the budget, never a command or a path: the shim derives the working copy's directory from
+// its own workspace and the branch. Branch "" is the issue's own working copy, the shim's own
+// workspace, and is left off the wire, so a shim built before the key reads such a frame as it
+// always has.
 type AdoptWorkingCopy struct {
 	ID        string `json:"id"`
 	JJUser    string `json:"jjUser"`
 	JJEmail   string `json:"jjEmail"`
 	TimeoutMs int    `json:"timeoutMs"`
+	Branch    string `json:"branch,omitempty"`
 }
 
 // AdoptWorkingCopyResult answers AdoptWorkingCopy (worker-shim.ts:332-341).
@@ -988,17 +1023,36 @@ type AdoptWorkingCopyResult struct {
 
 // WorkspaceWork asks the shim whether the workspace it runs in holds work that no branch or tag
 // on origin holds: a read, which moves no bytes of the work and writes only jj's snapshot of the
-// working copy. The daemon names the issue whose workspace it asks about and the budget, never a
-// command or a path: the shim reads the one workspace its environment names, which is that
-// issue's, with the jj it already works with. The daemon sends the same frame to an issue pod's
-// launcher whose hello said readsWorkspace (LauncherHello.ReadsWorkspace), where no role process
-// runs to read through, and that launcher answers WorkspaceWorkResult on its own connection with
-// the same count (internal/launcher's readWorkspace, workspace.ReadWork).
+// working copy. The daemon names the issue whose workspace it asks about, the budget and the final
+// heads of the issue's merged pull requests, never a command or a path: the shim reads the one
+// workspace its environment names, which is that issue's, with the jj it already works with. The
+// daemon sends the same frame to an issue pod's launcher whose hello said readsWorkspace
+// (LauncherHello.ReadsWorkspace), where no role process runs to read through, and that launcher
+// answers WorkspaceWorkResult on its own connection with the same count (internal/launcher's
+// readWorkspace, workspace.ReadWork).
 type WorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
 	TimeoutMs int    `json:"timeoutMs"`
+	// AllHeads asks for the read of a disk a project's pause holds unused (workspace.ReadAllWork,
+	// which says what it counts) in place of the ordinary one. Only a pod's launcher makes this
+	// read, and its result affirms it (WorkspaceWorkResult.AllHeads).
+	AllHeads bool `json:"allHeads,omitempty"`
+	// MergedHeads are the final heads of the issue's merged pull requests, which the read, the
+	// ordinary one and the all-head one alike, leaves out with their ancestors (workspace.ReadWork,
+	// workspace.ReadAllWork): a squash merge leaves a pull request's final head on no branch of
+	// origin once GitHub deletes the branch, while the pod's clone keeps it visible, and a working
+	// copy left on it would otherwise read as work origin does not hold and keep the pod for ever.
+	// Each is a commit id, at most MaxWorkspaceWorkMergedHeads of them. A frame with none leaves
+	// the field off the wire, and a shim or launcher built before the field ignores it, as JSON
+	// decoding ignores a member it does not know.
+	MergedHeads []string `json:"mergedHeads,omitempty"`
 }
+
+// MaxWorkspaceWorkMergedHeads is the most merged heads one WorkspaceWork carries. A hundred merged
+// pull requests are more than one issue's tree merges, and a hundred ids, about 4 KiB, keep the
+// request one line far inside MaxFrameBytes and the launcher's read's command line short.
+const MaxWorkspaceWorkMergedHeads = 100
 
 // MaxWorkspaceWorkCommits is the most work commits one WorkspaceWorkResult lists. Twenty ids are
 // enough for a person to find the work, and they keep the answer one short line whatever the
@@ -1007,16 +1061,55 @@ const MaxWorkspaceWorkCommits = 20
 
 // WorkspaceWorkResult answers WorkspaceWork: the commit the working copy sits on (Head), whether
 // that commit holds a change (Changed), the first MaxWorkspaceWorkCommits work commits and how
-// many there are in all (Count). It always fits one line, so it crosses the shim's lane with no
+// many there are in all (Count). AllHeads says the read was the all-head read WorkspaceWork.AllHeads
+// asked for, and is set only on a read that succeeded; a launcher that predates the field answers
+// the ordinary read without it, and the daemon takes that answer to an all-head request as a read
+// that could not be made. It always fits one line, so it crosses the shim's lane with no
 // rpc_chunk sequence.
 type WorkspaceWorkResult struct {
-	ID      string   `json:"id"`
-	OK      bool     `json:"ok"`
-	Error   string   `json:"error,omitempty"`
-	Head    string   `json:"head,omitempty"`
-	Changed bool     `json:"changed"`
-	Commits []string `json:"commits,omitempty"`
-	Count   int      `json:"count"`
+	ID       string   `json:"id"`
+	OK       bool     `json:"ok"`
+	Error    string   `json:"error,omitempty"`
+	Head     string   `json:"head,omitempty"`
+	Changed  bool     `json:"changed"`
+	Commits  []string `json:"commits,omitempty"`
+	Count    int      `json:"count"`
+	AllHeads bool     `json:"allHeads,omitempty"`
+}
+
+// StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,
+// the issue's branch, for the issue's next change. Base is the branch the issue's last pull request
+// merged into, and MergedHead is the pull request's final head, not the merge or squash commit
+// GitHub writes on the base; it is required, the commit the start subtracts, without which the
+// start cannot tell that pull request's commits from work only the workspace holds (Validate,
+// workspace.StartAtBranch).
+// The daemon names the two branches, the merged head and the budget, never a command or a path: the
+// shim works in the one workspace its environment names, with the jj and the git credential its
+// role already works with. It refuses, before any command runs, a Bookmark that is not the issue's
+// own branch (internal/shim's startsAtBranch): a task's branch has a working copy of its own, which
+// the adoption makes, and a branch of another issue is no branch of this shim's.
+type StartAtBranch struct {
+	ID         string `json:"id"`
+	Bookmark   string `json:"bookmark"`
+	Base       string `json:"base"`
+	MergedHead string `json:"mergedHead"`
+	TimeoutMs  int    `json:"timeoutMs"`
+}
+
+// StartAtBranchResult answers StartAtBranch: whether the shim started a new working copy on the
+// bookmark (Moved), the working copy's commit before the request (From), the bookmark's commit the
+// working copy stands on now (At), and whether origin's base holds a commit the bookmark does not
+// (BehindBase). A refusal carries its reason and leaves the working copy where it was, though the
+// start's fetch may have moved the branch's bookmark, and a refusal after the track step leaves a
+// new local bookmark tracked at origin's commit.
+type StartAtBranchResult struct {
+	ID         string `json:"id"`
+	OK         bool   `json:"ok"`
+	Error      string `json:"error,omitempty"`
+	Moved      bool   `json:"moved"`
+	From       string `json:"from,omitempty"`
+	At         string `json:"at,omitempty"`
+	BehindBase bool   `json:"behindBase"`
 }
 
 // LauncherRestored is the report an earlier launcher sends, unasked, once it has restored a
@@ -1087,48 +1180,48 @@ type Raw struct {
 	JSON json.RawMessage
 }
 
-func (Hello) FrameType() string                         { return TypeHello }
-func (HelloAck) FrameType() string                      { return TypeHelloAck }
-func (NegotiateProtocol) FrameType() string             { return TypeNegotiateProtocol }
-func (Prompt) FrameType() string                        { return TypePrompt }
-func (Response) FrameType() string                      { return TypeResponse }
-func (GetState) FrameType() string                      { return TypeGetState }
-func (Handoff) FrameType() string                       { return TypeHandoff }
-func (AgentStart) FrameType() string                    { return TypeAgentStart }
-func (AgentEnd) FrameType() string                      { return TypeAgentEnd }
-func (ToolExecutionStart) FrameType() string            { return TypeToolExecutionStart }
-func (ToolExecutionEnd) FrameType() string              { return TypeToolExecutionEnd }
-func (PromptResult) FrameType() string                  { return TypePromptResult }
-func (Shutdown) FrameType() string                      { return TypeShutdown }
-func (AdoptWorkingCopy) FrameType() string              { return TypeAdoptWorkingCopy }
-func (AdoptWorkingCopyResult) FrameType() string        { return TypeAdoptWorkingCopyResult }
-func (RPCChunk) FrameType() string                      { return TypeRPCChunk }
-func (r Raw) FrameType() string                         { return r.Type }
-func (Hello2) FrameType() string                        { return TypeHello2 }
-func (AgentSecretsEnrollment) FrameType() string        { return TypeAgentSecretsEnrollment }
-func (AgentSecretsEnrollmentResult) FrameType() string  { return TypeAgentSecretsEnrollmentResult }
-func (AgentSecretsToken) FrameType() string             { return TypeAgentSecretsToken }
-func (AgentSecretsTokenResult) FrameType() string       { return TypeAgentSecretsTokenResult }
-func (LauncherHello) FrameType() string                 { return TypeLauncherHello }
-func (LauncherHelloAck) FrameType() string              { return TypeLauncherHelloAck }
-func (LauncherState) FrameType() string                 { return TypeLauncherState }
-func (LauncherStart) FrameType() string                 { return TypeLauncherStart }
-func (LauncherStartResult) FrameType() string           { return TypeLauncherStartResult }
-func (LauncherStop) FrameType() string                  { return TypeLauncherStop }
-func (LauncherStopResult) FrameType() string            { return TypeLauncherStopResult }
-func (WorkspaceWork) FrameType() string                 { return TypeWorkspaceWork }
-func (WorkspaceWorkResult) FrameType() string           { return TypeWorkspaceWorkResult }
-func (LauncherRestored) FrameType() string              { return TypeLauncherRestored }
-func (LauncherMemoryKill) FrameType() string            { return TypeLauncherMemoryKill }
-func (LauncherVolumeReport) FrameType() string          { return TypeLauncherVolumeReport }
-func (LauncherLeakCheck) FrameType() string             { return TypeLauncherLeakCheck }
-func (LauncherLeakCheckResult) FrameType() string       { return TypeLauncherLeakCheckResult }
-func (LauncherCredentialCheck) FrameType() string       { return TypeLauncherCredentialCheck }
-func (LauncherCredentialCheckResult) FrameType() string { return TypeLauncherCredentialCheckResult }
-func (ModelTotals) FrameType() string                   { return TypeModelTotals }
-func (ModelTotalsResult) FrameType() string             { return TypeModelTotalsResult }
-func (ModelTotalsFinal) FrameType() string              { return TypeModelTotalsFinal }
-func (LegionSetModel) FrameType() string                { return TypeLegionSetModel }
+func (Hello) FrameType() string                        { return TypeHello }
+func (HelloAck) FrameType() string                     { return TypeHelloAck }
+func (NegotiateProtocol) FrameType() string            { return TypeNegotiateProtocol }
+func (Prompt) FrameType() string                       { return TypePrompt }
+func (Response) FrameType() string                     { return TypeResponse }
+func (GetState) FrameType() string                     { return TypeGetState }
+func (Handoff) FrameType() string                      { return TypeHandoff }
+func (AgentStart) FrameType() string                   { return TypeAgentStart }
+func (AgentEnd) FrameType() string                     { return TypeAgentEnd }
+func (ToolExecutionStart) FrameType() string           { return TypeToolExecutionStart }
+func (ToolExecutionEnd) FrameType() string             { return TypeToolExecutionEnd }
+func (PromptResult) FrameType() string                 { return TypePromptResult }
+func (Shutdown) FrameType() string                     { return TypeShutdown }
+func (AdoptWorkingCopy) FrameType() string             { return TypeAdoptWorkingCopy }
+func (AdoptWorkingCopyResult) FrameType() string       { return TypeAdoptWorkingCopyResult }
+func (RPCChunk) FrameType() string                     { return TypeRPCChunk }
+func (r Raw) FrameType() string                        { return r.Type }
+func (Hello2) FrameType() string                       { return TypeHello2 }
+func (AgentSecretsEnrollment) FrameType() string       { return TypeAgentSecretsEnrollment }
+func (AgentSecretsEnrollmentResult) FrameType() string { return TypeAgentSecretsEnrollmentResult }
+func (AgentSecretsToken) FrameType() string            { return TypeAgentSecretsToken }
+func (AgentSecretsTokenResult) FrameType() string      { return TypeAgentSecretsTokenResult }
+func (LauncherHello) FrameType() string                { return TypeLauncherHello }
+func (LauncherHelloAck) FrameType() string             { return TypeLauncherHelloAck }
+func (LauncherState) FrameType() string                { return TypeLauncherState }
+func (LauncherStart) FrameType() string                { return TypeLauncherStart }
+func (LauncherStartResult) FrameType() string          { return TypeLauncherStartResult }
+func (LauncherStop) FrameType() string                 { return TypeLauncherStop }
+func (LauncherStopResult) FrameType() string           { return TypeLauncherStopResult }
+func (WorkspaceWork) FrameType() string                { return TypeWorkspaceWork }
+func (WorkspaceWorkResult) FrameType() string          { return TypeWorkspaceWorkResult }
+func (StartAtBranch) FrameType() string                { return TypeStartAtBranch }
+func (StartAtBranchResult) FrameType() string          { return TypeStartAtBranchResult }
+func (LauncherRestored) FrameType() string             { return TypeLauncherRestored }
+func (LauncherMemoryKill) FrameType() string           { return TypeLauncherMemoryKill }
+func (LauncherVolumeReport) FrameType() string         { return TypeLauncherVolumeReport }
+func (LauncherLeakCheck) FrameType() string            { return TypeLauncherLeakCheck }
+func (LauncherLeakCheckResult) FrameType() string      { return TypeLauncherLeakCheckResult }
+func (ModelTotals) FrameType() string                  { return TypeModelTotals }
+func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
+func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
+func (LegionSetModel) FrameType() string               { return TypeLegionSetModel }
 
 func (f Hello) MarshalJSON() ([]byte, error) {
 	type plain Hello
@@ -1273,6 +1366,16 @@ func (f WorkspaceWorkResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeWorkspaceWorkResult, plain(f))
 }
 
+func (f StartAtBranch) MarshalJSON() ([]byte, error) {
+	type plain StartAtBranch
+	return marshalFrame(TypeStartAtBranch, plain(f))
+}
+
+func (f StartAtBranchResult) MarshalJSON() ([]byte, error) {
+	type plain StartAtBranchResult
+	return marshalFrame(TypeStartAtBranchResult, plain(f))
+}
+
 func (f LauncherRestored) MarshalJSON() ([]byte, error) {
 	type plain LauncherRestored
 	return marshalFrame(TypeLauncherRestored, plain(f))
@@ -1305,16 +1408,6 @@ func (f LauncherLeakCheckResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherLeakCheckResult, plain(f))
 }
 
-func (f LauncherCredentialCheck) MarshalJSON() ([]byte, error) {
-	type plain LauncherCredentialCheck
-	return marshalFrame(TypeLauncherCredentialCheck, plain(f))
-}
-
-func (f LauncherCredentialCheckResult) MarshalJSON() ([]byte, error) {
-	type plain LauncherCredentialCheckResult
-	return marshalFrame(TypeLauncherCredentialCheckResult, plain(f))
-}
-
 // Validate refuses a hello the listener would refuse (worker-stream-listener.ts:140-148).
 func (f Hello) Validate() error {
 	if f.BootToken == "" {
@@ -1325,7 +1418,8 @@ func (f Hello) Validate() error {
 
 // Validate refuses an adoption request the shim would refuse. The daemon is its only sender, so
 // a malformed one is a bug to name rather than a condition to paper over
-// (worker-shim.ts:171-180).
+// (worker-shim.ts:171-180). A branch is "" or one claim.BranchTask reads as an issue's or a task's,
+// since the shim derives a directory from it.
 func (f AdoptWorkingCopy) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1334,6 +1428,11 @@ func (f AdoptWorkingCopy) Validate() error {
 		return fmt.Errorf("%w: adopt-working-copy carries no jj identity", ErrMalformedFrame)
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: adopt-working-copy timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
+	}
+	if f.Branch != "" {
+		if _, _, ok := claim.BranchTask(f.Branch); !ok {
+			return fmt.Errorf("%w: adopt-working-copy branch %q is no branch of an issue or of a task of one", ErrMalformedFrame, f.Branch)
+		}
 	}
 	return nil
 }
@@ -1356,7 +1455,10 @@ func (f Handoff) Validate() error {
 // than acted on.
 var issueKeyShape = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
 
-// Validate refuses a workspace read the shim would refuse. The daemon is its only sender.
+// Validate refuses a workspace read the shim would refuse. The daemon is its only sender. A merged
+// head is put into the read's jj revset and git command line (workspace.ReadWork,
+// workspace.ReadAllWork), so a frame carries only commit ids there (commitIDShape), and at most
+// MaxWorkspaceWorkMergedHeads of them.
 func (f WorkspaceWork) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1365,6 +1467,13 @@ func (f WorkspaceWork) Validate() error {
 		return fmt.Errorf("%w: workspace-work issue %q is not an issue key", ErrMalformedFrame, f.Issue)
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: workspace-work timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
+	case len(f.MergedHeads) > MaxWorkspaceWorkMergedHeads:
+		return fmt.Errorf("%w: workspace-work carries %d merged heads, limit %d", ErrMalformedFrame, len(f.MergedHeads), MaxWorkspaceWorkMergedHeads)
+	}
+	for i, head := range f.MergedHeads {
+		if !commitIDShape.MatchString(head) {
+			return fmt.Errorf("%w: workspace-work mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(head))
+		}
 	}
 	return nil
 }
@@ -1405,6 +1514,44 @@ func (f WorkspaceWorkResult) Validate() error {
 // commitIDShape is a commit id as jj prints one for a git repository: 40 lowercase hexadecimal
 // digits.
 var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// Validate refuses a start at the branch the shim would refuse. The daemon is its only sender. An
+// empty MergedHead is malformed: without the merged pull request's final head the start cannot tell
+// that pull request's commits from work only the workspace holds (workspace.StartAtBranch,
+// leftBehindRevset).
+func (f StartAtBranch) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: start-at-branch carries no id", ErrMalformedFrame)
+	case f.Bookmark == "" || f.Base == "":
+		return fmt.Errorf("%w: start-at-branch names no bookmark or no base", ErrMalformedFrame)
+	case f.MergedHead == "":
+		return fmt.Errorf("%w: start-at-branch names no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only the workspace holds", ErrMalformedFrame)
+	case !commitIDShape.MatchString(f.MergedHead):
+		return fmt.Errorf("%w: start-at-branch mergedHead %q is not a commit id", ErrMalformedFrame, cutForError(f.MergedHead))
+	case f.TimeoutMs <= 0:
+		return fmt.Errorf("%w: start-at-branch timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
+	}
+	return nil
+}
+
+// Validate refuses a start's answer the daemon could not act on: one answering no request, a
+// refusal with no reason, and a start whose commit before or after is not a commit id. The two
+// commits come from the jj of the role's workspace, and the daemon reads no other shape from it
+// (commitIDShape, runtime.StartedAt).
+func (f StartAtBranchResult) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: start-at-branch-result carries no id", ErrMalformedFrame)
+	case !f.OK && f.Error == "":
+		return fmt.Errorf("%w: start-at-branch-result refuses without a reason", ErrMalformedFrame)
+	case f.OK && !commitIDShape.MatchString(f.From):
+		return fmt.Errorf("%w: start-at-branch-result from %q is not a commit id", ErrMalformedFrame, cutForError(f.From))
+	case f.OK && !commitIDShape.MatchString(f.At):
+		return fmt.Errorf("%w: start-at-branch-result at %q is not a commit id", ErrMalformedFrame, cutForError(f.At))
+	}
+	return nil
+}
 
 // cutForError is at most the first 64 bytes of a value a refusal names, so a refusal of a long
 // value stays one short line.
@@ -1525,8 +1672,8 @@ func SequenceDigest(body []byte) string {
 }
 
 // GitHubTokenDigest is the TokenDigest of a LauncherGitHubCredential that names token: the hex
-// SHA-256 of its bytes. The daemon names it for the token it writes into a slot's hosts.yml, and
-// the launcher compares it with the digest of the token that file holds.
+// SHA-256 of its bytes. A sender that names a credential must name it for the token it wrote into
+// the role's hosts.yml, and the launcher compares it with the digest of the token that file holds.
 func GitHubTokenDigest(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
@@ -1585,10 +1732,14 @@ func (f LauncherHello) Validate() error {
 // session file name ends in, or when its argv does not hold exactly one element
 // `--resume=<ResumeSession>`: the launcher resumes the file it finds for the id by replacing that
 // one element with the file's path, and with none or two there is nothing certain to replace. A
-// start that names a credential its slot's gh files must hold is refused when the credential
-// names no bound for that wait (WaitMs), which would hold the slot's launcher past the daemon's
-// own wait on the start for as long as the files never hold it. The daemon is the frame's only
-// sender, so each of these is a bug of the daemon's, which the refusal names.
+// start that names a credential its role's gh files must hold is refused when the credential
+// names no bound for that wait (WaitMs), which would hold the role's launcher past its sender's
+// own wait on the start for as long as the files never hold it, and when its HostsFile is no
+// hosts.yml under the role's gh directory: an empty or absolute path, one that climbs out of that
+// directory, one not in its clean form (path.Clean: a trailing `/`, a `.` or `..` element, `//`),
+// or one whose last element is another name than `hosts.yml` (ghconfig.HostsFile, which this
+// package does not import), so nothing of the start is made before the refusal. The daemon is the
+// frame's only sender, so each of these is a bug of the daemon's, which the refusal names.
 func (f LauncherStart) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1603,8 +1754,13 @@ func (f LauncherStart) Validate() error {
 			return fmt.Errorf("%w: launcher_start file name %q is not a plain file name", ErrMalformedFrame, name)
 		}
 	}
-	if f.GitHubCredential != nil && f.GitHubCredential.WaitMs <= 0 {
-		return fmt.Errorf("%w: launcher_start gitHubCredential waitMs is %d", ErrMalformedFrame, f.GitHubCredential.WaitMs)
+	if credential := f.GitHubCredential; credential != nil {
+		if credential.WaitMs <= 0 {
+			return fmt.Errorf("%w: launcher_start gitHubCredential waitMs is %d", ErrMalformedFrame, credential.WaitMs)
+		}
+		if hostsFile := credential.HostsFile; !ghHostsFile(hostsFile) {
+			return fmt.Errorf("%w: launcher_start gitHubCredential hostsFile %q is no hosts.yml under the role's gh directory", ErrMalformedFrame, hostsFile)
+		}
 	}
 	if f.ResumeSession != "" {
 		if f.ResumeFile != "" {
@@ -1627,6 +1783,14 @@ func (f LauncherStart) Validate() error {
 	return nil
 }
 
+// ghHostsFile is whether name, a slash path, is a hosts.yml under a role's gh directory: local
+// (filepath.IsLocal: neither empty nor absolute, and climbing out of no directory), in its clean
+// form (path.Clean), and with `hosts.yml` (ghconfig.HostsFile, which this package does not import)
+// as its last element.
+func ghHostsFile(name string) bool {
+	return filepath.IsLocal(filepath.FromSlash(name)) && path.Clean(name) == name && path.Base(name) == "hosts.yml"
+}
+
 func (f LauncherStop) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1635,20 +1799,6 @@ func (f LauncherStop) Validate() error {
 		return fmt.Errorf("%w: launcher_stop carries no generation", ErrMalformedFrame)
 	case f.GraceMs <= 0:
 		return fmt.Errorf("%w: launcher_stop graceMs is %d", ErrMalformedFrame, f.GraceMs)
-	}
-	return nil
-}
-
-// Validate refuses a check that names no id, no file or no digest: the launcher could answer it
-// nothing true.
-func (f LauncherCredentialCheck) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: launcher_credential_check carries no id", ErrMalformedFrame)
-	case f.HostsFile == "":
-		return fmt.Errorf("%w: launcher_credential_check names no hosts file", ErrMalformedFrame)
-	case f.TokenDigest == "":
-		return fmt.Errorf("%w: launcher_credential_check carries no token digest", ErrMalformedFrame)
 	}
 	return nil
 }
@@ -1677,7 +1827,7 @@ func (g LauncherMemoryGuard) Validate() error {
 // Validate refuses a kill report the daemon could not apply once or tell a role of: one naming no
 // guard or a sequence below the 1 the guard counts from, which together are the report's
 // identity; one naming no process or no limit; one whose executable is longer than the bound a
-// role's note is held to; and one whose cause is none of the three MemoryKillCause values, which
+// role's note is held to; and one whose cause is none of the four MemoryKillCause values, which
 // no note says.
 func (f LauncherMemoryKill) Validate() error {
 	switch {
@@ -1691,9 +1841,10 @@ func (f LauncherMemoryKill) Validate() error {
 		return fmt.Errorf("%w: launcher_memory_kill carries no limitBytes", ErrMalformedFrame)
 	case len(f.Executable) > MemoryKillExecutableBytes:
 		return fmt.Errorf("%w: launcher_memory_kill executable is %d bytes, limit %d", ErrMalformedFrame, len(f.Executable), MemoryKillExecutableBytes)
-	case f.Cause != MemoryKillCauseGuard && f.Cause != MemoryKillCauseKernel && f.Cause != MemoryKillCauseKernelProtected:
-		return fmt.Errorf("%w: launcher_memory_kill cause is %q, not %q, %q or none",
-			ErrMalformedFrame, f.Cause, MemoryKillCauseKernel, MemoryKillCauseKernelProtected)
+	case f.Cause != MemoryKillCauseGuard && f.Cause != MemoryKillCauseGuardAgent && f.Cause != MemoryKillCauseKernel &&
+		f.Cause != MemoryKillCauseKernelProtected:
+		return fmt.Errorf("%w: launcher_memory_kill cause is %q, not %q, %q, %q or none",
+			ErrMalformedFrame, f.Cause, MemoryKillCauseGuardAgent, MemoryKillCauseKernel, MemoryKillCauseKernelProtected)
 	}
 	return nil
 }
@@ -1826,6 +1977,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[WorkspaceWork](trimmed)
 	case TypeWorkspaceWorkResult:
 		return decodeInto[WorkspaceWorkResult](trimmed)
+	case TypeStartAtBranch:
+		return decodeInto[StartAtBranch](trimmed)
+	case TypeStartAtBranchResult:
+		return decodeInto[StartAtBranchResult](trimmed)
 	case TypeLauncherRestored:
 		return decodeInto[LauncherRestored](trimmed)
 	case TypeLauncherMemoryKill:

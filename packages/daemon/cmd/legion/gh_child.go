@@ -7,9 +7,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // ghChildEnviron is the environment `legion gh` runs gh with, and the git this command runs to
@@ -20,16 +22,17 @@ import (
 // comes first so that a test of the allowlist reads it: a caller's name the allowlist wrongly kept
 // would win over the hook's own. It is an allowlist and never the caller's whole environment less
 // some names: a trust store the caller names (SSL_CERT_FILE, SSL_CERT_DIR, CURL_CA_BUNDLE,
-// GIT_SSL_CAINFO) would let a proxy read gh's token, an editor, browser or pager program runs with
-// the call's token directory, a GIT_DIR or GIT_WORK_TREE would point gh's git at another repository
-// than the one this command routed by, and a name a later gh learns to read reaches it from nobody
-// until it is named here.
+// GIT_SSL_CAINFO) would let a proxy read gh's token (the airlock's bundle in SSL_CERT_FILE and
+// GIT_SSL_CAINFO, for a directory whose token is the airlock's placeholder, is the one exception:
+// ghChildKeeps), an editor, browser or pager program runs with the call's token directory, a
+// GIT_DIR or GIT_WORK_TREE would point gh's git at another repository than the one this command
+// routed by, and a name a later gh learns to read reaches it from nobody until it is named here.
 func ghChildEnviron(environ []string, set map[string]string) []string {
 	forced := maps.Clone(ghChildForced)
 	maps.Copy(forced, set)
 	out := make([]string, 0, len(forced)+len(ghChildTestEnviron)+32)
 	out = append(out, ghChildTestEnviron...)
-	keeps := ghChildKeeps(environ)
+	keeps := ghChildKeeps(environ, forced["GH_CONFIG_DIR"])
 	for _, pair := range environ {
 		if name, value, _ := strings.Cut(pair, "="); forced[name] == "" && keeps(name, value) {
 			out = append(out, pair)
@@ -71,13 +74,16 @@ var ghChildForced = map[string]string{
 // legion binary holds no code that sets it, so no caller of it can.
 var ghChildTestEnviron []string
 
-// ghChildKeeps is which entries of environ gh keeps, each read as its name and its value: what a
-// program carrying the GitHub token gh will send keeps (leakguard.TokenChildKeeps for
-// leakguard.TokenOf(environ): PATH, HOME, TMPDIR, TERM, TZ, LANG, the LC_ names and the proxy
-// variables, less the secrets broker's airlock proxy and ALL_PROXY where gh sends its directory's
-// token inside an `agent-secrets` command), and these names, each with what reads it (cli/cli
-// v2.104.0 and v2.98.0, go-gh v2.17.0 and v2.13.0; the measure is every os.Getenv and os.LookupEnv
-// of their non-test code):
+// ghChildKeeps is which entries of environ gh keeps, each read as its name and its value, where gh
+// runs with the gh directory dir, "" for none: what a program carrying the GitHub token gh will
+// send keeps (leakguard.TokenChildKeeps for leakguard.TokenOf(environ) and, where that is the
+// directory's and a proxy variable names the airlock (leakguard.NamesAirlock), dir's own token
+// (ghconfig.DirToken): PATH, HOME, TMPDIR, TERM, TZ, LANG, the LC_ names and the proxy variables, less
+// the secrets broker's airlock proxy and ALL_PROXY where gh sends its directory's token inside an
+// `agent-secrets` command, unless that token is the airlock's placeholder, which keeps them and
+// the airlock's bundle, SSL_CERT_FILE and GIT_SSL_CAINFO), and these names, each with what reads it
+// (cli/cli v2.104.0 and v2.98.0, go-gh v2.17.0 and v2.13.0; the measure is every os.Getenv and
+// os.LookupEnv of their non-test code):
 //
 //   - XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_STATE_HOME and XDG_CACHE_HOME, where gh keeps its state
 //     and cache (go-gh pkg/config/config.go:276-327);
@@ -85,7 +91,8 @@ var ghChildTestEnviron []string
 //     pkg/cmdutil/repo_override.go:77, pkg/cmd/pr/create/create.go:289, pkg/cmd/api/api.go:604)
 //     and ghroute.TargetOf routes by, so gh must read the one this command was routed for;
 //   - GH_TOKEN and GITHUB_TOKEN, which ghroute.TargetOf refuses for every call but the guard's own
-//     visibility read, which runs with the caller's token (ghVisibilityRead);
+//     visibility read, which runs with the caller's token (ghVisibilityRead), as the shared check's
+//     fork-parent lookup does (answerParentLookup);
 //   - NO_COLOR, CLICOLOR, CLICOLOR_FORCE, COLORTERM, GLAMOUR_STYLE, GH_MDWIDTH and
 //     GH_SPINNER_DISABLED, how gh prints (go-gh pkg/term/env.go:162-173, cli
 //     pkg/markdown/markdown.go:20, internal/ghcmd/cmd.go:390);
@@ -95,22 +102,36 @@ var ghChildTestEnviron []string
 //   - LEGION_GH_PATH and LEGION_GH_OWNERS_DIR, which `legion gh auth git-credential`, git's
 //     credential helper through GH_PATH, reads, beside the GH_CONFIG_DIR runGh sets, whose token
 //     that helper reads a fork with (forkUpstreamDir); PUBLIC_LEAK_CHECK,
-//     LEGION_LEAK_CHECKER_MANIFEST_SHA256, LEGION_PRIVATE_NAME_RULES_FILE and WRAPPED_GIT_AT,
-//     which the pre-push hook of a push gh's git makes (`gh repo create --source=. --push`) reads,
-//     the first through leakguard.Resolve, the second as the manifest digest its guard holds that
-//     check to, and the third as the rule file its guard runs: without it, that push would run the
-//     shared check alone and none of the role's private-name rules; and LEGION_ROLE and
-//     LEGION_ISSUE, which both log.
+//     LEGION_LEAK_CHECKER_MANIFEST_SHA256, LEGION_LEAK_CHECKER_BYTECODE_SHA256,
+//     LEGION_PRIVATE_NAME_RULES_FILE and WRAPPED_GIT_AT, which the pre-push hook of a push gh's git
+//     makes (`gh repo create --source=. --push`) reads, the first through leakguard.Resolve, the
+//     second as the manifest digest its guard holds that check to, the third as the bytecode pair
+//     its guard holds the check to and runs (leakguard.BytecodeCheckerVar), and the fourth as the
+//     rule file its guard runs: without it, that push would run the shared check alone and none of
+//     the role's private-name rules; and LEGION_ROLE and LEGION_ISSUE, which both log.
 //
-// Everything else stays out: the trust stores, GIT_SSL_CAINFO, GIT_SSL_NO_VERIFY, SSLKEYLOGFILE,
-// GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_CONFIG_PARAMETERS, GIT_CEILING_DIRECTORIES,
-// GIT_DISCOVERY_ACROSS_FILESYSTEM, GH_EDITOR, EDITOR, VISUAL, GIT_EDITOR, GH_BROWSER, BROWSER,
-// PAGER, GH_HOST, GH_ENTERPRISE_TOKEN, GITHUB_ENTERPRISE_TOKEN, GH_TELEMETRY_ENDPOINT_URL,
-// GH_TELEMETRY, DO_NOT_TRACK, GH_DEBUG, GH_FORCE_TTY, and CLAUDE_CONFIG_DIR and DOCKER_CONFIG, which
-// only `gh skills` and `gh attestation verify oci://` read and no Legion caller runs through
-// `legion gh`, among them.
-func ghChildKeeps(environ []string) func(name, value string) bool {
-	tokenChild := leakguard.TokenChildKeeps(environ, leakguard.TokenOf(environ))
+// Everything else stays out: the trust stores (but SSL_CERT_FILE and GIT_SSL_CAINFO for the
+// airlock's placeholder, above), GIT_SSL_NO_VERIFY, SSLKEYLOGFILE, GIT_DIR, GIT_WORK_TREE,
+// GIT_COMMON_DIR, GIT_CONFIG_PARAMETERS, GIT_CEILING_DIRECTORIES, GIT_DISCOVERY_ACROSS_FILESYSTEM,
+// GH_EDITOR, EDITOR, VISUAL, GIT_EDITOR, GH_BROWSER, BROWSER, PAGER, GH_HOST, GH_ENTERPRISE_TOKEN,
+// GITHUB_ENTERPRISE_TOKEN, GH_TELEMETRY_ENDPOINT_URL, GH_TELEMETRY, DO_NOT_TRACK, GH_DEBUG,
+// GH_FORCE_TTY, CLAUDE_CONFIG_DIR and DOCKER_CONFIG, which only `gh skills` and `gh attestation
+// verify oci://` read and no Legion caller runs through `legion gh`, and LEGION_GH_STEP_FILE and
+// LEGION_GH_DEADLINE, which a caller hands this command for itself (runGh), among them. A caller's
+// GH_DEBUG never reaches gh: the relay observes requests without changing gh's output.
+//
+// dir is the directory gh is handed (ghChildEnviron's GH_CONFIG_DIR), never the caller's
+// GH_CONFIG_DIR, so the token read is the one gh sends. It is read only where TokenChildKeeps reads
+// a token at all, a directory's token under a proxy variable that names the airlock; anywhere else
+// TokenChildKeeps is handed no token, which is no placeholder, and keeps what it would keep with
+// the token. A dir whose hosts.yml cannot be read, or names no token, gives gh no token to send,
+// and keeps what a token that is no placeholder keeps.
+func ghChildKeeps(environ []string, dir string) func(name, value string) bool {
+	source, token := leakguard.TokenOf(environ), ""
+	if source == leakguard.DirectoryToken && dir != "" && leakguard.NamesAirlock(environ) {
+		token, _ = ghconfig.DirToken(dir)
+	}
+	tokenChild := leakguard.TokenChildKeeps(environ, source, token)
 	return func(name, value string) bool { return tokenChild(name, value) || ghChildNames[name] }
 }
 
@@ -133,13 +154,16 @@ var ghChildNames = map[string]bool{
 	"GIT_TERMINAL_PROMPT": true,
 	"GIT_AUTHOR_NAME":     true, "GIT_AUTHOR_EMAIL": true, "GIT_COMMITTER_NAME": true, "GIT_COMMITTER_EMAIL": true,
 	"LEGION_GH_PATH": true, "LEGION_GH_OWNERS_DIR": true,
-	leakguard.CheckVar: true, leakguard.CheckerVar: true, leakguard.RulesFileVar: true, wrappedGitAt: true,
+	ghconfig.SessionRESTBudgetVariable: true,
+	leakguard.CheckVar:                 true, leakguard.CheckerVar: true, leakguard.BytecodeCheckerVar: true, leakguard.RulesFileVar: true, wrappedGitAt: true,
 	"LEGION_ROLE": true, "LEGION_ISSUE": true,
+	"DISPATCH_HOST": true, "DISPATCH_SESSION_ID": true, "ENVOY_SESSION_ID": true,
+	"CLAUDE_CODE_SESSION_ID": true, "CLAUDE_CODE_CHILD_SESSION": true,
 }
 
-// ghForcedGitConfig is what the git gh runs gets on its command line after the runtime's pairs,
-// which git reads after every file, so each of these wins over the same key a repository's own
-// configuration sets:
+// ghForcedGitConfig is what the git gh runs gets on its command line after the caller's pairs it
+// keeps (ghChildGitConfig), which git reads after every file, so each of these wins over the same
+// key a repository's own configuration sets:
 //
 //   - http.sslVerify on, which a repository's generic `http.sslVerify=false` then loses to
 //     (measured with git 2.43: through a man-in-the-middle proxy whose CA nothing trusts, the
@@ -171,12 +195,15 @@ var ghForcedGitConfig = [][2]string{
 // caller's GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pairs, only those that are one of the pairs the
 // runtime itself sets (sandbox.GitConfigPairs: github.com's credential helper reset and set to
 // `legion git-credential`, useHttpPath, core.fsmonitor, core.hooksPath and the four pack settings
-// of workspace.PackWindowConfig), key and value alike, in the caller's order, then
-// ghForcedGitConfig. Any other pair the caller names (an http.proxy, an http.sslCAInfo, an
-// http.sslVerify, a url.<base>.insteadOf, an include.path, another credential helper, a
-// core.sshCommand or core.gitProxy) is dropped, whatever its case or URL scope. A count that is no
-// count, and a pair with a half missing, are dropped too; withGitHubUseHTTPPath then adds its own
-// entry after these.
+// of workspace.PackWindowConfig) or one of a reviewer's (workspace.ReviewGitConfig: core.fsmonitor
+// false, core.hooksPath /dev/null, gc.auto 0 and maintenance.auto false), key and value alike, in
+// the caller's order, then ghForcedGitConfig. A reviewer's gh runs git in the reviewer's own clone,
+// a fetch for `gh pr checkout` among them, and that git reads the reviewer's pairs as the
+// reviewer's own git does, so it starts no automatic maintenance there either. Any other pair the
+// caller names (an http.proxy, an http.sslCAInfo, an http.sslVerify, a url.<base>.insteadOf, an
+// include.path, another credential helper, a core.sshCommand or core.gitProxy) is dropped,
+// whatever its case or URL scope. A count that is no count, and a pair with a half missing, are
+// dropped too; withGitHubUseHTTPPath then adds its own entry after these.
 func ghChildGitConfig(environ []string) []string {
 	env := map[string]string{}
 	for _, pair := range environ {
@@ -186,6 +213,7 @@ func ghChildGitConfig(environ []string) []string {
 	}
 	var pairs [][2]string
 	if count, err := strconv.Atoi(env["GIT_CONFIG_COUNT"]); err == nil {
+		allowed := slices.Concat(sandbox.GitConfigPairs(), workspace.ReviewGitConfig())
 		// A count past the variables the environment holds names pairs that are not there.
 		for i := range min(count, len(environ)) {
 			key, hasKey := env["GIT_CONFIG_KEY_"+strconv.Itoa(i)]
@@ -193,8 +221,9 @@ func ghChildGitConfig(environ []string) []string {
 			if !hasKey || !hasValue {
 				continue
 			}
-			if slices.ContainsFunc(sandbox.GitConfigPairs(), func(runtime [2]string) bool {
-				return gitConfigKey(runtime[0]) == gitConfigKey(key) && runtime[1] == value
+			normalized := gitConfigKey(key)
+			if slices.ContainsFunc(allowed, func(pair [2]string) bool {
+				return pair[1] == value && gitConfigKey(pair[0]) == normalized
 			}) {
 				pairs = append(pairs, [2]string{key, value})
 			}

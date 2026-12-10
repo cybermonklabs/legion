@@ -5,16 +5,6 @@
 
 package main
 
-// The two-build suite's CLI half runs this tree's dispatch command with bun (currentCLI),
-// which loads bin/dispatch.ts and its imports: envoy-client's sources and
-// cipher-client's with them, which are reads here, and some of contracts' modules, which are
-// not: check-ts-filters.sh builds that entry (ci_ts_programs.py, BUNDLES), writes the
-// contracts modules its bundle loads into the listed blocks of dispatch_two_builds_go,
-// dispatch_two_builds and dispatch_browser and holds those blocks to them, and rule 9's second
-// direction passes over those blocks' patterns.
-//ci:reads packages/envoy-client/bin/dispatch.ts currentCLI runs `bun ../../../envoy-client/bin/dispatch.ts`, this tree's dispatch command
-//ci:reads-set envoy_client_dep packages/envoy-client/bin/dispatch.ts, which currentCLI runs, imports src/dispatch-cli.ts
-
 import (
 	"bytes"
 	"encoding/json"
@@ -116,6 +106,9 @@ type servedIssue struct {
 	Labels            []string        `json:"labels"`
 	Claim             json.RawMessage `json:"claim"`
 	PrimaryArtifactID string          `json:"primary_artifact_id"`
+	// DueDate is the member as the answer writes it, nil where the answer has none: a build before
+	// due dates answers none.
+	DueDate json.RawMessage `json:"due_date"`
 }
 
 // servedComment is the part of a comment of GET /api/v1/issues/{key}/comments the reply row reads
@@ -268,6 +261,45 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 	summary := "The two-build spec for " + word + "."
 	run("request-approval", "--issue", issueKey, "--summary", summary)
 	readBack("dispatch request-approval", "/api/v1/issues/"+issueKey+"/asks?state=all", summary)
+}
+
+// A write of the previous build keeps a due date that this tree set. On
+// the database this tree migrated, its server sets an issue's due_date; the previous build's CLI,
+// against the previous build's server, retitles the issue and reads it, each exiting 0; and this
+// tree's read of the issue still answers the day beside the new title. A previous build that
+// predates due dates knows no due_date column, so its write leaves the column as this tree wrote
+// it; a later previous build carries the day through its write, so the row holds in every later
+// release too. It reads nothing of the day from the previous build's own answers, which carry no
+// due_date before due dates and the day after.
+func TestThePreviousBuildKeepsADueDateItDoesNotKnow(t *testing.T) {
+	// day is the due date as the API writes it, a JSON string.
+	const day = `"2026-12-03"`
+	builds := newTwoBuilds(t)
+	previous := builds.startPrevious(t, nil)
+	current := builds.startCurrent(t, nil)
+	project := uniqueProjectKey(t, "DUE")
+	current.createProject(t, project, "Two builds")
+	word := strings.ToLower(uniqueProjectKey(t, "twobuild"))
+	issueKey, _ := current.createIssueIn(t, project, "Due on the current build "+word, "The spec.")
+	path := "/api/v1/issues/" + issueKey
+	var set servedIssue
+	if answer := current.call(t, http.MethodPatch, path, `{"due_date":`+day+`}`, http.StatusOK); json.Unmarshal(answer, &set) != nil || string(set.DueDate) != day {
+		t.Fatalf("the %s answers the PATCH of %s's due date with %s, want due_date %s", builds.currentName(), issueKey, answer, day)
+	}
+
+	cli, home := builds.previousCLI(), t.TempDir()
+	retitled := "Retitled on the previous build " + word
+	cli.runOK(t, previous, builds.previousName(), home, "issue-update", "--issue", issueKey, "--title", retitled)
+	if read := cli.runOK(t, previous, builds.previousName(), home, "read", "--issue", issueKey); !strings.Contains(read.stdout, retitled) {
+		t.Fatalf("%s against the %s: dispatch read --issue %s does not show the title it wrote, %q:\n%s", cli.name, builds.previousName(), issueKey, retitled, read)
+	}
+
+	var got servedIssue
+	answer := getJSON(t, current, path, &got)
+	if got.Title != retitled || string(got.DueDate) != day {
+		t.Fatalf("after the %s retitled %s, the %s reads it with title %q and due_date %s, want %q and %s:\n%s",
+			cli.name, issueKey, builds.currentName(), got.Title, got.DueDate, retitled, day, answer)
+	}
 }
 
 // key is the issue key of project in what a CLI printed.

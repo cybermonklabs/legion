@@ -36,9 +36,8 @@ import (
 // generation as the init of new user, mount, PID and IPC namespaces over the worker image's
 // layout (`legion launcher role-init`, internal/launcher/roleinit_linux.go), and this container
 // has neither that layout nor a way to make its mount points. The daemon's side of the protocol is
-// the same either way: one authenticated launcher connection per slot of the pod (a role's, or a
-// plan agent's whose name no role has, such as implementer-2), each reporting its own child's
-// state.
+// the same either way: one authenticated launcher connection per role, each reporting its own
+// child's state.
 //
 // Each launcher's generations keep their Oh My Pi session in the rig's Postgres, through the
 // launcher's own session proxy: the runtime is configured with the cloudsql-iam store, so a
@@ -63,11 +62,7 @@ type idleRigPods struct {
 	// started counts the launchers started for a pod, by pod name: a pod that came back is a
 	// second start, which is what a wake must produce.
 	started map[string]int
-	// ghDirs is the directory each launcher reads its slot's gh files from (launcher.Config.GHDir)
-	// and project writes them into, by pod name and slot: the rig's stand-in for the slot's
-	// projected <roles-dir>/<slot>/gh, made at the first projection or launcher of the slot and
-	// removed with the pod (podGone).
-	ghDirs map[string]map[string]string
+	ghDirs  map[string]map[string]string // pod and slot to the directory of projected gh files
 
 	// dirMu guards dirNext, the counter privateDir numbers each launcher's directory with.
 	// dirRoot is set once, in newIdleRigPods, and only read afterwards.
@@ -133,7 +128,8 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, false)...)
 	jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", "legion-208", "-R", located.Clone)
 	p := &idleRigPods{t: t, launch: launch, session: session, dial: dial,
-		running: map[string]*idleRigPodProcesses{}, logs: &syncBuffer{}, started: map[string]int{}, ghDirs: map[string]map[string]string{},
+		running: map[string]*idleRigPodProcesses{}, logs: &syncBuffer{}, started: map[string]int{},
+		ghDirs:  map[string]map[string]string{},
 		dirRoot: root, workspace: located.Dir}
 	t.Cleanup(p.stopAll)
 	return p
@@ -142,9 +138,7 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 // podReady starts a launcher for each role of the pod, with that role's own launcher token and
 // the stream and MicroVM launch answers for the pod; a pod launch refuses gets no launcher and
 // counts no start. Before each launcher starts, record is handed its role, its private directory
-// and the pod's processes, beside which record may run its own (idleRigPodProcesses.run). Each
-// launcher reads its slot's gh files from the directory the rig projects its slot's Secret into
-// (ghDir, project), as a pod's launcher reads its slot's projection.
+// and the pod's processes, beside which record may run its own (idleRigPodProcesses.run).
 func (p *idleRigPods) podReady(pod, podUID string, roles map[string]string, record func(role, dir string, processes *idleRigPodProcesses)) {
 	connect, microVM, ok := p.launch(pod, podUID)
 	if !ok {
@@ -186,9 +180,6 @@ func (p *idleRigPods) podReady(pod, podUID string, roles map[string]string, reco
 	}
 }
 
-// ghDir is the directory the pod's launcher of slot reads its gh files from and project writes
-// them into (ghDirs): a numbered directory of the launchers' root (privateDir), made at the first
-// ask for the slot of this pod.
 func (p *idleRigPods) ghDir(pod, slot string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -206,15 +197,7 @@ func (p *idleRigPods) ghDir(pod, slot string) (string, error) {
 	return dir, nil
 }
 
-// project writes the gh files of data, the slot's Secret of the pod, into the directory the pod's
-// launcher of that slot reads them from (ghDir), as the kubelet projects a slot's Secret into
-// <roles-dir>/<slot>/gh: each bundle directory's hosts.yml and config.yml
-// (sandbox.GitHubHostsDir, sandbox.GitHubConfigKey), each file replaced whole by a rename
-// (ghconfig.Write), as the kubelet swaps a projection's files at once, so a launcher never reads
-// one half written. It is the Kubernetes stand-in's onSecret, run when the pod is made and after
-// each write of the Secret while the pod lives; a launch into a pod it keeps writes its slot's
-// credential into the Secret and its launcher waits for these files to hold it (internal/launcher's
-// awaitGitHubCredential).
+// project replaces whole files, so a launcher cannot read a partially written credential.
 func (p *idleRigPods) project(pod, slot string, data map[string][]byte) {
 	root, err := p.ghDir(pod, slot)
 	if err != nil {
@@ -257,8 +240,7 @@ func (p *idleRigPods) privateDir() (string, error) {
 }
 
 // podGone stops every launcher of the pod and waits for them, as the kubelet's stop of the
-// container does: the pod is gone, so nothing of it may still answer the daemon. Its slots' gh
-// directories go with it.
+// container does: the pod is gone, so nothing of it may still answer the daemon.
 func (p *idleRigPods) podGone(pod string) {
 	p.mu.Lock()
 	processes, live := p.running[pod]

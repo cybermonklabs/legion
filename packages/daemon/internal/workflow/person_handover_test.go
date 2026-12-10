@@ -71,9 +71,15 @@ func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.Statu
 // handover of issue from source, the one message admission logs its own under.
 func personHandoverLines(t *testing.T, logged *bytes.Buffer, issue, source string) int {
 	t.Helper()
-	return len(jsonLogLines(logged, func(entry map[string]any) bool {
-		return entry["msg"] == "admission: queued a person's handover" && entry["issue"] == issue && entry["source"] == source
-	}))
+	lines := 0
+	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "admission: queued a person's handover" &&
+			entry["issue"] == issue && entry["source"] == source {
+			lines++
+		}
+	}
+	return lines
 }
 
 // A person's approval of the primary document of a parked labelled root the daemon has no record
@@ -112,7 +118,7 @@ func TestAPersonsApprovalOfAnUnrecordedParkedRootsSpecIsQueuedByTheDaemon(t *tes
 func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *testing.T) {
 	t.Parallel()
 	carried := approvalOf(askPerson, parkedRootView("backlog"))
-	carried.Reason = intake.CarriedApprovalReasonPrefix + " 2: the answer to the decision block was the whole change"
+	carried.Reason = intake.CarriedApprovalReasonPrefix + " 2: this version's text is that version's, unchanged."
 	changes := approvalOf(askPerson, parkedRootView("backlog"))
 	changes.Kind, changes.Reason = intake.DispatchArtifactChangesRequested, "tighten it"
 	child := parkedRootView("backlog")
@@ -145,6 +151,40 @@ func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *te
 	}
 }
 
+// An issue under a Dispatch parent of another project is at the top of a tree of its own, since
+// that parent's own project's daemon runs the parent's tree: a person's approval of the primary
+// document of such a parked labelled issue queues its todo as the person's handover, as it does for
+// a root. An issue under a parent of its own project is a child, and the same approval of its
+// document queues nothing.
+func TestAPersonsApprovalQueuesAParkedRootUnderAParentOfAnotherProject(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "icebox"} {
+		for _, tc := range []struct {
+			name   string
+			parent string
+			kinds  []string
+			writes []record.StatusWrite
+		}{
+			{"a parent of another project", "OTHR-17", []string{"dispatch_status"}, []record.StatusWrite{personHandoverWrite(status)}},
+			{"a parent of the same project", "LEGION-200", []string{}, nil},
+		} {
+			t.Run(tc.name+" at "+status, func(t *testing.T) {
+				pool := migratedPool(t)
+				apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+				view := parkedRootView(status)
+				view.Parent = new(tc.parent)
+
+				apply("approval", approvalOf(askPerson, view))
+
+				assertOutboxKinds(t, pool, tc.kinds)
+				if got := statusWrites(t, pool, "LEGION-208"); !reflect.DeepEqual(got, tc.writes) {
+					t.Fatalf("status writes = %#v, want %#v", got, tc.writes)
+				}
+			})
+		}
+	}
+}
+
 // lingeringRoot is LEGION-208 recorded where a root's leaving the workflow leaves it: its phase
 // done, its tree lingering, in status.
 func lingeringRoot(status string) record.Issue {
@@ -162,7 +202,7 @@ func lingeringRoot(status string) record.Issue {
 func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, lingeringRoot("backlog"))
+	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
 	gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}
 	seedGate(t, pool, gate)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
@@ -205,7 +245,7 @@ func TestAHandoverApprovalTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, lingeringRoot("backlog"))
+			seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
 			seedGate(t, pool, tc.gate)
 			apply := applyFacts(t, pool, testEngine(tc.policy, nil))
 
@@ -240,7 +280,7 @@ func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 		}, parkedRootView("backlog")},
 		{"a lingering root closed as done", func(t *testing.T, pool *pgxpool.Pool) {
-			seedIssue(t, pool, lingeringRoot("done"))
+			seedAt(t, pool, lingeringRoot("done"), phase.Done)
 		}, parkedRootView("done")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -271,10 +311,10 @@ func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.
 func TestACarriedCopyOfAParkedRootsGateTakesTheApprovalWhileTheOwnerIsQueued(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, lingeringRoot("backlog"))
+	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-209", Project: "LEGION",
-		Title: "carried child", Parent: &parent, Phase: phase.Merging, Generation: 2, Status: "retro", Rank: "V", HandedOver: true})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-209", Project: "LEGION",
+		Title: "carried child", Parent: &parent, Phase: phase.Merging, Generation: 2, Status: "retro", Rank: "V", HandedOver: true}, phase.Merging)
 	owner := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: new(1)}
 	seedGate(t, pool, owner)
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-209", ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: new(1)})
@@ -428,7 +468,7 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			if tc.recorded != nil {
-				seedIssue(t, pool, *tc.recorded)
+				seedAt(t, pool, *tc.recorded, tc.recorded.Phase)
 			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			for _, fact := range tc.events {
@@ -487,7 +527,7 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			if tc.recorded {
-				seedIssue(t, pool, lingeringRoot("icebox"))
+				seedAt(t, pool, lingeringRoot("icebox"), phase.Done)
 				// Closed at the version approved, so applyArtifact would open it and write the
 				// design-approved notice.
 				seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
@@ -503,7 +543,13 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 			if queued := slices.Contains(statusWrites(t, pool, "LEGION-208"), personHandoverWrite("icebox")); queued != tc.queued {
 				t.Fatalf("the approval at sequence 9 queued the person's handover = %v, want %v", queued, tc.queued)
 			}
-			warnings := jsonLogLines(&logged, func(entry map[string]any) bool { return entry["msg"] == warning })
+			var warnings []map[string]any
+			for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+				var entry map[string]any
+				if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == warning {
+					warnings = append(warnings, entry)
+				}
+			}
 			switch {
 			case tc.warned == 0 && len(warnings) != 0:
 				t.Fatalf("the approval logged the refusal %v, want no warning", warnings)
@@ -533,8 +579,9 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 
 // A person's approval of a parked root's spec hands nothing back to Legion where the root carries
 // no label legion. A rollback of the release whose owner does a step of any role takes that label
-// off each issue it parks (docs/kubernetes.md, "Park each issue whose plan the release before
-// refuses"), so that an approval processed after the label came off does not admit the root again
+// off each issue it parks (docs/rollbacks/sections/rolling-back-the-release-whose-owner-does-a-step-of-any-role.md,
+// "Park each issue whose plan the release before refuses, before its image is pinned"), so that an
+// approval processed after the label came off does not admit the root again
 // under the release before, which runs this same path: it hands a parked root over on a person's
 // approval only while the root carries the label. A root closed as done keeps its label, since
 // Dispatch refuses a label edit on a closed issue, and its approval hands nothing over either,
@@ -558,7 +605,8 @@ func TestAnApprovalOfAParkedRootWithoutItsLabelHandsNothingOver(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			seedIssue(t, pool, tc.root)
+			// The root stands where a root's leave left it, done, as its rows put it (seedAt).
+			seedAt(t, pool, tc.root, phase.Done)
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 
 			apply("approval", approvalOf(askPerson, tc.view))

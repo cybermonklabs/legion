@@ -23,7 +23,6 @@
 #   (by) a fleet member that is no GKE cluster reads UNKNOWN unless --rbac-only-member names it;
 #   (bz) the operator's cluster on GKE Standard reads UNKNOWN naming the node escape.
 
-# --- (az) The pool project's own clusters, with --pool-project naming another project. ---
 pool_row() {
   base_world
   case "$1" in
@@ -50,9 +49,6 @@ if row az; then
   passed "(az) the pool project's own cluster holding envoy-operator exits 1, and a pool project whose clusters cannot be listed reads UNKNOWN"
 fi
 
-# --- (bm) The fleet's scopes, from the GKE Hub API's projects/<pool>/locations/-/scopes, every page.
-# A scope's namespaces and RBAC role bindings reach every member cluster bound to it, and this check
-# does not analyse them, so a scope reads UNKNOWN. ---
 scope_row() {
   base_world
   case "$1" in
@@ -89,8 +85,6 @@ if row bm; then
   passed "(bm) a fleet scope, on the listing's first page or its second, or a refused scope listing reads UNKNOWN; a fleet with none says so"
 fi
 
-# --- (bx) --fleet none: a deployment whose clusters are in no fleet says so, and an empty membership
-# listing then passes; a membership listed beside it is a finding naming it. ---
 fleet_none_row() {
   base_world
   case "$1" in
@@ -120,9 +114,6 @@ if row bx; then
   passed "(bx) --fleet none passes an empty membership listing and finds a listed membership; --fleet takes none alone"
 fi
 
-# --- (by) A fleet member that is no GKE cluster: its cloud's authorizers and its own token issuer can
-# grant beside RBAC, which this check does not read, so it reads UNKNOWN unless --rbac-only-member
-# names it. ---
 rbac_only_row() {
   base_world
   edge_member
@@ -145,9 +136,6 @@ if row by; then
   passed "(by) a fleet member that is no GKE cluster reads UNKNOWN unless --rbac-only-member names it"
 fi
 
-# --- (bp) Cluster settings that authorize or authenticate outside RBAC and Google: legacy ABAC
-# authorizes requests by its own policies, and the identity service for GKE takes users and groups
-# from an outside provider, so neither is seen by a review. ---
 settings_row() {
   local want
   base_world

@@ -222,7 +222,7 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 // (record.LookHolds): a look's task holds only while its check is open, its look is the check's
 // current look and is open, the issue is out of the workflow, and the id the task carries is
 // that look's own. The harness wires none of its own, so every look's task holds until a test
-// asks for this. As with holdPhases, it is called before the test creates its first claim: each
+// asks for this. As with wireStepStands, it is called before the test creates its first claim: each
 // machine carries the deps it was made with.
 func holdLooks(h *harness) {
 	h.supervisor.deps.LookHolds = func(ctx context.Context, key string, look supervise.CheckLook, lookID string) (bool, error) {
@@ -233,7 +233,7 @@ func holdLooks(h *harness) {
 			if issue, err = record.NewStore().Issue(ctx, tx, key); err != nil {
 				return err
 			}
-			check, err = record.NewStore().ProductionCheck(ctx, tx, key)
+			check, err = record.NewStore().NewestProductionCheck(ctx, tx, key)
 			return err
 		}); err != nil {
 			return false, err

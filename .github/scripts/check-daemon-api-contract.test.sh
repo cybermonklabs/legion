@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Tests for `check-daemon-api-contract.sh`: each of the six refusals of its header, with a change
-# the rule passes beside each one it refuses; the two bases CI reads, a merge group's from its
-# payload and a pull request's from the merge ref's first parent, each fetched without blobs into
-# a checkout one commit deep, as CI's is; and a base, a head or an event the check cannot read.
+# the rule passes beside each one it refuses; the two bases CI reads, a merge group's (main's commit
+# under the group, which lint's base step hands the check as DAEMON_API_CONTRACT_BASE; a merge
+# group's run without it is refused, and the payload's base_sha, the head of the group ahead, is
+# never read) and a pull request's (the merge ref's first parent, fetched without blobs into a
+# checkout one commit deep, as CI's is); and a base, a head or an event the check cannot read.
 #
 # Each case builds a miniature repository under a temporary directory: a base commit holding two
 # numbered entries, one entry with its fixture, the frozen records, the state goldens, two
@@ -27,8 +29,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# Every git command here reads no configuration of the machine it runs on (a signing key, a hook
-# path, a default branch), and writes commits under one name.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=contract-test GIT_AUTHOR_EMAIL=contract-test@example.invalid
 export GIT_COMMITTER_NAME=contract-test GIT_COMMITTER_EMAIL=contract-test@example.invalid
@@ -44,15 +44,11 @@ entry=$api/contract_20261125010101_probe.go
 fixture=$fixtures/contracts/20261125010101_probe.json
 correction=$'//\n// Correction: the record named a key the daemon never served.'
 
-# put <root> <path> <text>: writes <text> and a newline to <path> under <root>.
 put() {
   mkdir -p "$(dirname "$1/$2")"
   printf '%s\n' "$3" > "$1/$2"
 }
 
-# version_go [<text under entry 1>] [<text under entry 2>]: a version.go of two numbered entries,
-# laid out as the real one is: a doc comment that holds no number, then the entries, each a
-# `// <n>: ` header and its prose. Entry 2's prose wraps at a time of day, which is no header.
 version_go() {
   printf 'package api\n\n// The contract'"'"'s doc comment, which holds no number.\n//\n'
   printf '// 1: the first numbered entry.\n'
@@ -62,8 +58,6 @@ version_go() {
   if [ -n "${2:-}" ]; then printf '%s\n' "$2"; fi
 }
 
-# entry_go <id> <slug> [<text under its first line>]: an entry file as
-# scripts/daemon-contract-entry.sh writes it.
 entry_go() {
   printf 'package api\n\n// %s %s: an entry that changes no surface.\n' "$1" "$2"
   if [ -n "${3:-}" ]; then printf '%s\n' "$3"; fi
@@ -71,7 +65,6 @@ entry_go() {
     "$2" "$1" "$2" "$2"
 }
 
-# base_tree <root>: every file of the base commit.
 base_tree() {
   put "$1" "$api/version.go" "$(version_go)"
   put "$1" "$entry" "$(entry_go 20261125010101 probe)"
@@ -94,8 +87,6 @@ base_tree() {
   put "$1" packages/daemon/.changes/unreleased/base.yaml $'kind: Changed\nbody: The daemon serves contract 2.'
 }
 
-# repository <name>: a miniature repository holding the base commit, tagged `base`, with the real
-# script linked in and left untracked. Echoes its root.
 repository() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -113,14 +104,11 @@ repository() {
   echo "$root"
 }
 
-# commit <root> [<message>]: commits every change of the working tree as the head.
 commit() {
   git -C "$1" add -A
   git -C "$1" commit -q --allow-empty -m "${2:-head}"
 }
 
-# run_check <root>: runs the real script over the miniature against the base commit. Sets out and
-# status.
 run_check() {
   set +e
   out=$(DAEMON_API_CONTRACT_BASE=base "$1/.github/scripts/check-daemon-api-contract.sh" 2>&1)
@@ -128,7 +116,6 @@ run_check() {
   set -e
 }
 
-# passes <root> <what>: the change passes, by the check's own line.
 passes() {
   run_check "$1"
   check "$2: exits 0" "$(is "$status" 0)"
@@ -136,7 +123,6 @@ passes() {
   check "$2: no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 }
 
-# refused <what>: the run that just ran refused the change, by the check's own summary line.
 refused() {
   check "$1: exits 1" "$(is "$status" 1)"
   check "$1: says it refuses" "$(contains "$out" '^the daemon API contract check refuses this change')"
@@ -315,8 +301,6 @@ run_check "$root"
 refused "a fragment the base holds, edited to name contract 3"
 check "names it" "$(contains "$out" '^::error file=packages/daemon/.changes/unreleased/base.yaml::')"
 
-# The phrasings the repository's fragments say their number with besides `contract <n>`: a verb
-# before it, and words before the verb that say which number it is, across a line break.
 root=$(repository fragment-verbs)
 put "$root" packages/daemon/.changes/unreleased/is.yaml $'kind: Changed\nbody: The daemon API contract is 3.'
 put "$root" packages/daemon/.changes/unreleased/moves.yaml $'kind: Changed\nbody: The daemon API contract moves to 3.'
@@ -499,7 +483,7 @@ out=$(env -u DAEMON_API_CONTRACT_BASE -u GITHUB_EVENT_NAME "$root/.github/script
 status=$?
 set -e
 check "exits 1" "$(is "$status" 1)"
-check "says what it runs on" "$(contains "$out" 'this check runs on a pull request or a merge group.*or with DAEMON_API_CONTRACT_BASE=<rev>, and GITHUB_EVENT_NAME is unset')"
+check "says what it runs on" "$(contains "$out" "this check runs on a pull request, whose base it reads from the merge ref, or with DAEMON_API_CONTRACT_BASE=<rev>, which the lint job's step \"Find main's commit under this merge group\" hands a merge group, and GITHUB_EVENT_NAME is unset")"
 
 # checkout <root> <commit> <name>: what actions/checkout makes of <commit> of the miniature, one
 # commit deep, with the real script linked in. The miniature serves a fetch without blobs and of
@@ -527,41 +511,38 @@ run_event() {
   set -e
 }
 
-echo "case: a merge group, its base fetched into a checkout one commit deep"
-root=$(repository group)
+# The queue builds the second group on the head of the first, which the second group's payload
+# names as its base_sha. Compared with it, the second group holds its own entry alone, a fragment,
+# and passes; the queue may then land the first entry's numbered entry on the second group's pass.
+# So a merge group's base is main's commit under the group, which lint's base step finds and hands
+# the check as DAEMON_API_CONTRACT_BASE, and the check never reads the payload's base_sha.
+root=$(repository group-behind)
 base=$(git -C "$root" rev-parse base)
+git -C "$root" checkout -q -b gh-readonly-queue/main/pr-1-base
 put "$root" "$api/version.go" "$(version_go '' $'//\n// 3: a numbered entry added after L.')"
-commit "$root" "the group's one change"
-into=$(checkout "$root" "$(git -C "$root" rev-parse HEAD)" group-checkout)
-printf '{"merge_group":{"base_sha":"%s"}}\n' "$base" > "$into.json"
-check "the checkout lacks the base" \
-  "$(is "$(git -C "$into" cat-file -e "$base^{commit}" 2>/dev/null && echo has || echo lacks)" lacks)"
-run_event "$into" merge_group
-refused "a merge group that adds a numbered entry"
-check "reads the base's version.go, fetched, and names the group's base" \
-  "$(contains "$out" "version.go${colon}10: \`// 3:\` is a numbered entry that the base, the commit the queue built this group on ($base), does not hold")"
-check "fetched the base without blobs" "$(is "$(git -C "$into" config remote.origin.partialclonefilter)" blob:none)"
+commit "$root" "the first entry, which adds a numbered entry"
+ahead=$(git -C "$root" rev-parse HEAD)
+put "$root" packages/daemon/.changes/unreleased/behind.yaml $'kind: Fixed\nbody: A fix that names no number.'
+commit "$root" "the second entry, which changes no contract"
+printf '{"merge_group":{"base_sha":"%s"}}\n' "$ahead" > "$root.json"
 
-root=$(repository group-passing)
-base=$(git -C "$root" rev-parse base)
-put "$root" "$api/contract_20261126000000_second.go" "$(entry_go 20261126000000 second)"
-put "$root" "$fixtures/contracts/20261126000000_second.json" '{}'
-commit "$root" "the group's one change"
-into=$(checkout "$root" "$(git -C "$root" rev-parse HEAD)" group-passing-checkout)
-printf '{"merge_group":{"base_sha":"%s"}}\n' "$base" > "$into.json"
-run_event "$into" merge_group
-check "a merge group that adds an entry: exits 0" "$(is "$status" 0)"
-check "a merge group that adds an entry: names its base" \
-  "$(contains "$out" "passes, compared with the base, the commit the queue built this group on ($base)")"
+echo "case: a merge group whose run names no DAEMON_API_CONTRACT_BASE is refused, its payload's base_sha, the head of the group ahead, unread"
+run_event "$root" merge_group
+check "exits 1" "$(is "$status" 1)"
+check "names lint's base step" \
+  "$(contains "$out" "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's commit under the group, which the lint job's step \"Find main's commit under this merge group\" finds")"
+check "it does not compare with the head of the group ahead" "$(is "$(contains "$out" "($ahead)")" false)"
+check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
-root=$(repository group-unknown-base)
-commit "$root"
-into=$(checkout "$root" "$(git -C "$root" rev-parse HEAD)" group-unknown-base-checkout)
-printf '{"merge_group":{"base_sha":"%s"}}\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$into.json"
-run_event "$into" merge_group
-check "a base origin does not hold: exits 1" "$(is "$status" 1)"
-check "a base origin does not hold: names the fetch that failed" \
-  "$(contains "$out" 'could not read the base, the commit the queue built this group on (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb): git fetch')"
+echo "case: a merge group whose DAEMON_API_CONTRACT_BASE names main's commit under it refuses the first entry's numbered entry"
+set +e
+out=$(GITHUB_EVENT_NAME=merge_group GITHUB_EVENT_PATH="$root.json" DAEMON_API_CONTRACT_BASE="$base" \
+  "$root/.github/scripts/check-daemon-api-contract.sh" 2>&1)
+status=$?
+set -e
+refused "the second group, which lands the first entry's numbered entry too"
+check "it names the numbered entry against main's commit" \
+  "$(contains "$out" "version.go${colon}10: \`// 3:\` is a numbered entry that the base, DAEMON_API_CONTRACT_BASE ($base), does not hold")"
 
 echo "case: a pull request's merge ref, the base branch moved on since GitHub built it"
 root=$(repository pull)

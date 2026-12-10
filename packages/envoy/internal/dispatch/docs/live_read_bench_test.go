@@ -138,11 +138,23 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 					var reading sync.WaitGroup
 					if reader.read != nil {
 						reading.Go(func() {
+							// Back to back it reads again as soon as a read returns; a closed stop ends
+							// it before its next read.
 							for {
 								select {
 								case <-stop:
 									return
-								case <-time.After(every):
+								default:
+								}
+								if every > 0 {
+									testwait.Span(b, every, "the span is the benchmark's load, a reader's pause of the row's period between reads, "+
+										"not a wait for a fact; no state, synctest.Wait or later action stands in for it, "+
+										"because the latencies the benchmark reports are the real clock's")
+									select {
+									case <-stop:
+										return
+									default:
+									}
 								}
 								reader.read(service)
 							}
@@ -150,7 +162,9 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 					}
 					latencies := make([]time.Duration, 0, 120)
 					for range 120 {
-						time.Sleep(20 * time.Millisecond)
+						testwait.Span(b, 20*time.Millisecond, "the span is the benchmark's load, a typist's 20 ms between keystrokes, "+
+							"not a wait for a fact; no state, synctest.Wait or later action stands in for it, "+
+							"because the latencies the benchmark reports are the real clock's")
 						start := time.Now()
 						live.Transact(func(txn *crdt.Transaction) { texts[0].Insert(txn, 0, "y", nil) })
 						replica.observe("bench")
@@ -195,13 +209,7 @@ func benchmarkLiveDocument(b *testing.B, size int) *crdt.Doc {
 	b.Helper()
 	var markdown strings.Builder
 	for section := 0; markdown.Len() < size; section++ {
-		fmt.Fprintf(&markdown, "## Section %d\n\n", section)
-		fmt.Fprintf(&markdown, "Paragraph %d holds **bold text**, `inline code`, *emphasis* and a "+
-			"[link](https://example.com/%d) among the ordinary words a spec's paragraph runs to.\n\n",
-			section, section)
-		markdown.WriteString("- the first item\n- the second item with `code`\n- the third item\n\n")
-		fmt.Fprintf(&markdown, "| Column | Value |\n| --- | --- |\n| row %d | cell |\n| other | cell |\n\n", section)
-		markdown.WriteString("```go\nfunc example() int {\n\treturn 1\n}\n```\n\n")
+		writeProseSection(&markdown, section, "")
 	}
 	tree, err := pmdoc.Parse(markdown.String())
 	if err != nil {

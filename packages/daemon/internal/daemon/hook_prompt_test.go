@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -33,10 +34,8 @@ var firedHook = record.HookPrompt{Hook: "back-to-implementing", Role: claim.Role
 
 // A hook prompt is the deployment's own words for the round a move back opened, and the role the
 // hook named is who they were written for: the row publishes its own message — the daemon's facts
-// of the firing and then the hook's words — to the Envoy topic of the claim the row names, or, for
-// a row like this one that names none, of the worker on that role's step, here the role's own
-// claim, under the row's own key and with keep, so the listener keeps it for a claim no live
-// session holds, and the row ends there.
+// of the firing and then the hook's words — to that role's Envoy topic, under the row's own key and
+// with keep, so the listener keeps it for a role no live session holds, and the row ends there.
 func TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -176,14 +175,10 @@ func TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *tes
 func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The prompt names the claim of the implementer's step, as the workflow writes it (fireHook):
-	// this runner has no record to read the step from.
-	named := firedHook
-	named.Claim = mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	row := mustOutboxRow(t, "LEGION-208", named, time.Now())
+	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
 	row.ID, row.CreatedAt = 61, time.Now()
 	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", notices: publisher, log: quietLogger(), now: time.Now}
+	runner := &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, log: quietLogger(), now: time.Now}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
 	for _, tc := range []struct {
 		name string
@@ -328,8 +323,8 @@ func TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce(t *testing.T) {
 // live session can take a publish now, so the row's first attempt publishes. The claim is one of
 // the wave TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt reads, a process on an
 // earlier plugin contract whose stale-plugin relaunch waits its turn (parkedOverItsProcess). A row
-// held there would hold every notice, hook prompt, merge-queue removal and merge forward's message
-// to a live session behind that session's paced refresh. The negative control is
+// held there would hold every delivery wakeForDelivery wakes for to a live session behind that
+// session's paced refresh. The negative control is
 // wakeForDelivery's park check without its first half, the claim launching with no process: each
 // row then waits for the relaunch (parkedWait) and publishes nothing.
 func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
@@ -423,7 +418,15 @@ func hookRunner(t *testing.T, publisher outboxNotices) (*outbox, *supervisor, *s
 func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
+	runner, sup := runnerOn(t, pool, record.NewStore(), at, status, publisher, log)
+	return runner, sup, pool
+}
+
+// runnerOn is runnerIn over pool and records, for a caller that writes LEGION-208's plan at
+// generation 1 first: an issue at a step of a role the deployment defines stands there only on a
+// plan that names that step (seedCheckerStep), which the seed of the issue then places.
+func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor) {
+	t.Helper()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: at, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, issue)
@@ -433,15 +436,22 @@ func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotic
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), notices: publisher,
 		now: time.Now, log: log,
 	}
-	return runner, sup, pool
+	return runner, sup
 }
 
-// releasedClaim creates role's claim on LEGION-208 as an idle release left it: suspended with the
-// source `released`, its session intact, and nothing but a wake to bring its pod back.
+// releasedClaim creates role's claim on LEGION-208 as an idle release left it (releasedClaimOf).
 func releasedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
 	t.Helper()
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
-		Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: role, Generation: 1, ServingGeneration: 1,
+	return releasedClaimOf(t, sup, "LEGION-208", role)
+}
+
+// releasedClaimOf creates role's claim on issue, a tree root, as an idle release left it:
+// suspended with the source `released`, its session intact, and nothing but a wake to bring its
+// pod back.
+func releasedClaimOf(t *testing.T, sup *supervisor, issue string, role claim.Role) *supervise.Machine {
+	t.Helper()
+	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, issue, role),
+		Project: "legion", Tree: issue, Issue: issue, Role: role, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
 		Session: "ses-" + string(role), SessionFile: t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {
@@ -587,7 +597,7 @@ func drainAt(t *testing.T, runner *outbox, ahead time.Duration, what string) tim
 	t.Helper()
 	at := time.Now().Add(ahead).UTC()
 	runner.now = func() time.Time { return at }
-	if err := runner.RunOnce(context.Background()); err != nil {
+	if err := runner.RunOnce(testwait.Context(t)); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
 	return at

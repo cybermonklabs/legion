@@ -58,8 +58,8 @@ const (
 	// admissionIssuesCheck is the one required check of the second tree's pull request, which goes
 	// red under it.
 	admissionIssuesCheck = "ci"
-	// admissionIssuesHead is that pull request's head, the commit the red settles on.
-	admissionIssuesHead = "head-accepting"
+	// admissionIssuesHead is the reviewed pull request's full SHA, also named by the direct move.
+	admissionIssuesHead = "4444444444444444444444444444444444444444"
 )
 
 // admissionIssuesLive is one run of the proof: the booted daemon, the keys of the two trees it
@@ -175,6 +175,9 @@ func (r *admissionIssuesLive) seedTrees() {
 	ctx := context.Background()
 	r.board.show(r.root, "in_progress")
 	r.board.show(r.accepting, "needs_review")
+	// Dispatch shows the root's spec approved at its latest version, as its gate row records it, for
+	// the read before the root's first phase starts (the outbox's designGateStandsInDispatch).
+	r.board.approve("spec-"+r.root, 1, 1)
 	for _, child := range []string{r.childOne, r.childTwo} {
 		r.board.place(child, "backlog", r.root, false)
 	}
@@ -194,11 +197,11 @@ func (r *admissionIssuesLive) seedTrees() {
 		}); err != nil {
 			return err
 		}
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.accepting, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.accepting, Project: r.cfg.Project,
 			Title: "the second tree, accepting", Phase: phase.Accepting, Generation: 1, Status: "needs_review",
 			DispatchStatus: "needs_review", Rank: "A2", LastDispatchSeq: 1, HandedOver: true,
-		}); err != nil {
+		}, phase.Accepting); err != nil {
 			return err
 		}
 		if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -266,8 +269,7 @@ func (r *admissionIssuesLive) write(what string, body func(tx pgx.Tx) error) {
 	}
 }
 
-// token is the claim token of the agent named for role on issue, the role's own claim
-// (claim.NewToken), as the daemon spells it.
+// token is the claim token of role on issue, as the daemon spells it.
 func (r *admissionIssuesLive) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -588,7 +590,7 @@ func (r *admissionIssuesLive) sendBackFromAccepting() {
 		r.t.Fatalf("decode the grant of %s's architect: %v", r.accepting, err)
 	}
 	status, body = r.d.request(http.MethodPost, "/legion/v1/phase/backward",
-		api.PhaseBackwardRequest{GrantID: granted.GrantID, Issue: r.accepting, To: phase.Implementing, Reason: "the acceptance round asks for one more change"}, false)
+		api.PhaseBackwardRequest{GrantID: granted.GrantID, Issue: r.accepting, To: phase.Implementing, Commit: new(admissionIssuesHead), Reason: "the acceptance round asks for one more change"}, false)
 	if status != http.StatusOK {
 		r.t.Fatalf("request_backward_move of %s = %d %s, want 200", r.accepting, status, body)
 	}

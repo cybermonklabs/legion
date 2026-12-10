@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -37,29 +37,23 @@ func slotHoldsOneApp(t *testing.T, r *retroOutboxRig, held *atomic.Value) {
 
 // published is every topic the rig's publisher was given a publish for, in order.
 func (r *retroOutboxRig) published() []string {
-	publisher := r.runner.notices.(*outboxPublisher)
-	publisher.mu.Lock()
-	defer publisher.mu.Unlock()
-	var topics []string
-	for _, published := range publisher.publish {
-		topics = append(topics, published.topic)
-	}
-	return topics
+	return r.runner.notices.(*outboxPublisher).topics()
 }
 
 // The owner's retro after a close of a run whose last step of the type implementation was the
 // owner's, the plan
 // `implementer:owner reviewer`, is done as the implement App, the App that opened the pull request,
 // as the owner's retro inside the workflow is. The slot reads the steps of the run that owes that
-// retro (internal/daemon's ownersRetroSteps): the open retro after the close whose agent is the
-// owner's claim, at that run's own generation. The owner's ready on the closed child queues one
-// owner-step of the retro (the catch-up's telling, claimReady); while the owner's slot holds the
-// review App, its own, that owner-step waits as a notice held for its architect, publishes
-// nothing, and has the runtime write the slot and asks whether it holds the implement App; once the
-// slot holds the implement App it is published, once. The owner's rated report, built from its
-// fields through complete_step, is taken on the done issue, its end queues one slot_credential of
-// the owner's claim, and once that row ran the slot is written back and the daemon's ActsAs gives
-// the owner no other role: the slot holds the owner's own App again.
+// retro (internal/daemon's ownerSlotRole, record.OwnerActOfRun over the open retro): the open
+// retro after the close whose agent is the owner's claim, at that run's own generation. The
+// owner's ready on the closed child queues one owner-step of the retro (the catch-up's telling,
+// claimReady); while the owner's slot holds the review App, its own, that owner-step waits as a
+// notice held for its architect, publishes nothing, and has the runtime write the slot and asks
+// whether it holds the implement App; once the slot holds the implement App it is published, once.
+// The owner's rated report, built from its fields through complete_step, is taken on the done
+// issue, its end queues one slot_credential of the owner's claim, and once that row ran the slot is
+// written back and the daemon's ActsAs gives the owner no other role: the slot holds the owner's
+// own App again.
 //
 // The two rows: the child closed at generation 2, the run that owes the retro; and the child
 // closed at generation 4, its plan `tester` registered and not started, while generation 3's
@@ -69,9 +63,9 @@ func (r *retroOutboxRig) published() []string {
 // The controls: the slot's lookup (ownerSlotRole) reading the task's steps only while the issue
 // stands in its retro makes the owner act as itself on the done issue, so the owner-step waits for
 // ever while the slot acts as the owner's own App (both rows); and the lookup and the notice's
-// executor reading the plan of the issue's current generation (taskSteps given that generation)
-// read generation 4's `tester`, whose retro the owner does as itself, so the owner-step is
-// published while the slot holds the review App (the second row).
+// executor reading the plan of the issue's current generation read generation 4's `tester`, whose
+// retro the owner does as itself, so the owner-step is published while the slot holds the review
+// App (the second row).
 func TestTheOwnersRetroAfterACloseIsToldOnceItsSlotHoldsTheImplementApp(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -94,7 +88,7 @@ func TestTheOwnersRetroAfterACloseIsToldOnceItsSlotHoldsTheImplementApp(t *testi
 			stood.Generation = tc.run
 			r.seedRetroPlan(stood, owner, "implementer:owner reviewer")
 			if tc.closedAt != tc.run {
-				r.registerPlan(closed, "tester")
+				r.putWaitingPlan(closed, "tester")
 			}
 			run := r.openRetroAfterClose(stood, owner)
 			var held atomic.Value
@@ -130,7 +124,7 @@ func TestTheOwnersRetroAfterACloseIsToldOnceItsSlotHoldsTheImplementApp(t *testi
 			if got := r.published(); len(got) != 0 {
 				t.Fatalf("the retro's owner-step published %v while the owner's slot holds the review App, want nothing", got)
 			}
-			if got := slotCalls(r.rt, owner); strings.Join(got, ",") != "WriteSlotCredential,SlotHoldsCredential implementer" {
+			if got := slotCalls(r.rt, owner); !slices.Equal(got, []string{"WriteSlotCredential", "SlotHoldsCredential implementer"}) {
 				t.Fatalf("the retro's owner-step asked the runtime %q of the owner's slot, want the write and the ask of the implement App", got)
 			}
 
@@ -178,22 +172,16 @@ func TestTheOwnersRetroAfterACloseIsToldOnceItsSlotHoldsTheImplementApp(t *testi
 	}
 }
 
-// registerPlan writes words as the plan of issue's run, at the issue's generation, registered and
-// not started: its task a waiting, each step's agent named as the daemon names it.
-func (r *retroOutboxRig) registerPlan(issue record.Issue, words ...string) {
+// putWaitingPlan writes words as the plan of issue's run, at the issue's generation, through the
+// store and not started: its task a waiting, each step's agent named as the daemon names it.
+func (r *retroOutboxRig) putWaitingPlan(issue record.Issue, words string) {
 	r.t.Helper()
 	v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact-next", Source: record.PlanSourceOwner,
 		GivenBy: mustClaimToken(r.t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Test the widget.", State: record.TaskWaiting}
-	builtin := planwords.BuiltinRoles()
-	steps := make([]record.PlanStep, 0, len(words))
-	for i, word := range words {
-		steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: i + 1, Role: word,
-			Type: builtin[word].Type})
-	}
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
+		return r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, plannedSteps(issue, strings.Fields(words))))
 	}); err != nil {
-		r.t.Fatalf("register the plan %q of %s: %v", words, issue.Key, err)
+		r.t.Fatalf("put the plan %q of %s: %v", words, issue.Key, err)
 	}
 }

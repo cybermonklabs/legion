@@ -39,6 +39,10 @@ its routing of a finding, and `skill://legion-architect/references/operations.md
 steps. A finder fixes a defect, and the controller queues no pull
 request: the architect of its tree enqueues one that no merger merges.
 
+A `docs/solutions/` page that watches or polls CI (`gh run watch`, `gh pr checks --watch`, a loop
+around a `gh` read), or reads pull requests or files one `gh` call each, is older than the skills
+too: `skill://legion-worker/references/github-reads.md` replaces each such read.
+
 ## Output
 
 Report as `skill://dispatch-first` says, naming `docs/solutions/` and the codebase queries you ran.

@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -129,7 +131,7 @@ func TestARatingOutsideTheRetroIsRefused(t *testing.T) {
 	}
 }
 
-// A report on a look of a closed issue's production check ends no phase, so the route refuses a
+// A report on a look of an issue's production check ends no phase, so the route refuses a
 // rating on it PLAN_RATING_UNEXPECTED, whatever the rating's form, before anything is read or
 // recorded, and the same report without the rating is taken.
 func TestARatingOnAProductionChecksReportIsRefused(t *testing.T) {
@@ -164,20 +166,21 @@ func TestARatingOnAProductionChecksReportIsRefused(t *testing.T) {
 	}
 }
 
-// The architect ends no phase: phase.Of names none for it outside admitted and accepting, and the
-// route falls back to the issue's phase only to read the handoff record. So an architect's
-// completion while its issue stands in retro is not the retro's, though the phase it falls back to
-// is, and the workflow refuses it of its own accord (ACCEPTANCE_IS_SIGN_OFF), rated or not: that
-// refusal comes before any rule of the rating. The issue stays in retro either way. That refusal
-// is recorded under the completion's key, which leaves the rating out, so the unrated completion
+// The architect ends no phase: the phase its completion is of is the phase of the run its claim
+// last ran (record.Store.RunPhase), the owner's acceptance before the retro, and the route falls
+// back to the issue's phase only to read the handoff record. So an architect's completion while
+// its issue stands in retro is not the retro's, though the phase it falls back to is, and the
+// workflow refuses it of its own accord (ACCEPTANCE_IS_SIGN_OFF), rated or not: that refusal
+// comes before any rule of the rating. The issue stays in retro either way. That refusal is
+// recorded under the completion's key, which leaves the rating out, so the unrated completion
 // names a commit of its own.
 func TestAnArchitectsCompletionInTheRetroIsNotTheRetros(t *testing.T) {
-	if of := phase.Of(claim.RoleArchitect, phase.Retro); of != "" {
-		t.Fatalf("the architect's completion at retro is of %q, want none: this case proves nothing", of)
-	}
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	if of, ran := runPhaseOf(t, h, "LEGION-208", architect.token); !ran || of == phase.Retro {
+		t.Fatalf("the architect's completion at retro is of %q (a run of its claim: %t), want the phase of a run before the retro: this case proves nothing", of, ran)
+	}
 	if got := pluginContractOf(t, h, architect.token); got < PlanRatingContract {
 		t.Fatalf("the architect's plugin declared contract %d, below PlanRatingContract %d: this case proves nothing", got, PlanRatingContract)
 	}
@@ -468,8 +471,9 @@ func stepRecordPayloads(t *testing.T, h *harness, key string) []string {
 
 // The retro's completion the workflow takes moves the issue on to merging (TriggerRetroCompleted)
 // and writes its rating on the retro's record. The same completion sent again from there is still
-// the retro's, the late retro's (phase.Of), so the workflow decides it: the implementer's retro
-// already stands, so the first retry, rated otherwise, is refused HANDOFF_NOT_CURRENT_PHASE, and
+// the retro's, the late retro's (record.Store.RunPhase, the phase of the retro's run that ended),
+// so the workflow decides it: the implementer's retro already stands, so the first retry, rated
+// otherwise, is refused HANDOFF_NOT_CURRENT_PHASE, and
 // that refusal is recorded under the completion's key. The rating is left out of the key, as the
 // summary is, so each later retry at the same commit, with the first rating and reason, another
 // rating or another reason, is that same completion and is answered HANDOFF_ALREADY_RECORDED. The
@@ -677,19 +681,24 @@ func TestPlanRatingCasesGolden(t *testing.T) {
 
 // unholding is a handler the harness runs ahead of the workflow. For a completion of an issue it
 // names that stands held, it gives the issue back the phase it was held from inside the fact's own
-// transaction, as an architect's retry of the hold leaves it (workflow's retryPhase): the retry
-// committing after the completion route read the issue held and before the fact took the lock
-// every fact applies under. So the route reads one phase and the workflow another.
+// transaction, as an architect's retry of the hold leaves it (workflow's retryPhase; recordtest.SeedAt,
+// which releases its task there): the retry committing after the completion route read the issue
+// held and before the fact took the lock every fact applies under. So the route reads one phase
+// and the workflow another.
 type unholding map[string]bool
 
 func (u unholding) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	if completion, ok := fact.(intake.HandoffComplete); ok && u[completion.Issue] {
-		if _, err := tx.Exec(ctx, "update issues set phase = held_from, held_from = null, hold_reason = null where key = $1 and phase = $2",
-			completion.Issue, string(phase.Held)); err != nil {
-			return intake.Result{}, err
-		}
+	completion, ok := fact.(intake.HandoffComplete)
+	if !ok || !u[completion.Issue] {
+		return intake.Result{}, nil
 	}
-	return intake.Result{}, nil
+	records := record.NewStore()
+	issue, err := records.Issue(ctx, tx, completion.Issue)
+	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
+		return intake.Result{}, err
+	}
+	_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
+	return intake.Result{}, err
 }
 
 // ratedStepRecords is how many of the step records key's outbox holds carry a rating of the plan.
@@ -722,9 +731,8 @@ func completionSpent(t *testing.T, h *harness, key string) bool {
 // move between the two reads: an architect's retry of a hold puts the issue back in its phase at
 // the same generation (workflow's retryPhase). unholding plays that retry inside the fact's
 // transaction for the rows retried, so the route reads the issue held and the workflow reads the
-// phase it was held from. Each row is an issue of its own, on its pull request, so a retro it ends
-// moves it to merging, worked by an implementer whose claim is live and records the plugin contract
-// the row names.
+// phase it was held from. Each row is an issue of its own, worked by an implementer whose claim is
+// live and records the plugin contract the row names.
 //   - A rated completion from a plugin that must rate, read held and judged in retro: the retro
 //     ends with its rating written, in one rated step record.
 //   - Its unrated twin: PLAN_RATING_REQUIRED, naming the retro the workflow read, with nothing
@@ -842,15 +850,15 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 	}
 }
 
-// A completion ends the retro only while its role works the retro. The reviewer's own approval of
-// the issue's pull request moves the issue on before the reviewer's completion lands (the review
-// event takes reviewing to its task's next step, accepting in the default steps this issue walks),
-// and the architect's sign-off takes it on to retro, since the acceptance is the task's last step
-// there, so the reviewer's late completion of reviewing finds the issue in retro and is recorded on
-// its own row (workflow's leftItsPhase), ending nothing. From a plugin that must rate, it is not
-// asked for a rating; carrying one, it is refused PLAN_RATING_UNEXPECTED, naming reviewing, with
-// nothing recorded. The same completion without the rating is then taken on the reviewer's row, and
-// the issue stays in retro unrated.
+// A completion ends the retro only while its role works the retro. The reviewer's own approval
+// moves the issue on before the reviewer's completion lands (the review event takes reviewing to
+// its task's next step, accepting in the default steps this issue walks), and the architect's
+// sign-off takes it on to retro, since the acceptance is the task's last step there, so the
+// reviewer's late completion of reviewing finds the issue in retro and is recorded on its own row
+// (workflow's leftItsPhase), ending nothing. From a plugin that must rate, it is not asked for a
+// rating; carrying one, it is refused PLAN_RATING_UNEXPECTED, naming reviewing, with nothing
+// recorded. The same completion without the rating is then taken on the reviewer's row, and the
+// issue stays in retro unrated.
 func TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
@@ -882,4 +890,25 @@ func TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro(t *testing.T) {
 	if got := ratedStepRecords(t, h, "LEGION-208"); got != 0 {
 		t.Fatalf("LEGION-208 has %d rated step records after the reviewer's late completion, want none", got)
 	}
+}
+
+// runPhaseOf is the phase a completion of token on key is of as the record reads it now: the
+// phase of the run token runs, or last ran, at the issue's generation (record.Store.RunPhase), and
+// whether it runs or ran one there.
+func runPhaseOf(t *testing.T, h *harness, key string, token claim.Token) (phase.Phase, bool) {
+	t.Helper()
+	var at phase.Phase
+	var ran bool
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return err
+		}
+		at, ran, err = records.RunPhase(ctx, tx, key, issue.Generation, token)
+		return err
+	}); err != nil {
+		t.Fatalf("read the phase of %s's run on %s: %v", token, key, err)
+	}
+	return at, ran
 }

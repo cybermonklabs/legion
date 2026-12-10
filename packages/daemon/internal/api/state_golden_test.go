@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/daemon-api/* golden and stateGolden (testgolden.Check, path from apifixture.Path)
-
 import (
 	"bytes"
 	"context"
@@ -14,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -42,18 +39,19 @@ var updateGolden = flag.Bool("update", false, "rewrite the golden fixtures this 
 // (apiSettings) for state.json and the other fixtures whose seeds load it, and
 // state-narrowed-repositories.json (TestStateNarrowedRepositoriesGolden) is written from
 // populatedState, which reads state.json back. Every key the loader models is set but `roles`,
-// `role_types` and `models`, which `internal/api/settings_test.go` pins with a prompt file of its
-// own (the populated seed adds its checker to `roles` after it loads this file, internal/daemon's
-// populatedDeployment), and every value a credential, its source or its file could be is a
-// planted fixture a test can look for in the wire bytes (a PEM that is no key, a DSN password that
+// `role_types` and `models`: settings_test.go appends the first two to this file where it pins
+// them (the populated seed adds its checker to `roles` after it loads this file, internal/daemon's
+// populatedDeployment), and pins `models` over minimalSettingsFile (TestSettingsOfServesTheListedModels);
+// and every value a credential, its source or its file could be is a planted fixture a test can
+// look for in the wire bytes (a PEM that is no key, a DSN password that
 // opens nothing, `*_file` paths, the kubeconfig, the session DSN secret's key, each provider key's
 // store key, the pod's env values, volume, Secret and ServiceAccount names, userinfo on `envoy_url`
 // and the first `nats_urls` entry, which the settings mask, and userinfo and a query on
 // `plugins.pi_envoy`'s tarball URL, which the settings mask and drop while `pi_legion` pins the
 // version form). Every path the settings emit
-// (`state_dir`, `instructions`, `private_name_rules_file`, the hook's `prompt_file`) is a fixed
-// absolute literal, so the fixtures do not churn with the temporary directory the file is written
-// under.
+// (`state_dir`, `instructions`, `plan_guidance`, `private_name_rules_file`, the hook's
+// `prompt_file`) is a fixed absolute literal, so the fixtures do not churn with the temporary
+// directory the file is written under.
 // Hosts are placeholders.
 const settingsFixtureFile = `project: LEGION
 port: 13370
@@ -67,6 +65,7 @@ daemon_url: http://legion-daemon.internal.example:13370
 worker_stream_port: 13371
 provider_keys: {ANTHROPIC_API_KEY: ANTHROPIC_API_KEY_FIXTURE, GEMINI_API_KEY: GEMINI_API_KEY_FIXTURE}
 instructions: /etc/legion/deployment-instructions.md
+plan_guidance: /etc/legion/plan-guidance.md
 private_name_rules_file: /etc/legion/private-names.toml
 worker_boot_timeout_seconds: 180
 worker_boot_registration_deadline_intervals: 2
@@ -173,6 +172,8 @@ runtime:
       pi_legion: 10.4.0
       pi_envoy: https://legion:fixture-plugin-password@plugins.internal.example/pi-envoy-10.4.0.tgz?token=fixture-plugin-token
     setup: [/bin/sh, -c, 'echo fixture-setup']
+    test_postgres: true
+    test_postgres_disk: 8Gi
     repository_cache:
       volume: 40Gi
       refresh_minutes: 15
@@ -199,27 +200,6 @@ const minimalSettingsFile = `project: LEGION
 postgres_dsn: postgres://legion:fixture-dsn-password@127.0.0.1:5432/legion
 state_dir: /var/lib/legion
 `
-
-// loadSettingsFileWith is apifixture.LoadSettings with each of files, by name, written first in
-// the directory of the legion.yaml, where a relative path the file names resolves.
-func loadSettingsFileWith(t *testing.T, body string, files map[string]string) config.Config {
-	t.Helper()
-	dir := t.TempDir()
-	for name, contents := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
-	}
-	path := filepath.Join(dir, "legion.yaml")
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("write legion.yaml: %v", err)
-	}
-	cfg, err := config.Load(path, func(string) string { return "" })
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	return cfg
-}
 
 // settingsFixtureConfig is settingsFixtureFile loaded.
 func settingsFixtureConfig(t *testing.T) config.Config {
@@ -277,6 +257,13 @@ func composedFixture(t *testing.T, path string) State {
 		line, held, read := testgolden.FirstDifference(written, again)
 		t.Fatalf("%s does not read back as it was written (run %s): line %d holds %q, and the state read from it writes %q",
 			path, apifixture.StateFixturesRewrite, line, held, read)
+	}
+	// The composed fixture shows only the current wire shape. Its starting members are roots,
+	// whose own board place is also the legacy root place used by the serving-down tests.
+	for key, issue := range state.Issues {
+		if line := issue.WaitingLine; line != nil && line.RootKey == key {
+			line.LegacyRootRank = line.OwnRank
+		}
 	}
 	return state
 }
@@ -366,8 +353,9 @@ func TestIssueRecordGolden(t *testing.T) {
 
 // The observed view's golden (observed-state.json): what `GET /legion/v1/state?view=observed`
 // answers over the state state.json holds (observedOf), the same daemon block, settings and
-// admission block, and each issue with the members Dispatch observes (ObservedIssue), so
-// `legion-api.test.ts` holds the observed schema to the body a deployment with this state serves.
+// admission block but for the admission's `slots`, which only the full state serves, and each
+// issue with the members Dispatch observes (ObservedIssue), so `legion-api.test.ts` holds the
+// observed schema to the body a deployment with this state serves.
 func TestObservedStateGolden(t *testing.T) {
 	stateGolden(t, "observed-state.json", observedOf(populatedState(t)))
 }
@@ -600,14 +588,13 @@ func TestReadyForUpdateRequestGolden(t *testing.T) {
 // project's records — so the rows carry only what is served.
 //
 // Two rows of each list, because one row of each pins less than the shape, and a third resume:
-//   - the releases are a release that suspended two claims of two roles, named in `claims`, and
-//     saved a bundle, and one whose stops suspended no claim and whose workspace the check read
-//     clean (recordPodRelease counts only the claims this release's own stops suspended, and the
-//     store reads an empty `roles` column back as none): `roles` is `[]` and never `null`,
-//     `claims` is absent, and `bundleBytes` is 0 rather than absent;
-//   - the resumes are a wake whose pod was Ready and whose claim took its first turn, which is
-//     the row that fills both optional stamps and names the claim it woke in `claim`, here the
-//     agent of a key on the implementer's step; a wake of a pod with no release row recorded
+//   - the releases are a release that suspended two roles and saved a bundle, and one whose
+//     stops suspended no claim and whose workspace the check read clean (recordPodRelease
+//     counts only the claims this release's own stops suspended, and the store reads an empty
+//     `roles` column back as none): `roles` is `[]` and never `null`, and `bundleBytes` is 0
+//     rather than absent;
+//   - the resumes are a wake whose pod was Ready and whose role took its first turn, which is
+//     the row that fills both optional stamps, and a wake of a pod with no release row recorded
 //     for it (`release` is 0) that went ten minutes with no turn, so it is `stuck` and its
 //     `firstTurnAt` is left out until something observes it; and a wake a project pause held
 //     (decision 15 of dispatch://INFRA-3759), which pairs with no release and names its pause in
@@ -620,12 +607,11 @@ func TestReleaseRecordsResponseGolden(t *testing.T) {
 	golden(t, "release-records.json", releaseRecordsBody(store.PodReleaseRecords{
 		Releases: []store.PodRelease{
 			{ID: 101, Issue: "LEGION-208", Generation: 3, Roles: []string{"implementer", "tester"},
-				Claims: []string{"legion-legion-legion-208-implementer", "legion-legion-legion-208-tester"},
-				At:     released, BundleBytes: 4096},
+				At: released, BundleBytes: 4096},
 			{ID: 102, Issue: "LEGION-209", Generation: 1, At: released.Add(15 * time.Minute)},
 		},
 		Resumes: []store.PodResume{
-			{ID: 201, Release: 101, Issue: "LEGION-208", Role: "implementer", Claim: "legion-legion-legion-208-tester", Kind: "delivery",
+			{ID: 201, Release: 101, Issue: "LEGION-208", Role: "implementer", Kind: "delivery",
 				At: released.Add(30 * time.Minute), PodReadyAt: released.Add(31 * time.Minute),
 				FirstTurnAt: released.Add(32 * time.Minute)},
 			{ID: 202, Issue: "LEGION-207", Role: "architect", Kind: "backstop",
@@ -925,42 +911,6 @@ func TestOwnerPlanRouteGoldens(t *testing.T) {
 		}},
 	}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}})})
 	golden(t, "task-stop.json", EmptyResponse{})
-}
-
-// The owner's report of a step of its own (the complete-step entry) has fixtures named for its
-// route, as the routes above have, each written from what the route answers: a report naming its
-// task and its run answers the empty object of a fact route, and one that lacks the task or the
-// run answers 400 MISSING_FIELD naming it. `@legion/contracts` parses each.
-func TestCompleteStepRouteGolden(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, key, phase.Accepting)
-	seedOwnerPlan(t, h, key, "implementer acceptance:owner", stepAt(2))
-	startRuns(t, h, key, taskStep("a", 2), 1)
-	owner := newLiveClaim(t, h, key, claim.RoleArchitect)
-	body := func(drop string) map[string]any {
-		report := map[string]any{"grantId": owner.grant(t), "issue": key, "step": 2, "task": "a", "run": 1, "summary": "it does what the issue asks",
-			"verdict": "pass", "commit": headSHA}
-		delete(report, drop)
-		return report
-	}
-	for _, drop := range []string{"task", "run"} {
-		recorder := completeStep(h, body(drop))
-		if recorder.Code != http.StatusBadRequest {
-			t.Fatalf("the report with no %s = %d: %s, want 400", drop, recorder.Code, recorder.Body)
-		}
-		var failure Failure
-		decodeInto(t, recorder, &failure)
-		golden(t, "step-complete-missing-"+drop+".json", failure)
-	}
-	recorder := completeStep(h, body(""))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("the report = %d: %s, want 200", recorder.Code, recorder.Body)
-	}
-	var answered CompleteStepResponse
-	decodeInto(t, recorder, &answered)
-	golden(t, "step-complete.json", answered)
 }
 
 // The table of answers a plugin parses (answers.go): one row per response schema, the routes

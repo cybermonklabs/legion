@@ -96,7 +96,7 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	conns := sup.deps.Conns.(*fake.Conns)
 	sup.deps.Store = st
-	sup.deps.PhaseHolds = r.answers.phaseHolds
+	sup.deps.StepStands = r.answers.stepStands
 	sup.deps.LookHolds = r.answers.lookHolds
 	sup.deps.RootHears = r.answers.rootHears
 	sup.deps.RootTask = r.answers.rootTask
@@ -170,18 +170,9 @@ func (r *lookEndsRig) boot() {
 }
 
 // seedChildCheck creates a running root (with slot and open lifecycle), a done child LEGION-209
-// with an open look 1 production check carrying lookEndsFirstLookID (seedChildCheckRecord), and a
-// ready tester claim on LEGION-209.
+// with an open look 1 production check carrying lookEndsFirstLookID, and a ready tester claim on
+// LEGION-209.
 func (r *lookEndsRig) seedChildCheck(opened time.Time) (claim.Token, *supervise.Machine, *fake.Conn, record.ProductionCheck) {
-	r.t.Helper()
-	check := r.seedChildCheckRecord(opened)
-	token, machine, conn := r.readyTester(lookEndsRoot, lookEndsChild, "ses-tester-1")
-	return token, machine, conn, check
-}
-
-// seedChildCheckRecord is seedChildCheck's record alone, with no claim: the running root with its
-// slot and open lifecycle, the done child LEGION-209 and its production check open at look 1.
-func (r *lookEndsRig) seedChildCheckRecord(opened time.Time) record.ProductionCheck {
 	r.t.Helper()
 	r.openTree(lookEndsRoot)
 	putOutboxIssue(r.t, r.pool, r.records, record.Issue{
@@ -205,43 +196,13 @@ func (r *lookEndsRig) seedChildCheckRecord(opened time.Time) record.ProductionCh
 		LookID: lookEndsFirstLookID, LookIDLook: 1, LookIDOpenedAt: opened, OpenedGeneration: 1,
 	}
 	putProductionCheck(r.t, r.pool, r.records, check)
-	return check
-}
-
-// seedLingeringRootCheck creates the root LEGION-208 done, its tree lingering an hour past base,
-// with its own production check open at look 1 carrying lookEndsFirstLookID, and no claim.
-func (r *lookEndsRig) seedLingeringRootCheck(base, opened time.Time) {
-	r.t.Helper()
-	until := base.Add(time.Hour)
-	r.openTree(lookEndsRoot)
-	putOutboxIssue(r.t, r.pool, r.records, record.Issue{
-		Key: lookEndsRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: lookEndsRoot, Title: "root", Phase: phase.Done,
-		Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A",
-		LingerUntil: &until, HandedOver: true, LastDispatchSeq: 1,
-	})
-	putProductionCheck(r.t, r.pool, r.records, record.ProductionCheck{
-		Issue: lookEndsRoot, Project: "LEGION", Tree: lookEndsRoot, Repo: "acme/widgets",
-		Number: 42, MergeSHA: "merge-42", Role: claim.RoleTester,
-		OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour),
-		Looks: 1, LookOpen: true, LookWakeAt: &opened,
-		LastWakeKind: "merge", LastWakeDetail: "merge-42", LastWakeAt: &opened,
-		LookID: lookEndsFirstLookID, LookIDLook: 1, LookIDOpenedAt: opened, OpenedGeneration: 1,
-	})
+	token, machine, conn := r.readyTester(lookEndsRoot, lookEndsChild, "ses-tester-1")
+	return token, machine, conn, check
 }
 
 func (r *lookEndsRig) readyTester(tree, issue, session string) (claim.Token, *supervise.Machine, *fake.Conn) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, claim.RoleTester)
-	machine, conn := r.readyAsTester(tree, issue, token, session)
-	return token, machine, conn
-}
-
-// readyAsTester creates token's claim on issue of tree in the tester's role, the check's, spawns it
-// and brings its agent to ready in session: the tester's own claim, or the claim of a key's agent
-// that a look's start gave the tester's role.
-func (r *lookEndsRig) readyAsTester(tree, issue string, token claim.Token, session string) (*supervise.Machine, *fake.Conn) {
-	r.t.Helper()
 	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: claim.RoleTester,
 		State: supervise.StateQueued,
@@ -256,23 +217,7 @@ func (r *lookEndsRig) readyAsTester(tree, issue string, token claim.Token, sessi
 	}
 	readyClaimAs(r.t, r.sup, token, claim.RoleTester, session)
 	machine.Wait()
-	return machine, conn
-}
-
-// keyedLook gives issue of tree the steps `implementer:a tester:a reviewer:a`: each of the three
-// phases rows names key a's claim, `…-implementer`, on its step, so look 1's start reached that
-// claim (record.WorkerClaim), which took the tester's role, the check's. The claim is ready in
-// ses-key-a and holds look 1's task, which the turn match has not taken (deliverUnconfirmedLook).
-// It answers the claim, its machine and its connection.
-func (r *lookEndsRig) keyedLook(tree, issue string, opened time.Time) (claim.Token, *supervise.Machine, *fake.Conn) {
-	r.t.Helper()
-	keyed := mustClaimToken(r.t, issue, claim.RoleImplementer)
-	for i, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-		putPhaseRow(r.t, r.pool, r.records, record.PhaseRow{Issue: issue, Role: role, Claim: keyed, StepTask: "a", StepPlace: i + 1, Entry: int64(i + 1)})
-	}
-	machine, conn := r.readyAsTester(tree, issue, keyed, "ses-key-a")
-	r.deliverUnconfirmedLook(machine, keyed, opened)
-	return keyed, machine, conn
+	return token, machine, conn
 }
 
 // deliverUnconfirmedLook queues look 1's task on machine so that the turn match does NOT take it
@@ -504,11 +449,14 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		}
 		r.drain()
 
-		// Advance to look 2's wake and drain the outbox so look 2 retries the failed claim.
+		// Advance to look 2's wake and drain the outbox so look 2 retries the failed claim. The death
+		// and the refused relaunch filled the claim's hour of failed launches, and look 2's start is
+		// the workflow's, which does not clear it, so it comes after the hour.
 		afterFail := readProductionCheck(t, r.pool, r.records, lookEndsChild)
 		if afterFail.LookOpen || afterFail.WakeAt == nil {
 			t.Fatalf("check after failed claim = %+v, want look 1 ended with WakeAt named for look 2", afterFail)
 		}
+		r.sup.deps.Clock.(*hourClock).pass(time.Hour)
 		r.clock.set(afterFail.WakeAt.Add(time.Second))
 		r.drain()
 
@@ -541,7 +489,22 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		t.Parallel()
 		r := newLookEndsRig(t, base)
 		opened := base.Add(-time.Hour)
-		r.seedLingeringRootCheck(base, opened)
+		until := base.Add(time.Hour)
+		r.openTree(lookEndsRoot)
+		putOutboxIssue(r.t, r.pool, r.records, record.Issue{
+			Key: lookEndsRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: "LEGION", Tree: lookEndsRoot, Title: "root", Phase: phase.Done,
+			Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A",
+			LingerUntil: &until, HandedOver: true, LastDispatchSeq: 1,
+		})
+		putProductionCheck(r.t, r.pool, r.records, record.ProductionCheck{
+			Issue: lookEndsRoot, Project: "LEGION", Tree: lookEndsRoot, Repo: "acme/widgets",
+			Number: 42, MergeSHA: "merge-42", Role: claim.RoleTester,
+			OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour),
+			Looks: 1, LookOpen: true, LookWakeAt: &opened,
+			LastWakeKind: "merge", LastWakeDetail: "merge-42", LastWakeAt: &opened,
+			LookID: lookEndsFirstLookID, LookIDLook: 1, LookIDOpenedAt: opened, OpenedGeneration: 1,
+		})
 		token, machine, conn := r.readyTester(lookEndsRoot, lookEndsRoot, "ses-root-tester")
 		r.deliverUnconfirmedLook(machine, token, opened)
 		before := len(conn.Prompts())
@@ -640,16 +603,20 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 			}
 			return r.records.PutPullRequest(ctx, tx, record.PullRequest{
 				State: record.PullRequestOpen, Issue: lookEndsChild, Repo: "acme/widgets",
-				Number: 44, Branch: "legion/" + lookEndsChild, HeadSHA: "head-44", Failing: []string{},
+				Number: 44, Branch: "legion/" + lookEndsChild, Base: "main", HeadSHA: "head-44", Failing: []string{},
 			})
 		}); err != nil {
 			t.Fatalf("seed merging child PR: %v", err)
 		}
 
-		// Merging PR #44 replaces the earlier check and starts look 1 of the new check.
+		// Merging PR #44 stands the child in verifying, and the first read of its checks that counts
+		// after the merge opens the check of that merge, which replaces the earlier check and starts
+		// look 1 of the new check (workflow's openCheckAtRead).
 		r.apply("later-merge", intake.PullRequestMerged{
 			Repo: "acme/widgets", Number: 44, MergeSHA: "merge-44",
 		})
+		r.apply("read-after-the-merge", intake.CloseChecksRead{Issue: lookEndsChild, Generation: 2, ReadAt: r.clock.now().Add(time.Second),
+			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: lookEndsChild}}})
 		r.drain()
 		assertOldTaskGone(t, "a check replaced by a later merge", machine, lookEndsOldTask, conn.Prompts()[before:])
 	})
@@ -720,46 +687,4 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 				id, reached, p)
 		}
 	})
-}
-
-// A look a key's agent ran ends on that agent's claim when its issue runs again (R3, R4). Under
-// `production_check: tester` the owner gave `implementer:a tester:a reviewer:a`: each phases row
-// names key a's claim, `…-implementer`, on its step, so look 1's start reached that claim, which
-// holds the look's task, not taken by a turn (keyedLook). A child's re-entry, and a lingering
-// root's re-admission, end the look (workflow's RetireOpenLook) and, in the same transaction, clear
-// the generation, which takes each step off its row (ClearGeneration, ClearTreeGeneration). The
-// retire_look row names the claim the workflow read before that clear, so the ended look's task
-// goes from `…-implementer`. A row that named none would be read when it runs, from the cleared
-// rows, as the tester's own token, whose claim never held the task, and key a's agent would keep it.
-func TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain(t *testing.T) {
-	t.Parallel()
-	base := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
-	opened := base.Add(-time.Hour)
-	for _, tc := range []struct {
-		name  string
-		issue string
-		seed  func(r *lookEndsRig)
-		again intake.DispatchIssue
-	}{
-		{name: "a child's re-entry", issue: lookEndsChild,
-			seed: func(r *lookEndsRig) { r.seedChildCheckRecord(opened) },
-			again: intake.DispatchIssue{Key: lookEndsChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-				Status: "todo", Title: "child", Parent: lookEndsRoot, Rank: "V"}},
-		{name: "a root's re-admission", issue: lookEndsRoot,
-			seed: func(r *lookEndsRig) { r.seedLingeringRootCheck(base, opened) },
-			again: intake.DispatchIssue{Key: lookEndsRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-				Status: "todo", Title: "root", Rank: "A", HandedOver: true}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newLookEndsRig(t, base)
-			tc.seed(r)
-			_, machine, conn := r.keyedLook(lookEndsRoot, tc.issue, opened)
-			before := len(conn.Prompts())
-
-			r.apply(tc.issue+"-runs-again", tc.again)
-			r.drain()
-			assertOldTaskGone(t, tc.name+" of a key's agent's look", machine, lookEndsOldTask, conn.Prompts()[before:])
-		})
-	}
 }

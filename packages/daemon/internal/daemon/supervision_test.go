@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/daemon/internal/stream/*.go !**/*_test.go endTurn Glob ../stream/*.go, and streamEventTypes parses each file it finds but the test files
-
 import (
 	"context"
 	"crypto/sha256"
@@ -134,6 +132,9 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 			c.ProviderKeys = []config.ProviderKey{{Env: "ABSENT_ENV", Secret: "ABSENT_KEY"}}
 			o.environ = []string{"PATH=" + t.TempDir()}
 		}, "provider_keys.ABSENT_ENV: the secrets command is not on PATH, so the secretsd key it names cannot be read"},
+		{"a plan guidance file that does not exist", func(c *config.Config, _ *overrides) {
+			c.PlanGuidancePath = filepath.Join(c.StateDir, "absent-guidance.md")
+		}, "plan guidance file {state}/absent-guidance.md could not be read"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			cfg := testConfig(t)
@@ -141,7 +142,12 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 			testCase.change(&cfg, &o)
 			want := strings.NewReplacer("{state}", cfg.StateDir, "{seed}", cfg.NatsNkeySeedFile).Replace(testCase.want)
 
-			err := run(context.Background(), cfg, quietLogger(), o)
+			// A refusal returns before boot. A row whose refusal is missing would otherwise run
+			// the daemon until the package's own timeout, so the deadline ends it and the row
+			// fails here, naming the refusal it did not get.
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			err := run(ctx, cfg, quietLogger(), o)
 
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("run = %v, want a refusal naming %q", err, want)
@@ -230,6 +236,64 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	}
 	if spec.Project != project || spec.Tree != "LEGION-1" || spec.Issue != "LEGION-1" || spec.Role != claim.RoleArchitect {
 		t.Errorf("the launch is for %s/%s/%s/%s, want the spawned claim", spec.Project, spec.Tree, spec.Issue, spec.Role)
+	}
+}
+
+// Boot copies the operator's plan guidance under the state directory before the first pane opens,
+// as config.WritePlanGuidance writes it, and an owner's launch reads that copy, never the
+// operator's own path; a phase worker's launch of the same daemon reads none.
+func TestAnOwnersLaunchReadsThePlanGuidanceCopy(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	const guidance = "Review on another model family.\n"
+	cfg.PlanGuidancePath = filepath.Join(t.TempDir(), "plan-guidance.md")
+	if err := os.WriteFile(cfg.PlanGuidancePath, []byte(guidance), 0o600); err != nil {
+		t.Fatalf("write the plan guidance: %v", err)
+	}
+	rt := fake.NewRuntime()
+	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
+
+	written, err := os.ReadFile(filepath.Join(cfg.StateDir, "plan-guidance.md"))
+	if err != nil {
+		t.Fatalf("boot wrote no plan guidance copy: %v", err)
+	}
+	expected := t.TempDir()
+	if err := config.WritePlanGuidance([]byte(guidance), expected, cfg.Project); err != nil {
+		t.Fatalf("WritePlanGuidance: %v", err)
+	}
+	wantCopy, err := os.ReadFile(config.PlanGuidanceCopy(expected))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(written) != string(wantCopy) {
+		t.Fatalf("plan guidance copy = %q, want what config.WritePlanGuidance writes of the operator's file, %q", written, wantCopy)
+	}
+
+	owner := lastLaunch(t, rt, d.spawn(architect()))
+	worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, Prompt: "Wait."}))
+
+	if want := filepath.Join(cfg.StateDir, "plan-guidance.md"); owner.Prompt.PlanGuidancePath != want {
+		t.Errorf("the architect's launch reads the plan guidance from %q, want boot's copy %q", owner.Prompt.PlanGuidancePath, want)
+	}
+	if worker.Prompt.PlanGuidancePath != "" {
+		t.Errorf("the implementer's launch reads the plan guidance from %q, want none", worker.Prompt.PlanGuidancePath)
+	}
+}
+
+// A deployment that sets no plan_guidance boots as before: boot writes no copy of a guidance, and
+// an owner's launch reads none.
+func TestADeploymentWithNoPlanGuidanceGivesItsOwnerNone(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	rt := fake.NewRuntime()
+	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
+
+	owner := lastLaunch(t, rt, d.spawn(architect()))
+	if owner.Prompt.PlanGuidancePath != "" {
+		t.Errorf("the architect's launch reads the plan guidance from %q, want none", owner.Prompt.PlanGuidancePath)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StateDir, "plan-guidance.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("boot left %s (stat: %v), want no plan guidance copy", filepath.Join(cfg.StateDir, "plan-guidance.md"), err)
 	}
 }
 
@@ -1489,7 +1553,7 @@ func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, roles: roles,
+		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners, roles: roles,
 			designSteps: config.DesignGateRootIssues.Steps()}
 		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role})
 		if err != nil {
@@ -1536,12 +1600,9 @@ func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
 	}
 }
 
-// Every architect's addressing joins the models a role of its plan can name (ModelsFragment) right
-// after the roles (DeploymentRolesFragment): the deployment's listed models, each in the file's
-// order, or the fragment of a deployment that lists none. A root architect's addressing still ends
-// with its design gate's line, then the project's production check, and no other launch is told
-// the models.
-func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrderAfterTheRoles(t *testing.T) {
+// Every architect is told the deployment's listed models in their file order; the design gate
+// and production-check sentences retain their positions at the end of its addressing.
+func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -1555,31 +1616,30 @@ func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrderAfterTheRoles(t *
 			t.Fatal(err)
 		}
 		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, models: models,
-			designSteps: config.DesignGateRootIssues.Steps()}
+			designSteps: config.DesignGateRootIssues.Steps(), appOwners: noAppOwners}
 		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role})
 		if err != nil {
 			t.Fatalf("the %s's spawn spec on %s: %v", role, issue, err)
 		}
 		return spec.Prompt.Addressing
 	}
-
 	root := addressing([]string{"m-one", "m-two"}, "S1-1", claim.RoleArchitect)
-	if want := DeploymentRolesFragment(nil) + " " + ModelsFragment([]string{"m-one", "m-two"}); !strings.Contains(root, want) {
-		t.Errorf("the root architect's addressing = %q, want it to hold %q, the models right after the roles", root, want)
-	}
-	if check := " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, check) {
-		t.Errorf("the root architect's addressing = %q, want it to end with %q", root, check)
+	if want := " " + ModelsFragment([]string{"m-one", "m-two"}) + " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, want) {
+		t.Errorf("the root architect's addressing = %q, want it to end with %q", root, want)
 	}
 	reversed := addressing([]string{"m-two", "m-one"}, "S1-2", claim.RoleArchitect)
-	if two, one := strings.Index(reversed, "m-two"), strings.Index(reversed, "m-one"); two < 0 || one < two {
-		t.Errorf("a sub-architect's addressing under models [m-two m-one] = %q, want both models in the file's order", reversed)
+	if want := " " + ModelsFragment([]string{"m-two", "m-one"}) + " " + ProductionCheckFragment(""); !strings.HasSuffix(reversed, want) {
+		t.Errorf("a sub-architect's addressing = %q, want it to end with %q", reversed, want)
 	}
-	if unlisted := addressing(nil, "S1-2", claim.RoleArchitect); !strings.Contains(unlisted, DeploymentRolesFragment(nil)+" "+ModelsFragment(nil)) {
-		t.Errorf("an architect's addressing under a deployment that lists no model = %q, want it to hold %q", unlisted, ModelsFragment(nil))
+	if two, one := strings.Index(reversed, "m-two"), strings.Index(reversed, "m-one"); two < 0 || one < two {
+		t.Errorf("a sub-architect's addressing = %q, want both models in file order", reversed)
+	}
+	if unlisted := addressing(nil, "S1-2", claim.RoleArchitect); !strings.Contains(unlisted, ModelsFragment(nil)) {
+		t.Errorf("an architect's addressing = %q, want %q", unlisted, ModelsFragment(nil))
 	}
 	tester := addressing([]string{"m-one", "m-two"}, "S1-2", claim.RoleTester)
-	if strings.Contains(tester, "m-one") || strings.Contains(tester, "m-two") {
-		t.Errorf("a tester's addressing = %q, want neither listed model", tester)
+	if strings.Contains(tester, "m-one") || strings.Contains(tester, "m-two") || strings.Contains(tester, ModelsFragment(nil)) {
+		t.Errorf("a tester's addressing = %q, want no models sentence", tester)
 	}
 }
 

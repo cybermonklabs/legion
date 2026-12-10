@@ -10,7 +10,8 @@ import type {
   IssueCoverage,
   IssueDetails,
 } from "../../api/types";
-import { pageSegmentBg, pageSegmentDoneBg, pageSegmentProgressBg } from "../../theme/classes";
+import { pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
+import { pageSegmentDoneBg } from "../../theme/shell-classes";
 import { checkStanding } from "../issue-page/statement-rules";
 import { tileViews } from "./ProgressTiles";
 import {
@@ -92,7 +93,7 @@ describe("the four tiles over the captured reads", () => {
 });
 
 // The children's bar draws a child whose work moves - started, and not done - in the progress
-// colour, by the statuses the page reads as moving (`issue-page/issue-status.ts`): one that waits
+// colour, by the statuses the page reads as moving (`components/status-glyph.ts`): one that waits
 // for review among them.
 test("the children's bar draws a child in review in the progress colour", () => {
   const children = tileViews({
@@ -148,6 +149,27 @@ test("the passed tile counts the checks that read Passed at the commit the page 
   };
   expect(checkStanding(failHere).state).toBe("failed");
   expect(passedTile({ ...RESULTS, checks: [failHere] }).counted).toEqual([]);
+});
+
+// A check of production run after the merge reads the current deploy of its program, and with
+// no deploy the results route answers unknown (`no_deploy`), so its pass at the basis is no pass
+// the tile counts (dispatch://INFRA-5610). The same check before the merge reads no deploy, and
+// the tile counts its pass.
+test("the passed tile leaves out a production check after the merge with no deploy of its program, over a pass at its basis", () => {
+  const c1 = checkOf("c1");
+  const live: CheckBlock = {
+    ...c1,
+    pass_stands: { answer: "unknown", reason: "no_deploy" },
+    subject: "production",
+    when: "after_merge",
+  };
+  expect(checkStanding(live).state).toBe("unmarked");
+  expect(passedTile({ ...RESULTS, checks: [live] })).toEqual({ counted: [], whole: 1 });
+  const beforeMerge: CheckBlock = { ...c1, subject: "production" };
+  expect(passedTile({ ...RESULTS, checks: [beforeMerge] })).toEqual({
+    counted: [beforeMerge],
+    whole: 1,
+  });
 });
 
 // R6: "A result recorded at another commit reads Out of date and makes its statement Unknown."

@@ -1,0 +1,64 @@
+package record_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+// The copy of where an issue stands (issues.phase, held_from and hold_reason, the Phase and Hold a
+// read of the issue gives) has one writer, PutStanding, which writes it from the standing it is
+// handed and never from the issue's own Phase and Hold; PutIssue writes none of it. So a write of
+// an issue whose Phase names another phase than its tasks put it in, as a copy read for one of its
+// tasks would, moves no copy: a new record PutIssue writes stands at admitted with no hold, and an
+// update leaves the copy PutStanding wrote. PutStanding refuses a standing that names no phase,
+// naming the issue, and writes nothing.
+//
+// The fault it catches is a write of the copy from the issue handed in (its control: putIssue
+// writes PhaseCopy{Phase: issue.Phase, Hold: issue.Hold} when stands is nil, with copied true,
+// under which PutIssue's new record reads back held, and its update reads back at reviewing).
+func TestOnlyPutStandingWritesWhereAnIssueStands(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	issue := issueFixture("LEGION-208")
+	issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Implementing, Reason: HoldEscalated}
+	stands := func(want phase.Phase, why string) {
+		t.Helper()
+		inTx(t, st, func(tx pgx.Tx) {
+			got, err := records.Issue(ctx, tx, issue.Key)
+			must(t, err)
+			if got == nil || got.Phase != want || got.Hold != nil {
+				t.Fatalf("%s: %s reads %+v, want it at %s with no hold", why, issue.Key, got, want)
+			}
+		})
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issue)) })
+	stands(phase.Admitted, "a new record PutIssue writes of an issue that names a hold")
+
+	inTx(t, st, func(tx pgx.Tx) {
+		if written := seedAt(t, tx, issue, phase.Testing); written.Phase != phase.Testing || written.Hold != nil {
+			t.Fatalf("seedAt of %s at testing answers %s with the hold %+v, want testing with none", issue.Key, written.Phase, written.Hold)
+		}
+	})
+	stands(phase.Testing, "PutStanding's write at testing of an issue that names a hold")
+
+	view := issue
+	view.Phase, view.Hold = phase.Reviewing, nil
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, view)) })
+	stands(phase.Testing, "PutIssue's update of the issue at reviewing")
+
+	err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutStanding(ctx, tx, view, PhaseCopy{})
+	})
+	if err == nil || !strings.Contains(err.Error(), issue.Key) {
+		t.Fatalf("PutStanding of %s at no phase = %v, want it refused, naming the issue", issue.Key, err)
+	}
+	stands(phase.Testing, "a refused PutStanding")
+}

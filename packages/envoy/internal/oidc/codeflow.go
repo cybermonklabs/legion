@@ -20,30 +20,62 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// TokenTimeout bounds one call to the issuer's token endpoint, a code exchange or a refresh, and
-// one call to its revocation endpoint. It is exported so that a caller that bounds a grant with a
-// deadline of its own can check that deadline against it, as Dispatch's membership test does.
+// TokenTimeout bounds each token request and revocation. It is exported so a caller that bounds
+// a grant with a deadline of its own can check that deadline against it, as Dispatch's membership
+// test does.
 const TokenTimeout = 10 * time.Second
 
-// tokenClient is the HTTP client every call that carries the client's credentials is made with,
-// but a revocation: the code flow's own calls to the token endpoint, and CheckClient's discovery
-// read and token request. A redirect is answered as it stands: following a 307 or 308 would
-// re-send the form, and with it a code, a refresh token or the client's secret, to wherever the
-// redirect points. Its Timeout, TokenTimeout on the wall clock, bounds each of those calls. Revoke
-// sends with revocationClient, which answers a redirect the same way, and bounds the revocation on
-// the code flow's clock instead.
+// tokenClient sends the code exchanges and CheckClient's discovery read and token request.
+// A redirect is answered as it stands: following a 307 or 308 would re-send the form, and with it
+// a code or the client's secret, to wherever the redirect points. Its Timeout, TokenTimeout on the
+// wall clock, bounds each of those calls.
 func tokenClient() *http.Client {
-	client := revocationClient()
+	client := unboundedTokenClient()
 	client.Timeout = TokenTimeout
 	return client
 }
 
-// revocationClient is tokenClient with no bound of its own, for Revoke, which arms TokenTimeout on
-// the code flow's clock around the request it sends with it.
-func revocationClient() *http.Client {
+// unboundedTokenClient returns a client with no timeout of its own. All token clients share its
+// redirect policy. Revoke uses it directly and sets its own request bound.
+func unboundedTokenClient() *http.Client {
 	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
+}
+
+// clockedTokenClient bounds each refresh request by TokenTimeout on c, including a retry with
+// a different authentication style.
+func clockedTokenClient(c clock.Clock) *http.Client {
+	client := unboundedTokenClient()
+	client.Transport = tokenTimeoutTransport{base: http.DefaultTransport, clock: c}
+	return client
+}
+
+type tokenTimeoutTransport struct {
+	base  http.RoundTripper
+	clock clock.Clock
+}
+
+func (t tokenTimeoutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx, cancel := t.clock.WithTimeout(req.Context(), TokenTimeout)
+	response, err := t.base.RoundTrip(req.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	// Keep the timeout active while oauth2 reads the response body.
+	response.Body = &tokenResponseBody{ReadCloser: response.Body, cancel: cancel}
+	return response, nil
+}
+
+type tokenResponseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *tokenResponseBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
 }
 
 // signInScopes are the scopes a sign-in asks for: an ID token (openid) naming the person.
@@ -82,17 +114,20 @@ type CodeFlow struct {
 	// hostedDomain is the Google Workspace domain a domain-mode flow signs people in for; empty in
 	// group mode, a Cognito sign-in pool's.
 	hostedDomain string
-	http         *http.Client
-	// revocation is the client Revoke sends with (revocationClient), and clock what it arms each
-	// revocation's bound, TokenTimeout, on: clock.Real, or a test's clocktest.Fake (NewCodeFlowOn).
-	revocation *http.Client
-	clock      clock.Clock
+	// http sends code exchange requests with a wall-clock timeout (tokenClient).
+	http *http.Client
+	// refreshClient bounds each refresh request on clock (clockedTokenClient).
+	refreshClient *http.Client
+	// revokeClient has no timeout of its own. Revoke bounds its request on clock.
+	revokeClient *http.Client
+	// clock is clock.Real in production or a test's clocktest.Fake (NewCodeFlowOn).
+	clock clock.Clock
 }
 
 // codeFlowIssuer is what a code flow reads from its issuer's discovery document: the verifier of
-// the ID tokens it issues to the client, the client's endpoints there with the way the client
-// authenticates at its token endpoint, and the revocation_endpoint the document names, empty when
-// it names none.
+// the ID tokens it issues to the client, which reads the issuer's keys at the jwks_uri the
+// document names, the client's endpoints there with the way the client authenticates at its token
+// endpoint, and the revocation_endpoint the document names, empty when it names none.
 type codeFlowIssuer struct {
 	verifier      *Verifier
 	config        oauth2.Config
@@ -107,18 +142,21 @@ func NewCodeFlow(issuer, clientID, clientSecret, hostedDomain string) *CodeFlow 
 	return NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain, clock.Real())
 }
 
-// NewCodeFlowOn is NewCodeFlow with each revocation's bound, TokenTimeout, armed on c: clock.Real
-// from NewCodeFlow, and a test's clocktest.Fake, which ends a revocation the issuer holds only
-// where the test moves it. Every other call keeps TokenTimeout on the wall clock (tokenClient).
-func NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain string, c clock.Clock) *CodeFlow {
+// NewCodeFlowOn is NewCodeFlow with TokenTimeout for each refresh request and revocation on c.
+// A test that passes a clocktest.Fake must move it to time out a request the issuer holds.
+// Code exchanges and discovery keep their wall-clock bounds. opts change when it reads the
+// issuer's discovery document again after a failed read (WithDiscoveryRetrySpacing and
+// WithDiscoveryRetryFirst); with none it keeps this package's own timings.
+func NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain string, c clock.Clock, opts ...LazyOption) *CodeFlow {
 	return &CodeFlow{
 		discovery: newDiscovery(issuer, func(ctx context.Context) (*codeFlowIssuer, error) {
 			return discoverCodeFlow(ctx, issuer, clientID, clientSecret)
-		}),
-		hostedDomain: hostedDomain,
-		http:         tokenClient(),
-		revocation:   revocationClient(),
-		clock:        c,
+		}, opts...),
+		hostedDomain:  hostedDomain,
+		http:          tokenClient(),
+		refreshClient: clockedTokenClient(c),
+		revokeClient:  unboundedTokenClient(),
+		clock:         c,
 	}
 }
 
@@ -128,14 +166,33 @@ func NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain string, c clock.
 // is never called on keeps the wall clock.
 func (f *CodeFlow) SpaceFailuresOn(c clock.Clock) { f.discovery.now = c.Now }
 
+// VerifyTokensOn makes the flow judge each ID token's exp against c's present rather than the wall
+// clock's, for a test whose issuer stamps its tokens on c (oidctest.NewOn): the verifier discovery
+// builds (newWithKeys) takes c before discovery hands it to any call. Call it before the flow's
+// first use, as SpaceFailuresOn; a flow it is never called on keeps the wall clock.
+func (f *CodeFlow) VerifyTokensOn(c clock.Clock) {
+	read := f.discovery.read
+	f.discovery.read = func(ctx context.Context) (*codeFlowIssuer, error) {
+		issuer, err := read(ctx)
+		if err != nil {
+			return nil, err
+		}
+		issuer.verifier.clock = c
+		return issuer, nil
+	}
+}
+
 // discoverCodeFlow reads issuer's discovery document. An issuer whose document names no
-// authorization_endpoint or token_endpoint offers no sign-in, and fails discovery. One that names
-// no revocation_endpoint is accepted, and Revoke fails against it. One whose revocation_endpoint
-// is not a string, a null included (endpointString), or whose
-// token_endpoint_auth_methods_supported is not an array of strings (authMethods), fails discovery.
-// The config every grant starts from, the code exchanges', Refresh's and CheckClient's,
-// authenticates as tokenAuthStyle says. Its errors name the issuer through redact.URL and a
-// failure as issuerError prints it.
+// authorization_endpoint or token_endpoint offers no sign-in, and fails discovery, as does one
+// that names no jwks_uri, since no ID token it issues could be checked. One that names no
+// revocation_endpoint is accepted, and Revoke fails against it. One whose revocation_endpoint is
+// not a string, a null included (endpointString), or whose token_endpoint_auth_methods_supported
+// is not an array of strings (authMethods), fails discovery. The ID tokens are checked against
+// the key set at jwks_uri through a Keys of the flow's own, as every other verifier of this
+// package checks its tokens, so a key set that cannot be read is ErrIssuerUnavailable carrying the
+// key set's wait (RetryAfter), never a signature failure. The config every grant starts from, the
+// code exchanges', Refresh's and CheckClient's, authenticates as tokenAuthStyle says. Its errors
+// name the issuer through redact.URL and a failure as issuerError prints it.
 func discoverCodeFlow(ctx context.Context, issuer, clientID, clientSecret string) (*codeFlowIssuer, error) {
 	provider, err := gooidc.NewProvider(ctx, issuer)
 	if err != nil {
@@ -146,15 +203,20 @@ func discoverCodeFlow(ctx context.Context, issuer, clientID, clientSecret string
 		return nil, fmt.Errorf("oidc: issuer %s names no authorization_endpoint or token_endpoint in its discovery document, so it offers no sign-in", redact.URL(issuer))
 	}
 	var metadata struct {
+		JWKSURI            string         `json:"jwks_uri"`
 		RevocationEndpoint endpointString `json:"revocation_endpoint"`
 		TokenAuthMethods   authMethods    `json:"token_endpoint_auth_methods_supported"`
 	}
 	if err := provider.Claims(&metadata); err != nil {
-		return nil, fmt.Errorf("oidc: read issuer %s's revocation_endpoint and token_endpoint_auth_methods_supported: %w", redact.URL(issuer), issuerError(issuer, err))
+		return nil, fmt.Errorf("oidc: read issuer %s's jwks_uri, revocation_endpoint and token_endpoint_auth_methods_supported: %w", redact.URL(issuer), issuerError(issuer, err))
+	}
+	keys, err := keysAt(issuer, metadata.JWKSURI)
+	if err != nil {
+		return nil, err
 	}
 	endpoint.AuthStyle = tokenAuthStyle(metadata.TokenAuthMethods)
 	return &codeFlowIssuer{
-		verifier: newVerifier(provider, issuer, clientID),
+		verifier: newWithKeys(issuer, []string{clientID}, keys, nil),
 		config: oauth2.Config{
 			ClientID:     clientID,
 			ClientSecret: clientSecret,
@@ -232,8 +294,8 @@ func (m *authMethods) UnmarshalJSON(data []byte) error {
 // With no list, or a list naming neither, the style stays x/oauth2's AuthStyleAutoDetect: the
 // issuer behind such a document may take the form alone. AutoDetect asks by HTTP Basic and, on
 // any failure, a refusal included, again in the form, and keeps the style of
-// the first grant that succeeds; so until one has, a refused grant is two requests, and a
-// caller's bound must fit both.
+// the first grant that succeeds. Until one has succeeded, a refused grant takes two requests.
+// Each has its own TokenTimeout, but a deadline on the caller's context still bounds both.
 func tokenAuthStyle(methods []string) oauth2.AuthStyle {
 	switch {
 	case slices.Contains(methods, "client_secret_basic"):
@@ -290,8 +352,9 @@ const MaxCallbackCode = 2048
 // token and refresh token. The ID token must carry nonce, the value the sign-in that sent the
 // browser to AuthURL bound it to; one carrying another, and a caller naming no nonce, fail with
 // ErrNonce. An issuer that returns no refresh token is refused, since this mode renews the
-// sign-in with one. It fails with ErrIssuerUnavailable while the issuer is not discovered, and
-// when its token endpoint cannot answer the exchange (exchange).
+// sign-in with one. It fails with ErrIssuerUnavailable while the issuer is not discovered, when
+// its token endpoint cannot answer the exchange (exchange), and when the issuer's key set cannot
+// be read to check the ID token, an error that carries the key set's wait (RetryAfter).
 func (f *CodeFlow) Exchange(ctx context.Context, redirectURL, code, nonce string) (Session, error) {
 	session, err := f.exchange(ctx, redirectURL, code, nonce)
 	if err != nil {
@@ -417,7 +480,9 @@ func redirectTo(redirectURL string) []oauth2.AuthCodeOption {
 // the flow has a hosted domain). The ID token must carry signIn's nonce, and fails with ErrNonce
 // when it carries another. A refresh token the issuer returns anyway is dropped, never returned:
 // an online sign-in keeps none. It fails with ErrIssuerUnavailable while the issuer is not
-// discovered, and when its token endpoint cannot answer the exchange (exchange).
+// discovered, when its token endpoint cannot answer the exchange (exchange), and when the issuer's
+// key set cannot be read to check the ID token, an error that carries the key set's wait
+// (RetryAfter).
 func (f *CodeFlow) OnlineExchange(ctx context.Context, redirectURL, code string, signIn OnlineSignIn) (Claims, error) {
 	if signIn.Nonce == "" || signIn.Verifier == "" {
 		return Claims{}, errors.New("oidc: an online sign-in needs its nonce and PKCE verifier")
@@ -430,19 +495,21 @@ func (f *CodeFlow) OnlineExchange(ctx context.Context, redirectURL, code string,
 }
 
 // Refresh renews a sign-in with its refresh token, returning the person's claims as the issuer
-// holds them now. Its error matches ErrGrantRefused when the token endpoint answered 400 or 401
-// with the OAuth error invalid_grant (oauthrefusal.EndsGrant): the refresh token has expired, been
-// revoked, or is not this client's, so the sign-in is over. Every other failure matches
-// ErrIssuerUnavailable and says nothing about the sign-in: the issuer not discovered, no answer or
-// a timeout, an outage (oauthrefusal.Outage: a 5xx, a 408 or a 429), any other status or OAuth
-// error (invalid_client among them: the client's own configuration, not the person), or an answer
-// without an ID token that verifies.
+// holds them now. TokenTimeout on the code flow's clock (NewCodeFlowOn) bounds each token request
+// and the read of its answer. Its error matches ErrGrantRefused when the token endpoint
+// answered 400 or 401 with the OAuth error invalid_grant (oauthrefusal.EndsGrant): the refresh
+// token has expired, been revoked, or is not this client's, so the sign-in is over. Every other
+// failure matches ErrIssuerUnavailable and says nothing about the sign-in: the issuer not
+// discovered, no answer or a timeout, an outage (oauthrefusal.Outage: a 5xx, a 408 or a 429), any
+// other status or OAuth error (invalid_client among them: the client's own configuration, not the
+// person), or an answer without an ID token that verifies.
 func (f *CodeFlow) Refresh(ctx context.Context, refreshToken string) (Session, error) {
 	issuer, err := f.discovery.discover(ctx)
 	if err != nil {
 		return Session{}, err
 	}
-	token, err := issuer.config.TokenSource(f.tokenContext(ctx), &oauth2.Token{RefreshToken: refreshToken}).Token()
+	requestCtx := context.WithValue(ctx, oauth2.HTTPClient, f.refreshClient)
+	token, err := issuer.config.TokenSource(requestCtx, &oauth2.Token{RefreshToken: refreshToken}).Token()
 	if err != nil {
 		if oauthrefusal.EndsGrant(err) {
 			return Session{}, fmt.Errorf("oidc: refresh: %w: %w", ErrGrantRefused, err)
@@ -480,7 +547,7 @@ func (f *CodeFlow) Revoke(ctx context.Context, refreshToken string) error {
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	// The token endpoint's encoding (oauth2's AuthStyleInHeader): RFC 6749 section 2.3.1.
 	request.SetBasicAuth(url.QueryEscape(issuer.config.ClientID), url.QueryEscape(issuer.config.ClientSecret))
-	response, err := f.revocation.Do(request)
+	response, err := f.revokeClient.Do(request)
 	if err != nil {
 		return fmt.Errorf("oidc: revoke: %w", err)
 	}
@@ -552,8 +619,8 @@ func jsonString(value json.RawMessage) string {
 	return text
 }
 
-// tokenContext hands oauth2 the bounded client its token-endpoint calls use; its default client has
-// no timeout.
+// tokenContext hands oauth2 the wall-clock-bounded client that code exchanges use. The default
+// client has no timeout.
 func (f *CodeFlow) tokenContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, oauth2.HTTPClient, f.http)
 }

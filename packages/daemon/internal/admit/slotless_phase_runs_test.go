@@ -88,11 +88,10 @@ func leaseStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 	})
 }
 
-// Accepting, retro and merging (record.InSlotlessPhase, in every order a task's steps run in) run
-// on no row of the cap's at all. The cap counts the issues whose change is still to
-// write, and the sign-off, the retro and the merge write no more of it (record.KeepsSlot), so the
-// start of each of those phases waits for no row (workflow.StartOrOwe reads
-// record.PhaseKeepsSlot) and is claimable the moment it is written.
+// This test seeds no review bindings. Its issues in accepting, retro and merging hold no row
+// of the cap's (record.SlotRule.InSlotlessPhase). Each start in those phases waits for no row
+// (workflow.StartOrOwe reads record.SlotRule.KeepsSlotAt) and is claimable the moment it is
+// written.
 //
 // The cap is full throughout, which is what tells the two kinds of start apart: in the same
 // reading, the start of an issue at work that holds no row stays unclaimable, and so does the
@@ -109,6 +108,7 @@ func leaseStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 // no queued start that waits for none, since the place in the line belongs to the row that
 // waits, and the two never name one phase, so the outbox's phase fence ends the stale one.
 func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	// The cap's two rows, held by two trees already at work.
@@ -133,7 +133,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	applyFact(t, pool, admission, "sign-off", intake.SignOff{Issue: accepted, By: by, Generation: generation, Entry: entry})
 
 	if got := issue(t, pool, accepted); got.Phase != phase.Retro {
-		t.Fatalf("the accepted issue = %#v, want it in retro: the acceptance is its task's last step (it has no plan rows, so it walks the default steps), and the sign-off moves it there", got)
+		t.Fatalf("the accepted issue = %#v, want it in retro: the acceptance is its task's last step (it walks the default plan its seed writes), and the sign-off moves it there", got)
 	}
 	if holdsSlot(t, pool, accepted) {
 		t.Fatalf("rows = %#v, want %s holding none: its work is past its review", slots(t, pool), accepted)
@@ -149,7 +149,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	// The retro's own worker reports it finished, which starts the merger.
 	runStart(t, pool, accepted)
 	applyFact(t, pool, admission, "retro-complete", intake.HandoffComplete{Issue: accepted, Role: claim.RoleImplementer,
-		Generation: 1, Claim: "claim-" + accepted, Commit: "retro-head"})
+		Generation: 1, Claim: roleToken(t, accepted, claim.RoleImplementer), Commit: "retro-head"})
 
 	if got := issue(t, pool, accepted); got.Phase != phase.Merging {
 		t.Fatalf("the accepted issue = %#v, want it merging: its retro completion moves it there", got)
@@ -166,7 +166,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 
 	// An issue whose architect sends the work back from accepting to implementing writes the
 	// change again, so its start waits for a row, as the start of a worker in any phase that
-	// keeps one does (record.PhaseKeepsSlot).
+	// keeps one does (record.SlotRule.PhaseKeepsSlot).
 	const sentBack = "LEGION-400"
 	slotlessRoot(t, pool, sentBack, phase.Accepting, "needs_review", "E")
 
@@ -281,6 +281,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 // with the cap full that start stays unclaimable and the issue waits in the line. The row the cap
 // frees next goes to it, and the reviewer's start is claimable on that row.
 func TestAReturnFromAcceptingToReviewingWaitsForASlot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	// The cap's one row, held by a tree already at work.
@@ -312,15 +313,17 @@ func TestAReturnFromAcceptingToReviewingWaitsForASlot(t *testing.T) {
 }
 
 // The repair of a worker that has lost its task reaches an issue standing in accepting, retro or
-// merging (record.InSlotlessPhase), which holds no row to be found by (admit's resumeSlottedWorkers).
+// merging with no live binding (record.SlotRule.InSlotlessPhase), even though the issue holds
+// no row for the repair to find (admit's resumeSlottedWorkers).
 // The retro's implementer and the merger are started again, exactly as a row holder's worker is,
 // and nothing else would ever start them: the start their transition wrote has been finished
-// without acting, so the entry their phases row names is one their claim was never given
+// without acting, so the entry their runs stand on is one their claim was never given
 // (workflow.OwedEntry), which is what a worker that lost its task is on the entry model.
 //
 // What the repair does not reach is an issue at work that holds no row, because it waits in the
 // line for one and starting it would put a worker to work on an issue the cap has not admitted.
 func TestTheRepairReachesAWorkerInASlotlessPhase(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	rows := []struct {
 		name string
@@ -342,15 +345,9 @@ func TestTheRepairReachesAWorkerInASlotlessPhase(t *testing.T) {
 	for _, row := range rows {
 		seedTreeAndMember(t, pool, row.root, row.key, row.stands, 1, false)
 		// A worker the daemon suspended holds no task it still works, and its claim was queued no
-		// task of the entry its phases row names, which is the state this repair exists for.
+		// task of the entry its run stands on, which is the state this repair exists for.
 		token := putWorkerClaim(t, pool, row.root, row.key, row.role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
-		inTx(t, pool, func(tx pgx.Tx) {
-			if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: row.key,
-				Role: row.role, Claim: token, Entry: seededEntry, EntryTask: seededEntryTask(row.key),
-				EntryRaisedAt: fixedNow}); err != nil {
-				t.Fatalf("record the %s's phases row of %s: %v", row.role, row.key, err)
-			}
-		})
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: row.key, Role: row.role, Claim: token}, seededEntry, seededEntryTask(row.key), fixedNow)
 		if starts := startsOf(t, pool, row.key); len(starts) != 0 {
 			t.Fatalf("the starts of %s before the pass = %+v, want none: the row's own premise", row.key, starts)
 		}

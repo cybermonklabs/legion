@@ -116,7 +116,7 @@ func capturePhase(t *testing.T, pool *store.Pool) (phase.Phase, *record.PullRequ
 		if issue, err = record.NewStore().Issue(context.Background(), tx, "CAPTURE-1"); err != nil {
 			return err
 		}
-		pr, err = record.NewStore().PullRequest(context.Background(), tx, "CAPTURE-1")
+		pr, err = record.NewStore().PullRequestOnBranch(context.Background(), tx, "CAPTURE-1", claim.IssueBranch("CAPTURE-1"))
 		return err
 	}); err != nil {
 		t.Fatalf("read CAPTURE-1: %v", err)
@@ -128,7 +128,7 @@ func capturePhase(t *testing.T, pool *store.Pool) (phase.Phase, *record.PullRequ
 // handoff completion do, failing the test on an error.
 func readCapture(t *testing.T, w *workflowRuntime) {
 	t.Helper()
-	if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1"); err != nil {
+	if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
 		t.Fatalf("read CAPTURE-1's pull request: %v", err)
 	}
 }
@@ -144,8 +144,8 @@ func seedCapture(t *testing.T, pool *store.Pool, from phase.Phase, status string
 	t.Helper()
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
-			Phase: from, Generation: 1, Status: status, Rank: "U"}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
+			Phase: from, Generation: 1, Status: status, Rank: "U"}, from); err != nil {
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets",
@@ -225,7 +225,7 @@ func TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase(t *testing.
 				}
 			}
 			w := readRuntime(pool, mergeableStandIn(t, tc.state).URL, quietLogger())
-			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1"); err != nil {
+			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
 				t.Fatalf("read the issue's pull request: %v", err)
 			}
 			got, pr := capturePhase(t, pool)
@@ -292,7 +292,7 @@ func TestThePerIssueReadRecordsGitHubsMergeStateForTheHead(t *testing.T) {
 			// The column holds whole microseconds, as every timestamp the store writes does, so
 			// the moment before the read is read to the same precision before it is compared.
 			opened := time.Now().UTC().Truncate(time.Microsecond)
-			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1"); err != nil {
+			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
 				t.Fatalf("read the issue's pull request: %v", err)
 			}
 			got, pr := capturePhase(t, pool)
@@ -308,13 +308,67 @@ func TestThePerIssueReadRecordsGitHubsMergeStateForTheHead(t *testing.T) {
 			if pr.StateReadAt.Before(opened) || pr.StateReadAt.After(time.Now().UTC()) {
 				t.Fatalf("the read is recorded as made at %v, want a moment of the read itself (after %v)", pr.StateReadAt, opened)
 			}
-			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1"); err != nil {
+			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
 				t.Fatalf("read the issue's pull request again: %v", err)
 			}
 			_, again := capturePhase(t, pool)
 			if again.MergeState != tc.want || !again.StateReadAt.After(pr.StateReadAt) {
 				t.Fatalf("the second read left %q read at %v, want the same state read later than %v: a read that confirms what is recorded still moves the read time",
 					again.MergeState, again.StateReadAt, pr.StateReadAt)
+			}
+		})
+	}
+}
+
+// mergeabilityFacts is every intake.PullRequestMergeability facts recorded, in the order applied.
+func mergeabilityFacts(facts *outboxFactHandler) []intake.PullRequestMergeability {
+	var reads []intake.PullRequestMergeability
+	for _, fact := range facts.facts() {
+		if read, ok := fact.(intake.PullRequestMergeability); ok {
+			reads = append(reads, read)
+		}
+	}
+	return reads
+}
+
+// A read of a pull request carries the base commit GitHub's answer names, which the workflow logs
+// with the read (workflow.MergeStateReadLine): the per-issue read's GET /pulls/{number} applies its
+// `base.sha` on the mergeability fact beside the base branch, whatever GitHub answered - clean,
+// conflicting, or not computed yet. A REST answer of a
+// `blocked`, MERGEABLE head is replaced by the GraphQL answer the read asks next
+// (readWholeAnswer), so its fact carries that answer's `baseRefOid`, here a newer base commit than
+// the REST answer named.
+func TestAPullRequestReadCarriesTheBaseCommitGitHubNames(t *testing.T) {
+	t.Parallel()
+	blocked := func(base string) pullAnswer {
+		return pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main","sha":"` + base + `"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},` +
+			`"mergeable":true,"mergeable_state":"blocked","requested_reviewers":[],"requested_teams":[]}`}
+	}
+	always := func(answer pullAnswer) func(int32) pullAnswer { return func(int32) pullAnswer { return answer } }
+	for _, tc := range []struct {
+		name   string
+		answer func(read int32) pullAnswer
+		want   record.Mergeability
+	}{
+		{"clean", always(cleanPull), record.MergeabilityMergeable},
+		{"conflicting", always(conflictingPull), record.MergeabilityConflicting},
+		{"not computed yet", always(unknownPull), record.MergeabilityUnknown},
+		{"blocked, its verdict read again in GraphQL", func(read int32) pullAnswer {
+			if read == 1 {
+				return blocked("main-before")
+			}
+			return blocked(answeredBase)
+		}, record.MergeabilityMergeable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newReadRig(t, captureInTesting, tc.answer)
+			facts := &outboxFactHandler{}
+			rig.w.handlers = append(rig.w.handlers, facts)
+			readCapture(t, rig.w)
+			reads := mergeabilityFacts(facts)
+			if len(reads) != 1 || reads[0].Mergeable != tc.want || reads[0].HeadSHA != "code" || reads[0].Base != "main" || reads[0].BaseSHA != answeredBase {
+				t.Fatalf("the read applied %+v, want one mergeability %s of head code on main at base commit %s", reads, tc.want, answeredBase)
 			}
 		})
 	}

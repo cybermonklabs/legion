@@ -13,16 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// closeWithOwnersRetro closes key, a root standing in its retro on the plan `tester` with the
-// retro's run 1 open, as the engine's close leaves an owner's retro running (workflow's
-// retroAtClose): the issue done, and the retro after its close open on run 1, its agent the owner's
-// claim, which the close kept.
-func closeWithOwnersRetro(t *testing.T, h *harness, key string, owner claim.Token) {
+// closeWithOwnersRetro closes key, a root standing in its retro on the plan `tester` with its
+// retro's run open under the owner's claim, as the engine's close leaves an owner's retro running:
+// the issue done, and the retro after its close open on the issue's run, its agent the owner's
+// claim, which the close kept (seedRetroAfterClose). It answers the run.
+func closeWithOwnersRetro(t *testing.T, h *harness, key string, owner claim.Token) uint64 {
 	t.Helper()
-	opened := time.Now().UTC().Truncate(time.Microsecond)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		issue, err := records.Issue(ctx, tx, key)
@@ -30,73 +28,89 @@ func closeWithOwnersRetro(t *testing.T, h *harness, key string, owner claim.Toke
 			return err
 		}
 		issue.Phase, issue.Status = phase.Done, "done"
+		// PutIssue writes no phase: PutStanding is the one write of it, as the workflow's writer
+		// makes it.
 		if err := records.PutIssue(ctx, tx, *issue); err != nil {
 			return err
 		}
-		if err := records.MarkRunStarted(ctx, tx, key, 1, key, opened.Add(-time.Hour)); err != nil {
-			return err
-		}
-		if err := records.MarkRetroStarted(ctx, tx, key, 1, key, opened.Add(-time.Minute)); err != nil {
-			return err
-		}
-		return records.OpenRetroAfterClose(ctx, tx, key, 1, key, opened, opened.Add(workflow.RetroAfterCloseBound), owner, 0)
+		return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Done})
 	}); err != nil {
-		t.Fatalf("close %s with its owner's retro open: %v", key, err)
+		t.Fatalf("close %s: %v", key, err)
 	}
+	return seedRetroAfterClose(t, h, key, owner)
 }
 
 // The owner's report of the retro after its issue's close is taken on the done issue through
-// complete_step: on the plan `tester`, whose retro is the owner's, closed with that retro's run 1
+// complete_step: on the plan `tester`, whose retro is the owner's, closed with that retro's run
 // open, the owner's report of step 0 with the retro's task and run and a rating is one
-// intake.RetroReport of the owner's claim on run 1, and the retro ends, passed by the report.
+// intake.RetroReport of the owner's claim on that run, and the retro ends, passed by the report.
 // Before it, each other report is refused and records nothing: one with no rating
 // PLAN_RATING_REQUIRED, one naming a verdict RETRO_VERDICT_UNEXPECTED, one naming another run or
 // another step OWNER_STEP_NOT_RUNNING, and one from a claim that is not the owner's NOT_THE_OWNER.
-// The same report sent again is answered HANDOFF_ALREADY_RECORDED. The control is the route that
-// judges the report on the issue's place alone (record.OwnerStepRuns), which refuses the owner's
-// rated report OWNER_STEP_NOT_RUNNING, since a done issue runs no step.
+// The same report sent again, once the report ended the retro, is the same event of the issue and
+// the run, as a plugin sends it again when the answer to it was lost: it is answered
+// HANDOFF_ALREADY_RECORDED, records no second fact and leaves the retro's row as the report ended
+// it. A report of another run or another step after that end is still refused
+// OWNER_STEP_NOT_RUNNING. The controls: a route that judges the report on the issue's place alone
+// (record.OwnerStepRuns) refuses the owner's rated report OWNER_STEP_NOT_RUNNING, since a done issue
+// runs no step; and a route that reads only an open retro (readOwnerPlace without its read of the
+// retro its report ended) refuses the report sent again OWNER_STEP_NOT_RUNNING, though the first
+// was recorded.
 func TestTheOwnersRetroAfterACloseIsReportedWithCompleteStep(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	h, _, facts := workflowHarness(t)
-	seedIssueAt(t, h, key, phase.Retro)
-	seedOwnerPlan(t, h, key, "tester", record.TaskPlace{Kind: record.PlaceRetro})
-	startRuns(t, h, key, record.StepPlace{Task: "a", Kind: record.PlaceRetro}, 1)
+	seedIssueAt(t, h, key, phase.Admitted)
+	seedOwnerPlan(t, h, key, "tester", record.ReportedPlace(0))
 	owner := newLiveClaim(t, h, key, claim.RoleArchitect)
-	closeWithOwnersRetro(t, h, key, owner.token)
-	report := func(step int, run int64, fields map[string]any) map[string]any {
-		body := map[string]any{"grantId": owner.grant(t), "issue": key, "step": step, "task": "a", "run": run, "summary": "retro done"}
-		for name, value := range fields {
-			body[name] = value
-		}
-		return body
-	}
+	run := ownerRunAt(t, h, key, "a", 0)
+	generation := closeWithOwnersRetro(t, h, key, owner.token)
 	rated := map[string]any{"planRating": 4, "planReason": "The steps fit the work."}
 
-	refused(t, completeStep(h, report(0, 1, nil)), http.StatusBadRequest, "PLAN_RATING_REQUIRED")
-	refused(t, completeStep(h, report(0, 1, map[string]any{"verdict": "pass", "planRating": 4, "planReason": "The steps fit the work."})),
+	refused(t, completeStep(h, ownerReportBody(t, owner, run, nil)), http.StatusBadRequest, "PLAN_RATING_REQUIRED")
+	refused(t, completeStep(h, ownerReportBody(t, owner, run, map[string]any{"verdict": "pass", "planRating": 4, "planReason": "The steps fit the work."})),
 		http.StatusBadRequest, "RETRO_VERDICT_UNEXPECTED")
-	refused(t, completeStep(h, report(0, 2, rated)), http.StatusConflict, "OWNER_STEP_NOT_RUNNING")
-	refused(t, completeStep(h, report(1, 1, rated)), http.StatusConflict, "OWNER_STEP_NOT_RUNNING")
+	anotherRun := ownerReportBody(t, owner, run, rated)
+	anotherRun["run"] = run.Ref.Starts() + 1
+	refused(t, completeStep(h, anotherRun), http.StatusConflict, "OWNER_STEP_NOT_RUNNING")
+	anotherStep := ownerReportBody(t, owner, run, rated)
+	anotherStep["step"] = 1
+	refused(t, completeStep(h, anotherStep), http.StatusConflict, "OWNER_STEP_NOT_RUNNING")
 	other := newLiveClaim(t, h, "LEGION-209", claim.RoleArchitect)
-	notOwners := report(0, 1, rated)
+	notOwners := ownerReportBody(t, owner, run, rated)
 	notOwners["grantId"] = other.grant(t)
 	refused(t, completeStep(h, notOwners), http.StatusForbidden, "NOT_THE_OWNER")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("the refused reports recorded %#v, want nothing", got)
 	}
 
-	if answer := completeStep(h, report(0, 1, rated)); answer.Code != http.StatusOK {
+	if answer := completeStep(h, ownerReportBody(t, owner, run, rated)); answer.Code != http.StatusOK {
 		t.Fatalf("the owner's rated report of its retro after the close = %d: %s, want it taken", answer.Code, answer.Body)
 	}
 	got := facts.recorded()
-	if len(got) != 1 || got[0] != (intake.RetroReport{Issue: key, Claim: owner.token, Generation: 1, PlanRating: record.PlanRating{Rating: 4, Reason: "The steps fit the work."}}) {
-		t.Fatalf("the report recorded %#v, want one retro report of the owner's claim on run 1 with its rating", got)
+	want := intake.RetroReport{Issue: key, Claim: owner.token, Generation: generation, OwnerRun: run.Ref,
+		PlanRating: record.PlanRating{Rating: 4, Reason: "The steps fit the work."}}
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("the report recorded %#v, want one retro report of the owner's claim on run %d with its rating: %#v", got, generation, want)
 	}
 	var outcome, endedBy string
-	if err := h.store.Pool().QueryRow(context.Background(), `select coalesce(outcome, ''), coalesce(ended_by, '') from run_retros where issue = $1 and generation = 1`,
-		key).Scan(&outcome, &endedBy); err != nil || outcome != string(record.RetroOutcomePassed) || endedBy != string(record.RetroEndReport) {
-		t.Fatalf("the retro after the close ended %q by %q (%v), want passed by the report", outcome, endedBy, err)
+	var endedAt time.Time
+	ended := func() {
+		t.Helper()
+		if err := h.store.Pool().QueryRow(context.Background(), `select coalesce(outcome, ''), coalesce(ended_by, ''), ended_at from run_retros where issue = $1 and generation = $2`,
+			key, int64(generation)).Scan(&outcome, &endedBy, &endedAt); err != nil || outcome != string(record.RetroOutcomePassed) || endedBy != string(record.RetroEndReport) {
+			t.Fatalf("the retro after the close ended %q by %q (%v), want passed by the report", outcome, endedBy, err)
+		}
 	}
-	refused(t, completeStep(h, report(0, 1, rated)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	ended()
+	reportedAt := endedAt
+	refused(t, completeStep(h, ownerReportBody(t, owner, run, rated)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	refused(t, completeStep(h, anotherRun), http.StatusConflict, "OWNER_STEP_NOT_RUNNING")
+	refused(t, completeStep(h, anotherStep), http.StatusConflict, "OWNER_STEP_NOT_RUNNING")
+	if got := facts.recorded(); len(got) != 1 {
+		t.Fatalf("the reports sent once the retro ended recorded %#v, want nothing more", got[1:])
+	}
+	if ended(); !endedAt.Equal(reportedAt) {
+		t.Fatalf("the report sent again moved the retro's end from %s to %s, want it as the report ended it", reportedAt, endedAt)
+	}
 }

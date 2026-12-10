@@ -24,7 +24,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -247,7 +246,7 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	at := time.Now().UTC()
+	at := s.clock().Now().UTC()
 	values := map[string]string{
 		prioritystore.AttributeTitle:       input.Title,
 		prioritystore.AttributeDescription: input.Description,
@@ -445,7 +444,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	defer tx.Rollback(r.Context())
-	at := time.Now().UTC()
+	at := s.clock().Now().UTC()
 	if len(expected) > 0 {
 		stored, err := prioritystore.ReadForWrite(r.Context(), tx, id)
 		if err != nil {
@@ -597,7 +596,7 @@ func (s *server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := prioritystore.SetState(r.Context(), tx, id, prioritystore.StateGone, actor, time.Now().UTC()); err != nil {
+	if err := prioritystore.SetState(r.Context(), tx, id, prioritystore.StateGone, actor, s.clock().Now().UTC()); err != nil {
 		s.refusePriorityWrite(w, r, id, err)
 		return
 	}

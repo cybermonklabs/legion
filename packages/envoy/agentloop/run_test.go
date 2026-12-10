@@ -5,16 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -69,8 +73,8 @@ type fixture struct {
 }
 
 // newFixture is a request against s on the protocol kind speaks, allowed calls model calls, with
-// the one recording tool registered, a token read from a file on every attempt, and the time
-// bound the test binary's deadline leaves (runnerTime).
+// the one recording tool registered, a token read from a file on every attempt, the time bound
+// the test binary's deadline leaves (runnerTime), and the fixtures' base transport (fixtureBase).
 func newFixture(t *testing.T, s *standIn, kind Kind, calls int) *fixture {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -95,35 +99,100 @@ func newFixture(t *testing.T, s *standIn, kind Kind, calls int) *fixture {
 			Input:  []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "What does note.txt say?"}}}},
 			Tools:  []Tool{tool.register()},
 			Bounds: Bounds{Time: runnerTime(t), Calls: calls, OutputTokens: 4000},
+			base:   fixtureBase(t),
 		},
 		tool: tool, token: path,
 	}
 }
 
-// runnerTime is the time bound of a fixture's run or decision, whose subject is not the time
-// bound: what the test binary's deadline (go test's -timeout) leaves, less runnerMargin
-// (testwait.Remaining), and never more than runnerTimeCap. A call that is merely slow on a loaded
-// machine is then no time fault, and one that never answers still ends, as a fault the test
-// reports by name, before go test's alarm panics the binary. Under -timeout 0 the binary has no
-// deadline and the bound is runnerTimeCap. A row whose subject is the time bound sets a short
-// bound of its own (TestARunPastItsTimeBoundIsAFault). A deadline that leaves no more than
-// runnerMargin fails the test at once with Remaining's line, which names the cause: a -timeout no
-// longer than runnerMargin, or what ran before this row, such as an earlier row whose run waited
-// out its own bound, using the deadline up.
-func runnerTime(t *testing.T) time.Duration {
+// fixtureBase is the base transport of a fixture's run or decision: a clone of
+// http.DefaultTransport with no proxy, whose dial of a host under .invalid (RFC 6761) fails at
+// once with the error a lookup that found no such host gives, and which dials every other address
+// as the default transport does. A call to such a host then ends in the transport error the
+// resolver's answer would have given, whatever the machine's resolver or proxy does, and its text
+// names the host as net/http prints that error; a call to a stand-in is made as it was.
+func fixtureBase(t *testing.T) http.RoundTripper {
 	t.Helper()
-	return min(runnerTimeCap, testwait.Remaining(t, runnerMargin))
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	base.Proxy = nil
+	dial := base.DialContext
+	base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if host, _, err := net.SplitHostPort(addr); err == nil && strings.HasSuffix(strings.ToLower(host), ".invalid") {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}}
+		}
+		return dial(ctx, network, addr)
+	}
+	t.Cleanup(base.CloseIdleConnections)
+	return base
 }
 
-const (
-	// runnerMargin is what runnerTime leaves of the test binary's deadline for a run that met its
-	// bound to end, its test to report the fault and its stand-ins to close: a run past its
-	// bound ends within milliseconds of it (TestARunPastItsTimeBoundIsAFault).
-	runnerMargin = 30 * time.Second
-	// runnerTimeCap is the most runnerTime gives: the bound under -timeout 0, where the binary
-	// has no deadline to derive one from, a day, far past any run against a stand-in.
-	runnerTimeCap = 24 * time.Hour
-)
+// runnerTime is the time bound of a fixture's run or decision, whose subject is not the time
+// bound: what is left until the moment the test's waits give up (testwait.GiveUpAt, the test
+// binary's deadline less the margin the waits leave), and never more than runnerTimeCap. A call
+// that is merely slow on a loaded machine is then no time fault, and one that never answers still
+// ends, as a fault the test reports by name, before go test's alarm panics the binary. Under
+// -timeout 0 the binary has no deadline and the bound is runnerTimeCap. A row whose subject is
+// the time bound runs on a clocktest.Fake and moves it past the bound itself
+// (TestARunPastItsTimeBoundIsAFault). Where that moment has passed already, as when what ran
+// before this row used the deadline up, runnerTime fails the test at once, saying so.
+func runnerTime(t *testing.T) time.Duration {
+	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return runnerTimeCap
+	}
+	left := time.Until(end)
+	if left <= 0 {
+		t.Fatalf("runnerTime: no time is left for a run: the moment the test's waits give up (testwait.GiveUpAt), %s, passed %s ago",
+			end.Format(time.RFC3339Nano), -left)
+	}
+	return min(runnerTimeCap, left)
+}
+
+// runnerTimeCap is the most runnerTime gives: the bound under -timeout 0, where the binary has no
+// deadline to derive one from, a day, far past any run against a stand-in.
+const runnerTimeCap = 24 * time.Hour
+
+// fakeStart is the moment a row's clocktest.Fake begins at: a whole second, so a wait an endpoint
+// names in epoch seconds reads exactly against it.
+var fakeStart = time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+
+// ran is what one Run returned.
+type ran struct {
+	result Result
+	err    error
+}
+
+// runApart starts Run of req under ctx on a goroutine of its own and returns the channel its
+// outcome comes on, for a row that moves the run's clocktest.Fake while the run waits on it.
+func runApart(ctx context.Context, req Request) <-chan ran {
+	done := make(chan ran, 1)
+	go func() {
+		result, err := Run(ctx, req)
+		done <- ran{result, err}
+	}()
+	return done
+}
+
+// returnedOrArmed waits for the first of two events: the run's return on done, or a timer armed
+// on fake for at. It answers the run's outcome and true where the run returned first, and false
+// where the timer was armed first.
+func returnedOrArmed(t *testing.T, what string, done <-chan ran, fake *clocktest.Fake, at time.Time) (ran, bool) {
+	t.Helper()
+	var outcome ran
+	returned := false
+	testwait.Until(t, "the run's return, or "+what+" armed on its clock for "+at.Format(time.RFC3339Nano), func() (string, bool) {
+		select {
+		case outcome = <-done:
+			returned = true
+			return "the run returned", true
+		default:
+		}
+		armed := fake.Armed()
+		return fmt.Sprintf("the run's clock holds timers due at %v", armed), slices.ContainsFunc(armed, at.Equal)
+	})
+	return outcome, returned
+}
 
 // writeToken writes the endpoint's token to its file.
 func writeToken(t *testing.T, path, token string) {
@@ -1412,14 +1481,21 @@ func TestEveryCallBeforeTheLastLeavesTheToolChoiceToTheModelAndCarriesNoSchemaOn
 	}
 }
 
-// A run whose model call does not answer within the run's time is a time fault.
+// A run whose model call does not answer within the run's time is a time fault. The stand-in holds
+// its answer; the run's clock is a fake, which the row moves past the run's bound once the call
+// has reached the stand-in.
 func TestARunPastItsTimeBoundIsAFault(t *testing.T) {
 	t.Parallel()
-	answered := anthropicStream("end_turn", anthropicUsage{Output: 1}, anthropicText("The note says plum."))
-	s := newStandIn(t, reply{delay: 30 * time.Second, body: answered.body})
+	arrived := make(chan struct{})
+	s := newStandIn(t, reply{hold: arrived})
 	f := newFixture(t, s, AnthropicMessages, 1)
-	f.req.Bounds.Time = 200 * time.Millisecond
-	result, err := Run(context.Background(), f.req)
+	fake := clocktest.New(fakeStart)
+	f.req.Clock, f.req.Bounds.Time = fake, 200*time.Millisecond
+	done := runApart(context.Background(), f.req)
+	testwait.Receive(t, "the model call's arrival at the stand-in", arrived)
+	fake.Advance(f.req.Bounds.Time)
+	got := testwait.Receive(t, "the run's return once its clock passed its bound", done)
+	result, err := got.result, got.err
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1431,21 +1507,28 @@ func TestARunPastItsTimeBoundIsAFault(t *testing.T) {
 // A run cut by its time after an OpenAI Responses call finished with a tool call still gives that
 // step its call's own output items, byte for byte, as a run that answers does: a caller writing the
 // steps of a faulted run into a conversation writes an OpenAI turn from them. The call in progress
-// when the time ran out is no step.
+// when the time ran out is no step. The stand-in holds its answer to the second call; the run's
+// clock is a fake, which the row moves past the run's bound once that call has reached the
+// stand-in.
 func TestARunPastItsTimeBoundKeepsEachFinishedStepsOutputItems(t *testing.T) {
 	t.Parallel()
 	stepOne := []string{
 		openaiReasoning("rs_t1", "gAAAAtime+/one==", "Reading the note"),
 		openaiToolCall("fc_t1", "call_t1", toolName, map[string]any{"path": "note.txt"}),
 	}
-	answered := openaiStream(openaiUsage{Input: 20, Output: 5}, "", openaiMessage("msg_t2", "It said plum."))
+	arrived := make(chan struct{})
 	s := newStandIn(t,
 		openaiStream(openaiUsage{Input: 10, Output: 5}, "", stepOne...),
-		reply{delay: 30 * time.Second, body: answered.body},
+		reply{hold: arrived},
 	)
 	f := newFixture(t, s, OpenAIResponses, 3)
-	f.req.Bounds.Time = 2 * time.Second
-	result, err := Run(context.Background(), f.req)
+	fake := clocktest.New(fakeStart)
+	f.req.Clock, f.req.Bounds.Time = fake, 2*time.Second
+	done := runApart(context.Background(), f.req)
+	testwait.Receive(t, "the second model call's arrival at the stand-in", arrived)
+	fake.Advance(f.req.Bounds.Time)
+	got := testwait.Receive(t, "the run's return once its clock passed its bound", done)
+	result, err := got.result, got.err
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1659,9 +1742,11 @@ func TestEveryOutageStatusIsRetriedOnce(t *testing.T) {
 	}
 }
 
-// A call whose connection drops before any answer is a transport error, retried once a second
-// later, and the retry's reply is the answer: the endpoint hears the call twice, and that is one
-// model call. The stand-in's one reply answers the retry, since an answer that never went out
+// A call whose connection drops before any answer is a transport error, retried once after
+// defaultRetryWait on the run's clock, and the retry's reply is the answer: the endpoint hears the
+// call twice, and that is one model call. The run's clock is a fake, which the row moves past the
+// wait once the transport has armed it, so the wait the row awaits is also the proof that the one
+// retry is made. The stand-in's one reply answers the retry, since an answer that never went out
 // uses no reply up. That holds when the handler that dropped the call has not run again by the
 // time the retry comes, as a handler the scheduler set aside after the close would not have: the
 // stand-in puts the reply back before the close, so the retry depends on nothing that handler
@@ -1687,7 +1772,14 @@ func TestACallThatLosesItsConnectionIsRetriedOnce(t *testing.T) {
 				// server's close does not wait on the held handler.
 				t.Cleanup(func() { close(held) })
 			}
-			result, err := Run(context.Background(), newFixture(t, s, AnthropicMessages, 1).req)
+			f := newFixture(t, s, AnthropicMessages, 1)
+			fake := clocktest.New(fakeStart)
+			f.req.Clock = fake
+			done := runApart(context.Background(), f.req)
+			fake.AwaitArmedAt(t, "the wait before the retry of the dropped call", fakeStart.Add(defaultRetryWait))
+			fake.Advance(defaultRetryWait)
+			got := testwait.Receive(t, "the run's return after its one retry", done)
+			result, err := got.result, got.err
 			if err != nil || result.Fault != "" || result.Text != "The note says plum." {
 				t.Fatalf("after a dropped connection: result %+v, %v", result, err)
 			}
@@ -1705,12 +1797,12 @@ func TestACallThatLosesItsConnectionIsRetriedOnce(t *testing.T) {
 // a detail naming the host the redirect points at, and the server the redirect points at hears
 // nothing at all. A redirect is not retried: the endpoint answers the run's one model call once.
 // That holds for the transport's one retry too: a call that loses its connection before the
-// redirect answers is asked again a second later, meets the redirect, and follows it no further,
-// so the endpoint gets the call and its retry and answers once. The redirecting endpoint redirects
-// every request it gets, as a real one does: a stand-in that answered once would answer the run's
-// call after a request from a client that is not the run's with "the stand-in has no more
-// replies", and the detail would name no redirect at all. Such a request carries none of the
-// run's credential, so the counts below leave it out.
+// redirect answers is asked again defaultRetryWait later on the run's clock, meets the redirect,
+// and follows it no further, so the endpoint gets the call and its retry and answers once. The
+// redirecting endpoint redirects every request it gets, as a real one does: a stand-in that
+// answered once would answer the run's call after a request from a client that is not the run's
+// with "the stand-in has no more replies", and the detail would name no redirect at all. Such a
+// request carries none of the run's credential, so the counts below leave it out.
 func TestARedirectIsNotFollowedAndItsTargetIsNeverCalled(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -1745,7 +1837,20 @@ func TestARedirectIsNotFollowedAndItsTargetIsNeverCalled(t *testing.T) {
 			answer: anthropicStream("end_turn", anthropicUsage{Input: 1, Output: 1}, anthropicText("The target answered.")),
 			drops:  1,
 			call: func(t *testing.T, s *standIn) (Fault, string) {
-				result, err := Run(context.Background(), newFixture(t, s, AnthropicMessages, 1).req)
+				f := newFixture(t, s, AnthropicMessages, 1)
+				fake := clocktest.New(fakeStart)
+				f.req.Clock = fake
+				done := runApart(context.Background(), f.req)
+				// Where the drop falls on the run's call, the transport waits defaultRetryWait on
+				// the run's clock before its one retry, and the row moves that clock once the
+				// wait is armed; where a request from another client took the drop, the run
+				// returns with no wait, and the row moves nothing.
+				outcome, returned := returnedOrArmed(t, "the wait before its retry", done, fake, fakeStart.Add(defaultRetryWait))
+				if !returned {
+					fake.Advance(defaultRetryWait)
+					outcome = testwait.Receive(t, "the run's return after its one retry", done)
+				}
+				result, err := outcome.result, outcome.err
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1832,40 +1937,69 @@ func credentialed(rs []recorded) int {
 // A base URL whose made-up password holds an unencoded "@" leaves the password's tail where the
 // host goes, and the resolver's error names that host: the Detail of a run's or a decision's call
 // that got no answer holds no part of the tail, in its ASCII form or in the `xn--` form a tail
-// that is not ASCII is dialed by. A password holding a "/" ends the authority there, so url.Parse
-// reads its head as the port and no call is made: that Detail, or the decision's error, whose
-// text quotes the URL whole, holds no part of the password either.
+// that is not ASCII is dialed by. The fixture's base transport fails the dial of such a host as a
+// lookup that found no such host does (fixtureBase), a transport error the call retries once
+// after defaultRetryWait on its clock, a fake the row moves once the transport has armed that
+// wait. A password holding a "/" ends the authority there, so url.Parse reads its head as the
+// port and no call is made: that Detail, or the decision's error, whose text quotes the URL
+// whole, holds no part of the password either.
 func TestAFailedCallsDetailHoldsNoPartOfTheBasesPassword(t *testing.T) {
 	t.Parallel()
 	passwordAt := "legion:p" + "@"
-	bases := map[string]string{
-		"an ASCII tail":            "http://" + passwordAt + "madeuptail0123.invalid",
-		"a tail that is not ASCII": "http://" + passwordAt + "madeuptail0123\u00f6rd.invalid",
-		"a head read as the port":  "http://legion:madeuptail0123/x" + "@endpoint.invalid",
+	bases := map[string]struct {
+		url string
+		// dialed is whether the call dials the host the base names, and so retries once.
+		dialed bool
+	}{
+		"an ASCII tail":            {url: "http://" + passwordAt + "madeuptail0123.invalid", dialed: true},
+		"a tail that is not ASCII": {url: "http://" + passwordAt + "madeuptail0123\u00f6rd.invalid", dialed: true},
+		"a head read as the port":  {url: "http://legion:madeuptail0123/x" + "@endpoint.invalid"},
 	}
-	run := func(kind Kind) func(*testing.T, string) (Fault, string, error) {
-		return func(t *testing.T, base string) (Fault, string, error) {
+	// called is what a call ended with: its fault, what the fault says, and its error.
+	type called struct {
+		fault  Fault
+		detail string
+		err    error
+	}
+	// Each call starts on a goroutine of its own, on c, and its outcome comes on the channel.
+	run := func(kind Kind) func(*testing.T, string, *clocktest.Fake) <-chan called {
+		return func(t *testing.T, base string, c *clocktest.Fake) <-chan called {
 			f := newFixture(t, newStandIn(t), kind, 1)
-			f.req.Model.Endpoint.BaseURL = base
-			result, err := Run(context.Background(), f.req)
-			return result.Fault, result.Detail, err
+			f.req.Model.Endpoint.BaseURL, f.req.Clock = base, c
+			done := make(chan called, 1)
+			go func() {
+				result, err := Run(context.Background(), f.req)
+				done <- called{result.Fault, result.Detail, err}
+			}()
+			return done
 		}
 	}
-	calls := map[string]func(*testing.T, string) (Fault, string, error){
+	calls := map[string]func(*testing.T, string, *clocktest.Fake) <-chan called{
 		"an anthropic-messages run": run(AnthropicMessages),
 		"an openai-responses run":   run(OpenAIResponses),
-		"a decision": func(t *testing.T, base string) (Fault, string, error) {
+		"a decision": func(t *testing.T, base string, c *clocktest.Fake) <-chan called {
 			req := newDecideFixture(t, newStandIn(t))
-			req.Model.Endpoint.BaseURL = base
-			result, err := Decide(context.Background(), req)
-			return result.Fault, result.Detail, err
+			req.Model.Endpoint.BaseURL, req.clock = base, c
+			done := make(chan called, 1)
+			go func() {
+				result, err := Decide(context.Background(), req)
+				done <- called{result.Fault, result.Detail, err}
+			}()
+			return done
 		},
 	}
 	for name, base := range bases {
 		for call, made := range calls {
 			t.Run(name+"/"+call, func(t *testing.T) {
 				t.Parallel()
-				fault, detail, err := made(t, base)
+				fake := clocktest.New(fakeStart)
+				done := made(t, base.url, fake)
+				if base.dialed {
+					fake.AwaitArmedAt(t, "the wait before the retry of the failed dial", fakeStart.Add(defaultRetryWait))
+					fake.Advance(defaultRetryWait)
+				}
+				got := testwait.Receive(t, "the call's outcome", done)
+				fault, detail, err := got.fault, got.detail, got.err
 				if err == nil && fault != FaultProviderError {
 					t.Fatalf("the call ended with fault %q (%s), want %q or an error", fault, detail, FaultProviderError)
 				}

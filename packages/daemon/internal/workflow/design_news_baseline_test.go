@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -105,14 +106,28 @@ func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, 
 	root, member := laterEntryRoot, laterEntryMember
 	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
 		Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T"})
-	seedIssue(t, pool, record.Issue{Key: member, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
-		Parent: record.ParentOf(root), Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: member, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
+		Parent: record.ParentOf(root), Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
 	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: gateDoc, LatestVersion: approved, ApprovedVersion: new(approved), EverOpened: true})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: member, Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/" + member, HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleImplementer, Claim: "implement-claim"})
-	seedPhase(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleTester, Claim: "test-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, member, claim.RoleImplementer)})
+	seedPhase(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleTester, Claim: wakeTokenOf(t, member, claim.RoleTester)})
 	engine := testEngine(config.DesignGateRootIssues, nil)
+	// SeedAt's runs precede the transitions under test. Its start times use the seeding clock,
+	// so put this engine after them: otherwise an old planner run can appear newer than the
+	// implementer's new entry and supply the fresh tester's baseline instead.
+	now := engine.now()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		runs, err := record.NewStore().Runs(t.Context(), tx, []string{member})
+		for _, run := range runs {
+			if !run.StartedAt.Before(now) {
+				now = run.StartedAt.Add(time.Minute)
+			}
+		}
+		return err
+	})
+	engine.cfg.Clock = func() time.Time { return now }
 	return engine, func(eventID string, fact intake.Fact) {
 		t.Helper()
 		result, err := intake.ApplyFact(context.Background(), pool, "fact", eventID, fact, engine, admissionStub{})
@@ -126,9 +141,12 @@ func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, 
 }
 
 // laterEntryTesterFails is the tester's failed verdict on laterEntryMember, which starts the
-// implementer.
-var laterEntryTesterFails = intake.HandoffComplete{Generation: 1, Issue: laterEntryMember, Role: claim.RoleTester, Claim: "test-claim", Verdict: "fail",
-	HandoffRecord: "test-0", HandoffVersion: 1}
+// implementer, under the claim of the tester's run (seedAt).
+func laterEntryTesterFails(t *testing.T) intake.HandoffComplete {
+	t.Helper()
+	return intake.HandoffComplete{Generation: 1, Issue: laterEntryMember, Role: claim.RoleTester, Claim: wakeTokenOf(t, laterEntryMember, claim.RoleTester),
+		Verdict: "fail", HandoffRecord: "test-0", HandoffVersion: 1}
+}
 
 // owedNewsOf is what record.OwedNews owes tree as the record holds it now, over the facts every
 // reader of a tree's news reads (record.TreeNewsFacts).
@@ -147,10 +165,11 @@ func owedNewsOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, tree string) r
 }
 
 // A member's holder row is written at its first working phase's entry and at no later one: a
-// later entry's holder inherits what the issue's earlier holders took and is owed what was
+// later entry's agent inherits what the agent before it on its task took and is owed what was
 // approved since, so a second entry that wrote the gate's version again would hide that news from
 // the very holder it is owed to. The member here is a child, whose baseline is its tree root's gate,
-// which is the gate its work stands on.
+// which is the gate its work stands on. The later entry's agent, the tester, is fresh, so its own
+// record is written from the implementer's, which is read here.
 func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -159,7 +178,7 @@ func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 
 	// The tester's fail starts the implementer: the first entry this issue's record holds a holder
 	// row for, written at the version its tree root's gate stands approved at.
-	apply("test-0", laterEntryTesterFails)
+	apply("test-0", laterEntryTesterFails(t))
 	if got := phaseOf(t, pool, member); got != phase.Implementing {
 		t.Fatalf("%s = %s after the tester's fail, want implementing", member, got)
 	}
@@ -171,13 +190,15 @@ func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 	// The spec is approved again at 4, and the implementer's completion starts the tester: an entry
 	// of an issue whose holder row stands already, which it leaves at 3.
 	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4), EverOpened: true})
-	apply("implement-1", intake.HandoffComplete{Generation: 1, Issue: member, Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "fix-1",
+	apply("implement-1", intake.HandoffComplete{Generation: 1, Issue: member, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, member, claim.RoleImplementer), Commit: "fix-1",
 		HandoffRecord: "implement-1", HandoffVersion: 1})
 	if got := phaseOf(t, pool, member); got != phase.Testing {
 		t.Fatalf("%s = %s after the implementer's completion, want testing", member, got)
 	}
-	if got := toldVersions(t, pool, root); !reflect.DeepEqual(got, baseline) {
-		t.Fatalf("the told rows after a later entry = %v, want %v: the tester inherits what was taken and is owed the version since", got, baseline)
+	if got, held := holderRecords(t, pool, root, member)[claim.Agent(claim.RoleTester)]; !held ||
+		!reflect.DeepEqual(got.Versions, baseline[member+"/holder"]) {
+		t.Fatalf("the tester's record after a later entry = %v (held %t), want %v: the tester inherits what the implementer took and is owed the version since",
+			got.Versions, held, baseline[member+"/holder"])
 	}
 	// What that leaves owed is the version approved since, to the holder whose phase stands now.
 	news := owedNewsOf(t, pool, engine, root)
@@ -199,10 +220,10 @@ func TestAHolderRowThatKnowsNoVersionKeepsItAcrossTheNextEntry(t *testing.T) {
 	root, member := laterEntryRoot, laterEntryMember
 	engine, apply := seedTestedMember(t, pool, 4)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().RaiseTold(t.Context(), tx, member, record.AudienceHolder, nil, engine.now())
+		return record.NewStore().RaiseTold(t.Context(), tx, member, record.AudienceHolder, "", nil, engine.now())
 	})
 
-	apply("test-0", laterEntryTesterFails)
+	apply("test-0", laterEntryTesterFails(t))
 	if got := phaseOf(t, pool, member); got != phase.Implementing {
 		t.Fatalf("%s = %s after the tester's fail, want implementing", member, got)
 	}

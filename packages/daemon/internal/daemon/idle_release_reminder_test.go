@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -195,9 +196,7 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder(t *testing.T) 
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newPauseRig(t)
-			if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'merging' where key = $1`, pauseIssue); err != nil {
-				t.Fatalf("move %s into merging: %v", pauseIssue, err)
-			}
+			r.standAt(phase.Merging)
 			merger := r.claim(claim.RoleMerger, supervise.StateIdle)
 			merger.ServedEntry, merger.GivenEntry = 1, 1
 			r.putClaim(merger)
@@ -231,8 +230,8 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder(t *testing.T) 
 func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.IdleDecision, pods.IdleClaim) {
 	r.t.Helper()
 	const contract = 47
-	r.st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, at phase.Phase, stepRole claim.Role, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, r.pauses.records, tx, issue, at, stepRole, claims)
+	r.st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, standing pods.StepStanding, claims []pods.IdleClaim) error {
+		return record.FillIdleClaims(ctx, r.pauses.records, tx, issue, standing, claims)
 	})
 	if _, err := r.pool.Exec(r.ctx, `update claims set plugin_contract = $2, activity_at = now() - interval '20 minutes',
 		activity_next_reminder_at = now() - interval '1 minute', updated_at = now() - interval '30 minutes'
@@ -303,42 +302,47 @@ func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	rig.kube.requireServed(t)
 }
 
-// moveBack leaves the issue's role's phases row as a move back into its phase leaves it: no
-// completion, and an entry one above the one its claim was given, raised now. It queues no task:
+// moveBack leaves the issue's role as a move back into its phase leaves it: its row now with no
+// completion, and an entry one above the one its claim was given, raised now as a move back on the
+// run of its step (seedEntryRun), carrying the work the entry before carried. It queues no task:
 // the daemon's own repair of an owed entry is what sends it.
 func (r *idleWakeRig) moveBack(issue idleRigIssue) {
 	r.t.Helper()
 	ctx := context.Background()
+	var given int64
+	var prior record.Run
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var given int64
 		if err := tx.QueryRow(ctx, `select given_entry from claims where token = $1`, string(r.token(issue))).Scan(&given); err != nil {
 			return err
 		}
-		rows, err := r.records.Phases(ctx, tx, issue.key)
+		row, runs, err := roleRowNowTx(ctx, tx, r.records, issue.key, issue.role)
 		if err != nil {
 			return err
 		}
-		row := record.PhaseRowOf(rows, issue.role)
+		prior, _ = record.RoleEntryRun(runs, issue.key, issue.role)
 		row.Issue, row.Role, row.Claim = issue.key, issue.role, r.token(issue)
 		row.HandoffRecord, row.HandoffVersion, row.HandoffCommit = "", 0, ""
-		row.Entry, row.EntryRaisedAt, row.EntryMovedBack = given+1, time.Now().UTC(), true
-		return r.records.PutPhase(ctx, tx, row)
+		if err := r.records.PutPhase(ctx, tx, row); err != nil {
+			return err
+		}
+		_, err = recordtest.SeedEntry(ctx, tx, r.records, issue.key, issue.role,
+			record.RunEntry{Entry: given + 1, Task: prior.Entry.Task, MovedBack: true}, time.Now().UTC())
+		return err
 	}); err != nil {
 		r.t.Fatalf("move %s's %s back into its phase: %v", issue.key, issue.role, err)
 	}
 }
 
-// recordCompletion writes the completion of the issue's role on its phases row, the handoff
+// recordCompletion writes the completion of the issue's role on its phases row now, the handoff
 // record a completion names, as the workflow records it, and leaves the issue in its phase.
 func (r *idleWakeRig) recordCompletion(issue idleRigIssue) {
 	r.t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := r.records.Phases(ctx, tx, issue.key)
+		row, _, err := roleRowNowTx(ctx, tx, r.records, issue.key, issue.role)
 		if err != nil {
 			return err
 		}
-		row := record.PhaseRowOf(rows, issue.role)
 		row.Issue, row.Role, row.Claim = issue.key, issue.role, r.token(issue)
 		row.HandoffRecord, row.HandoffVersion = "tester-completion", 1
 		return r.records.PutPhase(ctx, tx, row)

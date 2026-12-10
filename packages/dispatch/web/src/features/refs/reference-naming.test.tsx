@@ -17,8 +17,9 @@ import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
 import { ThreadTitle } from "../inbox/ThreadTitle";
 import { MarkdownBody } from "./MarkdownBody";
 import { useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
+import { partyLink } from "./party-mention";
 import { PlainText, usePlainHeadline } from "./plain-text";
-import { partyLink } from "./ref-picker";
+import { WordedLinksMarked } from "./RefLink";
 import { ReferenceHostIs } from "./reference-host";
 import { shortForm } from "./routes";
 import type { TextSource } from "./text-references";
@@ -62,39 +63,141 @@ function words(element: HTMLElement): string {
   return (element.textContent ?? "").replace(/\s+/g, " ").trim();
 }
 
-// R8's first case: an address standing on its own reads as the target's current name.
-test("an address standing on its own reads as the target's current name", async () => {
+/** The accessible name of a bare reference to CORE-1 once its summary is read: its key, its
+ *  status's words and its title, which the line itself never draws. */
+const CORE_1_NAME = "CORE-1, In progress, Fix the thing";
+
+/** Expects `element` to draw CORE-1 as its status mark then its key, on one line, and never its
+ *  title: the mark names the status, and the key is the only text drawn. */
+function expectMarkAndKey(element: Element | null): void {
+  const mark = element?.querySelector("svg[data-status-glyph]");
+  expect(mark).toHaveAttribute("aria-label", "In progress");
+  expect(mark).toHaveAttribute("data-status-glyph", "◐");
+  expect(mark?.parentElement).toHaveClass("whitespace-nowrap");
+  expect(element?.textContent?.trim()).toBe("CORE-1");
+}
+
+// R8's first case, for an issue: an address standing on its own reads as the issue's status mark
+// and its key, and the element it renders into names it by its key, its status and its title.
+test("an address standing on its own reads as the issue's status mark and its key", async () => {
   const view = draw(<MarkdownBody markdown="Tied to dispatch://CORE-1 here." />);
   try {
-    const link = await within(view.container).findByRole("link", { name: "CORE-1 Fix the thing" });
+    const link = await within(view.container).findByRole("link", { name: CORE_1_NAME });
     expect(link).toHaveAttribute("href", "/issues/CORE-1");
+    expectMarkAndKey(link);
   } finally {
     view.unmount();
   }
 });
 
 // R8's second case: a link whose words are its own address - the form a document stores a
-// Markdown autolink in - reads as the title too, as the bare address does.
-test("a link whose words are its own address reads as the target's current name", async () => {
+// Markdown autolink in - reads as the bare address does.
+test("a link whose words are its own address reads as the issue's status mark and its key", async () => {
   const view = draw(<MarkdownBody markdown="See [dispatch://CORE-1](dispatch://CORE-1)." />);
   try {
-    const link = await within(view.container).findByRole("link", { name: "CORE-1 Fix the thing" });
+    const link = await within(view.container).findByRole("link", { name: CORE_1_NAME });
     expect(link).toHaveAttribute("href", "/issues/CORE-1");
+    expectMarkAndKey(link);
   } finally {
     view.unmount();
   }
 });
 
-// R8's third case, the only one that changes: a link whose words differ from its address keeps
-// those words. The link still works and still carries the reference, so its hover card is the
-// same card; only the words are the author's.
+// R8's third case, the only one that keeps its words: a link whose words differ from its address
+// keeps those words. The link still works and still carries the reference, so its hover card is
+// the same card; the issue's status mark goes before the words, and its name is the mark's words
+// and the author's.
 test("a link whose words its author wrote keeps those words", async () => {
   const view = draw(<MarkdownBody markdown="See [the rollout plan](dispatch://CORE-1) first." />);
   try {
-    const link = await within(view.container).findByRole("link", { name: "the rollout plan" });
+    const link = await within(view.container).findByRole("link", {
+      name: "In progress the rollout plan",
+    });
     expect(link).toHaveAttribute("href", "/issues/CORE-1");
     expect(link).toHaveAttribute("data-dispatch-ref", "dispatch://CORE-1");
+    expect(link).not.toHaveAttribute("aria-label");
     await waitFor(() => expect(words(view.container)).toBe("See the rollout plan first."));
+  } finally {
+    view.unmount();
+  }
+});
+
+// A worded link to an issue draws the issue's status mark before the words its author wrote, once
+// the issue's summary is read; until then the words stand alone, with no mark.
+test("a worded link to an issue draws the status mark before its author's words once the issue is read", async () => {
+  const read = Promise.withResolvers<IssueReferenceSummary>();
+  spies.push(spyOn(api, "getIssueSummary").mockReturnValue(read.promise));
+  const view = draw(
+    <MarkdownBody markdown="See [the rollout plan](dispatch://CORE-1) first." />,
+    new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  try {
+    const link = await within(view.container).findByRole("link", { name: "the rollout plan" });
+    expect(link.querySelector("svg[data-status-glyph]")).toBeNull();
+    read.resolve(summary);
+    const drawn = await within(view.container).findByRole("link", {
+      name: "In progress the rollout plan",
+    });
+    const mark = drawn.firstElementChild;
+    expect(mark?.matches("svg[data-status-glyph]")).toBeTrue();
+    expect(mark).toHaveAttribute("aria-label", "In progress");
+    expect(words(drawn)).toBe("the rollout plan");
+  } finally {
+    view.unmount();
+  }
+});
+
+// A surface that keeps a worded link exactly as its author wrote it - the new issue page's rows -
+// says so once (`WordedLinksMarked`): there a worded link to an issue draws its words with no
+// status mark, even once the issue is read, while a bare address beside it still draws the mark
+// and the key.
+test("where worded links are not marked, a worded link to an issue keeps its words with no mark, and a bare address still draws one", async () => {
+  const view = draw(
+    <WordedLinksMarked.Provider value={false}>
+      <MarkdownBody markdown="See [the rollout plan](dispatch://CORE-1) and dispatch://CORE-1 first." />
+    </WordedLinksMarked.Provider>
+  );
+  try {
+    const bare = await within(view.container).findByRole("link", { name: CORE_1_NAME });
+    expectMarkAndKey(bare);
+    const worded = within(view.container).getByRole("link", { name: "the rollout plan" });
+    expect(worded).toHaveAttribute("href", "/issues/CORE-1");
+    expect(worded).toHaveAttribute("data-dispatch-ref", "dispatch://CORE-1");
+    expect(worded).not.toHaveAttribute("aria-label");
+    expect(worded.querySelector("svg[data-status-glyph]")).toBeNull();
+    expect(words(view.container)).toBe("See the rollout plan and CORE-1 first.");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The address of an issue's tab reads as the issue, its status mark and its key, by its
+// `dispatch://` address and by its dashboard address alike. The Spec tab names a document of the
+// issue, so it keeps its name and draws no mark.
+test("a tab address reads as the issue's status mark and its key, and the Spec tab keeps its name", async () => {
+  const view = draw(
+    <MarkdownBody
+      markdown={`See dispatch://CORE-1/plan, ${window.location.origin}/issues/CORE-1/conversation and dispatch://CORE-1/spec here.`}
+    />
+  );
+  try {
+    await waitFor(() =>
+      expect(within(view.container).getAllByRole("link", { name: CORE_1_NAME })).toHaveLength(2)
+    );
+    const tabs = within(view.container).getAllByRole("link", { name: CORE_1_NAME });
+    // A tab's `dispatch://` address is read as the issue's own, so it opens the issue.
+    expect(tabs.map((tab) => tab.getAttribute("href"))).toEqual([
+      "/issues/CORE-1",
+      "/issues/CORE-1/conversation",
+    ]);
+    for (const tab of tabs) {
+      expectMarkAndKey(tab);
+    }
+    const spec = within(view.container).getByRole("link", { name: "Fix the thing" });
+    expect(spec).toHaveAttribute("href", "/issues/CORE-1/spec");
+    expect(spec).not.toHaveAttribute("aria-label");
+    expect(spec.querySelector("svg[data-status-glyph]")).toBeNull();
+    expect(words(view.container)).toBe("See CORE-1, CORE-1 and Fix the thing here.");
   } finally {
     view.unmount();
   }
@@ -117,8 +220,9 @@ test("a worded link whose address cites nothing reads as its words, with no link
   }
 });
 
-// The plain-text projection reads the same reference the painted line reads, and names it the
-// same way: a label and the line beside it never say two different things.
+// The plain-text projection reads the same reference the painted line reads, and names an issue
+// by its key alone, with no status and no title: a label and the line beside it never say two
+// different things.
 test("the plain-text projection names a reference by its resolved name", async () => {
   const view = draw(
     <PlainText markdown="Tied to **dispatch://CORE-1** here.">
@@ -126,9 +230,7 @@ test("the plain-text projection names a reference by its resolved name", async (
     </PlainText>
   );
   try {
-    await waitFor(() =>
-      expect(view.getByTestId("line").textContent).toBe("Tied to CORE-1 Fix the thing here.")
-    );
+    await waitFor(() => expect(view.getByTestId("line").textContent).toBe("Tied to CORE-1 here."));
   } finally {
     view.unmount();
   }
@@ -411,9 +513,7 @@ test("the plain-text projection reads the first line alone where it is asked to"
     </>
   );
   try {
-    await waitFor(() =>
-      expect(view.getByTestId("first").textContent).toBe("Tied to CORE-1 Fix the thing")
-    );
+    await waitFor(() => expect(view.getByTestId("first").textContent).toBe("Tied to CORE-1"));
     await waitFor(() => expect(view.getByTestId("heading").textContent).toBe("The plan"));
     await waitFor(() => expect(view.getByTestId("list").textContent).toBe("First item"));
     // A line that holds no words - an image alone, a hard break - is passed over, a table's
@@ -435,9 +535,7 @@ test("the plain-text projection reads the first line alone where it is asked to"
     await waitFor(() => expect(view.getByTestId("html-details").textContent).toBe("<details>"));
     await waitFor(() => expect(view.getByTestId("html-break").textContent).toBe("<br>"));
     await waitFor(() =>
-      expect(view.getByTestId("whole").textContent).toBe(
-        "Tied to CORE-1 Fix the thing here. A list after it"
-      )
+      expect(view.getByTestId("whole").textContent).toBe("Tied to CORE-1 here. A list after it")
     );
   } finally {
     view.unmount();
@@ -453,10 +551,12 @@ test("a reference inside a link or a button is drawn inert", async () => {
     </ReferenceHostIs>
   );
   try {
-    await waitFor(() => expect(words(view.container)).toBe("Tied to CORE-1 Fix the thing here."));
+    await waitFor(() => expect(words(view.container)).toBe("Tied to CORE-1 here."));
     expect(view.container.querySelector("a")).toBeNull();
     const inert = view.container.querySelector("[data-markdown-link]");
     expect(inert).toHaveAttribute("data-dispatch-ref", "dispatch://CORE-1");
+    expect(inert).toHaveAttribute("aria-label", CORE_1_NAME);
+    expectMarkAndKey(inert);
   } finally {
     view.unmount();
   }
@@ -811,12 +911,12 @@ test("an address whose target does not exist projects as the words written", asy
 });
 
 // The projection reads every form the painted line reads, and names each as it does: an issue
-// key and a dashboard address as the issue's key and title, and an id written short as the
-// record it names.
+// key and a dashboard address as the issue's key, which the painted line draws after the issue's
+// status mark, and an id written short as the record it names, an ask by its citation.
 test("a bare key, a dashboard address and a short id project as the painted line draws them", async () => {
   answerTheAsk();
   const markdown = `See CORE-1, ${window.location.origin}/issues/CORE-1 and dispatch://CORE-1/ask/2a7f1c90 here.`;
-  const drawn = "See CORE-1 Fix the thing, CORE-1 Fix the thing and Ship it? here.";
+  const drawn = "See CORE-1, CORE-1 and CORE-1 · question by session:planner… here.";
   const view = draw(
     <>
       <div data-testid="painted">
@@ -827,6 +927,11 @@ test("a bare key, a dashboard address and a short id project as the painted line
   );
   try {
     await waitFor(() => expect(words(view.getByTestId("painted"))).toBe(drawn));
+    const issues = within(view.getByTestId("painted")).getAllByRole("link", { name: CORE_1_NAME });
+    expect(issues).toHaveLength(2);
+    for (const issue of issues) {
+      expectMarkAndKey(issue);
+    }
     await waitFor(() => expect(view.getByTestId("line").textContent).toBe(drawn));
   } finally {
     view.unmount();
@@ -880,11 +985,12 @@ test("a known session with no title, written as its bare address, projects as wr
 });
 
 // The painted line links no reference a link's words hold (`RefLink.tsx`'s `linkPassReads`), so
-// the projection names none there: the words are the author's, and the same key after the link
-// is named.
+// the projection names none there: the words are the author's, and the same address after the
+// link is named, as the issue's key.
 test("a reference inside a link's own words is not named", async () => {
-  const markdown = "[see dispatch://CORE-1 and CORE-1](https://example.test/x) for CORE-1.";
-  const drawn = "see dispatch://CORE-1 and CORE-1 for CORE-1 Fix the thing.";
+  const markdown =
+    "[see dispatch://CORE-1 and CORE-1](https://example.test/x) for dispatch://CORE-1.";
+  const drawn = "see dispatch://CORE-1 and CORE-1 for CORE-1.";
   const view = draw(
     <>
       <div data-testid="painted">
@@ -895,6 +1001,12 @@ test("a reference inside a link's own words is not named", async () => {
   );
   try {
     await waitFor(() => expect(words(view.getByTestId("painted"))).toBe(drawn));
+    expect(
+      within(view.getByTestId("painted")).getByRole("link", {
+        name: "see dispatch://CORE-1 and CORE-1",
+      })
+    ).toHaveAttribute("href", "https://example.test/x");
+    expectMarkAndKey(within(view.getByTestId("painted")).getByRole("link", { name: CORE_1_NAME }));
     await waitFor(() => expect(view.getByTestId("line").textContent).toBe(drawn));
   } finally {
     view.unmount();
@@ -1046,8 +1158,8 @@ test("a party's link whose words are all under one formatting reads as its curre
   try {
     await waitFor(() => expect(words(view.getByTestId("painted"))).toBe(drawn));
     const painted = view.getByTestId("painted");
-    expect(painted.querySelector("strong a")?.textContent).toBe("@Planner now");
-    expect(painted.querySelector("em a")?.textContent).toBe("@Planner now");
+    expect(painted.querySelector("a strong")?.textContent).toBe("@Planner now");
+    expect(painted.querySelector("a em")?.textContent).toBe("@Planner now");
     expect(within(painted).getAllByRole("link", { name: "@Planner now" })).toHaveLength(3);
     await waitFor(() => expect(view.getByTestId("line").textContent).toBe(drawn));
   } finally {
@@ -1056,8 +1168,8 @@ test("a party's link whose words are all under one formatting reads as its curre
 });
 
 // Third: formatting over some of a link's words makes them the author's words. Proof's schema
-// draws strong and emphasis outside a link, so such a link is painted as more than one anchor,
-// and the painted line reads them as the one link they are.
+// draws strong, emphasis and strikethrough inside a link, so such a link is painted as one anchor
+// holding its words with their formatting, and the painted line keeps them as they were written.
 test("a party's link whose words are formatted in part keeps them, painted and projected alike", async () => {
   const agent = `dispatch://agent/${SESSION}`;
   const markdown = `Ask [@Old **name**](${agent}), [*@Old* name](${agent}) and [@Old ~~name~~](${agent}) here.`;
@@ -1110,5 +1222,165 @@ test("a party picked by a name holding formatting characters reads as its curren
     await waitFor(() => expect(view.getByTestId("line").textContent).toBe("Ask @Planner now now."));
   } finally {
     view.unmount();
+  }
+});
+
+/** CORE-1's summary with its spec and a picture among its documents, so a link to either
+ *  resolves at once. */
+const documented: IssueReferenceSummary = {
+  ...summary,
+  documents: [
+    { id: "spec", kind: "doc", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" },
+    {
+      id: "artifact-shot",
+      kind: "image",
+      latest_version: 1,
+      name: "shot.png",
+      primary: false,
+      slug: "shot-png",
+    },
+  ],
+};
+
+/** The formatting inside `element`, each element as its tag and its words. Sorted, so two marks
+ *  over the same words read the same whichever of them the painter draws outside the other. */
+function formattingIn(element: Element): string[] {
+  return Array.from(
+    element.querySelectorAll("strong, em, del, code"),
+    (mark) => `${mark.tagName}:${mark.textContent}`
+  ).sort();
+}
+
+/** The words `element` holds outside every element inside it: the words no mark covers. */
+function ownWords(element: Element): (string | null)[] {
+  return Array.from(element.childNodes)
+    .filter((node) => node.nodeType === Node.TEXT_NODE)
+    .map((node) => node.textContent);
+}
+
+/** The words a reader meets in `element` before `image`, in document order. */
+function wordsBefore(element: Element, image: Element): string {
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  let before = "";
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if ((node.compareDocumentPosition(image) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) {
+      before += node.textContent ?? "";
+    }
+  }
+  return before;
+}
+
+// Proof's schema ranks `link` first, so the painter draws a link whose words hold a mark as one
+// anchor around all of its words, each mark inside it over its own words. Words formatted in part
+// are their author's, so the link is one link holding them with their marks, painted, and
+// its projection is its words. The same link to a target that does not exist is those words with
+// their marks and no link, and one to a picture draws its thumbnail before them, inside the link.
+test("a link whose words hold a mark is one link with its words and marks", async () => {
+  spies.push(
+    spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
+      if (key === "CORE-1") {
+        return documented;
+      }
+      throw new ApiError(404, { code: "NOT_FOUND", error: "no issue" });
+    })
+  );
+  const client = clientWithIssue();
+  client.setQueryData(["issue-summary", "CORE-1"], documented);
+  const marked = [
+    { marks: ["STRONG:spec"], plain: ["the ", " rule"], written: "[the **spec** rule]" },
+    { marks: ["EM:spec"], plain: ["the ", " rule"], written: "[the *spec* rule]" },
+    { marks: ["DEL:spec"], plain: ["the ", " rule"], written: "[the ~~spec~~ rule]" },
+    { marks: ["CODE:spec"], plain: ["the ", " rule"], written: "[the `spec` rule]" },
+    { marks: ["STRONG:the"], plain: [" spec rule"], written: "[**the** spec rule]" },
+    { marks: ["STRONG:rule"], plain: ["the spec "], written: "[the spec **rule**]" },
+    {
+      marks: ["EM:spec", "STRONG:spec"],
+      plain: ["the ", " rule"],
+      written: "[the ***spec*** rule]",
+    },
+  ];
+  // Each form's marks and plain words are read, then held to their expectation together, so a
+  // failure shows every form whose marks are not the author's, not only the first.
+  const read: { marks: string[]; plain: (string | null)[]; written: string }[] = [];
+  for (const { written } of marked) {
+    const view = draw(
+      <PaintedAndProjected markdown={`${written}(dispatch://CORE-1/spec)`} />,
+      client
+    );
+    try {
+      const painted = view.getByTestId("painted");
+      await waitFor(() => {
+        expect(painted.querySelector("[data-dispatch-ref]")).not.toBeNull();
+        expect(words(painted)).toBe("the spec rule");
+      });
+      const links = painted.querySelectorAll("a");
+      expect(
+        links.length,
+        `the marked link ${written} was drawn as ${links.length} links: ${painted.innerHTML}`
+      ).toBe(1);
+      const [link] = links;
+      if (link === undefined) throw new Error(`the marked link ${written} drew no link`);
+      expect(link.textContent).toBe("the spec rule");
+      expect(link).toHaveAttribute("href", "/issues/CORE-1/spec");
+      expect(painted.querySelectorAll("[data-dispatch-ref]")).toHaveLength(1);
+      read.push({ marks: formattingIn(link), plain: ownWords(link), written });
+      await waitFor(() => expect(view.getByTestId("line").textContent).toBe("the spec rule"));
+    } finally {
+      view.unmount();
+    }
+  }
+  expect(read, "the marks and the plain words of each marked link").toEqual(marked);
+
+  const missing = draw(
+    <PaintedAndProjected markdown="[the **spec** rule](dispatch://CORE-404/spec)" />,
+    client
+  );
+  try {
+    const painted = missing.getByTestId("painted");
+    await waitFor(() =>
+      expect(painted.querySelectorAll("[data-dispatch-missing]")).toHaveLength(1)
+    );
+    const links = within(painted).queryAllByRole("link");
+    expect(links.length, `the missing link was drawn as ${painted.innerHTML}`).toBe(0);
+    const unlinked = painted.querySelector("[data-dispatch-missing]");
+    expect(unlinked?.textContent).toBe("the spec rule");
+    expect(
+      unlinked === null ? [] : formattingIn(unlinked),
+      `the missing link's words: ${painted.innerHTML}`
+    ).toEqual(["STRONG:spec"]);
+    await waitFor(() => expect(missing.getByTestId("line").textContent).toBe("the spec rule"));
+  } finally {
+    missing.unmount();
+  }
+
+  const picture = draw(
+    <PaintedAndProjected markdown="[the **shot** picture](dispatch://CORE-1/artifact/shot-png@v1)" />,
+    client
+  );
+  try {
+    const painted = picture.getByTestId("painted");
+    await waitFor(() => expect(painted.querySelectorAll("img")).toHaveLength(1));
+    const links = painted.querySelectorAll("a");
+    expect(
+      links.length,
+      `the marked link to a picture was drawn as ${links.length} links: ${painted.innerHTML}`
+    ).toBe(1);
+    const [link] = links;
+    const thumbnail = link?.querySelector("img");
+    if (link === undefined || thumbnail === null || thumbnail === undefined) {
+      throw new Error(`the picture's thumbnail is outside its link: ${painted.innerHTML}`);
+    }
+    expect(link).toHaveAttribute("href", "/issues/CORE-1/artifacts/shot-png?v=1");
+    expect(words(link)).toBe("the shot picture");
+    expect(formattingIn(link), `the marks of the link to a picture: ${link.innerHTML}`).toEqual([
+      "STRONG:shot",
+    ]);
+    expect(
+      wordsBefore(link, thumbnail),
+      `the thumbnail stands after words: ${link.innerHTML}`
+    ).toBe("");
+    await waitFor(() => expect(picture.getByTestId("line").textContent).toBe("the shot picture"));
+  } finally {
+    picture.unmount();
   }
 });

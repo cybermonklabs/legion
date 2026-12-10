@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,7 +32,7 @@ type roleArtifactRead struct {
 }
 
 // TestARolesDocumentIsAlwaysADocument is the server half of dispatch://INFRA-4071's check
-// c-role-document-kind (spec R15): a plan, a Verification document and a decisions document are
+// c-role-document-kind (spec R15): a plan and a Verification document are
 // always documents, on /api/v1 and /api/v2 alike, since the two share the upload and the plan
 // review. Each version runs on issues of its own. R3.7 names the four /api/v1 answers this
 // changes, and each is held here: a file or an image under the name or the slug of a document that
@@ -44,6 +44,7 @@ type roleArtifactRead struct {
 // dispatch://BET-1328/artifact/plan-md was left in: plan-md stored as a file with no role, a plan
 // review approving its version 1.
 func TestARolesDocumentIsAlwaysADocument(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			api := "/api/" + version
@@ -89,7 +90,6 @@ func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memor
 		{"plan.md", "plan.txt", "text/plain", text, model.ArtifactRolePlan},
 		{"plan-md", "plan.txt", "text/plain", text, model.ArtifactRolePlan},
 		{"verification.md", "verification.txt", "text/plain", text, model.ArtifactRoleVerification},
-		{"decisions.md", "decisions.txt", "text/plain", text, model.ArtifactRoleDecisions},
 		{"plan.md", "plan.png", "image/png", pngBytes("a plan, drawn"), model.ArtifactRolePlan},
 	} {
 		response := multipartRequest(t, handler, uploads, map[string]string{"name": upload.name}, upload.filename, upload.contentType, upload.content, "alice")
@@ -138,7 +138,7 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 	uploads := api + "/issues/" + issue.Key + "/artifacts"
 	planText := []byte("The plan, typed in an editor and saved as plan.txt.\n")
 	const planType = "text/plain; charset=utf-8"
-	plan := seedRoleDocumentAsFile(t, database, issue.Key, "plan.md", "file", planType, planText)
+	plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", planType, planText)
 	approveTheFileByPlanReview(t, database, deps, plan)
 
 	reviews := api + "/artifacts/" + plan + "/plan-reviews"
@@ -249,7 +249,7 @@ func convertAVerificationDocumentStoredAsAPicture(t *testing.T, api string) {
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	issue := createInteractionIssue(t, handler, "ROLE", "A Verification document stored as a picture", roleDocumentSpec)
 	picture := pngBytes("the Verification document, drawn")
-	verification := seedRoleDocumentAsFile(t, database, issue.Key, "verification.md", "image", "image/png", picture)
+	verification := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "verification.md", "image", "image/png", picture)
 
 	converted := dispatchRequest(t, handler, http.MethodPost, api+"/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "verification.md", "content": checkServing("k1", "dispatch://"+issue.Key+"/spec#b-r1"),
@@ -277,26 +277,6 @@ func requireEarlierFileVersion(t *testing.T, handler http.Handler, artifactID, i
 				route, first.Code, first.Header().Get("Content-Type"), first.Body.String(), contentType)
 		}
 	}
-}
-
-// seedRoleDocumentAsFile stores, by SQL through the test store, the artifact name gives on
-// issueKey as kind (file or image) with no role, and its version 1 holding content under
-// contentType: the row an upload of a file under a role's name left before it was refused. It
-// returns the artifact's id.
-func seedRoleDocumentAsFile(t *testing.T, database *store.Store, issueKey, name, kind, contentType string, content []byte) string {
-	t.Helper()
-	var id string
-	if err := database.Pool.QueryRow(context.Background(), `
-		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-		select key, project_key, $2, $3, $4, '{"kind":"user","id":"alice"}' from issues where key = $1
-		returning id::text`, issueKey, model.ArtifactSlug(name), name, kind).Scan(&id); err != nil {
-		t.Fatalf("store %s as a %s: %v", name, kind, err)
-	}
-	seedExec(t, database, name+"'s version 1", `
-		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
-		values ($1, 1, $2, $3, $4, $5, '[{"kind":"user","id":"alice"}]')`,
-		id, content, contentType, len(content), files.SHA256(content))
-	return id
 }
 
 // approveTheFileByPlanReview records a plan review approving version 1 of artifactID through
@@ -331,11 +311,12 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps Deps, 
 // The upload that then replaces the document the conversion made, naming no token, is such a
 // replacement, and counts and logs one (#4775).
 func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	registry := metrics.New()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry})
 	logged := captureLog(t)
 	issue := createInteractionIssue(t, handler, "ROLE", "A plan stored as a file", roleDocumentSpec)
-	seedRoleDocumentAsFile(t, database, issue.Key, "plan.md", "file", "text/plain; charset=utf-8", []byte("The plan.\n"))
+	apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", "text/plain; charset=utf-8", []byte("The plan.\n"))
 	upload := func(what, content string) {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",

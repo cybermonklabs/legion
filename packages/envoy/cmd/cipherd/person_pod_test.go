@@ -75,6 +75,7 @@ var personPodMapping = []string{
 //
 // It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestAPersonsPodReadsThePersonsAgentSecretWithNoApproval(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	issuer := oidctest.New(t)
 	clusterKey := issuer.PublishKey(t, "cluster-key")
@@ -93,8 +94,6 @@ func TestAPersonsPodReadsThePersonsAgentSecretWithNoApproval(t *testing.T) {
 		"BROKER_MEMORY_SECRETS_FILE=" + store.path,
 		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
-		// Nothing is left in flight when the test ends, so the broker exits at once.
-		"BROKER_DRAIN_SECONDS=0",
 	}, personPodMapping...)})
 	base := "http://" + broker.Addr
 	if refused := recordsWith(broker.Boot, policy.RefusedMessage, nil); len(refused) != 0 {
@@ -192,6 +191,7 @@ func TestAPersonsPodReadsThePersonsAgentSecretWithNoApproval(t *testing.T) {
 //
 // It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
+	t.Parallel()
 	const (
 		privProject, elseProject = "PRIV", "ELSE"
 		privKey, privValue       = "ADA_PRIV_KEY", "ada-priv-value"
@@ -228,7 +228,6 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 			"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
 			"BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
 			"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + tokenFile,
-			"BROKER_DRAIN_SECONDS=0",
 		}, personPodMapping...)})
 		requireHealthy(t, broker.Addr)
 		broker.AwaitRecord(t, "project access check", map[string]any{"state": "on"})
@@ -295,6 +294,7 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 // it, which shows that the loader reads the configured services: the refusal is the login
 // service's, not an empty service list. It needs no database.
 func TestASecretOwnedByAMappedAccountsLoginServiceIsRefusedAtLoad(t *testing.T) {
+	t.Parallel()
 	const (
 		loginOwnedSecret   = "PERSON_ADA_KEY"
 		serviceOwnedSecret = "SERVICE_KEY"

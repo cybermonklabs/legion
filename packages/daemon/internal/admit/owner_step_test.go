@@ -1,8 +1,6 @@
 package admit
 
 import (
-	"context"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -10,96 +8,83 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// standAtOwnersStep moves key, a member of the finishing tree (seedFinishingTree), to implementing
-// on the plan `implementer:owner reviewer`, its task a running at step 1, the step its owner does.
+// endSeededRun ends the run the seed opened at key's place, as the settle of a lingering tree's
+// runs ends it, and fails the test unless that run is open.
+func endSeededRun(t *testing.T, pool *pgxpool.Pool, key string, place record.StepPlace) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		run, found, err := records.LatestRun(t.Context(), tx, key, place)
+		if err != nil || !found || run.Mark != record.RunOpen {
+			t.Fatalf("the seeded run of %s at %+v = %+v (found %t, %v), want it open", key, place, run, found, err)
+		}
+		if _, _, err := records.EndRun(t.Context(), tx, run.Ref); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func standAtOwnersStep(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		ctx, records := context.Background(), record.NewStore()
-		member, err := records.Issue(ctx, tx, key)
+		records := record.NewStore()
+		member, err := records.Issue(t.Context(), tx, key)
 		if err != nil || member == nil {
-			t.Fatalf("read %s: %v", key, err)
+			t.Fatalf("member = %+v,%v", member, err)
 		}
-		member.Phase, member.Hold, member.Status, member.DispatchStatus = phase.Implementing, nil, "in_progress", "in_progress"
-		if err := records.PutIssue(ctx, tx, *member); err != nil {
-			t.Fatalf("put %s at implementing: %v", key, err)
+		member.Hold, member.Status, member.DispatchStatus = nil, "in_progress", "in_progress"
+		if err := seedIssueAt(t.Context(), tx, records, *member, phase.Admitted); err != nil {
+			t.Fatal(err)
 		}
 	})
-	runAtStep(t, pool, key, 1, 1, "implementer:owner", "reviewer")
+	seedKeptSlotPlan(t, pool, key, 1, "implementer:owner", "reviewer")
+	// The tree's close ended the runs of its members (the settle of a lingering tree's runs), so
+	// the member stands at its step with no open run, which the promotion's start of the step
+	// begins (workflow's StartStepRecord). The seed opened one, as the entry into a phase does.
+	endSeededRun(t, pool, key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1})
 }
 
-// A tree admitted again tells the owner of a member that stands at a step the owner does that step
-// again, once: the promotion starts no worker of a place the owner works (startMidPhaseMembers), and
-// its own start of the member's step (workflow's StartStepRecord) starts it as every start of an
-// owner's step does, its entry raised under the owner's claim with the phase's resume task, its
-// run's one start record, and one notice owner-step that carries that task. The control is the
-// promotion's start as it was, the run's start record alone: the owner is told nothing, and learns
-// of its step only from its catch-up.
 func TestATreeAdmittedAgainTellsTheOwnerItsStep(t *testing.T) {
+	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
-	const atStep = planning
+	const key = planning
 	closeFinishingTree(t, pool, admission, engine)
-	standAtOwnersStep(t, pool, atStep)
+	standAtOwnersStep(t, pool, key)
 	reopenFinishingTree(t, pool, admission, engine)
-
 	if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Lingers() {
-		t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering: the promotion this case reads did not run", root)
+		t.Fatalf("root = %+v, want readmitted generation 2", root)
 	}
-	if got := issue(t, pool, atStep); got.Phase != phase.Implementing || got.PlaceRole != claim.RoleArchitect {
-		t.Fatalf("%s after the promotion = %s with PlaceRole %q, want implementing with the architect", atStep, got.Phase, got.PlaceRole)
+	got := issue(t, pool, key)
+	if got.Phase != phase.Implementing || len(got.Running) != 1 || got.Running[0].Role != claim.RoleArchitect {
+		t.Fatalf("readmitted owner step = %+v", got)
 	}
-	told := gateNotices(t, pool, atStep, record.OwnerStepNotice)
+	told := gateNotices(t, pool, key, record.OwnerStepNotice)
 	if len(told) != 1 || told[0].Role != claim.RoleImplementer || told[0].Phase != phase.Implementing {
-		t.Fatalf("the promotion told %+v, want one owner-step of the implementer's step in implementing", told)
+		t.Fatalf("owner notices = %+v", told)
 	}
-	if step := told[0].OwnerStep; step == nil || step.Task != "a" || step.Kind != "step" || step.Place != 1 {
-		t.Fatalf("the owner-step names the run %+v, want task a's step 1", told[0].OwnerStep)
+	if step := told[0].OwnerStep; step == nil || step.Task != "a" || step.Kind != record.PlaceStep || step.Place != 1 {
+		t.Fatalf("owner run = %+v", step)
 	}
-	if starts := roleStarts(t, pool, atStep, claim.RoleImplementer); len(starts) != 0 {
-		t.Fatalf("the promotion wrote the implementer's starts %+v, want none: the owner does the step", starts)
+	if starts := roleStarts(t, pool, key, claim.RoleImplementer); len(starts) != 0 {
+		t.Fatalf("substitute implementer starts = %+v", starts)
 	}
-	writes := stepWrites(t, pool, atStep)
-	if len(writes) != 1 || writes[0].Task != "a" || writes[0].Kind != "step" || writes[0].Step != 1 || writes[0].EndedAt != nil {
-		t.Fatalf("the step records of %s = %+v, want the one start of step 1 of task a", atStep, writes)
+	// The finishing tree's own seed wrote the step records of its default plan before the close;
+	// the records of task a are the promotion's alone.
+	var writes []record.StepRecord
+	for _, write := range stepWrites(t, pool, key) {
+		if write.Task == "a" {
+			writes = append(writes, write)
+		}
 	}
-	inTx(t, pool, func(tx pgx.Tx) {
-		rows, err := record.NewStore().Phases(context.Background(), tx, atStep)
-		if err != nil {
-			t.Fatalf("read the phases of %s: %v", atStep, err)
-		}
-		row := record.PhaseRowOf(rows, claim.RoleImplementer)
-		if row.Entry != 1 || row.StepPlace != 1 || row.EntryTask != told[0].Reason || claim.Token(writes[0].Agent) != row.Claim {
-			t.Fatalf("the implementer's row of %s = %+v, want entry 1 of step 1 under the record's agent %s, holding the task told", atStep, row, writes[0].Agent)
-		}
-	})
-}
-
-// runAtStep writes key's plan of one task, a, at generation, from words (such as `implementer
-// acceptance`, or `implementer acceptance:owner` for the owner's acceptance), its agents named as
-// a given plan names them (record.NameAgents), and its task running at step position.
-func runAtStep(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, position int, words ...string) {
-	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx, records := context.Background(), record.NewStore()
-		v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: ownersArchitect(t, key), GivenAt: fixedNow}
-		task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
-		roles := plan.BuiltinRoles()
-		steps := make([]record.PlanStep, 0, len(words))
-		for i, word := range words {
-			role, agent, _ := strings.Cut(word, ":")
-			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "a", Position: i + 1, Role: role, AgentKey: agent, Type: roles[role].Type})
-		}
-		for _, put := range []error{
-			records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)),
-			records.MoveTask(ctx, tx, key, generation, "a", record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning),
-		} {
-			if put != nil {
-				t.Fatalf("seed step %d of %s: %v", position, key, put)
-			}
-		}
-	})
+	if len(writes) != 1 || writes[0].Kind != record.PlaceStep || writes[0].Step != 1 || writes[0].EndedAt != nil {
+		t.Fatalf("start records of task a = %+v", writes)
+	}
+	run := entryRun(t, pool, key, claim.RoleArchitect)
+	// The stored worker is the architect; the work it reports is the implementer's.
+	if run.Entry.Entry != 1 || run.Ref.Position() != 1 || run.Ref.Task().String() != "a" || run.Entry.Task != told[0].Reason || run.Claim != claim.Token(writes[0].Agent) || run.Kept.Role != string(claim.RoleImplementer) {
+		t.Fatalf("started owner run = %+v, want entry 1 under the recorded owner with the notice's task", run)
+	}
 }

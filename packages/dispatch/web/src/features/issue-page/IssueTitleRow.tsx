@@ -1,15 +1,9 @@
-import { ISSUE_TITLE_MAX } from "@legion/contracts";
+import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
-import { inputMethodKey } from "../../lib/input-method-key";
-import {
-  bgTransparent,
-  borderStrongHover,
-  borderTransparent,
-  focusBorder,
-  focusVisibleRing,
-  pageInkText,
-} from "../../theme/classes";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { bgTransparent, borderStrongHover, focusBorder } from "../../theme/classes";
+import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { hearPresses } from "./focus-keeper";
 import { authorText } from "./page-structure";
@@ -282,10 +276,7 @@ export function IssueTitleRow({
             drafts.writeTitle(next);
           }}
           onKeyDown={(event) => {
-            // The Escape that cancels an IME composition and the Enter that confirms one are the
-            // input method's keys, not the reader ending the edit. Safari sends them after its
-            // compositionend, with `isComposing` false and keyCode 229 (WebKit bug 165004).
-            if (inputMethodKey(event.nativeEvent)) return;
+            if (inputMethodKey(event)) return;
             if (event.key === "Escape") {
               // Puts back the issue's title, or while a write is out the title it carries, which
               // the issue is about to hold (decision 316).

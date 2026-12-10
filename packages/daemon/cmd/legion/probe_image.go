@@ -100,7 +100,7 @@ var digits = regexp.MustCompile(`^[0-9]+$`)
 // own: with --pod-safety, as a worker's shim starts Oh My Pi (podsafety.Apply: the two
 // session-placing variables where the pod leaves them unset, and no overlay of Legion's own,
 // since it writes none, so the probe reads the role's own PI_CONFIG_FILES as its pod carries
-// it), but not the per-role state home the shim makes (podsafety.EnsureStateHome): the probe
+// it), but not the per-agent state home the shim makes (podsafety.EnsureStateHome): the probe
 // pod runs one container, so no broker lock collides; with --provider-env-dir, each
 // provider key exported after it as the shim exports them (shim.ReadProviderEnv); and with
 // --role-references, the references of the role prompts the daemon inlines into its pods

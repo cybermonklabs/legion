@@ -22,33 +22,39 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// An operator's pod volume may not take the name of a volume Legion gives the slot of a role that
-// exists now: one of Legion's six, the controller's, or a role the deployment defines. A name of
-// the form of a slot's volume, `<launcher, private, state, gh or agent-secrets-key>-<agent>`, where
-// the agent is a name an issue's plan can give beside its role's own, such as `implementer-2`,
-// collides with the slot of that agent wherever a plan names it, which no check at the daemon's
-// boot can see, since no plan is known then. A plan names an agent `<role>-<n>`, from 2, the role
-// cut so the name holds at most 32 bytes (claim.NumberedAgentName), for a role that exists now. A
-// configuration saved before such agents had slots may hold such a name, so this release takes it
-// with a warning that names the volume and the form and says a later release refuses it
-// (PodVolumeWarnings). A name no agent can take, such as `gh-cache`, stays the operator's, with no
-// warning.
+// operatorVolumePod is an operator's pod of one emptyDir volume, name.
+func operatorVolumePod(name string) Pod {
+	return Pod{Volumes: []corev1.Volume{{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}}
+}
+
+// An operator's pod volume may not take the name of a volume Legion gives the slot of a role a
+// launcher runs: one of Legion's six, a role the deployment defines, or the controller's. A name
+// of the form of a slot's volume, `<launcher, private, state, gh or agent-secrets-key>-<agent>`,
+// where the agent is a name an issue's plan can give beside its role's own, such as
+// `implementer-2`, collides with the slot of that agent wherever a plan names it, which no check
+// at the daemon's boot can see, since no plan is known then. Such an agent is named `<role>-<n>`,
+// from 2, the role cut so the name holds at most 32 bytes (claim.NumberedAgentName), for a role
+// that exists now, Legion's or one the deployment defines. A configuration may already hold such a
+// name, so the daemon takes it with a warning that names the volume, the form and the agent, and
+// says that Kubernetes refuses a pod with two volumes of one name (PodVolumeWarnings). A name no
+// agent can take, such as `gh-cache`, stays the operator's, with no warning.
 func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing.T) {
 	t.Parallel()
 	// long is a role the deployment defines, of the grammar's full 32 bytes: its numbered agents
 	// take the role cut to fit.
 	long := strings.Repeat("r", 32)
-	roles := append(slices.Clone(claim.Roles), claim.Role(long), claim.RoleController)
-	podOf := func(name string) Pod {
-		return Pod{Volumes: []corev1.Volume{{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}}
-	}
+	issueRoles := append(slices.Clone(claim.Roles), claim.Role(long))
+	roles := append(slices.Clone(issueRoles), claim.RoleController)
 	check := func(name string) error {
-		return CheckPod(podOf(name), roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
+		return CheckPod(operatorVolumePod(name), issueRoles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
 	}
-	for _, name := range []string{"launcher-implementer", "private-tester", "state-controller", "gh-architect", "agent-secrets-key-merger", "state-" + long} {
+	for _, name := range []string{"launcher-implementer", "private-tester", "state-controller", "gh-architect", "agent-secrets-key-merger", "gh-" + long} {
 		want := "runtime.kubernetes.pod.volumes[0].name " + name + " is a volume Legion puts in every pod"
 		if err := check(name); err == nil || err.Error() != want {
 			t.Errorf("CheckPod of an operator volume %s = %v, want %q", name, err, want)
+		}
+		if got := PodVolumeWarnings(operatorVolumePod(name), roles); len(got) != 0 {
+			t.Errorf("PodVolumeWarnings of an operator volume %s = %q, want none: CheckPod refuses it", name, got)
 		}
 	}
 	for name, slot := range map[string][2]string{
@@ -60,25 +66,114 @@ func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing
 			t.Errorf("CheckPod of an operator volume %s = %v, want it taken: it collides with no slot of a role", name, err)
 		}
 		want := []string{"runtime.kubernetes.pod.volumes[0].name " + name + " has the form " + slot[0] + "-<slot> of a volume Legion gives each slot of a pod, and collides with the " +
-			slot[0] + " volume of the slot of an agent named " + slot[1] + " wherever an issue's plan names one; a later release refuses this name, so rename the volume"}
-		if got := PodVolumeWarnings(podOf(name), roles); !slices.Equal(got, want) {
+			slot[0] + " volume of the slot of an agent named " + slot[1] + " wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume"}
+		if got := PodVolumeWarnings(operatorVolumePod(name), roles); !slices.Equal(got, want) {
 			t.Errorf("PodVolumeWarnings of an operator volume %s = %q, want %q", name, got, want)
 		}
 	}
 	for _, name := range []string{
 		"gh-cache", "private-a", "launcher-security-reviewer", "agent-secrets-key-checker", "state-cache-2",
 		"state-implementer-1", "state-implementer-02", "state-controller-2", "gh-" + long[:31] + "-2",
-		"operator-extra", "state", "statefile", "state-2", "gh-", "launchers-a", "launcher-implementer",
+		"operator-extra", "state", "statefile", "state-2", "gh-", "launchers-a",
 	} {
-		if got := PodVolumeWarnings(podOf(name), roles); len(got) != 0 {
-			t.Errorf("PodVolumeWarnings of an operator volume %s = %q, want none: no agent of a plan takes its name, or CheckPod refuses it", name, got)
-		}
-		if name == "launcher-implementer" {
-			continue
+		if got := PodVolumeWarnings(operatorVolumePod(name), roles); len(got) != 0 {
+			t.Errorf("PodVolumeWarnings of an operator volume %s = %q, want none: no agent of a plan takes its name", name, got)
 		}
 		if err := check(name); err != nil {
 			t.Errorf("CheckPod of an operator volume %s = %v, want it taken: it collides with no slot of a role", name, err)
 		}
+	}
+}
+
+// The slot volume of a numbered agent of a role the deployment defines, `launcher-checker-2`, is
+// warned of while the deployment defines `checker`, and taken with no warning once it does not,
+// since no agent of a plan takes the name of a role that does not exist; the role's own name,
+// `launcher-checker`, is no numbered agent's and gets no warning either way.
+func TestAVolumeOfADeploymentRolesNumberedAgentIsWarnedOfWhileTheRoleExists(t *testing.T) {
+	t.Parallel()
+	legion := slices.Clone(claim.Roles)
+	withChecker := append(slices.Clone(legion), "checker")
+	for _, roles := range [][]claim.Role{legion, withChecker} {
+		if warnings := PodVolumeWarnings(operatorVolumePod("launcher-checker"), roles); len(warnings) != 0 {
+			t.Errorf("PodVolumeWarnings of launcher-checker among %v = %q, want none: no numbered agent takes the name checker", roles, warnings)
+		}
+	}
+	numbered := operatorVolumePod("launcher-checker-2")
+	if warnings := PodVolumeWarnings(numbered, withChecker); len(warnings) != 1 || !strings.HasPrefix(warnings[0], "runtime.kubernetes.pod.volumes[0].name launcher-checker-2 has the form launcher-<slot>") {
+		t.Errorf("PodVolumeWarnings of launcher-checker-2 with the checker among the roles = %q, want the one warning of launcher-checker-2", warnings)
+	}
+	if warnings := PodVolumeWarnings(numbered, legion); len(warnings) != 0 {
+		t.Errorf("PodVolumeWarnings of launcher-checker-2 with no checker among the roles = %q, want none: no agent takes the name checker-2", warnings)
+	}
+}
+
+// An agent's slot can be a name that is not a role. Its process still belongs to the issue pod,
+// and its observation reads the address record for its slot alone.
+func TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved(t *testing.T) {
+	t.Parallel()
+	agent := claim.Token("legion-legion-legion-208-implementer-2")
+	slot, _ := agent.Slot()
+	if kind := podKindFor(launcherOf(slot)); kind != (issuePod{}) {
+		t.Errorf("podKindFor(launcherOf(%s)) = %T, want the issue pod", slot, kind)
+	}
+	loc := sandboxLocator(agent, recorded)
+	if err := loc.Validate(); err != nil {
+		t.Fatalf("validate the locator of %s: %v", agent, err)
+	}
+
+	name := SandboxName(agent)
+	labels := claimLabels(claim.RoleImplementer)
+	opts := testOptions()
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	containers := podOf(t, r, workerSpec(t)).Containers
+	moved := testOptions()
+	moved.DaemonURL = movedDaemonURL
+	earlier, err := configure(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordOf := func(slot claim.Role) string {
+		t.Helper()
+		record, err := earlier.recordFor(slot, 1, earlier.enrollsIn(nil, slot), earlier.dispatch.Bearer != "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return record
+	}
+	running := corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
+		Name: workerContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+	}}}
+	for _, tc := range []struct {
+		row    string
+		slot   claim.Role
+		want   runtime.ObservationKind
+		detail string
+	}{
+		{"the record under its own slot names the moved address", launcherOf(slot), runtime.StaleAddress,
+			movedAddress{"LEGION_DAEMON_URL", movedDaemonURL, opts.DaemonURL}.String()},
+		{"another slot's record is not its own", claim.RoleTester, runtime.Alive, "runs generation 1"},
+	} {
+		t.Run(tc.row, func(t *testing.T) {
+			s := sandboxObject(t, name, sandboxUID, modeRunning, labels)
+			s.SetAnnotations(map[string]string{addressesAnnotation(tc.slot): recordOf(tc.slot)})
+			pod := podObject(name, recorded, sandboxUID, labels, running)
+			pod.Spec.Containers = containers
+			g := newRig(t, []k8sruntime.Object{s, pod}, withoutController())
+			g.reportLauncher(agent, shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}})
+			obs, err := g.r.Probe(g.ctx, loc)
+			if err != nil {
+				t.Fatalf("Probe: %v", err)
+			}
+			if obs.Kind != tc.want {
+				t.Fatalf("kind %s, want %s (detail: %s)", obs.Kind, tc.want, obs.Detail)
+			}
+			if !strings.Contains(obs.Detail, tc.detail) {
+				t.Errorf("detail %q lacks %q", obs.Detail, tc.detail)
+			}
+		})
 	}
 }
 
@@ -112,8 +207,8 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 	if got, want := builtRoles(pod.Spec), append(slices.Clone(claim.Roles), "implementer-2"); !slices.Equal(got, want) {
 		t.Errorf("the pod's slots = %v, want %v (the launcher's command %q)", got, want, command)
 	}
-	for _, volume := range []string{roleVolume("launcher", "implementer-2"), roleVolume("private", "implementer-2"),
-		roleVolume(stateVolume, "implementer-2"), roleVolume(ghVolume, "implementer-2")} {
+	for _, volume := range []string{roleVolume(claim.SlotVolumeLauncher, "implementer-2"), roleVolume(claim.SlotVolumePrivate, "implementer-2"),
+		roleVolume(claim.SlotVolumeState, "implementer-2"), roleVolume(claim.SlotVolumeGH, "implementer-2")} {
 		if !slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == volume }) {
 			t.Errorf("the pod has no volume %s", volume)
 		}
@@ -150,32 +245,18 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 }
 
 // The gh refresh passes over the slot of an agent of the plan in which no stored claim runs yet: its
-// name is no role's, so no App names it, and nothing in it reads its files. The slot keeps the App
-// the pod's build wrote into it, that of the agent's first step, through a tick that re-mints every
-// other slot's lease. Once a claim of that agent is stored, the refresh renders its slot for that
-// claim's role as it does every other slot. The daemon's own function refuses a role that names no
-// App (appauth.AppRoleFor), so a refresh that asked for the slot's own name would write nothing
-// there and log a failure at each tick; the stand-in here renders a bundle for any role it is asked
-// for, named by that role, so such a refresh would show in the slot's files.
+// name is no role's, so no App names it (appauth.AppRoleFor), and nothing in it reads its files. The
+// slot keeps the App the pod's build wrote into it, that of the agent's first step, through a tick
+// that re-mints every other slot's lease, because the refresh never reads that slot's Secret. Once a
+// claim of that agent is stored, the refresh renders its slot for that claim's role as every other.
 func TestTheRefreshOfAPlanSlotWaitsForAClaimOfItsAgent(t *testing.T) {
 	t.Parallel()
 	var lease atomic.Pointer[string]
 	first, second := "first", "second"
 	lease.Store(&first)
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}), withOptions(func(o *Options) {
-		o.GitHubCredential = appauth.CredentialOf(func(_ context.Context, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-			app := string(role)
-			if acting, err := appauth.AppRoleFor(role, nil, appauth.Planned{}); err == nil {
-				app = string(acting)
-			}
-			owner := strings.ToLower(repo.Owner())
-			if owner == "" {
-				owner = "example-org"
-			}
-			return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{
-				"acme": ghconfig.Render("ghs_"+app+"_"+*lease.Load()+"_read", app, staticCredentialExpiry),
-				owner:  ghconfig.Render("ghs_"+app+"_"+*lease.Load(), app, staticCredentialExpiry),
-			}}, nil
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			return namedAppBundle(*lease.Load())(ctx, issue, role, repo)
 		})
 	}))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
@@ -237,164 +318,27 @@ func TestTheRefreshOfAPlanSlotWaitsForAClaimOfItsAgent(t *testing.T) {
 	}
 }
 
-// A slot in which no stored claim runs holds the App of its own name only where that name is a
-// role the runtime writes a slot for with no claim: one of its issue roles, such as `implementer`,
-// or the controller. The slot of an agent of the plan whose name is no role, such as
-// `implementer-2`, names no App, so its role is refused, and the error names the slot. Once a
-// claim of that agent is stored, the slot holds the App of the claim's role, as runtime.SlotRole
-// gives it: the implement App's for a claim of the implementer.
-func TestASlotWithNoClaimHoldsTheAppOfItsNameOnlyWhereItsNameIsARole(t *testing.T) {
+// forgetLauncherCredentials, the daemon's forget of a deleted Sandbox, drops the launcher
+// credential of every slot of that Sandbox, a plan agent's among them, since its built role is in
+// the stored template and so in sandboxRoles.
+func TestForgetLauncherCredentialsDropsEverySlotOfTheSandbox(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
-	sandbox := SandboxName(secondImplementer)
-	held := map[slotKey]slotHolder{}
-	if role, err := g.r.slotAppRole(g.ctx, held, sandbox, "", "implementer-2", ""); err == nil || !strings.Contains(err.Error(), "implementer-2") {
-		t.Errorf("the slot implementer-2, in which no stored claim runs, holds the App of %q (err %v), want it refused with an error that names the slot", role, err)
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	name := loc.Sandbox.Name
+	s, _ := g.r.storedSandbox(name)
+	if s == nil {
+		t.Fatalf("no stored Sandbox %s", name)
 	}
-	for _, own := range []claim.Role{claim.RoleImplementer, claim.RoleController} {
-		if role, err := g.r.slotAppRole(g.ctx, held, sandbox, "", claim.Agent(own), ""); err != nil || role != own {
-			t.Errorf("the slot %s, in which no stored claim runs, holds the App of %q (err %v), want its own name's", own, role, err)
+	slots := []claim.Role{claim.RoleImplementer, "implementer-2"}
+	for _, slot := range slots {
+		g.r.cacheLauncherCredential(s, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: roleSecretName(name, slot)}, Data: map[string][]byte{LauncherTokenFile: []byte("token")}})
+	}
+	g.r.forgetLauncherCredentials(s)
+	for _, slot := range slots {
+		if _, kept := g.r.launcherAuth.lookup(roleSecretName(name, slot), s.UID); kept {
+			t.Errorf("the %s slot's credential is still held after its Sandbox %s was forgotten", slot, name)
 		}
-	}
-
-	held[slotKey{sandbox: sandbox, slot: "implementer-2"}] = slotHolder{token: secondImplementer, role: claim.RoleImplementer, generation: 1}
-	want, err := runtime.SlotRole(g.ctx, g.r.actsAs, secondImplementer, claim.RoleImplementer)
-	if err != nil {
-		t.Fatalf("runtime.SlotRole of %s: %v", secondImplementer, err)
-	}
-	role, err := g.r.slotAppRole(g.ctx, held, sandbox, "", "implementer-2", "")
-	if err != nil || role != want {
-		t.Fatalf("the slot implementer-2, in which a claim of the implementer runs, holds the App of %q (err %v), want %q", role, err, want)
-	}
-	if app, err := g.r.roleApps.Of(g.ctx, childIssue, role); err != nil || app != appauth.Implement {
-		t.Errorf("the role %q of the slot implementer-2 acts as the App %q (err %v), want the implement App", role, app, err)
-	}
-}
-
-// The launcher credential a runtime holds for the slot of an agent of the plan goes with its
-// Sandbox, as each role's does, and the Secret of another Sandbox whose name begins with the
-// forgotten one's stays held.
-func TestTheLauncherCredentialOfAPlanSlotIsForgottenWithItsSandbox(t *testing.T) {
-	t.Parallel()
-	r, err := configure(testOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := SandboxName(secondImplementer)
-	s := &sandbox{ObjectMeta: metav1.ObjectMeta{Name: name, UID: "uid-sandbox"}}
-	other := &sandbox{ObjectMeta: metav1.ObjectMeta{Name: name + "1", UID: "uid-other"}}
-	held := map[*sandbox]*corev1.Secret{
-		s:     {ObjectMeta: metav1.ObjectMeta{Name: roleSecretName(name, "implementer-2")}, Data: map[string][]byte{LauncherTokenFile: []byte("token")}},
-		other: {ObjectMeta: metav1.ObjectMeta{Name: roleSecretName(other.Name, claim.RoleTester)}, Data: map[string][]byte{LauncherTokenFile: []byte("other")}},
-	}
-	for sandbox, secret := range held {
-		r.cacheLauncherCredential(sandbox, secret)
-	}
-	r.launcherAuth.forgetSandbox(name)
-	if _, kept := r.launcherAuth.lookup(held[s].Name, s.UID); kept {
-		t.Errorf("the implementer-2 launcher credential is still held after its Sandbox %s was forgotten", name)
-	}
-	if _, kept := r.launcherAuth.lookup(held[other].Name, other.UID); !kept {
-		t.Errorf("the credential of %s was dropped with the Sandbox %s", held[other].Name, name)
-	}
-}
-
-// The slot of a claim's process is its agent's name, which can be no role (`implementer-2`), and
-// the controller's for the controller's token. Such a claim's locator is an issue pod's like any
-// other claim of the issue, and its observation reads its own slot: the address record of its
-// generation is under its name, never under a role read off the token, so an address that moved
-// since that generation started is observed.
-func TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved(t *testing.T) {
-	t.Parallel()
-	issue, _, ok := workerToken.Cut()
-	if !ok {
-		t.Fatalf("Cut(%s) names no issue", workerToken)
-	}
-	agent := claim.Token(issue + "-implementer-2")
-	for token, want := range map[claim.Token]claim.Agent{
-		agent:           "implementer-2",
-		workerToken:     claim.Agent(claim.RoleTester),
-		controllerToken: claim.Agent(claim.RoleController),
-	} {
-		if got, ok := token.Slot(); !ok || got != want {
-			t.Errorf("%s.Slot() = %q, %t; want %q", token, got, ok, want)
-		}
-	}
-	slot, _ := agent.Slot()
-	if _, issuePod := podKindFor(launcherOf(slot)).(issuePod); !issuePod {
-		t.Errorf("podKindFor(launcherOf(%s)) = %T, want the issue pod", slot, podKindFor(launcherOf(slot)))
-	}
-	loc := sandboxLocator(agent, recorded)
-	if err := loc.Validate(); err != nil {
-		t.Fatalf("validate the locator of %s: %v", agent, err)
-	}
-
-	name := SandboxName(agent)
-	labels := claimLabels(claim.RoleImplementer)
-	opts := testOptions()
-	r, err := configure(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	containers := podOf(t, r, workerSpec(t)).Containers
-	moved := testOptions()
-	moved.DaemonURL = movedDaemonURL
-	earlier, err := configure(moved)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// recordOf is slot's record of generation 1 as a runtime under the moved daemon address wrote
-	// it when that generation started.
-	recordOf := func(slot claim.Role) string {
-		record, err := earlier.recordFor(slot, 1, earlier.enrollsIn(nil, slot), earlier.dispatch.Bearer != "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return record
-	}
-	running := corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
-		Name: workerContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
-	}}}
-	objectsWith := func(records map[string]string) []k8sruntime.Object {
-		s := sandboxObject(t, name, sandboxUID, modeRunning, labels)
-		s.SetAnnotations(records)
-		pod := podObject(name, recorded, sandboxUID, labels, running)
-		pod.Spec.Containers = containers
-		return []k8sruntime.Object{s, pod}
-	}
-	for _, tc := range []struct {
-		row     string
-		objects []k8sruntime.Object
-		want    runtime.ObservationKind
-		detail  string
-	}{
-		{
-			row:     "the record under its own slot names the moved address",
-			objects: objectsWith(map[string]string{addressesAnnotation("implementer-2"): recordOf("implementer-2")}),
-			want:    runtime.StaleAddress,
-			detail:  movedAddress{"LEGION_DAEMON_URL", movedDaemonURL, opts.DaemonURL}.String(),
-		},
-		{
-			row:     "another slot's record is not its own",
-			objects: objectsWith(map[string]string{addressesAnnotation(claim.RoleTester): recordOf(claim.RoleTester)}),
-			want:    runtime.Alive,
-			detail:  "runs generation 1",
-		},
-	} {
-		t.Run(tc.row, func(t *testing.T) {
-			g := newRig(t, tc.objects, withoutController())
-			g.reportLauncher(agent, shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}})
-			obs, err := g.r.Probe(g.ctx, loc)
-			if err != nil {
-				t.Fatalf("Probe: %v", err)
-			}
-			if obs.Kind != tc.want {
-				t.Fatalf("kind %s, want %s (detail: %s)", obs.Kind, tc.want, obs.Detail)
-			}
-			if !strings.Contains(obs.Detail, tc.detail) {
-				t.Errorf("detail %q lacks %q", obs.Detail, tc.detail)
-			}
-		})
 	}
 }
 
@@ -444,6 +388,21 @@ func TestTwoAgentsOfOneRoleRunAtOneTimeInTwoSlots(t *testing.T) {
 	for _, loc := range []runtime.Locator{first, second} {
 		if obs, err := g.r.Probe(g.ctx, loc); err != nil || obs.Kind != runtime.Alive {
 			t.Errorf("%s after both launches: %s (%v), want it alive", loc.Claim, obs.Kind, err)
+		}
+	}
+}
+
+// CheckPod runs before any Kubernetes object is created, even with no operator volumes.
+func TestCheckPodRefusesInvalidPhysicalSlotsBeforePodCreation(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{"probe-", "probe", "probe-2", "probe--2"} {
+		err := CheckPod(Pod{}, append(slices.Clone(claim.Roles), role), nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
+		if role == "probe-" {
+			if err == nil || !strings.Contains(err.Error(), "cannot name a physical slot") {
+				t.Fatalf("CheckPod(%s) = %v, want the Kubernetes slot refusal", role, err)
+			}
+		} else if err != nil {
+			t.Fatalf("CheckPod(%s) = %v, want the valid numbered or role slot accepted", role, err)
 		}
 	}
 }

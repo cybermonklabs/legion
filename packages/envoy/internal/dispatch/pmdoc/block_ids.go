@@ -51,11 +51,8 @@ func mintBlockID() string {
 // instead, and the buffer it draws from is this package's own.
 var blockIDEntropy blockIDBytes
 
-// blockIDEntropyIDs is how many ids one read of crypto/rand fills. Each costs sixteen bytes, so
-// the buffer is four kibibytes.
 const blockIDEntropyIDs = 256
 
-// blockIDBytes hands out the bytes of blockIDEntropy.
 type blockIDBytes struct {
 	sync.Mutex
 	bytes [blockIDEntropyIDs * len(uuid.UUID{})]byte
@@ -82,13 +79,10 @@ func (b *blockIDBytes) Read(p []byte) (int, error) {
 	return read, nil
 }
 
-// newBlockID is a version 4 UUID, as uuid.NewString writes one, minted from blockIDEntropy.
 func newBlockID() string {
 	return uuid.Must(uuid.NewRandomFromReader(&blockIDEntropy)).String()
 }
 
-// EnsureBlockIDs gives every block in tree a unique blockId. Existing unique IDs stay
-// unchanged; on duplicate IDs, the first document-order occurrence keeps its identity.
 func EnsureBlockIDs(tree *Node) bool {
 	return EnsureBlockIDsCount(tree) > 0
 }
@@ -127,8 +121,6 @@ func blockIDCounts(tree *Node) map[string]int {
 	return counts
 }
 
-// walkBlockIDs visits the id of every block in tree that carries one (storedBlockID), in document
-// order, until visit returns false.
 func walkBlockIDs(tree *Node, visit func(id string) bool) {
 	Walk(tree, func(node *Node) bool {
 		if node.Type == "doc" || isInlineNodeType(node.Type) {
@@ -141,8 +133,6 @@ func walkBlockIDs(tree *Node, visit func(id string) bool) {
 	})
 }
 
-// BlockIDRepairCount reports how many block IDs EnsureBlockIDs would mint. Like EnsureBlockIDsCount
-// it needs no positions, so it walks the tree without sizing every node (Walk).
 func BlockIDRepairCount(tree *Node) (repairs int) {
 	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
@@ -181,9 +171,6 @@ func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 				return true
 			}
 		}
-		if node.Attrs == nil {
-			node.Attrs = Attrs{}
-		}
 		var id string
 		for {
 			id = mint()
@@ -191,7 +178,7 @@ func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 				break
 			}
 		}
-		node.Attrs[BlockIDAttr] = id
+		node.Attrs = node.Attrs.withID(id)
 		seen[id] = struct{}{}
 		stamped++
 		return true
@@ -207,14 +194,10 @@ func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 // or anchor stored under such an id is found by it. A typed block's markdown writes any such id so
 // that it reads back (TypedBlockIDAttribute).
 func storedBlockID(node *Node) (string, bool) {
-	id, _ := node.Attrs[BlockIDAttr].(string)
+	id := node.ID()
 	return id, id != "" && strings.IndexByte(id, 0) < 0
 }
 
-// BlockIDForRange returns the lowest block that contains all of r and carries an id
-// (storedBlockID). A range spanning top-level siblings has only the document root in common,
-// which has no usable block identity, so it returns an empty ID without an error, as it does for a
-// range whose blocks carry none.
 func BlockIDForRange(tree *Node, r Range) (string, error) {
 	if tree == nil || tree.Type != "doc" {
 		return "", ErrTargetNotFound

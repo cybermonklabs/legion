@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -43,110 +42,35 @@ func tryInTx(t *testing.T, pool *pgxpool.Pool, engine *Engine, write func(ctx co
 func forgeTaskPlace(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place record.TaskPlace) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, key, generation, "a", place, record.TaskRunning)
+		records := record.NewStore()
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, "a"), place, record.TaskRunning)
 	})
 }
 
-// Each writer of an issue's phase that names the phase itself, rather than moving the task
-// (moveTask), is refused where that phase disagrees with where the task stands, and the refusal
-// names both: the phase the write stands in (a hold by the phase it is from) and the task's state,
-// place and the phase that place stands in. Each fixture puts the task elsewhere through the store
-// alone, since no write of the workflow can leave the two apart. The writers that move the task
-// before they write (transition and its hold before the retro, closeMerged, leave and
-// beginLinger) or that refuse a task elsewhere themselves (StartHeldRetro) write the phase the
-// place gives, so no fixture makes them disagree.
-func TestAWriteOfAPhaseThatDisagreesWithItsTasksPlaceIsRefused(t *testing.T) {
+// A failed claim of a role whose step the task does not stand at holds nothing and tells the
+// architect why. The issue stands in implementing on the plan's implementer step; the tester's
+// failure is not the failure of the worker on that step.
+func TestAFailedClaimHoldsNoTaskThatRunsAnotherRolesStep(t *testing.T) {
 	t.Parallel()
-	reviewing := record.TaskPlace{Kind: record.PlaceStep, Position: 3}
-	implementing := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-	for _, tc := range []struct {
-		name       string
-		at         phase.Phase
-		heldFrom   phase.Phase
-		generation uint64
-		place      record.TaskPlace
-		write      func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error
-		refusal    string
-	}{
-		{
-			name: "the hold of a failed claim (claimFailed)", at: phase.Implementing, generation: 1, place: reviewing,
-			write: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error {
-				_, err := engine.claimFailed(ctx, tx, intake.ClaimFailed{Issue: issue.Key, Role: claim.RoleImplementer})
-				return err
-			},
-			refusal: "put LEGION-208 at generation 1: it stands in held from implementing, and its task a is running at {Kind:step Position:3}, which stands in reviewing",
-		},
-		{
-			name: "the retry of a hold (retryPhase)", at: phase.Held, heldFrom: phase.Implementing, generation: 1, place: reviewing,
-			write: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error {
-				_, err := engine.retryPhase(ctx, tx, issue, phase.Implementing, "the architect retried the phase", false)
-				return err
-			},
-			refusal: "put LEGION-208 at generation 1: it stands in implementing, and its task a is running at {Kind:step Position:3}, which stands in reviewing",
-		},
-		{
-			name: "the hold of a stop (stopTask)", at: phase.Implementing, generation: 1, place: reviewing,
-			write: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error {
-				w, err := engine.walk(ctx, tx, issue)
-				if err != nil {
-					return err
-				}
-				_, err = engine.stopTask(ctx, tx, issue, w, stopsBy, stopsBy, stepStopped)
-				return err
-			},
-			refusal: "put LEGION-208 at generation 1: it stands in held from implementing, and its task a is stopped at {Kind:step Position:3}, which stands in reviewing",
-		},
-		{
-			name: "a root's wait on a person (enterAwaiting)", at: phase.Admitted, generation: 1, place: implementing,
-			write: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error {
-				return engine.enterAwaiting(ctx, tx, issue, record.Awaiting{Ask: "ask-1"}, "the architect asked a person")
-			},
-			refusal: "put LEGION-208 at generation 1: it stands in awaiting_person, and its task a is running at {Kind:step Position:1}, which stands in implementing",
-		},
-		{
-			// No writer of the workflow holds an issue from awaiting_person (stopRefusal), and the
-			// issues table refuses such a hold: WriteIssue refuses it first, in the words of every
-			// other refusal here.
-			name: "a hold from a root's wait on a person", at: phase.Admitted, generation: 1, place: record.TaskPlace{},
-			write: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error {
-				issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.AwaitingPerson, Reason: record.HoldTaskStopped}
-				return engine.WriteIssue(ctx, tx, issue)
-			},
-			refusal: "put LEGION-208 at generation 1: it stands in held from awaiting_person, and its task a is running at {Kind: Position:0}, which stands in admitted",
-		},
-		{
-			name: "an adopted member parked at its next run (moveIntoTree)", at: phase.Admitted, generation: 2, place: implementing,
-			write: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error {
-				issue.Status = "backlog"
-				into := record.Issue{Key: "LEGION-300", Tree: "LEGION-300", Project: "LEGION"}
-				return engine.moveIntoTree(ctx, tx, issue, into, intake.AdoptedChild{})
-			},
-			refusal: "put LEGION-208 at generation 2: it stands in done, and its task a is running at {Kind:step Position:1}, which stands in implementing",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stepRoot(t, pool, tc.at)
-			if tc.heldFrom != "" {
-				holdFrom(t, pool, root.Key, tc.heldFrom)
-			}
-			seedStepsPlan(t, pool, root.Key, tc.generation, "implementer", "tester", "reviewer")
-			forgeTaskPlace(t, pool, root.Key, tc.generation, tc.place)
-			before := issueOf(t, pool, engine, root.Key)
-
-			err := tryInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return tc.write(ctx, tx, engine, before)
-			})
-
-			if err == nil || !strings.Contains(err.Error(), tc.refusal) {
-				t.Fatalf("the write = %v, want it refused: %s", err, tc.refusal)
-			}
-			if after := issueOf(t, pool, engine, root.Key); after.Phase != before.Phase || after.Generation != before.Generation {
-				t.Fatalf("%s stands in %s at generation %d after the refused write, want %s at %d as before", root.Key, after.Phase, after.Generation, before.Phase, before.Generation)
-			}
-		})
-	}
+	t.Run("the hold of a failed claim (claimFailed) refuses a task elsewhere itself", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Implementing)
+		seedStepsPlan(t, pool, root.Key, 1, "implementer", "tester", "reviewer")
+		seedAt(t, pool, root, phase.Implementing)
+		if err := tryInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := engine.claimFailed(ctx, tx, intake.ClaimFailed{Issue: root.Key, Role: claim.RoleTester})
+			return err
+		}); err != nil {
+			t.Fatalf("the failed claim = %v, want no write to refuse: the tester runs no step at implementing", err)
+		}
+		if after := issueOf(t, pool, engine, root.Key); after.Phase != phase.Implementing || after.Hold != nil {
+			t.Fatalf("%s after the failed claim stands in %s with hold %+v, want implementing and no hold", root.Key, after.Phase, after.Hold)
+		}
+		if notices := noticesOfKind(t, pool, root.Key, "worker-died"); len(notices) != 1 {
+			t.Fatalf("the worker-died notices of %s = %d, want the one that says the tester works no step there", root.Key, len(notices))
+		}
+	})
 }
 
 // A root that leaves the workflow while the operator runs a tree under its key ends its task as

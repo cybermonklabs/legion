@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -26,17 +25,20 @@ import (
 // runs the plan `tester`, whose retro is the owner's (record.PlaceWorker), a plan this release
 // takes (api's TestEachPlanOfOneTaskTheOwnerWritesIsTaken). The rig seeds the run standing at its
 // retro rather than walking it there from register_plan's give, so it writes, through the store's
-// plan writer (record.Store.PutPlan), the plan rows of a run of that plan standing at its retro.
+// plan writer (record.Store.PutPlan), the plan rows of a run of that plan, which the issue's seed
+// then places at its retro (seedIssueAt), as the acceptance rig seeds a plan before its issue
+// (acceptanceRig.seedPlan).
 
 // retroOwnerRetro is the run of the retro of every rig below: the retro of task a, place 0, run 1.
 var retroOwnerRetro = record.NoticeStep{Task: "a", Kind: record.PlaceRetro, Place: 0, Starts: 1}
 
 // newRetroOwnerRig is the owner's rig (acceptanceRig) of the issue whose retro the owner does: the
 // child LEGION-209 under a root in implementing where child is true, else the root LEGION-208,
-// standing in its retro on the plan `tester` at generation 1, its retro's step row open since an
-// hour before quiet under the owner's claim, and that retro's owner-step published to the owner's
-// session ses-owner, which no turn heard, its notice ended at quiet. The owner's claim is in state
-// (suspended by by), its last step an hour before quiet.
+// standing in its retro on the plan `tester` at generation 1, its retro's run open since an hour
+// before quiet under the owner's claim, and that retro's owner-step published to the owner's
+// session ses-owner, which no turn heard, its notice ended at quiet (record.Store.MarkOwnerStepTold,
+// MarkOwnerStepEnded, the writes of a publish and of its row's finish). The owner's claim is in
+// state (suspended by by), its last step an hour before quiet.
 func newRetroOwnerRig(t *testing.T, child bool, quiet time.Time, state supervise.ClaimState, by supervise.SuspendSource) *acceptanceRig {
 	t.Helper()
 	var issues []record.Issue
@@ -47,29 +49,47 @@ func newRetroOwnerRig(t *testing.T, child bool, quiet time.Time, state supervise
 		issue.Phase, issue.Status = phase.Retro, "in_progress"
 	}
 	issues = append(issues, issue)
-	base := newOwnerBase(t, issues...)
-	r := &acceptanceRig{ownerBase: base, st: outboxTreeStore(t, base.pool, "LEGION-208"), issue: issue,
-		token: mustClaimToken(t, issue.Key, claim.RoleArchitect), task: "a"}
+	base := newOwnerBase(t)
+	r := &acceptanceRig{ownerBase: base, issue: issue, token: mustClaimToken(t, issue.Key, claim.RoleArchitect), task: "a"}
 	v := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: r.token, GivenAt: quiet.Add(-3 * time.Hour)}
-	task := record.PlanTask{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the widget.", State: record.TaskRunning,
-		Place: record.TaskPlace{Kind: record.PlaceRetro}}
-	steps := []record.PlanStep{{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "tester", Type: planwords.BuiltinRoles()["tester"].Type}}
+	task := record.PlanTask{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the widget.", State: record.TaskWaiting}
+	steps := plannedSteps(issue, []string{"tester"})
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", issue.Key, err)
+	}
+	for _, seeded := range issues {
+		putOutboxIssue(t, r.pool, r.records, seeded)
+	}
+	r.st = outboxTreeStore(t, r.pool, "LEGION-208")
 	retroStarted := quiet.Add(-time.Hour)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
 		if err := r.records.MarkRunStarted(ctx, tx, issue.Key, 1, issue.Tree, quiet.Add(-3*time.Hour)); err != nil {
 			return err
 		}
-		return r.records.MarkRetroStarted(ctx, tx, issue.Key, 1, issue.Tree, retroStarted)
+		if err := r.records.MarkRetroStarted(ctx, tx, issue.Key, 1, issue.Tree, retroStarted); err != nil {
+			return err
+		}
+		run, found, err := r.records.LatestRun(ctx, tx, issue.Key, retroOwnerRetro.StepPlace())
+		if err != nil {
+			return err
+		}
+		if !found || run.Mark != record.RunOpen || run.Ref.Starts() != retroOwnerRetro.Starts || run.Claim != r.token {
+			return fmt.Errorf("the seed left the retro's run %+v (found %t), want run 1 open under %s", run, found, r.token)
+		}
+		ref := run.Ref
+		if err := setRunStartedAt(ctx, tx, ref, retroStarted); err != nil {
+			return err
+		}
+		if err := r.records.MarkOwnerStepTold(ctx, tx, ref, record.OwnerTold{Launch: 1, Session: "ses-owner"}); err != nil {
+			return err
+		}
+		return r.records.MarkOwnerStepEnded(ctx, tx, ref, quiet)
 	}); err != nil {
-		t.Fatalf("seed the plan and the run of %s: %v", issue.Key, err)
+		t.Fatalf("seed the run of %s: %v", issue.Key, err)
 	}
-	r.exec(`insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record, owner_told_session, owner_told_launch, owner_notice_ended_at)
-		values ($1, 'a', 'retro', 0, 1, $2, 'open', $3, jsonb_build_object('generation', 1), 'ses-owner', 1, $4)`,
-		issue.Key, string(r.token), retroStarted, quiet)
 	putOwnerClaim(t, r.st, r.token, issue.Tree, issue.Key, state, by, "ses-owner")
 	r.exec(`update claims set step_at = $1 where token = $2`, quiet.Add(-time.Hour), string(r.token))
 	r.issue = r.stored()
@@ -93,7 +113,7 @@ func (r *acceptanceRig) stored() record.Issue {
 // closeInRetro is the close of the rig's issue at the moment at with its owner's retro told, as
 // the engine's close leaves it (workflow's retroAtClose: a retro running, its owner-step told): the
 // issue done, a root lingering, and the retro after the close open on run 1, its agent the owner's
-// claim the close kept, bound a day after the retro's step row started.
+// claim the close kept, bound a day after the retro's run started.
 func (r *acceptanceRig) closeInRetro(at time.Time) {
 	r.t.Helper()
 	closed := r.stored()
@@ -135,28 +155,30 @@ func (r *acceptanceRig) toldRetro(told int) []record.Notice {
 
 // reportFrom applies the owner's rated report of the retro after the close as the route
 // complete_step builds it from the owner-step told (api's ownersRetroReport: step 0, the task and
-// the run the notice names, on the run whose retro is open) at the moment at, and fails unless it
-// ends that retro passed by the report.
+// the run the notice names, on the run whose retro is open, OwnerRun) at the moment at, and fails
+// unless it ends that retro passed by the report.
 func (r *acceptanceRig) reportFrom(told record.Notice, at time.Time) {
 	r.t.Helper()
 	var open *record.RunRetro
-	var start record.StepStart
+	var run record.Run
+	var found bool
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if open, err = r.records.OpenRetroOfIssue(ctx, tx, r.issue.Key); err != nil {
 			return err
 		}
-		start, err = r.records.StepStarts(ctx, tx, r.issue.Key, told.OwnerStep.StepPlace())
+		run, found, err = r.records.LatestRun(ctx, tx, r.issue.Key, told.OwnerStep.StepPlace())
 		return err
 	}); err != nil || open == nil {
 		r.t.Fatalf("read the open retro of %s = %+v: %v", r.issue.Key, open, err)
 	}
-	if start.Run != record.RunOpen || start.Starts != told.OwnerStep.Starts {
-		r.t.Fatalf("the owner-step names run %d of %+v, and the step row stands at run %d (%s): the report built from it names no open run",
-			told.OwnerStep.Starts, told.OwnerStep.StepPlace(), start.Starts, start.Run)
+	if !found || run.Mark != record.RunOpen || run.Ref.Starts() != told.OwnerStep.Starts {
+		r.t.Fatalf("the owner-step names run %d of %+v, and the latest run is %+v (found %t): the report built from it names no open run",
+			told.OwnerStep.Starts, told.OwnerStep.StepPlace(), run, found)
 	}
 	if result, err := intake.ApplyFact(r.ctx, r.pool, "api", fmt.Sprintf("retro-after-close:%s:%d", r.issue.Key, open.Generation),
-		intake.RetroReport{Issue: r.issue.Key, Claim: r.token, Generation: open.Generation, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan fit the work."}},
+		intake.RetroReport{Issue: r.issue.Key, Claim: r.token, Generation: open.Generation, OwnerRun: run.Ref,
+			PlanRating: record.PlanRating{Rating: 4, Reason: "The plan fit the work."}},
 		ownerEngine(r.t, r.st, r.records, at)); err != nil || result.Refusal != nil {
 		r.t.Fatalf("the owner's rated report of %s's retro after its close = %+v, %v; want it taken", r.issue.Key, result.Refusal, err)
 	}
@@ -194,8 +216,11 @@ func (r *acceptanceRig) retroWakes(wakes int) {
 		r.t.Fatalf("the outbox holds %d wakes of %s's owner, want %d: %+v", len(got), r.issue.Key, wakes, got)
 	}
 	for _, start := range got {
-		if start.RetroRun != 1 || start.Task != "" || start.Claim != r.token {
-			r.t.Fatalf("a wake of %s's owner = %+v, want the start of the retro after the close of run 1 of the owner's claim, with no task", r.issue.Key, start)
+		// A row of a role's own claim names none (record.SuperviseClaimNamed), so the claim it
+		// wakes is read as its reader reads it.
+		woken, err := start.ClaimOf("legion", r.issue.Key)
+		if err != nil || start.RetroRun != 1 || start.Task != "" || woken != r.token {
+			r.t.Fatalf("a wake of %s's owner = %+v (%v), want the start of the retro after the close of run 1 of the owner's claim, with no task", r.issue.Key, start, err)
 		}
 	}
 }

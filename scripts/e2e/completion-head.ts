@@ -46,7 +46,7 @@ if (process.env.LEGION_ISSUE === undefined || process.env.LEGION_ISSUE === "") {
 // writes no such file, so `DISPATCH_URL` and `DISPATCH_TOKEN` are the whole of this pane's
 // Dispatch settings, as they are for its `dispatch` command. It names itself as a script does
 // (`DISPATCH_CLIENT_USER_AGENT`), not as the pi-legion that makes the same call in a pane.
-const report = paneHandoffReport(
+const reporter = paneHandoffReport(
   sessionConfigFile("omp", process.env),
   process.env,
   process.cwd(),
@@ -55,7 +55,13 @@ const report = paneHandoffReport(
 );
 
 try {
-  console.log(JSON.stringify(await report.at(phase as LegionPhase, role as LegionRole)));
+  // This driver reads no daemon record, so it names no pull request and no completion phase: the
+  // phase given, which the role works, is the record (findHandoffReport's reading of a daemon that
+  // names none). Given a record and a role, the reporter reads at once, and its resolver answers
+  // that report.
+  const fields = { phase: phase as LegionPhase };
+  const report = await reporter(role as LegionRole, fields);
+  console.log(JSON.stringify(await report(fields, role as LegionRole)));
 } catch (error) {
   console.error(`completion-head: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);

@@ -1,11 +1,5 @@
 package textcheck
 
-// This test reads the plan rows' migration through migrations.All, as
-// plan_ratings_way_back_doc_test.go reads the plan record's, and internal/store's
-// owner_steps_way_back_test.go, which runs that migration's way back, reads no text outside its
-// package, so the guide is this one's one row.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheOwnerStepsWayBackIsOneTextInTheHeaderAndTheGuide (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
-
 import "testing"
 
 // The way back of the release whose owner's plan picks the steps stands in two files: the header
@@ -34,4 +28,15 @@ func TestTheOwnerStepsWayBackIsOneTextInTheHeaderAndTheGuide(t *testing.T) {
 	assertIsTheGuidesBlock(t, heldBlock{Text: headersWayBack(t, ownerStepsVersion, name), Name: name, Label: "the header",
 		Why: "internal/store's test runs the header's block and an operator the guide's"},
 		ownerStepsWayBackSection, ownerStepsWayBackMark)
+}
+
+// The plan-roles way back also removes per-agent review history. The operator's SQL must stay
+// identical to the header's transaction, which the store's rollback test runs.
+func TestThePlanRolesWayBackIsOneTextInTheHeaderAndTheRollbackFile(t *testing.T) {
+	const version = 20261205150814
+	name := "the header of " + migrationNames(t, version)[0]
+	assertIsTheGuidesBlock(t, heldBlock{Text: headersWayBack(t, version, name), Name: name, Label: "the header",
+		Why: "internal/store's test runs the header's block and an operator the rollback page's"},
+		"Rolling back the release that keeps the roles an owner's plan defines",
+		"delete from schema_version where version = 20261205150814;")
 }

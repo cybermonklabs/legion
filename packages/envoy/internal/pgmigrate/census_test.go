@@ -3,6 +3,7 @@ package pgmigrate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -10,6 +11,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Every statement form the repository's migrations take a lock with names its table, once, with
@@ -378,5 +382,444 @@ func TestHolderDiagnosisSaysAQueryItMayNotSeeIsNotVisible(t *testing.T) {
 		if got := visibleQuery(tc.query); got != tc.want {
 			t.Errorf("%s: visibleQuery() = %q, want %q", name, got, tc.want)
 		}
+	}
+}
+
+// The census judges a lock holder on a table that a transactional migration first-locks against
+// the first lock's bound (FirstLockTimeout, 2 s in production): where deadlock_timeout (1 s on the
+// test server) is shorter than that bound, a routine autovacuum on that table is admitted even
+// when the migration's own statements set a 500 ms lock_timeout. A non-transactional migration
+// takes no first lock, and the census judges its holders against the bound its build runs under,
+// the Locking's IndexBuildTimeout (IndexBuildLockTimeout, 5 min in production): a routine
+// autovacuum on its table is admitted under the zero Locking, and under a Locking whose Timeout
+// alone is 500 ms, which does not shorten the build's bound. A routine autovacuum on a table the
+// runner does not first-lock, a routine autovacuum on a non-transactional migration whose
+// IndexBuildTimeout is not longer than deadlock_timeout, and a routine autovacuum on a
+// first-locked table when the Locking's own Timeout shortens the first lock below deadlock_timeout
+// (whose refusal names the first lock) are all refused. An anti-wraparound autovacuum is refused
+// whatever the bound (TestAHolderRefusesOnlyWhatWouldHoldTheMigrationPastItsLockTimeout).
+func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, "create table things (id integer, kind text); create table other (id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var thingsOID, otherOID uint32
+	if err := tx.QueryRow(ctx, "select 'things'::regclass::oid, 'other'::regclass::oid").Scan(&thingsOID, &otherOID); err != nil {
+		t.Fatal(err)
+	}
+
+	old, no := 3*time.Hour, false
+	routine := lockHolder{Session: Session{PID: 799, Autovacuum: true, XactAge: &old}, antiWraparound: &no}
+
+	txMigration := triggerMigration("things")
+	txCode := readMigration(txMigration.SQL).code
+	txTouches := matchedTouches(txCode)
+	nonTxMigration := Migration{
+		Version:          2,
+		Name:             "0002_things_kind.up.sql",
+		NonTransactional: true,
+		SQL:              "-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);",
+	}
+	nonTxCode := readMigration(nonTxMigration.SQL).code
+
+	entry := MigrationCensus{Migration: txMigration}
+	bounds, err := (Locking{}).lockBoundsOf(ctx, tx, &entry, txCode, txTouches, nil)
+	if err != nil {
+		t.Fatalf("lockBoundsOf (transactional): %v", err)
+	}
+	if got := holderRefusal(routine, "things", false, bounds.forTable(thingsOID), time.Minute); got != "" {
+		t.Errorf("routine autovacuum on first-locked table of 500ms transactional migration: holderRefusal = %q, want admitted (\"\")", got)
+	}
+	// A table the runner does not first-lock (e.g. one a foreign key reaches from rows the
+	// migration writes) is still judged against the migration's own 500 ms statement bound.
+	otherBound := bounds.forTable(otherOID)
+	if got := holderRefusal(routine, "other", false, otherBound, time.Minute); !strings.Contains(got, "migration's lock_timeout of 500ms") {
+		t.Errorf("routine autovacuum on non-first-locked table: holderRefusal = %q, want migration lock_timeout refusal", got)
+	}
+
+	// A shorter Locking.Timeout shortens the first lock too; below deadlock_timeout the refusal
+	// names the first lock.
+	shortEntry := MigrationCensus{Migration: txMigration}
+	shortBounds, err := (Locking{Timeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &shortEntry, txCode, txTouches, nil)
+	if err != nil {
+		t.Fatalf("lockBoundsOf (short Locking): %v", err)
+	}
+	if got := holderRefusal(routine, "things", false, shortBounds.forTable(thingsOID), time.Minute); !strings.Contains(got, "first-lock lock_timeout of 500ms") {
+		t.Errorf("routine autovacuum on first-locked table under 500ms Locking: holderRefusal = %q, want first-lock refusal", got)
+	}
+
+	// A non-transactional migration takes no first lock, so a routine autovacuum on its table is
+	// judged against the bound its build runs under, the Locking's IndexBuildTimeout: under the
+	// zero Locking that is 300000ms, which Postgres cancels the autovacuum within, and a Locking's
+	// Timeout alone does not shorten it.
+	for _, locking := range []Locking{{}, {Timeout: 500 * time.Millisecond}} {
+		buildEntry := MigrationCensus{Migration: nonTxMigration}
+		buildBounds, err := locking.lockBoundsOf(ctx, tx, &buildEntry, nonTxCode, matchedTouches(nonTxCode), nil)
+		if err != nil {
+			t.Fatalf("lockBoundsOf (non-transactional, Timeout %v): %v", locking.Timeout, err)
+		}
+		bound := buildBounds.forTable(thingsOID)
+		if bound.setting != "300000ms" || bound.ofFirstLock {
+			t.Errorf("a non-transactional migration under a Locking of Timeout %v is judged against %+v, want the index build's 300000ms", locking.Timeout, bound)
+		}
+		if got := holderRefusal(routine, "things", false, bound, time.Minute); got != "" {
+			t.Errorf("routine autovacuum on non-transactional migration under a Locking of Timeout %v: holderRefusal = %q, want admitted (\"\")", locking.Timeout, got)
+		}
+	}
+	// Under an IndexBuildTimeout of 500 ms it is judged against that bound and refused.
+	nonTxEntry := MigrationCensus{Migration: nonTxMigration}
+	nonTxBounds, err := (Locking{Timeout: 500 * time.Millisecond, IndexBuildTimeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &nonTxEntry, nonTxCode, matchedTouches(nonTxCode), nil)
+	if err != nil {
+		t.Fatalf("lockBoundsOf (non-transactional): %v", err)
+	}
+	if got := holderRefusal(routine, "things", false, nonTxBounds.forTable(thingsOID), time.Minute); !strings.Contains(got, "migration's lock_timeout of 500ms") {
+		t.Errorf("routine autovacuum on non-transactional migration under a 500ms IndexBuildTimeout: holderRefusal = %q, want deadlock_timeout refusal", got)
+	}
+}
+
+// routineAutovacuumHolder is a select of one row as lockHoldersQuery reads a session: an
+// autovacuum worker, pid 799, three hours into its transaction, whose activity Postgres shows and
+// does not mark anti-wraparound, which is a routine autovacuum.
+const routineAutovacuumHolder = `select 799, '', '', 'active', interval '3 hours', true, false`
+
+// censusTable judges a lock holder on a table the runner first-locks against the first lock's
+// bound (lockBounds.forTable): a routine autovacuum holding things, which a transactional
+// migration whose own statements wait 500 ms (triggerMigration) first-locks, is admitted, since
+// deadlock_timeout (1 s on the test server) is shorter than the first lock's 2 s. The bounds are
+// the ones the census reads for that migration (lockBoundsOf). No test can start an autovacuum on
+// demand, so the spy answers censusTable's read of the table's lock holders with one routine
+// autovacuum (routineAutovacuumHolder). The control is the same row with the first lock off, the
+// lockBounds the census reads where the runner first-locks none of the migration's tables:
+// censusTable judges the autovacuum against the statements' 500 ms, which deadlock_timeout is not
+// shorter than, and refuses it, naming that bound.
+func TestCensusTableAdmitsARoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, "create table things (id integer); insert into things values (1)"); err != nil {
+		t.Fatal(err)
+	}
+	migration := triggerMigration("things")
+	code := readMigration(migration.SQL).code
+	for _, row := range []struct {
+		name string
+		// firstLock says the row keeps the first lock's bound the census read.
+		firstLock bool
+		// refusal is what the row's one refusal says, empty where the holder is admitted.
+		refusal string
+	}{
+		{"a first-locked table", true, ""},
+		{"control: the first lock off", false, "the migration's lock_timeout of 500ms"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			set, args := setConfig(true, Locking{}.censusSettings())
+			if _, err := tx.Exec(ctx, set, args...); err != nil {
+				t.Fatalf("set the census's settings: %v", err)
+			}
+			entry := &MigrationCensus{Migration: migration}
+			bounds, err := Locking{}.lockBoundsOf(ctx, tx, entry, code, matchedTouches(code), nil)
+			if err != nil {
+				t.Fatalf("lockBoundsOf: %v", err)
+			}
+			if bounds.statements.setting != "500ms" || bounds.statements.cancelsAutovacuum || bounds.firstLock.setting != "2000ms" || !bounds.firstLock.cancelsAutovacuum || len(bounds.firstLocked) != 1 {
+				t.Fatalf("the census reads the bounds %+v for %s, want its statements' 500ms, within which Postgres does not cancel an autovacuum, and the first lock's 2000ms, within which it does, on one table", bounds, migration.Name)
+			}
+			if !row.firstLock {
+				bounds = lockBounds{statements: bounds.statements}
+			}
+			spy := &spyTx{Tx: tx, holders: routineAutovacuumHolder}
+			if err := (Locking{}).censusTable(ctx, spy, TouchedTable{Name: "things"}, readBoundOptions(CensusTableLimit, CensusStatementTimeout), bounds, entry, &writeReading{}); err != nil {
+				t.Fatalf("censusTable: %v", err)
+			}
+			if len(entry.Tables) != 1 || len(entry.Tables[0].Holders) != 1 || !entry.Tables[0].Holders[0].Autovacuum {
+				t.Fatalf("censusTable read %+v, want things held by the spy's one autovacuum", entry.Tables)
+			}
+			switch {
+			case row.refusal == "" && len(entry.Refusals) != 0:
+				t.Errorf("censusTable refused a routine autovacuum on a first-locked table: %q, want it admitted", entry.Refusals)
+			case row.refusal != "" && (len(entry.Refusals) != 1 || !strings.Contains(entry.Refusals[0], row.refusal)):
+				t.Errorf("censusTable's refusals with the first lock off are %q, want one naming %q", entry.Refusals, row.refusal)
+			}
+		})
+	}
+}
+
+// Census hands the first lock's table set (lockBoundsOf) the foreign keys and the code the runner
+// judges by, so a routine autovacuum holding a table that only they reveal is admitted under a
+// migration whose own statements wait 500 ms, as on any first-locked table: parents, which only
+// the catalog's foreign key of children, the table the migration drops, reveals, and things,
+// which only the index name a drop index writes in the migration's code reveals. Each row runs
+// Locking.Census itself on a database of its own whose version table records version 1, with the
+// census's transaction read through the spy (CensusOptions.readThrough), which answers every read
+// of a table's lock holders with one routine autovacuum (routineAutovacuumHolder). children, which
+// the drop table names, is first-locked from its touches alone, so the keys decide parents alone.
+// The control is an insert into children under the same 500 ms: it locks children and parents in
+// modes no autovacuum blocks, so the runner first-locks neither, and the census refuses the
+// autovacuum on each, naming the statements' bound.
+func TestCensusJudgesTheTablesOnlyTheKeysOrTheCodeRevealAgainstTheFirstLock(t *testing.T) {
+	t.Parallel()
+	const parentsAndChildren = "create table parents (id integer primary key); create table children (id integer, parent integer references parents)"
+	for _, row := range []struct {
+		name, fixture, sql string
+		// held is the table that only the foreign keys or the code reveal.
+		held string
+		// refused names, in the census's order, the tables on which the census refuses the
+		// autovacuum; none where it admits it on every table.
+		refused []string
+	}{
+		{"the table a dropped table's foreign key references", parentsAndChildren, "drop table children;", "parents", nil},
+		{"the table of a dropped index", "create table things (id integer, kind text); create index things_kind on things (kind)", "drop index things_kind;", "things", nil},
+		{"control: an insert, which first-locks no table", parentsAndChildren, "insert into children (id, parent) values (1, 1);", "parents", []string{"children", "parents"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			conn := connect(t, ctx, testpg.URL(t))
+			if _, err := conn.Exec(ctx, "create table schema_migrations (version bigint primary key); insert into schema_migrations values (1); "+row.fixture); err != nil {
+				t.Fatal(err)
+			}
+			migration := Migration{Version: 2, Name: "0002_migration.up.sql", SQL: "set local lock_timeout = '500ms';\n" + row.sql}
+			options := CensusOptions{readThrough: func(tx pgx.Tx) pgx.Tx { return &spyTx{Tx: tx, holders: routineAutovacuumHolder} }}
+			report, err := Locking{}.Census(ctx, conn, []Migration{migration}, "schema_migrations", options)
+			if err != nil {
+				t.Fatalf("census: %v", err)
+			}
+			if len(report.Pending) != 1 {
+				t.Fatalf("the census read %d pending migrations, want 1, %s", len(report.Pending), migration.Name)
+			}
+			entry := report.Pending[0]
+			held := slices.IndexFunc(entry.Tables, func(table TableCensus) bool { return table.Name == row.held })
+			if held < 0 || !entry.Tables[held].Exists || len(entry.Tables[held].Holders) != 1 || !entry.Tables[held].Holders[0].Autovacuum {
+				t.Fatalf("the census read the tables %+v, want %s among them, held by the spy's one autovacuum", entry.Tables, row.held)
+			}
+			if len(entry.Refusals) != len(row.refused) {
+				t.Fatalf("the census refused %s with %q, want %d refusals, one on the autovacuum of each of %v", migration.Name, entry.Refusals, len(row.refused), row.refused)
+			}
+			for i, table := range row.refused {
+				if refusal := entry.Refusals[i]; !strings.Contains(refusal, "holds a lock on "+table+", ") || !strings.Contains(refusal, "the migration's lock_timeout of 500ms") {
+					t.Errorf("the census's refusal %d is %q, want the autovacuum on %s refused against the migration's lock_timeout of 500ms", i+1, refusal, table)
+				}
+			}
+		})
+	}
+}
+
+// A TOAST-only autovacuum can block a storage-option change even when nothing holds the heap.
+// The real catalog supplies both OIDs; the spy (toastHolderTx) answers the read of the TOAST
+// relation's holders with one autovacuum, anti-wraparound or routine, since no test can start an
+// autovacuum on demand. The spy's rows therefore skip toastLockHoldersQuery and its mode filter;
+// TestCensusJudgesARealHolderOfTheToastRelationByItsLockMode holds the TOAST relation from real
+// sessions, in a mode the filter keeps and in one it drops, so there the filter itself decides.
+func TestCensusChecksToastLocksForAlterTableStorageOptions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, `
+		create table schema_migrations (version bigint primary key);
+		insert into schema_migrations values (1);
+		create table issues (id integer, body text);
+		insert into issues values (1, 'payload');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	var toastOID uint32
+	var toast string
+	var bytes int64
+	if err := conn.QueryRow(ctx, `
+		select reltoastrelid, reltoastrelid::regclass::text, pg_total_relation_size(oid)
+		from pg_class where oid = 'public.issues'::regclass
+	`).Scan(&toastOID, &toast, &bytes); err != nil {
+		t.Fatal(err)
+	}
+	if toastOID == 0 {
+		t.Fatal("the issues fixture has no attached TOAST relation")
+	}
+	const wraparound = `select 798, '', '', 'active', interval '5 seconds', true, true`
+	for _, row := range []struct {
+		name, sql, holder, refusal string
+	}{
+		{"set twice through the same parent OID",
+			"alter table public.issues set (fillfactor = 80); alter table issues set (fillfactor = 90);",
+			wraparound, "anti-wraparound autovacuum"},
+		{"reset under the statements' timeout",
+			"alter table public.issues reset (fillfactor);",
+			routineAutovacuumHolder, "the migration's lock_timeout of 500ms"},
+		{"unrelated ALTER TABLE on the same parent",
+			"alter table public.issues add column note integer;",
+			wraparound, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			migration := Migration{Version: 2, Name: "0002_issues.up.sql", SQL: "set local lock_timeout = '500ms';\n" + row.sql}
+			spy := &toastHolderTx{oid: toastOID, holder: row.holder}
+			options := CensusOptions{readThrough: func(tx pgx.Tx) pgx.Tx {
+				spy.Tx = tx
+				return spy
+			}}
+			report, err := Census(ctx, conn, []Migration{migration}, "schema_migrations", options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(report.Pending) != 1 {
+				t.Fatalf("census read %d pending migrations, want 1", len(report.Pending))
+			}
+			entry := report.Pending[0]
+			if len(entry.Tables) != 1 {
+				t.Fatalf("census reported %+v, want only the issues heap", entry.Tables)
+			}
+			if table := entry.Tables[0]; table.Name != "issues" || !table.Exists || table.Rows != 1 || table.Bytes != bytes || len(table.Holders) != 0 {
+				t.Errorf("census reported %+v, want issues, 1 row, %d bytes and no heap holders", table, bytes)
+			}
+			if row.refusal == "" {
+				if spy.lookups != 0 || report.Refused() {
+					t.Fatalf("unrelated ALTER TABLE made %d TOAST lookups and refused with %q", spy.lookups, entry.Refusals)
+				}
+				return
+			}
+			if spy.lookups != 1 || len(entry.Refusals) != 1 ||
+				!refusalSays(entry, "TOAST relation "+toast+" (parent issues)", row.refusal, "diagnosis of pid") {
+				t.Errorf("census made %d TOAST lookups and refused with %q, want one refusal on %s with parent issues and %q",
+					spy.lookups, entry.Refusals, toast, row.refusal)
+			}
+		})
+	}
+}
+
+type toastHolderTx struct {
+	pgx.Tx
+	oid     uint32
+	holder  string
+	lookups int
+}
+
+func (s *toastHolderTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if sql == toastRelationsQuery {
+		s.lookups++
+	}
+	if sql == toastLockHoldersQuery && len(args) == 1 && args[0] == s.oid {
+		return s.Tx.Query(ctx, s.holder)
+	}
+	return s.Tx.Query(ctx, sql, args...)
+}
+
+// The census reads a storage-option change's TOAST holders through toastLockHoldersQuery, which
+// keeps only the modes that conflict with the SHARE UPDATE EXCLUSIVE the change takes on the TOAST
+// relation. Each row holds the TOAST relation of issues for real, from an open transaction on a
+// second connection, so the query's own mode filter decides: a transaction that ran a
+// storage-option change of its own holds SHARE UPDATE EXCLUSIVE there and is refused on the TOAST
+// relation; one that inserted a body stored out of line holds ROW EXCLUSIVE there, which does not
+// conflict, and is not. A read of such a body would hold nothing there by the time the census
+// runs: Postgres releases its ACCESS SHARE on the TOAST relation once it has fetched the value,
+// and a role without USAGE on the pg_toast schema cannot read or lock the relation itself. Before
+// the census, each row reads from pg_locks the modes its holder holds on the TOAST relation, so a
+// fixture that holds nothing there, or holds it in another mode than the row names, fails rather
+// than passes. Both holders hold issues too, and the census reads the heap's holders in every mode
+// (lockHoldersQuery), so it refuses each holder on the heap as well. LongTransaction is 5 ms, and
+// the census runs once the holder's transaction is older than that, so its age alone never admits
+// a holder.
+func TestCensusJudgesARealHolderOfTheToastRelationByItsLockMode(t *testing.T) {
+	t.Parallel()
+	const long = 5 * time.Millisecond
+	for _, row := range []struct {
+		name string
+		// hold is the statement the holder's open transaction runs.
+		hold string
+		// modes are the modes, sorted, in which the holder then holds the TOAST relation.
+		modes []string
+		// toastRefused says the census refuses the holder on the TOAST relation.
+		toastRefused bool
+	}{
+		{"a storage-option change, which holds SHARE UPDATE EXCLUSIVE",
+			"alter table issues set (fillfactor = 90)", []string{"ShareUpdateExclusiveLock"}, true},
+		{"an insert of a value stored out of line, which holds ROW EXCLUSIVE",
+			"insert into issues values (2, repeat('x', 10000))", []string{"RowExclusiveLock"}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			url := testpg.URL(t)
+			conn := connect(t, ctx, url)
+			// Under storage external a body above the TOAST threshold, about 2 kB, is stored out of
+			// line uncompressed, so writing it writes the TOAST relation.
+			if _, err := conn.Exec(ctx, `
+				create table schema_migrations (version bigint primary key);
+				insert into schema_migrations values (1);
+				create table issues (id integer, body text);
+				alter table issues alter column body set storage external;
+				insert into issues values (1, 'payload');
+			`); err != nil {
+				t.Fatal(err)
+			}
+			var toastOID uint32
+			var toast string
+			if err := conn.QueryRow(ctx, "select reltoastrelid, reltoastrelid::regclass::text from pg_class where oid = 'public.issues'::regclass").Scan(&toastOID, &toast); err != nil {
+				t.Fatal(err)
+			}
+			if toastOID == 0 {
+				t.Fatal("the issues fixture has no attached TOAST relation")
+			}
+			holder := connect(t, ctx, url)
+			tx, err := holder.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+			if _, err := tx.Exec(ctx, row.hold); err != nil {
+				t.Fatalf("the holder's %s: %v", row.hold, err)
+			}
+			pid := holder.PgConn().PID()
+			var modes []string
+			if err := conn.QueryRow(ctx, `
+				select coalesce(array_agg(mode order by mode), '{}') from pg_locks
+				where pid = $1 and granted and locktype = 'relation' and relation = $2
+					and database = (select oid from pg_database where datname = current_database())
+			`, pid, toastOID).Scan(&modes); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(modes, row.modes) {
+				t.Fatalf("after %s the holder, pid %d, holds %s in %q, want %q", row.hold, pid, toast, modes, row.modes)
+			}
+			t.Logf("after %s the holder, pid %d, holds %s in %q", row.hold, pid, toast, modes)
+			testwait.Until(t, "the holder's transaction to be open "+long.String(), func() (time.Duration, bool) {
+				var age time.Duration
+				if err := conn.QueryRow(ctx, "select clock_timestamp() - xact_start from pg_stat_activity where pid = $1", pid).Scan(&age); err != nil {
+					t.Fatalf("read the holder's transaction age: %v", err)
+				}
+				return age, age >= long
+			})
+			migration := Migration{Version: 2, Name: "0002_issues.up.sql", SQL: "alter table public.issues set (fillfactor = 80);"}
+			report, err := Census(ctx, conn, []Migration{migration}, "schema_migrations", CensusOptions{LongTransaction: long})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(report.Pending) != 1 {
+				t.Fatalf("census read %d pending migrations, want 1", len(report.Pending))
+			}
+			entry := report.Pending[0]
+			if len(entry.Tables) != 1 || entry.Tables[0].Name != "issues" || len(entry.Tables[0].Holders) != 1 || entry.Tables[0].Holders[0].PID != pid {
+				t.Fatalf("census reported %+v, want only the issues heap, held by the holder, pid %d", entry.Tables, pid)
+			}
+			named, longer := fmt.Sprintf("pid %d (", pid), "longer than "+long.String()
+			onToast := "has held a lock on TOAST relation " + toast + " (parent issues) for "
+			switch {
+			case !refusalSays(entry, named, "has held a lock on issues for ", longer):
+				t.Errorf("census refused with %q, want the holder, pid %d, refused on the issues heap it holds", entry.Refusals, pid)
+			case row.toastRefused && (len(entry.Refusals) != 2 || !refusalSays(entry, named, onToast, longer)):
+				t.Errorf("census refused with %q, want two refusals of the holder, pid %d: on the heap, and on %s, which it holds in %q, a mode that conflicts with SHARE UPDATE EXCLUSIVE", entry.Refusals, pid, toast, modes)
+			case !row.toastRefused && (len(entry.Refusals) != 1 || refusalSays(entry, "lock on TOAST relation ")):
+				t.Errorf("census refused with %q, want one refusal of the holder, pid %d, on the heap alone: it holds %s only in %q, which does not conflict with SHARE UPDATE EXCLUSIVE", entry.Refusals, pid, toast, modes)
+			}
+		})
 	}
 }

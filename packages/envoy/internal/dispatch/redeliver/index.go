@@ -33,23 +33,16 @@ import (
 // them.
 const pendingPrefix = "pending."
 
-// pendingLayout is the time in an entry's key, in the tokens a filter selects by: the day, then the
-// hour, then the minute. pendingDayLayout and pendingHourLayout are its leading tokens, which are
-// what a filter over a whole day or a whole hour selects by (pendingFilters).
 const (
 	pendingLayout     = "20060102.15.04"
 	pendingDayLayout  = "20060102"
 	pendingHourLayout = "20060102.15"
 )
 
-// pendingKey is the index entry for guid, due at at.
 func pendingKey(at time.Time, guid string) string {
 	return pendingPrefix + at.UTC().Format(pendingLayout) + "." + guid
 }
 
-// parsePendingKey reads an entry key back. ok is false for anything that is not one: a key under
-// another prefix, or one whose time is not the shape pendingKey writes. A GUID holding a dot of its
-// own comes back whole, since the key's first three tokens are the time and the rest is the GUID.
 func parsePendingKey(key string) (at time.Time, guid string, ok bool) {
 	rest, found := strings.CutPrefix(key, pendingPrefix)
 	if !found {
@@ -116,8 +109,6 @@ func pendingFilters(floor, ceiling time.Time) []string {
 		from = to
 	}
 	filters := make([]string, 0, maxPendingFilters)
-	// end is the window's exclusive end: a whole day or hour belongs to it only if it reaches no
-	// further than the minute after the ceiling.
 	end := to.Add(time.Minute)
 	for !from.After(to) {
 		switch {
@@ -135,7 +126,6 @@ func pendingFilters(floor, ceiling time.Time) []string {
 	return filters
 }
 
-// minute is at as an entry's key reads it: UTC, and the minute it falls in.
 func minute(at time.Time) time.Time { return at.UTC().Truncate(time.Minute) }
 
 // strayMargin is how far before now an entry's key must fall for a sweep to delete it as a stray

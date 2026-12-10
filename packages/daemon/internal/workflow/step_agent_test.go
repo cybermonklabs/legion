@@ -1,184 +1,229 @@
 package workflow
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// storedPhaseRow is role's phases row of key as the record holds it, the zero row for none.
-func storedPhaseRow(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) record.PhaseRow {
-	t.Helper()
-	var rows []record.PhaseRow
-	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) (err error) {
-		rows, err = record.NewStore().Phases(t.Context(), tx, key)
-		return err
-	}); err != nil {
-		t.Fatalf("read the phases rows of %s: %v", key, err)
-	}
-	return record.PhaseRowOf(rows, role)
-}
-
-// keyedRun walks LEGION-208, whose owner gave `implementer:a tester:a reviewer`, from its gate to
-// the tester's step: key a's agent ran the implementer's step and now runs the tester's.
-func keyedRun(t *testing.T) (*pgxpool.Pool, record.Issue) {
-	t.Helper()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:a", "tester:a", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	return pool, root
-}
-
-// The two steps of key a are one agent: the tester's step starts the claim the implementer's step
-// started, `…-implementer`. Its entry writes that claim on the tester's phases row with the step
-// it runs, so the claim of the worker on the tester's step (record.WorkerClaim) is that claim, and
-// the record of step 2 names it as its agent. An entry that named no agent started a fresh tester
-// for the second step of key a.
-func TestAKeyedAgentsTwoStepsStartOneClaim(t *testing.T) {
+// stepOfWalk gives the identity of the agent at each place of a walk (plan.Agent.ID, stepAgentOf),
+// the agent a start of that place's work names (record.SuperviseRequest.Agent): the step at a step
+// place, and for the retro the task's last step of the type implementation, which runs it, not the
+// first. In `implementer reviewer implementer` that is step 3's agent, step:3:a, and in
+// `implementer:a reviewer implementer:b` key b's; the merge and a walk with no plan rows name none.
+// The fault: a start that names no agent, or one that reads a rule of its own for the retro, so the
+// retro runs in an agent its claim does not record.
+func TestStepOfWalkNamesTheStepsAgentAndTheRetrosLastImplementer(t *testing.T) {
 	t.Parallel()
-	pool, root := keyedRun(t)
-	keyed := claim.Token(token(t, root.Key, claim.RoleImplementer))
-	row := storedPhaseRow(t, pool, root.Key, claim.RoleTester)
-	if row.Claim != keyed || row.StepTask != "a" || row.StepPlace != 2 {
-		t.Fatalf("the tester's phases row names %q at %s/%d, want key a's claim %s at a/2", row.Claim, row.StepTask, row.StepPlace, keyed)
+	agentAt := func(w Walk, place record.TaskPlace) plan.AgentID {
+		agent, _, _, _ := stepOfWalk(w, place)
+		return agent
 	}
-	rows := []record.PhaseRow{storedPhaseRow(t, pool, root.Key, claim.RoleImplementer), row}
-	if got, err := record.WorkerClaim("legion", root.Key, claim.RoleTester, rows); err != nil || got != keyed {
-		t.Fatalf("the claim of the worker on the tester's step = %q, %v; want %s", got, err, keyed)
-	}
-	var agent string
-	for _, write := range stepWrites(t, pool, root.Key) {
-		if write.Kind == record.PlaceStep && write.Step == 2 {
-			agent = write.Agent
-		}
-	}
-	if agent != string(keyed) {
-		t.Fatalf("the record of step 2 names the agent %q, want %s", agent, keyed)
-	}
-}
-
-// Every entry of an issue rises above every earlier entry of its rows. Key a's agent works the
-// implementer's and tester's steps in order: their entries are 1 and 2 in this fixture, and the
-// tester's start carries 2, above the entry its claim was given. Counting only the tester's row
-// would give 1 again and lose the second step's task.
-func TestAnEntryRisesAcrossTheRowsOfItsClaim(t *testing.T) {
-	t.Parallel()
-	pool, root := keyedRun(t)
-	if got := storedPhaseRow(t, pool, root.Key, claim.RoleImplementer).Entry; got != 1 {
-		t.Fatalf("the implementer's row holds entry %d, want 1", got)
-	}
-	if got := storedPhaseRow(t, pool, root.Key, claim.RoleTester).Entry; got != 2 {
-		t.Fatalf("the tester's row holds entry %d, want 2: one above every row of the issue", got)
-	}
-	if got := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(got) != 1 || got[0].Entry != 2 {
-		t.Fatalf("the tester's starts are %+v, want one start of entry 2", got)
-	}
-}
-
-// An entry never falls below any row of its issue: the release before raised every phase worker's
-// row to entry 3 and no completion wrote a claim on it. The next entry is 4. Counting only rows
-// that name the claim would give 1, which the completion route reads as behind.
-func TestAnEntryNeverFallsBelowItsRowsOwn(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		for _, role := range claim.Roles {
-			if role == claim.RoleArchitect {
-				continue
+	for _, tc := range []struct {
+		words string
+		// at is the identity stepOfWalk gives at each step place from 1.
+		at []plan.AgentID
+		// retro is the identity of the retro's agent: the task's last step of the type implementation.
+		retro plan.AgentID
+	}{
+		{words: "implementer reviewer implementer", at: []plan.AgentID{"step:1:a", "step:2:a", "step:3:a"}, retro: "step:3:a"},
+		{words: "implementer:a reviewer implementer:b", at: []plan.AgentID{"key:a", "step:2:a", "key:b"}, retro: "key:b"},
+	} {
+		t.Run(tc.words, func(t *testing.T) {
+			steps, err := plan.ParseSteps(tc.words)
+			if err != nil {
+				t.Fatalf("the steps %q: %v", tc.words, err)
 			}
-			if err := record.NewStore().PutPhase(t.Context(), tx, record.PhaseRow{Issue: root.Key, Role: role, Entry: 3}); err != nil {
+			rows := record.NameAgents(nil, nil, nil, planSteps(plan.BuiltinRoles(), "LEGION-208", 1, "a", steps))
+			w := Walk{Stored: true, Task: "a", Steps: rows}
+			for i, want := range tc.at {
+				if got := agentAt(w, stepPlace(i+1)); got != want {
+					t.Errorf("the agent at step %d = %q, want %q", i+1, got, want)
+				}
+			}
+			if got := agentAt(w, record.TaskPlace{Kind: record.PlaceRetro}); got != tc.retro {
+				t.Errorf("the retro's agent = %q, want %q", got, tc.retro)
+			}
+			if got := agentAt(w, record.TaskPlace{Kind: record.PlaceMerge}); got != "" {
+				t.Errorf("the merge's agent = %q, want none", got)
+			}
+			if _, _, _, ok := stepOfWalk(w, stepPlace(len(rows)+1)); ok {
+				t.Errorf("a place the task does not hold runs a step, want none")
+			}
+			// A walk with no plan rows names no agent at any place, so an issue with no plan rows
+			// starts as before.
+			unstored := Walk{Task: "a", Steps: rows}
+			if got := agentAt(unstored, stepPlace(1)); got != "" {
+				t.Errorf("a walk with no plan rows names the agent %q at step 1, want none", got)
+			}
+		})
+	}
+}
+
+// Each transition's start of a step's worker names the agent of the step the issue moves into
+// (record.SuperviseRequest.Agent), the identity stepAgent gives at that step's place: in
+// `implementer reviewer tester` the implementer's start names step:1:a, the reviewer's step:2:a
+// and the tester's step:3:a, so the claim each start reaches records that agent as its session's
+// (supervise.Claim.SessionAgent) and starts it in a session of its own where its session is another
+// agent's. The fault the new behaviour fixes: a start that names no agent, which takes whatever
+// session its claim holds.
+func TestATransitionStartNamesItsStepsAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer", "tester")
+
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	assertStartAgent(t, pool, root.Key, claim.RoleImplementer, "step:1:a")
+
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	assertStartAgent(t, pool, root.Key, claim.RoleReviewer, "step:2:a")
+
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	assertStartAgent(t, pool, root.Key, claim.RoleTester, "step:3:a")
+}
+
+// assertStartAgent fails unless role's latest start of key names agent.
+func assertStartAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, agent plan.AgentID) {
+	t.Helper()
+	starts := roleStartsOf(t, pool, key, role)
+	if len(starts) == 0 {
+		t.Fatalf("%s has no start of %s, want one naming the agent %q", key, role, agent)
+	}
+	if got := starts[len(starts)-1].Agent; got != agent {
+		t.Fatalf("the %s's latest start of %s names the agent %q, want %q", role, key, got, agent)
+	}
+}
+
+// Each of the four starts of a step's worker the daemon makes outside a transition names the
+// agent of the step the issue stands in (record.SuperviseRequest.Agent, stepAgent): the send of
+// the work an entry owes (sendOwedEntry), the phase's task a ready worker level with its entry is
+// given (readyWorkerTask), the boot's resume of a suspended owner (startSuspendedOwner) and the
+// silence repair (repairSilence). In `implementer reviewer tester` the implementer's starts name
+// step:1:a and the tester's step:3:a, so the claim each start reaches records that agent as its
+// session's and resumes its session where it holds that agent already, beginning one of its own
+// where its session is another agent's; that end is driven through the outbox by the daemon
+// package's TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim. The fault the new behaviour fixes:
+// each of these starts named no agent, so the claim took whatever session it held. The control:
+// naming "" again in any one of the four fails that start's case at assertStartAgent.
+func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the send of an owed entry", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		issue := stepRoot(t, pool, phase.Implementing)
+		seedRunningPlan(t, pool, issue.Key, issue.Generation, 1, "implementer", "reviewer", "tester")
+		// The open run of the implementer's step holds the entry whose work the send owes.
+		run := seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+			claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer)),
+			record.RunEntry{Entry: 4, Task: "Continue root. Issue: " + issue.Key + ". Phase: implementing."}, stepClock, true)
+		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			s, err := engine.PromotedScope(ctx, tx, issue, claim.RoleImplementer)
+			if err != nil {
 				return err
 			}
-		}
-		return nil
+			return engine.SendOwedEntry(ctx, tx, s, claim.RoleImplementer, run)
+		})
+		assertStartAgent(t, pool, issue.Key, claim.RoleImplementer, "step:1:a")
 	})
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	role := phase.RoleFor(issueAt(t, pool, root.Key))
-	if got := storedPhaseRow(t, pool, root.Key, role).Entry; got != 4 {
-		t.Fatalf("the %s's row holds entry %d, want 4: one above every row's seeded 3", role, got)
-	}
+
+	t.Run("a ready worker level with its entry", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+		seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
+		seedRunningPlan(t, pool, "LEGION-209", 1, 3, "implementer", "reviewer", "tester")
+		seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
+		if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
+			intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
+			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			t.Fatalf("apply the ready: %v", err)
+		}
+		assertStartAgent(t, pool, "LEGION-209", claim.RoleTester, "step:3:a")
+	})
+
+	t.Run("the boot's resume of a suspended owner", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true})
+		seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
+		seedRunningPlan(t, pool, "LEGION-208", 1, 1, "implementer", "reviewer", "tester")
+		seedSuspendedClaim(t, pool, "LEGION-208", claim.RoleImplementer)
+		if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
+			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			t.Fatalf("apply the boot: %v", err)
+		}
+		assertStartAgent(t, pool, "LEGION-208", claim.RoleImplementer, "step:1:a")
+	})
+
+	t.Run("the silence repair", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		seedSilence(t, pool, aSilentTester())
+		seedRunningPlan(t, pool, silenceIssue, 1, 3, "implementer", "reviewer", "tester")
+		if err := applySilence(t, pool, testEngine(config.DesignGateRootIssues, nil), aSilenceOf(claim.RoleTester, 1)); err != nil {
+			t.Fatalf("apply the silence: %v", err)
+		}
+		assertStartAgent(t, pool, silenceIssue, claim.RoleTester, "step:3:a")
+	})
 }
 
-// An issue with no plan rows names no agent of a key: the worker of its first phase starts in its
-// role's own claim, which its row names, at entry 1, one above every row of the issue (R20).
-func TestARunWithNoPlanRowsNamesNoAgent(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	role := phase.RoleFor(issueAt(t, pool, root.Key))
-	row := storedPhaseRow(t, pool, root.Key, role)
-	if own := claim.Token(token(t, root.Key, role)); row.Claim != own || row.Entry != 1 || row.StepTask != "" {
-		t.Fatalf("the %s's row = claim %q, entry %d, step %q; want %s, 1 and no step", role, row.Claim, row.Entry, row.StepTask, own)
+// seedRunningPlan writes the plan key's owner gave for its run generation as seedStepsPlan does,
+// with its one task a running at place, so the issue reads the step at that place as its running
+// step; its open run names that step's worker, and standAsRows writes the issue's standing.
+func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place int, words ...string) {
+	t.Helper()
+	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
+	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
+		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}}
+	roles := plan.BuiltinRoles()
+	steps := make([]record.PlanStep, 0, len(words))
+	for i, word := range words {
+		role, agentKey, _ := strings.Cut(word, ":")
+		steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "a", Position: i + 1, Role: role,
+			AgentKey: agentKey, Type: roles[role].Type})
 	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+	})
+	role := claim.Role(steps[place-1].Role)
+	seedRunAt(t, pool, key, generation, record.StepPlace{Task: task.Task, Kind: record.PlaceStep, Place: place},
+		claim.Token(treeRoleToken(t, key, role)), record.RunEntry{}, stepClock, true)
+	standAsRows(t, pool, key)
 }
 
-// highestEntryOf is the highest entry among starts, 0 for none.
-func highestEntryOf(starts []record.SuperviseRequest) int64 {
-	var highest int64
-	for _, start := range starts {
-		highest = max(highest, start.Entry)
+// seedSuspendedClaim records role's claim of key suspended by the daemon, as the idle release or
+// a stop leaves it, so the boot's resume by rule starts it (startSuspendedOwner).
+func seedSuspendedClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) {
+	t.Helper()
+	project, err := claim.ProjectToken("LEGION")
+	if err != nil {
+		t.Fatal(err)
 	}
-	return highest
-}
-
-// Every entry a claim is handed is above every entry that claim was handed before, in every
-// version and generation, since each entry of an issue is one above the highest entry of every row
-// of the issue. Version 1 `implementer tester:k reviewer:k` runs key k's agent, named tester, on the
-// tester's and then the reviewer's step, so the claim `…-tester` is handed the reviewer's entry.
-// The owner stops the task and gives version 2 `implementer reviewer:j tester:k`: step 2 moves the
-// reviewer's row to key j's claim, and at step 3 the one row that names `…-tester` is the tester's,
-// below the entry that claim was handed last. Numbered over the claim's own rows, step 3's entry
-// was that same number, so the claim's queue took the task as given already, no sweep owed it, and
-// the tester's step was never sent.
-func TestAnEntryIsAboveEveryEntryItsClaimWasHandedAcrossVersions(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	apply := applyFacts(t, pool, engine)
-	root := stepRoot(t, pool, phase.Admitted)
-	key, gen := root.Key, root.Generation
-	keyed := claim.Token(token(t, key, claim.RoleTester))
-	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "tester:k", "reviewer:k"))))
-	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-	reviewer := storedPhaseRow(t, pool, key, claim.RoleReviewer)
-	if reviewer.Claim != keyed {
-		t.Fatalf("after version 1's step 3 the reviewer's row names %q, want key k's claim %s", reviewer.Claim, keyed)
+	token, err := claim.NewToken(project, key, role)
+	if err != nil {
+		t.Fatal(err)
 	}
-	handed := reviewer.Entry
-	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-	}
-	mustTake(t, "version 2", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget, checked twice.", "implementer", "reviewer:j", "tester:k"))))
-	move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
-
-	tester := storedPhaseRow(t, pool, key, claim.RoleTester)
-	if tester.Claim != keyed || tester.StepPlace != 3 {
-		t.Fatalf("after version 2's step 3 the tester's row names %q at place %d, want key k's claim %s at place 3", tester.Claim, tester.StepPlace, keyed)
-	}
-	all := superviseRowsOf(t, pool, key, "start")
-	last := all[len(all)-1]
-	if last.Role != claim.RoleTester || last.Entry != tester.Entry {
-		t.Fatalf("the last start is %+v, want the tester's step's start at the row's entry %d", last, tester.Entry)
-	}
-	if last.Entry <= handed {
-		t.Fatalf("key k's claim is handed entry %d at version 2's step 3, want above %d, the entry it was handed at version 1's step 3: its queue would take the task as given already", last.Entry, handed)
-	}
-	if highest := highestEntryOf(all[:len(all)-1]); last.Entry <= highest {
-		t.Fatalf("the tester's step's entry is %d, want above %d, every earlier entry of the issue", last.Entry, highest)
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
+		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
+		string(token), project, key, string(role)); err != nil {
+		t.Fatalf("seed the suspended %s of %s: %v", role, key, err)
 	}
 }

@@ -75,13 +75,14 @@ func TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime(t *testing.T) {
 			Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			LastDispatchSeq: catchUpHandout,
 			Awaiting:        &record.Awaiting{Ask: "ask-CAPTURE-1", AnsweredAt: &answered, AnsweredBy: record.AnsweredByAsk}}
-		if err := records.PutIssue(ctx, tx, held); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, held, phase.AwaitingPerson); err != nil {
 			return err
 		}
 		return records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-2", Tree: "CAPTURE-2", Project: "CAPTURE", Title: "root that never ran",
 			Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 	})
+	seedFixtureRank(t, pool, "CAPTURE", []string{"CAPTURE-1"}, []string{"CAPTURE-2"}, []string{"CAPTURE-1", "CAPTURE-2"})
 	if want := []string{"CAPTURE-1", "CAPTURE-2"}; !reflect.DeepEqual(waitingLine(t, pool), want) {
 		t.Fatalf("the line before the boot = %v, want %v: the answered root first, the root that never ran behind it",
 			waitingLine(t, pool), want)

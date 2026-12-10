@@ -162,10 +162,11 @@ func rolePushAuthorRows() []rolePushRow {
 				same:     map[string]rolePushIdentity{x.commit: one},
 			}
 		}},
-		// A role the deployment defines writes its own trailer, and LEGION_ROLE_IDENTITIES carries its
-		// identity beside Legion's (internal/daemon's specs.go): its commit, made under another role's
-		// App in the working copy the issue's roles share, is rewritten to its own identity
-		// (setAuthors, authorOrder).
+		// A role the deployment defines writes its own trailer (the git wrapper's gitTrailers and
+		// the jj overlay's isTrailerRole take any role of the grammar), and LEGION_ROLE_IDENTITIES
+		// carries its identity beside Legion's (internal/daemon's specs.go): its commit, made under
+		// another role's App in the working copy the issue's roles share, is rewritten to its own
+		// identity (setAuthors, claim.InRoleOrder).
 		{name: "a role of the deployment's trailer, another role's author", args: rolePushBookmark, setup: func(f *rolePushFixture) rolePushWant {
 			checker := rolePushIdentity{"legion-checker[bot]", "100000004+legion-checker[bot]@users.noreply.github.com"}
 			table := `{"checker":{"name":"legion-checker[bot]","email":"100000004+legion-checker[bot]@users.noreply.github.com"},` + rolePushTable[1:]

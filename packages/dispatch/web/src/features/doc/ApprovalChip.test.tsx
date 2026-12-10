@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -12,11 +13,12 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath, parseIssuePath } from "../refs/routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { ApprovalChip } from "./ApprovalChip";
+import { ApprovalChip, type ApprovalChipProps } from "./ApprovalChip";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -24,7 +26,11 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-function artifact(approval: ArtifactApproval | undefined): Artifact {
+/** An approval as a case writes it for `artifact`, which gives it `carries_version` null: the
+ *  latest review of no document these cases draw is a carry. */
+type UncarriedApproval = Omit<ArtifactApproval, "carries_version">;
+
+function artifact(approval: UncarriedApproval | undefined): Artifact {
   return {
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
@@ -38,17 +44,27 @@ function artifact(approval: ArtifactApproval | undefined): Artifact {
     session_id: null,
     slug: "design-notes",
     versions: [],
-    ...(approval === undefined ? {} : { approval }),
+    ...(approval === undefined ? {} : { approval: { ...approval, carries_version: null } }),
   };
 }
 
-function renderChip(target: Artifact, variant?: "header" | "list", onReviewed?: () => void) {
+function renderChip(
+  target: Artifact,
+  variant?: "header" | "list",
+  {
+    page = false,
+    ...options
+  }: Pick<ApprovalChipProps, "onReviewed"> & {
+    page?: boolean;
+  } = {}
+) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  const chip = <ApprovalChip artifact={target} variant={variant} {...options} />;
   return render(
     <QueryClientProvider client={queryClient}>
-      <ApprovalChip artifact={target} onReviewed={onReviewed} variant={variant} />
+      {page ? <NoTooltips>{chip}</NoTooltips> : chip}
     </QueryClientProvider>
   );
 }
@@ -74,7 +90,7 @@ test("renders nothing for a draft document in every variant", () => {
 });
 
 test("renders each approval state's label", () => {
-  const cases: Array<[ArtifactApproval, string]> = [
+  const cases: Array<[UncarriedApproval, string]> = [
     [{ latest_version: 3, state: "awaiting" }, "Awaiting approval"],
     [{ latest_version: 3, state: "approved", version: 3 }, "Approved v3"],
     [{ latest_version: 3, state: "changes_requested", version: 2 }, "Changes requested"],
@@ -147,6 +163,20 @@ test("the longest awaiting label is the chip's whole text, with no title standin
   }
 });
 
+test("the issue page names the latest version in a stale chip's label without a title", () => {
+  const view = renderChip(artifact({ latest_version: 4, state: "stale", version: 3 }), "list", {
+    page: true,
+  });
+  try {
+    const label = "Approved v3 · latest v4";
+    const chip = screen.getByRole("button", { name: label });
+    expect(chip.textContent).toBe(label);
+    expect(chip).not.toHaveAttribute("title");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the header hides Approve for a current approval but offers Request changes", () => {
   const view = renderChip(artifact({ latest_version: 3, state: "approved", version: 3 }), "header");
   try {
@@ -172,6 +202,7 @@ test("clicking Approve posts an approved review and refreshes the issue and inbo
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -193,6 +224,51 @@ test("clicking Approve posts an approved review and refreshes the issue and inbo
   } finally {
     createArtifactReview.mockRestore();
     view.unmount();
+  }
+});
+
+// While a review the reader sent is out, the controls that would send another are held
+// (`held-press.ts`), never `disabled`, on every surface: a `disabled` control drops the focus the
+// reader's press left on it to the page's body, and the Inbox's reading column then loses the
+// place it hands that focus on from. Approve keeps the focus and sends nothing more, and Request
+// changes is held beside it. In the Request changes dialog, the reason box, Cancel and the
+// dialog's own Request changes are held while the change request is out.
+test("while its review is out, Approve, Request changes and the change request dialog's controls are held, never disabled", async () => {
+  const user = userEvent.setup();
+  const written = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
+    () => written.promise
+  );
+  const approving = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  try {
+    const approve = screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement;
+    await pressHeld(user, approve, {
+      name: "Approve",
+      sent: () => createArtifactReview.mock.calls.length,
+    });
+    const requestChanges = screen.getByRole("button", { name: "Request changes" });
+    expect(heldNotDisabled(requestChanges as HTMLButtonElement, "Request changes")).toBe(true);
+  } finally {
+    approving.unmount();
+  }
+  const changing = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  try {
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+    const box = dialog.getByLabelText("Reason") as HTMLTextAreaElement;
+    await user.click(box);
+    await user.paste("Needs another pass");
+    await pressHeld(user, dialog.getByRole("button", { name: "Request changes" }), {
+      name: "the dialog's Request changes",
+      sent: () => createArtifactReview.mock.calls.length - 1,
+    });
+    expect(heldNotDisabled(box, "the reason box")).toBe(true);
+    const cancel = dialog.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    expect(heldNotDisabled(cancel, "Cancel")).toBe(true);
+  } finally {
+    written.reject(new Error("the connection dropped"));
+    createArtifactReview.mockRestore();
+    changing.unmount();
   }
 });
 
@@ -233,6 +309,7 @@ test("approving again after a stopped approval and a change request goes under i
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
@@ -318,6 +395,7 @@ test("Request changes requires a reason before it can submit, then posts it", as
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -332,11 +410,11 @@ test("Request changes requires a reason before it can submit, then posts it", as
     await user.click(screen.getByRole("button", { name: "Request changes" }));
     const dialog = screen.getByRole("dialog", { name: "Request changes" });
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
-    expect(submit.hasAttribute("disabled")).toBe(true);
+    expect(submit.getAttribute("aria-disabled")).toBe("true");
 
     await user.click(within(dialog).getByLabelText("Reason"));
     await user.paste("Needs another pass");
-    expect(submit).not.toHaveAttribute("disabled");
+    expect(submit).not.toHaveAttribute("aria-disabled");
 
     await user.click(submit);
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
@@ -348,6 +426,42 @@ test("Request changes requires a reason before it can submit, then posts it", as
       },
       keyedAttempt
     );
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+// An empty reason refuses the submit rather than greying it out: it stays in the tab order,
+// sends nothing, and the line under it - which is also its description - says what is missing.
+test("Request changes refused by an empty reason keeps focus, sends nothing and says why", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockResolvedValue({
+    actor: { id: "alice", kind: "user" },
+    artifact_id: "artifact-1",
+    ask_id: null,
+    carries_version: null,
+    content_sha256: null,
+    content_sha256_source: null,
+    created_at: "2026-09-11T00:00:00Z",
+    id: "review-1",
+    kind: "person",
+    reason: "Needs another pass",
+    state: "changes_requested",
+    version: 3,
+  });
+  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  try {
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    const submit = within(dialog).getByRole("button", { name: "Request changes" });
+    act(() => submit.focus());
+    await user.click(submit);
+
+    expect(createArtifactReview).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(submit);
+    const describedBy = submit.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(describedBy)?.textContent).toBe("Say what needs to change.");
   } finally {
     createArtifactReview.mockRestore();
     view.unmount();
@@ -590,6 +704,7 @@ test("a request for changes the server records takes the form refusal away", asy
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
@@ -722,6 +837,7 @@ test("clicking the chip opens a popover listing every review", async () => {
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-10T00:00:00Z",
@@ -735,6 +851,7 @@ test("clicking the chip opens a popover listing every review", async () => {
       actor: { id: "bob", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
@@ -774,6 +891,7 @@ test("a review the server records tells the host, once, that the document was re
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -784,8 +902,10 @@ test("a review the server records tells the host, once, that the document was re
     version: 3,
   });
   let reviewed = 0;
-  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header", () => {
-    reviewed += 1;
+  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header", {
+    onReviewed: () => {
+      reviewed += 1;
+    },
   });
   try {
     expect(reviewed).toBe(0);
@@ -880,6 +1000,7 @@ test("a change request refused on one document posts none of its reason on the d
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-2",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",

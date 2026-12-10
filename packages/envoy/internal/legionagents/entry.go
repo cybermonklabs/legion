@@ -4,13 +4,12 @@
 // the listener's PUT routes; Dispatch reads it through the GET routes (cmd/listener/api.go).
 //
 // Key layout. session.<session_id> holds the entry, and two index keys hold the same entry JSON:
-// issue.<ISSUE>.<session_id> and role.<role_token>.<session_id>, the role token being the claim
-// token of the session's agent, which names the agent and not the role its step is on.
-// project.<legion_project> is the daemon's answering record (Project, INFRA-204), which no agent
-// read reaches: every one is a session key or an issue or role token prefix. A write claims the
-// session key first, by compare-and-swap, and writes the index keys after it, so a session two
-// writes race for is listed under the winner's issue alone. Nothing is ever deleted, so a closed
-// issue's agents keep their entries and no read replays delete markers.
+// issue.<ISSUE>.<session_id> and role.<role_token>.<session_id>. project.<legion_project> is the
+// daemon's answering record (Project, INFRA-204), which no agent read reaches: every one is a
+// session key or an issue or role prefix. A write claims the session key first, by compare-and-swap,
+// and writes the index keys after it, so a session two writes race for is listed under the winner's
+// issue alone. Nothing is ever deleted, so a closed issue's agents keep their entries and no read
+// replays delete markers.
 package legionagents
 
 import (
@@ -27,13 +26,10 @@ import (
 )
 
 // Entry is one Legion session as the registry stores it, which the listener's wire package
-// declares (listenerwire.LegionAgentEntry). Its role is a role of an issue (legionclaim.IsRole: one
-// of Legion's six, a role the deployment defines or a role the issue's plan defines), the role of
-// the step its agent runs as
-// of the entry's latest write. Its role token is the claim token of that agent, which ends in the
-// agent's name: the role of its first step, or a numbered name such as `implementer-2` for a second
-// agent of one role. Readers ignore fields they do not know, so a later writer may add some, and an
-// entry an earlier writer stored with a field since dropped, such as the `released` of an
+// declares (listenerwire.LegionAgentEntry). Its role is one of legionclaim.Roles, a role the
+// deployment defines or a role the issue's plan defines: a name of legionclaim.RolePattern but
+// controller (Validate). Readers ignore fields they do not know, so a later writer may add some,
+// and an entry an earlier writer stored with a field since dropped, such as the `released` of an
 // idle-released claim, reads as the entry without it.
 type Entry = listenerwire.LegionAgentEntry
 
@@ -71,7 +67,7 @@ var (
 	issueKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
 )
 
-// ErrInvalid is a session id, issue key, claim token or entry the registry refuses. Each refusal
+// ErrInvalid is a session id, issue key, role token or entry the registry refuses. Each refusal
 // wraps it with the field and the rule it breaks.
 var ErrInvalid = errors.New("invalid legion agent")
 
@@ -88,18 +84,16 @@ var ErrMalformedRecord = errors.New("malformed legion agent registry record")
 // ErrTooMany is a batch of more than MaxBatch entries.
 var ErrTooMany = fmt.Errorf("a batch takes at most %d legion agents", MaxBatch)
 
-// ConflictError is a write that would move a recorded session to another issue or another claim:
-// a session belongs to one claim of one issue for good, so no index key is ever orphaned. Its role
-// is not held: an agent keeps its claim and its session across the roles of its steps, and a write
-// of the session on another role's step keeps every key where it was. Every write claims the
+// ConflictError is a write that would move a recorded session to another issue or role: a session
+// belongs to one issue and role for good, so no index key is ever orphaned. Every write claims the
 // session key before it writes an index key (Store.write), so the refusal holds against a
 // concurrent write and a write that ended partway alike.
 type ConflictError struct {
-	SessionID, Issue, RoleToken string
+	SessionID, Issue, Role string
 }
 
 func (e *ConflictError) Error() string {
-	return fmt.Sprintf("legion agent %s is recorded for %s as %s", e.SessionID, e.Issue, e.RoleToken)
+	return fmt.Sprintf("legion agent %s is recorded for %s %s", e.SessionID, e.Issue, e.Role)
 }
 
 // BatchError is the refusal of one entry of a batch, which refuses the whole batch.
@@ -159,22 +153,15 @@ func ValidateRoleToken(token string) error {
 		return invalid("role_token is %d bytes, past %d", len(token), limit)
 	}
 	if _, _, _, ok := legionclaim.CutClaimToken(token); !ok {
-		return invalid("role_token %q is not legion-<legion_project>-<issue>-<agent>", token)
+		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role>", token)
 	}
 	return nil
 }
 
-// RoleToken is the claim token of the agent named agent on issue under the Legion project token
-// project, legion-<legion_project>-<issue lower-cased>-<agent>: the role token every entry of that
-// agent's sessions carries. The agent's name is the role of its first step, or a numbered name such
-// as `implementer-2` for a second agent of one role.
-func RoleToken(project, issue, agent string) string {
-	return "legion-" + project + "-" + strings.ToLower(issue) + "-" + agent
-}
-
-// RoleTokenParts reads a role token, the claim token of an agent of an issue, back to the Legion
-// project token and the issue key RoleToken built it from (legionclaim.CutClaimToken). A token
-// ValidateRoleToken refuses reads as neither.
+// RoleTokenParts reads a role token back to the Legion project token and the issue key
+// legionclaim.RoleToken built it from: legion-<legion_project>-<issue lower-cased>-<role>
+// (legionclaim.CutClaimToken), the role one of Legion's six or a role the deployment or the
+// issue's plan defines. A token ValidateRoleToken refuses reads as neither.
 func RoleTokenParts(token string) (project, issue string) {
 	if ValidateRoleToken(token) != nil {
 		return "", ""
@@ -198,9 +185,8 @@ func Validate(entry Entry) error {
 	if !legionclaim.IsRole(entry.Role) {
 		return invalid("role %q is not one of %s or a role of the grammar %s but controller", entry.Role, strings.Join(legionclaim.Roles, ", "), legionclaim.RolePattern)
 	}
-	if project, issue, _, ok := legionclaim.CutClaimToken(entry.RoleToken); !ok || project != entry.LegionProject || issue != entry.Issue {
-		return invalid("role_token %q is not legion-<legion_project>-<issue>-<agent>, the claim token of an agent of %s under %s",
-			entry.RoleToken, entry.Issue, entry.LegionProject)
+	if want := legionclaim.RoleToken(entry.LegionProject, entry.Issue, entry.Role); entry.RoleToken != want {
+		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role>, %q", entry.RoleToken, want)
 	}
 	if len(entry.Title) > maxTitleBytes {
 		return invalid("title is %d bytes, past %d", len(entry.Title), maxTitleBytes)
@@ -219,12 +205,11 @@ func isUTCTimestamp(value string) bool {
 	return err == nil && strings.HasSuffix(value, "Z")
 }
 
-// sameSession reports whether stored and next name the same Legion project, issue and claim
-// token, the fields a session keeps for good. The role is not one of them: it is the role of the
-// step the session's agent runs, which changes as the agent's steps do.
+// sameSession reports whether stored and next name the same issue and role, the fields a session
+// keeps for good.
 func sameSession(stored, next Entry) bool {
 	return stored.LegionProject == next.LegionProject && stored.Issue == next.Issue &&
-		stored.RoleToken == next.RoleToken
+		stored.Role == next.Role && stored.RoleToken == next.RoleToken
 }
 
 // startedAt is the entry's start, the order a role token's sessions replace each other in. A stored
@@ -240,9 +225,9 @@ func oldestFirst(a, b Entry) int {
 	return cmp.Or(startedAt(a).Compare(startedAt(b)), cmp.Compare(a.RecordedAt, b.RecordedAt), cmp.Compare(a.SessionID, b.SessionID))
 }
 
-// succession derives each session's replacement among entries, every one of one role token, one
-// agent's claim: the next session to start replaced it, at that session's start. It returns them
-// newest first, the first being the claim's current session.
+// succession derives each session's replacement among entries, every one of one role token: the
+// next session to start replaced it, at that session's start. It returns them newest first, the
+// first being the role's current holder.
 func succession(entries []Entry) []Agent {
 	slices.SortFunc(entries, oldestFirst)
 	agents := make([]Agent, len(entries))
@@ -257,9 +242,9 @@ func succession(entries []Entry) []Agent {
 	return agents
 }
 
-// issueOrder lists an issue's agents by role, the role of each entry's latest write, the six in
-// the order of the default steps and then every other role by name, then by role token, then
-// newest first, each role token's replacements derived among its own sessions.
+// issueOrder lists an issue's agents by role, the six in the order of the default steps and then every other role
+// by name (legionclaim.CompareRoles), then by role token, then newest first, each role token's
+// replacements derived among its own sessions.
 func issueOrder(entries []Entry) []Agent {
 	byToken := map[string][]Entry{}
 	for _, entry := range entries {
@@ -269,17 +254,9 @@ func issueOrder(entries []Entry) []Agent {
 	for _, sessions := range byToken {
 		agents = append(agents, succession(sessions)...)
 	}
-	// rank is a role's place in legionclaim.Roles, and every role outside the six comes after them.
-	rank := func(role string) int {
-		if i := slices.Index(legionclaim.Roles, role); i >= 0 {
-			return i
-		}
-		return len(legionclaim.Roles)
-	}
 	slices.SortStableFunc(agents, func(a, b Agent) int {
 		return cmp.Or(
-			cmp.Compare(rank(a.Role), rank(b.Role)),
-			cmp.Compare(a.Role, b.Role),
+			legionclaim.CompareRoles(a.Role, b.Role),
 			cmp.Compare(a.RoleToken, b.RoleToken),
 			-oldestFirst(a.LegionAgentEntry, b.LegionAgentEntry),
 		)

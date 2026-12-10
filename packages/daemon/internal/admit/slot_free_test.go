@@ -22,6 +22,7 @@ import (
 // (TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead pins that), and with no
 // controller registered nobody is woken (the slot wakes' rule, controller_wake_test.go).
 func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
+	t.Parallel()
 	slotFree := func(issue string) []effect {
 		return []effect{{kind: record.OutboxKindControllerNotice, issue: issue, payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}}
 	}
@@ -66,12 +67,13 @@ func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 // controller learned of the free slot at the release that emptied it, and a wake on every fact
 // would be a wake on every Dispatch event of the project.
 func TestAFreeSlotWakesTheControllerOnlyAtTheReleaseThatLeftItFree(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	seedSlotted(t, pool, "LEGION-750", "A")
+	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
 
-	apply(t, pool, admission, "rename", intake.DispatchIssue{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "renamed", Rank: "A", HandedOver: handed}, engineStub{})
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-750", Index: 0, AdmittedAt: fixedNow}})
+	apply(t, pool, admission, "rename", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "renamed", Rank: "A", HandedOver: handed}, engineStub{})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-ACTIVE", Index: 0, AdmittedAt: fixedNow}})
 	assertControllerNotices(t, pool, nil)
 }
 
@@ -82,6 +84,11 @@ func assertControllerNotices(t *testing.T, pool *pgxpool.Pool, want []effect) {
 	var got []effect
 	for _, row := range effects(t, pool) {
 		if row.kind == record.OutboxKindControllerNotice {
+			// The tick's slots reading is TestTickNoticeCarriesTheSlotsLine's to hold.
+			if notice, isNotice := row.payload.(record.ControllerNotice); isNotice {
+				notice.Slots = nil
+				row.payload = notice
+			}
 			got = append(got, row)
 		}
 	}

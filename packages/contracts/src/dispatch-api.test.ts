@@ -8,6 +8,7 @@ import {
   type Anchor,
   type AnchorInput,
   type AnswerAskInput,
+  ArtifactApprovalSchema,
   type ArtifactBlock,
   ArtifactReviewEventPayloadSchema,
   type ArtifactText,
@@ -48,6 +49,8 @@ import {
   type IdempotencyLandedCode,
   IssueDeployedEventPayloadSchema,
   IssueEventPayloadSchema,
+  IssuePullRequestClosedEventPayloadSchema,
+  IssueSchema,
   type ItemBlocks,
   inboxThreadRow,
   type Message,
@@ -73,6 +76,8 @@ import {
   type TmuxPlace,
   type UserStateUpdatedEventPayload,
   type UserThreadStateUpdatedEventPayload,
+  WrittenArtifactReviewEventPayloadSchema,
+  WrittenIssueEventPayloadSchema,
 } from "./dispatch-api";
 
 test("review event validation preserves approved byte hashes and their provenance", () => {
@@ -90,6 +95,56 @@ test("review event validation preserves approved byte hashes and their provenanc
     artifact_id: "doc-1",
     version: 2,
   });
+});
+
+// A review's carries_version is the version of the person's approval that Dispatch carried to it,
+// however many carries stand between, null on every other review; the payload of a Dispatch
+// released before it holds no such key.
+test("a review's carries_version is a version or null, and a payload of an earlier Dispatch may lack it", () => {
+  const payload = {
+    artifact_id: "doc-1",
+    name: "spec.md",
+    version: 3,
+    actor: { kind: "user", id: "alice" },
+    reason: null,
+    ask_id: null,
+    kind: "person",
+  } as const;
+  for (const carries of [2, null]) {
+    expect(
+      WrittenArtifactReviewEventPayloadSchema.parse({ ...payload, carries_version: carries })
+        .carries_version
+    ).toBe(carries);
+    expect(
+      ArtifactReviewEventPayloadSchema.parse({ ...payload, carries_version: carries })
+        .carries_version
+    ).toBe(carries);
+    expect(
+      ArtifactApprovalSchema.parse({
+        state: "approved",
+        latest_version: 3,
+        version: 3,
+        carries_version: carries,
+      }).carries_version
+    ).toBe(carries);
+  }
+  expect(ArtifactReviewEventPayloadSchema.parse(payload)).not.toHaveProperty("carries_version");
+  expect(WrittenArtifactReviewEventPayloadSchema.parse(payload)).not.toHaveProperty(
+    "carries_version"
+  );
+  for (const carries of [1.5, "2"]) {
+    expect(
+      WrittenArtifactReviewEventPayloadSchema.safeParse({ ...payload, carries_version: carries })
+        .success
+    ).toBe(false);
+    expect(
+      ArtifactApprovalSchema.safeParse({
+        state: "approved",
+        latest_version: 3,
+        carries_version: carries,
+      }).success
+    ).toBe(false);
+  }
 });
 
 test("a project.access_changed payload names the project and the change, and no access list", () => {
@@ -110,12 +165,10 @@ test("a project.access_changed payload names the project and the change, and no 
 
 test("delivery modes are exactly the closed capability list", () => {
   expect([...DELIVERY_CAPABILITIES]).toEqual(["aside", "btw", "steer"]);
-  // The event payload's delivery mode admits every capability and nothing else.
   for (const mode of DELIVERY_CAPABILITIES) {
     expect(MessageDeliveryEventPayloadSchema.parse({ delivery: mode }).delivery).toBe(mode);
   }
   expect(MessageDeliveryEventPayloadSchema.safeParse({ delivery: "shout" }).success).toBe(false);
-  // A delivery mode is a capability and vice versa (compile-time).
   const asCapability: DeliveryCapability = "steer" satisfies MessageDeliveryMode;
   const asMode: MessageDeliveryMode = asCapability satisfies DeliveryCapability;
   expect(asMode).toBe("steer");
@@ -334,6 +387,120 @@ test("keeps what an issue write changed, its ancestors and its thread logins, an
   expect(IssueEventPayloadSchema.parse({ title: "Older event" })).toEqual({ title: "Older event" });
 });
 
+// An issue carries its due date, a day or null, on every read and every issue.* event of a
+// Dispatch that has the field, and a Dispatch older than due dates sends no member. IssueSchema
+// and WrittenIssueEventPayloadSchema refuse a member they do not declare, so each must take all
+// three. The bus's reading names the fields Dispatch's clients read from a frame and drops every
+// other, the due date among them, as it drops the repository: a frame with the member reads as
+// the same frame without it.
+test("an issue and an issue event parse with a due date, with null, and without the member", () => {
+  const issue = {
+    key: "ACME-2",
+    project: "ACME",
+    number: 2,
+    title: "Wire the importer",
+    status: "todo",
+    priority: 1,
+    rank: "0|hzzzzz:",
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    created_by: null,
+    created_at: "2026-11-30T00:00:00Z",
+    updated_at: "2026-11-30T00:00:00Z",
+    closed_at: null,
+    primary_artifact_id: "artifact-2",
+    last_seq: 3,
+  };
+  for (const [reading, fields, changed] of [
+    ["a due date", { due_date: "2026-12-03" }, ["due_date"]],
+    ["a cleared due date", { due_date: null }, ["due_date"]],
+    ["no member, as a Dispatch older than due dates sends it", {}, ["title"]],
+  ] as const) {
+    const body = { ...issue, ...fields };
+    expect<unknown>(IssueSchema.safeParse(body), `IssueSchema, ${reading}`).toEqual({
+      success: true,
+      data: body,
+    });
+    const payload = { ...body, changed };
+    expect<unknown>(
+      WrittenIssueEventPayloadSchema.safeParse(payload),
+      `WrittenIssueEventPayloadSchema, ${reading}`
+    ).toEqual({ success: true, data: payload });
+    const read = { title: issue.title, status: issue.status, priority: issue.priority, changed };
+    expect<unknown>(
+      IssueEventPayloadSchema.parse({ ...read, ...fields }),
+      `IssueEventPayloadSchema, ${reading}`
+    ).toEqual(read);
+  }
+});
+
+// The issue event of a marked status write (POST /api/v2/issues/{key}/status-writes) carries the
+// UUID its caller sent, `write_id`, and every other issue event, and every event of a Dispatch
+// older than the route, carries no member. WrittenIssueEventPayloadSchema refuses a member it
+// does not declare, so it must take both, and a write_id that is no UUID it refuses. The bus's
+// reading drops the member, as it drops the due date: a frame with it reads as the same frame
+// without it.
+test("an issue event parses with a write id and without the member", () => {
+  const issue = {
+    key: "ACME-3",
+    project: "ACME",
+    number: 3,
+    title: "Start the next change",
+    status: "todo",
+    priority: 1,
+    rank: "0|hzzzzz:",
+    labels: ["legion"],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    created_by: null,
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-07T00:00:00Z",
+    closed_at: null,
+    primary_artifact_id: "artifact-3",
+    last_seq: 9,
+    changed: ["status"],
+  };
+  for (const [reading, fields] of [
+    ["a marked status write's event", { write_id: "0b9c1e7a-55f4-4d2e-9a6b-3c2f1d0e8a71" }],
+    ["no member, as every other write's event and an older Dispatch's send it", {}],
+  ] as const) {
+    const payload = { ...issue, ...fields };
+    expect<unknown>(
+      WrittenIssueEventPayloadSchema.safeParse(payload),
+      `WrittenIssueEventPayloadSchema, ${reading}`
+    ).toEqual({ success: true, data: payload });
+    const read = {
+      title: issue.title,
+      status: issue.status,
+      priority: issue.priority,
+      changed: issue.changed,
+    };
+    expect<unknown>(
+      IssueEventPayloadSchema.parse({ ...read, ...fields }),
+      `IssueEventPayloadSchema, ${reading}`
+    ).toEqual(read);
+  }
+  expect(
+    WrittenIssueEventPayloadSchema.safeParse({ ...issue, write_id: "write-1" }).success,
+    "WrittenIssueEventPayloadSchema, a write_id that is no UUID"
+  ).toBe(false);
+});
+
 test("keeps the thread logins on comment, message and ask event payloads", () => {
   const thread_logins = ["alice@example.com", "bob@example.com"];
   expect(CommentEventPayloadSchema.parse({ id: "comment-1", thread_logins })).toMatchObject({
@@ -379,6 +546,45 @@ test("models the deployed event exactly as the delivery timeline writes it", () 
     IssueDeployedEventPayloadSchema.safeParse({ ...payload, completed_at: "yesterday" }).success
   ).toBe(false);
   expect(IssueDeployedEventPayloadSchema.safeParse({ ...payload, number: 0 }).success).toBe(false);
+});
+
+test("models the pull request close, its reason and its GitHub comment", () => {
+  const payload = {
+    repo: "acme/widgets",
+    number: 42,
+    url: "https://github.com/acme/widgets/pull/42",
+    rule: "done",
+    status: "done",
+    since: "2026-09-10T12:00:00Z",
+    comment_id: 123,
+    comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
+  } as const;
+  const event: DispatchEvent = {
+    actor: { id: "pull-request-close", kind: "system" },
+    created_at: "2026-09-11T00:00:00Z",
+    id: 91,
+    issue_key: "CORE-1",
+    notify: false,
+    payload,
+    seq: 4,
+    type: "issue.pull_request_closed",
+  };
+  expect(IssuePullRequestClosedEventPayloadSchema.parse(event.payload)).toEqual(payload);
+  for (const rule of ["backlog", "idle"] as const) {
+    expect(IssuePullRequestClosedEventPayloadSchema.parse({ ...payload, rule }).rule).toBe(rule);
+  }
+  for (const invalid of [
+    { rule: "stale" },
+    { since: "yesterday" },
+    { number: 4.2 },
+    { comment_id: 12.3 },
+    { comment_url: undefined },
+    { extra: true },
+  ]) {
+    expect(
+      IssuePullRequestClosedEventPayloadSchema.safeParse({ ...payload, ...invalid }).success
+    ).toBe(false);
+  }
 });
 
 test("models a handoff record and its event, which never carries the body", () => {
@@ -810,7 +1016,6 @@ test("models a snooze's state event and a document named in references_changed",
   ] satisfies ChangedReference[];
 
   expect(DispatchEventSchema.safeParse(event)).toMatchObject({ success: true });
-  // A reader that declares no references_changed still reads the comment around a document entry.
   expect(CommentEventPayloadSchema.parse({ id: "comment-1", references_changed })).toMatchObject({
     id: "comment-1",
   });
@@ -826,7 +1031,6 @@ test("a truncated write names the kinds it cut beside the targets of the others"
     references_changed_truncated: true,
     references_changed_truncated_kinds: ["artifact"],
   } satisfies ReferenceChangesPayload;
-  // A reader validating a comment's payload still sees which kinds were cut and what was named.
   expect(CommentEventPayloadSchema.parse({ id: "comment-1", ...changes })).toMatchObject(changes);
 });
 
@@ -1312,7 +1516,6 @@ test("a reply names the block it answers, and an event recorded before reads no 
     replyInput.in_reply_to_block,
   ]).toEqual(["b2", "b2", "b2", "b2"]);
 
-  // A quote of a post its author edited carries the edit; a quote of an unedited one, none.
   const block: ReplyBlock = {
     block_id: "b2",
     edited_at: "2026-09-10T00:00:00.5Z",
@@ -1374,7 +1577,6 @@ test("a reply names the block it answers, and an event recorded before reads no 
   expect(MessageEventPayloadSchema.parse(reply).reply_block).toEqual(directBlock);
   expect(MessageEventPayloadSchema.parse({ ...reply, reply_block: null }).reply_block).toBeNull();
 
-  // An event recorded before replies named blocks carries no reply_block at all.
   const before = { id: "comment-3", author: actor, body: "Older.", reply_to: "comment-1" };
   expect(CommentEventPayloadSchema.parse(before).reply_block).toBeUndefined();
   expect(
@@ -1550,6 +1752,8 @@ test("models a comment's and a direct message's blocks", () => {
       changed_at: "2026-10-28T00:00:00Z",
       parent: { kind: "issue", id: "CORE-1", ref: "dispatch://CORE-1" },
       parent_version: null,
+      state: "live",
+      visibility: "project",
     },
     revision: 2,
     indexed: true,
@@ -1579,13 +1783,14 @@ test("models a comment's and a direct message's blocks", () => {
       // A direct message belongs to no issue, so its node has no parent.
       parent: null,
       parent_version: null,
+      state: "live",
+      visibility: "project",
     },
     indexed: true,
     blocks: [
       { id: "b1", type: "paragraph", text: "Where?", from: 0, to: 6, embedding: "embedded" },
     ],
   };
-  // An item owed an index lists no block.
   const owed: ItemBlocks = { ...commentBlocks, indexed: false, blocks: [] };
 
   expect(commentBlocks.blocks?.[0]?.to).toBe(9);
@@ -1642,7 +1847,6 @@ test("a client's wait for a request already aborted rejects at once", async () =
  *  each client has its own error class, and `retryNoRoute` knows none of them. */
 class NoRouteAnswer extends Error {}
 
-/** A wait that returns at once, recording each wait it was asked for and the signal it was given. */
 function recordedWait(): {
   wait: Sleep;
   waits: number[];
@@ -1683,7 +1887,6 @@ test("a no-route answer is attempted again, and the next answer resolves the cal
 
   expect(answer).toBe("the page");
   expect(attempts).toBe(3);
-  // Waits of 1 s and 2 s, each jittered by a quarter either way, each given the caller's signal.
   expect(recorded.waits).toHaveLength(2);
   for (const [index, base] of [1_000, 2_000].entries()) {
     expect(recorded.waits[index]).toBeGreaterThanOrEqual(base * 0.75);
@@ -1726,7 +1929,6 @@ test("every attempt answered with no route throws what the caller builds", async
       { exhausted: () => rollingRelease, sleep: recorded.wait }
     )
   ).rejects.toBe(rollingRelease);
-  // One attempt more than the waits between them: waits of 1 s, 2 s and 4 s, each jittered.
   expect(attempts).toBe(NO_ROUTE_RETRY_DELAYS_MS.length + 1);
   expect([...NO_ROUTE_RETRY_DELAYS_MS]).toEqual([1_000, 2_000, 4_000]);
   expect(recorded.waits).toHaveLength(NO_ROUTE_RETRY_DELAYS_MS.length);
@@ -1751,7 +1953,6 @@ test("a request aborted during a wait rejects at once with the abort, and is not
       {
         exhausted: () => new Error("the attempts were not exhausted"),
         signal: controller.signal,
-        // The shared wait, with the caller's abort arriving once the wait has begun.
         sleep: (ms, signal) => {
           const waiting = sleep(ms, signal);
           controller.abort(reason);

@@ -21,16 +21,9 @@
 #        designed, the ALLOWANCE of a credited grant's account has a twin, code: IAM's findings are
 #        twins, and the steps a clean run passes are the checks the row lists.
 
-# --- (uj) to (ul), (uo), (ut) and (um): the broker's ServiceAccount named by its UID. Each row runs
-# in uid_world, where the run reads the broker's UID, unless it says otherwise, and holds its exit and
-# its whole set of FINDING and UNKNOWN lines. The test holds what they share with the rows of
-# test-rows-iam-4.sh (uid_N, uid_U, uid_U2, the steps' names, uid_bgk, uid_workload and the rest). ---
-# uid_lines_with MEMBER [TEXT]: the run's FINDING, UNKNOWN and ALLOWANCE lines that name MEMBER (and
-# hold TEXT).
 uid_lines_with() {
   awk -v m="$1" -v t="${2:-}" '/^(FINDING|UNKNOWN|ALLOWANCE) / && index($0, m) > 0 && (t == "" || index($0, t) > 0)' <<<"$output"
 }
-# uid_naming WHAT MEMBER LINE...: the run's lines that name MEMBER, of any kind, are exactly LINEs.
 uid_naming() {
   local what="$1" member="$2" got
   shift 2
@@ -83,7 +76,6 @@ if row uj; then
   passed "(uj) with the pool project's number unread, the broker's member by UID reads UNKNOWN naming it, and a member by another UID stays a finding"
 fi
 
-# --- (uk) Neither of the broker's members on its account. ---
 if row uk; then
   uid_world
   uid_workload
@@ -93,7 +85,6 @@ if row uk; then
   passed "(uk) neither of the broker's members on the broker's account reads UNKNOWN naming both"
 fi
 
-# --- (ul) A member by the broker's UID in another pool, the UID unread: it differs in what was read. ---
 if row ul; then
   uid_world
   : >"$world/clusters/operator-cluster/refuse-serviceaccount-read"
@@ -106,8 +97,6 @@ if row ul; then
   passed "(ul) a member by the broker's UID in another pool, the UID unread, is a finding on the broker, gsa and signing steps"
 fi
 
-# --- (uo) The UID is read on --cluster's cluster alone: another cluster of the pool holds the broker's
-# pair under another UID. ---
 if row uo; then
   uid_world
   uid_workload "$uid_N" "$uid_U"
@@ -144,8 +133,6 @@ uid_pool_row() {
     pool) member="$up" ;;
     project-number) member="$(uid_member "$broker_uid" example-pool.svc.id.goog "$number")" ;;
     project-pool) member="$uid_U" ;;
-    # The follow-* items: ci/runner (its UID planted), which legion/worker may create pods
-    # to become, named by UID on relay@'s account by the pool's number and by --project's.
     follow-pool) member="$(uid_member "$ci_uid" example-pool.svc.id.goog 333333333333)" ;;
     follow-project) member="$(uid_member "$ci_uid" example-pool.svc.id.goog "$number")" ;;
   esac
@@ -175,8 +162,6 @@ uid_pool_row() {
       uid_pass "$uid_broker_step" "$uid_pair_note $uid_np and, by its UID on cluster operator-cluster, as $up" "ci/runner's member by UID on relay@'s account ($1)"
       uid_naming "ci/runner's member by UID on relay@'s account ($1)" "$member" \
         "FINDING $member: iam.serviceAccounts.getAccessToken, iam.serviceAccounts.getOpenIdToken on $relay_res through roles/iam.workloadIdentityUser, granted at $relay_res"
-      # The follow's lines, which become ci/runner and so act as relay@: legion/worker's by the
-      # pool's number, none by --project's.
       become=""
       [ "$1" != follow-pool ] ||
         become="FINDING system:serviceaccount:legion:worker: create pods in ci, so it can become system:serviceaccount:ci:runner, which can act as $relay through Workload Identity"
@@ -218,8 +203,6 @@ uid_checks=(
   "gke:example-grade||container.namespaces.create, container.namespaces.update, | on $grade_res$uid_owner_tail"
   "rbac-account:$grade_ci||$uid_minter_perms| on $grade_ci_res$uid_owner_tail"
 )
-# uid_owner_lines WHAT PRINCIPAL [SKIP]: PRINCIPAL has a FINDING on each check uid_checks lists but
-# SKIP, found by the start and the end of its right.
 uid_owner_lines() {
   local entry name start end
   for entry in "${uid_checks[@]}"; do

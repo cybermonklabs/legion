@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "gates": {
+      "items": {
+        "$ref": "#/components/schemas/IssueDesignGateInput"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    }
+  },
+  "required": [
+    "gates"
+  ],
+  "type": "object"
+}

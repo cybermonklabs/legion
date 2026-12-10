@@ -118,7 +118,7 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 		closed.LingerUntil = &lingers
 		parent := root
 		for _, write := range []record.Issue{closed, issue(child, root, &parent, phase.Done, 3, "done", "V"), issue(readmitted, readmitted, nil, phase.Admitted, 8, "todo", "W")} {
-			if err := records.PutIssue(ctx, tx, write); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, write, write.Phase); err != nil {
 				return err
 			}
 		}

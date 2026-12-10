@@ -41,8 +41,8 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 		}{{phase.Accepting, "needs_review"}, {phase.Retro, "retro"}, {phase.Merging, "retro"}} {
 			t.Run(tc.name+", in "+string(at.phase), func(t *testing.T) {
 				pool := migratedPool(t)
-				seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: at.phase, Generation: 1, Status: at.status, Rank: "U"})
+				seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+					Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: at.phase, Generation: 1, Status: at.status, Rank: "U"}, at.phase)
 				// The pull request stands on the one below it in the stack, whose merge retargets it
 				// to main.
 				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
@@ -67,11 +67,9 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				if got := issuePhase(t, pool); got != at.phase {
 					t.Fatalf("after the rebase the issue is in %s, want it left in %s", got, at.phase)
 				}
-				if got := phaseCounts(t, pool, "LEGION-208", claim.RoleImplementer); got.Rounds != 0 || got.ConflictRounds != 0 || len(got.BackwardMoves) != 0 {
-					t.Fatalf("after the rebase the implementer's row counts %d rounds, %d conflict rounds and moves %v, want none", got.Rounds, got.ConflictRounds, got.BackwardMoves)
-				}
-				if got := phaseRowOf(t, pool, claim.RoleImplementer); got.Pass != 0 {
-					t.Fatalf("after the rebase the implementer's row counts %d passes, want none", got.Pass)
+				if got := returnCountsOf(t, pool, "LEGION-208"); got.Pass != 0 || got.Rounds != 0 || got.ConflictRounds != 0 || len(got.BackwardMoves) != 0 {
+					t.Fatalf("after the rebase the task counts %d passes, %d rounds, %d conflict rounds and moves %v, want none",
+						got.Pass, got.Rounds, got.ConflictRounds, got.BackwardMoves)
 				}
 				// The rebase and the read queue nothing at all: no message to a role or to the
 				// architect, no worker start, no write to Dispatch.
@@ -82,8 +80,8 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 					return
 				}
 				applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: "rebased"})
-				if got := issuePhase(t, pool); got != phase.Done {
-					t.Fatalf("after the merge at the rebased head the issue is in %s, want done", got)
+				if got := issuePhase(t, pool); got != phase.Verifying {
+					t.Fatalf("after the merge at the rebased head the issue is in %s, want verifying: its close waits for its checks", got)
 				}
 			})
 		}

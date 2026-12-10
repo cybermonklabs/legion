@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -34,7 +35,10 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 			issue.Generation, issue.Status, issue.Rank = 1, "in_progress", "U"
 			must(t, records.PutIssue(ctx, tx, issue))
 		}
-		// written is a row of issue and role with a value in every column.
+		// written is a row of issue and role with a value in every column. The entry columns of a
+		// phase worker's row hold what a release before this one raised there, which no write of this
+		// release writes (PutPhase writes them on the architect's row alone, a worker's entry being
+		// its run's), so the test writes them as that release did (legacyEntry).
 		written := func(issue string, role claim.Role) PhaseRow {
 			return PhaseRow{
 				Issue: issue, Role: role, Claim: claim.Token("legion-" + strings.ToLower(issue) + "-" + string(role)),
@@ -43,14 +47,23 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 				Summary: "the summary of " + issue, LastHandoff: "last-" + issue,
 				Decision:    &ReviewDecision{State: "approved", Body: "ship it", Head: "head-" + issue},
 				CompletedAt: at, Entry: 6, EntryTask: "the task of " + issue, EntryRaisedAt: at,
-				EntryAwaiting:  &Awaiting{Ask: "ask-" + issue, AnsweredBy: AnsweredByAsk, Since: EventMark{Seq: 4}},
-				EntryMovedBack: true, ReviewedHead: "reviewed-" + issue, StepTask: "task-" + issue, StepPlace: 2,
+				EntryAwaiting: &Awaiting{Ask: "ask-" + issue, AnsweredBy: AnsweredByAsk, Since: EventMark{Seq: 4}},
+				ReviewedHead:  "reviewed-" + issue, StepTask: "task-" + issue, StepPlace: 2,
 			}
 		}
-		// listed is row as AllPhases reads it: the columns the state route reads, the step's task
-		// among them, which with the claim names the worker on the role's step (WorkerClaim), and
-		// the step's place, which with the entry and the task picks a role's row now (PhaseRowOf),
-		// and the zero value in every other field.
+		// legacyEntry writes row's entry columns on its phases row as the release before this one
+		// wrote a worker's, with its move back and the phase it moved from.
+		legacyEntry := func(row PhaseRow) {
+			awaiting, err := json.Marshal(row.EntryAwaiting)
+			must(t, err)
+			_, err = tx.Exec(ctx, `update phases set entry = $5, entry_task = $6, entry_raised_at = $7, entry_awaiting = $8,
+				entry_moved_back = true, entry_from = 'testing' where issue = $1 and role = $2 and step_task = $3 and step_place = $4`,
+				row.Issue, string(row.Role), row.StepTask, row.StepPlace, row.Entry, row.EntryTask, row.EntryRaisedAt, awaiting)
+			must(t, err)
+		}
+		// listed is row as AllPhases reads it: the columns the state route reads, the step's task and
+		// place among them, which with the role's runs and the row's own entry pick a role's row now
+		// (RoleRowNow), and the zero value in every other field.
 		listed := func(row PhaseRow) PhaseRow {
 			return PhaseRow{
 				Issue: row.Issue, Role: row.Role, Claim: row.Claim, HandoffCommit: row.HandoffCommit, Pass: row.Pass,
@@ -65,6 +78,7 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 		}
 		for _, row := range rows {
 			must(t, records.PutPhase(ctx, tx, row))
+			legacyEntry(row)
 		}
 
 		for _, tc := range []struct {

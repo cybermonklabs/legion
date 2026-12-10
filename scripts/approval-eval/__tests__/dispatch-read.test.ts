@@ -29,10 +29,8 @@ const REPLIES: CommentReply[] = [
   },
 ];
 
-/** Each request the fake served: its path as sent and its authorization header. */
 const seen: { path: string; authorization: string | null }[] = [];
 
-/** The fake Dispatch while it runs: what the teardown stops, unset when the setup failed first. */
 let server: { stop(closeActiveConnections?: boolean): void | Promise<void> } | undefined;
 let directory: string | undefined;
 const before = {

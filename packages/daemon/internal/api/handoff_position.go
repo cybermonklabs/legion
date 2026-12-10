@@ -3,95 +3,150 @@ package api
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // completionPosition is where issue key stands as the completion route reads it, in one repeatable-read
 // snapshot: the issue record, its tree's generation (the root's) and whether the tree lingers, the
-// task the issue runs (record.StoredPlan.Task; "" for an issue with no plan rows at its
+// task of its plan whose step completes (completingTask; "" for an issue with no plan rows at its
 // generation, which walks today's line), its pass — that task's count of returns to an earlier
 // step, which an issue with no plan rows keeps on its implementer's phases row
 // (record.ImplementerCounts), which tells each implementing, testing, and reviewing pass from the
-// last — the place the task stands at and its steps, the issue's phases rows, its pull request
-// record, nil while none is recorded — the completion route judges the head a completion names
-// against it, and the owed route reads it in merging, where a merged pull request is what finishes
-// the phase (record.MergedInMerging), and for the merge forward that holds the asking role
-// (record.MergeForwardHolds) — its production check, nil while none was ever opened, and the record
-// of its newest run that holds a retro Legion opened after the issue's close
-// (record.RunRetro.AfterClose), open or ended, nil while no close opened one. The row a completion
-// is held to is read from these once the entry its claim serves is known (run), and the row the
-// owed route reads is the asking role's row where the task stands (roleRow), as is the
-// implementer's row whose handoff record (record.PhaseRow.LastHandoff), the one it last named for a
-// file-backed phase, the completion route compares a report with.
+// last — the place the task stands at (record.PlanTask.Place) and the task's steps, the issue's
+// phases rows, its pull request record, nil while none is recorded — the completion route judges
+// the head a completion names against it, and the owed route reads it in merging, where a merged
+// pull request is what finishes the phase (record.MergedInMerging), and for the merge forward that
+// holds the asking role (record.MergeForwardHolds) — the issue's open runs where that merge forward
+// is owed, which name the worker it holds (record.MergeForwardWorker), the issue's entry runs, whose
+// starts raised the entry each role stands on (record.Store.EntryRuns), the production check at the
+// requested opening, nil if no opening is requested or none is recorded there, and, where an
+// opening is requested or the issue is done, the newest open check, which only a refusal's text
+// reads (checkReport, doneNotServed). The snapshot also holds the newest run with a retro opened
+// after the issue's close (record.RunRetro.AfterClose), open or ended, nil if none. Each route
+// reads a role's row where the task stands from these (roleRow), and the run of the role's entry
+// there (roleEntry), and holds the asking claim to stepClaim as the completion route holds a
+// completion to it (workflow's HANDOFF_NOT_THE_STEPS_WORKER): stepClaim is the claim of the agent
+// that works the role's step while the role's row where the task stands runs a step of the plan
+// (stepWorker), "" for a row that runs no step.
+//
+// Of a plan of any count of tasks, one among them, the position is the completing task's: task is
+// its id, the pass is that task's, its place, its steps and whether it merges are that task's, the
+// pull request is the row on the completing run's branch, or its task's before a run starts,
+// which for the one task of a plan of one is the issue's merge pull request, and branch its branch
+// (record.PlanTask.BranchOf), and taskState its state. phase and hold are where the completing
+// task stands alone (record.StandingOfTask), whatever the plan's count of tasks; of an issue with
+// no plan rows, and of a completion of no task of the plan (noStep), the issue's own phase and hold
+// as its record holds them, as before tasks. issue is the issue's own record whatever its plan,
+// which carries no task's standing: a refusal about the issue reads it (the done issue's,
+// CHECK_LOOK_NOT_SERVED), and every reading of where the completion stands reads phase and hold.
+// noStep says the completion is of no task of the plan, and of no phase of it. Of an issue with no
+// plan rows, task and taskState are "", branch the issue's own and the pull request the issue's
+// own row, as before tasks.
+//
+// completion is the phase of the run the claim completing runs, or last ran, at the issue's
+// generation (record.Store.RunPhase), and ran whether that claim runs or ran one there at all: the
+// phase a completion is of (answerCompletion).
 type completionPosition struct {
-	issue          *record.Issue
-	treeGeneration uint64
-	lingers        bool
-	task           string
-	pass           int
-	at             record.TaskPlace
-	steps          []record.PlanStep
-	rows           []record.PhaseRow
-	pullRequest    *record.PullRequest
-	check          *record.ProductionCheck
-	retro          *record.RunRetro
+	issue           *record.Issue
+	phase           phase.Phase
+	hold            *record.Hold
+	completion      phase.Phase
+	ran             bool
+	taskState       record.TaskState
+	treeGeneration  uint64
+	lingers         bool
+	task            string
+	noStep          bool
+	branch          string
+	pass            int
+	at              record.TaskPlace
+	steps           []record.PlanStep
+	merges          bool
+	rows            []record.PhaseRow
+	pullRequest     *record.PullRequest
+	runs            []record.Run
+	entries         []record.Run
+	check           *record.ProductionCheck
+	newestOpenCheck *record.ProductionCheck
+	stepClaim       claim.Token
+	retro           *record.RunRetro
 }
 
-// roleRow is role's row where the task stands (record.PhaseRowAt): the row of the step role works
-// there, since a role that stands at two steps of a task has a row for each, and the role's one row
-// for an issue with no plan rows. The owed route reads from it the phase entry the role's current
-// phase is on (record.PhaseRow.Entry, 0 on a row no start has stamped), whether the row records its
-// completion of that phase (record.PhaseRow.Completed) and the claim it names while it runs a step
-// of the plan (record.PhaseRow.Claim, set with StepTask), the row the completion route holds a
-// completion of a role that works the issue's phase to (run).
+// roleRow is role's row where the task stands (record.PhaseRowAt, on the task's place, its steps
+// and the phase the completing task stands in, by the rule of record.RoleRowAt). The routes read
+// from it whether the row records its completion of that phase (record.PhaseRow.Completed, which
+// the owed route reads and the completion route does not), and, of the implementer's row, the
+// handoff record it last named for a file-backed phase (record.PhaseRow.LastHandoff). p holds an
+// issue.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
-	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps)
+	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, p.standsAt())
 }
 
-// completingRun is the run a completion of a role is of, read from its position: that run's row
-// (record.CompletionRow), whose entry, move-back mark and claim the entry fence reads
-// (intake.EntryFence), the highest entry another row of that role holds, another step's or the
-// implementer's retro row (record.OtherStepsEntry), the claim of the run the served entry is of
-// (record.ServedClaim, served), and the place of its step where the task names the role at two
-// places (0 otherwise), which the completion's key names.
-type completingRun struct {
-	row             record.PhaseRow
-	otherStepsEntry int64
-	served          claim.Token
-	place           int
+// standsAt is the phase the completing task stands at as the rules of a role's row and run read it
+// (record.StandsAtOf over phase and hold).
+func (p completionPosition) standsAt() phase.Phase {
+	return record.StandsAtOf(p.phase, p.hold)
 }
 
-// run is the run role's completion serving entry is of (record.CompletionRow), as the workflow
-// reads it: where role works the place the task stands at (works), its row there, so a role that
-// stands at two steps is held to the entry of the step it works and a turn of its other step is
-// told apart; otherwise the row of the entry it serves, so a late report of either of its steps is
-// held to that step's run and keyed by that step's place.
-func (p completionPosition) run(role claim.Role, entry int64, works bool) completingRun {
-	row := record.CompletionRow(p.rows, role, entry, works, p.task, p.at, p.steps)
-	run := completingRun{row: row, otherStepsEntry: record.OtherStepsEntry(p.rows, row), served: record.ServedClaim(p.rows, role, entry)}
-	if record.StandsTwice(role, p.steps) {
-		run.place = record.RunPlace(row, p.task, p.at, p.steps)
+// runPlace is the place of role's run where the task stands (record.RunPlaceAt, by the rule of
+// roleRow), and whether the task gives role one.
+func (p completionPosition) runPlace(role claim.Role) (record.StepPlace, bool) {
+	return record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, p.standsAt())
+}
+
+// roleEntry is the run whose start raised the entry role stands on where the task stands: the run
+// of the place of role's row there (runPlace), among the issue's entry runs (record.EntryRunAt),
+// and for an issue with no plan rows and a role the task gives no place the role's run of its
+// highest entry. The routes read from it the phase entry the role's current phase is on
+// (record.RunEntry.Entry, 0 for a role that stands on none) and whether the
+// start that raised it moved the issue back (record.RunEntry.MovedBack). A phase worker's entry is
+// its run's, as the workflow reads it (entryRunIn). The architect runs no step, and its entry is
+// its own phases row's (record.ArchitectRow), as the workflow's raise writes it. p holds an issue.
+func (p completionPosition) roleEntry(role claim.Role) record.Run {
+	if role == claim.RoleArchitect {
+		architect := record.ArchitectRow(p.rows)
+		return record.Run{Role: role, Entry: record.RunEntry{Entry: architect.Entry, Task: architect.EntryTask}}
 	}
-	return run
+	place, placed := p.runPlace(role)
+	return record.EntryRunAt(p.entries, p.issue.Key, p.issue.Generation, role, place, placed)
 }
 
-// handoffPosition reads key's position (completionPosition) for the completing role or the role
-// asking what it owes; an issue the workflow does not record is a position with no issue and no
-// error. The pull request is its row alone (record.Store.PullRequestRow): each route reads its head
-// and its state and writes nothing of it.
-func (s *server) handoffPosition(ctx context.Context, key string) (completionPosition, error) {
+// stepWorker is the claim of the agent that works role's step where the task stands, in project:
+// the claim of the run whose start raised the entry role stands on there (roleEntry), where it is
+// of the issue's generation and names a claim of project (record.Run.ClaimOf), as the workflow's
+// fence reads it (entryWorker); and for a step no run of which has started at this generation,
+// the claim its start will run it on (record.StepRunClaim), at role's own place there (runPlace).
+// An earlier generation's entry supplies the number to raise, not the claim. So a step's worker is
+// the same claim before its run starts and after. p holds an issue.
+func (p completionPosition) stepWorker(project string, role claim.Role) (claim.Token, error) {
+	return record.EntryWorker(project, p.issue.Key, p.issue.Generation, role, p.roleEntry(role), func() (record.PlanStep, bool) {
+		if place, placed := p.runPlace(role); placed {
+			return record.StepOfPlace(p.steps, place.TaskPlace())
+		}
+		return record.PlanStep{}, false
+	})
+}
+
+// handoffPosition reads key's position (completionPosition) for the claim completing, the claim of
+// role that completes or that asks what it owes, and, where one is named, the production check
+// opened at checkOpenedAt; an issue the workflow does not record is a position with no issue and
+// no error. The pull request is the completing run's row, else the task's, else the issue's merge
+// row: each route reads its head and state and writes nothing of it.
+func (s *server) handoffPosition(ctx context.Context, key string, role claim.Role, completing claim.Token, checkOpenedAt *time.Time) (completionPosition, error) {
 	var position completionPosition
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := s.records.Issue(ctx, tx, key)
 		if err != nil || issue == nil {
 			return err
 		}
-		root, err := s.treeRootOf(ctx, tx, *issue)
+		root, err := s.treeRoot(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
@@ -99,54 +154,118 @@ func (s *server) handoffPosition(ctx context.Context, key string) (completionPos
 		if err != nil {
 			return err
 		}
+		entries, err := s.records.EntryRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
 		stored, err := s.records.Plan(ctx, tx, key, issue.Generation)
 		if err != nil {
 			return err
 		}
-		var task string
-		var at record.TaskPlace
-		var steps []record.PlanStep
+		// The run the completing claim runs, or last ran, at the issue's generation: the task a
+		// completion of a plan is of (completingTask) and the phase it completes.
+		completingRun, ran, err := s.records.RunOfClaim(ctx, tx, key, issue.Generation, completing)
+		if err != nil {
+			return err
+		}
+		pos := completionPosition{issue: issue, phase: issue.Phase, hold: issue.Hold, treeGeneration: root.TreeRun(), lingers: root.Lingers(),
+			branch: claim.IssueBranch(key), rows: rows, entries: entries}
 		counts := record.ImplementerCounts(rows)
+		var task record.PlanTask
 		if stored != nil {
-			running, err := stored.Task()
+			var ok bool
+			if task, ok = completingTask(stored, completingRun, ran); !ok {
+				pos.noStep = true
+			} else {
+				merging, merges := stored.MergingTask()
+				pos.task, pos.taskState, pos.branch, counts = task.Task, task.State, task.BranchOf(key), task.Counts
+				pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], merges && task.Task == merging
+				// A completion is keyed and judged where its task stands, whatever the plan's
+				// count of tasks, by the rule the workflow reads its task's standing with
+				// (workflow's TaskScope.standing, over record.StandingOfTask), on the line that
+				// task walks, read from the plan as the workflow reads it (walkOfTask): a task
+				// whose agent runs no step, a late report, a step that waits or a stopped task
+				// among them, stands where its own place puts it. The merger's owed completion in
+				// verifying reaches the workflow rather than being refused as a finished task's,
+				// by the case of record.StandingOfTask that holds it.
+				pos.phase, pos.hold = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], pos.merges))
+			}
+		}
+		pos.pass = counts.Pass
+		if !pos.noStep {
+			// The phase of the run the completing claim runs or last ran, read in this snapshot
+			// beside where its task stands: the phase its completion is of.
+			pos.completion, pos.ran = completingRun.Phase()
+			switch {
+			case completingRun.Ref.Kind() != "":
+				pos.pullRequest, err = s.records.PullRequestRowOfRun(ctx, tx, completingRun.Ref)
+			case task.ID.String() != "":
+				pos.pullRequest, err = s.records.PullRequestRowOfTask(ctx, tx, task.ID)
+			default:
+				pos.pullRequest, err = s.records.MergePullRequestRow(ctx, tx, key)
+			}
 			if err != nil {
 				return err
 			}
-			task, counts, at, steps = running.Task, running.Counts, running.Place, stored.Steps[running.Task]
+			if pr := pos.pullRequest; pr != nil {
+				// Read the open runs only when a merge forward needs its worker.
+				if _, owed := record.OwedMergeForward(*pr, *issue, pos.standsAt()); owed {
+					if pos.runs, err = s.records.OpenRuns(ctx, tx, []string{key}); err != nil {
+						return err
+					}
+				}
+			}
 		}
-		pr, err := s.records.PullRequestRow(ctx, tx, key)
-		if err != nil {
+		if checkOpenedAt != nil {
+			if pos.check, err = s.records.ProductionCheckAt(ctx, tx, key, *checkOpenedAt); err != nil {
+				return err
+			}
+		}
+		if checkOpenedAt != nil || issue.Phase == phase.Done {
+			if pos.newestOpenCheck, err = s.records.NewestOpenProductionCheck(ctx, tx, key); err != nil {
+				return err
+			}
+		}
+		if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
 			return err
 		}
-		check, err := s.records.ProductionCheck(ctx, tx, key)
-		if err != nil {
-			return err
+		if pos.roleRow(role).StepTask != "" {
+			if pos.stepClaim, err = pos.stepWorker(s.project, role); err != nil {
+				return err
+			}
 		}
-		retro, err := s.records.NewestRetroAfterClose(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		position = completionPosition{issue: issue, treeGeneration: root.Generation, lingers: root.Lingers(), task: task, pass: counts.Pass, at: at, steps: steps,
-			rows: rows, pullRequest: pr, check: check, retro: retro}
+		position = pos
 		return nil
 	})
 	return position, err
 }
 
-// treeRootOf is the root of issue's tree as tx reads it: issue itself where it is its tree's root,
-// else the recorded root, an error where none is recorded. Every key that names a tree's
-// generation reads the root this way: a worker's completion's (handoffPosition) and the owner's
-// report's (readOwnerPlace).
-func (s *server) treeRootOf(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Issue, error) {
+// treeRoot is the root of issue's tree as the record holds it in tx: issue itself for a root, and
+// an error where the root of a member is not recorded.
+func (s *server) treeRoot(ctx context.Context, tx pgx.Tx, issue *record.Issue) (*record.Issue, error) {
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return issue, nil
 	}
 	root, err := s.records.Issue(ctx, tx, issue.Tree)
 	if err != nil {
-		return record.Issue{}, err
+		return nil, err
 	}
 	if root == nil {
-		return record.Issue{}, fmt.Errorf("the tree root %s of %s is not recorded", issue.Tree, issue.Key)
+		return nil, fmt.Errorf("the tree root %s of %s is not recorded", issue.Tree, issue.Key)
 	}
-	return *root, nil
+	return root, nil
+}
+
+// completingTask is the task of stored whose step a completion is of. Where ran is true, it is the
+// task of run, the run the caller read for the completing claim (record.Store.RunOfClaim): that
+// claim's open run, else its latest run at the generation, which a completion reports that arrives
+// after its run ended or its task was stopped. Where ran is false, it is the task that merges
+// (record.StoredPlan.MergingTask). ok is false where that task is not a task of stored: the
+// completion is of no step of the plan.
+func completingTask(stored *record.StoredPlan, run record.Run, ran bool) (record.PlanTask, bool) {
+	id := run.Ref.Task().String()
+	if !ran {
+		id, _ = stored.MergingTask()
+	}
+	return stored.TaskOf(id)
 }

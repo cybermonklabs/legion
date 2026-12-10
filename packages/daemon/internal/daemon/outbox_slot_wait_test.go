@@ -1,22 +1,31 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
+
+// agentClaimToken is the claim token of agent on issue of the rig's project, legion.
+func agentClaimToken(t *testing.T, issue string, agent claim.Agent) claim.Token {
+	t.Helper()
+	token, err := claim.AgentToken("legion", issue, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
 
 // The start of a second agent of one role, `…-implementer-2` on step 3 of `implementer reviewer
 // implementer`, waits on its row where the issue's pod lacks the slot of that agent's name, though
@@ -70,71 +79,59 @@ func TestAStartOfAnAgentWhosePodLacksItsSlotWaits(t *testing.T) {
 	})
 }
 
-// seedSlotWaitPlan records the plan of issue at its generation, one task a whose steps are
-// implementer and reviewer, and a third implementer's step named implementer-2 where second.
-func seedSlotWaitPlan(t *testing.T, runner *outbox, issue record.Issue, second bool) {
-	t.Helper()
-	ctx := context.Background()
-	if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
-			GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
-		task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build it.", State: record.TaskWaiting}
-		steps := []record.PlanStep{
-			{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
-			{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
-		}
-		if second {
-			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: 3, Role: "implementer",
-				Type: "implementation", Agent: "implementer-2"})
-		}
-		return runner.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
-	}); err != nil {
-		t.Fatalf("seed the plan of %s: %v", issue.Key, err)
-	}
-}
-
-// A start that carries no task — re-admission's walk starts each stored claim this way — of a
-// claim whose agent the plan in force names at no step, `…-implementer-2` after a later version
-// dropped that agent, finishes without acting where the issue's pod lacks that agent's slot:
-// a pod drifts on its slots toward the agents of the plan in force alone, so no update round
-// opens for that slot, and the start would wait on its row until the idle release. It makes no
-// claim and asks the runtime nothing. The controls: where the plan in force names implementer-2
-// the pod drifts toward its slot and the start waits for that round, and a start that carries a
-// task, a step's work, waits whatever the plan names. The fault: the start of an agent the plan
-// no longer names waited for a round that never opens.
-func TestAStartWithNoTaskOfAnAgentThePlanNoLongerNamesFinishesWithoutAWait(t *testing.T) {
+// A supervise row that names a claim of the row's own issue but of another project than the
+// daemon's is refused by the executor before it looks up a machine or admits a claim: the record's
+// decode cannot know the daemon's project, so it passes such a claim, and supervise's one read of
+// the claim (claim.ResolveSlot) checks it against the daemon's own and refuses it
+// before any path acts. The fault is one per case: a start would make a claim under the daemon's
+// project with the foreign token; a left-tree suspend would read a machine in stopInLeftTree; and a
+// tree_close of the issue's own lingering tree would let reservedTreeClose reserve the tree's
+// cleanup, where supervise reads the claim before reservedTreeClose reserves it.
+func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		second bool
-		task   string
-		waits  bool
+		row    record.SuperviseRequest
+		linger bool
 	}{
-		{name: "an agent the plan in force no longer names"},
-		{name: "control: an agent the plan in force names", second: true, waits: true},
-		{name: "control: a start that carries a task", task: "Build it.", waits: true},
+		{name: "a start", row: record.SuperviseRequest{Op: "start", Role: claim.RoleImplementer, Task: "Build it."}},
+		{name: "a left-tree suspend", row: record.SuperviseRequest{Op: "suspend", Role: claim.RoleImplementer, Tree: "LEGION-777", Reason: "left tree"}},
+		{name: "a tree_close of its own lingering tree", row: record.SuperviseRequest{Op: "tree_close", Role: claim.RoleImplementer, Linger: 1}, linger: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runner, sup, rt, issue := podWaitRunner(t, map[claim.Role]string{"implementer-2": "pod-1"})
-			second := agentClaimToken(t, issue.Key, "implementer-2")
-			seedSlotWaitPlan(t, runner, issue, tc.second)
-			row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Claim: second,
-				Task: tc.task, Generation: issue.Generation}, time.Now())
-			row.ID = 99
-
-			err := runner.execute(context.Background(), row)
-			if tc.waits {
-				if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-					t.Fatalf("the start of %s = %v, want a wait for its pod's update round", second, err)
+			t.Parallel()
+			runner, sup, rt, issue := podWaitRunner(t, nil)
+			foreign, err := claim.AgentToken("other", issue.Key, "implementer-2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.linger {
+				lingered := issue
+				until := time.Now().Add(-time.Minute)
+				lingered.Phase, lingered.Status, lingered.LingerUntil = phase.Done, "done", &until
+				putOutboxIssue(t, runner.pool, runner.records, lingered)
+			}
+			req := tc.row
+			req.Claim, req.Generation, req.Tree = foreign, issue.Generation, cmp.Or(tc.row.Tree, issue.Tree)
+			row := mustOutboxRow(t, issue.Key, req, time.Now())
+			row.ID = 96
+			if err := runner.execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "not of the daemon's project") {
+				t.Errorf("%s naming %s = %v, want it refused as a claim of another project", tc.name, foreign, err)
+			}
+			if _, found := sup.Machine(foreign); found {
+				t.Errorf("%s made the claim %s, want none", tc.name, foreign)
+			}
+			if spawns, suspends := rt.CallsOf("Spawn"), rt.CallsOf("Suspend"); len(spawns) > 0 || len(suspends) > 0 {
+				t.Errorf("the runtime was asked %d spawns and %d suspends, want none", len(spawns), len(suspends))
+			}
+			if tc.linger {
+				var started bool
+				if err := runner.pool.QueryRow(context.Background(), `select cleanup_started from tree_lifecycles where project = 'legion' and tree = $1`, issue.Key).Scan(&started); err != nil {
+					t.Fatalf("read the tree lifecycle of %s: %v", issue.Key, err)
 				}
-			} else if err != nil {
-				t.Fatalf("the start of %s = %v, want it finished without acting", second, err)
-			}
-			if _, found := sup.Machine(second); found {
-				t.Errorf("the start made the claim %s, want none", second)
-			}
-			if calls := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")); calls > 0 {
-				t.Errorf("the runtime was asked %d launches, want none", calls)
+				if started {
+					t.Errorf("the refused tree_close reserved the tree's cleanup, want none: supervise reads the claim before reservedTreeClose reserves it")
+				}
 			}
 		})
 	}

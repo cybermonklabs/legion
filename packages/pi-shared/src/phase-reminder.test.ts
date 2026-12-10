@@ -12,6 +12,7 @@ import type { ClaimCapability } from "./legion-phase-ops";
 import {
   createPhaseReminder,
   type EnvoyPublish,
+  ompReminderSender,
   ownerWorksItsPlace,
   type PhaseReminder,
 } from "./phase-reminder";
@@ -258,6 +259,40 @@ test("a claim the daemon says owes work is reminded of the work the daemon named
   expect(sent).toEqual([reminderText("Still here.", WORK)]);
 });
 
+test("a dropped continuation is uncounted and delivered once by the next reminder timer", async () => {
+  const now = Date.UTC(2026, 10, 30, 12);
+  const { reminder, timers, sent, entries } = rig({ now: () => now });
+  const text = '<invoke name="read">';
+  const continuation = await reminder.settle(said(text));
+  expect(continuation).toBe(reminderText(text, WORK));
+  expect(continuation).toContain("written as text");
+  expect(entries.map((entry) => entry.count)).toEqual([0, 1]);
+  expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
+
+  expect(reminder.continuationDropped()).toBe(true);
+  expect(entries.map((entry) => entry.count)).toEqual([0, 1, 0]);
+  const delay = DEFAULT_STALL_LIMITS.reminderMs;
+  expect(reminder.phaseWake()).toEqual({ nextReminderAt: new Date(now + delay).toISOString() });
+
+  expect(reminder.continuationDropped()).toBe(false);
+  expect(timers.map((timer) => timer.delayMs)).toEqual([delay]);
+  await fireLast(timers);
+  expect(sent).toEqual([reminderText(text, WORK)]);
+  expect(entries.at(-1)?.count).toBe(1);
+});
+
+test("a continuation is not dropped once its turn starts", async () => {
+  const { reminder, timers, entries } = rig({});
+  expect(await reminder.settle(said("Pushed."))).toBe(reminderText("Pushed.", WORK));
+
+  reminder.turnStarted();
+
+  expect(reminder.continuationDropped()).toBe(false);
+  expect(entries.at(-1)?.count).toBe(1);
+  expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
+  expect(timers).toEqual([]);
+});
+
 test("a claim the daemon says owes nothing is reminded of nothing, at the continuation or a timer", async () => {
   const { reminder, timers, sent, asked } = rig({ owed: async () => OWES_NOTHING });
 
@@ -470,13 +505,14 @@ test("the role own open phase is reminded", async () => {
 });
 
 // An architect's session arms the phase reminder where its own issue stands at a place it works
-// itself, by the record's `placeRole` (daemon API entry 20261129092257 (place-role)): `architect`
-// at a step of the owner's of any role, as at `implementer:owner` in implementing, and at the
-// owner's acceptance on plan rows. A record with no `placeRole`, an issue with no plan rows, reads
-// the phase: its acceptance is the owner's, and no other phase. A `placeRole` that names another
-// role, a phase worker's or a fresh agent of acceptance's, is no place of the owner's, whatever the
-// phase, and a held issue is at no place. The control is the rule of the phase alone
-// (`phase === "accepting"`), which reads the owner's `implementer:owner` step as none of its own.
+// itself, by the record's `placeRole` (daemon API entry 20261208191456 (place-role)): `architect`
+// at a step of the owner's of any role, as at `implementer:owner` in implementing, at the owner's
+// retro, and at the owner's acceptance on plan rows. A record with no `placeRole`, an issue with no
+// plan rows, reads the phase: its acceptance is the owner's, and no other phase. A `placeRole` that
+// names another role, a phase worker's or a fresh agent of acceptance's, is no place of the
+// owner's, whatever the phase, and a held issue is at no place. The control is the rule of the
+// phase alone (`phase === "accepting"`), which reads the owner's `implementer:owner` step and its
+// retro as none of its own.
 test("an architect's own place is the one its issue's placeRole names, and accepting with none", () => {
   const rows: { record: Parameters<typeof ownerWorksItsPlace>[0]; works: boolean; why: string }[] =
     [
@@ -824,6 +860,35 @@ test("the architect notice names the work the daemon gave", async () => {
     reminders: 2,
     lastMessage: "Still pushing the change.",
   });
+});
+
+// Oh My Pi's `pi.sendMessage` resolves only once the turn the reminder starts ends, and the runner
+// awaits what the sender returns before it tells the architect (GPT-6.1 Sol's finding 1 on
+// cybermonklabs/legion#6963 at c77f4e04,
+// dispatch://LINUX-2309/comment/97c3cb77-6db0-4866-b5dc-25b0d189c80c). Oh My Pi's sender sends and
+// returns nothing, so the notice at the threshold goes out while that turn still runs.
+test("Oh My Pi's sender returns nothing, so the notice at the threshold does not wait for the turn its reminder starts", async () => {
+  const sends: unknown[] = [];
+  const sendReminder = ompReminderSender({
+    sendMessage: (message, options) => {
+      sends.push({ message, options });
+      // The reminder's whole turn, which does not end within this row.
+      return new Promise<void>(() => {});
+    },
+  });
+  const run = rig({ sendReminder });
+  expect(await run.reminder.settle(said("Pushed."))).toBeString();
+  expect(await run.reminder.settle(said("Still pushing the change."))).toBeUndefined();
+  await fireLast(run.timers);
+
+  expect(sends).toEqual([
+    {
+      message: { customType: "legion-phase-reminder", content: run.sent[0], display: true },
+      options: { deliverAs: "steer", triggerTurn: true },
+    },
+  ]);
+  expect(run.published).toHaveLength(1);
+  expect(run.published[0]?.topic).toBe("notifications.role.legion-legion-legion-208-architect");
 });
 
 /** The settles of a run that, were every one of them reminded, reaches `architectAfter` (2 in the

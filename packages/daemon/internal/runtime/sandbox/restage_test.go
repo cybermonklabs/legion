@@ -328,7 +328,7 @@ func TestEnrollingWithTheSecretsBrokerDriftsAnIssuePodMadeWithoutIt(t *testing.T
 // runtime's making holding no such projection fails the test, there being nothing to read.
 func ghItems(t *testing.T, pod *corev1.Pod, role claim.Role) []corev1.KeyToPath {
 	t.Helper()
-	name := roleVolume(ghVolume, role)
+	name := roleVolume(claim.SlotVolumeGH, role)
 	for _, volume := range pod.Spec.Volumes {
 		if volume.Name != name {
 			continue
@@ -375,7 +375,7 @@ func TestAddingAGitHubOwnerDriftsAnIssuePodWhoseGhVolumeLacksIt(t *testing.T) {
 	g := newRig(t, nil)
 	tester := workerSpec(t)
 	testerLoc := g.spawn(tester)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleTester)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	if held := ghItems(t, g.pod(testerLoc.Sandbox.Name), claim.RoleTester); !slices.Equal(held, ghItemsFor(staticDirs...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q and nothing else", held, staticDirs)
 	}
@@ -457,7 +457,7 @@ const repositoryDirectory = "acme/widgets"
 func projectARepositoryDirectory(t *testing.T, g *rig, r *Runtime, name string) {
 	t.Helper()
 	projectGhItems(t, g, r, name, ghItemsFor(slices.Sorted(slices.Values(append(slices.Clone(staticDirs), repositoryDirectory)))...))
-	for _, role := range podKindFor(claim.RoleTester).roles(r) {
+	for _, role := range podKindFor(claim.RoleTester).roles(r.issueRoles) {
 		if g.secret(roleSecretName(name, role)) == nil {
 			continue
 		}
@@ -475,11 +475,11 @@ func projectARepositoryDirectory(t *testing.T, g *rig, r *Runtime, name string) 
 // r reads to hold it.
 func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev1.KeyToPath) {
 	t.Helper()
-	roles := podKindFor(claim.RoleTester).roles(r)
+	roles := podKindFor(claim.RoleTester).roles(r.issueRoles)
 	project := func(spec *corev1.PodSpec) {
 		for i, volume := range spec.Volumes {
 			for _, role := range roles {
-				if volume.Name == roleVolume(ghVolume, role) && volume.Secret != nil {
+				if volume.Name == roleVolume(claim.SlotVolumeGH, role) && volume.Secret != nil {
 					spec.Volumes[i].Secret.Items = slices.Clone(items)
 				}
 			}
@@ -500,7 +500,7 @@ func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev
 	g.update(g.pod(name), func(pod *corev1.Pod) { project(&pod.Spec) })
 	holds := func(spec corev1.PodSpec) bool {
 		for _, volume := range spec.Volumes {
-			if volume.Name == roleVolume(ghVolume, claim.RoleTester) && volume.Secret != nil {
+			if volume.Name == roleVolume(claim.SlotVolumeGH, claim.RoleTester) && volume.Secret != nil {
 				return slices.Equal(volume.Secret.Items, items)
 			}
 		}
@@ -530,7 +530,7 @@ func TestAPodProjectingARepositoryDirectoryHasDrifted(t *testing.T) {
 	tester := workerSpec(t)
 	testerLoc := g.spawn(tester)
 	projectARepositoryDirectory(t, g, g.r, testerLoc.Sandbox.Name)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleTester)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	projected := slices.Sorted(slices.Values(append(slices.Clone(staticDirs), repositoryDirectory)))
 	if held := ghItems(t, g.pod(testerLoc.Sandbox.Name), claim.RoleTester); !slices.Equal(held, ghItemsFor(projected...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q", held, projected)
@@ -616,7 +616,7 @@ func servedOwnerDirs(t *testing.T, repos []ghrepo.Repository) []string {
 	installed := appauth.NewInstalled()
 	credential := appauth.GitHubCredential(sourceOf(&namedLeases{}, installedOnServed{repos: listed}), served, renames, installed, nil, appauth.RoleApps{}, nil)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
-		if _, err := credential.Bundle(context.Background(), "", role, recordedSmoke); err != nil {
+		if _, err := credential(context.Background(), "", role, recordedSmoke); err != nil {
 			t.Fatalf("the %s's bundle: %v", role, err)
 		}
 	}
@@ -664,7 +664,7 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	spec := workerSpec(t)
 	loc := g.spawn(spec)
 	pod := g.pod(loc.Sandbox.Name)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleTester)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	if held := ghItems(t, pod, claim.RoleTester); !slices.Equal(held, ghItemsFor(renamedDirs...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q: the directories a daemon of either state serves, and the owner predicate's own answer", held, renamedDirs)
 	}
@@ -904,7 +904,7 @@ func TestAPodEnrolledOtherwiseThanTheRuntimeIsNowHasDrifted(t *testing.T) {
 					corev1.VolumeProjection{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{
 						Path: "namespace", FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.namespace"},
 					}}}})
-			case volume.EmptyDir != nil && strings.HasPrefix(volume.Name, agentSecretsKeyVolume):
+			case volume.EmptyDir != nil && strings.HasPrefix(volume.Name, claim.SlotVolumeAgentSecretsKey):
 				volume.EmptyDir.SizeLimit = nil
 			}
 		}
@@ -1070,7 +1070,7 @@ func TestARoleAtTheCurrentAddressesIsNeverRepointed(t *testing.T) {
 func TestAClaimMidLaunchWithAStaleStreamIsReported(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
-	g.autoStart.Store(false) // the pod the controller creates stays Pending
+	g.autoStart.Store(false)
 	loc := g.spawn(workerSpec(t))
 	if pod := g.pod(loc.Sandbox.Name); pod == nil || pod.Status.Phase != corev1.PodPending {
 		t.Fatalf("the issue pod is %+v, want it Pending", pod)
@@ -1082,16 +1082,10 @@ func TestAClaimMidLaunchWithAStaleStreamIsReported(t *testing.T) {
 	}
 }
 
-// Recording a generation's addresses costs one API write per start: a claim started in a running
-// issue pod sends the Sandbox one patch, of its slot's annotation alone. A claim's first start in
-// a slot of that pod also records, once, the role its process runs as on the slot's Secret
-// (launchedRoleAnnotation). The refresher renders the slot for that role, or for the role of a step
-// the architect does as the owner (runtime.SlotRole). The pod's build recorded no launch in that
-// slot, and wrote it for the tester's App already. So this start changes nothing else of the
-// Secret. A start whose slot must hold another App writes that App into the Secret too
-// (writeLaunchCredential), such as the owner's while it does a step of another App's role. A later
-// start of the same claim in the same role writes the patch alone.
-func TestARoleStartedInARunningPodWritesOnlyItsAddressRecord(t *testing.T) {
+// A first start in a running pod patches only its address record on the Sandbox and adds its
+// launch record to the slot's Secret. A later start of the same role writes only the patch.
+// When the credential is current, both launches leave the Secret's data unchanged.
+func TestAFirstStartWritesItsAddressAndLaunchRecordsAndALaterStartWritesOnlyItsAddress(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	g.spawn(rootSpec(t))
@@ -1103,27 +1097,28 @@ func TestARoleStartedInARunningPodWritesOnlyItsAddressRecord(t *testing.T) {
 	writes := g.writes()
 	if len(writes) != 2 || writes[0].verb != "patch" || writes[0].resource != "sandboxes" || writes[0].name != SandboxName(workerToken) ||
 		writes[1].verb != "update" || writes[1].resource != "secrets" || writes[1].name != slot {
-		t.Fatalf("a first start in a running pod wrote %v, want one patch of its Sandbox and one update of its slot's Secret", writes)
+		t.Fatalf("a first start wrote %v, want one Sandbox patch and one slot Secret update", writes)
 	}
 	if body := writes[0].patch; !strings.Contains(body, addressesAnnotation(claim.RoleTester)) || strings.Contains(body, addressesAnnotation(claim.RoleArchitect)) {
 		t.Errorf("the patch %s is not the tester's record alone", body)
 	}
-	after := g.secret(slot)
+	after := g.secret(slot).DeepCopy()
 	if want := launchedRecord(spec.Generation, claim.RoleTester); !maps.EqualFunc(after.Data, before.Data, slices.Equal) || after.Annotations[launchedRoleAnnotation] != want {
-		t.Errorf("the slot's Secret holds %v with the record %q, want its data unchanged and the record %q",
-			slices.Sorted(maps.Keys(after.Data)), after.Annotations[launchedRoleAnnotation], want)
+		t.Errorf("launch annotation = %q, want %q and unchanged Secret data", after.Annotations[launchedRoleAnnotation], want)
 	}
 	delete(after.Annotations, launchedRoleAnnotation)
 	delete(before.Annotations, launchedRoleAnnotation)
 	if !maps.Equal(after.Annotations, before.Annotations) {
-		t.Errorf("the slot's Secret has the annotations %v, want %v beside the record", after.Annotations, before.Annotations)
+		t.Errorf("other annotations = %v, want %v", after.Annotations, before.Annotations)
 	}
+	first := writes
 	g.clearActions()
 	spec.Generation++
 	g.spawn(spec)
 	writes = g.writes()
 	if len(writes) != 1 || writes[0].verb != "patch" || writes[0].resource != "sandboxes" || writes[0].name != SandboxName(workerToken) {
-		t.Fatalf("a later start of the same role wrote %v, want one patch of its Sandbox", writes)
+		t.Fatalf("a later start wrote %v, want only its Sandbox patch", writes)
 	}
-	t.Logf("one role start: %d write, %d bytes of patch body", len(writes), len(writes[0].patch))
+	t.Logf("first start: %d writes (address patch of %d bytes and slot launch record); later start: %d write (address patch of %d bytes)",
+		len(first), len(first[0].patch), len(writes), len(writes[0].patch))
 }

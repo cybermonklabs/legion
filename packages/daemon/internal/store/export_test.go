@@ -2,17 +2,16 @@ package store
 
 import "testing"
 
-// The tests of this package's external test package (store_test) run what a migration's rows do
-// through the workflow, which imports this package, so they cannot live in it. They share these
-// helpers of its own tests.
+// MigratedStore is migratedStore for this package's external tests (package store_test), which
+// share its test binary and its TestMain: a clone of the database TestMain migrated once.
+func MigratedStore(t *testing.T) *Store {
+	t.Helper()
+	return migratedStore(t)
+}
 
-// EmptyStore is emptyStore: a store on a database of its own, with no schema.
-func EmptyStore(t *testing.T) *Store { return emptyStore(t) }
-
-// MigrateThrough is migrateThrough: every embedded migration up to and including version.
-func MigrateThrough(t *testing.T, s *Store, version int) { migrateThrough(t, s, version) }
-
-// OwnerStepsOfAnyRoleWayBack is ownerStepsOfAnyRoleWayBack: the operator's way-back statements
-// for the release whose owner does a step of any role, with <PROJECT> for the project that rolls
-// back.
-func OwnerStepsOfAnyRoleWayBack(t *testing.T) string { return ownerStepsOfAnyRoleWayBack(t) }
+// ExtractBlock is extractBlock for this package's external tests: the block an extract file
+// carries under its `#` header.
+func ExtractBlock(t *testing.T, name string) string {
+	t.Helper()
+	return extractBlock(t, name)
+}

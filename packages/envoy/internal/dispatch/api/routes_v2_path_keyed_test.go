@@ -31,6 +31,7 @@ import (
 //   - the no-route hint: TestAuthAndOriginRefusalsCarryACode in the routes package;
 //   - the answers read's timing for the keyword fill's pause: TestTheV2AnswersReadIsTimedToo.
 func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 
 	t.Run("an upload to a closed issue is refused before its body is parsed", func(t *testing.T) {

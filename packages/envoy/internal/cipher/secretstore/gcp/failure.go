@@ -107,9 +107,6 @@ func storeUnreached(answer *status.Status, reached bool) (string, bool) {
 	return redact.ClassRequestFailed, true
 }
 
-// storeRefusal is a Secret Manager call's failure as storeFailure words it: Error is the words,
-// GRPCStatus a status of the call's code and those words with no details, and Unwrap the
-// refusal itself.
 type storeRefusal struct {
 	words  string
 	status *status.Status
@@ -144,8 +141,6 @@ var gcpCallPermissions = map[string][]string{
 	"TestIamPermissions":  nil,
 }
 
-// gcpPermissions are the IAM permissions a message names by name (gcpMissingPermission): every one
-// some call of gcpCallPermissions needs, and no other.
 var gcpPermissions = secretstore.PermissionsOf(gcpCallPermissions)
 
 // gcpMissingPermission is the IAM permission message, Google's own text, says is denied, where it
@@ -182,7 +177,6 @@ func (s *storeTokens) Token() (*oauth2.Token, error) {
 	return token, err
 }
 
-// failure is the last failure of s's token source, nil after a token it fetched or for no s.
 func (s *storeTokens) failure() error {
 	if s == nil {
 		return nil

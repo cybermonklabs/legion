@@ -46,6 +46,7 @@ const (
 // The tree's own architect is a session of the tree too. A root leaves the workflow only by the
 // architect's sign-off or close_root, so its done or backlog on its own root is set back as well.
 func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		actor   string
@@ -76,7 +77,7 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 					t.Fatalf("read root: %v", err)
 				}
 				root.Phase, root.Status, root.LastDispatchSeq = phase.Merging, "retro", 1
-				if err := records.PutIssue(ctx, tx, *root); err != nil {
+				if err := seedPut(ctx, tx, records, *root); err != nil {
 					t.Fatalf("put root: %v", err)
 				}
 				for _, c := range []struct{ token, tree, issue, role, session string }{
@@ -114,9 +115,9 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 				if got.Phase != phase.Merging || got.LingerUntil != nil || got.Status != "retro" || got.LastDispatchSeq != 2 || reasserted != 1 {
 					t.Fatalf("root after %s = %#v with %d re-asserted status writes, want merging, not lingering, status retro kept, seq 2, and retro re-asserted over %s once", tc.name, got, reasserted, tc.status)
 				}
-				// The root stands in merging, which keeps none of the cap's rows, so it holds none
-				// whoever wrote on it; what the write must not do is end its tree, which the kept
-				// phase, the absent linger and LEGION-9's slot beside it say.
+				// The root has no live binding, so it keeps no slot in merging whoever wrote
+				// on it. The write must not end its tree, as the kept phase, absent linger
+				// and LEGION-9's slot beside it show.
 				assertSlots(t, pool, []record.Slot{{Issue: "LEGION-9", Index: 1, AdmittedAt: fixedNow}})
 				wantTold := 0
 				if tc.outcome == setBackAndTold {
@@ -142,6 +143,7 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 // person's on the same record: the issue, its root, the slots and every queued effect must come
 // out the same.
 func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
+	t.Parallel()
 	until := fixedNow.Add(time.Hour)
 	parent := "LEGION-1"
 	for _, tc := range []struct {
@@ -262,6 +264,7 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 // write that does change the status is still one, whatever the daemon has queued: a person's park
 // after two outside writes were set back parks the tree, and neither set-back lands over it.
 func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) {
+	t.Parallel()
 	type step struct{ actor, status, title string }
 	inFlightWrite := record.OrdinaryStatusWrite("testing", "in_progress", "")
 	inFlight := &inFlightWrite
@@ -319,7 +322,7 @@ func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) 
 						t.Fatalf("read root: %v", err)
 					}
 					root.Phase, root.Status = wantPhase, wantStatus
-					if err := records.PutIssue(ctx, tx, *root); err != nil {
+					if err := seedPut(ctx, tx, records, *root); err != nil {
 						t.Fatalf("put root: %v", err)
 					}
 					if tc.finished {
@@ -375,6 +378,7 @@ func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) 
 // redelivered after a nak. Either way it changes no status, so the tree runs on and the architect is
 // told of the one outside write once, whoever made the edit.
 func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing.T) {
+	t.Parallel()
 	for _, editor := range []struct{ name, actor string }{{"the outside session", "ses-outsider"}, {"a person", ""}} {
 		t.Run("edited by "+editor.name, func(t *testing.T) {
 			type outcome struct {
@@ -422,6 +426,7 @@ func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing
 // before it, so it re-admits the tree, and the promotion's write, queued over the todo Dispatch showed
 // then, does not land over the park.
 func TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)

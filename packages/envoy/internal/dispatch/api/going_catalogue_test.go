@@ -26,8 +26,9 @@ import (
 
 // goingMutatingRoutesWithNoTool is every write of the served table no action of the catalogue
 // performs. Nearly all of them are the catalogue's gap and this tree's follow-up work: an
-// operation the bar cannot yet propose. Four are not, the two review routes and the two routes
-// of the proven-sessions setting, and their rows say why.
+// operation the bar cannot yet propose. The writes of the tools goingToolsLeftOut names are not,
+// nor are the document header's review route and the command bar's own report of an opened hit,
+// and their rows say why.
 // TestTheMutatingRoutesNoToolSpecNames holds the list to the table, so a write added later is
 // named here or in goingToolRoutes and never silently missing.
 var goingMutatingRoutesWithNoTool = []string{
@@ -38,6 +39,10 @@ var goingMutatingRoutesWithNoTool = []string{
 	"DELETE /api/v1/me/agent-tokens/{id}",
 	"DELETE /api/v1/me/asks/{id}/snooze",
 	"DELETE /api/v1/priorities/{id}",
+	// The architecture sources setting's two writes, which dispatch_architecture_source performs.
+	// goingToolRoutes gives neither a row on purpose: each names which repositories' architecture
+	// model a project holds, and the loop that proposes operations on Dispatch's graph must never
+	// propose that. Keep both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
 	"DELETE /api/v1/projects/{key}/legion/daemon",
 	// The proven-sessions setting's two routes, which dispatch_project_update performs.
@@ -45,10 +50,17 @@ var goingMutatingRoutesWithNoTool = []string{
 	// and the loop that proposes operations on Dispatch's graph must never propose that. Keep
 	// both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/proven-sessions",
+	// The spec sources setting's two writes, which dispatch_spec_source performs. goingToolRoutes
+	// gives neither a row on purpose: each names which repositories' approved spec a project
+	// holds, and the loop that proposes operations on Dispatch's graph must never propose that.
+	// Keep both here; never give either a row.
+	"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
 	"PATCH /api/v1/artifacts/{id}",
 	"PATCH /api/v1/delivery/session-groups/{id}",
 	"PATCH /api/v1/me/agent-tokens/{id}",
 	"PATCH /api/v1/priorities/{id}",
+	// The stop belongs to the live view, not the command bar's graph operations.
+	"POST /api/v1/agents/{session_id}/interrupts",
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
 	"POST /api/v1/artifacts/{id}/rebuild",
 	// The two review routes: this one, the document header's, and the one dispatch_review
@@ -59,8 +71,12 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/artifacts/{id}/versions",
 	// dispatch_review's review, kept here for the reason the document header's above is.
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+	// dispatch_answer's answer, kept here for the reason the reviews above are: an answer records
+	// a person's answer in their name, and an approval request's answer is a review of its
+	// document. goingToolRoutes gives it no row on purpose; never give it one.
 	"POST /api/v1/asks/{id}/answer",
 	"POST /api/v1/asks/{id}/decline",
+	"POST /api/v1/asks/{id}/rewrites",
 	"POST /api/v1/broadcasts",
 	"POST /api/v1/comments/{id}/accept",
 	"POST /api/v1/comments/{id}/deliveries",
@@ -72,11 +88,31 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/credential-requests/{id}/approve",
 	"POST /api/v1/credential-requests/{id}/deny",
 	"POST /api/v1/credential-requests/{id}/dismiss",
+	"POST /api/v1/definitions",
 	"POST /api/v1/delivery/session-groups",
 	"POST /api/v1/going/requests",
+	// The pre-mortem conversion dispatch_premortem_convert performs: it retires a document once,
+	// turning it into a lens and its risks (spec requirement r-premortem-nodes), so the
+	// loop that proposes operations on the graph must never propose it, and goingToolRoutes gives
+	// it no row for that reason, as it gives dispatch_review's routes none. Keep it here; never
+	// give it a row.
+	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
 	"POST /api/v1/issues/{key}/artifacts/{slug}/versions",
+	// The settle dispatch_settle performs: a settle written by a person's credential records that
+	// the person settled a proposal, which is the person's own call
+	// (spec requirement r-proposed), so goingToolRoutes gives it no row for the reason
+	// it gives the review routes none. Keep it here; never give it a row.
+	"POST /api/v1/issues/{key}/nodes/{id}/settle",
+	// The write of a node's state dispatch_state performs: it moves a node out of settled, undoing
+	// a settle, and into gone, which is final, and a person's credential passes the settle's caller
+	// rule for both (spec requirement r-proposed), so goingToolRoutes gives it no row for
+	// the reason it gives the settle none. Keep it here; never give it a row.
+	"POST /api/v1/issues/{key}/nodes/{id}/state",
 	// A result's dry run, which writes nothing: dispatch_result's record row is the write.
 	"POST /api/v1/issues/{key}/results/dry-run",
+	// The Legion daemon's marked status write: a status write its consumer tells by the UUID the
+	// write stores on its event, which no agent's command makes.
+	"POST /api/v1/issues/{key}/status-writes",
 	"POST /api/v1/machine-logins/{id}/revoke",
 	"POST /api/v1/markdown/file-round-trip",
 	"POST /api/v1/markdown/round-trip",
@@ -89,16 +125,23 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/projects/{key}/architecture-source/sync",
 	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
 	"POST /api/v1/projects/{key}/artifacts/{slug}/versions",
+	// A read sent as a POST: the daemon asks it for its waiting line's order, and it writes
+	// nothing, so no tool of the catalogue performs it.
+	"POST /api/v1/projects/{key}/delivery-rank",
 	"POST /api/v1/projects/{key}/related",
 	// Only a CI job's results token writes this row, and the going loop acts as an agent session,
 	// so no tool of the catalogue performs it.
 	"POST /api/v1/projects/{key}/results",
+	// The command bar's own report of a hit a person opened from a search's answer: no agent tool
+	// opens a hit, so no tool of the catalogue performs it.
+	"POST /api/v1/search-records/{id}/opened-hits",
 	"POST /api/v1/signins/{id}/revoke",
 	"PUT /api/v1/asks/{id}/asked-of",
 	"PUT /api/v1/issues/{key}/design-gates",
 	"PUT /api/v1/issues/{key}/plans/{id}",
 	"PUT /api/v1/issues/{key}/role-holders",
 	"PUT /api/v1/issues/{key}/steps/{id}",
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set",
 	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
 	"PUT /api/v1/issues/{key}/steps/{id}/rating",
 	"PUT /api/v1/me/agents/{session_id}/state",
@@ -106,13 +149,18 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PUT /api/v1/me/documents/{id}/read",
 	"PUT /api/v1/me/issues/{key}/state",
 	"PUT /api/v1/me/threads/{id}/read",
+	// The architecture sources setting's other write, kept here for the reason its DELETE above is.
 	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+	// Publishing requires the project's proven daemon. The bar must not propose a clear either.
+	"PUT /api/v1/projects/{key}/controller",
 	"PUT /api/v1/projects/{key}/default-assignee",
 	"PUT /api/v1/projects/{key}/default-repository",
 	"PUT /api/v1/projects/{key}/gated-steps",
 	"PUT /api/v1/projects/{key}/legion/daemon",
 	// The proven-sessions setting's other route, kept here for the reason its DELETE above is.
 	"PUT /api/v1/projects/{key}/proven-sessions",
+	// The spec sources setting's other write, kept here for the reason its DELETE above is.
+	"PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
 	"PUT /api/v1/settings/delivery",
 }
 
@@ -224,11 +272,42 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	})
 }
 
+// TestTheCatalogueLeavesOutEachToolItsListNames: each tool goingToolsLeftOut names is a dispatch
+// tool, named once and with a reason, that goingToolRoutes gives no row, and the /api/v1
+// description names it.
+func TestTheCatalogueLeavesOutEachToolItsListNames(t *testing.T) {
+	t.Parallel()
+	specs := map[string]bool{}
+	for _, spec := range contracts.DispatchTools {
+		specs[spec.Name] = true
+	}
+	description := goingCatalogueDescription()
+	named := map[string]bool{}
+	for _, left := range goingToolsLeftOut {
+		if named[left.Tool] {
+			t.Errorf("goingToolsLeftOut names %s twice", left.Tool)
+		}
+		named[left.Tool] = true
+		if !specs[left.Tool] {
+			t.Errorf("goingToolsLeftOut names %s, which is no dispatch tool", left.Tool)
+		}
+		if strings.TrimSpace(left.Reason) == "" {
+			t.Errorf("goingToolsLeftOut gives %s no reason", left.Tool)
+		}
+		if _, held := goingToolRoutes[left.Tool]; held {
+			t.Errorf("goingToolRoutes gives %s rows, which goingToolsLeftOut leaves out", left.Tool)
+		}
+		if !strings.Contains(description, left.Tool) || !strings.Contains(description, left.Reason) {
+			t.Errorf("the catalogue's description %q does not name %s and its reason", description, left.Tool)
+		}
+	}
+}
+
 // TestTheMutatingRoutesNoToolSpecNames: the catalogue's gap, named rather than refused. A write
 // of the served table no catalogue action performs is an operation the bar cannot yet propose,
-// or, for the two review routes and the two routes of the proven-sessions setting, one it must
-// never propose, and the list is committed here so a write added later is either given a tool or
-// added to it.
+// or, for the writes of the tools goingToolsLeftOut names and the document header's review
+// route, one it must never propose, and the list is committed here so a write added later is
+// either given a tool or added to it.
 func TestTheMutatingRoutesNoToolSpecNames(t *testing.T) {
 	t.Parallel()
 	routes := (&server{}).routes()
@@ -468,6 +547,7 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 // call that names project and no issue fills neither row of dispatch_result, and the caller
 // refuses it before any request, naming what the issue row needs.
 func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
+	t.Parallel()
 	catalogue, err := BuildGoingCatalogue()
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
@@ -484,6 +564,50 @@ func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 	}
 	if len(doer.requests) != 0 {
 		t.Fatalf("the caller sent %d request(s) for a call no row takes", len(doer.requests))
+	}
+}
+
+// TestAGoingCallerNamesItsRunOnEveryWriteItMakes: a caller acting for a run sends the run in
+// contracts.GoingRunHeader on every request Do makes, whichever row the action takes, so the
+// server can name each node the write changes as changed by that run. A caller acting for no run
+// sends no such header.
+func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
+	t.Parallel()
+	catalogue, err := BuildGoingCatalogue()
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	const run = "01234567-89ab-4cde-8f01-23456789abcd"
+	doer := &countingDoer{}
+	caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Run: run, Doer: doer}
+	for _, call := range []struct {
+		action    string
+		arguments map[string]any
+	}{
+		{"dispatch_issue", map[string]any{"project": "ACME", "title": "A new issue"}},
+		{"dispatch_claim", map[string]any{"issue": "ACME-1042", "release": true}},
+		{"dispatch_follow", map[string]any{"ask": "01234567-0000-4000-8000-000000000001"}},
+	} {
+		if _, err := caller.Do(context.Background(), call.action, call.arguments); err != nil {
+			t.Fatalf("perform %s: %v", call.action, err)
+		}
+	}
+	if len(doer.requests) != 3 {
+		t.Fatalf("the caller sent %d request(s), want one for each of its 3 actions", len(doer.requests))
+	}
+	for _, sent := range doer.requests {
+		if named := sent.Header.Values(contracts.GoingRunHeader); len(named) != 1 || named[0] != run {
+			t.Errorf("the caller's %s %s names the run %v in %s, want %s once", sent.Method, sent.URL.Path, named, contracts.GoingRunHeader, run)
+		}
+	}
+
+	doer = &countingDoer{}
+	caller = GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+	if _, err := caller.Do(context.Background(), "dispatch_issue", map[string]any{"project": "ACME", "title": "A new issue"}); err != nil {
+		t.Fatalf("perform dispatch_issue for no run: %v", err)
+	}
+	if named := doer.requests[0].Header.Values(contracts.GoingRunHeader); len(named) != 0 {
+		t.Fatalf("a caller acting for no run sent %s %v, want none", contracts.GoingRunHeader, named)
 	}
 }
 
@@ -559,13 +683,25 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 			t.Fatalf("GET the catalogue: status=%d body=%s", response.Code, response.Body.String())
 		}
 		body := decodeBody[page[goingActionV2]](t, response)
-		if body.Total != len(body.Items) || body.Total != len(goingToolRoutesV2) || body.Limit != body.Total || body.Offset != 0 {
-			t.Fatalf("the catalogue served %d of %d actions at limit %d, want every one of the %d tool specs that write on one page",
-				len(body.Items), body.Total, body.Limit, len(goingToolRoutesV2))
-		}
+		// A tool whose /api/v2 rows await their routes names none, and the catalogue serves no
+		// action for it.
 		actions := map[string]goingActionV2{}
 		for _, action := range body.Items {
 			actions[action.Action] = action
+		}
+		performed := 0
+		for tool, rows := range goingToolRoutesV2 {
+			_, served := actions[tool]
+			switch {
+			case len(rows) > 0:
+				performed++
+			case served:
+				t.Errorf("the catalogue serves %s, whose /api/v2 rows await their routes, so nothing can perform it", tool)
+			}
+		}
+		if body.Total != len(body.Items) || body.Total != performed || body.Limit != body.Total || body.Offset != 0 {
+			t.Fatalf("the catalogue served %d of %d actions at limit %d, want every one of the %d tool specs that write and name a /api/v2 row, on one page",
+				len(body.Items), body.Total, body.Limit, performed)
 		}
 		if routes := actions["dispatch_issue"].Routes; len(routes) != 1 || routes[0].Method != http.MethodPost ||
 			routes[0].Pattern != "/api/v2/issues" || routes[0].Body != nil {
@@ -588,6 +724,8 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 // the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
 // fixing a body member the tool takes as an argument, fails the build.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
+	// Not parallel: its subtests add a tool's rows to goingToolRoutesV2, the table every server of
+	// the package reads at Register.
 	served := &server{}
 	routes := served.routes()
 	declared := map[string]bool{}
@@ -689,6 +827,7 @@ func (d *handlerDoer) Do(request *http.Request) (*http.Response, error) {
 // arguments fill, are answered the status the route answers, and send no body member their route
 // does not declare: the argument that picks the row stays out, and the state is the row's own.
 func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	issue := tour.issue(t)
 	ask := tour.ask(t, issue)

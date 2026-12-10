@@ -63,8 +63,6 @@ fail() {
   exit 1
 }
 
-# entries <cache> [<find test>...]: every cache entry of <cache> that passes the find tests given,
-# as paths relative to it, sorted. The one rule for what an entry is.
 entries() {
   local cache=$1
   shift
@@ -72,7 +70,6 @@ entries() {
     "$@" -printf '%P\n') | LC_ALL=C sort
 }
 
-# size <cache> <list>: the bytes of the entries <list> names, directories included.
 size() {
   local cache=$1 list=$2
   if [[ ! -s $list ]]; then
@@ -150,7 +147,6 @@ end)
   (cd "$cache" && tr '\n' '\0' <"$state/unused" | xargs -0 -r rm -rf --)
   echo "go build cache $cache: kept $(wc -l <"$state/kept") entries ($(mb "$kept_bytes") MB) this build used," \
     "$(wc -l <"$state/new") of them new ($(mb "$new_bytes") MB); deleted $(wc -l <"$state/unused") entries ($(mb "$unused_bytes") MB) it did not use"
-  # The restored entries this build read: kept, and there at begin.
   reused=$(LC_ALL=C comm -12 "$state/kept" "$state/before" | wc -l)
   if [[ -s $state/before && $reused -eq 0 ]]; then
     echo "::warning::go-cache-working-set: the build marked none of the $(wc -l <"$state/before") entries the restore" \

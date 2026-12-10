@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -127,15 +126,15 @@ var (
 	errTurnHeld        = fmt.Errorf("its pod's launch turn is held: %w", errDeclined)
 )
 
-// LauncherResolver rejects unknown pods from informer state before consulting credentials. An
-// issue pod's launcher must name a configured role or a slot of the pod's template (templateRoles:
-// the slots its stored template binds, an agent's of its plan among them). A role removed from
-// the deployment can still authenticate to let a pending stop reach its child. The project
-// controller pod accepts only the controller. The pod kind derives the claim (podKind.claimToken):
-// the agent the slot is named for. Tokens minted here are cached as hashes. After a restart, a
-// known slot's Secret is read once however often its launcher says hello (launcherCredential), so
-// unauthenticated hellos cannot turn into an unbounded stream of Kubernetes requests. A hello
-// waits for that read up to apiTimeout.
+// LauncherResolver rejects unknown pods from informer state before consulting credentials. A
+// launcher must name one of its Sandbox's roles (sandboxRoles): a role a pod of its kind is built
+// with now, or one its stored template names, so a role removed from the deployment can still
+// authenticate to let a pending stop reach its child; the project controller's pod is built with,
+// and names, the controller alone. The pod kind derives the claim (podKind.claimToken).
+// Tokens minted here are cached as hashes. After a restart, a known role's Secret is read once
+// however often its launcher says hello (launcherCredential), so unauthenticated hellos cannot
+// turn into an unbounded stream of Kubernetes requests. A hello waits for that read up to
+// apiTimeout.
 //
 // A launcher holding its role's current token from the Sandbox's current pod, which no Secret
 // binds, is of a pod no launch made: the Agent Sandbox controller recreated it after an eviction or
@@ -158,8 +157,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		if err != nil {
 			return nil, shimwire.LauncherHelloAck{}, "launcher role is not one of its pod's roles"
 		}
-		if _, issue := kind.(issuePod); !slices.Contains(kind.roles(r), role) &&
-			(!issue || !slices.Contains(templateRoles(view.sandbox), role)) {
+		if !slices.Contains(r.sandboxRoles(view.sandbox), role) {
 			return nil, shimwire.LauncherHelloAck{}, "launcher role is not one of its pod's roles"
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), apiTimeout)
@@ -204,7 +202,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		// Sandbox, where that Sandbox owns the issue's kept volume, which each role's start in the
 		// pod records with the pod (launchers.recordKeptPod). It comes from the informer's Sandbox,
 		// so it costs no request.
-		return r.launchers.accept(token, credential.issue, keptVolumeSince(view.sandbox), hello), r.launcherHelloAck(kind), ""
+		return r.launchers.accept(token, credential.issue, keptVolumeSince(view.sandbox), hello), r.launcherHelloAck(kind, hello), ""
 	}
 }
 
@@ -243,12 +241,30 @@ func keptVolumeSince(s *sandbox) time.Time {
 // reports where KernelKills came, as a microVM issue pod's does (the launcher's runsGuest). So a
 // gVisor controller pod re-adopted after a change of runtime.kubernetes.sandbox.type, which runs
 // on until its next launch replaces it, keeps its guard.
-func (r *Runtime) launcherHelloAck(kind podKind) shimwire.LauncherHelloAck {
+//
+// Every issue pod's launcher is told too that this daemon reads the guard's report of a role's own
+// agent (AgentKills, shimwire.MemoryKillCauseGuardAgent), whatever the guard's settings, so a
+// gVisor issue pod's guard may end a role's grown agent where it would give a rise up, and that
+// role is told why; a microVM issue pod's launcher runs no guard and ignores it. The controller's
+// launcher is not told it, so the controller pod's guard, in either form, ends no agent.
+//
+// An issue pod's launcher whose hello does not say that its guard acts again after a give-up
+// (shimwire.LauncherHello.ActsAfterGiveUp) is handed the same block's settings at the act share
+// for such a launcher instead (earlierMemoryGuard, which configureProber builds): 85 where the
+// file sets no act share, since its guard reads nothing after a give-up while the reading stays at
+// or above the mark, where at 75 a busy pod rests, and the file's value where it sets one. The
+// hello moves no other member of the answer, and the controller pod's launcher is handed
+// controller_pod's settings whatever its hello says.
+func (r *Runtime) launcherHelloAck(kind podKind, hello shimwire.LauncherHello) shimwire.LauncherHelloAck {
 	ack := shimwire.LauncherHelloAck{KernelKills: true}
 	switch kind.(type) {
 	case issuePod:
-		ack.MemoryGuard = r.memoryGuard
+		ack.MemoryGuard = r.earlierMemoryGuard
+		if hello.ActsAfterGiveUp {
+			ack.MemoryGuard = r.memoryGuard
+		}
 		ack.VolumeTrim = r.volumeTrim
+		ack.AgentKills = true
 	case controllerPod:
 		ack.MemoryGuard = r.controllerMemoryGuard
 	}
@@ -464,29 +480,36 @@ func (c *launcherCredentials) store(name string, uid types.UID, credential launc
 	return credential
 }
 
-// forgetSandbox drops whatever is held of each slot Secret of the Sandbox named sandbox, for every
-// Sandbox, once that Sandbox is deleted or its Secrets are: each name of roleSecretName's form for
-// it, `<sandbox>-<slot>-boot`, whatever the slot (isSlotName), a role's, the deployment's among
-// them, or the name of an agent of the issue's plan. No other Sandbox's slot Secret has a name of
-// that form, since a slot's name begins with a letter and no other Sandbox's name is sandbox, a
-// dash and a letter: an issue's part ends in its number or in a hash at the name's full length. A
-// read that lands afterwards for a Sandbox since deleted writes only that Sandbox's entry, which
-// nothing looks up again, until the name's next bind or forget drops it.
-func (c *launcherCredentials) forgetSandbox(sandbox string) {
+// forget drops whatever is held of name, for every Sandbox. A read that lands afterwards for a
+// Sandbox since deleted writes only that Sandbox's entry, which nothing looks up again, until the
+// name's next bind or forget drops it.
+func (c *launcherCredentials) forget(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	prefix := sandbox + "-"
-	for name := range c.secrets {
-		rest, ours := strings.CutPrefix(name, prefix)
-		slot, secret := strings.CutSuffix(rest, "-boot")
-		if ours && secret && isSlotName(claim.Role(slot)) {
-			delete(c.secrets, name)
-		}
-	}
+	delete(c.secrets, name)
 }
 
 // cacheLauncherCredential holds secret's credential, read under its pod's launch turn or written as
 // bound to its pod, for the Sandbox s (launcherCredentials.bind).
 func (r *Runtime) cacheLauncherCredential(s *sandbox, secret *corev1.Secret) {
 	r.launcherAuth.bind(secret.Name, s.UID, credentialFromSecret(secret))
+}
+
+// forgetSlotHeld drops everything the runtime holds of one slot of the Sandbox named name: the
+// launcher credential of the slot's role Secret (launcherCredentials.forget) and the slot's launch
+// fence (forgetSlot).
+func (r *Runtime) forgetSlotHeld(name string, role claim.Role) {
+	r.launcherAuth.forget(roleSecretName(name, role))
+	r.forgetSlot(slotKey{sandbox: name, slot: slotOf(role)})
+}
+
+// forgetLauncherCredentials forgets everything the runtime holds of each slot of the Sandbox read
+// as s (sandboxRoles: the roles a pod of its kind is built with now, then every other slot its
+// stored template names, whatever added it), once that Sandbox is deleted (forgetSlotHeld). No
+// other Sandbox's Secret has a name of its. The release of a kept volume forgets each slot it
+// deletes itself (deleteRoleSecrets).
+func (r *Runtime) forgetLauncherCredentials(s *sandbox) {
+	for _, role := range r.sandboxRoles(s) {
+		r.forgetSlotHeld(s.Name, role)
+	}
 }

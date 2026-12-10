@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "answerswindow",
+    srcs = ["answerswindow.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/answerswindow",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

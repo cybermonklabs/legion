@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
@@ -125,7 +126,7 @@ const (
 // counted pools and its permanent listeners. The listener's and the front door's pods open none.
 // TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
 // does not.
-const dispatchConnectionsPerPod = 120
+const dispatchConnectionsPerPod = 124
 
 // Autopilot's bounds for the app pod's total request, the general-purpose compute class's for a pod
 // with pod anti-affinity, which every Dispatch pod carries, or with the safe-to-evict annotation,
@@ -189,29 +190,48 @@ type DispatchArgs struct {
 	// optional in the schema while the resolver is what requires it: a generated Go SDK emits a
 	// nil check in its constructor for every required input whose type can be nil, so a
 	// cluster-only consumer, which sets none of these, could not call the component at all while
-	// they stayed required. With clusterOnly off, three of the thirteen — the digest-pinned images
+	// they stayed required. With clusterOnly off, three of the fourteen — the digest-pinned images
 	// envoyImage and cloudSqlProxyImage, and natsUrl — every deployment sets, and
 	// newDispatchSettings refuses each one missing by name, in the wording it always used; of
 	// natsSeedSecret and natsAudience, the pods' NATS credential, every deployment sets exactly one,
 	// and natsSeedSecret is refused missing by name while natsAudience is unset too
-	// (refuseDispatchNATSCredential). The other eight are two groups, each set whole or left
+	// (refuseDispatchNATSCredential). The other nine are two groups, each set whole or left
 	// wholly unset: the tailnet group (dispatchTailnetInputs), which builds the front door and
-	// serves Dispatch at its tailnet name, and the sign-in group (dispatchSignInInputs), which runs
-	// people's browser sign-in.
+	// serves Dispatch at its tailnet name, and whose credential is exactly one of tailnetAuthKey
+	// and tailnetIdentity, a stored key or a federated identity; and the sign-in group
+	// (dispatchSignInInputs), which runs people's browser sign-in.
 	// Both unset, with publicOrigin unset too, is the sandbox, which the resolver accepts; the
 	// tailnet group set with the sign-in group unset is a tailnet Dispatch that runs no browser
 	// sign-in, which it accepts too. A sign-in input sent with the tailnet group and publicOrigin
 	// unset is refused for being sent at all (refuseDispatchSandbox). Otherwise a group set in
 	// part is refused by the per-input refusal it always gave, trailing one clause naming every
 	// input of that group still unset (dispatchGroupClause). With clusterOnly on the resolver
-	// refuses each of the thirteen that is set.
-	TailnetDnsName string             `pulumi:"tailnetDnsName,optional"`
-	Tags           []string           `pulumi:"tags,optional"`
-	TailnetAuthKey pulumi.StringInput `pulumi:"tailnetAuthKey,optional" provider:"secret"`
+	// refuses each of the fourteen that is set.
+	TailnetDnsName  string               `pulumi:"tailnetDnsName,optional"`
+	Tags            []string             `pulumi:"tags,optional"`
+	TailnetAuthKey  pulumi.StringInput   `pulumi:"tailnetAuthKey,optional" provider:"secret"`
+	TailnetIdentity *TailnetIdentityArgs `pulumi:"tailnetIdentity,optional"`
 
 	EnvoyImage         string `pulumi:"envoyImage,optional"`
 	TailscaleImage     string `pulumi:"tailscaleImage,optional"`
 	CloudSqlProxyImage string `pulumi:"cloudSqlProxyImage,optional"`
+	// MergeWindowImage is the merge window's conflict worker, a release's envoy-merge-window image,
+	// pinned by digest. Set, the component runs the worker beside the app and gives the app
+	// DISPATCH_MERGE_WINDOW_WORKER_URL; unset, it runs none. Refused with clusterOnly.
+	MergeWindowImage string `pulumi:"mergeWindowImage,optional"`
+	// MergeWindowRepos names the repositories (owner/name) whose merge window Dispatch runs.
+	// The component joins them with commas as DISPATCH_MERGE_WINDOW_REPOS. Empty by default,
+	// it renders no variable and leaves the window off. A non-empty list needs mergeWindowImage
+	// and is refused with clusterOnly.
+	MergeWindowRepos []string `pulumi:"mergeWindowRepos,optional"`
+	// MergeWindowQueueCaps is each repository's merge queue cap, by its owner/name: the merge
+	// window frees a pull request for entry into that repository's queue only while the queue
+	// holds fewer entries than its cap. Each repository is one of mergeWindowRepos, compared
+	// without case, named once, and each cap is at least 1. The component renders the caps as
+	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS, `owner/name=<cap>` in the order of the names, joined by
+	// commas. Empty by default, it renders no variable, and no repository has a cap. Refused with
+	// clusterOnly.
+	MergeWindowQueueCaps map[string]int `pulumi:"mergeWindowQueueCaps,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -297,7 +317,7 @@ type DispatchArgs struct {
 	// legion-status: a write of its status, the removal of its legion label, and a move that leaves
 	// it under no labelled issue, but for the status write of the architect of an issue above. Set
 	// it only once the four conditions of the setting's row hold
-	// (packages/envoy/cmd/dispatch/settings.go). Unset renders nothing, so a deployment that
+	// (packages/envoy/cmd/dispatch/settings_legion.go). Unset renders nothing, so a deployment that
 	// leaves it unset renders what it always rendered.
 	LegionStatusScope bool `pulumi:"legionStatusScope,optional"`
 	// PublicOrigin is Dispatch's canonical address where the deployment serves it from an entrance
@@ -342,6 +362,17 @@ type DispatchArgs struct {
 	// name at any port as Dispatch compares them when it starts, which refuses every such pair:
 	// the component refuses each, naming the input resolved later. Unset renders nothing.
 	FormerOrigins []string `pulumi:"formerOrigins,optional"`
+	// ConversationFrameOrigins are the sites that may frame an issue's conversation page
+	// (/issues/<key>/conversation), rendered comma-joined, in the order given, as
+	// DISPATCH_CONVERSATION_FRAME_ORIGINS right after DISPATCH_TRUSTED_PROXY_RANGES, or after the
+	// last of Dispatch's address settings where that renders none: that page then answers
+	// Content-Security-Policy: frame-ancestors with these origins alone and no X-Frame-Options,
+	// and every other page refuses every frame whatever this holds. Each is an https origin
+	// weborigin.Parse takes, written as a browser writes it (one trailing slash is trimmed), on a
+	// host of none of Dispatch's own addresses (the canonical address, the front door's name,
+	// servedOrigins and formerOrigins, compared by name at any port), as Dispatch refuses to start
+	// on any other. Unset renders nothing, and the conversation page carries no frame protection.
+	ConversationFrameOrigins []string `pulumi:"conversationFrameOrigins,optional"`
 	// TrustedProxyRanges are the proxies, such as a load balancer's, whose X-Forwarded-For
 	// Dispatch trusts, rendered comma-joined, in the order given, as DISPATCH_TRUSTED_PROXY_RANGES
 	// after Dispatch's address settings: for a request whose connection comes from inside one of
@@ -435,12 +466,37 @@ type DispatchArgs struct {
 	AppPrivateKeySecretName string `pulumi:"appPrivateKeySecretName,optional"`
 	AppPrivateKeySecretKey  string `pulumi:"appPrivateKeySecretKey,optional"`
 	// VerdictAppId is the id of the GitHub App that writes `legion-verdict`, which Dispatch reads
-	// as DISPATCH_VERDICT_APP_ID: its CI reconcile pass leaves that App's check suites out of the
-	// CI record, as the listener does under ENVOY_VERDICT_APP_ID (aws:WebhookListener's
-	// verdictAppId), so give both the same id. It is optional, rendered only when given, and only
-	// with the App above, whose key alone runs that pass; refused blank, and refused when it is
-	// not a GitHub App id (contracts.IsGithubAppID).
+	// as DISPATCH_VERDICT_APP_ID: its CI reconcile pass records a `tester` or `architect` check
+	// run only from that App and no `legion-verdict` run from any App, and leaves that App's check
+	// suites out of the CI record, as the listener does. Give it the listener's
+	// verdict App id: aws:WebhookListener's verdictAppId, or its reviewerAppId where verdictAppId
+	// is not given, which the listener reads in its place. It is optional, rendered only when
+	// given, and only with the App above, whose key alone runs that pass; refused blank, and
+	// refused when it is not a GitHub App id (contracts.IsGithubAppID).
 	VerdictAppId *string `pulumi:"verdictAppId,optional"`
+	// MergeGroupCancels, cancelAppClientId, cancelAppId, cancelAppPrivateKeySecretName and
+	// cancelAppPrivateKeySecretKey turn on Dispatch's merge-group cancel. Each entry of
+	// MergeGroupCancels is <owner>/<repo>/<workflow file> (acme/widgets/ci.yaml), a workflow whose
+	// runs of a replaced or removed merge group Dispatch cancels from GitHub's merge_group
+	// webhook; the component joins the entries with commas, in order, as
+	// DISPATCH_MERGE_GROUP_CANCELS. The cancel runs under a GitHub App of its own, never the App
+	// above, whose four inputs are set all four or none: DISPATCH_CANCEL_APP_CLIENT_ID and
+	// DISPATCH_CANCEL_APP_ID as plain values, and DISPATCH_CANCEL_APP_PEM_B64 read from the key
+	// CancelAppPrivateKeySecretKey of the Kubernetes Secret CancelAppPrivateKeySecretName in the
+	// component's namespace. That Secret is created at run time (GKE SecretSync), never by this
+	// component, and the key never enters Pulumi config, an output or state: the component holds
+	// the Secret's name and key alone. A list needs the cancel App. The cancel App renders without
+	// a list too, and Dispatch builds no cancel from it, so unsetting the list alone turns the
+	// cancel off. Dispatch still parses the cancel App's key at boot, even while the list is unset.
+	// So the Secret CancelAppPrivateKeySecretName must still exist, and the cancel App's key in it
+	// must still parse, or Dispatch does not start. The list, whether the cancel App is
+	// set and its ID are held to the rules Dispatch's boot reads them by. Each input is refused with
+	// clusterOnly.
+	MergeGroupCancels             []string `pulumi:"mergeGroupCancels,optional"`
+	CancelAppClientId             string   `pulumi:"cancelAppClientId,optional"`
+	CancelAppId                   string   `pulumi:"cancelAppId,optional"`
+	CancelAppPrivateKeySecretName string   `pulumi:"cancelAppPrivateKeySecretName,optional"`
+	CancelAppPrivateKeySecretKey  string   `pulumi:"cancelAppPrivateKeySecretKey,optional"`
 
 	DatabaseVersion    *string `pulumi:"databaseVersion,optional"`
 	DatabaseTier       *string `pulumi:"databaseTier,optional"`
@@ -493,6 +549,18 @@ type DispatchArgs struct {
 	// so is allowed only beside existingCluster: the component's own cluster runs on that
 	// subnetwork, and false without existingCluster is refused rather than leaving it none.
 	RegionalNetwork *bool `pulumi:"regionalNetwork,optional"`
+	// RbacSecurityGroup is the security group of Google Groups for RBAC,
+	// gke-security-groups@<domain>, that the cluster the component makes names as its
+	// authenticatorGroupsConfig.securityGroup, so that a RoleBinding whose Group subject names a
+	// Google group nested in that security group resolves to the group's members. Unsetting it on
+	// a cluster that names a security group keeps that group: the provider's field is computed, so
+	// a later apply leaves it, and no value of this input clears it. It is refused beside
+	// existingCluster, a cluster the component neither makes nor changes, and for any value other
+	// than gke-security-groups@ followed by a lowercase domain name, since GKE takes no other
+	// group name. Set on a stack whose cluster exists, it updates that cluster in place. It is
+	// plain because the consumer's configuration knows it before the program runs, and clusterOnly
+	// keeps it live: it configures the cluster, which both modes make.
+	RbacSecurityGroup *string `pulumi:"rbacSecurityGroup,optional"`
 	// CallerOwnsNetworkAdmissionAndSeedIam, false by default, leaves out what admits the
 	// component's network to the internet and to Google's services, and the NATS seed secret's IAM,
 	// for a deployment whose other program owns them: the Cloud Router and its Cloud NAT, Router and
@@ -527,9 +595,11 @@ type DispatchArgs struct {
 	// Kubernetes object is registered, and the component requires no random provider. Every input
 	// that configures Dispatch rather than the cluster is refused by name, existingCluster and
 	// existingDatabaseInstance among them, since this mode always makes its own cluster and uses
-	// no database. So only region, hostname, deletionProtection and regionalNetwork come with it:
-	// regionalNetwork shapes the network half both modes build, and since this mode always makes
-	// its own cluster on that subnetwork, true (or unset) changes nothing and false is refused.
+	// no database. So only region, hostname, deletionProtection, regionalNetwork and
+	// rbacSecurityGroup come with it: regionalNetwork shapes the network half both modes build,
+	// and since this mode always makes its own cluster on that subnetwork, true (or unset) changes
+	// nothing and false is refused; rbacSecurityGroup configures the cluster, which both modes
+	// make.
 	// clusterName, kubeconfig and serviceAccountIssuer carry the cluster's own values and url,
 	// databaseInstance, principal, agentToken, serviceAccountSubject, serviceAccountUid and
 	// listenerServiceAccountUid are "".
@@ -609,6 +679,16 @@ type DispatchArgs struct {
 	// nothing made under it is left.
 	SigningKeyGenerations []int `pulumi:"signingKeyGenerations,optional"`
 
+	// SharedAgentToken, true when unset, gives Dispatch the shared agent token: the RandomPassword
+	// <hostname>-agent-token, which the Secret <hostname>-dispatch holds as DISPATCH_AGENT_TOKEN,
+	// the app's envoy-dispatch container reads and the agentToken output carries. False registers
+	// no such password, puts DISPATCH_AGENT_TOKEN in no Secret and no container, and makes
+	// agentToken "", so Dispatch accepts no shared agent token and every caller presents a
+	// credential of its own. An envoy-dispatch built before DISPATCH_AGENT_TOKEN became optional
+	// refuses to start without it, so false needs an envoyImage whose envoy-dispatch does not
+	// require the setting.
+	SharedAgentToken *bool `pulumi:"sharedAgentToken,optional"`
+
 	// AppCpu and appMemory size the app Deployment's envoy-dispatch container, as Kubernetes
 	// quantities set as both its request and its limit: 1 CPU and 4Gi by default. The pod's
 	// cloud-sql-proxy sidecar is sized by proxyCpu and proxyMemory, and the front door and the
@@ -644,8 +724,8 @@ type DispatchArgs struct {
 	// an envoy-infra release and no Dispatch one.
 	ApiV1End string `pulumi:"apiV1End,optional"`
 
-	// PriorityClassName is the priorityClassName of every pod of the three Deployments (the app,
-	// the front door and the listener), the name of a PriorityClass that already exists in the
+	// PriorityClassName is the priorityClassName of every pod the component deploys, including the
+	// optional merge window worker. It names a PriorityClass that already exists in the
 	// cluster, which this component reads once but never creates: a missing class fails the
 	// preview or update before any Deployment changes, since Kubernetes refuses every pod naming
 	// one. Unset, the pods name none and run at the cluster's default priority.
@@ -723,6 +803,27 @@ type DispatchArgs struct {
 	AzureFederationAudience *string            `pulumi:"azureFederationAudience,optional"`
 }
 
+// Annotate sets the schema description of sharedAgentToken: pulumi-go-provider's infer reads an
+// input's description from Annotate alone, never from the field's Go comment. It describes only
+// sharedAgentToken, sets no default (nil stays true in code, and a schema default would change what
+// the engine sends) and sets no token (DispatchArgs's inputs are inline in the component's schema,
+// not a named type).
+func (a *DispatchArgs) Annotate(an infer.Annotator) {
+	an.Describe(&a.SharedAgentToken,
+		"Whether to give Dispatch a shared agent token. "+
+			"When true (the default when unset), the component generates the RandomPassword "+
+			"<hostname>-agent-token, puts it in the Secret <hostname>-dispatch as "+
+			"DISPATCH_AGENT_TOKEN for the app's envoy-dispatch container to read, and exports it "+
+			"as the agentToken output. "+
+			"When false, it generates no such password, sets DISPATCH_AGENT_TOKEN in no Secret "+
+			"and no container, and exports agentToken as the empty string, so Dispatch accepts "+
+			"no shared agent token and every caller presents a credential of its own. "+
+			"An envoyImage whose envoy-dispatch still requires DISPATCH_AGENT_TOKEN (one built "+
+			"before the Dispatch release that makes the setting optional) refuses to start with "+
+			"false. "+
+			"clusterOnly refuses this input.")
+}
+
 // DispatchClusterArgs name the GKE cluster existingCluster runs Dispatch in, as the gcp provider's
 // getCluster takes it: the cluster's name and its location.
 type DispatchClusterArgs struct {
@@ -753,6 +854,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"tailscaleImage", args.TailscaleImage},
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage},
 		{"frontDoorToolsImage", args.FrontDoorToolsImage},
+		{"mergeWindowImage", args.MergeWindowImage},
 		{"natsAudience", args.NatsAudience},
 		{"signInClientId", args.SignInClientId},
 		{"signInDomain", args.SignInDomain},
@@ -768,6 +870,10 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"appId", args.AppId},
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName},
 		{"appPrivateKeySecretKey", args.AppPrivateKeySecretKey},
+		{"cancelAppClientId", args.CancelAppClientId},
+		{"cancelAppId", args.CancelAppId},
+		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
+		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey},
 		{"apiV1End", args.ApiV1End},
 		{"consumerNames", args.ConsumerNames},
 	} {
@@ -775,9 +881,30 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return value.input, true
 		}
 	}
+	for _, f := range tailnetIdentitySeedFields(args.TailnetIdentity) {
+		if bus.HoldsSeed(f.value) {
+			return f.path, true
+		}
+	}
 	for i, tag := range args.Tags {
 		if bus.HoldsSeed(tag) {
 			return fmt.Sprintf("tags[%d]", i), true
+		}
+	}
+	for i, repo := range args.MergeWindowRepos {
+		if bus.HoldsSeed(repo) {
+			return fmt.Sprintf("mergeWindowRepos[%d]", i), true
+		}
+	}
+	// A key is a repository's name, so a seed there is named by the input alone, never its key.
+	for repo := range args.MergeWindowQueueCaps {
+		if bus.HoldsSeed(repo) {
+			return "mergeWindowQueueCaps", true
+		}
+	}
+	for i, entry := range args.MergeGroupCancels {
+		if bus.HoldsSeed(entry) {
+			return fmt.Sprintf("mergeGroupCancels[%d]", i), true
 		}
 	}
 	for i, domain := range args.SignInWorkspaceDomains {
@@ -796,6 +923,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	}
 	if args.DatabaseAvailabilityType != nil && bus.HoldsSeed(*args.DatabaseAvailabilityType) {
 		return "databaseAvailabilityType", true
+	}
+	if args.RbacSecurityGroup != nil && bus.HoldsSeed(*args.RbacSecurityGroup) {
+		return "rbacSecurityGroup", true
 	}
 	if args.AppCpu != nil && bus.HoldsSeed(*args.AppCpu) {
 		return "appCpu", true
@@ -841,6 +971,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("formerOrigins[%d]", i), true
 		}
 	}
+	for i, origin := range args.ConversationFrameOrigins {
+		if bus.HoldsSeed(origin) {
+			return fmt.Sprintf("conversationFrameOrigins[%d]", i), true
+		}
+	}
 	for i, cidr := range args.TrustedProxyRanges {
 		if bus.HoldsSeed(cidr) {
 			return fmt.Sprintf("trustedProxyRanges[%d]", i), true
@@ -880,7 +1015,10 @@ type Dispatch struct {
 	DatabaseInstance pulumi.StringOutput `pulumi:"databaseInstance"`
 	Kubeconfig       pulumi.StringOutput `pulumi:"kubeconfig"`
 	Principal        pulumi.StringOutput `pulumi:"principal"`
-	AgentToken       pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
+	// AgentToken is the shared agent token, DISPATCH_AGENT_TOKEN on the app's container. It is ""
+	// with sharedAgentToken false, where Dispatch takes no shared agent token, and under
+	// clusterOnly.
+	AgentToken pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
 	// ServiceAccountIssuer and ServiceAccountSubject are the issuer and subject of the app's
 	// service-account tokens: the cluster's OIDC issuer, and those pods' Kubernetes service
 	// account. A federated credential trusting the pair (an Azure identity's, for the keyless form)
@@ -911,26 +1049,29 @@ type Dispatch struct {
 
 // dispatchSettings are the plain inputs, validated, with the defaults applied, so they are known at
 // preview. images.tools is frontDoorToolsImage. With clusterOnly set only hostname, region,
-// deletionProtection and regionalNetwork are resolved, regionalNetwork because it shapes the
-// network half both modes build: no other field is read by the cluster and the network the mode
-// builds.
+// deletionProtection, regionalNetwork and rbacSecurityGroup are resolved, regionalNetwork because
+// it shapes the network half both modes build and rbacSecurityGroup because it configures the
+// cluster both modes make: no other field is read by the cluster and the network the mode builds.
 // natsReplicas, streamMaxBytes, senderMessagesPerMinute and senderMessageBurst are 0 when their
 // inputs are unset, where the component renders none of those settings, consumerNames is "" when
 // its input is unset, where it renders no ENVOY_CONSUMER_NAMES, and signingKeyGenerations is the
 // generations the component registers a signing key for, in the order the server holds them, [0]
-// when its input is unset. replaceUnderHold is the writer hold's update rule for the app's and the
-// listener's Deployments (heldReplacement). frontDoor and signInOn are the two groups of inputs a
-// consumer sets together or not at all: frontDoor is set when any tailnet input is, where the
-// component builds the front door and Dispatch is reached at its tailnet name, and signInOn when
-// any sign-in input is, where the app runs browser sign-in. publicOrigin is Dispatch's canonical
+// when its input is unset. sharedAgentToken is true unless its input is false, where the component
+// generates no shared agent token and renders DISPATCH_AGENT_TOKEN nowhere. replaceUnderHold is the
+// writer hold's update rule for the app's and the listener's Deployments (heldReplacement).
+// frontDoor and signInOn are the two groups of inputs a consumer sets together or not at all:
+// frontDoor is set when any tailnet input is, where the component builds the front door and
+// Dispatch is reached at its tailnet name, and signInOn when any sign-in input is, where the app
+// runs browser sign-in. publicOrigin is Dispatch's canonical
 // address where its input is set, beside a front door or without one, and "" where it is unset,
 // and iap is iapAudience set, where a browser's person is the one IAP's signed header names; the
 // Input itself is rendered from args, since it may be another resource's output. servedOrigins
 // is what DISPATCH_SERVED_ORIGINS renders: the front door's name where publicOrigin is the
 // canonical address beside it, then the servedOrigins input's entries; formerOrigins is what
-// DISPATCH_FORMER_ORIGINS renders, and trustedProxyRanges what DISPATCH_TRUSTED_PROXY_RANGES
-// renders. Each entry of the two origin lists is written as a browser writes it
-// (newDispatchOriginList), and each of the three lists is empty where nothing renders.
+// DISPATCH_FORMER_ORIGINS renders, trustedProxyRanges what DISPATCH_TRUSTED_PROXY_RANGES
+// renders, and conversationFrameOrigins what DISPATCH_CONVERSATION_FRAME_ORIGINS renders. Each
+// entry of the three origin lists is written as a browser writes it (newDispatchOriginList,
+// newDispatchFrameOrigins), and each of the four lists is empty where nothing renders.
 // preStopSeconds and graceSeconds are the app pod's preStop wait and
 // terminationGracePeriodSeconds, with their defaults applied (newDispatchDrain).
 // With neither group and no publicOrigin the component is the sandbox: Dispatch is reached in the
@@ -949,6 +1090,8 @@ type Dispatch struct {
 // connection name itself is a Pulumi Input, judged once it resolves, and so no field here.
 // regionalNetwork is true unless the input of that name is false, which both resolvers allow only
 // beside existingCluster, where the network half registers no Subnetwork, Router or RouterNat.
+// rbacSecurityGroup is the input of that name, "" when it is unset
+// (resolveDispatchRbacSecurityGroup).
 // natsAudience is the audience of the projected token each pod presents to the NATS auth service,
 // and "" where both pods connect by the seed natsSeedSecret holds (newDispatchNATSCredential).
 // apiV1End is "" when its input is unset, where the component renders no end of /api/v1.
@@ -966,6 +1109,7 @@ type dispatchSettings struct {
 	outsideOrigin, publicOrigin                 string
 	servedOrigins, formerOrigins                []string
 	trustedProxyRanges                          []string
+	conversationFrameOrigins                    []string
 	iap                                         bool
 	tags                                        []string
 	images                                      struct{ envoy, tailscale, proxy, tools string }
@@ -982,6 +1126,7 @@ type dispatchSettings struct {
 	projectOwnerFallback                        string
 	appClientID, appID, verdictAppID            string
 	appKeySecretName, appKeySecretKey           string
+	mergeGroupCancel                            dispatchMergeGroupCancel
 	deletionProtection, existingNamespace       bool
 	replicas                                    int
 	frontDoorReplicas, listenerReplicas         int
@@ -991,6 +1136,7 @@ type dispatchSettings struct {
 	consumerNames                               string
 	replaceUnderHold                            bool
 	signingKeyGenerations                       []int
+	sharedAgentToken                            bool
 	appResources                                dispatchAppResources
 	pprofPort                                   int
 	apiV1End                                    string
@@ -1001,6 +1147,7 @@ type dispatchSettings struct {
 	existingCluster                             *DispatchClusterArgs
 	existingDatabaseInstance                    bool
 	regionalNetwork                             bool
+	rbacSecurityGroup                           string
 	callerOwnsNetworkAdmissionAndSeedIam        bool
 	natsSeedGrantsByName, natsSeedGrantsByUID   bool
 }
@@ -1239,13 +1386,12 @@ type dispatchStrategy struct {
 }
 
 // dispatchStrategyFor turns a workload's replica count into its Deployment's update strategy; each
-// of the three Deployments takes it from its own count. At minDispatchReplicas the Deployment is
-// recreated, stopping the old pod before starting the new one: a roll would run the outgoing and
-// the incoming builds together, which is safe only once the outgoing build follows the rules for
-// two builds running side by side and keeps its assets in the shared store, and a one-pod release
-// cannot know that of the build it replaces. Above that count the operator runs such builds and
-// wants no gap in service, so the Deployment rolls: one new pod comes up before any old one goes
-// down.
+// Deployment takes it from its own count. At minDispatchReplicas the Deployment is recreated,
+// stopping the old pod before starting the new one: a roll would run the outgoing and the incoming
+// builds together, which is safe only once the outgoing build follows the rules for two builds
+// running side by side and keeps its assets in the shared store, and a one-pod release cannot know
+// that of the build it replaces. Above that count the operator runs such builds and wants no gap in
+// service, so the Deployment rolls: one new pod comes up before any old one goes down.
 func dispatchStrategyFor(replicas int) dispatchStrategy {
 	if replicas <= minDispatchReplicas {
 		return dispatchStrategy{strategyType: dispatchStrategyRecreate}
@@ -1267,19 +1413,32 @@ type dispatchInput struct {
 
 // dispatchTailnetInputs is the tailnet group: every input that exists only because Dispatch has a
 // front door on a tailnet, from the name it is served at to the images its pods run. A consumer
-// sets all five, for a Dispatch readers reach over the tailnet, or none, for the sandbox, where no
-// front door is built and the app is reached inside its cluster alone. Each row's set-predicate is
-// written here and nowhere else, dispatchClusterOnlyRefusals taking the group from here, so the
-// resolver's mode, the refusals of a half-set group and clusterOnly's can never read an input two
-// ways. The rows are in the order a refusal names them in (dispatchGroupClause).
-func dispatchTailnetInputs(args *DispatchArgs) []dispatchInput {
-	return []dispatchInput{
-		{"tailnetDnsName", args.TailnetDnsName != ""},
-		{"tags", len(args.Tags) > 0},
-		{"tailnetAuthKey", args.TailnetAuthKey != nil},
-		{"tailscaleImage", args.TailscaleImage != ""},
-		{"frontDoorToolsImage", args.FrontDoorToolsImage != ""},
+// sets all of them, for a Dispatch readers reach over the tailnet, or none, for the sandbox, where
+// no front door is built and the app is reached inside its cluster alone; of the credential the
+// front door's nodes join with, it sets exactly one, tailnetAuthKey or tailnetIdentity, so the
+// group counts the two as one row, "tailnetAuthKey or tailnetIdentity", set when either is. With
+// clusterOnly, which refuses each of the two by its own name, they are two rows. Each row's
+// set-predicate is written here and nowhere else, dispatchClusterOnlyRefusals taking the group
+// from here, so the resolver's mode, the refusals of a half-set group and clusterOnly's can never
+// read an input two ways. The rows are in the order a refusal names them in (dispatchGroupClause).
+func dispatchTailnetInputs(args *DispatchArgs, clusterOnly bool) []dispatchInput {
+	inputs := make([]dispatchInput, 0, 6)
+	inputs = append(inputs,
+		dispatchInput{"tailnetDnsName", args.TailnetDnsName != ""},
+		dispatchInput{"tags", len(args.Tags) > 0},
+	)
+	if clusterOnly {
+		inputs = append(inputs,
+			dispatchInput{"tailnetAuthKey", args.TailnetAuthKey != nil},
+			dispatchInput{"tailnetIdentity", args.TailnetIdentity != nil},
+		)
+	} else {
+		inputs = append(inputs, dispatchInput{"tailnetAuthKey or tailnetIdentity", args.TailnetAuthKey != nil || args.TailnetIdentity != nil})
 	}
+	return append(inputs,
+		dispatchInput{"tailscaleImage", args.TailscaleImage != ""},
+		dispatchInput{"frontDoorToolsImage", args.FrontDoorToolsImage != ""},
+	)
 }
 
 // dispatchSignInInputs is the sign-in group: the Google client Dispatch hands a browser to, and
@@ -1308,20 +1467,21 @@ func dispatchDatabaseInputs(args *DispatchArgs) []dispatchInput {
 }
 
 // dispatchClusterOnlyRefusals is every pulumi-tagged input of DispatchArgs that configures
-// Dispatch rather than the cluster, which clusterOnly refuses by name. Only the five inputs both
+// Dispatch rather than the cluster, which clusterOnly refuses by name. Only the six inputs both
 // modes use are absent: clusterOnly itself, region and hostname, which name every cloud resource,
 // deletionProtection, which guards the cluster this mode makes as it guards whatever else the
-// component makes (dispatchDeletionProtection), and regionalNetwork, which shapes the network half
-// both modes build; newDispatchClusterOnlySettings refuses it false by a rule of its own, since
-// true is the only value that leaves the cluster this mode makes a subnetwork. existingCluster and
+// component makes (dispatchDeletionProtection), regionalNetwork, which shapes the network half
+// both modes build (newDispatchClusterOnlySettings refuses it false by a rule of its own, since
+// true is the only value that leaves the cluster this mode makes a subnetwork), and
+// rbacSecurityGroup, which configures the cluster both modes make. existingCluster and
 // existingDatabaseInstance are among the refused: one names the cluster Dispatch runs in and the
 // other the database instance it uses, and clusterOnly runs no Dispatch, always makes its own
-// cluster and uses no database. The eight inputs of the two groups and the four database inputs
-// come from their own definitions (dispatchTailnetInputs, dispatchSignInInputs and
-// dispatchDatabaseInputs), so an input any of them gains is refused here without being written
-// down a second time.
+// cluster and uses no database. The nine inputs of the two groups, the tailnet group's two
+// credentials each by its own name, and the four database inputs come from their own definitions
+// (dispatchTailnetInputs, dispatchSignInInputs and dispatchDatabaseInputs), so an input any of
+// them gains is refused here without being written down a second time.
 func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
-	return slices.Concat(dispatchTailnetInputs(args), dispatchSignInInputs(args), []dispatchInput{
+	return slices.Concat(dispatchTailnetInputs(args, true), dispatchSignInInputs(args), []dispatchInput{
 		{"outsideOrigin", args.OutsideOrigin != ""},
 		{"signInOutside", args.SignInOutside},
 		{"signInPasskey", args.SignInPasskey},
@@ -1331,12 +1491,16 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
 		{"formerOrigins", len(args.FormerOrigins) > 0},
+		{"conversationFrameOrigins", len(args.ConversationFrameOrigins) > 0},
 		{"trustedProxyRanges", len(args.TrustedProxyRanges) > 0},
 		{"iapAudience", args.IapAudience != nil},
 		{"loadBalancerSourceRanges", len(args.LoadBalancerSourceRanges) > 0},
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName != ""},
 		{"envoyImage", args.EnvoyImage != ""},
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage != ""},
+		{"mergeWindowImage", args.MergeWindowImage != ""},
+		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
+		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -1350,6 +1514,11 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName != ""},
 		{"appPrivateKeySecretKey", args.AppPrivateKeySecretKey != ""},
 		{"verdictAppId", args.VerdictAppId != nil},
+		{"mergeGroupCancels", len(args.MergeGroupCancels) > 0},
+		{"cancelAppClientId", args.CancelAppClientId != ""},
+		{"cancelAppId", args.CancelAppId != ""},
+		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName != ""},
+		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey != ""},
 	}, dispatchDatabaseInputs(args), []dispatchInput{
 		{"namespace", args.Namespace != nil},
 		{"existingNamespace", args.ExistingNamespace != nil},
@@ -1366,6 +1535,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"senderMessagesPerMinute", args.SenderMessagesPerMinute != nil},
 		{"senderMessageBurst", args.SenderMessageBurst != nil},
 		{"signingKeyGenerations", len(args.SigningKeyGenerations) > 0},
+		{"sharedAgentToken", args.SharedAgentToken != nil},
 		{"appCpu", args.AppCpu != nil},
 		{"appMemory", args.AppMemory != nil},
 		{"proxyCpu", args.ProxyCpu != nil},
@@ -1444,11 +1614,12 @@ func refuseDispatchInputsWithout(endpoint, reason string, inputs []dispatchInput
 
 // refuseDispatchTailnetGroup judges the tailnet group alone: the tailnet name Dispatch is served
 // at, the tags its front-door nodes carry, the two images those pods run, held to the digest rule
-// the app's own images are held to, and the key the nodes join the tailnet with. It runs only
-// while that group is set, so the sandbox, which sets none of it, reaches none of these checks,
-// and every refusal trails clause, which names every tailnet input still unset
-// (dispatchGroupClause): a group set in part is refused for the first input that is wrong and
-// told the whole shortfall at once.
+// the app's own images are held to, and the credential the nodes join the tailnet with, exactly
+// one of tailnetAuthKey and tailnetIdentity. It runs only while that group is set, so the sandbox,
+// which sets none of it, reaches none of these checks, and every refusal trails clause, which
+// names every tailnet input still unset (dispatchGroupClause): a group set in part is refused for
+// the first input that is wrong and told the whole shortfall at once. The identity's fields are
+// judged last (checkTailnetIdentity), once the rest of the group is whole and clause is empty.
 func refuseDispatchTailnetGroup(args *DispatchArgs, clause string) error {
 	if !tailnetDNSNameRule.MatchString(args.TailnetDnsName) {
 		return core.InputErrorf("tailnetDnsName", "tailnetDnsName %q must match %s%s", args.TailnetDnsName, tailnetDNSNameRule, clause)
@@ -1469,10 +1640,13 @@ func refuseDispatchTailnetGroup(args *DispatchArgs, clause string) error {
 			return core.InputErrorf(image.field, "%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>%s", image.field, image.ref, clause)
 		}
 	}
-	if args.TailnetAuthKey == nil {
-		return core.InputErrorf("tailnetAuthKey", "tailnetAuthKey is required%s", clause)
+	switch {
+	case args.TailnetAuthKey == nil && args.TailnetIdentity == nil:
+		return core.InputErrorf("tailnetAuthKey", "one of tailnetAuthKey or tailnetIdentity is required%s", clause)
+	case args.TailnetAuthKey != nil && args.TailnetIdentity != nil:
+		return core.InputErrorf("tailnetIdentity", "tailnetAuthKey and tailnetIdentity cannot both be set%s", clause)
 	}
-	return nil
+	return checkTailnetIdentity(args.TailnetIdentity)
 }
 
 const dispatchSandboxSignInRefusal = "%s configures browser sign-in, which needs an https origin, the tailnet inputs' or publicOrigin: without either Dispatch is reached at an in-cluster http:// address, which no OAuth provider takes as a redirect origin, so no browser could sign in; unset %s, or set the tailnet inputs or publicOrigin"
@@ -1568,19 +1742,24 @@ type dispatchAddress struct {
 }
 
 // refuseDispatchSharedHost refuses origin, the address name names, as a core.InputError naming
-// input, when an address taken before it has its host name. Dispatch picks the address a request
-// came to by its Host, and it refuses to start on two of its addresses with one host name,
-// compared by name alone at any port (weborigin.SameHostName, which its boot compares them with:
-// checkServedOrigins in packages/envoy/cmd/dispatch/signin.go), so a pod rendered with such a pair
-// would never start.
-func refuseDispatchSharedHost(input, name string, origin *url.URL, taken []dispatchAddress) error {
+// input, when an address taken before it has its host name, saying why: Dispatch picks the
+// address a request came to by its Host, and it refuses to start on two of its addresses with one
+// host name, compared by name alone at any port (weborigin.SameHostName, which its boot compares
+// them with: checkServedOrigins in packages/envoy/cmd/dispatch/signin.go), so a pod rendered with
+// such a pair would never start; and it refuses a site that may frame the conversation page on one
+// of its own addresses' host names (newDispatchFrameOrigins) the same way.
+func refuseDispatchSharedHost(input, name string, origin *url.URL, taken []dispatchAddress, why string) error {
 	for _, other := range taken {
 		if weborigin.SameHostName(origin, other.origin) {
-			return core.InputErrorf(input, "%s's host %s is %s: each address of Dispatch's needs a host of its own", name, origin.Hostname(), other.owner)
+			return core.InputErrorf(input, "%s's host %s is %s: %s", name, origin.Hostname(), other.owner, why)
 		}
 	}
 	return nil
 }
+
+// dispatchOwnHost is why refuseDispatchSharedHost refuses an address of Dispatch's on the host of
+// another.
+const dispatchOwnHost = "each address of Dispatch's needs a host of its own"
 
 // newDispatchOriginList judges servedOrigins or formerOrigins, which input names, and returns its
 // entries as DISPATCH_SERVED_ORIGINS or DISPATCH_FORMER_ORIGINS renders them, nil for none, with
@@ -1610,7 +1789,7 @@ func newDispatchOriginList(input string, entries []string, googleSignIn bool, ta
 				return nil, nil, core.InputErrorf(input, "%s's %w", name, err)
 			}
 		}
-		if err := refuseDispatchSharedHost(input, name, origin, taken); err != nil {
+		if err := refuseDispatchSharedHost(input, name, origin, taken, dispatchOwnHost); err != nil {
 			return nil, nil, err
 		}
 		taken = append(taken, dispatchAddress{owner: name + "'s", origin: origin})
@@ -1619,15 +1798,46 @@ func newDispatchOriginList(input string, entries []string, googleSignIn bool, ta
 	return origins, taken, nil
 }
 
+// newDispatchFrameOrigins judges conversationFrameOrigins as Dispatch's boot judges
+// DISPATCH_CONVERSATION_FRAME_ORIGINS (parseConversationFrameOrigins and
+// checkConversationFrameOrigins in packages/envoy/cmd/dispatch/frame_origins.go), so no pod is
+// rendered with a list its boot refuses, and returns its entries as that variable renders them,
+// nil for none. Each entry must be a web origin weborigin.Parse takes, whose refusals it prefixes
+// with the entry's path; https, since a page served over plain HTTP may frame no page of
+// Dispatch's; and on a host none of taken has, every address of Dispatch's the component renders,
+// compared by name at any port as refuseDispatchSharedHost compares them, since the input names
+// other sites. Each refusal is a core.InputError naming the input, whose message names the entry
+// by its index; dispatchSeededInput has refused a seed in any entry already, so a refusal may
+// quote one.
+func newDispatchFrameOrigins(entries []string, taken []dispatchAddress) ([]string, error) {
+	const input = "conversationFrameOrigins"
+	var origins []string
+	for i, entry := range entries {
+		name := fmt.Sprintf("%s[%d]", input, i)
+		origin, err := weborigin.Parse(entry)
+		if err != nil {
+			return nil, core.InputErrorf(input, "%s: %w", name, err)
+		}
+		if origin.Scheme != "https" {
+			return nil, core.InputErrorf(input, "%s must be an https origin: a page served over plain HTTP may frame no page of Dispatch's", name)
+		}
+		if err := refuseDispatchSharedHost(input, name, origin, taken, "the input names other sites, and a page of Dispatch's own needs no setting to frame one"); err != nil {
+			return nil, err
+		}
+		origins = append(origins, origin.String())
+	}
+	return origins, nil
+}
+
 // refuseDispatchTrustedProxyRanges judges trustedProxyRanges, which every mode that runs the app
 // takes, whatever else is set, as Dispatch's own reading of DISPATCH_TRUSTED_PROXY_RANGES judges
-// each entry (parseTrustedProxyRanges in packages/envoy/cmd/dispatch/main.go), by the one check
-// both read, netaddr.TrustedRange, so no pod is rendered with a list its boot refuses: each entry
-// must be a CIDR netip.ParsePrefix takes, but no IPv4-mapped IPv6 prefix, which no peer's address
-// is ever inside, since Dispatch reads each peer's address as the IPv4 address it holds; written
-// as the network it names, so the setting trusts what it says; with a prefix longer than /0:
-// 0.0.0.0/0 or ::/0 would trust every peer's X-Forwarded-For, and any caller would pick the
-// address it is logged and rate limited by. Each refusal is a core.InputError naming the input,
+// each entry (parseTrustedProxyRanges in packages/envoy/cmd/dispatch/boot_config_features.go), by
+// the one check both read, netaddr.TrustedRange, so no pod is rendered with a list its boot
+// refuses: each entry must be a CIDR netip.ParsePrefix takes, but no IPv4-mapped IPv6 prefix, which
+// no peer's address is ever inside, since Dispatch reads each peer's address as the IPv4 address it
+// holds; written as the network it names, so the setting trusts what it says; with a prefix longer
+// than /0: 0.0.0.0/0 or ::/0 would trust every peer's X-Forwarded-For, and any caller would pick
+// the address it is logged and rate limited by. Each refusal is a core.InputError naming the input,
 // whose message names the entry by its index; dispatchSeededInput has refused a seed in any entry
 // already, so a refusal may quote one.
 func refuseDispatchTrustedProxyRanges(args *DispatchArgs) error {
@@ -1718,18 +1928,24 @@ func refuseDispatchSignInGroup(args *DispatchArgs, clause string) error {
 // Dispatch holds DISPATCH_SIGNIN_DOMAIN and each DISPATCH_SIGNIN_WORKSPACE_DOMAINS entry's A-labels
 // to, with maxDispatchDomainLength, the longest DNS name in its dotted text form. The domains
 // Dispatch takes and refuses are packages/envoy/cmd/dispatch/testdata/signin-domain-vectors.json,
-// which this package's tests and Dispatch's read alike.
+// which this package's tests and Dispatch's read alike. resolveDispatchRbacSecurityGroup also
+// holds the domain of rbacSecurityGroup to it, untrimmed (dispatchDomainShaped).
 var dispatchDomainShape = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
 const maxDispatchDomainLength = 253
+
+// dispatchDomainShaped reports whether domain, as it is written and untrimmed, is of
+// dispatchDomainShape and at most maxDispatchDomainLength characters.
+func dispatchDomainShaped(domain string) bool {
+	return len(domain) <= maxDispatchDomainLength && dispatchDomainShape.MatchString(domain)
+}
 
 // dispatchDomainName reports whether domain is one Dispatch takes as DISPATCH_SIGNIN_DOMAIN, under
 // Google sign-in and under IAP alike: once trimmed of surrounding whitespace (strings.TrimSpace),
 // as Dispatch's boot trims the setting before it checks it, in ASCII, of dispatchDomainShape and
 // at most maxDispatchDomainLength characters. The component renders the trimmed value.
 func dispatchDomainName(domain string) bool {
-	domain = strings.TrimSpace(domain)
-	return len(domain) <= maxDispatchDomainLength && dispatchDomainShape.MatchString(domain)
+	return dispatchDomainShaped(strings.TrimSpace(domain))
 }
 
 // workspaceDomainRule reports whether entry is one Dispatch takes in DISPATCH_SIGNIN_WORKSPACE_DOMAINS:
@@ -1949,6 +2165,34 @@ func resolveDispatchExistingCluster(args *DispatchArgs) (*DispatchClusterArgs, e
 	return cluster, nil
 }
 
+// rbacSecurityGroupPrefix is how the one security group GKE takes for Google Groups for RBAC is
+// named: gke-security-groups@, then the domain whose groups it holds.
+const rbacSecurityGroupPrefix = "gke-security-groups@"
+
+// resolveDispatchRbacSecurityGroup resolves rbacSecurityGroup: "" when it is unset, and otherwise
+// the input itself, once it is rbacSecurityGroupPrefix followed by a domain that
+// dispatchDomainShaped takes. The value is judged as it is written, untrimmed, since it reaches
+// the cluster as written. The input configures the cluster the component makes, so it is refused
+// beside existingCluster, which replaces that cluster with one the component neither makes nor
+// changes, rather than dropped. Each refusal is a core.InputError naming rbacSecurityGroup;
+// dispatchSeededInput has refused a seed in it already, so the refusal may quote its value.
+func resolveDispatchRbacSecurityGroup(args *DispatchArgs) (string, error) {
+	if args.RbacSecurityGroup == nil {
+		return "", nil
+	}
+	if args.ExistingCluster != nil {
+		return "", core.InputErrorf("rbacSecurityGroup",
+			"rbacSecurityGroup configures the cluster the component makes, which existingCluster replaces with a cluster the component does not make: set the security group in the program that makes that cluster, or unset rbacSecurityGroup")
+	}
+	group := *args.RbacSecurityGroup
+	domain, ok := strings.CutPrefix(group, rbacSecurityGroupPrefix)
+	if !ok || !dispatchDomainShaped(domain) {
+		return "", core.InputErrorf("rbacSecurityGroup",
+			"rbacSecurityGroup %q must be gke-security-groups@ followed by a lowercase domain name of two labels or more, such as gke-security-groups@example.com: GKE takes only the group named gke-security-groups", group)
+	}
+	return group, nil
+}
+
 // newDispatchExistingDatabaseInstance resolves existingDatabaseInstance: false when it is unset,
 // where the component makes a Cloud SQL instance of its own, and otherwise true, with each of the
 // four inputs that configure that instance (dispatchDatabaseInputs) refused when it is set, in that
@@ -1990,12 +2234,14 @@ func dispatchRegionalNetwork(value *bool) bool {
 }
 
 // newDispatchClusterOnlySettings resolves the inputs clusterOnly leaves live, hostname, region,
-// deletionProtection and regionalNetwork, each as the full resolver resolves it, and refuses every
-// input that configures Dispatch, which this mode does not build. regionalNetwork is live because
-// it shapes the network half both modes build, but this mode always makes its own cluster on the
-// subnetwork false would drop, and refuses existingCluster, so true (or unset) changes nothing and
-// false is refused, as a core.InputError naming it. It validates nothing else and applies no other
-// default: no other value reaches a resource here.
+// deletionProtection, regionalNetwork and rbacSecurityGroup, each as the full resolver resolves
+// it, and refuses every input that configures Dispatch, which this mode does not build.
+// regionalNetwork is live because it shapes the network half both modes build, but this mode
+// always makes its own cluster on the subnetwork false would drop, and refuses existingCluster,
+// so true (or unset) changes nothing and false is refused, as a core.InputError naming it.
+// rbacSecurityGroup is live because it configures the cluster both modes make; it is resolved
+// after the refusals, so existingCluster beside it is refused as an input this mode does not take.
+// It validates nothing else and applies no other default: no other value reaches a resource here.
 func newDispatchClusterOnlySettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchHostname(args.Hostname); err != nil {
 		return dispatchSettings{}, err
@@ -2017,6 +2263,11 @@ func newDispatchClusterOnlySettings(args *DispatchArgs) (dispatchSettings, error
 			return dispatchSettings{}, core.InputErrorf(in.input, "%s configures Dispatch, which clusterOnly does not build: unset it, or unset clusterOnly", in.input)
 		}
 	}
+	rbacSecurityGroup, err := resolveDispatchRbacSecurityGroup(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
+	s.rbacSecurityGroup = rbacSecurityGroup
 	return s, nil
 }
 
@@ -2041,7 +2292,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	// first, so a sign-in input sent beside it is refused for being sent at all; it takes
 	// signInDomain alone of the sign-in group and runs no Google sign-in, so the group is off
 	// beside it.
-	tailnetGroup, signInGroup := dispatchTailnetInputs(args), dispatchSignInInputs(args)
+	tailnetGroup, signInGroup := dispatchTailnetInputs(args, false), dispatchSignInInputs(args)
 	frontDoor, signInOn := dispatchGroupSet(tailnetGroup), dispatchGroupSet(signInGroup)
 	if args.IapAudience != nil {
 		if err := refuseDispatchIAP(args); err != nil {
@@ -2083,7 +2334,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			if err != nil {
 				return dispatchSettings{}, err
 			}
-			if err := refuseDispatchSharedHost("publicOrigin", "publicOrigin", origin, taken); err != nil {
+			if err := refuseDispatchSharedHost("publicOrigin", "publicOrigin", origin, taken, dispatchOwnHost); err != nil {
 				return dispatchSettings{}, err
 			}
 			publicOrigin = origin.String()
@@ -2125,7 +2376,12 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	servedOrigins = append(servedOrigins, listed...)
 	// A former address serves no sign-in, so the Google client need list no callback of it.
-	formerOrigins, _, err := newDispatchOriginList("formerOrigins", args.FormerOrigins, false, taken)
+	formerOrigins, taken, err := newDispatchOriginList("formerOrigins", args.FormerOrigins, false, taken)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
+	// The sites that may frame the conversation page are none of the addresses taken above.
+	conversationFrameOrigins, err := newDispatchFrameOrigins(args.ConversationFrameOrigins, taken)
 	if err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2175,6 +2431,15 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, core.InputErrorf(image.field, "%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", image.field, image.ref)
 		}
 	}
+	if args.MergeWindowImage != "" && !imageRule.MatchString(args.MergeWindowImage) {
+		return dispatchSettings{}, core.InputErrorf("mergeWindowImage", "mergeWindowImage %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", args.MergeWindowImage)
+	}
+	if err := refuseDispatchMergeWindowRepos(args.MergeWindowRepos, args.MergeWindowImage); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2189,6 +2454,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if !regionalNetwork && existingCluster == nil {
 		return dispatchSettings{}, core.InputErrorf("regionalNetwork",
 			"regionalNetwork false leaves the component's own cluster no subnetwork: set existingCluster, or unset regionalNetwork")
+	}
+	rbacSecurityGroup, err := resolveDispatchRbacSecurityGroup(args)
+	if err != nil {
+		return dispatchSettings{}, err
 	}
 	existingDatabaseInstance, err := newDispatchExistingDatabaseInstance(args)
 	if err != nil {
@@ -2255,8 +2524,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			strings.Join(appMissing, ", "), appSet[0])
 	}
 	if len(appSet) > 0 {
-		if id, err := strconv.ParseUint(args.AppId, 10, 64); err != nil || id == 0 {
-			return dispatchSettings{}, core.InputErrorf("appId", "appId must be the GitHub App's numeric ID: digits only, not 0 (not echoed)")
+		// Dispatch reads DISPATCH_APP_ID as an int64 at boot (auth.LoadAppFromEnv) and does not start
+		// on a larger value; ParseUint also refuses a sign, which that read would take.
+		if id, err := strconv.ParseUint(args.AppId, 10, 64); err != nil || id == 0 || id > math.MaxInt64 {
+			return dispatchSettings{}, core.InputErrorf("appId", "appId must be the GitHub App's numeric ID: digits only, from 1 to 9223372036854775807 (not echoed)")
 		}
 		if !dnsSubdomain(args.AppPrivateKeySecretName) {
 			return dispatchSettings{}, core.InputErrorf("appPrivateKeySecretName", "appPrivateKeySecretName %q must be a DNS subdomain", args.AppPrivateKeySecretName)
@@ -2277,6 +2548,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		case !contracts.IsGithubAppID(*args.VerdictAppId):
 			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId %q is not a GitHub App id: a whole number above 0, with no leading zero", *args.VerdictAppId)
 		}
+	}
+	mergeGroupCancel, err := resolveDispatchMergeGroupCancel(args)
+	if err != nil {
+		return dispatchSettings{}, err
 	}
 	azure, err := newDispatchAzure(args)
 	if err != nil {
@@ -2303,6 +2578,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	s.existingDatabaseInstance = existingDatabaseInstance
 	s.regionalNetwork = regionalNetwork
+	s.rbacSecurityGroup = rbacSecurityGroup
 	s.images.envoy = args.EnvoyImage
 	s.images.tailscale = args.TailscaleImage
 	s.images.proxy = args.CloudSqlProxyImage
@@ -2326,6 +2602,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.servedOrigins = servedOrigins
 	s.formerOrigins = formerOrigins
 	s.trustedProxyRanges = slices.Clone(args.TrustedProxyRanges)
+	s.conversationFrameOrigins = conversationFrameOrigins
 	s.iap = args.IapAudience != nil
 	s.agentSecretsURL = agentSecretsURL
 	s.agentSecretsAudience = args.AgentSecretsAudience
@@ -2343,6 +2620,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if args.VerdictAppId != nil {
 		s.verdictAppID = *args.VerdictAppId
 	}
+	s.mergeGroupCancel = mergeGroupCancel
 	s.azure = azure
 	s.answerer = answerer
 	if args.DatabaseVersion != nil {
@@ -2411,6 +2689,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.signingKeyGenerations, err = newDispatchSigningKeyGenerations(args); err != nil {
 		return dispatchSettings{}, err
 	}
+	s.sharedAgentToken = args.SharedAgentToken == nil || *args.SharedAgentToken
 	if s.appResources, err = newDispatchAppResources(args); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2444,6 +2723,88 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	return s, nil
+}
+
+// dispatchMergeGroupCancel is the merge-group cancel as the resolver took it: the workflows whose
+// merge-group runs Dispatch cancels, as given and in order, and the cancel App's two ids and the
+// Secret name and key its private key is read from. The zero value renders nothing.
+type dispatchMergeGroupCancel struct {
+	workflows                   []string
+	appClientID, appID          string
+	keySecretName, keySecretKey string
+}
+
+// dispatchWorkflowFileRule is cmd/dispatch's workflowFile, the rule Dispatch's boot holds the
+// workflow file of a DISPATCH_MERGE_GROUP_CANCELS entry to: the two change together.
+var dispatchWorkflowFileRule = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,250}\.ya?ml$`)
+
+// dispatchWorkflowFileText says what dispatchWorkflowFileRule takes, for its refusal.
+const dispatchWorkflowFileText = `a file name ending in .yaml or .yml, of letters, digits, "_", "." and "-", starting with neither "." nor "-", with at most 251 characters before that ending`
+
+// resolveDispatchMergeGroupCancel holds the list, whether the cancel App is set and its ID to the
+// rules Dispatch's boot reads DISPATCH_MERGE_GROUP_CANCELS and DISPATCH_CANCEL_APP_* by
+// (cmd/dispatch's mergeGroupCancels and cancelApp), which trims each value and takes a repeated
+// entry once. The boot also parses the cancel App's key whenever the App is set, list or no list;
+// the component never sees the key. Two refusals of the list are the component's own: a lone
+// blank element, which the boot reads as no list, and an element holding a comma, which the boot
+// splits. A repository is checked lowercased, as GitHub names one without case.
+func resolveDispatchMergeGroupCancel(args *DispatchArgs) (dispatchMergeGroupCancel, error) {
+	for i, given := range args.MergeGroupCancels {
+		entry := strings.TrimSpace(given)
+		if entry == "" {
+			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] is blank: give <owner>/<repo>/<workflow file>, such as acme/widgets/ci.yaml, or leave the entry out", i)
+		}
+		if strings.Count(entry, "/") != 2 {
+			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] %q must be <owner>/<repo>/<workflow file>, such as acme/widgets/ci.yaml", i, given)
+		}
+		cut := strings.LastIndexByte(entry, '/')
+		repo, workflow := entry[:cut], entry[cut+1:]
+		if err := conflicts.CheckRepo(strings.ToLower(repo)); err != nil {
+			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] %q: repository %q %v", i, given, repo, err)
+		}
+		if !dispatchWorkflowFileRule.MatchString(workflow) {
+			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] %q: workflow %q must be %s", i, given, workflow, dispatchWorkflowFileText)
+		}
+	}
+	const cancelApp = "cancelAppClientId, cancelAppId, cancelAppPrivateKeySecretName and cancelAppPrivateKeySecretKey"
+	var set, missing []string
+	for _, in := range []struct{ input, value string }{
+		{"cancelAppClientId", args.CancelAppClientId},
+		{"cancelAppId", args.CancelAppId},
+		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
+		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey},
+	} {
+		if strings.TrimSpace(in.value) != "" {
+			set = append(set, in.input)
+		} else {
+			missing = append(missing, in.input)
+		}
+	}
+	switch {
+	case len(set) == 0 && len(args.MergeGroupCancels) > 0:
+		return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels needs the cancel App, a GitHub App of its own whose key alone cancels the runs it names: set %s, or leave mergeGroupCancels out", cancelApp)
+	case len(set) == 0:
+		return dispatchMergeGroupCancel{}, nil
+	case len(missing) > 0:
+		return dispatchMergeGroupCancel{}, core.InputErrorf(missing[0], "%s required when %s is set: %s are set together or not at all",
+			strings.Join(missing, ", "), set[0], cancelApp)
+	}
+	if id, err := strconv.ParseInt(strings.TrimSpace(args.CancelAppId), 10, 64); err != nil || id <= 0 {
+		return dispatchMergeGroupCancel{}, core.InputErrorf("cancelAppId", "cancelAppId must be the cancel GitHub App's numeric ID: a decimal number from 1 to 9223372036854775807, as Dispatch reads DISPATCH_CANCEL_APP_ID (not echoed)")
+	}
+	if !dnsSubdomain(args.CancelAppPrivateKeySecretName) {
+		return dispatchMergeGroupCancel{}, core.InputErrorf("cancelAppPrivateKeySecretName", "cancelAppPrivateKeySecretName %q must be a DNS subdomain", args.CancelAppPrivateKeySecretName)
+	}
+	if !isSecretKey(args.CancelAppPrivateKeySecretKey) {
+		return dispatchMergeGroupCancel{}, core.InputErrorf("cancelAppPrivateKeySecretKey", "cancelAppPrivateKeySecretKey %q must match %s", args.CancelAppPrivateKeySecretKey, secretKeyRule)
+	}
+	return dispatchMergeGroupCancel{
+		workflows:     slices.Clone(args.MergeGroupCancels),
+		appClientID:   args.CancelAppClientId,
+		appID:         args.CancelAppId,
+		keySecretName: args.CancelAppPrivateKeySecretName,
+		keySecretKey:  args.CancelAppPrivateKeySecretKey,
+	}, nil
 }
 
 // dnsLabel reports whether value is a DNS-1123 label: namespaceRule's shape, at most 63 characters.
@@ -2606,7 +2967,7 @@ func dispatchReplicas(input string, value *int, fallback int) (int, error) {
 }
 
 // dispatchDisruption is the pods' resolved disruption protection: the one priority class every
-// pod of the three Deployments names, and each Deployment's PodDisruptionBudget minAvailable. ""
+// pod of the component names, and each supported PodDisruptionBudget's minAvailable. ""
 // and 0, rendering nothing, are unset.
 type dispatchDisruption struct {
 	priorityClass                                string
@@ -2951,7 +3312,7 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.Principal = database.principal
 	comp.ServiceAccountUid = uids.app
 	comp.ListenerServiceAccountUid = uids.listener
-	comp.AgentToken = database.agentToken.Result
+	comp.AgentToken = database.agentToken
 	comp.Url = pulumi.String(s.serverURL()).ToStringOutput()
 	// The app's pods run as ServiceAccount <hostname> in the component's namespace, the account
 	// newDispatchKubernetes registers, and Kubernetes names a token's subject after it. The

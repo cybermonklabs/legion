@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -676,12 +677,13 @@ func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T)
 // The head pass keeps a `before_merge` result's answer honest, and it reads no delivery
 // setting: the stored heads, the issues and the App are all it needs. A Dispatch whose
 // delivery is not configured still has pull requests, checks and results, so a pass there
-// must still move a head a push moved — otherwise every result recorded at the head before it
-// stands at no basis for good. Driven through runOnce, the entry point that reads the
-// settings. reconcilePullRequestHeads never sees them, so calling it would prove nothing. The
-// population steps, which are the settings' own, must stay idle in the same pass.
+// must still read a row an event left unread and move the head a push moved — otherwise every
+// result recorded at the head before it stands at no basis for good. Driven through runOnce,
+// the entry point that reads the settings. reconcilePullRequestHeads never sees them, so
+// calling it would prove nothing. The population steps, which are the settings' own, must stay
+// idle in the same pass.
 func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 5)
 
@@ -705,13 +707,13 @@ func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) 
 		mustEncode(t, w, []any{})
 	})
 
-	stale := time.Now().Add(-2 * PullRequestHeadStaleAfter)
+	// The row as a write that carried no read of GitHub leaves it: at the head it held, and unread.
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: "acme/widgets", Number: 55, HeadSHA: headWas, HeadRef: "legion/" + key, BaseRef: "main",
 		State: "open", IssueKey: &key, AttributionSource: "title_body", AttributionComplete: true,
-		Title: key + " the work", URL: "https://github.com/acme/widgets/pull/55", CheckedAt: &stale,
+		Title: key + " the work", URL: "https://github.com/acme/widgets/pull/55",
 	}); err != nil {
-		t.Fatalf("store the stale head: %v", err)
+		t.Fatalf("store the unread head: %v", err)
 	}
 
 	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()).runOnce(ctx)
@@ -759,7 +761,7 @@ func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) 
 // which is the defect this issue exists to fix (its own witness, example-org/deployment#2131
 // for INFRA-1219, merged at 2026-11-05T01:09:12Z with head 0018f0a1af2f, is such a row).
 func TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	foreign := seedHeadIssue(t, ctx, pool, 60)
 	own := seedGadgetsIssue(t, ctx, pool, 60)
@@ -821,7 +823,7 @@ func TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody(t *test
 // and not the arm's `issue_key is null`: a row this pass credited would leave the arm on its
 // issue alone, while this row stays in every way the arm reads but the rule it is stamped with.
 func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	foreign := seedHeadIssue(t, ctx, pool, 61)
 	// acme/gadgets is the default of a project of its own, as in the test above: what makes the
@@ -879,7 +881,7 @@ func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 		t.Fatalf("the two passes read the merged pull request from GitHub %d times, want once: the rule that judged the row is the current one now",
 			reads)
 	}
-	stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, time.Now())
+	stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
 	if err != nil {
 		t.Fatalf("list the stale heads: %v", err)
 	}
@@ -963,6 +965,102 @@ func leasedReconciles(t *testing.T, ctx context.Context, pool *store.Pool, recon
 	}, reads
 }
 
+type testPullRequestCloser func(context.Context, time.Time) error
+
+func (close testPullRequestCloser) ClosePass(ctx context.Context, now time.Time) error {
+	return close(ctx, now)
+}
+
+func TestAReconcilePassRunsTheCloseAfterTheHeadRefresh(t *testing.T) {
+	t.Parallel()
+	closeErr := errors.New("GitHub would not answer the close step")
+	for _, tt := range []struct {
+		name       string
+		configured bool
+		closeErr   error
+	}{
+		{"no delivery settings", false, closeErr},
+		{"close fails with delivery settings", true, closeErr},
+		{"close succeeds with delivery settings", true, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			previous := time.Now().Add(-time.Minute).Truncate(time.Microsecond)
+			if tt.configured {
+				seedDeliverySettings(t, ctx, pool)
+				if err := RecordReconcileSuccess(ctx, pool, previous); err != nil {
+					t.Fatalf("record the previous pass: %v", err)
+				}
+			}
+			const number = 56
+			const freshSHA = "5656565656565656565656565656565656565656"
+			issue := seedHeadIssue(t, ctx, pool, number)
+			seedUnreadHead(t, ctx, pool, number)
+			fake := newFakeGitHub(t)
+			answerGitHub(t, fake, map[string]http.HandlerFunc{
+				"GET /repos/acme/widgets/pulls/56": func(w http.ResponseWriter, _ *http.Request) {
+					mustEncode(t, w, map[string]any{
+						"number": number, "title": issue + ": the work", "state": "open",
+						"head": map[string]any{
+							"ref": "topic", "sha": freshSHA, "repo": map[string]any{"full_name": deliveryRepo},
+						},
+						"base": map[string]any{"ref": "main"},
+					})
+				},
+			})
+			var calls []time.Time
+			closer := testPullRequestCloser(func(ctx context.Context, now time.Time) error {
+				calls = append(calls, now)
+				head := readHead(t, ctx, pool, deliveryRepo, number)
+				if head.HeadSHA != freshSHA || head.CheckedAt == nil || !head.CheckedAt.Equal(now.Truncate(time.Microsecond)) {
+					t.Errorf("at ClosePass, head = %q, checked_at = %v; want %q and the pass time %v",
+						head.HeadSHA, head.CheckedAt, freshSHA, now)
+				}
+				return tt.closeErr
+			})
+			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()).ClosePullRequests(closer)
+			pass, reads := leasedReconciles(t, ctx, pool, reconcile)
+
+			pass()
+
+			if len(calls) != 1 {
+				t.Fatalf("ClosePass called %d times, want once", len(calls))
+			}
+			wantSucceeded, wantCause := tt.closeErr == nil, ""
+			if tt.closeErr != nil {
+				wantCause = "close pull requests: " + tt.closeErr.Error()
+			}
+			got := reads.take()
+			if len(got) != 1 || got[0].read != githubreads.DeliveryReconcile ||
+				got[0].succeeded != wantSucceeded || got[0].cause != wantCause {
+				t.Fatalf("the pass recorded %+v, want one %s attempt with succeeded = %v, cause = %q",
+					got, githubreads.DeliveryReconcile, wantSucceeded, wantCause)
+			}
+			if !tt.configured {
+				return
+			}
+			settings, err := GetSettings(ctx, pool)
+			if err != nil {
+				t.Fatalf("GetSettings after the pass: %v", err)
+			}
+			wantAt := previous
+			if wantSucceeded {
+				wantAt = calls[0].Truncate(time.Microsecond)
+				if settings.LastError != nil {
+					t.Errorf("last_error = %q, want none", *settings.LastError)
+				}
+			} else if settings.LastError == nil {
+				t.Errorf("last_error is nil, want %q", wantCause)
+			} else if *settings.LastError != wantCause {
+				t.Errorf("last_error = %q, want %q", *settings.LastError, wantCause)
+			}
+			if settings.LastReconcileAt == nil || !settings.LastReconcileAt.Equal(wantAt) {
+				t.Errorf("last_reconcile_at = %v, want %v", settings.LastReconcileAt, wantAt)
+			}
+		})
+	}
+}
+
 // Each leased reconcile pass records its attempt at reading GitHub, which GET /healthz answers: a
 // pass with no delivery settings and no pull request head to read asks GitHub nothing and records
 // nothing; a pass whose first request GitHub answered 503 -- the permission check's installation
@@ -1013,9 +1111,12 @@ func TestEachLeasedReconcilePassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 // try; in each the cause is the client's, which reaches the attempt before the pass's own note.
 // A page GitHub answers 502 once and then reads is a page read, whose dropped note is no failure,
 // and a pull request of a deleted repository is an answer the pass takes as data, marking it
-// unfetchable: each records succeeded.
+// unfetchable: each records succeeded. Each row's pass reads its moment from a fake clock of its
+// own (Reconcile.clock) and waits on it between a page's tries; the row moves the fake past each
+// wait once the pass has armed it (movePastPageRetries), so the rows run beside each other and
+// beside the package's other tests.
 func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	answer := func(status int, message string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(status)
@@ -1233,6 +1334,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		},
 	}} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			seedDeliverySettings(t, ctx, pool)
 			fake := newFakeGitHub(t)
@@ -1249,9 +1351,12 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 				}
 				options = append(options, githubapp.WithLimits(limits))
 			}
-			pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(options...), events.NewBroker(), unrenamed()))
+			reconcile := NewReconcile(pool, fake.newTestClient(options...), events.NewBroker(), unrenamed())
+			waits := clocktest.New(time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC))
+			reconcile.clock = waits
+			pass, reads := leasedReconciles(t, ctx, pool, reconcile)
 
-			pass()
+			movePastPageRetries(t, waits, pass)
 
 			got := reads.take()
 			if len(got) != 1 || got[0].read != githubreads.DeliveryReconcile {
@@ -1284,7 +1389,9 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 // A leased reconcile pass reads a stored pull request whose first page of commits is past
 // githubapp's generic 1 MiB response limit -- 100 commits of 20,000-character messages, about
 // 2 MB -- and records succeeded: the pull request's attribution inputs are stored with the
-// session trailers of both pages.
+// session trailers of both pages. Its client ends each call at the test's give-up
+// (newHoldingClient): under -race the page takes seconds to read, and on a loaded machine its read
+// can pass the client's own 20 s.
 func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1306,7 +1413,7 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 			encodeCommitPage(t, w, []string{"fix: the last step\n\nOmp-Session: ses-last"})
 		},
 	})
-	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()))
+	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newHoldingClient(), events.NewBroker(), unrenamed()))
 
 	pass()
 
@@ -1324,7 +1431,9 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 // *ResponseTooLargeError for that page as its cause, it stores the inputs of the other pull
 // request, and it leaves the large one's unread for a later pass. The pass itself succeeds, with
 // no last_error: a pass that stopped on the large pull request, in place of skipping it, would
-// record that failure there (recordRead).
+// record that failure there (recordRead). Its client ends each call at the test's give-up
+// (newHoldingClient): at the client's own 20 s, a read of the 16 MiB page that a loaded machine
+// slows past that bound records context.DeadlineExceeded as the cause, not the limit.
 func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1342,7 +1451,7 @@ func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *
 			encodeCommitPage(t, w, []string{"fix: a step\n\nOmp-Session: ses-23"})
 		},
 	})
-	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()))
+	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newHoldingClient(), events.NewBroker(), unrenamed()))
 
 	pass()
 

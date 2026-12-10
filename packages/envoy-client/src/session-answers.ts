@@ -77,6 +77,8 @@ export function isNoAnswersRoute(error: unknown): boolean {
  * question, cut to 200 characters, on an answer, on a decline and on a reply in an ask's thread;
  * on an answer, `Selected:` with the options chosen or `none`; on a decline, `Dispatch's words:`
  * with the sentences Dispatch wrote for the asking agent; then the person's words in full.
+ * A command instead shows its outcome and the indented command line. `not_known` explicitly
+ * says that the session recorded no outcome.
  *
  * The person's own words and Dispatch's stand on lines of their own, the label naming whose
  * each is, so nobody reads Dispatch's instruction as something the person wrote. The words print
@@ -88,6 +90,19 @@ export function renderSessionAnswerItem(item: SessionAnswer): string {
 }
 
 function renderSessionAnswerItemAt(item: SessionAnswer, asOf: string | undefined): string {
+  if (item.command_outcome !== undefined) {
+    return [
+      `${item.at} · ${actorActText(`user ${item.author.id}`, item.author.act)} · sent a command`,
+      `Command history ${item.id}, on no issue · outcome: ${
+        item.command_outcome === "not_known"
+          ? "not known (the session recorded no outcome)"
+          : item.command_outcome.replaceAll("_", " ")
+      }`,
+      "Command line:",
+      item.text.replace(/^/gm, "    "),
+    ].join("\n");
+  }
+
   const phrase = sessionAnswerRelationPhrase(item.relation);
   const relation = `${phrase}${item.replaced === true ? " (replaces an earlier answer)" : ""}`;
   const head = [item.at, actorActText(`user ${item.author.id}`, item.author.act), relation];
@@ -124,19 +139,22 @@ function renderSessionAnswerItemAt(item: SessionAnswer, asOf: string | undefined
 }
 
 /** The items written inside the 72 hours before `now`, in the order given. */
-function withinWindow(items: readonly SessionAnswer[], now: number): SessionAnswer[] {
+export function sessionAnswersWithinWindow(
+  items: readonly SessionAnswer[],
+  now: number
+): SessionAnswer[] {
   const start = now - SESSION_ANSWERS_WINDOW_MS;
   return items.filter((item) => Date.parse(item.at) >= start);
 }
 
 /** A read's `words` and `since` for a list rendered from `items` at `now`: every item Dispatch
  *  sent inside the window, shown or left out by the cap, and where the window starts. */
-function windowOf(
+export function sessionAnswersWindow(
   items: readonly SessionAnswer[],
   now: number
 ): { readonly words: string[]; readonly since: string } {
   return {
-    words: sessionAnswersWords(withinWindow(items, now)),
+    words: sessionAnswersWords(sessionAnswersWithinWindow(items, now)),
     since: new Date(now - SESSION_ANSWERS_WINDOW_MS).toISOString(),
   };
 }
@@ -151,7 +169,7 @@ function windowEnd(asOf: string | undefined, now: () => number): number {
 
 /**
  * What the people wrote in each of `items`, and what each is to the session, one string per item:
- * its kind, id, author and times, the options chosen, the words and its relation.
+ * its kind, id, author and times, the options chosen, the words, its relation and any command outcome.
  * `readSessionAnswers` gives it for every item Dispatch sent inside the read's 72-hour window,
  * the ones its list shows and the ones the character cap left out, so a host comparing two reads
  * (`sessionAnswersChanged`) tells a new item, an answer, comment or message a person changed, or
@@ -173,8 +191,8 @@ function windowEnd(asOf: string | undefined, now: () => number): number {
  * another's. The fourth field is the item's time, which `sessionAnswersChanged` reads back.
  */
 export function sessionAnswersWords(items: readonly SessionAnswer[]): string[] {
-  return items.map((item) =>
-    JSON.stringify([
+  return items.map((item) => {
+    const fields = [
       item.kind,
       item.id,
       actorActText(item.author.id, item.author.act),
@@ -184,20 +202,33 @@ export function sessionAnswersWords(items: readonly SessionAnswer[]): string[] {
       item.selected ?? null,
       item.text,
       item.relation,
-    ])
-  );
+    ];
+    if (item.command_outcome !== undefined) fields.push(item.command_outcome);
+    return JSON.stringify(fields);
+  });
 }
 
-/** The time (epoch ms) of the item a `sessionAnswersWords` string names, or NaN when `word` is no
- *  such string. */
-function wordTime(word: string): number {
+/** The identity and time carried by one `sessionAnswersWords` string. A missing or invalid kind
+ *  or id gives undefined, and an unreadable time gives NaN. */
+export interface DecodedSessionAnswerWord {
+  readonly kind: string | undefined;
+  readonly id: string | undefined;
+  readonly at: number;
+}
+
+/** Decode a comparison word without exposing its tuple positions to hosts. Invalid JSON or a
+ *  non-array gives undefined; an array with an unreadable time still decodes with `at: NaN`. */
+export function decodeSessionAnswerWord(word: string): DecodedSessionAnswerWord | undefined {
   try {
     const fields: unknown = JSON.parse(word);
-    return Array.isArray(fields) && typeof fields[3] === "string"
-      ? Date.parse(fields[3])
-      : Number.NaN;
+    if (!Array.isArray(fields)) return undefined;
+    return {
+      kind: typeof fields[0] === "string" ? fields[0] : undefined,
+      id: typeof fields[1] === "string" ? fields[1] : undefined,
+      at: typeof fields[3] === "string" ? Date.parse(fields[3]) : Number.NaN,
+    };
   } catch {
-    return Number.NaN;
+    return undefined;
   }
 }
 
@@ -222,7 +253,7 @@ export function sessionAnswersChanged(
   const start = since === undefined ? Number.NaN : Date.parse(since);
   return shown.some((word) => {
     if (after.has(word)) return false;
-    const at = wordTime(word);
+    const at = decodeSessionAnswerWord(word)?.at ?? Number.NaN;
     return Number.isNaN(at) || Number.isNaN(start) || at >= start;
   });
 }
@@ -259,6 +290,15 @@ export interface RenderSessionAnswersOptions {
   readonly asOf?: string | undefined;
 }
 
+/** One item's identity, independent of its position in the source or the rendered list. */
+export type SessionAnswerIdentity = Pick<SessionAnswer, "kind" | "id">;
+
+/** The per-request text and the identities of the items it actually prints. */
+export interface RenderedSessionAnswers {
+  readonly text: string | undefined;
+  readonly shown: readonly SessionAnswerIdentity[];
+}
+
 /**
  * The per-request message: `SESSION_ANSWERS_MARKER` (and, for a cached list, `As read at <time>;
  * this read failed: <reason>.` on the next line), then each item newest first, blank-line
@@ -268,13 +308,15 @@ export interface RenderSessionAnswersOptions {
  * out with every item after it, so an item over the cap on its own is left out whole, never cut.
  * When any item is left out, the last line counts them and names `dispatch answers` (no command
  * with `withoutCommand`). Items are
- * filtered by the 72-hour window at `now` first. Undefined when the window holds nothing.
+ * filtered by the 72-hour window at `now` first. The result has undefined text and no shown
+ * identities when the window holds nothing.
  */
 export function renderSessionAnswers(
   items: readonly SessionAnswer[],
   options: RenderSessionAnswersOptions
-): string | undefined {
-  const inWindow = withinWindow(items, Number(options.now));
+): RenderedSessionAnswers {
+  const shown: SessionAnswerIdentity[] = [];
+  const inWindow = sessionAnswersWithinWindow(items, Number(options.now));
   // A list the server cut short with max_chars left out only items older than every one it sent,
   // so once any item it sent has left the window, every one it left out has too.
   const unsent =
@@ -282,7 +324,7 @@ export function renderSessionAnswers(
       ? Math.max(0, (options.total ?? items.length) - items.length)
       : 0;
   const count = inWindow.length + unsent;
-  if (count === 0) return undefined;
+  if (count === 0) return { text: undefined, shown };
   const header =
     options.cached === undefined
       ? SESSION_ANSWERS_MARKER
@@ -297,6 +339,7 @@ export function renderSessionAnswers(
       length + 2 + block.length + (after === 0 ? 0 : 2 + leftOutLine(after, namesCommand).length);
     if (needed >= SESSION_ANSWERS_MAX_CHARS) break;
     blocks.push(block);
+    shown.push({ kind: item.kind, id: item.id });
     length += 2 + block.length;
   }
   const leftOut = count - blocks.length;
@@ -305,7 +348,7 @@ export function renderSessionAnswers(
     ...blocks,
     ...(leftOut === 0 ? [] : [leftOutLine(leftOut, namesCommand)]),
   ].join("\n\n");
-  return text;
+  return { text, shown };
 }
 
 /** What `dispatch answers` prints: every item of the 72 hours before `time`, newest first, in the
@@ -316,7 +359,7 @@ export function renderSessionAnswersList(items: readonly SessionAnswer[], time: 
   const asOf = "asOf" in time ? time.asOf : undefined;
   const now = "asOf" in time ? time.at : time.now;
   const window = asOf === undefined ? "in the last 72 hours" : `in the 72 hours before ${asOf}`;
-  const shown = withinWindow(items, now);
+  const shown = sessionAnswersWithinWindow(items, now);
   if (shown.length === 0) return `No person wrote to this session ${window}.`;
   return [
     `${shown.length} ${shown.length === 1 ? "item" : "items"} people wrote to this session ${window}, newest first, word for word:`,
@@ -483,6 +526,19 @@ export interface ReadSessionAnswersOptions {
   readonly now?: (() => number) | undefined;
   /** How long this call waits on the read (`SESSION_ANSWERS_DEADLINE_MS` by default). */
   readonly deadlineMs?: number | undefined;
+  /** Include the structured source of a fresh, cached or explicitly omitted list for host-local
+   *  context filtering. The shared read and its durable cache stay unchanged. Omitted by ordinary
+   *  history readers. */
+  readonly includeSnapshot?: boolean;
+}
+
+/** A list's structured source and render settings. Hosts can remove a withdrawn message by
+ *  identity and render the remaining items without editing people's text or changing the cache. */
+export interface SessionAnswersSnapshot {
+  readonly items: readonly SessionAnswer[];
+  readonly options: RenderSessionAnswersOptions & { readonly now: number };
+  /** The kind/id identities the renderer actually printed, excluding capped or expired items. */
+  readonly shown: readonly SessionAnswerIdentity[];
 }
 
 export interface SessionAnswersRead {
@@ -516,6 +572,10 @@ export interface SessionAnswersRead {
    *  and Dispatch URL that found the URL has no answers route, and again only after a read of it
    *  answered with a list. It names the URL. */
   readonly notice?: string;
+  /** The list's source, only when `includeSnapshot` was requested. This includes cached items
+   *  when none renders and an empty source for an explicit omission, so the host can distinguish
+   *  an empty or omitted list from a missing cache. */
+  readonly snapshot?: SessionAnswersSnapshot;
 }
 
 /** Tests only: the file each wait below appends `{ armedMs, endedBy }` to, one JSON line each, so
@@ -618,23 +678,34 @@ export async function readSessionAnswers(
     noRoute = false
   ): SessionAnswersRead => {
     const at = windowEnd(cache?.as_of, now);
-    const text =
-      cache === undefined
-        ? undefined
-        : renderSessionAnswers(cache.items, {
-            now: at,
-            total: cache.total,
-            cached: { readAt: cache.read_at, reason },
-            withoutCommand: noRoute,
-            asOf: cache.as_of,
-          });
+    const renderOptions: RenderSessionAnswersOptions & { readonly now: number } = {
+      now: at,
+      total: cache?.total,
+      cached: cache === undefined ? undefined : { readAt: cache.read_at, reason },
+      withoutCommand: noRoute,
+      asOf: cache?.as_of,
+    };
+    const rendered =
+      cache === undefined ? undefined : renderSessionAnswers(cache.items, renderOptions);
+    const text = rendered?.text;
+    const snapshot =
+      options.includeSnapshot && rendered !== undefined && cache !== undefined
+        ? { snapshot: { items: cache.items, options: renderOptions, shown: rendered.shown } }
+        : {};
     if (cache === undefined || text === undefined) {
-      if (noRoute) return { text: undefined, source: "unavailable", reason };
+      if (noRoute) return { text: undefined, source: "unavailable", reason, ...snapshot };
       // A cache that renders nothing is no list to show: the failure line keeps a read that failed
       // from looking like no person wrote.
-      return { text: sessionAnswersFailureLine(reason), source: "failure", reason };
+      return { text: sessionAnswersFailureLine(reason), source: "failure", reason, ...snapshot };
     }
-    return { text, source: "cache", readAt: cache.read_at, ...windowOf(cache.items, at), reason };
+    return {
+      text,
+      source: "cache",
+      readAt: cache.read_at,
+      ...sessionAnswersWindow(cache.items, at),
+      reason,
+      ...snapshot,
+    };
   };
   if (!dispatch.enabled) {
     const url = options.dispatchUrl;
@@ -671,10 +742,12 @@ export async function readSessionAnswers(
   }
   let read = current.inFlight;
   if (read === undefined) {
-    // The client runs the read once: an answer of no route is this read's own (`isNoAnswersRoute`,
+    // The client waits out a refusal Dispatch made before the read ran, as it does for any read,
+    // within this read's deadline (`READ_TIMEOUT_MS`), and runs no no-route retry
+    // (`retryNoRoute: false`): an answer of no route is this read's own (`isNoAnswersRoute`,
     // `NO_ROUTE_BACKOFF_MS`), and that 5-minute back-off, not the client's waits, is what carries
-    // the request past a release rolling out, within this call's deadline. The deadline is the
-    // client's own, so its credential is given the read less the request's reserve.
+    // the request past a release rolling out. The deadline is the client's own, so its credential
+    // is given the read less the request's reserve.
     const client = new DispatchClient(url, dispatch.credential, options.fetchImpl ?? fetch, {
       retryNoRoute: false,
       deadlineMs: READ_TIMEOUT_MS,
@@ -694,6 +767,7 @@ export async function readSessionAnswers(
         {
           ...(atCut ? {} : { since: new Date(now() - SESSION_ANSWERS_WINDOW_MS).toISOString() }),
           maxChars: SESSION_ANSWERS_MAX_CHARS,
+          commandOutcomes: true,
         },
         cut
       );
@@ -773,18 +847,34 @@ export async function readSessionAnswers(
     return {
       text: `${SESSION_ANSWERS_MARKER}\n\nThe list was ${leftOutWords(outcome.omittedAt)}. Do not use an earlier list as the answer at this cut.`,
       source: "omitted",
+      ...(options.includeSnapshot
+        ? {
+            snapshot: {
+              items: [],
+              options: { now: windowEnd(outcome.omittedAt, now), asOf: outcome.omittedAt },
+              shown: [],
+            },
+          }
+        : {}),
     };
   }
   const at = windowEnd(outcome.cache.as_of, now);
+  const renderOptions = { now: at, total: outcome.cache.total, asOf: outcome.cache.as_of };
+  const rendered = renderSessionAnswers(outcome.cache.items, renderOptions);
   return {
-    text: renderSessionAnswers(outcome.cache.items, {
-      now: at,
-      total: outcome.cache.total,
-      asOf: outcome.cache.as_of,
-    }),
+    text: rendered.text,
     source: "fresh",
     readAt: outcome.cache.read_at,
-    ...windowOf(outcome.cache.items, at),
+    ...sessionAnswersWindow(outcome.cache.items, at),
+    ...(options.includeSnapshot
+      ? {
+          snapshot: {
+            items: outcome.cache.items,
+            options: renderOptions,
+            shown: rendered.shown,
+          },
+        }
+      : {}),
   };
 }
 

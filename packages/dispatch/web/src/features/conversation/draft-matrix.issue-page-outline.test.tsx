@@ -1,15 +1,13 @@
 /**
  * The draft matrix, the new issue page's box.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
- * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
- * moved away from"): the reader's own move with the composer's own control takes the draft with
- * it, and a move of the host's carries nothing: the text stays with the address it was written
- * for, and is there when the reader comes back to it, and what the composer holds when its host
- * takes it off the page waits the same way for the composer drawn at that address next. A
- * refused or stopped send's note stays at its own address. Each cell writes a draft in one state -
- * typed and never sent, refused by Dispatch, or stopped by the reader - makes one move of the
- * page's, comes back, and asserts what the box holds.
+ * Every composer host is held to one rule (`useKeptDrafts`): the reader's own move with the
+ * composer's own control takes the draft with it, and a move of the host's carries nothing: the
+ * text stays with the address it was written for, and is there when the reader comes back to it,
+ * and what the composer holds when its host takes it off the page waits the same way for the
+ * composer drawn at that address next. A refused or stopped send's note stays at its own address.
+ * Each cell writes a draft in one state - typed and never sent, refused by Dispatch, or stopped by
+ * the reader - makes one move of the page's, comes back, and asserts what the box holds.
  *
  * Host: the new issue page's one box at the foot of its outline (`IssueComposer` in
  * `features/issue-page/IssueComposer.tsx`, which `FootSlot` draws for a reader whose issue page
@@ -129,10 +127,10 @@ import type { OutlineWriter } from "../issue-page/outline-writer";
 import { COMPOSER_ANSWER_WORDS, CONTROL_LABELS } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { ReplyTarget } from "./composer-model";
+import { composerNameOf } from "./composer-names";
 import { heldSends } from "./held-sends";
 import { type SentRequest, saveCommentEdit } from "./send-request";
 import { unsentDraftsOf } from "./unsent-drafts";
-import { composerNameOf } from "./useKeptDrafts";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -605,11 +603,11 @@ for (const { end, name } of OWN_ENDS) {
 const ISSUE_WORDS = "A comment kept for the issue";
 
 // The reader's own move onto an address that keeps a draft of its own carries nothing, so
-// neither draft is written over (`.dispatch/architecture/dispatch-web.md`): the box's own end of
-// a reply while the issue keeps a comment of the reader's brings that comment back in the field,
-// and the reply stays with bob's comment - typed, kept for it with its line; refused or stopped,
-// in its held send, which Send names as written for a reply. Bob's Reply brings the reply back,
-// its note and its Retry with it, and the comment is kept for the issue again.
+// neither draft is written over (`useKeptDrafts`): the box's own end of a reply while the issue
+// keeps a comment of the reader's brings that comment back in the field, and the reply stays with
+// bob's comment - typed, kept for it with its line; refused or stopped, in its held send, which
+// Send names as written for a reply. Bob's Reply brings the reply back, its note and its Retry with
+// it, and the comment is kept for the issue again.
 for (const held of HELD) {
   test(`${HOST} · Write on the issue instead, the issue keeping a comment of its own · ${held}`, async () => {
     const box = await openBox(seeded(held, STOPPED_REPLY), ISSUE_WORDS);

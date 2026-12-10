@@ -21,9 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -120,28 +120,6 @@ func TestSpawnCreatesTheClaimQueuesItsTaskAndLaunchesIt(t *testing.T) {
 	}
 }
 
-// A daemon built with no record refuses a spawn, as every route of the server that reads the record
-// refuses without one ("record dependencies are unavailable"): the claim of an issue's role is the
-// worker on that role's step, which only the record names, so the route creates and launches
-// nothing rather than reaching the role's own token, which may be the wrong agent.
-func TestASpawnWithoutTheRecordIsRefusedAndLaunchesNothing(t *testing.T) {
-	h := newHarness(t)
-	h.handler = NewServer("127.0.0.1", 8437, Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
-		OperatorToken: testOperatorToken, Controller: h.store, Releaser: h.runtime, Trees: h.store,
-		Steps: config.DesignGateRootIssues.Steps()}).Handler
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
-	if recorder.Code != http.StatusInternalServerError || !strings.Contains(recorder.Body.String(), "record dependencies are unavailable") {
-		t.Fatalf("spawn with no record = %d %s, want 500 naming the record dependencies", recorder.Code, recorder.Body)
-	}
-	if calls := h.runtime.Calls(); len(calls) != 0 {
-		t.Fatalf("the refused spawn reached the runtime: %v", h.runtime.Methods())
-	}
-	if _, found := h.supervisor.Machine(architectToken); found {
-		t.Fatalf("the refused spawn created the claim %s", architectToken)
-	}
-}
-
 // The operator's spawn never waits for the wake pacing, whatever the daemon's wake queue holds: a
 // person is waiting on this answer, and the route answers with the claim launched rather than
 // with one parked launching for a turn minutes out (supervise's reserveWake, RequestSpawn.Exempt).
@@ -203,7 +181,8 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 		{"no tree", "tree is required", func(r *SpawnRequest) { r.Tree = "" }},
 		{"an issue that is not a key", `issue "legion-208" is not an issue key`, func(r *SpawnRequest) { r.Issue = "legion-208" }},
 		{"a tree that is not a key", `tree "208" is not an issue key`, func(r *SpawnRequest) { r.Tree = "208" }},
-		{"a role no agent holds", `role "controller" is not a role`, func(r *SpawnRequest) { r.Role = "controller" }},
+		{"a role no agent holds", `role "controller" is not one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment`, func(r *SpawnRequest) { r.Role = "controller" }},
+		{"a role no setting defines", `role "checker" is not a spawnable role; deployment-defined roles: none`, func(r *SpawnRequest) { r.Role = "checker" }},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			body := spawnBody()
@@ -642,8 +621,8 @@ func TestTheOperatorsRetryOfAFailedPhaseWorkerWithNoRecordsRelaunchesIt(t *testi
 }
 
 // heldRetrier stands in for the workflow's retry_or_escalate: a retry decision on a held issue
-// restores the phase it was held from, unless lingers says the tree lingers, where the workflow
-// does nothing. Every fact is recorded first.
+// restores the phase it was held from (recordtest.SeedAt, which releases its task there), unless lingers
+// says the tree lingers, where the workflow does nothing. Every fact is recorded first.
 type heldRetrier struct {
 	factRecorder
 	lingers bool
@@ -660,22 +639,18 @@ func (r *heldRetrier) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (i
 	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
 		return result, err
 	}
-	issue.Phase, issue.Hold = issue.Hold.From, nil
-	return result, records.PutIssue(ctx, tx, *issue)
+	_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
+	return result, err
 }
 
-// heldIssue records LEGION-209, a child of LEGION-208, held from the phase from.
+// heldIssue records LEGION-209, a child of LEGION-208, held from the phase from (recordtest.SeedAt).
 func heldIssue(t *testing.T, h *harness, from phase.Phase) {
 	t.Helper()
 	parent := "LEGION-208"
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
-			Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject,
-			Title: "LEGION-209", Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: from}, Generation: 1, Status: "in_progress",
-		})
-	}); err != nil {
-		t.Fatalf("seed the held issue: %v", err)
-	}
+	recordtest.Seed(t, h.store.Pool(), record.Issue{
+		Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject,
+		Title: "LEGION-209", Parent: &parent, Hold: &record.Hold{From: from}, Generation: 1, Status: "in_progress",
+	}, phase.Held)
 }
 
 // failedPhaseWorker is the harness with the operator's server applying facts to handler, a root,
@@ -758,7 +733,8 @@ func TestTheOperatorsRetryOfAHeldPhaseThatStaysHeldIsRefused(t *testing.T) {
 
 // childrenWaiter stands in for the workflow's retry_or_escalate of a parent with an open Dispatch
 // child: a retry decision on a held issue moves it to awaiting_children, holding the phase it
-// was held from (workflow's awaitChildren). Every fact is recorded first.
+// was held from (workflow's awaitChildren; recordtest.SeedAt, which runs its task at that start). Every
+// fact is recorded first.
 type childrenWaiter struct {
 	factRecorder
 }
@@ -777,8 +753,9 @@ func (r *childrenWaiter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	waited := time.Date(2026, 11, 15, 1, 0, 0, 0, time.UTC)
 	issue.ChildrenWait = &record.ChildrenWait{Start: issue.Hold.From, Task: "Continue LEGION-209. Phase: implementing.",
 		Reason: "retry held phase, while these Dispatch children of LEGION-209 were open: LEGION-301 (todo)", Since: waited}
-	issue.Phase, issue.Hold, issue.ChildrenWaitedAt = phase.AwaitingChildren, nil, &waited
-	return result, records.PutIssue(ctx, tx, *issue)
+	issue.ChildrenWaitedAt = &waited
+	_, err = recordtest.SeedAt(ctx, tx, records, *issue, phase.AwaitingChildren)
+	return result, err
 }
 
 // A retry the workflow applies that moves the issue to awaiting_children started no phase: a
@@ -790,7 +767,7 @@ func (r *childrenWaiter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 // or before that start, or to that start.
 func TestTheOperatorsRetryThatMovesTheIssueToAwaitingChildrenSaysItWaits(t *testing.T) {
 	const pastImplementing = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line)," +
-		" or to that start where the walk holds none or its pull request merged during the wait,"
+		" or to that start where the walk holds none or its pull request merged during the wait (a merge into another issue's branch is no merge of it),"
 	for _, tc := range []struct {
 		role claim.Role
 		from phase.Phase
@@ -976,9 +953,9 @@ func TestTheOperatorsFreshSessionRetryForgetsTheSessionBeforeTheRestartIsApplied
 
 // R2: an operator's retry of an architect builds no phase restart and relaunches the claim
 // through its machine, on the session it recorded. restartWorkedPhase answers a role that is no
-// phase worker before it reads the issue (isPhaseWorker), so the architect never reaches
-// Options.RoleFor, whatever phase its issue stands in — admitted here, which phase.RoleFor
-// answers the architect for.
+// phase worker before it reads the issue (isPhaseWorker), so the architect never reaches the read
+// of the steps its role works (worksPhase), whatever phase its issue stands in — admitted here,
+// the phase the architect works before any step runs.
 func TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine(t *testing.T) {
 	facts := &phaseRestarter{}
 	h := newHarness(t)
@@ -1325,6 +1302,49 @@ func TestTheOperatorsCloseNamesTheWorkersItCouldNotStop(t *testing.T) {
 		if state := h.stored(worker).State; state != supervise.StateRetired {
 			t.Errorf("%s is %s after the second close, want retired", worker, state)
 		}
+	}
+}
+
+// A worker whose stop's write the store refused, judging the statement, during the operator's
+// close leaves its row unretired, and the tree's cleanup waits on every claim whose row is not
+// retired (pendingTreeClaims). The close asked again stops the tree's other claims again, and
+// those stops are the operator's request (RequestStop.Asked, set by closeTree): the window after
+// the refusal, which paces the daemon's own writes for a probe interval, does not hold them back,
+// so the second close answers 200 and leaves every worker retired in the store rather than
+// telling the operator to wait out an interval this harness's clock never passes.
+func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.T) {
+	h := newHarness(t)
+	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
+	const worker = claim.Token("legion-legion-legion-209-implementer")
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims",
+		SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."}); recorder.Code != http.StatusCreated {
+		t.Fatalf("spawn the worker = %d; body %s", recorder.Code, recorder.Body)
+	}
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := h.store.Pool().Exec(h.ctx, statement); err != nil {
+			t.Fatalf("exec %q: %v", statement, err)
+		}
+	}
+	exec(`create or replace function acc_refuse_worker_retirement() returns trigger language plpgsql as $$
+		begin raise exception 'acceptance: the store refuses this claim write'; end $$`)
+	exec(`create trigger acc_refuse_worker_retirement before update on claims for each row
+		when (new.token = '` + string(worker) + `' and new.state = 'retired') execute function acc_refuse_worker_retirement()`)
+
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil)
+	if recorder.Code != http.StatusInternalServerError || !strings.Contains(recorder.Body.String(), string(worker)) {
+		t.Fatalf("close with the worker's retirement refused = %d %s, want 500 naming %s", recorder.Code, recorder.Body, worker)
+	}
+	if state := h.stored(worker).State; state == supervise.StateRetired {
+		t.Fatalf("the store holds %s retired though it refused that write", worker)
+	}
+
+	exec(`drop trigger acc_refuse_worker_retirement on claims`)
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil); recorder.Code != http.StatusOK {
+		t.Fatalf("the close asked again = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if state := h.stored(worker).State; state != supervise.StateRetired {
+		t.Fatalf("after the close asked again the store holds %s %s, want retired: the tree's cleanup waits on it", worker, state)
 	}
 }
 

@@ -19,14 +19,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -197,6 +200,8 @@ type harness struct {
 	tokens     *BootTokens
 	supervisor *testSupervisor
 	handler    http.Handler
+	// rankHandlers is the server's handler chain used to answer rank asks after a request.
+	rankHandlers []intake.Handler
 	// readied is each claim ClaimReady was told of, in order.
 	readied *[]supervise.Claim
 	// reported is each capability report CapabilityReported was told of, in order, and
@@ -337,8 +342,15 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 	return h
 }
 
+// serveWith installs a server whose rank asks the harness also answers.
+func (h *harness) serveWith(options Options) {
+	h.rankHandlers = options.Handlers
+	h.handler = NewServer("127.0.0.1", 8437, options).Handler
+}
+
 // request sends one request through the server's own handler. A nil body sends none; a string is
 // sent as it is, anything else as its JSON.
+// After the server answers, the harness drains the configured handler chain's rank asks.
 func (h *harness) request(method, target string, body any, header http.Header) *httptest.ResponseRecorder {
 	h.t.Helper()
 	var reader io.Reader
@@ -359,6 +371,7 @@ func (h *harness) request(method, target string, body any, header http.Header) *
 	}
 	recorder := httptest.NewRecorder()
 	h.handler.ServeHTTP(recorder, req)
+	testrank.Drain(h.t, h.store.Pool(), h.rankHandlers...)
 	return recorder
 }
 
@@ -395,6 +408,13 @@ func (h *harness) launchIn(tree, issue string, role claim.Role) (claim.Token, st
 	if err != nil {
 		h.t.Fatalf("token: %v", err)
 	}
+	return h.launchAs(tree, issue, role, token)
+}
+
+// launchAs is launchIn of the claim token of role on issue, which may be another agent's of the
+// role than the role's own, such as a numbered agent's (claim.AgentToken).
+func (h *harness) launchAs(tree, issue string, role claim.Role, token claim.Token) (claim.Token, string) {
+	h.t.Helper()
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, tree, treelifecycle.AuthorityWorkflow); err != nil {
 		h.t.Fatalf("open the lifecycle of %s: %v", tree, err)
 	}
@@ -453,12 +473,11 @@ func (h *harness) stored(token claim.Token) supervise.Claim {
 	return supervise.Claim{}
 }
 
-// recordIssue writes a workflow issue, as admission would have.
+// recordIssue writes a workflow issue standing at its Phase, as the workflow's moves would have
+// left it there (recordtest.SeedAt).
 func (h *harness) recordIssue(issue record.Issue) {
 	h.t.Helper()
-	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutIssue(h.ctx, tx, issue) }); err != nil {
-		h.t.Fatalf("record issue %s: %v", issue.Key, err)
-	}
+	recordtest.Seed(h.t, h.store.Pool(), issue, issue.Phase)
 }
 
 func (h *harness) register(bootToken, session string) *httptest.ResponseRecorder {

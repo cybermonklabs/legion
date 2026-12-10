@@ -85,7 +85,12 @@ import (
 // and none in another rule or case; one that keeps a fork while it runs the program of its fork's
 // read passes them.
 //
-// The model: the agent, protected, holds 1 GiB; the probe's parent, pid 700, and its three sleeping
+// The model: the guard runs at newHarness's settings (harnessStart: an act share of 85, a floor of
+// 10, a wait of 5 s and an interval of 100 ms, its guard no issue pod's), the settings the model
+// was written for, and the model and the checks put the mark, the band and the floor at those same
+// settings: at 75% of podLimit the agent and the latepool block alone hold more than the mark, so
+// the rest below would have no size. The agent, protected, holds 1 GiB; the probe's parent, pid
+// 700, and its three sleeping
 // forks hold the latepool block and never grow, the block in the reading once while any of them
 // lives; and the rest of the pod holds what puts the reading 5 to 60 MiB below the mark, as in r40,
 // where one grower of 69 MiB held the reading above the mark after the others ended. Six growers
@@ -301,7 +306,7 @@ var (
 func newSimRun(t *testing.T, seed uint64) *simRun {
 	t.Helper()
 	s := &simRun{t: t, seed: seed, rng: rand.New(rand.NewPCG(seed, 0x6c61746570)), procs: map[int]*simProcess{}}
-	mark := share(podLimit, Defaults().ActPercent)
+	mark := share(podLimit, harnessStart.ActPercent)
 	s.rest = mark - simAgent - latepoolBlock - (5+s.rng.Uint64N(56))*mib
 	s.readCost = s.uniform(2*time.Millisecond, 8*time.Millisecond)
 	s.pod = newFakePod(t)
@@ -441,7 +446,7 @@ func (s *simRun) planRise(seed uint64) {
 	if rng.IntN(4) != 0 {
 		return
 	}
-	below := share(podLimit, Defaults().ActPercent) - simAgent - latepoolBlock - s.rest
+	below := share(podLimit, harnessStart.ActPercent) - simAgent - latepoolBlock - s.rest
 	at := time.Duration(rng.Int64N(int64(300 * time.Millisecond)))
 	s.late = append(s.late, simEvent{at: at, pid: 100, kind: simRise, by: below + (1+rng.Uint64N(30))*mib})
 }
@@ -465,7 +470,7 @@ func (s *simRun) planBurst(seed uint64) {
 	rng := rand.New(rand.NewPCG(seed, 0x6275727374))
 	below := 40 + rng.Uint64N(221)
 	fill := 3 * (20 + rng.Uint64N((400-below)/3-19)) * mib
-	s.rest = share(podLimit, Defaults().ActPercent) - simAgent - latepoolBlock - below*mib
+	s.rest = share(podLimit, harnessStart.ActPercent) - simAgent - latepoolBlock - below*mib
 	parent := s.procs[simBlockHolders[0]]
 	parent.fp.anon = latepoolBlock - fill
 	s.pod.add(parent.fp)
@@ -833,7 +838,7 @@ func (s *simRun) grownSince(k, i int, before time.Duration, fromNothing bool) (p
 // check judges the run by the five rules, following the guard's phase in each rise and its stays
 // in the band from the readings, the kills and the stopped lines.
 func (s *simRun) check() []simFailure {
-	d := Defaults()
+	d := harnessStart
 	mark, band, floor := share(podLimit, d.ActPercent), bandStart(podLimit, d.ActPercent), share(podLimit, d.FloorPercent)
 	urgent := urgentShare(podLimit, d.ActPercent)
 	var out []simFailure

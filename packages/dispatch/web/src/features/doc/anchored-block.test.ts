@@ -1,8 +1,13 @@
 import { beforeAll, expect, test } from "bun:test";
-import type { EditorView, NodeView } from "@milkdown/kit/prose/view";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
+import type { AnchoredBlockHost } from "@legion/proof-editor";
+import {
+  type EditorView,
+  type NodeView,
+  type ProseMirrorNode,
+  Schema,
+} from "@legion/proof-editor/testing";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { type AnchoredBlockHost, installTypedBlocks } from "./ask-block";
+import { installTypedBlocks } from "./ask-block";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.

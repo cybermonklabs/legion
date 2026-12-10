@@ -104,9 +104,6 @@ function declaredBy(source: string) {
   return { paths, schemas, aliases, owned };
 }
 
-/** Every way the module falls short of the document: a path it does not declare, a schema it
- * does not declare or declares with other fields, and a schema it neither exports as an alias
- * nor names as the split's. Empty when the module declares the document whole. */
 function shortfalls(document: Document, source: string): string[] {
   const module = declaredBy(source);
   const problems: string[] = [];
@@ -230,6 +227,10 @@ for (const module of MODULES) {
     // stops that merge.
     test("is in no commit of this checkout", () => {
       expect(committedModule(repoRoot, module.output)).toBe("");
+    });
+
+    test("the assembled OpenAPI document is not tracked", () => {
+      expect(committedModule(repoRoot, resolve(import.meta.dir, "..", module.document))).toBe("");
     });
 
     // The control: a scratch repository whose commit holds the module is read as holding it.

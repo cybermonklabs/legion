@@ -102,24 +102,6 @@ func assertStepWrites(t *testing.T, pool *pgxpool.Pool, key string, want ...step
 	}
 }
 
-// countStart writes the start of the step key stands in, as the transition or the promotion that
-// started it would have (workflow.Engine.StartStepRecord), in a fact of its own: its count raised
-// and its start queued.
-func countStart(t *testing.T, pool *pgxpool.Pool, engine intake.Handler, key string) {
-	t.Helper()
-	stored := issue(t, pool, key)
-	workflowEngine := engine.(*workflow.Engine)
-	ctx := workflowEngine.OpenFact(context.Background())
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := workflowEngine.StartStepRecord(ctx, tx, stored); err != nil {
-			t.Fatalf("start the step of %s: %v", key, err)
-		}
-		if err := workflowEngine.SettleFact(ctx, tx); err != nil {
-			t.Fatalf("settle the start of %s: %v", key, err)
-		}
-	})
-}
-
 // closeFinishingTree parks and closes the finishing tree's root (seedFinishingTree), a person's
 // close, which lingers its tree.
 func closeFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
@@ -178,21 +160,23 @@ func conflictReadOfAwaiting(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ in
 // A member's linger ends its step (the settle of the fact that lingers its tree), and the hand-over
 // at the close of that linger re-admits it, which raises its generation: the settle of that fact
 // finds the run ended already, by the mark the store keeps, and writes no second end, and the
-// promotion of the new root starts its new generation's step.
+// promotion of the new root starts its new generation's step. The seed opened the member's run, as
+// its entry into testing did (recordtest.SeedAt), and wrote no start record of it.
 func TestAHandedOverMemberWhoseLingerEndedItsStepGetsNoSecondEnd(t *testing.T) {
+	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
-	countStart(t, pool, engine, heldTesting)
 	closeFinishingTree(t, pool, admission, engine)
-	assertStepWrites(t, pool, heldTesting, start("step", 3, 1, 1), end("stopped", "step", 3, 1, 1))
+	assertStepWrites(t, pool, heldTesting, end("stopped", "step", 3, 1, 1))
 	handOverAtTheLingersEnd(t, pool, admission, engine, heldTesting)
-	assertStepWrites(t, pool, heldTesting, start("step", 3, 1, 1), end("stopped", "step", 3, 1, 1), start("step", 3, 2, 2))
+	assertStepWrites(t, pool, heldTesting, end("stopped", "step", 3, 1, 1), start("step", 3, 2, 2))
 }
 
 // A run's re-admission ends that run when nothing ended it before: a child left mid-run in testing
 // by a root that closed before hand-overs existed, so no linger of this release ended its step,
-// handed to Legion by a person. Its readmit ends the old generation's run stopped, before the
-// promotion starts the tester of the new generation.
+// handed to Legion by a person. Its readmit ends the old generation's run stopped, the run its seed
+// opened, before the promotion starts the tester of the new generation.
 func TestAHandedOverIssueEndsItsOldRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -219,7 +203,6 @@ func TestAHandedOverIssueEndsItsOldRun(t *testing.T) {
 			t.Fatalf("confirm old tree cleanup: %v", err)
 		}
 	})
-	countStart(t, pool, engine, child.Key)
 
 	apply(t, pool, admission, "person-hands-over", intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: child.Title, Parent: root.Key, Rank: child.Rank, HandedOver: handed}, engine)
@@ -227,19 +210,19 @@ func TestAHandedOverIssueEndsItsOldRun(t *testing.T) {
 	if got := issue(t, pool, child.Key); got.Tree != child.Key || got.Generation != 2 || got.Phase != phase.Testing {
 		t.Fatalf("handed-over child = %#v, want its own tree at generation 2 in testing", got)
 	}
-	assertStepWrites(t, pool, child.Key, start("step", 3, 1, 1), end("stopped", "step", 3, 1, 1), start("step", 3, 2, 2))
+	assertStepWrites(t, pool, child.Key, end("stopped", "step", 3, 1, 1), start("step", 3, 2, 2))
 }
 
 // A member awaiting its merge keeps its merge step open through the linger (the workflow's
 // beginLinger), and the linger closes with no merge: the member is handed over, and its readmit
 // ends that merge step stopped, once, before the promotion starts the new generation's merger.
 func TestALingeringMemberThatNeverMergesEndsItsMergeStepOnce(t *testing.T) {
+	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
-	countStart(t, pool, engine, awaiting)
 	closeFinishingTree(t, pool, admission, engine)
-	assertStepWrites(t, pool, awaiting, start("merge", 0, 1, 1))
+	assertStepWrites(t, pool, awaiting)
 	handOverAtTheLingersEnd(t, pool, admission, engine, awaiting)
-	assertStepWrites(t, pool, awaiting, start("merge", 0, 1, 1), end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2))
+	assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2))
 }
 
 // The linger leaves a member's merge step open, and only one of three writes ends it before any
@@ -247,19 +230,18 @@ func TestALingeringMemberThatNeverMergesEndsItsMergeStepOnce(t *testing.T) {
 // again; the merge, landing between the root's readmit and that promotion; or the hand-over at the
 // linger's close, where readmit ends it and the promotion of the new root ends nothing more.
 func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *testing.T) {
+	t.Parallel()
 	t.Run("the promotion", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		seedAwaitingPullRequest(t, pool)
-		countStart(t, pool, engine, awaiting)
 		closeFinishingTree(t, pool, admission, engine)
-		assertStepWrites(t, pool, awaiting, start("merge", 0, 1, 1))
+		assertStepWrites(t, pool, awaiting)
 		reopenFinishingTree(t, pool, admission, engine)
-		assertStepWrites(t, pool, awaiting, start("merge", 0, 1, 1), end("stopped", "merge", 0, 1, 1), start("merge", 0, 1, 2))
+		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 1, 2))
 	})
 	t.Run("the merge before the promotion", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		seedAwaitingPullRequest(t, pool)
-		countStart(t, pool, engine, awaiting)
 		closeFinishingTree(t, pool, admission, engine)
 		// Every slot is taken, so the reopened root waits for one, and its promotion with it.
 		for _, key := range []string{"LEGION-50", "LEGION-51", "LEGION-52"} {
@@ -269,23 +251,22 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		if architectStarts(t, pool, finishedRoot) != 0 {
 			t.Fatalf("the reopened root was promoted with every slot taken")
 		}
-		if result, err := intake.ApplyFact(context.Background(), pool, "github", "merged-5", intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5"}, engine, admission); err != nil || result.Refusal != nil {
+		if result, err := applyRankedFact(t, context.Background(), pool, "github", "merged-5", intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5"}, engine, admission); err != nil || result.Refusal != nil {
 			t.Fatalf("merge %s = %+v, %v", awaiting, result.Refusal, err)
 		}
-		assertStepWrites(t, pool, awaiting, start("merge", 0, 1, 1), end("passed", "merge", 0, 1, 1))
+		assertStepWrites(t, pool, awaiting, end("passed", "merge", 0, 1, 1))
 		apply(t, pool, admission, "slot-freed", intake.DispatchIssue{Key: "LEGION-50", ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "backlog", Title: "LEGION-50", Rank: "Z", HandedOver: true}, engine)
 		if architectStarts(t, pool, finishedRoot) != 1 {
 			t.Fatalf("the reopened root was not promoted once a slot was free")
 		}
-		assertStepWrites(t, pool, awaiting, start("merge", 0, 1, 1), end("passed", "merge", 0, 1, 1))
+		assertStepWrites(t, pool, awaiting, end("passed", "merge", 0, 1, 1))
 	})
 	t.Run("a hand-over", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		seedAwaitingPullRequest(t, pool)
-		countStart(t, pool, engine, awaiting)
 		closeFinishingTree(t, pool, admission, engine)
 		handOverAtTheLingersEnd(t, pool, admission, engine, awaiting)
-		assertStepWrites(t, pool, awaiting, start("merge", 0, 1, 1), end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2))
+		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2))
 	})
 	// The member is held from merging when the linger closes: the hand-over raises its generation
 	// and the promotion starts no worker of a held member, so the promotion's own start
@@ -297,16 +278,15 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		held := issue(t, pool, awaiting)
 		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Merging, Reason: record.HoldEscalated}
 		putIssue(t, pool, held)
-		countStart(t, pool, engine, awaiting)
 		closeFinishingTree(t, pool, admission, engine)
 		handOverAtTheLingersEnd(t, pool, admission, engine, awaiting)
 		if got := issue(t, pool, awaiting); got.Generation != 2 {
 			t.Fatalf("the handed-over member stands at generation %d, want 2", got.Generation)
 		}
-		if result, err := intake.ApplyFact(context.Background(), pool, "github", "merged-5", intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5"}, engine, admission); err != nil || result.Refusal != nil {
+		if result, err := applyRankedFact(t, context.Background(), pool, "github", "merged-5", intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5"}, engine, admission); err != nil || result.Refusal != nil {
 			t.Fatalf("merge %s = %+v, %v", awaiting, result.Refusal, err)
 		}
-		assertStepWrites(t, pool, awaiting, start("merge", 0, 1, 1), end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2), end("passed", "merge", 0, 2, 2))
+		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2), end("passed", "merge", 0, 2, 2))
 	})
 }
 
@@ -329,10 +309,11 @@ func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimStat
 }
 
 // A tree admitted again starts each member's step again: the linger ended each member's run
-// stopped, and the promotion starts a new run of the same place, another record. A member whose
-// phase worker the promotion starts gets it from that start (workflow.Engine.StartPromotedWorker);
-// a member in accepting, whose role is an architect, and one held from testing, whose hold starts
-// no worker, get it from the promotion's own start (workflow.Engine.StartStepRecord).
+// stopped, the run its seed opened (recordtest.SeedAt), and the promotion starts a new run of the
+// same place, another record. A member whose phase worker the promotion starts gets it from that
+// start (workflow.Engine.StartPromotedWorker); a member in accepting, whose role is an architect,
+// and one held from testing, whose hold starts no worker, get it from the promotion's own start
+// (workflow.Engine.StartStepRecord).
 //
 // The member in accepting is the work of its own architect, the owner of its acceptance
 // (record.OwnerClaim), which held its role when the run began and which the tree's close then
@@ -341,6 +322,7 @@ func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimStat
 // before the operator's resume, changes nothing of that: the new run names the member's own
 // architect too, never the tree's.
 func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
+	t.Parallel()
 	tree, own := architectToken(t, finishedRoot), architectToken(t, inAccepting)
 	for _, tc := range []struct {
 		name string
@@ -359,14 +341,11 @@ func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
 				kind string
 				step int
 			}{{planning, "step", 1}, {heldTesting, "step", 3}, {inAccepting, "step", 5}, {inRetro, "retro", 0}}
-			for _, member := range members {
-				countStart(t, pool, engine, member.key)
-			}
 			closeFinishingTree(t, pool, admission, engine)
 			putOwnArchitect(t, pool, supervise.StateSuspended, tc.by)
 			reopenFinishingTree(t, pool, admission, engine)
 			for _, member := range members {
-				assertStepWrites(t, pool, member.key, start(member.kind, member.step, 1, 1), end("stopped", member.kind, member.step, 1, 1), start(member.kind, member.step, 1, 2))
+				assertStepWrites(t, pool, member.key, end("stopped", member.kind, member.step, 1, 1), start(member.kind, member.step, 1, 2))
 			}
 			assertStepWrites(t, pool, unstarted)
 			// The promotion's start of the member's own architect names its phase and carries no
@@ -378,7 +357,7 @@ func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
 				t.Fatalf("the promotion queued %d starts of %s's own architect in accepting (%v), want one", queued, inAccepting, err)
 			}
 			writes := stepWrites(t, pool, inAccepting)
-			for i, want := range []claim.Token{own, own, tc.again} {
+			for i, want := range []claim.Token{own, tc.again} {
 				if writes[i].Agent != string(want) {
 					t.Fatalf("write %d of %s's acceptance names agent %q, want %s (the tree's is %s, its own %s)", i, inAccepting, writes[i].Agent, want, tree, own)
 				}

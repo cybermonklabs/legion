@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -31,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -112,12 +110,8 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 	}
 	t.Cleanup(sup.stop)
 	r := &retroOutboxRig{t: t, ctx: ctx, pool: pool, records: records, st: st, sup: sup, rt: rt, facts: &outboxFactHandler{}}
-	// The runner holds the workflow engine the daemon's attach gives it, which a cancelled release's
-	// resume of a retro's agent reads that retro's walk through (releaseResume, retroClaimRole).
 	r.runner = &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: st,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-		engine: workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger()),
 		handlers: append([]intake.Handler{r.facts}, handlers...),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issues[0].Key, Status: issues[0].Status}}, notices: &outboxPublisher{},
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
@@ -145,13 +139,21 @@ func (r *retroOutboxRig) claimOf(issue record.Issue, role claim.Role, state supe
 func (r *retroOutboxRig) claimOfSession(issue record.Issue, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource, session string) (*supervise.Machine, claim.Token) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue.Key, role)
+	return r.claimOfToken(issue, token, role, state, by, session), token
+}
+
+// claimOfToken records the claim token of issue in role, in state by, in session, with a
+// connection the runtime holds.
+func (r *retroOutboxRig) claimOfToken(issue record.Issue, token claim.Token, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource,
+	session string) *supervise.Machine {
+	r.t.Helper()
 	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: role,
 		Generation: 1, State: state, SuspendedBy: by, Session: session, SessionFile: sessionFileOf(session)}, "")
 	if err != nil {
-		r.t.Fatalf("record the %s %s of %s: %v", state, role, issue.Key, err)
+		r.t.Fatalf("record the %s %s %s of %s: %v", state, role, token, issue.Key, err)
 	}
 	r.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	return machine, token
+	return machine
 }
 
 // openRetroAfterClose records issue's current run as started, its retro step row as started a
@@ -572,6 +574,42 @@ func TestARetroStartFinishesWithoutActingWhenItsRetroIsNotOpen(t *testing.T) {
 	}
 }
 
+// The retro beside the merge goes on after the merge moves its issue from merging into verifying,
+// where the issue waits for its close, which the retro does not hold: the start of the retro's
+// task that names the run, given again there as the sign-off's start still queued at the merge,
+// reaches the implementer. The outbox's fence of the start (retroHolds) asks
+// record.RetroTaskHolds of the issue as the store holds it, and the issue in verifying at the
+// retro's run takes the task, so the start resumes the implementer an idle release released, in
+// the session it kept, and its claim holds the retro's task as the row's own delivery; once its
+// process is up the task is sent to it, past the send's own fence (the daemon's
+// retroAfterCloseHolds, which asks RetroTaskHolds too). Its control: RetroTaskHolds without
+// verifying, under which the start finishes without acting and the implementer stays released
+// with no task.
+func TestARetroStartReachesTheImplementerWhileTheIssueVerifies(t *testing.T) {
+	t.Parallel()
+	verifying := retroClosedChild()
+	verifying.Phase, verifying.Status = phase.Verifying, "testing"
+	r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), verifying})
+	machine, token := r.claimOf(verifying, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByReleased)
+	run := r.openRetroAfterClose(verifying, token)
+
+	if err := r.runner.execute(r.ctx, retroStart(t, verifying, claim.RoleImplementer, run, 86)); err != nil {
+		t.Fatalf("the retro start while %s verifies = %v, want the implementer resumed with the retro's task", verifying.Key, err)
+	}
+	if got := machine.Claim(); got.LastStartRow != 86 || got.State == supervise.StateSuspended {
+		t.Fatalf("the implementer after the retro start while %s verifies = %s by %s with last start %d, want it resumed by row 86: "+
+			"the retro beside the merge goes on through verifying", verifying.Key, got.State, got.SuspendedBy, got.LastStartRow)
+	}
+	relaunchedInItsSession(t, r.rt, token)
+	heldRetroTask(t, machine, 86, verifying, run)
+
+	bringUp(r.ctx, t, machine, token)
+	_, continueLine, _ := strings.Cut(retroTaskLine(verifying), "\n")
+	if prompts := r.promptsOf(token); len(prompts) != 1 || prompts[0].DeliveryID != "outbox:86" || !strings.Contains(prompts[0].Message, continueLine) {
+		t.Fatalf("the implementer's process was sent %+v, want the retro's task of row 86 once", prompts)
+	}
+}
+
 // A retro_bound row ends the retro after a close it bounds when it comes due (INFRA-5602's P5),
 // as a check_look row ends the look it bounds: it applies the bound's fact through the
 // workflow's handlers, under the event of the issue and the run, so the row run again is a
@@ -923,7 +961,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	}
 	holdSlot(t, pool, issue.Key)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	planner := mustClaimToken(t, issue.Key, claim.RolePlanner)
 	implementer := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
@@ -1022,119 +1060,6 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	takeHeldTask(ctx, t, machine, implementer)
 	if got := machine.Claim(); got.ServingRetro() != 1 || got.Pending == nil || got.Pending.ID != p.ID {
 		t.Fatalf("the implementer's next turn serves retro run %d on %+v, want run 1 on the retro's task %s", got.ServingRetro(), got.Pending, p.ID)
-	}
-}
-
-// The retro after a close names the agent of the retro's place on the run's walk (workflow's
-// openRetroAfterClose), and that agent can be another than the one whose session the claim it
-// reaches holds (supervise.Claim.SessionAgent), as a key's agent whose name the retro's agent
-// took. Where that claim still runs, in a turn, the retro's start asks it to suspend, as a phase
-// entry's start of another agent does (prepareClaimForStep), and waits on its row while the turn
-// goes on: its task is not handed to the running process, nothing is spawned or resumed, and the
-// claim keeps its session. Once the turn has ended and the suspension has landed, the start's next
-// run brings the claim back in a new session: the runtime spawns the retro's agent, the claim
-// records that agent, and the session it held is left behind as the earlier agent's. The control,
-// a retro start of the agent whose session the claim holds, asks no suspension: its task goes to
-// the running process in that session once the turn ends, with no spawn and no resume. The fault:
-// the retro's task went to the running process, so the retro's agent continued another agent's
-// conversation.
-func TestARetroStartOfAnotherAgentSuspendsTheRunningClaimAndStartsANewSession(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		agent stepplan.AgentID
-		fresh bool
-	}{
-		{name: "a retro of another agent than the one whose session the running claim holds", agent: laterAgent, fresh: true},
-		{name: "control: a retro of the agent whose session the running claim holds", agent: earlierAgent},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			closed := retroClosedChild()
-			r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
-			token := mustClaimToken(t, closed.Key, claim.RoleImplementer)
-			machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: closed.Tree, Issue: closed.Key,
-				Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
-			if err != nil {
-				t.Fatalf("create the implementer of %s: %v", closed.Key, err)
-			}
-			r.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-			if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token, Exempt: true, Start: supervise.StartWork{Agent: earlierAgent}}); err != nil {
-				t.Fatalf("spawn the earlier agent: %v", err)
-			}
-			readyUp(r.ctx, t, machine, token)
-			if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-				t.Fatalf("start the earlier agent's turn: %v", err)
-			}
-			if got := machine.Claim(); got.State != supervise.StateWorking || got.Session != retroAgentSession || got.SessionAgent != earlierAgent {
-				t.Fatalf("the claim is %s in session %q of agent %q, want it working in %s, %s's: the case's premise",
-					got.State, got.Session, got.SessionAgent, retroAgentSession, earlierAgent)
-			}
-			run := r.openRetroAfterClose(closed, token)
-			row := mustOutboxRow(t, closed.Key, record.SuperviseRequest{Op: "start", Tree: closed.Tree, Role: claim.RoleImplementer,
-				Generation: closed.Generation, RetroRun: run, Task: retroTaskLine(closed), Agent: tc.agent}, time.Now())
-			row.ID = 73
-			spawns, resumes := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Resume"))
-			launched := func() (spawned, resumed int) {
-				return len(r.rt.CallsOf("Spawn")) - spawns, len(r.rt.CallsOf("Resume")) - resumes
-			}
-
-			err = r.runner.execute(r.ctx, row)
-			if !tc.fresh {
-				if err != nil {
-					t.Fatalf("the retro start of %s during its own turn = %v, want its task queued behind the turn", tc.agent, err)
-				}
-				if got := machine.Claim(); got.SuspensionHeld {
-					t.Fatalf("the retro start of %s asked its own running claim to suspend, want its task given to the running process", tc.agent)
-				}
-				endTurn(r.ctx, t, machine, token)
-				awaitSent(t, machine)
-				heldRetroTask(t, machine, row.ID, closed, run)
-				if spawned, resumed := launched(); spawned != 0 || resumed != 0 {
-					t.Fatalf("the retro start of %s made %d spawns and %d resumes, want its task given to the running process", tc.agent, spawned, resumed)
-				}
-				if got := machine.Claim(); got.Session != retroAgentSession || got.SessionAgent != earlierAgent {
-					t.Fatalf("after the retro start of %s the claim records session %q of agent %q, want %s kept, %s's",
-						tc.agent, got.Session, got.SessionAgent, retroAgentSession, earlierAgent)
-				}
-				return
-			}
-			if !errors.Is(err, wait.ErrWaiting) {
-				t.Errorf("the retro start of %s during the turn of %s = %v, want a wait for the claim to end its turn", tc.agent, earlierAgent, err)
-			}
-			got := machine.Claim()
-			if !got.SuspensionHeld || got.State != supervise.StateWorking {
-				t.Errorf("after the retro start of %s the claim is %s with a suspension held = %t, want it working with the suspension held for the turn's end",
-					tc.agent, got.State, got.SuspensionHeld)
-			}
-			if got.Pending != nil {
-				t.Errorf("the running claim holds the task %+v, want the retro's task kept from the session of %s", got.Pending, earlierAgent)
-			}
-			if spawned, resumed := launched(); spawned != 0 || resumed != 0 {
-				t.Errorf("the retro start during the turn made %d spawns and %d resumes, want none while the claim runs", spawned, resumed)
-			}
-			if got.Session != retroAgentSession || got.SessionAgent != earlierAgent {
-				t.Errorf("during the turn the claim records session %q of agent %q, want %s still, %s's", got.Session, got.SessionAgent, retroAgentSession, earlierAgent)
-			}
-
-			endTurn(r.ctx, t, machine, token)
-			machine.Wait()
-			if err := r.runner.execute(r.ctx, row); err != nil {
-				t.Fatalf("the retro start once the turn ended = %v, want the claim started in a new session", err)
-			}
-			if spawned, resumed := launched(); spawned != 1 || resumed != 0 {
-				t.Errorf("the retro start made %d spawns and %d resumes, want one spawn of a new session", spawned, resumed)
-			}
-			got = machine.Claim()
-			if got.SessionAgent != tc.agent || got.Session == retroAgentSession {
-				t.Errorf("after the retro start the claim records session %q of agent %q, want %s left and %s recorded",
-					got.Session, got.SessionAgent, retroAgentSession, tc.agent)
-			}
-			if got.Abandoned.Session != retroAgentSession || got.Abandoned.Agent != earlierAgent {
-				t.Errorf("the claim records the session %q of agent %q as the one it left, want %s, %s's",
-					got.Abandoned.Session, got.Abandoned.Agent, retroAgentSession, earlierAgent)
-			}
-			heldRetroTask(t, machine, row.ID, closed, run)
-		})
 	}
 }
 
@@ -1287,17 +1212,49 @@ func TestARetroWakeOfTheRootArchitectOfALingeringTreeIsSentNotHeld(t *testing.T)
 	}
 }
 
+// A retro wake of a root architect whose claim the step preparation suspended names no agent and
+// does not resume it (Claim.StepSuspended): the claim runs the session of the agent that holds it
+// and waits, suspended, for the start of its step's own agent, which leaves that session and begins
+// a new one. The fault: the wake resumed the step-suspended claim, running the other agent's session
+// for the work another agent owns.
+func TestARetroWakeLeavesAStepSuspendedArchitectSuspended(t *testing.T) {
+	t.Parallel()
+	root := checkRoot()
+	r := newRetroOutboxRig(t, []record.Issue{root})
+	token := mustClaimToken(t, root.Key, claim.RoleArchitect)
+	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Tree, TreeEpoch: 1, Issue: root.Key,
+		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		StepSuspended: true, Session: retroAgentSession, SessionFile: sessionFileOf(retroAgentSession)}, "")
+	if err != nil {
+		t.Fatalf("record the step-suspended architect of %s: %v", root.Key, err)
+	}
+	r.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	r.openRetroAfterClose(root, mustClaimToken(t, root.Key, claim.RoleImplementer))
+	spawns, resumes := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Resume"))
+
+	if err := r.runner.execute(r.ctx, retroWakeRow(t, root, 79)); err != nil {
+		t.Fatalf("the retro wake of the step-suspended architect = %v, want it finished without acting", err)
+	}
+	if c := machine.Claim(); c.State != supervise.StateSuspended || !c.StepSuspended {
+		t.Fatalf("after the retro wake the architect is %+v, want it still step-suspended", c)
+	}
+	if nowSpawns, nowResumes := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Resume")); nowSpawns != spawns || nowResumes != resumes {
+		t.Fatalf("the retro wake made %d spawns and %d resumes, want none", nowSpawns-spawns, nowResumes-resumes)
+	}
+}
+
 // retroWakeTask is a task the wake of a root architect for a retro's finding carries in these
 // tests (workflow's retroArchitectWakeTask writes the daemon's own).
 const retroWakeTask = "Your tree left the workflow, and the daemon stopped your session with it. Somebody published a message to your role topic."
 
 // retroWakeRow is the start of the wake of root's architect for a retro's finding, row id: the
-// architect's start of the role message's kind at the root's generation, marked as a retro's wake
-// (record.SuperviseRequest.RetroWake), as the workflow's retroWake queues it.
+// architect's start of the role message's kind at the run it serves, the tree's
+// (record.Issue.GenerationOf), marked as a retro's wake (record.SuperviseRequest.RetroWake), as
+// the workflow's retroWake queues it (wakeRow).
 func retroWakeRow(t *testing.T, root record.Issue, id int64) record.OutboxRow {
 	t.Helper()
 	row := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
-		Generation: root.Generation, WakeKind: pods.WakeRoleMessage, RetroWake: true, Task: retroWakeTask}, time.Now())
+		Generation: root.GenerationOf("start", claim.RoleArchitect), WakeKind: pods.WakeRoleMessage, RetroWake: true, Task: retroWakeTask}, time.Now())
 	row.ID = id
 	return row
 }
@@ -1308,7 +1265,8 @@ func retroWakeRow(t *testing.T, root record.Issue, id int64) record.OutboxRow {
 // the retro's agent reports a moment after it publishes and its report can end that retro before
 // this row runs; in a tree past its linger too, whose close waits that hour out. It finishes
 // without acting, and starts and resumes nothing, once that hour has passed, and in a tree that
-// runs again.
+// runs again. A root whose next change raised its own generation and left its tree's run still
+// takes the wake, which names that run.
 func TestARetroWakeStartIsFencedOnTheHourAfterTheTreesLastRetroEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1321,6 +1279,11 @@ func TestARetroWakeStartIsFencedOnTheHourAfterTheTreesLastRetroEnded(t *testing.
 		{name: "a retro of the tree is open", acts: true, fence: func(_ *retroOutboxRig, root record.Issue, _ uint64) record.Issue { return root }},
 		{name: "the tree's last retro ended a minute ago", acts: true, fence: func(r *retroOutboxRig, root record.Issue, run uint64) record.Issue {
 			r.endRetroAfterCloseAt(root, run, time.Now().Add(-time.Minute), record.RetroOutcomePassed, record.RetroEndReport)
+			return root
+		}},
+		{name: "the root's next change raised its generation, a retro of the tree is open", acts: true, fence: func(r *retroOutboxRig, root record.Issue, _ uint64) record.Issue {
+			root.Generation, root.TreeGeneration = 2, 1
+			putOutboxIssue(r.t, r.pool, r.records, root)
 			return root
 		}},
 		{name: "the tree's last retro ended over an hour ago", fence: func(r *retroOutboxRig, root record.Issue, run uint64) record.Issue {
@@ -1461,7 +1424,7 @@ func TestARetroWakeTaskIsNotSentAtTheTreesReadmission(t *testing.T) {
 	// starts the root's architect with a task of its own.
 	readmitted := root
 	readmitted.Phase, readmitted.Status, readmitted.Generation, readmitted.LingerUntil = phase.Planning, "in_progress", root.Generation+1, nil
-	putOutboxIssue(t, r.pool, r.records, readmitted)
+	readmitOutboxRoot(t, r.pool, r.records, readmitted)
 	const readmissionTask = "Continue root. Issue: LEGION-208. The tree runs again."
 	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
 		Generation: readmitted.Generation, Task: readmissionTask}, time.Now())
@@ -1689,128 +1652,51 @@ func TestACancelAfterTheRetrosIssueWentBackToTodoResumesTheRoleWithNoRetroMark(t
 // takes it ends. The end of another retro of the tree reads that delivery as the wake still owed
 // (workflow's retroWakeOwed) and leaves the architect to the turn it works the finding in, where a
 // resume with no task would leave it nothing owed, and that end would suspend it.
+//
+// A root whose next change raised its own generation and left its tree's run is resumed the same
+// way: the resume names the run the architect's start serves (store.IssueRun.StartOf), the tree's.
 func TestACancelsResumeOfTheRootArchitectARetrosFindingWokeResumesIt(t *testing.T) {
 	t.Parallel()
-	root := checkRoot()
-	r := newRetroOutboxRig(t, []record.Issue{root})
-	architect, token := r.claimOf(root, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByReleased)
-	r.openRetroAfterClose(root, mustClaimToken(t, root.Key, claim.RoleImplementer))
-	dropped := workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByRelease)
-	resume, err := r.runner.releaseResume(root.Key, root.Tree)(r.ctx, nil, token, claim.RoleArchitect, root.Generation,
-		store.DroppedWake{Kind: pods.WakeRoleMessage, Detail: string(token), Task: dropped, RetroWake: true})
-	if err != nil {
-		t.Fatalf("build the cancel's resume of the root architect: %v", err)
-	}
-	row := record.OutboxRow{ID: 83, Kind: record.OutboxKind(resume.Kind), Issue: root.Key, Payload: resume.Payload}
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		t.Fatalf("the cancel's resume of the root architect = %v, want the architect resumed", err)
-	}
-	got := architect.Claim()
-	if got.State == supervise.StateSuspended || got.LastStartRow != 83 {
-		t.Fatalf("the root architect after the cancel's resume = %s by %s with last start %d, want it resumed by row 83",
-			got.State, got.SuspendedBy, got.LastStartRow)
-	}
-	want := workflow.TakenOverWakeTask(pods.WakeRoleMessage, string(token), dropped)
-	if p := got.Pending; p == nil || p.ID != supervise.RetroWakeTaskID("outbox:83") || !p.RetroWake() || p.Task != want || p.Generation != 0 {
-		t.Fatalf("the root architect's pending delivery = %+v, want the retro wake's task of row 83, %q, at generation 0", p, want)
-	}
-	if strings.Contains(want, "while your pod was gone") {
-		t.Fatalf("the resume's task %q says the pod went away, which the cancel made false", want)
-	}
-	relaunchedInItsSession(t, r.rt, token)
-}
-
-// A key's agent can hold the role of another step when the retro after a close starts. The owner
-// gives `implementer:a tester:a reviewer:a` and a person closes the issue in reviewing, so key a's
-// agent, `…-implementer`, holds the reviewer's role; an idle release has suspended it as
-// `released`, and the cancel of that release builds its resume with the role the claim held then,
-// carrying the run of the retro after the close (store.CancelIssueRelease's retroMarks). The
-// close's start of the retro, queued before the cancel, runs first: it gives the claim the
-// implementer's role, the retro's, resumes it and hands it the retro's task, whose turn starts. The
-// resume then runs and names the retro's role (the outbox's releaseResume, workflow.Engine.RetroClaimRole),
-// so it finds the claim in the role it names and asks nothing of it: the claim keeps the
-// implementer's role and its turn on the retro. A resume in the reviewer's role would ask the claim
-// to suspend at the end of that turn and give it the reviewer's role, and with it the review App's
-// credential, while it works the retro.
-func TestACancelledReleasesResumeLeavesTheKeyedRetroAgentInTheRetrosRole(t *testing.T) {
-	t.Parallel()
-	closed := retroClosedChild()
-	r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
-	token := mustClaimToken(t, closed.Key, claim.RoleImplementer)
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: closed.Tree, TreeEpoch: 1, Issue: closed.Key,
-		Role: claim.RoleReviewer, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
-		Session: retroAgentSession, SessionFile: retroAgentSessionFile}, "")
-	if err != nil {
-		t.Fatalf("record key a's agent %s, released in the reviewer's role: %v", token, err)
-	}
-	r.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	run := r.openRetroAfterClose(closed, token)
-	resume := r.retroResume(closed, token, claim.RoleReviewer, store.DroppedWake{RetroRun: run})
-
-	start := mustOutboxRow(t, closed.Key, record.SuperviseRequest{Op: "start", Tree: closed.Tree, Role: claim.RoleImplementer, Claim: token,
-		Generation: closed.Generation, RetroRun: run, Task: retroTaskLine(closed)}, time.Now())
-	start.ID = 74
-	if err := r.runner.execute(r.ctx, start); err != nil {
-		t.Fatalf("the close's start of the retro = %v, want %s resumed as the implementer", err, token)
-	}
-	if got := machine.Claim(); got.Role != claim.RoleImplementer || got.LastStartRow != 74 || got.State == supervise.StateSuspended {
-		t.Fatalf("%s after the retro's start = %s by %s in the %s's role with last start %d, want it resumed by row 74 as the implementer",
-			token, got.State, got.SuspendedBy, got.Role, got.LastStartRow)
-	}
-	bringUp(r.ctx, t, machine, token)
-	takeHeldTask(r.ctx, t, machine, token)
-
-	row := record.OutboxRow{ID: 83, Kind: record.OutboxKind(resume.Kind), Issue: closed.Key, Payload: resume.Payload}
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		t.Fatalf("the cancel's resume of %s = %v, want it to find the claim in the retro's role and ask nothing of it", token, err)
-	}
-	got := machine.Claim()
-	if got.Role != claim.RoleImplementer || got.State != supervise.StateWorking || got.ServingRetro() != supervise.RetroRun(run) {
-		t.Fatalf("%s after the cancel's resume = %s in the %s's role serving retro run %d, want it working the retro of run %d as the implementer",
-			token, got.State, got.Role, got.ServingRetro(), run)
-	}
-	relaunchedInItsSession(t, r.rt, token)
-}
-
-// retroResume builds the cancel's resume of token's claim of issue, which held role when the
-// cancel read it, as the cancel does (store.CancelIssueRelease): in a transaction of the rig's pool,
-// through the rig's runner, whose engine names the role of the claim of a retro's agent on its
-// run's walk (workflow.Engine.RetroClaimRole).
-func (r *retroOutboxRig) retroResume(issue record.Issue, token claim.Token, role claim.Role, wake store.DroppedWake) store.IdleReleaseRow {
-	r.t.Helper()
-	var resume store.IdleReleaseRow
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		resume, err = r.runner.releaseResume(issue.Key, issue.Tree)(ctx, tx, token, role, issue.Generation, wake)
-		return err
-	}); err != nil {
-		r.t.Fatalf("build the cancel's resume of %s: %v", token, err)
-	}
-	return resume
-}
-
-// The owner does the retro after the close of a run whose last step of the type implementation was
-// its own (`implementer:owner reviewer`), and an idle release suspended the owner's claim as
-// `released`. The cancel of that release builds the claim's resume with the retro's run
-// (store.CancelIssueRelease's retroMarks), and the resume names the architect, the role the owner's
-// claim keeps through its retro and the one the close's own writes name for it
-// (workflow.Engine.RetroClaimRole). Named by the retro phase alone (phase.RoleFor), the implementer,
-// the resume would give the owner's claim the implementer's role when it runs.
-func TestACancelledReleasesResumeOfTheOwnersRetroKeepsTheArchitectsRole(t *testing.T) {
-	t.Parallel()
-	closed := retroClosedChild()
-	r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
-	_, owner := r.claimOfSession(closed, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByReleased, retroArchitectSession)
-	r.seedRetroPlan(closed, owner, "implementer:owner reviewer")
-	run := r.openRetroAfterClose(closed, owner)
-	resume := r.retroResume(closed, owner, claim.RoleArchitect, store.DroppedWake{RetroRun: run})
-	var start record.SuperviseRequest
-	if err := json.Unmarshal(resume.Payload, &start); err != nil {
-		t.Fatalf("decode the cancel's resume %s: %v", resume.Payload, err)
-	}
-	if start.Op != "start" || start.Role != claim.RoleArchitect || start.Claim != owner || start.RetroRun != run {
-		t.Fatalf("the cancel's resume of the owner's claim = %+v, want a start of %s in the architect's role carrying the retro's run %d",
-			start, owner, run)
+	nextChange := checkRoot()
+	nextChange.Generation, nextChange.TreeGeneration = 2, 1
+	for _, tc := range []struct {
+		name string
+		root record.Issue
+	}{
+		{name: "the root at its tree's run", root: checkRoot()},
+		{name: "the root after its next change", root: nextChange},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := tc.root
+			r := newRetroOutboxRig(t, []record.Issue{root})
+			architect, token := r.claimOf(root, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByReleased)
+			r.openRetroAfterClose(root, mustClaimToken(t, root.Key, claim.RoleImplementer))
+			dropped := workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByRelease)
+			resume, err := r.runner.releaseResume(root.Key, root.Tree)(token, claim.RoleArchitect,
+				store.IssueRun{Tree: root.Tree, Generation: root.Generation, TreeGeneration: root.TreeGeneration},
+				store.DroppedWake{Kind: pods.WakeRoleMessage, Detail: string(token), Task: dropped, RetroWake: true})
+			if err != nil {
+				t.Fatalf("build the cancel's resume of the root architect: %v", err)
+			}
+			row := record.OutboxRow{ID: 83, Kind: record.OutboxKind(resume.Kind), Issue: root.Key, Payload: resume.Payload}
+			if err := r.runner.execute(r.ctx, row); err != nil {
+				t.Fatalf("the cancel's resume of the root architect = %v, want the architect resumed", err)
+			}
+			got := architect.Claim()
+			if got.State == supervise.StateSuspended || got.LastStartRow != 83 {
+				t.Fatalf("the root architect after the cancel's resume = %s by %s with last start %d, want it resumed by row 83",
+					got.State, got.SuspendedBy, got.LastStartRow)
+			}
+			want := workflow.TakenOverWakeTask(pods.WakeRoleMessage, string(token), dropped)
+			if p := got.Pending; p == nil || p.ID != supervise.RetroWakeTaskID("outbox:83") || !p.RetroWake() || p.Task != want || p.Generation != 0 {
+				t.Fatalf("the root architect's pending delivery = %+v, want the retro wake's task of row 83, %q, at generation 0", p, want)
+			}
+			if strings.Contains(want, "while your pod was gone") {
+				t.Fatalf("the resume's task %q says the pod went away, which the cancel made false", want)
+			}
+			relaunchedInItsSession(t, r.rt, token)
+		})
 	}
 }
 
@@ -1853,7 +1739,7 @@ func (w *retroWindow) deliver() {
 // of its retro phase had run, so the close keeps the agent's claim and sends no task of its own,
 // and the task the claim holds is that start's, of the retro phase of run g, which the done issue
 // has left. While the retro after the close of run g is open that task is held, not dropped
-// (workflowRuntime.phaseHolds), in each window in which no turn has it at the close: the claim
+// (workflowRuntime.stepStands), in each window in which no turn has it at the close: the claim
 // booting after the resume, the task queued behind a turn of the agent's own, its send in a
 // backoff after the transport lost it, and a turn that took it before the close and ended in a
 // provider error after it, which takes the task back to be sent again. Each window ends with the
@@ -1923,7 +1809,7 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 			r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), inRetro})
 			clock := &heldClock{}
 			r.sup.deps.Clock = clock
-			r.sup.deps.PhaseHolds = (&workflowRuntime{pool: r.pool, records: r.records}).phaseHolds
+			r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
 			machine, token := r.claimOf(inRetro, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
 			conn, _ := r.sup.deps.Conns.Conn(token)
 			w := &retroWindow{t: t, r: r, issue: inRetro, machine: machine, token: token, conn: conn.(*fake.Conn), clock: clock}
@@ -1951,5 +1837,46 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 				t.Fatalf("facts after the report = %+v, want the one report %+v", got, want)
 			}
 		})
+	}
+}
+
+// The owner does the retro after the close of a run whose last step of the type implementation was
+// its own (`implementer:owner reviewer`), and an idle release suspended the owner's claim as
+// `released`. A cancel of that release (store.CancelIssueRelease, with the outbox's own resume,
+// releaseResume) queues the claim's resume with the retro's run (store's retroMarks), and the resume
+// names the architect, the role the owner's claim keeps through its retro: the cancel hands each
+// claim the role it stored (store.ReleaseWokenRow). Named by the retro phase alone, the implementer,
+// the resume would give the owner's claim the implementer's role when it runs.
+func TestACancelledReleasesResumeOfTheOwnersRetroKeepsTheArchitectsRole(t *testing.T) {
+	t.Parallel()
+	closed := retroClosedChild()
+	r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
+	_, owner := r.claimOfSession(closed, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByReleased, retroArchitectSession)
+	r.seedRetroPlan(closed, owner, "implementer:owner reviewer")
+	run := r.openRetroAfterClose(closed, owner)
+	// The release's mark names the claim it suspended by its token, as its stops record them
+	// (store.ReleaseSuspendedClaim).
+	if _, err := r.pool.Exec(r.ctx, `insert into issue_releases
+		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
+		values ('legion', $1, $2, 18, 20, 22, 0, 'architect', $3, now())`, closed.Key, int64(closed.Generation), []string{string(owner)}); err != nil {
+		t.Fatalf("mark the release of %s: %v", closed.Key, err)
+	}
+
+	cancelled, err := r.st.CancelIssueRelease(r.ctx, "legion", closed.Key, r.runner.releaseResume(closed.Key, closed.Tree), record.OutOfWorkflow,
+		store.ReleaseCancelPause{At: time.Now()})
+	if err != nil || len(cancelled.Resumed) != 1 || cancelled.Resumed[0] != claim.RoleArchitect {
+		t.Fatalf("the cancel of %s's release = %+v, %v; want the owner's claim resumed in the architect's role", closed.Key, cancelled, err)
+	}
+	starts := entryStartRows(t, r.pool, closed.Key)
+	if len(starts) != 1 {
+		t.Fatalf("the cancel queued %d starts of %s, want the one resume", len(starts), closed.Key)
+	}
+	start := starts[0].request
+	started, err := start.ClaimOf("legion", closed.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start.Role != claim.RoleArchitect || started != owner || start.RetroRun != run {
+		t.Fatalf("the cancel's resume of the owner's claim = %+v, want a start of %s in the architect's role carrying the retro's run %d", start, owner, run)
 	}
 }

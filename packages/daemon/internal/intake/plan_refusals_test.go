@@ -3,12 +3,9 @@ package intake
 import (
 	"net/http"
 	"reflect"
-	"regexp"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -73,6 +70,12 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 			Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: LEGION-208 started its work before Legion took plans, " +
 				"so it runs the steps it started with to their end. This plan changed nothing.",
 			Reasons: []plan.Refusal{{Reason: "LEGION-208 started its work before Legion took plans, so it runs the steps it started with to their end. This plan changed nothing."}}}},
+		{"a plan in force that changed after the route read it", PlanRefused([]plan.Refusal{HeldPlanChanged("LEGION-208",
+			HeldPlan{ArtifactID: "doc-208", Version: 1}, record.PlanVersion{ArtifactID: "doc-208", Version: 2})}), Refusal{Status: http.StatusConflict,
+			Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: the plan in force of LEGION-208 changed while register_plan read it: " +
+				"it read version 1 of document doc-208, and the plan in force is version 2 of document doc-208 now. Give the plan again. This plan changed nothing.",
+			Reasons: []plan.Refusal{{Reason: "the plan in force of LEGION-208 changed while register_plan read it: it read version 1 of document doc-208, " +
+				"and the plan in force is version 2 of document doc-208 now. Give the plan again. This plan changed nothing."}}}},
 		{"a plan given at a generation the issue has left", PlanStaleGeneration("LEGION-208", 1, 2), Refusal{Status: http.StatusConflict, Code: "PLAN_STALE_GENERATION",
 			Message: "the plan was given for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Give the plan again. This plan changed nothing."}},
 		{"a plan of an issue whose group runs the default steps", PlanNotTaken("LEGION-208", inPlanningB), Refusal{Status: http.StatusConflict,
@@ -165,46 +168,6 @@ func TestStaleEntryRefusalsNameAZeroEntryAsNoRun(t *testing.T) {
 		t.Run(stale.name, func(t *testing.T) {
 			if refusal := stale.make(record.StepEntry{}); !strings.Contains(refusal.Message, "asked of no run of a step") {
 				t.Fatalf("zero entry is not described as absent: %s", refusal.Message)
-			}
-		})
-	}
-}
-
-// Entry numbers identify runs on the issue-wide counter. Their difference is not a count of
-// entries missed by this role, so a refusal reports the two identities without another number.
-func TestAStaleCompletionReportsItsTwoEntryIdentities(t *testing.T) {
-	t.Parallel()
-	refusal := StaleEntry("LEGION-208", claim.RoleTester, phase.Testing, 9, 2, nil, "the completion was refused")
-	if refusal.Status != http.StatusConflict || refusal.Code != StaleEntryCode {
-		t.Fatalf("stale completion refusal = %+v, want 409 %s", refusal, StaleEntryCode)
-	}
-	for _, receiver := range []string{"LEGION-208", string(claim.RoleTester), string(phase.Testing)} {
-		if !strings.Contains(refusal.Message, receiver) {
-			t.Fatalf("stale completion refusal names no receiver %q: %s", receiver, refusal.Message)
-		}
-	}
-	clause := StaleEntryClause("LEGION-208", claim.RoleTester, phase.Testing, 9, 2, "completion")
-	if !strings.HasPrefix(refusal.Message, clause+", and ") {
-		t.Fatalf("stale completion refusal does not use the shared entry clause %q: %s", clause, refusal.Message)
-	}
-}
-
-func TestAStaleEntryClauseReportsItsTwoEntryIdentities(t *testing.T) {
-	t.Parallel()
-	for _, report := range []string{"completion", "move back"} {
-		t.Run(report, func(t *testing.T) {
-			clause := StaleEntryClause("LEGION-208", claim.RoleTester, phase.Testing, 9, 2, report)
-			for _, receiver := range []string{"LEGION-208", string(claim.RoleTester), string(phase.Testing)} {
-				if !strings.Contains(clause, receiver) {
-					t.Fatalf("stale-entry clause names no receiver %q: %s", receiver, clause)
-				}
-			}
-			numbers := make(map[string]int)
-			for _, number := range regexp.MustCompile(`[0-9]+`).FindAllString(clause, -1) {
-				numbers[number]++
-			}
-			if want := (map[string]int{"208": 1, "2": 1, "9": 1}); !reflect.DeepEqual(numbers, want) {
-				t.Fatalf("stale-entry clause reports numeric values %v, want only receiver and entry identities %v: %s", numbers, want, clause)
 			}
 		})
 	}

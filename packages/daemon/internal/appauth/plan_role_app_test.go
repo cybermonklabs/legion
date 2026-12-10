@@ -3,6 +3,7 @@ package appauth
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -43,10 +44,23 @@ func TestTheAppOfARoleIsItsDefinitions(t *testing.T) {
 	if !errors.Is(err, ErrRoleNotDefined) || err.Error() != want {
 		t.Fatalf("AppRoleFor(ghost) = %v; want an error that is ErrRoleNotDefined and reads %q", err, want)
 	}
-	// Every name of Legion's has an App of the switch, whatever a plan or the deployment says of it.
+	// Every name of Legion's a claim can be on has an App of the switch, whatever a plan or the
+	// deployment says of it. A name an issue pod uses for itself (claim.PodNames) is Legion's too,
+	// and no claim is on it, so it acts as no App.
 	for _, name := range plan.LegionNames() {
-		if _, err := AppRoleFor(claim.Role(name), DeploymentApps{claim.Role(name): Implement}, Planned{Defines: true, Type: plan.TypeTesting}); err != nil {
-			t.Errorf("AppRoleFor(%s) = %v; want an App for every name of Legion's", name, err)
+		role := claim.Role(name)
+		want, baselineErr := AppRoleFor(role, nil, Planned{})
+		// Both overrides disagree with the builtin answer, whichever App that answer names.
+		other, typ := Implement, plan.TypeImplementation
+		if want == Implement {
+			other, typ = Review, plan.TypeTesting
+		}
+		got, err := AppRoleFor(role, DeploymentApps{role: other}, Planned{Defines: true, Type: typ})
+		switch pod := slices.Contains(claim.PodNames, role); {
+		case pod && err == nil:
+			t.Errorf("AppRoleFor(%s) = %q; want no App for a name an issue pod uses for itself", name, got)
+		case !pod && (baselineErr != nil || err != nil || got != want):
+			t.Errorf("AppRoleFor(%s) with conflicting overrides = %q, %v; builtin = %q, %v", name, got, err, want, baselineErr)
 		}
 	}
 

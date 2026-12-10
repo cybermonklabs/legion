@@ -48,7 +48,7 @@ func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 	defer tx.Rollback(ctx)
 	opened := model.NewAskEventPayload(model.Ask{
 		ID: ask, IssueKey: &issueKey, Author: model.Actor{Kind: "session", ID: "planner"}, Question: "Still open?", State: "open",
-	}, model.ReferenceChanges{})
+	}, model.ReferenceChanges{}, "")
 	for _, event := range []model.Event{
 		{IssueKey: &issueKey, Type: "ask.opened", Actor: model.Actor{Kind: "session", ID: "planner"}, Payload: opened},
 		{IssueKey: &issueKey, Type: "issue.closed", Actor: closer, Payload: map[string]any{"key": issueKey, "status": "done"}},
@@ -91,6 +91,7 @@ func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 // restores the clean one. The process itself builds the dependencies the pass runs on, so only the
 // started binary shows which ones the pass gets.
 func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	databaseURL := database.Pool.Config().ConnString()
 	options := dispatchOptions{Env: map[string]string{"DISPATCH_SPEC_ROOTS": "ACME-1"}}
@@ -136,6 +137,7 @@ func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
 // withdrawal reopened both. The boot's pass leaves resolved, with the finding, the request whose
 // spec defines session again, and restores the one whose spec defines a new term.
 func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	databaseURL := database.Pool.Config().ConnString()
 	options := dispatchOptions{Env: map[string]string{"DISPATCH_SPEC_ROOTS": "ACME-1"}}

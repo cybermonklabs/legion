@@ -11,11 +11,8 @@ import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import {
-  deliverSubject,
-  RelayHeader,
-  type RelayReply,
-} from "@legion/envoy-client/consumer-delivery";
+import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
+import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { DeliveryAnswer } from "@legion/envoy-client/transport";
@@ -512,6 +509,13 @@ export interface StandinProvider {
   /** The models also take images, which makes snapcompact a compaction method they can run; text
    * only by default. */
   readonly images?: boolean;
+  /** The API the provider speaks: Anthropic Messages under `${base}/anthropic` by default, or
+   * OpenAI Chat Completions under `${base}/openai` (`${base}/openai/chat/completions`), the API
+   * of Oh My Pi's OpenRouter and Vercel AI Gateway models, whose compat routing is the only one
+   * that carries an `@upstream` pin (`OpenAICompat.openRouterRouting`,
+   * `packages/ai/src/providers/openai-shared.ts:740-759` at the pinned tag). The pane's own
+   * gateway answers only Messages requests; a case answers the others from `answer`. */
+  readonly api?: "openai-completions";
 }
 
 /** What `writeStandinProfile` writes when a caller names no providers: the one model every pane
@@ -519,6 +523,49 @@ export interface StandinProvider {
 export const DEFAULT_STANDIN_PROVIDERS: readonly StandinProvider[] = [
   { provider: "standin", models: ["standin-model"] },
 ];
+
+/** The model roles a stand-in profile maps to its first model. A pane that asks for another role,
+ * such as `deep`, adds it. */
+export const STANDIN_MODEL_ROLES: readonly string[] = [
+  "default",
+  "smol",
+  "slow",
+  "plan",
+  "task",
+  "commit",
+  "tiny",
+  "vision",
+  "advisor",
+];
+
+/** The models.yml of a stand-in profile: each provider at `base`, keyed by a literal like a plain
+ * API-key caller, with its models. */
+export function standinModelsYml(
+  base: string,
+  providers: readonly StandinProvider[] = DEFAULT_STANDIN_PROVIDERS
+): string {
+  return [
+    "providers:",
+    ...providers.flatMap(({ provider, models, images, api }) => [
+      `  ${provider}:`,
+      `    baseUrl: ${base}/${api === "openai-completions" ? "openai" : "anthropic"}`,
+      "    auth: apiKey",
+      `    api: ${api ?? "anthropic-messages"}`,
+      "    apiKey: standin-key",
+      "    models:",
+      ...models.flatMap((id) => [
+        `      - id: ${id}`,
+        `        name: Stand-in ${id}`,
+        "        reasoning: false",
+        `        input: ${images === true ? "[text, image]" : "[text]"}`,
+        "        contextWindow: 200000",
+        "        maxTokens: 8000",
+        "        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}",
+      ]),
+    ]),
+    "",
+  ].join("\n");
+}
 
 /**
  * Writes the profile under `home`: the stand-in at `base` as its providers, each keyed by a
@@ -548,30 +595,7 @@ export async function writeStandinProfile(
   }
   // What every model role names: the first model of the first provider.
   const role = `${first.provider}/${firstModel}`;
-  await writeFile(
-    path.join(agent, "models.yml"),
-    [
-      "providers:",
-      ...providers.flatMap(({ provider, models, images }) => [
-        `  ${provider}:`,
-        `    baseUrl: ${base}/anthropic`,
-        "    auth: apiKey",
-        "    api: anthropic-messages",
-        "    apiKey: standin-key",
-        "    models:",
-        ...models.flatMap((id) => [
-          `      - id: ${id}`,
-          `        name: Stand-in ${id}`,
-          "        reasoning: false",
-          `        input: ${images === true ? "[text, image]" : "[text]"}`,
-          "        contextWindow: 200000",
-          "        maxTokens: 8000",
-          "        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}",
-        ]),
-      ]),
-      "",
-    ].join("\n")
-  );
+  await writeFile(path.join(agent, "models.yml"), standinModelsYml(base, providers));
   await writeFile(
     path.join(agent, "config.yml"),
     [
@@ -580,9 +604,7 @@ export async function writeStandinProfile(
       ...registered.map((provider) => `  - ${provider}/*`),
       "disabledProviders: [amazon-bedrock, bedrock-mantle, google, google-vertex, ollama, llama.cpp, lm-studio]",
       "modelRoles:",
-      ...["default", "smol", "slow", "plan", "task", "commit", "tiny", "vision", "advisor"].map(
-        (name) => `  ${name}: ${role}`
-      ),
+      ...STANDIN_MODEL_ROLES.map((name) => `  ${name}: ${role}`),
       ...config,
       "",
     ].join("\n")
@@ -723,6 +745,14 @@ function ompEnv(options: { readonly home: string; readonly bin?: string }): Reco
     PI_WALK_WORKERS: OMP_POOL_THREADS,
     UV_THREADPOOL_SIZE: OMP_POOL_THREADS,
   };
+}
+
+/** `file`, for a `--preload` word a case writes into a child's `BUN_OPTIONS`, in whichever form
+ *  the case writes it. Bun splits `BUN_OPTIONS` on whitespace, so a path that holds any is refused,
+ *  naming it, rather than handed to the child as two words. */
+export function bunOptionsPath(file: string): string {
+  if (/\s/.test(file)) throw new Error(`BUN_OPTIONS cannot carry the preload's path ${file}`);
+  return file;
 }
 
 /** The transcript files under `sessions`, oldest first: one per life of a session, each named
@@ -905,7 +935,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2177-2211` and `:3605-3615` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2354-2388` and `:3747-3757` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;
@@ -914,7 +944,7 @@ export interface Refusal {
 /**
  * The Anthropic Messages stream of one refused turn: a `message_delta` whose `stop_reason` is
  * `refusal` and whose `stop_details` names the category
- * (`packages/ai/src/providers/anthropic.ts:3240-3248` at the pinned tag). The host reads it as an
+ * (`packages/ai/src/providers/anthropic.ts:3342-3350` at the pinned tag). The host reads it as an
  * assistant message with `stopReason: "error"`, `stopDetails.type: "refusal"` and an
  * `errorMessage` of `Refusal (<category>): <explanation>`, which is what
  * `classifyProviderTurn` (`@legion/pi-shared/provider-refusal`) calls a content filter. It
@@ -1093,7 +1123,7 @@ export function isSummarization(request: Request): boolean {
 }
 
 /** The text of a Messages request's system prompt: its string, or its text blocks joined. */
-function systemText(request: Request): string {
+export function systemText(request: Request): string {
   const system = request.body.system;
   if (typeof system === "string") return system;
   if (!Array.isArray(system)) return "";
@@ -1233,6 +1263,13 @@ export interface LegionPaneOptions {
   /** The providers and models the pane's profile offers (`writeStandinProfile`); the single
    * `standin/standin-model` by default. */
   readonly providers?: readonly StandinProvider[];
+  /** Words on omp's command line in the pane's first life, after the harness's own flags: a
+   * `--model <selector>` that names a selection the profile's model roles do not, such as an
+   * aggregator's `@upstream` pin. A configured role resolves within `enabledModels`, is held to
+   * that scope by its provider and id, and starts the session on the role's own model, its
+   * `@upstream` pin included (`main.ts:1830-1851` of Oh My Pi at the pinned tag); the build
+   * `18.18.6-sami.20261204-164134` started such a role on the scoped model, without the pin. */
+  readonly args?: readonly string[];
   /** Tried first for every request the stand-in serves; `undefined` falls through to the runner's
    * own routes (the gateway, the daemon's claim and grant routes, the Envoy listener). An answer
    * may be a promise, which the stand-in awaits before it replies. */
@@ -1333,16 +1370,6 @@ export interface LegionPane {
   /** The same entries, each with the moment the host wrote it (`at`, epoch ms, read from the
    *  entry's own `timestamp`): the session's own record of when it acted, on its own clock. */
   readonly transcriptRecords: (customType: string) => Promise<TranscriptRecord[]>;
-  /**
-   * Replaces the `data` of the newest persisted transcript entry of `customType` with what `edit`
-   * returns for it, and throws when the transcript holds none. Only between lives, while no omp
-   * process holds the file: a case sets a recorded value the next life reads with it, for example
-   * a due time that runs on the omp process's own clock, which no test can move.
-   */
-  readonly editTranscriptEntry: (
-    customType: string,
-    edit: (data: unknown) => unknown
-  ) => Promise<void>;
   /**
    * Runs omp again over this pane's own transcript (`--resume <session>`), in the same scratch
    * root and against the same stand-in, and settles it as the first life settled: what the
@@ -1581,7 +1608,7 @@ export async function runLegionPane(
     await rpc.end();
   };
   const prompts = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
-  await live(prompts, [], options.whileUp);
+  await live(prompts, options.args ?? [], options.whileUp);
 
   // Every line is parsed, the last one included: `rpc.end()` above awaited the child's exit,
   // so nothing is still appending and a trailing fragment is a defect that must throw rather
@@ -1617,20 +1644,6 @@ export async function runLegionPane(
     transcriptEntries: async (customType) =>
       customEntriesIn(await transcript(), customType).map((entry) => entry.data),
     transcriptRecords: async (customType) => transcriptRecordsIn(await transcript(), customType),
-    editTranscriptEntry: async (customType, edit) => {
-      for (const file of (await transcripts(sessions)).reverse()) {
-        const lines = (await readFile(file, "utf8")).split("\n");
-        const at = lines.findLastIndex(
-          (line) => line !== "" && customEntriesIn([JSON.parse(line)], customType).length > 0
-        );
-        if (at === -1) continue;
-        const entry: Record<string, unknown> = JSON.parse(lines[at] ?? "");
-        lines[at] = JSON.stringify({ ...entry, data: edit(entry.data) });
-        await writeFile(file, lines.join("\n"));
-        return;
-      }
-      throw new Error(`no transcript entry of ${customType} under ${sessions}`);
-    },
     resume: async (more, prompt) => {
       scripted.push(...more);
       await live(typeof prompt === "string" ? [prompt] : prompt, [

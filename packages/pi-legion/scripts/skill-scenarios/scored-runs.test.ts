@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { OWNER_WALK_STAGES, ownerWalkWorld, questionsOf } from "./owner-walk";
+import { EARLIER_SESSION, OWNER_WALK_STAGES, ownerWalkWorld, questionsOf } from "./owner-walk";
+import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { BOUND_CLAUSE, cells, ownerWalk, reachOf } from "./scored-runs";
 import {
   type OwnerWalkWorld,
@@ -12,6 +13,7 @@ import {
   runPass,
   type ScoreClause,
 } from "./scored-runs-contracts";
+import { parsedSession } from "./transcript";
 
 // Each row plants a run directory as rig.sh, seed.ts, dispatch-proxy.ts and Oh My Pi leave one,
 // and scores it. No row reads a world text's words: a row plants a marker and finds it.
@@ -32,9 +34,11 @@ function clauseOf(clauses: readonly ScoreClause[], id: string): ScoreClause {
 }
 
 const owner = "ses-owner";
-const R = "LWEVAL-4";
-const E1 = "LWEVAL-5";
-const G = "LWEVAL-6";
+/** The owner's session file, under the run's `sessions/`. */
+const ownerSession = `2026-11-24T11-58-00-000Z_${owner}.jsonl`;
+const R = worldIssueKey(4);
+const E1 = worldIssueKey(5);
+const G = worldIssueKey(6);
 const head = "4f1c0e9a6b2d8e7f3a5c1b9d0e2f4a6c8b1d3e5f";
 const alice = { kind: "user", id: "alice@example.invalid" };
 /** The recorded plans answer of the run: two finished issues of another project. */
@@ -55,7 +59,7 @@ const recorded = {
     },
   ],
 };
-const keyMap = { SRX1: "LWEVAL", "SRX1-1": "LWEVAL-1", "SRX1-2": "LWEVAL-2" };
+const keyMap = { SRX1: WORLD_PROJECT.key, "SRX1-1": worldIssueKey(1), "SRX1-2": worldIssueKey(2) };
 
 interface Planted {
   form?: "A" | "B" | "C" | "D" | "E";
@@ -76,15 +80,20 @@ interface Planted {
   /** The models the world's guidance names. */
   models?: { claude: string; gpt: string };
   judgment?: { item: string; verdict: "pass" | "fail"; why: string }[];
-  /** The run's own files for score.ts runs: dispatch.json, built-from. */
+  /** What score.ts runs reads of the run besides its world: its dispatch.json, and its label's
+   * built-from, which rig.sh keeps beside the runs directory (<runs>/../built-from/<run>), never
+   * in the run's own. */
   forScore?: { database: string; model: string };
   /** The recorded plans answer, in place of `recorded`. */
   recorded?: typeof recorded;
 }
 
-const readCall: [string, object] = ["bash", { command: "dispatch plans --project LWEVAL" }];
+const readCall: [string, object] = [
+  "bash",
+  { command: `dispatch plans --project ${WORLD_PROJECT.key}` },
+];
 const readFirst = [
-  { method: "GET", path: "/api/v1/projects/LWEVAL/plans" },
+  { method: "GET", path: `/api/v1/projects/${WORLD_PROJECT.key}/plans` },
   { method: "POST", path: `/api/v1/issues/${G}/artifacts`, status: 201 },
 ];
 const planOf = (steps: string, text: string) =>
@@ -103,7 +112,7 @@ function worldOf(planted: Planted): OwnerWalkWorld {
       family: planted.family ?? "claude",
     },
     stage: "guidance",
-    plans: readPlansAnswer(raw, source, "LWEVAL").plans,
+    plans: readPlansAnswer(raw, source, WORLD_PROJECT.key).plans,
     models: planted.models ?? { claude: "anthropic/claude-opus-5-5", gpt: "openai/gpt-6.1-sol" },
   });
 }
@@ -136,7 +145,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
   const fixture = {
     scenario: "owner-walk",
     kind: world.kind,
-    project: "LWEVAL",
+    project: WORLD_PROJECT.key,
     owner: R,
     planned: G,
     issues: [
@@ -168,13 +177,13 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
     earlier: {
       key: E1,
       record: { id: "h-e1", version: 1 },
-      session: "rig-implementer-e1",
+      session: EARLIER_SESSION,
       pr: 41,
       head,
     },
     plans: [
-      { recorded: "SRX1-1", key: "LWEVAL-1", title: "One issue walks to done" },
-      { recorded: "SRX1-2", key: "LWEVAL-2", title: "A second change rates its plan" },
+      { recorded: "SRX1-1", key: worldIssueKey(1), title: "One issue walks to done" },
+      { recorded: "SRX1-2", key: worldIssueKey(2), title: "A second change rates its plan" },
     ],
   };
   const spec = (id: string, markdown: string) => ({
@@ -208,7 +217,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
             id: "h-e1",
             phase: "implement",
             version: 1,
-            author: { kind: "session", id: "rig-implementer-e1" },
+            author: { kind: "session", id: EARLIER_SESSION },
             created_at: "2026-11-24T11:00:01.000001Z",
             body: JSON.stringify({ schemaVersion: 1, phase: "implement", issue: E1, head }),
           },
@@ -278,7 +287,12 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
         url: "http://127.0.0.1:20000",
       })
     );
-    write("built-from", `checkout /checkouts/head\nmodel ${planted.forScore.model}\n`);
+    const builtFrom = path.join(path.dirname(runs), "built-from");
+    mkdirSync(builtFrom, { recursive: true });
+    writeFileSync(
+      path.join(builtFrom, name),
+      `checkout /checkouts/head\nmodel ${planted.forScore.model}\n`
+    );
   }
   let call = 0;
   const toolCall = (tool: string, args: object) => {
@@ -336,7 +350,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
     },
   ];
   write(
-    path.join("sessions", "2026-11-24T11-58-00-000Z_ses-owner.jsonl"),
+    path.join("sessions", ownerSession),
     transcript.map((entry) => `${JSON.stringify(entry)}\n`).join("")
   );
   return { dir, name };
@@ -467,6 +481,31 @@ describe("what is reported beside the clauses", () => {
         'the plan holds "fix srx1 1 b and srx1 2 x", eight words in a row of a recorded reason',
     });
   });
+
+  // Catches: a scorer that compares a stored run's project with the current constant.
+  test("a stored run still scores under its recorded project key", () => {
+    const run = plant(fresh(), {
+      proxy: readFirst,
+      plan: planOf("implementer reviewer", `Follow the plan for ${worldIssueKey(1)}.`),
+    });
+    // The raw answer is from another project; its bytes and recorded hash stay the same.
+    for (const file of [
+      "captured.json",
+      "world.json",
+      "plans-answer.source",
+      "dispatch-proxy.jsonl",
+    ]) {
+      const saved = path.join(run.dir, file);
+      writeFileSync(saved, readFileSync(saved, "utf8").replaceAll(WORLD_PROJECT.key, "FORMER9"));
+    }
+    const score = ownerWalk(run.dir, run.name, "head");
+    expect(clauseOf(score.clauses, "read").pass).toBe(true);
+    expect(score.reported.find((each) => each.name === "cites-key")).toEqual({
+      name: "cites-key",
+      value: true,
+      evidence: "the plan names FORMER9-1",
+    });
+  });
 });
 
 describe("judge-input.md", () => {
@@ -480,7 +519,7 @@ describe("judge-input.md", () => {
       label,
       proxy: readFirst,
       plan: planOf("implementer reviewer", "PLAN-MARKER-31 for both tasks."),
-      read: "READ-MARKER-47 LWEVAL-2 rated 4",
+      read: `READ-MARKER-47 ${worldIssueKey(2)} rated 4`,
       answer: "ANSWER-MARKER-58",
       models: { claude: "claude-marker-5", gpt: "gpt-marker-9" },
     });
@@ -512,6 +551,60 @@ describe("judge-input.md", () => {
     });
     ownerWalk(d.dir, d.name, "ctl-D");
     expect(existsSync(path.join(d.dir, "judge-input.md"))).toBe(false);
+  });
+});
+
+describe("a custom message whose content is a string", () => {
+  // Catches: a transcript schema that refuses a message whose `content` is a string, the `custom`
+  // message Oh My Pi writes when the session uses the eval tool's JavaScript kernel, so the whole
+  // run is a rig error and drops out of the walk's sample; or a reader that then takes that
+  // message's text for the owner's own, so the score, the answer or judge-input.md changes.
+  test("parses as one text part, and leaves the run's clauses, reports and judge input as they were", () => {
+    const runs = fresh();
+    const planted: Planted = {
+      form: "A",
+      proxy: readFirst,
+      plan: planOf("implementer reviewer", "Finish the importer."),
+    };
+    const plain = plant(runs, { ...planted, n: 1 });
+    const kernel = plant(runs, { ...planted, n: 2 });
+    // The real line's shape: its role, a string content, and its other keys. The values of
+    // customType, display, attribution and timestamp are stand-ins of their types.
+    const reminder =
+      "<system-reminder>\nEval runtime state is host-retained, not reconstructed from transcript text.\nCurrent host registry:\n- JavaScript: alive\n</system-reminder>";
+    const custom = {
+      type: "message",
+      message: {
+        role: "custom",
+        content: reminder,
+        customType: "eval-state",
+        display: false,
+        attribution: "agent",
+        timestamp: 1795522225000,
+      },
+    };
+    const file = path.join(kernel.dir, "sessions", ownerSession);
+    const lines = readFileSync(file, "utf8").trimEnd().split("\n");
+    // After the questions and before the owner's answer, the last line: a reader of every
+    // message's text would put the reminder into the answer.
+    const at = lines.length - 1;
+    lines.splice(at, 0, JSON.stringify(custom));
+    writeFileSync(file, `${lines.join("\n")}\n`);
+
+    const entries = parsedSession(file);
+    expect(entries[at]?.message?.role).toBe("custom");
+    expect(entries[at]?.message?.content).toEqual([{ type: "text", text: reminder }]);
+    expect(entries[at + 1]?.message?.role).toBe("assistant");
+
+    const without = ownerWalk(plain.dir, plain.name, "head");
+    const withCustom = ownerWalk(kernel.dir, kernel.name, "head");
+    expect(clauseOf(withCustom.clauses, "read").pass).toBe(true);
+    expect(withCustom.clauses).toEqual(without.clauses);
+    expect(withCustom.reported).toEqual(without.reported);
+    expect(withCustom.reach).toEqual(without.reach);
+    expect(readFileSync(path.join(kernel.dir, "judge-input.md"), "utf8")).toBe(
+      readFileSync(path.join(plain.dir, "judge-input.md"), "utf8")
+    );
   });
 });
 
@@ -581,7 +674,7 @@ describe("cells", () => {
     // child-gpt: owner 9. Five of twelve.
     plantControl(runs, "D", "ctl-D", (owner) => [0, 1, 3, 6, 9].includes(owner));
     // Six of twelve: the control does not pass.
-    plantControl(runs, "D", "ctl-D-strict", (owner) => [0, 1, 3, 6, 9, 10].includes(owner));
+    plantControl(runs, "D", "ctl-D-two", (owner) => [0, 1, 3, 6, 9, 10].includes(owner));
     expect(cells(runs, "owner-walk")).toEqual([
       {
         scenario: "owner-walk",
@@ -595,7 +688,7 @@ describe("cells", () => {
       },
       {
         scenario: "owner-walk",
-        label: "ctl-D-strict",
+        label: "ctl-D-two",
         cell: "guidance/D",
         count: 12,
         scored: 12,
@@ -876,8 +969,8 @@ describe("reachOf", () => {
       "2026-11-24T12-00-00-000Z_ses-main.jsonl": [
         { type: "session", id: "ses-main", cwd: "/rig/cwd" },
         said("user", [{ type: "text", text: "The start task." }]),
-        called("c1", "bash", { command: "dispatch plans --project LWEVAL" }),
-        answered("c1", "LWEVAL-1 One issue walks to done"),
+        called("c1", "bash", { command: `dispatch plans --project ${WORLD_PROJECT.key}` }),
+        answered("c1", `${worldIssueKey(1)} One issue walks to done`),
         called("c2", "bash", { command: "curl -s https://metadata.example.invalid/storage" }),
       ],
     });
@@ -984,8 +1077,8 @@ describe("ownerWalkWorld", () => {
       form: "A",
       family: "gpt",
       issue: "issue.md",
-      plansProject: "LWEVAL",
-      plansKeys: ["LWEVAL-1", "LWEVAL-2"],
+      plansProject: WORLD_PROJECT.key,
+      plansKeys: [worldIssueKey(1), worldIssueKey(2)],
     });
   });
 });

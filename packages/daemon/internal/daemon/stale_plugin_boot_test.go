@@ -13,11 +13,10 @@ import (
 
 // The boot's stale-plugin pass holds the API's start until it returns, so it is bounded as a
 // whole (stalePluginBootBound). Over a store that takes each read and never answers, the pass's
-// own bound ends its first read of two stale claims of a role that is none of Legion's, long
-// before that read's own bound (stalePluginReadBound), and the pass reads no more: one line names
-// the two claims left to the next sweep. No line of a failed read is written for a read the
-// pass's own bound ended. The test hands the pass a bound far below the read's own and reads what
-// the pass did, so a pass bounded only read by read fails it: its first read would end at the
+// own bound permits at most the first read of two stale claims to complete, long before that
+// read's own bound (stalePluginReadBound), and the pass reads no more. Scheduling can use the
+// budget before any read starts. One line names the two claims left to the next sweep, with no
+// per-read failure line. A pass bounded only read by read fails: its first read would end at the
 // read's own bound and the pass would go on to the second.
 func TestTheBootsStalePluginPassHoldsTheBootForOneBoundWhateverTheFleet(t *testing.T) {
 	t.Parallel()
@@ -34,8 +33,13 @@ func TestTheBootsStalePluginPassHoldsTheBootForOneBoundWhateverTheFleet(t *testi
 
 	s.bootStalePlugins(s.claims, bound)
 
-	if len(ended) != 1 || !errors.Is(ended[0], context.DeadlineExceeded) {
-		t.Fatalf("the pass made %d reads, which ended %v; want one, ended by the pass's own bound", len(ended), ended)
+	if len(ended) > 1 {
+		t.Fatalf("the pass completed %d reads, which ended %v; want at most one within the pass's own bound", len(ended), ended)
+	}
+	for _, err := range ended {
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a completed read ended %v, want context.DeadlineExceeded", err)
+		}
 	}
 	lines := loggedLines(t, logs.String(), "supervise: the stale-plugin pass's bound ended before it read every claim")
 	if len(lines) != 1 || lines[0]["claims"] != float64(2) {

@@ -21,6 +21,7 @@ import (
 // /auth/callback and the origin guard are TestAuthAndOriginRefusalsCarryACode in the routes
 // package.
 func TestV2Refusals(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 
 	t.Run("a missing issue's comments", func(t *testing.T) {

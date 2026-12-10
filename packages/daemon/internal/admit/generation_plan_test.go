@@ -50,15 +50,21 @@ func architectClaim(t *testing.T, root string) claim.Token {
 func rootArchitectsRead(t *testing.T, pool *pgxpool.Pool, key string) (claim.Token, uint64, record.StepEntry) {
 	t.Helper()
 	recorded := issue(t, pool, key)
+	return architectClaim(t, recorded.Tree), recorded.Generation, openStepOf(t, pool, key)
+}
+
+// openStepOf is the run of the step key stands in, as an architect route reads it
+// (record.Store.OpenStep), in a transaction of its own.
+func openStepOf(t *testing.T, pool *pgxpool.Pool, key string) record.StepEntry {
+	t.Helper()
 	var entry record.StepEntry
-	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
+	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		entry, err = record.NewStore().OpenStep(context.Background(), tx, key)
-		return err
-	}); err != nil {
-		t.Fatalf("read the open step of %s: %v", key, err)
-	}
-	return architectClaim(t, recorded.Tree), recorded.Generation, entry
+		if entry, err = record.NewStore().OpenStep(context.Background(), tx, key); err != nil {
+			t.Fatalf("read the open step of %s: %v", key, err)
+		}
+	})
+	return entry
 }
 
 // ownersPlanRows is the plan `implementer reviewer` that the architect of root gave for key at
@@ -68,20 +74,47 @@ func ownersPlanRows(t *testing.T, key, root string, generation uint64, task reco
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: pathsArtifact, Source: record.PlanSourceOwner,
 		GivenBy: architectClaim(t, root), GivenAt: fixedNow.Add(-time.Hour)}
 	task.Issue, task.Generation, task.Task, task.PlanVersion, task.BlockText = key, generation, "a", 1, "Build the widget."
-	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+	steps := []record.PlanStep{
 		{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
-	})
+	}
 	return version, []record.PlanTask{task}, steps
 }
 
-// seedOwnersPlan records ownersPlanRows and answers the plan as the store reads it back.
+// seedOwnersPlan replaces the plan of key's run at generation, the default plan its seed wrote
+// where it wrote one, with ownersPlanRows, and answers the plan as the store reads it back. A
+// running or stopped task of an issue the record holds at generation, not done, is placed by the
+// issue's own phase (seedIssueAt), not by task.Place, and a stopped one then takes task's
+// StoppedReason (record.Store.StopTask).
 func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generation uint64, task record.PlanTask) *record.StoredPlan {
 	t.Helper()
 	version, tasks, steps := ownersPlanRows(t, key, root, generation, task)
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPlan(context.Background(), tx, version, tasks, steps); err != nil {
+		ctx, records := context.Background(), record.NewStore()
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil {
+			t.Fatalf("read %s before replacing its plan: %v", key, err)
+		}
+		place := issue != nil && issue.Generation == generation && issue.Phase != phase.Done &&
+			(task.State == record.TaskRunning || task.State == record.TaskStopped)
+		if err := records.DeletePlan(ctx, tx, key, generation); err != nil {
+			t.Fatalf("replace the seeded default plan of %s: %v", key, err)
+		}
+		if place {
+			tasks[0].State, tasks[0].Place, tasks[0].StoppedReason = record.TaskWaiting, record.TaskPlace{}, ""
+		}
+		if err := records.PutPlan(ctx, tx, version, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			t.Fatalf("seed the plan of %s at generation %d: %v", key, generation, err)
+		}
+		if place {
+			if err := seedIssueAt(ctx, tx, records, *issue, issue.Phase); err != nil {
+				t.Fatalf("place %s on its owner's plan: %v", key, err)
+			}
+			if task.State == record.TaskStopped && task.StoppedReason != "" {
+				if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, generation, "a"), task.StoppedReason); err != nil {
+					t.Fatalf("seed the owner's stopped reason for %s: %v", key, err)
+				}
+			}
 		}
 	})
 	return storedPlanAt(t, pool, key, generation)
@@ -100,7 +133,6 @@ func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 		steps[i] = record.PlanStep{Issue: key, Generation: generation, Task: "default", Position: i + 1, Role: role, Type: types[i]}
 	}
 	steps[4].AgentKey = "owner"
-	steps = record.NameAgents(nil, nil, nil, steps)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPlan(context.Background(), tx, version, tasks, steps); err != nil {
 			t.Fatalf("seed the default plan of %s at generation %d: %v", key, generation, err)
@@ -238,10 +270,10 @@ func ownTodoOnChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, rout
 	parent := pathsRoot
 	written := dispatch.Issue{Key: pathsChild, Project: testProject, Title: "child", Status: "todo", Parent: &parent, Rank: "B",
 		LastSeq: 3, ResolvedRepo: "acme/widgets"}
-	event := intake.OwnStatusWrite(written)
+	event := intake.OwnStatusWrite(written, "", "")
 	fact := intake.ObservedIssue(written)
 	fact.Delivered = &event
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "status/own-write/"+route, fact, admission.engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "api", "status/own-write/"+route, fact, admission.engine, admission); err != nil {
 		t.Fatalf("apply the %s of %s: %v", route, pathsChild, err)
 	}
 }
@@ -299,7 +331,7 @@ func orphanOfLingeringTree(t *testing.T, pool *pgxpool.Pool, shape func(*record.
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		for _, put := range []error{
-			records.PutIssue(ctx, tx, child),
+			seedPut(ctx, tx, records, child),
 			records.PutGate(ctx, tx, record.DesignGate{Issue: pathsRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 2, ApprovedVersion: new(2)}),
 			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: pathsChild, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head-42",
 				Generation: 1, State: record.PullRequestOpen}),
@@ -325,14 +357,26 @@ func assertCarriedOrphan(t *testing.T, pool *pgxpool.Pool, want phase.Phase, hol
 }
 
 // carriedPlan is stored as it stands at generation 1, copied to generation 2 with each task where
-// it stood and each role of the plan (record.Store's CarryPlan with carried).
-func carriedPlan(stored *record.StoredPlan) *record.StoredPlan {
+// it stood and each role of the plan (record.Store's CarryPlan with carried), each task's id the
+// one the plan at generation 2 holds, read once.
+func carriedPlan(t *testing.T, pool *pgxpool.Pool, stored *record.StoredPlan) *record.StoredPlan {
+	t.Helper()
 	carried := &record.StoredPlan{Version: stored.Version, Steps: map[string][]record.PlanStep{}, Roles: []record.PlanRole{}}
 	carried.Version.Generation = 2
-	for _, task := range stored.Tasks {
-		task.Generation = 2
-		carried.Tasks = append(carried.Tasks, task)
-	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		read, err := record.NewStore().Plan(context.Background(), tx, stored.Version.Issue, 2)
+		if err != nil {
+			t.Fatalf("read the plan of %s at generation 2: %v", stored.Version.Issue, err)
+		}
+		for _, task := range stored.Tasks {
+			row, ok := read.TaskOf(task.Task)
+			if !ok {
+				t.Fatalf("read task %s of %s at generation 2: the plan holds no such task", task.Task, task.Issue)
+			}
+			task.Generation, task.ID = 2, row.ID
+			carried.Tasks = append(carried.Tasks, task)
+		}
+	})
 	for task, steps := range stored.Steps {
 		for _, step := range steps {
 			step.Generation = 2
@@ -357,10 +401,11 @@ func carriedPlan(stored *record.StoredPlan) *record.StoredPlan {
 // with its run, goes on at the step it stood at: generation 2 stands at reviewing with the task
 // at the same place and counts (CarryPlan with carried, in readmit), and the reviewer is the step
 // that starts; its control is a carried orphan held for its stopped task, which stays held with
-// its task stopped and starts no step. The twin: an issue that ran before the release has no
-// plan rows, and each path goes on as today: a new run starts planning, and a carried orphan
-// carries no plan rows and goes on at its phase.
+// its task stopped and starts no step. The twin: an issue that ran before the release holds no
+// plan its owner gave, and each path goes on as today on the default steps: a new run starts
+// planning, and a carried orphan carries the default plan its seed wrote and goes on at its phase.
 func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
+	t.Parallel()
 	childPaths := []struct {
 		name string
 		open func(*testing.T, *pgxpool.Pool, *Admission)
@@ -427,7 +472,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		apply(t, pool, admission, "handover", handover, admission.engine)
 
 		assertCarriedOrphan(t, pool, phase.Reviewing, nil)
-		if got, want := storedPlanAt(t, pool, pathsChild, 2), carriedPlan(old); !reflect.DeepEqual(got, want) {
+		if got, want := storedPlanAt(t, pool, pathsChild, 2), carriedPlan(t, pool, old); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the plan of the carried orphan at generation 2 = %+v, want its task where it stood, with its place and counts: %+v", got, want)
 		}
 		assertPlanUnchanged(t, pool, pathsChild, 1, old)
@@ -442,15 +487,77 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		handover := orphanOfLingeringTree(t, pool, func(child *record.Issue) { child.Phase, child.Hold = phase.Held, hold })
 		old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskStopped, StoppedReason: "The owner stopped it.",
 			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+		hold = issue(t, pool, pathsChild).Hold
 
 		apply(t, pool, admission, "handover", handover, admission.engine)
 
 		assertCarriedOrphan(t, pool, phase.Held, hold)
-		if got, want := storedPlanAt(t, pool, pathsChild, 2), carriedPlan(old); !reflect.DeepEqual(got, want) {
+		if got, want := storedPlanAt(t, pool, pathsChild, 2), carriedPlan(t, pool, old); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the plan of the held orphan at generation 2 = %+v, want its task stopped where it stood: %+v", got, want)
 		}
 		if got := workerStarts(t, pool, pathsChild); len(got) != 0 {
 			t.Fatalf("the worker starts of the held orphan = %v, want none", got)
+		}
+	})
+
+	t.Run("a tree readmission resets only legacy phases-owned counts", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			owner  bool
+			legacy bool
+		}{
+			{name: "owner plan", owner: true},
+			{name: "native default"},
+			{name: "converted started no-plan", legacy: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				pool := migratedPool(t)
+				admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+				lingeringRoot(t, pool)
+				parent := pathsRoot
+				putIssue(t, pool, record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Project: testProject, Title: pathsChild, Tree: pathsRoot, Parent: &parent, Phase: phase.Reviewing,
+					Generation: 2, Status: "needs_review", Rank: "B", LastDispatchSeq: 1})
+				counts := record.ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1,
+					BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 2}
+				if tc.owner {
+					seedOwnersPlan(t, pool, pathsChild, pathsRoot, 2, record.PlanTask{State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: counts})
+				}
+				old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskDone,
+					Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: counts})
+				inTx(t, pool, func(tx pgx.Tx) {
+					ctx, records := context.Background(), record.NewStore()
+					if !tc.owner {
+						if err := records.PutReturnCounts(ctx, tx, pathsChild, 2, "default", counts); err != nil {
+							t.Fatalf("write the returning member's counts: %v", err)
+						}
+					}
+					if tc.legacy {
+						if _, err := tx.Exec(ctx, `update plan_tasks set legacy_phase_counts = true where issue = $1 and generation = 2`, pathsChild); err != nil {
+							t.Fatalf("seed the converted started generation's provenance: %v", err)
+						}
+					}
+				})
+
+				readmitAndOpen(t, pool, admission)
+
+				assertPlanUnchanged(t, pool, pathsChild, 1, old)
+				if got := issue(t, pool, pathsChild); got.Generation != 2 {
+					t.Fatalf("the returning member's generation = %d, want 2: only its tree's run starts again", got.Generation)
+				}
+				current := storedPlanAt(t, pool, pathsChild, 2)
+				if current == nil || len(current.Tasks) != 1 {
+					t.Fatalf("the returning member's current plan = %+v, want its one task", current)
+				}
+				want := counts
+				if tc.legacy {
+					want = record.ReturnCounts{Pass: counts.Pass}
+				}
+				if got := current.Tasks[0].Counts; !reflect.DeepEqual(got, want) {
+					t.Fatalf("the returning member's current counts = %+v, want %+v", got, want)
+				}
+			})
 		}
 	})
 
@@ -478,16 +585,17 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 
 			assertTakesDefaultSteps(t, pool, pathsRoot, 2)
 		})
-		t.Run("a carried orphan carries no plan rows and goes on at its phase", func(t *testing.T) {
+		t.Run("a carried orphan keeps its backfilled default plan and goes on at its phase", func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			handover := orphanOfLingeringTree(t, pool, func(*record.Issue) {})
+			old := storedPlanAt(t, pool, pathsChild, 1)
 
 			apply(t, pool, admission, "handover", handover, admission.engine)
 
 			assertCarriedOrphan(t, pool, phase.Reviewing, nil)
-			if got := storedPlanAt(t, pool, pathsChild, 2); got != nil {
-				t.Fatalf("the carried orphan that ran before the release holds the plan %+v at generation 2, want none", got)
+			if got, want := storedPlanAt(t, pool, pathsChild, 2), carriedPlan(t, pool, old); !reflect.DeepEqual(got, want) {
+				t.Fatalf("the carried orphan's backfilled plan = %+v, want its default task carried unchanged: %+v", got, want)
 			}
 			if got, want := workerStarts(t, pool, pathsChild), []string{"reviewer/reviewing@2"}; !reflect.DeepEqual(got, want) {
 				t.Fatalf("the worker starts of the carried orphan = %v, want %v", got, want)
@@ -504,6 +612,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 // a plan not taken. The control: the same release of an issue its owner gave no plan starts
 // planning on the default steps.
 func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		given bool
@@ -515,24 +624,11 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 			pool := migratedPool(t)
 			admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			lingeringRoot(t, pool)
-			// Each role of the root ran, so each holds a stored claim: the linger's close writes one
-			// row for each stored claim of each member (the workflow's lingerExpired).
-			for _, role := range claim.Roles {
-				token, err := claim.NewToken("legion", pathsRoot, role)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-					state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-					values ($1, 'legion', $2, $2, $3, 1, '', '', 'suspended', 0, 0, 0, 0)`, string(token), pathsRoot, string(role)); err != nil {
-					t.Fatalf("store the %s's claim of %s: %v", role, pathsRoot, err)
-				}
-			}
 			var waiting *record.StoredPlan
 			if tc.given {
 				waiting = seedOwnersPlan(t, pool, pathsChild, pathsRoot, 0, record.PlanTask{State: record.TaskWaiting})
 			}
-			if _, err := intake.ApplyFact(context.Background(), pool, "timer", "linger-ends", intake.LingerExpired{Issue: pathsRoot, Generation: 1},
+			if _, err := applyRankedFact(t, context.Background(), pool, "timer", "linger-ends", intake.LingerExpired{Issue: pathsRoot, Generation: 1},
 				admission.engine, admission); err != nil {
 				t.Fatalf("apply the end of the linger: %v", err)
 			}
@@ -567,4 +663,40 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 			}
 		})
 	}
+}
+
+// A re-admission of a root runs a task held at the generation it leaves again where it stands: the
+// root's new generation starts at admitted with no hold, and nothing moves the task of the run it
+// leaves (readmit), so the task held there, at its reviewer's step for its owner's escalation, is
+// released at that run (workflow's ReleaseHeldTasks), running at its place with no hold reason, as
+// the end of any hold leaves its task, while the new generation takes its owner's plan from its
+// start.
+//
+// The fault it catches is a re-admission that ends the root's hold and leaves its task held (its
+// control: readmit without ReleaseHeldTasks, which leaves task a of generation 1 held for
+// escalated).
+func TestAReadmittedRootRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	lingeringRoot(t, pool)
+	seedOwnersPlan(t, pool, pathsRoot, pathsRoot, 1, record.PlanTask{State: record.TaskRunning,
+		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}})
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		if err := records.HoldTask(context.Background(), tx, storedTaskID(t, tx, records, pathsRoot, 1, "a"), record.HoldEscalated); err != nil {
+			t.Fatalf("hold task a of %s at generation 1: %v", pathsRoot, err)
+		}
+	})
+
+	readmitAndOpen(t, pool, admission)
+
+	left := storedPlanAt(t, pool, pathsRoot, 1)
+	if left == nil || len(left.Tasks) != 1 {
+		t.Fatalf("the plan of %s at generation 1 = %+v, want its one task", pathsRoot, left)
+	}
+	if task := left.Tasks[0]; task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) || task.HoldReason != "" {
+		t.Fatalf("task a of the run %s left is %s at %+v for %q, want it running at step 2 with no hold reason", pathsRoot, task.State, task.Place, task.HoldReason)
+	}
+	assertTakesOwnersPlan(t, pool, pathsRoot, pathsRoot, 2)
 }

@@ -2,10 +2,16 @@ import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "re
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
 import { firstFocusableIn, focusableIn } from "../../components/focus-place";
-import { DIALOG_SCOPE, useKeymap, useKeymapScope } from "./keymap";
+import { selectionBarKeys } from "../threads/quote-reply";
+import { DIALOG_SCOPE, type KeyBinding, useKeymap, useKeymapScope } from "./keymap";
 
-/** Below Tailwind's `xl`: the margin is a sheet and the sidebar a drawer. */
-export const COMPACT_VIEWPORT_QUERY = "(max-width: 1279px)";
+/** Below Tailwind's `xl`: the margin is a sheet and the sidebar a drawer. The exact inverse of the
+ *  `xl:` classes, which is how Tailwind writes `max-xl:`, and in `rem` for `MD_VIEWPORT_QUERY`'s
+ *  reason: this query chooses whether the shell renders the compact bar with its Menu or the
+ *  sidebar, and the `xl:` classes whether either is shown, so a pixel query here would leave a
+ *  reader whose default font is not 16 px a band of widths in which neither is drawn - from
+ *  1280 px to 1599 px at a 20 px default, and from 960 px to 1279 px at a 12 px one. */
+export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 /** Below Tailwind's `md`: a phone, where a margin thread opens full-screen. */
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
 /** styles.css's `narrow-or-short` variant, as a query: a phone, or any screen shorter than 500 px
@@ -86,10 +92,28 @@ export function dialogOpen(): boolean {
   return openDialogs.size > 0;
 }
 
+/** Every listener `hearDialogsOpen` registered. */
+const openingHeard = new Set<(container: HTMLElement) => void>();
+
+/** Hears each dialog that has an element as it opens, by that element: in the layout phase of the
+ *  commit that opens it, before it reads where the focus is, so a listener that moves the focus
+ *  moves where the dialog gives it back as it closes. A shared panel, or a popover of
+ *  `usePanelDismiss`, that the dialog would open under closes then, and hands the focus it holds
+ *  to its anchor (`closeUnderDialogs`). Answers what stops hearing. */
+export function hearDialogsOpen(hear: (container: HTMLElement) => void): () => void {
+  openingHeard.add(hear);
+  return () => {
+    openingHeard.delete(hear);
+  };
+}
+
 /** The mark of an element a dialog gives the focus back to as it closes where the control it was
- *  to give the focus back to has gone since: a row of the new issue page, whose acts are drawn
- *  only while the row holds the focus, so a dialog opened from an act takes the act away as it
- *  takes the focus (decision 396). No element of today's pages carries it. */
+ *  to give the focus back to has gone since. A row of the new issue page carries it, whose acts
+ *  are drawn only while the row holds the focus, so a dialog opened from an act takes the act away
+ *  as it takes the focus (decision 396; `NodeRow.tsx`). So does the live view's group of its
+ *  context ring and question mark: a ring with no reading is drawn only while its panel is open.
+ *  The marked element takes the focus itself, so it carries a `tabindex` (`-1` where it is no Tab
+ *  stop). */
 export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
 
 /** The element nearest around a control that carries `DIALOG_RETURN_ATTRIBUTE`, by the control,
@@ -110,8 +134,22 @@ interface FocusRecord {
 // a commit's layout cleanups run before its passive cleanups, so a closing dialog never finds
 // itself here. A record's `giveBackTo` is written as its dialog opens, and by other dialogs only
 // through three functions below, each in one phase: `takeOverTargetOfInner` (layout),
-// `giveBackToField` (frame) and `handOverFocus` (passive cleanup). `ownField` reads the map.
+// `giveBackToField` (frame) and `handOverFocus` (passive cleanup). `ownField` and
+// `dialogOpenWithin` read the map.
 const focusRecords = new Map<HTMLElement, FocusRecord>();
+
+/** Whether an open dialog's element stands inside one of `layers`: a dialog opened from a panel
+ *  and drawn inside it, which stands in front of that panel while it is open. Escape is then the
+ *  dialog's wherever the focus is, and the panel passes over it and stays open behind it
+ *  (`AnchoredPanel`, `usePanelDismiss`). Read from the dialogs' records, which a dialog's layout
+ *  effect writes in the commit that opens it. */
+export function dialogOpenWithin(layers: Iterable<Element | null>): boolean {
+  for (const layer of layers) {
+    if (layer === null) continue;
+    for (const container of focusRecords.keys()) if (layer.contains(container)) return true;
+  }
+  return false;
+}
 
 /** Layout phase, by a dialog (`container`, its `record`) opening with the focus already inside
  *  its element, before it adds its own record to the map, so every record found here is
@@ -190,6 +228,8 @@ export interface UseDialogOptions {
   initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   open: boolean;
+  /** Overrides the saved return target on close. Return null to leave focus alone. */
+  restoreFocusTo?: () => HTMLElement | null;
 }
 
 export interface DialogHandle<T extends HTMLElement> {
@@ -204,33 +244,71 @@ export interface DialogHandle<T extends HTMLElement> {
  * control outside the dialog. While open it pushes the
  * `dialog` keymap scope, which masks every page and global binding, and registers Escape there
  * for the innermost open dialog, whatever element holds focus; a descendant that owns its Escape
- * (the margin Composer dismissing its picker) stops propagation before the dispatcher sees it.
- * Tab trapping listens on the container.
- * At close the focus goes back to the element that held it at open, or to the target another
- * dialog handed it; where that element has gone, to the element marked `DIALOG_RETURN_ATTRIBUTE`
- * nearest around it as a dialog opened from it, while that one is on the page; else to the body.
+ * (the margin Composer dismissing its picker) stops propagation before the dispatcher sees it,
+ * and one whose Escape is a binding of the `dialog` scope (the Inbox drawer's way back to a row)
+ * takes the key first, the close being that scope's `fallback`. Tab trapping listens on the
+ * container.
+ *
+ * The selected words' bar (`threads/SelectedWordsBar.tsx`) is drawn over words selected in a
+ * dialog as it is over the page's, with Quote reply `q` and Define `d` beside its buttons, and
+ * the page's bindings of those keys are masked here: so the innermost open dialog registers them
+ * in its own scope for the words selected inside it, as fallbacks under any binding of the scope
+ * that takes the key first (the Inbox drawer's own, an ask card's).
+ *
+ * At close, an open dialog holding focus keeps it and can take over the saved target.
+ * Otherwise focus goes to the caller's override, if given, or back to the element that held
+ * it at open (or the target another dialog handed it). Where that element has gone, focus
+ * goes to its nearest marked `DIALOG_RETURN_ATTRIBUTE` ancestor while it is on the page,
+ * else to the body.
+ * Before a dialog with an element reads where the focus is as it opens, every listener of
+ * `hearDialogsOpen` hears it: a shared panel or a popover the dialog would open under closes
+ * then, and hands the focus it holds to its anchor (`closeUnderDialogs`).
  */
 export function useDialog<T extends HTMLElement>({
   initialFocusRef,
   onClose,
   open,
+  restoreFocusTo,
 }: UseDialogOptions): DialogHandle<T> {
   const containerRef = useRef<T>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const restoreFocusToRef = useRef(restoreFocusTo);
+  restoreFocusToRef.current = restoreFocusTo;
   useKeymapScope(open ? DIALOG_SCOPE : null);
   useKeymap(
     DIALOG_SCOPE,
     open
       ? [
           {
+            effect: "moves the reader",
             id: "dialog.close",
+            // The last step of the scope's Escape: what the dialog holds takes the key first.
+            fallback: true,
             inEditable: true,
             keys: "Escape",
             label: "Close dialog",
             run: () => onCloseRef.current(),
             when: () => innermostOpenDialog() === containerRef.current,
           },
+          ...selectionBarKeys().map(
+            (binding): KeyBinding => ({
+              ...binding,
+              fallback: true,
+              when: () => {
+                const container = containerRef.current;
+                const selection = window.getSelection();
+                return (
+                  container !== null &&
+                  innermostOpenDialog() === container &&
+                  selection !== null &&
+                  selection.rangeCount > 0 &&
+                  container.contains(selection.getRangeAt(0).commonAncestorContainer) &&
+                  binding.when?.() !== false
+                );
+              },
+            })
+          ),
         ]
       : []
   );
@@ -253,6 +331,13 @@ export function useDialog<T extends HTMLElement>({
       return;
     }
     const container = containerRef.current;
+    // A shared panel or a popover this dialog would open under closes first, and hands the focus
+    // it holds to its anchor, which is then where this dialog gives it back (`closeUnderDialogs`).
+    if (container !== null) {
+      for (const hear of [...openingHeard]) {
+        hear(container);
+      }
+    }
     const active = document.activeElement;
     // The focus goes back where it was, unless that was the body: a commit that removed the
     // control that held the focus as it opened this dialog leaves it there.
@@ -375,7 +460,10 @@ export function useDialog<T extends HTMLElement>({
       stopBeingFocusable();
       scrollLock.release();
       const giveBackTo = record?.giveBackTo ?? null;
-      if (handOverFocus(container, giveBackTo)) {
+      if (handOverFocus(container, giveBackTo)) return;
+      const restoreTo = restoreFocusToRef.current;
+      if (restoreTo !== undefined) {
+        restoreTo()?.focus({ preventScroll: true });
         return;
       }
       const returnTo = giveBackTo === null ? undefined : markedAncestors.get(giveBackTo);

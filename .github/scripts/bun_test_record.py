@@ -23,7 +23,7 @@ runs() finds a directory's runs, and report_of() names one. The job's step named
 .github/scripts/check-workflow-files.sh's rule 10 (bun_test_steps.py) holds every bun test step of
 ci.yaml's run to the wrapper, with a report name NAME matches, every such job to that step, and
 the action's own upload to PREFIX and REPORTS_DIR. These names have this one spelling: the wrapper,
-the rule, the reader (bun_test_reports.py) and ci_job_reads.py import them from here, and rule 10
+the rule and the reader (bun_test_reports.py) import them from here, and rule 10
 holds the action's copy of the two to them.
 
 The rule. A run, found by its `.run` marker or by its report, is whole, and its report's tests are
@@ -52,10 +52,8 @@ read_run gives a run's tests as rows and its reasons, each starting `clause N:`:
 clause the run breaks, but clause 4, which gives one for each failed entry. Clauses 4 and 5 are
 read only from a report clause 2 accepts, and clauses 3 and 5 only from a `.exit` clause 1
 accepts. The reader prints each reason as an `unknown` line beside the rows, and exits 1; the
-wrapper exits 1 when bun exited 0 and its run breaks a clause. This fails the step for a plain
-run. For a run `.github/scripts/harness-pool.sh` starts, the step that queues it passes. The
-pool's wait step reports the wrapper's verdict, names the suite, and fails if the wrapper
-exits 1.
+wrapper exits 1 when bun exited 0 and its run breaks a clause (bun_test_run.py says which step
+that fails).
 
 Everything under REPORTS_DIR is written by the run's own tests too, if they choose: an artifact is
 untrusted input. So a `.t` is matched as a literal substring, never compiled, and the reader
@@ -108,13 +106,11 @@ def beside(report: Path, suffix: str) -> Path:
 
 
 def runs(directory: Path) -> list:
-    """Every run under `directory`, as its report's path, found by its report or its marker."""
     return sorted({p for p in directory.rglob(f"*{REPORT}") if p.is_file()}
                   | {p.with_name(p.name[:-len(MARKER)]) for p in directory.rglob(f"*{REPORT}{MARKER}") if p.is_file()})
 
 
 def literal_fault(pattern: str):
-    """Why a -t pattern is not a literal name the record can keep, or None."""
     if len(pattern) > PATTERN_LIMIT:
         return f"it is {len(pattern)} characters, above the bound of {PATTERN_LIMIT}"
     special = sorted(REGEX_CHARACTERS & set(pattern))
@@ -132,7 +128,6 @@ def write_exit(path: Path, status: int, errors, start=None) -> None:
 
 
 def read_exit(path: Path):
-    """The wrapper's `.exit`, None when there is none, or the reason it is not the wrapper's."""
     if not path.is_file():
         return None, None
     try:
@@ -151,7 +146,6 @@ def read_exit(path: Path):
 
 
 def read_pattern(path: Path):
-    """(the run's -t pattern or None, the reason clause 2 refuses it or None)."""
     if not path.is_file():
         return None, None
     try:
@@ -183,7 +177,6 @@ class ReportNestingError(ValueError):
 
 
 def cases(suite):
-    """(describe blocks and name, case) for each <testcase> under a file's suite, in report order."""
     stack = [iter(suite)]
     describes = []
     while stack:
@@ -203,8 +196,6 @@ def cases(suite):
 
 
 def read_report(path: Path, report: str):
-    """(rows, clause 4's reasons, clause 2's reason) for one report; `report` is its path in the
-    artifact, whose directory is put before each test's file."""
     try:
         # An unsupported XML encoding can raise LookupError or ValueError, including UnicodeError.
         root = ElementTree.parse(path).getroot()
@@ -259,8 +250,6 @@ def read_report(path: Path, report: str):
 
 
 def read_run(path: Path, report: str):
-    """One run's rows (empty when its report cannot be read) and its reasons: one per clause of the
-    rule it breaks, but clause 4, which gives one per failed entry."""
     ended, why = read_exit(beside(path, EXIT))
     reasons = []
     if why:

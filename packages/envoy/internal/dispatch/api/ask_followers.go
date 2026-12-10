@@ -15,7 +15,7 @@ import (
 )
 
 // Ask followers: the sessions an ask's answer, edits, resolution, and replies reach
-// directly. Every session that writes to an ask follows it (asks.QueueFollowAuthor at each
+// directly. Every session that writes to an ask follows it (asks.PlanFollowAuthor at each
 // insert site); these routes let a session leave or rejoin and a person curate the list.
 //
 // A credential acting as the addressed session — the session a broker-issued token proved,
@@ -34,16 +34,33 @@ func parseAskID(r *http.Request) (string, error) {
 	return id, nil
 }
 
+const (
+	askOwnerColumns = `a.issue_key, a.artifact_id::text`
+	askOwnerByID    = `from asks a where a.id = $1`
+)
+
 // loadAskOwner returns the owner of an ask (its issue or unlinked document) or
 // pgx.ErrNoRows when the ask does not exist.
 func (s *server) loadAskOwner(ctx context.Context, q queryer, askID string) (owner, error) {
 	var issueKey, artifactID *string
 	if err := q.QueryRow(ctx, `
-		select issue_key, artifact_id::text from asks where id = $1
-	`, askID).Scan(&issueKey, &artifactID); err != nil {
+		select `+askOwnerColumns+`
+		`+askOwnerByID, askID).Scan(&issueKey, &artifactID); err != nil {
 		return owner{}, err
 	}
 	return ownerOf(issueKey, artifactID), nil
+}
+
+// loadAskOwnerAndScope is loadAskOwner with the ask's scope (askScopeColumn), which a follower
+// event names, read in the same statement.
+func (s *server) loadAskOwnerAndScope(ctx context.Context, q queryer, askID string) (owner, string, error) {
+	var issueKey, artifactID, scope *string
+	if err := q.QueryRow(ctx, `
+		select a.issue_key, a.artifact_id::text, `+askScopeColumn+` from asks a`+askScopeJoin+` where a.id = $1
+	`, askID).Scan(&issueKey, &artifactID, &scope); err != nil {
+		return owner{}, "", err
+	}
+	return ownerOf(issueKey, artifactID), deref(scope), nil
 }
 
 // askFollowersRead is the body GET /api/v1/asks/{id}/followers answers.
@@ -162,7 +179,7 @@ func (s *server) writeAskFollower(
 		return false
 	}
 	defer tx.Rollback(r.Context())
-	own, err := s.loadAskOwner(r.Context(), tx, askID)
+	own, scope, err := s.loadAskOwnerAndScope(r.Context(), tx, askID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
@@ -173,15 +190,20 @@ func (s *server) writeAskFollower(
 	}
 	eventType := "ask.follower_added"
 	var changed bool
-	var followed asks.Followed
+	// What the change states on the ask's node, held for the event that records it, below: the
+	// follower's node and the followed_by the follow states, or the retraction the unfollow does.
+	var held graphstore.Uncaused
 	if follow {
 		// The follower is a node of the store from this write on, made before the event that
 		// records the follow exists and moved onto it below.
+		var followed asks.Followed
 		followed, err = asks.Follow(r.Context(), tx, askID, sessionID, actor, time.Now(), graphstore.NoEvent)
-		changed = followed.Added
+		changed, held = followed.Added, followed.Uncaused
 	} else {
 		eventType = "ask.follower_removed"
-		changed, err = asks.Unfollow(r.Context(), tx, askID, sessionID)
+		var unfollowed asks.Unfollowed
+		unfollowed, err = asks.Unfollow(r.Context(), tx, askID, sessionID, actor, time.Now().UTC())
+		changed, held = unfollowed.Removed, unfollowed.Uncaused
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -194,11 +216,11 @@ func (s *server) writeAskFollower(
 		}
 		return s.readFollowerBack(w, r, tx, readBack)
 	}
-	// The follow's node waits for the event that records it: the two are one batch, the node's
+	// The change's node facts wait for the event that records it: the two are one batch, the
 	// facts appended right after the event, under its id (appendCausingEvent).
 	event, err := s.appendCausingEvent(r.Context(), tx, own.event(eventType, actor, model.AskFollowerEventPayload{
-		AskID: askID, SessionID: sessionID, By: actor,
-	}), followed.Uncaused)
+		AskID: askID, SessionID: sessionID, By: actor, ScopeArtifactID: scope,
+	}), held)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false

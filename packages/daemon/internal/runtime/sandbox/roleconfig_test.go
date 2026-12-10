@@ -110,12 +110,12 @@ func withDeploymentProber(o *Options) {
 	o.Pod = operatorPod()
 	o.RoleApps.Deployed = appauth.DeploymentApps{"prober": appauth.Implement}
 	// The deployment's prober acts as the implement App, so its gh files are the implementer's.
-	o.GitHubCredential = appauth.CredentialOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	o.GitHubBundles = appauth.BundlesOver(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 		if role == "prober" {
 			role = claim.RoleImplementer
 		}
 		return staticCredential(ctx, issue, role, repo)
-	})
+	}, o.RoleApps)
 	o.RoleConfigFiles = map[claim.Role][]string{"prober": {proberOverlay}}
 }
 
@@ -154,8 +154,8 @@ func TestAPlansRoleNamesNoneOfTheDeploymentRolesOverlays(t *testing.T) {
 // The plan's prober launched into a pod the deployment's prober was started in keeps that pod,
 // whose template holds the deployment prober's overlay, and its start still names none of it.
 //
-// The control is the order of the two terms of launch.overlays, swapped by hand: the plan's role
-// cleared before the kept pod's overlays are read. The kept launch then names the overlay.
+// Negative control: remove the PlanRole exclusion in keptOverlays. The deployment prober's
+// stored overlay is then included in the kept launch and the assertion below fails.
 func TestAPlansRoleLaunchedIntoAKeptPodNamesNoneOfTheDeploymentRolesOverlays(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(withDeploymentProber))

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -20,16 +21,18 @@ import (
 // reach and the holder's liveness, which only the route roster gives, now; it leaves out its
 // design gates and its backlink count, which keep no history; and both its open asks, the one
 // answered after the cut and the one that did not change, leave out their revision and their
-// options' part ids, which the present tables give now (reason P, leaveOutAskParts).
-// Progress counts the task items of the spec's version at the cut, not those of the version a
-// write after the cut stored a count for (decision 9). The present read gives every one of those
-// members, so the test cannot pass on an answer that leaves out nothing. A refusal at the cut, of
-// an issue no record holds, carries no Dispatch-As-Of: only an answer names the cut.
+// options' part ids, which the present tables give now (reason P, leaveOutAskParts), and their
+// rewrite, which ask_rewrites gives now (askFieldsAtTheCut). Progress counts the task items of
+// the spec's version at the cut, not those of the version a write after the cut stored a count
+// for (decision 9). The present read gives every one of those members but the rewrite, which no
+// Rewrite wrote here, so the test cannot pass on an answer that leaves out nothing. A refusal at
+// the cut, of an issue no record holds, carries no Dispatch-As-Of: only an answer names the cut.
 //
 // And a member that AbsentFields does not hold for the route makes the writer refuse the answer:
 // in a test build the handler panics, naming the member, rather than name a member the contract
 // does not hold.
 func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t), testHooks: true})
 	settle := func() {
 		t.Helper()
@@ -39,6 +42,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	}
 	const project = "ASOA"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The answer at a cut"}, "alice")
+	publishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
 	issue := asOfIssue(t, handler, map[string]any{
 		"project": project, "title": "Name the cut",
 		"spec": "# Spec\n\n- [x] Read the past.\n- [ ] Name the cut.\n",
@@ -55,8 +59,9 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	// proves something.
 	requireAskPartsNow(t, handler, kept)
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"selected": []string{"Yes"}}, "alice")
+	publishGatedSteps(t, handler, project, []string{model.GatedStepCriteria, model.GatedStepSpec})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "- [x] A task the spec gained after the cut.\n"}},
 		"summary": "The spec after the cut",
@@ -85,13 +90,20 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 		"/route_status", "/route_holder", "/route_status_reason", "/holder_state", "/last_seen", "/takeable_at",
 		"/design_gates", "/referenced_by_count",
 		"/open_asks/*/referenced_by_count", "/open_asks/*/revision", "/open_asks/*/options/*/id",
-		"/pull_request",
+		"/open_asks/*/rewrite", "/pull_request",
 	})
 	if named := response.Header().Get(contracts.DispatchAsOfAbsentHeader); named != want {
 		t.Errorf("%s = %q, want %q", contracts.DispatchAsOfAbsentHeader, named, want)
 	}
 
 	read := decodeBody[map[string]any](t, response)
+	gate := decodeBody[struct {
+		ApprovalGate []model.ApprovalGateLine `json:"approval_gate"`
+	}](t, response).ApprovalGate
+	if len(gate) != 1 || gate[0].Step != model.GatedStepSpec || gate[0].ArtifactID == nil || *gate[0].ArtifactID != issue.PrimaryArtifactID ||
+		gate[0].Approval == nil || gate[0].Approval.State != "draft" || gate[0].Approval.LatestVersion != 1 {
+		t.Errorf("the issue at the cut gives gate %s, want just its spec as a version 1 draft", abbreviateValue(gate))
+	}
 	for _, member := range leftOut {
 		if value, given := read[member]; given {
 			t.Errorf("the answer at the cut gives %s as %v: a member it leaves out is omitted, never written", member, value)
@@ -142,7 +154,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+issue.Key, nil)
 		refusal := func() (refused any) {
 			defer func() { refused = recover() }()
-			serveAtCut(recorder, request, "GET /api/v1/issues/{key}", cut, func(w http.ResponseWriter, r *http.Request) {
+			serveAtCut(recorder, request, "GET /api/v1/issues/{key}", cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
 				leaveOut(r.Context(), "/route_status", "/title")
 				WriteJSON(w, http.StatusOK, map[string]string{"title": "Name the cut"})
 			})
@@ -272,6 +284,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 // trees under the cut fails each time and logs a warning; the read stores nothing and logs
 // nothing. A tree is keyed by its text alone, so the present read stores it.
 func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASTR", "name": "Trees at a cut"}, "alice")
 	issue := asOfIssue(t, handler, map[string]any{"project": "ASTR", "title": "A thread read with its trees"})

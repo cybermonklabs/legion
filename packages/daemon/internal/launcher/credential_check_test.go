@@ -1,96 +1,150 @@
 package launcher
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A launcher answers a check of its slot's gh files at once, from one read of the hosts.yml the
-// check names, with the check's own id: a check of the digest of the token the file holds is OK, a
-// check of another digest is not, and so is a check of a file that holds no token yet, and none
-// waits for the file to change. A check that does not validate, one that names a file outside the
-// slot's gh directory, and a check of the controller's launcher, which reads its gh directory only
-// from a start, are each refused with their cause.
 func TestALauncherAnswersACredentialCheck(t *testing.T) {
-	t.Parallel()
-	rolesDir := t.TempDir()
-	gh := filepath.Join(rolesDir, "architect", RoleGHDir)
-	hosts := filepath.Join(gh, "sjawhar", ghconfig.HostsFile)
-	if err := os.MkdirAll(filepath.Dir(hosts), 0o700); err != nil {
-		t.Fatal(err)
+	// Not parallel: the single-role controller launcher reads its container's environment.
+	root := credentialFiles(t, "implement-fixture-token", "implement")
+	t.Setenv("LEGION_GH_OWNERS_DIR", root)
+	g := runControllerLauncher(t)
+	g.acceptController(shimwire.LauncherHelloAck{})
+	if !g.hello.CredentialCheck {
+		t.Fatal("the controller launcher did not advertise the credential check")
 	}
-	if err := os.WriteFile(hosts, []byte(ghconfig.Render("ghs_implement", "implement", time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)).Hosts), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	digest := func(token string) string {
-		sum := sha256.Sum256([]byte(token))
-		return hex.EncodeToString(sum[:])
-	}
-	m := &manager{role: "architect", namespaced: true, cfg: Config{RolesDir: rolesDir}, requests: map[string]request{}}
-
 	for _, tc := range []struct {
-		name      string
-		hostsFile string
-		token     string
-		ok        bool
+		name, path, token string
+		pass              bool
 	}{
-		{"the token the slot's hosts.yml holds", "sjawhar/" + ghconfig.HostsFile, "ghs_implement", true},
-		{"another App's token", "sjawhar/" + ghconfig.HostsFile, "ghs_review", false},
-		{"a hosts.yml the slot does not hold yet", "acme/" + ghconfig.HostsFile, "ghs_implement", false},
+		{"matching token", "sjawhar/hosts.yml", "implement-fixture-token", true},
+		{"another App's token", "sjawhar/hosts.yml", "review-fixture-token", false},
+		{"projection not present yet", "acme/hosts.yml", "implement-fixture-token", false},
 	} {
-		asked := time.Now()
-		got := m.checkGitHubCredential(shimwire.LauncherCredentialCheck{ID: "check-1", HostsFile: tc.hostsFile, TokenDigest: digest(tc.token)})
-		if want := (shimwire.LauncherCredentialCheckResult{ID: "check-1", OK: tc.ok}); got != want {
-			t.Errorf("a check of %s = %+v, want %+v", tc.name, got, want)
-		}
-		if took := time.Since(asked); took > time.Second {
-			t.Errorf("a check of %s took %s, want an answer at once", tc.name, took)
+		t.Run(tc.name, func(t *testing.T) {
+			got := g.answer(shimwire.LauncherCredentialCheck{ID: "proof", HostsFile: tc.path, TokenDigest: shimwire.GitHubTokenDigest(tc.token)})
+			if want := (shimwire.LauncherCredentialCheckResult{ID: "proof", OK: tc.pass}); got != want {
+				t.Fatalf("proof = %+v, want %+v", got, want)
+			}
+		})
+	}
+	for _, path := range []string{"../tester/gh/sjawhar/hosts.yml", "/etc/hosts.yml", "sjawhar/config.yml", "sjawhar/../sjawhar/hosts.yml"} {
+		got, ok := g.answer(shimwire.LauncherCredentialCheck{ID: "invalid", HostsFile: path, TokenDigest: shimwire.GitHubTokenDigest("implement-fixture-token")}).(shimwire.LauncherCredentialCheckResult)
+		if !ok || got.ID != "invalid" || got.OK || got.Error == "" {
+			t.Fatalf("invalid path %q = %+v", path, got)
 		}
 	}
+	if got, ok := g.answer(shimwire.LauncherCredentialCheck{ID: "missing-digest", HostsFile: "sjawhar/hosts.yml"}).(shimwire.LauncherCredentialCheckResult); !ok || got.ID != "missing-digest" || got.OK || got.Error == "" {
+		t.Fatalf("missing digest = %+v, want refusal with its id and reason", got)
+	}
+}
 
-	for _, tc := range []struct {
-		name  string
-		m     *manager
-		check shimwire.LauncherCredentialCheck
-	}{
-		{"a check that names no token digest", m,
-			shimwire.LauncherCredentialCheck{ID: "check-2", HostsFile: "sjawhar/" + ghconfig.HostsFile}},
-		{"a check of a file outside the slot's gh directory", m,
-			shimwire.LauncherCredentialCheck{ID: "check-3", HostsFile: "../../tester/gh/sjawhar/" + ghconfig.HostsFile, TokenDigest: digest("ghs_implement")}},
-		{"a check of the controller's launcher", &manager{role: "controller", requests: map[string]request{}},
-			shimwire.LauncherCredentialCheck{ID: "check-4", HostsFile: "sjawhar/" + ghconfig.HostsFile, TokenDigest: digest("ghs_implement")}},
-	} {
-		got := tc.m.checkGitHubCredential(tc.check)
-		if got.ID != tc.check.ID || got.OK || got.Error == "" {
-			t.Errorf("%s = %+v, want a refusal of check %s with its cause", tc.name, got, tc.check.ID)
+func TestACredentialCheckAnswersWhileAStartWaitsForItsGhFiles(t *testing.T) {
+	// Not parallel: the single-role controller launcher reads its container's environment.
+	root := credentialFiles(t, "ghs_review", "review")
+	t.Setenv("LEGION_GH_OWNERS_DIR", root)
+	g := runControllerLauncher(t)
+	g.acceptController(shimwire.LauncherHelloAck{})
+	marker := filepath.Join(t.TempDir(), "child-started")
+	start := g.childStart(1, marker, map[string]string{"LEGION_BOOT_TOKEN": "start-entered"})
+	start.GitHubCredential = credentialFor("ghs_not_projected", 10*time.Minute)
+	g.send(start)
+	// writeFiles precedes the credential wait. Seeing its file proves the serial loop entered
+	// this start; the missing token prevents it from reaching the child.
+	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+		_, err := os.Stat(filepath.Join(g.generationDir(1), "LEGION_BOOT_TOKEN"))
+		return err == nil
+	}) {
+		t.Fatal("the start did not enter its generation")
+	}
+	check := shimwire.LauncherCredentialCheck{ID: "while-start-waits", HostsFile: "sjawhar/hosts.yml", TokenDigest: shimwire.GitHubTokenDigest("ghs_review")}
+	if got := g.answer(check); got != (shimwire.LauncherCredentialCheckResult{ID: check.ID, OK: true}) {
+		t.Fatalf("answer while the start waits = %+v", got)
+	}
+	requireNeverRan(t, marker)
+	g.send(shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 1000})
+	requireStoppedStart(t, g.reply(), start.ID, 1)
+	if got, ok := g.reply().(shimwire.LauncherStopResult); !ok || !got.OK || got.ID != "stop-1" {
+		t.Fatalf("stop = %+v", got)
+	}
+}
+
+func TestACredentialCheckReadsOnlyItsLaunchersSlot(t *testing.T) {
+	// Not parallel: newFleet writes the package variable roleHome.
+	fleet := newFleet(t, 2*time.Second, "tester", "reviewer")
+	for _, role := range []string{"tester", "reviewer"} {
+		writeHosts(t, filepath.Join(fleet.rolesDir, role, RoleGHDir), "ghs_"+role, "review")
+	}
+	for _, role := range []string{"tester", "reviewer"} {
+		for _, tokenRole := range []string{"tester", "reviewer"} {
+			check := shimwire.LauncherCredentialCheck{ID: "slot-proof", HostsFile: "sjawhar/hosts.yml", TokenDigest: shimwire.GitHubTokenDigest("ghs_" + tokenRole)}
+			if got := fleet.role(role).answer(check); got != (shimwire.LauncherCredentialCheckResult{ID: check.ID, OK: role == tokenRole}) {
+				t.Fatalf("%s's proof of %s = %+v", role, tokenRole, got)
+			}
 		}
 	}
 }
 
-// Every hello a launcher of this release writes says it waits for the credential its start names
-// and answers a check of its slot's gh files (shimwire.LauncherHello.CredentialWait,
-// CredentialCheck): the daemon sends a check only to a launcher that said so, and a launcher of an
-// image before the check, which says nothing of it, would end its connection on the frame. The
-// single role of a controller pod says it, and so does each role of an issue pod's one container,
-// on its own connection.
-//
-// The control: a hello without CredentialCheck fails here.
+func TestACredentialCheckReadsOnlyABoundedRegularFile(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"symlink", "fifo", "oversized", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			roles := t.TempDir()
+			root := filepath.Join(roles, "architect", RoleGHDir)
+			dir := filepath.Join(root, "sjawhar")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(dir, ghconfig.HostsFile)
+			var err error
+			switch kind {
+			case "symlink":
+				target := filepath.Join(t.TempDir(), "hosts.yml")
+				err = os.WriteFile(target, []byte(ghconfig.Render("implement-fixture-token", "implement", credentialExpiry).Hosts), 0o600)
+				if err == nil {
+					err = os.Symlink(target, file)
+				}
+			case "fifo":
+				err = syscall.Mkfifo(file, 0o600)
+			case "oversized":
+				err = os.WriteFile(file, []byte(strings.Repeat("x", ghconfig.MaxFileBytes+1)), 0o600)
+			case "directory":
+				err = os.Mkdir(file, 0o700)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := &manager{role: "architect", namespaced: true, cfg: Config{RolesDir: roles}}
+			finished := make(chan shimwire.LauncherCredentialCheckResult, 1)
+			go func() {
+				finished <- m.checkGitHubCredential(shimwire.LauncherCredentialCheck{ID: "bounded", HostsFile: "sjawhar/hosts.yml", TokenDigest: shimwire.GitHubTokenDigest("implement-fixture-token")})
+			}()
+			got := testwait.ReceiveWithin(t, time.Second, "the credential check's answer", "the check must read the "+kind+" once and never wait on it", finished)
+			if got.OK || got.Error == "" {
+				t.Fatalf("%s proof = %+v, want a bounded read error", kind, got)
+			}
+		})
+	}
+}
+
 func TestALaunchersHelloSaysItAnswersACredentialCheck(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (newFleet), which parallel tests read.
 	if hello := newRig(t).hello; !hello.CredentialWait || !hello.CredentialCheck {
-		t.Errorf("the single role's hello = %#v, want it to say it waits for its start's credential and answers a credential check", hello)
+		t.Fatalf("controller hello = %+v", hello)
 	}
-	f := newFleet(t, 2*time.Second, "tester", "reviewer")
+	fleet := newFleet(t, 2*time.Second, "tester", "reviewer")
 	for _, role := range []string{"tester", "reviewer"} {
-		if hello := f.role(role).hello; !hello.CredentialWait || !hello.CredentialCheck {
-			t.Errorf("role %s's hello = %#v, want it to say it waits for its start's credential and answers a credential check", role, hello)
+		if hello := fleet.role(role).hello; !hello.CredentialWait || !hello.CredentialCheck {
+			t.Fatalf("%s hello = %+v", role, hello)
 		}
 	}
 }

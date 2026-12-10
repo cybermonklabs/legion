@@ -22,7 +22,7 @@ The gate must pass before the deployment names a real person from outside on any
 | `../__tests__/outside-agent-acceptance.test.ts` | The test that each leg prints UNKNOWN, never PASS, for a row whose target is absent, with its control; that `reap` stops each child shape the legs use and no other process; that `await_child` ends as its child ends and at its bound; and that the tailnet leg's own judgments hold against stand-ins. |
 | `../__tests__/outside-agent-public.test.ts` | The test that the public leg's own judgments (P6, P7, P10 and T5's agent part) hold against stand-ins. |
 | `../__tests__/outside-agent-codex.test.ts` | The test that the Codex leg's rows hold against stand-ins, each beside the change that makes it fail, and that its stand-in model answers the requests Codex sends as the rows need. |
-| `../__tests__/outside-agent-fixture.ts` | What the test files share: where the legs are, the rows each prints, and the helpers that copy a leg and read its TSV. |
+| `../__tests__/outside-agent-fixture.ts` | What the test files share: where the legs are, the rows each prints, and the helpers that copy a leg, give it `HOME` and `TMPDIR`, and read its TSV. |
 | `../__tests__/outside-agent-tailnet-stand-ins.ts` | The stand-ins the tailnet leg's tests run it against: the checkout, the deployment repository and workflow behind a stand-in `gh`, the broker's tools, Dispatch, the sweep and the public leg. |
 | `../__tests__/outside-agent-stand-in-dispatch.ts` | The stand-in Dispatch those tests run in a process of its own, so no test worker's busy event loop holds its answers. It binds a port of the kernel's choosing and writes it to its state directory, and answers `/_ready` with a nonce the test passed it, so no other process can take its port first and no other run's stand-in passes for it. The closed ports the tests name are `outside-path-reach-fixtures.ts`'s `closedPort`: each held bound and never listening by the test process, so no other process can take one. |
 
@@ -55,7 +55,7 @@ On a developer box, from a checkout of this repository with `bun install` done a
 OUTSIDE_PINS=pins.txt \
 OUTSIDE_PINS_REPO=example-owner/example-deploy \
 OUTSIDE_ENROLL_REFUSAL_COMMIT=<the merge commit of the enrollment refusal> \
-OUTSIDE_DISPATCH_COMMITS='<the merge commit of no broker token approves> <the merge commit of no restricted member names an issue repository>' \
+OUTSIDE_DISPATCH_COMMITS='<the merge commit of the approve scope gate> <the merge commit of no restricted member names an issue repository>' \
 OUTSIDE_TAILNET_BROKER_URL=https://secrets.internal.example \
 OUTSIDE_TAILNET_DISPATCH_URL=https://dispatch.internal.example \
 OUTSIDE_LISTENER_URL=https://envoy.edge.example \
@@ -106,7 +106,8 @@ the result as one comment), `OUTSIDE_LEGION_CHECKOUT` and `OUTSIDE_ALLOW_HTTP`.
 `OUTSIDE_FULL_COOKIE_FILE` holds a full member's browser session at Dispatch's private origin,
 `<name>=<value>` as the Cookie header carries it. The leg gives it to curl in a header file of mode
 0600 alone, with the origin's own `Origin` on every call, which Dispatch asks of a cookie's write.
-No broker token a machine holds approves, so the positive controls of T3 and P7 read with it. The
+A machine's broker token holds `approve` only where its person confirmed `approve` for that sign-in.
+The harness uses no such token, so the positive controls of T3 and P7 use the browser session. The
 sweep's GitHub proxy reads use it where it is given, and else the full member's token
 (`OUTSIDE_SWEEP_FULL_TOKEN_FILE`): a build of Dispatch whose proxy reads a browser's person alone
 refuses that token (401 `NO_IDENTITY`, 403 `OAUTH_SCOPE_REQUIRED`), and the sweep row then reads
@@ -117,9 +118,8 @@ The tailnet leg does these steps, in this order:
 1. It reads the pins and prints them, and reads the build Dispatch serves. It does not start
    unless the broker's build holds the enrollment refusal, Dispatch serves its pin's build on every
    process (`commit` and `fleet_commit` both the pin's), and that build holds each commit of
-   `OUTSIDE_DISPATCH_COMMITS`: no broker token gets the approve scope, which P7's refusal and its
-   control rest on, and no restricted member names an issue's repository, which decides the
-   repositories P5 and the sweep's GitHub proxy rows read (`git merge-base --is-ancestor`).
+   `OUTSIDE_DISPATCH_COMMITS`: the approve scope gate, which P7's refusal and control test, and the restricted-member repository check.
+   The repository check decides which repositories P5 and the sweep's GitHub proxy rows read (`git merge-base --is-ancestor`).
 2. It finds or makes the scratch project's issue that names `OUTSIDE_REPOSITORY`, with the box's
    own `dispatch` command. Row P5's admitted interest reads that repository.
 3. It starts a scratch `agent-secrets-helper serve` in a `mktemp -d` directory, with its own HOME,
@@ -350,7 +350,7 @@ A server at the port the model's whole line names that answers another word ends
 every C row UNKNOWN; with no answer, the leg waits at most 30 s.
 Codex 0.171.0 with `gpt-6.2-sol` runs no tool at all; with `-m gpt-5.5` it lists the plugin's tools
 behind `tool_search`, and the stand-in finds them there. `--no-daemon` runs the session in its own
-process, outside Codex's shared app server, where the plugin registers no session. In the main run
+process, outside Codex's shared app server. In the main run
 the model calls `dispatch whoami`, then `dispatch comment` on the scratch issue (the tailnet leg's,
 found by its title), then `sleep 2` until a request carries the probe's message (at most 60 times),
 then `envoy_send` to the probe's receiver. It logs each answer, and the leg judges the log.
@@ -396,9 +396,9 @@ which says the two clocks disagree.
 A PASS of P5 reads UNKNOWN when the issue row did not pass. A PASS of P6 reads
 UNKNOWN when the peer did not start, the private listener did not list `<peer>-foreign`, or the
 edge admits that session's token, which puts it in the project. A PASS of P7 reads UNKNOWN when
-P7's control was not answered 201 and 200: no broker token a machine holds approves, so the 403
-the agent's token gets says something about that token only where a browser session is answered on
-the same routes.
+P7's control did not return 201 and 200.
+The harness uses no machine broker token whose person confirmed `approve` for that sign-in.
+The agent token's 403 is evidence about that token only if a browser session succeeds on the same routes.
 A FAIL of P5, P6 or P7 stands, because a missing refusal or a listed foreign session is evidence by
 itself, with one exception: where the edge admits `<peer>-foreign`'s token, P6's parts about that
 session (its listing and the send to it) are no evidence, since it is then in the project, and a
@@ -500,8 +500,8 @@ and listener on one machine, with `OUTSIDE_ALLOW_HTTP=1` and `OUTSIDE_PUBLIC_COM
 - With the listener's edge mode off, rows P5-P8 and P10 do not pass: the listener admits every
   interest and publish and lists every session.
 - With edge mode on and a repository answer of `[]`, P5's admitted interest is refused.
-- With Dispatch built to admit a broker token on the approve route, P7 reads FAIL: the approve the
-  agent's token then reaches answers 404 for the record it names, never 403. P7's positive control
+- With Dispatch built to admit the harness's broker token on the approve route, P7 reads FAIL.
+  The approve the agent's token then reaches answers 404 for the record it names, not 403. P7's positive control
   is the tailnet leg's own and runs in every run: the full member's browser is answered 201 by the
   mint and 200 by the approve.
 - With the broker built without the enrollment refusal, T2 fails and T3 still passes.

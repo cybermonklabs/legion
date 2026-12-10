@@ -1,7 +1,5 @@
 package intake_test
 
-//ci:builds packages/envoy ./cmd/listener ./cmd/dispatch seedRedeliveredIssue testbuild.EnvoyBinary, which runs go build ./cmd/listener and ./cmd/dispatch in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
-
 import (
 	"bytes"
 	"context"
@@ -42,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -271,7 +270,7 @@ func redeliveredPullRequestOpened() []byte {
 			"number": redeliveredNumber, "title": "Widgets", "body": "Dispatch: " + redeliveredIssue,
 			"user":     map[string]any{"login": "implementer", "type": "User"},
 			"html_url": "https://github.com/" + redeliveredRepo + "/pull/" + strconv.Itoa(redeliveredNumber),
-			"head":     map[string]any{"sha": redeliveredHead, "ref": "legion/" + redeliveredIssue},
+			"head":     map[string]any{"sha": redeliveredHead, "ref": "legion/" + redeliveredIssue, "repo": map[string]any{"full_name": redeliveredRepo}},
 			"base":     map[string]any{"sha": strings.Repeat("0", 40), "ref": "main"},
 			"merged":   false, "merge_commit_sha": nil, "merged_by": nil, "updated_at": "2026-10-28T09:00:00Z",
 		},
@@ -281,13 +280,15 @@ func redeliveredPullRequestOpened() []byte {
 	})
 }
 
-// seedRedeliveredIssue records the issue implementing, slotted, with its Dispatch mirror row and
-// its tree's lifecycle open under the workflow. The lifecycle row is what says a tree runs: an
-// issue of a tree whose lifecycle is not open belongs to no live tree, so the admission pass
-// takes its slot and then takes the root out of the workflow (admit's unslotted). No daemon
-// writes a root into a worker phase without the row — admission opens it when it promotes the
-// root — and a pre-release store, the one place that shape ever stood, gets the row from the
-// migration that introduced this rule, so a fixture seeding a running tree writes it itself.
+// seedRedeliveredIssue records the issue implementing as its walk leaves it there
+// (recordtest.SeedAt: its plan, the planner's run ended and the implementer's run open), slotted,
+// with its Dispatch mirror row and its tree's lifecycle open under the workflow. The lifecycle row
+// is what says a tree runs: an issue of a tree whose lifecycle is not open belongs to no live tree,
+// so the admission pass takes its slot and then takes the root out of the workflow (admit's
+// unslotted). No daemon writes a root into a worker phase without the row — admission opens it
+// when it promotes the root — and a pre-release store, the one place that shape ever stood, gets
+// the row from the migration that introduced this rule, so a fixture seeding a running tree writes
+// it itself.
 func seedRedeliveredIssue(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -296,10 +297,10 @@ func seedRedeliveredIssue(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatalf("the project token of %s: %v", redeliveredProject, err)
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, parent, phase, generation, status, dispatch_status, rank,
-			handed_over, last_dispatch_seq, repo, default_branch, github_repo)
-			values ($1, $1, $2, $1, null, $3, 1, 'in_progress', 'in_progress', 'M', true, 1, $4, 'main', $4)`,
-			redeliveredIssue, redeliveredProject, string(phase.Implementing), redeliveredRepo); err != nil {
+		if _, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{Key: redeliveredIssue, Tree: redeliveredIssue,
+			Project: redeliveredProject, Title: redeliveredIssue, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+			DispatchStatus: "in_progress", Rank: "M", HandedOver: true, LastDispatchSeq: 1, Repo: redeliveredRepo, DefaultBranch: "main",
+			GitHubRepo: redeliveredRepo}, phase.Implementing); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into dispatch_issues (key, project, status, blockers, dispatch_seq) values ($1, $2, 'in_progress', '{}', 1)`,

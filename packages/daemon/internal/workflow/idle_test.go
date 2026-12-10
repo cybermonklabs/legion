@@ -35,7 +35,7 @@ var (
 func idleChild() pods.IdleView {
 	return pods.IdleView{
 		Issue: "LEGION-209", Project: "legion", Tree: "LEGION-208", Found: true,
-		Phase: phase.Implementing, Status: "in_progress", Generation: 3,
+		StepStanding: pods.StepStanding{Phase: phase.Implementing}, Status: "in_progress", Generation: 3,
 		Root: pods.IdleRoot{Phase: phase.Admitted, Status: "in_progress", Generation: 2},
 		Claims: []pods.IdleClaim{
 			{
@@ -119,12 +119,12 @@ func decideIdleRows(t *testing.T, rows []idleRuleRow) {
 			if want := tc.want == IdleHoldNone; got.Release != want {
 				t.Fatalf("release = %v, want %v (hold %s)", got.Release, want, got.Hold)
 			}
-			if len(got.Claims) != len(tc.roles) {
-				t.Fatalf("claims = %v, want the roles %v", got.Claims, tc.roles)
+			if len(got.Roles()) != len(tc.roles) {
+				t.Fatalf("roles = %v, want %v", got.Roles(), tc.roles)
 			}
 			for i, role := range tc.roles {
-				if got.Claims[i].Role != role {
-					t.Fatalf("claims = %v, want the roles %v", got.Claims, tc.roles)
+				if got.Roles()[i] != role {
+					t.Fatalf("roles = %v, want %v", got.Roles(), tc.roles)
 				}
 			}
 		})
@@ -589,8 +589,8 @@ func TestIdleReleaseTakesAPodOnAnOlderImage(t *testing.T) {
 	if !got.Release || got.Hold != IdleHoldNone {
 		t.Fatalf("the idle pod on another image: release %t, hold %s; want it released", got.Release, got.Hold)
 	}
-	if want := (store.ReleasedClaim{Token: "legion-legion-legion-209-implementer", Role: claim.RoleImplementer}); len(got.Claims) != 1 || got.Claims[0] != want {
-		t.Fatalf("claims = %v, want the live implementer the release suspends, %v", got.Claims, want)
+	if len(got.Roles()) != 1 || got.Roles()[0] != claim.RoleImplementer {
+		t.Fatalf("roles = %v, want the live implementer the release suspends", got.Roles())
 	}
 }
 
@@ -619,8 +619,8 @@ func TestIdleReleaseTakesAPodWithAClaimOnAnotherContract(t *testing.T) {
 				t.Fatalf("the idle pod whose %s claim is on plugin contract %d: release %t, hold %s; want it released",
 					tc.role, idleContract-1, got.Release, got.Hold)
 			}
-			if want := (store.ReleasedClaim{Token: view.Claims[0].Token, Role: tc.role}); len(got.Claims) != 1 || got.Claims[0] != want {
-				t.Fatalf("claims = %v, want the live %s the release suspends, %v", got.Claims, tc.role, want)
+			if len(got.Roles()) != 1 || got.Roles()[0] != tc.role {
+				t.Fatalf("roles = %v, want the live %s the release suspends", got.Roles(), tc.role)
 			}
 		})
 	}
@@ -644,8 +644,8 @@ func TestIdleReleaseHoldsAPodWhoseImageIsNotReadable(t *testing.T) {
 	if name := got.Hold.String(); name != "image" {
 		t.Fatalf("the hold is recorded as %q, want %q", name, "image")
 	}
-	if len(got.Claims) != 0 {
-		t.Fatalf("claims = %v, want none: the pod is not released", got.Claims)
+	if len(got.Roles()) != 0 {
+		t.Fatalf("roles = %v, want none: the pod is not released", got.Roles())
 	}
 }
 
@@ -658,7 +658,7 @@ func TestIdleReleaseHoldsAPodWhoseImageIsNotReadable(t *testing.T) {
 // entry, since no reminder comes to a claim that owes nothing and the silence sweep does not
 // nudge a role whose completion stands, so such a hold would never end. The same holds of a
 // merger in merging whose pull request is merged (record.MergedInMerging), whose merging that
-// merge finished while a merged root stands in merging until the rest of its tree leaves; its
+// merge finished before it moves the issue on to verifying (closeMerged); its
 // control, the same merger with its pull request not merged, owes the merge and is held. A fresh
 // claim, which has retired no run, holding the first task of the issue's run and phase with its
 // send failed before any turn, serves that task's run and entry as the owed answer reads them
@@ -710,7 +710,7 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 			name: "a reminder of a merger in merging whose pull request is merged",
 			view: func() pods.IdleView {
 				v := idleChild()
-				// The merger's own claim, which the record gives its phase (record.WorkerClaim).
+				// The merger's own claim, the fallback where its role has no open run (pods.IdleView.WorkerOf).
 				v.Phase, v.Claims[0].Role, v.Claims[0].Token = phase.Merging, claim.RoleMerger, "legion-legion-legion-209-merger"
 				v.Claims[0].MergedInMerging = true
 				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
@@ -766,9 +766,9 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 	}
 	t.Cleanup(st.Close)
 	const issue = "OTHER-8"
-	seedIssue(t, pool, record.Issue{Key: issue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: issue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: issue, Project: "OTHER", Title: "OTHER's root", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	token, err := claim.NewToken("legion", issue, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
@@ -791,7 +791,7 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 		if !decided.Release {
 			return store.IdleReleaseMark{}, nil
 		}
-		return store.IdleReleaseMark{Generation: view.Generation, Role: decided.Claims[0].Role, Rows: []store.IdleReleaseRow{
+		return store.IdleReleaseMark{Generation: view.Generation, Role: decided.Roles()[0], Rows: []store.IdleReleaseRow{
 			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHER-8","generation":1,"treeGeneration":1,"role":"architect"}`)},
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"OTHER-8","role":"architect","generation":1}`), Boundary: true},
 			{Kind: "issue_release", Payload: []byte(`{"tree":"OTHER-8","generation":1,"treeGeneration":1}`)},

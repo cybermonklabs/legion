@@ -46,13 +46,15 @@ const makeDirectory = temporaryDirectories("dispatch-cli");
 
 /** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
 
 /**
  * What each child `bun` a row starts is given beside its own environment: no transpiler cache.
  * Its HOME is the row's folder (`makeDirectory`), where Bun keeps that cache, about 155 files,
- * and the folder is removed by an afterEach hook under Bun's 5 s hook limit, which no row's own
- * limit covers. With the cache off the hook removes what the command itself wrote, where a longer
- * limit for the hook would still leave it 155 files to remove on a loaded machine.
+ * and the fixture's afterEach removes the folder. With the cache off the removal reads only what
+ * the command itself wrote, not 155 more files on a loaded machine.
  */
 const CHILD_BUN = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } as const;
 
@@ -84,18 +86,18 @@ function blockCapRefusal(block: number, units: number): string {
 const printedBlockCapRefusal = (block: number, units: number) =>
   `CAP_EXCEEDED: ${blockCapRefusal(block, units)}`;
 
-/** How the Dispatch server refuses a body whose block `block` is a decision block, worded as
+/** How the Dispatch server refuses a body whose block `block` is an ask block, worded as
  *  `itemblocks.DecisionBlock` words it: the card such a block draws is one nobody can answer
  *  where it stands, so the body is refused however short it is (INFRA-1201). */
 function decisionBlockRefusal(block: number): string {
   return (
-    `body block ${block} (ask) holds a decision block, which nobody can answer where it stands: ` +
-    "ask the question in the issue's own document, as a decision block there, or open an ask " +
-    "with `dispatch ask`; to show a decision block as an example, put it in a fenced code block"
+    `body block ${block} (ask) holds an ask block, which nobody can answer where it stands: ` +
+    "ask the question in the issue's own document, as an ask block there, or open an ask " +
+    "with `dispatch ask`; to show an ask block as an example, put it in a fenced code block"
   );
 }
 
-/** The server's refusal of `body`: a decision block in it (400 DECISION_BLOCK_IN_BODY), else a
+/** The server's refusal of `body`: an ask block in it (400 DECISION_BLOCK_IN_BODY), else a
  *  paragraph over the bound Dispatch holds each block to (400 CAP_EXCEEDED), else undefined.
  *  Dispatch bounds a body block by block and never as a whole, so a body of any length in
  *  paragraphs posts and one long paragraph does not. */
@@ -136,6 +138,38 @@ const storedSpecResults = [
   storedSpecResult(42, "fail", "linux", 2),
   storedSpecResult(41, "pass", "", 1),
 ];
+/** The reads Dispatch recorded of ACME's CI-results runs at SPEC_COMMIT, newest first, as the
+ *  read answers them beside the results: a refusal whose words hold a line break and a `##[`,
+ *  which print by the rule of a runner's log, and the recorded read that wrote the two results. */
+const storedRunReads = [
+  {
+    repository: "example-org/example-repo",
+    run_id: "4243",
+    attempt: 1,
+    workflow_path: ".github/workflows/ci-results-push.yaml",
+    event: "push",
+    outcome: "refused",
+    reason_code: "CALLER_NOT_THE_SHAPE",
+    reason: "ci-results-push.yaml holds 2 jobs,\nand the caller holds one: ##[error]",
+    results: 0,
+    read_at: "2026-11-16T10:05:00Z",
+  },
+  {
+    repository: "example-org/example-repo",
+    run_id: "4242",
+    attempt: 2,
+    workflow_path: ".github/workflows/ci-results.yaml",
+    event: "push",
+    outcome: "recorded",
+    reason_code: "",
+    reason: "",
+    results: 2,
+    read_at: "2026-11-16T10:00:00.5Z",
+  },
+];
+/** The run_reads the stand-in answers beside storedSpecResults, omitted when undefined to
+ *  exercise a Dispatch server that does not answer run_reads. */
+let specRunReads: unknown[] | undefined = storedRunReads;
 const specResultQueries: string[] = [];
 /** The query of each search the stand-in was asked. */
 const searchQueries: string[] = [];
@@ -292,8 +326,8 @@ const codeIssue = {
   ],
 };
 
-/** DSP-3 as a Dispatch server from before the repository fields and before priorities answers
- *  it: no repo, resolved_repo, advances or advances_revision at all. */
+/** DSP-3 as a Dispatch server from before the repository fields, before priorities and before due
+ *  dates answers it: no repo, resolved_repo, advances, advances_revision or due_date at all. */
 const olderServerIssue = {
   key: "DSP-3",
   title: "Read from an older server",
@@ -307,6 +341,18 @@ const olderServerIssue = {
   last_seq: 0,
   external_links: [],
   labels: [],
+};
+
+/** DSP-6 as a Dispatch server from before due dates, and after the repository fields and
+ *  priorities, answers it: every field DSP-3 lacks but due_date. */
+const beforeDueDatesIssue = {
+  ...olderServerIssue,
+  key: "DSP-6",
+  title: "Read from a server older than due dates",
+  repo: null,
+  resolved_repo: null,
+  advances: [],
+  advances_revision: 0,
 };
 
 /** How the DSP-2 routes answer: a Dispatch older than the table listing omits `table`. */
@@ -456,7 +502,10 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-3" && request.method === "GET") {
       return Response.json(olderServerIssue);
     }
-    if (pathname === "/api/v1/issues/DSP-3/events") {
+    if (pathname === "/api/v1/issues/DSP-6" && request.method === "GET") {
+      return Response.json(beforeDueDatesIssue);
+    }
+    if (pathname === "/api/v1/issues/DSP-3/events" || pathname === "/api/v1/issues/DSP-6/events") {
       return Response.json([]);
     }
     if (pathname === "/api/v1/issues/DSP-4" && request.method === "GET") {
@@ -492,6 +541,7 @@ const server = Bun.serve({
     if (
       pathname === "/api/v1/issues/DSP-3/references" ||
       pathname === "/api/v1/issues/DSP-4/references" ||
+      pathname === "/api/v1/issues/DSP-6/references" ||
       pathname === "/api/v1/references"
     ) {
       return Response.json({ node: { kind: "issue", id: "DSP-3" }, edges: [], members: [] });
@@ -599,7 +649,7 @@ const server = Bun.serve({
     }
     if (pathname === "/api/v1/projects/ACME/results" && request.method === "GET") {
       specResultQueries.push(search);
-      return Response.json({ results: storedSpecResults });
+      return Response.json({ results: storedSpecResults, run_reads: specRunReads });
     }
     if (pathname === "/api/v1/search" && request.method === "GET") {
       searchQueries.push(search);
@@ -620,6 +670,7 @@ beforeEach(() => {
   eventLog = { last: 40, served: 40, queries: [] };
   handoffs.length = 0;
   specResultQueries.length = 0;
+  specRunReads = storedRunReads;
   searchQueries.length = 0;
   interests = () => Response.json({ error: "unset" }, { status: 500 });
   roundTrip = keptText;
@@ -1116,7 +1167,7 @@ describe("the dispatch CLI", () => {
       '- --run - sends the one character "-". --run-file <path> reads --run from a file, and --run-file - reads it from stdin. One flag of a call may read stdin.',
       '- --observed - sends the one character "-". --observed-file <path> reads --observed from a file, and --observed-file - reads it from stdin. One flag of a call may read stdin.',
       '- --negative-control - sends the one character "-". --negative-control-file <path> reads --negative-control from a file, and --negative-control-file - reads it from stdin. One flag of a call may read stdin.',
-      "- Example: dispatch result --issue DSP-1 --check k1 --role implementer --verdict pass --commit 1111111111111111111111111111111111111111",
+      "- Example: dispatch result --issue DSP-1 --check k1 --role implementer --verdict pass --commit 1111111111111111111111111111111111111111 --negative-control 'Removed the guard and the test failed.'",
       "",
     ].join("\n");
     for (const call of [argv, [...argv, "--dry-run"]]) {
@@ -1262,6 +1313,107 @@ describe("the dispatch CLI", () => {
       `?commit=${SPEC_COMMIT}`,
       `?commit=${SPEC_COMMIT}&check=p-1`,
     ]);
+  });
+
+  test("dispatch results --project --reads lists each recorded read of the commit, or says none", async () => {
+    const listed = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
+      omp
+    );
+    expect(listed.code, listed.stdout).toBe(0);
+    expect(listed.stdout).toBe(
+      [
+        `Reads of CI-results runs of ACME at ${SPEC_COMMIT}, newest first:`,
+        "- run 4243 attempt 1, .github/workflows/ci-results-push.yaml on push: refused, CALLER_NOT_THE_SHAPE: ci-results-push.yaml holds 2 jobs,\\nand the caller holds one: ##\\x5berror]. Read at 2026-11-16T10:05:00Z.",
+        "- run 4242 attempt 2, .github/workflows/ci-results.yaml on push: recorded, 2 results. Read at 2026-11-16T10:00:00.5Z.",
+        "",
+      ].join("\n")
+    );
+
+    const rows = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
+      omp
+    );
+    expect(rows.code, rows.stdout).toBe(0);
+    expect(rows.stdout).not.toContain("##[");
+    expect(JSON.parse(rows.stdout)).toEqual(storedRunReads);
+
+    specRunReads = [];
+    const emptyText = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
+      omp
+    );
+    expect(emptyText.code, emptyText.stdout).toBe(0);
+    expect(emptyText.stdout).toBe(
+      `No read of a CI-results run of ACME at ${SPEC_COMMIT} is recorded.\n`
+    );
+    const emptyJson = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
+      omp
+    );
+    expect(emptyJson.code, emptyJson.stdout).toBe(0);
+    expect(JSON.parse(emptyJson.stdout)).toEqual([]);
+
+    specRunReads = undefined;
+    const missingNotice = `Dispatch answered no record of its reads of CI-results runs of ACME at ${SPEC_COMMIT}.\n`;
+    for (const argv of [
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
+    ]) {
+      const missing = await run(argv, omp);
+      expect(missing.code, missing.stdout).toBe(0);
+      expect(missing.stdout).toBe(missingNotice);
+    }
+
+    expect(specResultQueries).toEqual(Array(6).fill(`?commit=${SPEC_COMMIT}`));
+  });
+
+  test("dispatch results refuses --reads without --commit or with --check or --issue before any request", async () => {
+    const withoutCommit = await run(["results", "--project", "ACME", "--reads"], omp);
+    expect(withoutCommit.code, withoutCommit.stdout).toBe(2);
+    expect(withoutCommit.stdout).toContain(
+      "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints."
+    );
+    const withCheck = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--check", "p-1"],
+      omp
+    );
+    expect(withCheck.code, withCheck.stdout).toBe(2);
+    expect(withCheck.stdout).toContain("--reads");
+    expect(withCheck.stdout).toContain("--check");
+
+    const withIssue = await run(["results", "--issue", "DSP-1", "--reads"], omp);
+    expect(withIssue.code, withIssue.stdout).toBe(2);
+    expect(withIssue.stdout).toContain("reads");
+
+    expect(specResultQueries).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
+  test.each(["claude", "codex"])("large project results stay whole on %s", async (host) => {
+    const results = Array.from({ length: 65 }, (_, i) =>
+      storedSpecResult(99 - i, "pass", "linux", 1)
+    );
+    const fetchImpl = (async (input, init) => {
+      const url = new URL(new Request(input, init).url);
+      if (url.pathname === "/api/v1/projects/ACME/results") {
+        expect(url.searchParams.get("commit")).toBe(SPEC_COMMIT);
+        return Response.json({ results, run_reads: storedRunReads });
+      }
+      return fetch(input, init);
+    }) as typeof fetch;
+    const result = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--json"],
+      {
+        DISPATCH_HOST: host,
+        ENVOY_SESSION_ID: host === "claude" ? "ses-1" : undefined,
+        CODEX_THREAD_ID: host === "codex" ? "ses-1" : undefined,
+      },
+      "",
+      { fetchImpl }
+    );
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(results);
   });
 
   // No length check stands between the body and Dispatch: the whole text is posted, and what the
@@ -2582,8 +2734,22 @@ describe("the dispatch CLI", () => {
       [
         "dispatch: warning: Dispatch issue is missing resolved_repo: this Dispatch server predates repository fields, so DSP-3's repository is unknown; upgrade the server",
         "dispatch: warning: Dispatch issue is missing advances: this Dispatch server predates priorities, so the priorities DSP-3 advances are unknown; upgrade the server",
+        "dispatch: warning: Dispatch issue is missing due_date: this Dispatch server predates due dates, so DSP-3's due date is unknown; upgrade the server",
         "",
       ].join("\n")
+    );
+  });
+
+  // A Dispatch server deployed before due dates answers every other field: its issue read prints
+  // the due date unknown, never none, and warns of that field alone.
+  test("a read from a Dispatch server older than due dates answers, warning on stderr", async () => {
+    const { code, stdout, stderr } = await run(["read", "--issue", "DSP-6"], omp);
+    expect(code, stderr).toBe(0);
+    expect(stdout).toContain(
+      "\nRepository: none\nDue date: unknown (this Dispatch server predates due dates; upgrade it)\n"
+    );
+    expect(stderr).toBe(
+      "dispatch: warning: Dispatch issue is missing due_date: this Dispatch server predates due dates, so DSP-6's due date is unknown; upgrade the server\n"
     );
   });
 
@@ -2853,8 +3019,9 @@ describe("the dispatch CLI", () => {
     expect(claude.stdout.length).toBeLessThanOrEqual(limit + 1);
     const pictureLine = /\n(- picture: [^\n]*)/.exec(claude.stdout)?.[1];
     expect(pictureLine).toBeDefined();
-    // The file holds the whole result, its picture lines included.
-    const marker = /\(the full result, (\d+) characters: (\S+)\)/.exec(claude.stdout);
+    // The file holds the whole result, its picture lines included. Its path is under the test's
+    // temporary directory, which may hold a space, so it runs to the line's closing parenthesis.
+    const marker = /\(the full result, (\d+) characters: (.+)\)$/m.exec(claude.stdout);
     const written = `${text}\n${pictureLine}`;
     expect(marker?.[1]).toBe(String(written.length));
     expect(readFileSync(marker?.[2] ?? "", "utf-8")).toBe(written);
@@ -3115,6 +3282,45 @@ describe("the dispatch CLI", () => {
     expect(code).toBe(0);
     expect(stdout).toBe("CORE Core\nSMOKE684 Smoke\n");
     expect(requests).toEqual([{ method: "GET", path: "/api/v1/projects", body: undefined }]);
+  });
+
+  // An insert's into, the block its markdown goes inside, reaches Dispatch as the caller wrote it,
+  // and `doc-edit --help` names the key with its spelling and a reading inserted into an ask.
+  test("dispatch doc-edit sends an insert's into as given, and its help names into", async () => {
+    const op = {
+      op: "insert",
+      into: "block:a1",
+      markdown: ":::reading{#r1}\nThe agent reads the answer as REST for every service.\n:::",
+    };
+    let sent: { ops?: unknown } | undefined;
+    // Behind Dispatch's keyed layer: the edit's answer names its request's key back, as Dispatch's does.
+    const fetchImpl = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const { pathname } = new URL(request.url);
+      if (request.method === "POST" && pathname === "/api/v1/artifacts/doc-2/edits") {
+        sent = await request.json();
+        return Response.json({ applied: 1, version: { number: 4 }, token: "sha256:read" });
+      }
+      return fetch(request);
+    }) as typeof fetch;
+    const { code, stdout } = await run(
+      ["doc-edit", "--issue", "DSP-2", "--ops-json", JSON.stringify([op])],
+      omp,
+      "",
+      { fetchImpl }
+    );
+    expect(code, stdout).toBe(0);
+    expect(stdout).toContain("Applied 1 ops (version 4)");
+    expect(sent?.ops).toEqual([op]);
+
+    const help = await run(["doc-edit", "--help"], omp);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain(
+      '\n        into (text): Insert inside this block, after its last child: "block:<id>" is the one form it takes.'
+    );
+    expect(help.stdout).toContain(
+      '{"op":"insert","into":"block:a1","markdown":":::reading{#r1}\\nThe agent reads the answer as REST for every service.\\n:::"}'
+    );
   });
 
   // Dispatch refuses a read-only token's write with READ_ONLY_TOKEN before anything runs. The
@@ -3397,8 +3603,8 @@ describe("the dispatch entry as its own process", () => {
     expect(requests).toEqual([]);
   });
 
-  // The row's folder is the child's HOME, and the file's afterEach removes it under Bun's 5 s hook
-  // limit, which no row's own limit covers: what the child leaves there is all that removal reads.
+  // The row's folder is the child's HOME, and the fixture's afterEach removes it: what the child
+  // leaves there is all that removal reads.
   test("leaves no Bun cache in the row's folder, which is its HOME", async () => {
     const { code } = await spawnDispatch(["projects"]);
     expect({ code, cache: existsSync(join(stateDir, ".bun")) }).toEqual({ code: 0, cache: false });
@@ -3426,7 +3632,7 @@ describe("the dispatch entry as its own process", () => {
     }
   });
 
-  // A body holding a decision block is refused whatever its length (400 DECISION_BLOCK_IN_BODY,
+  // A body holding an ask block is refused whatever its length (400 DECISION_BLOCK_IN_BODY,
   // INFRA-1201), and what the writer reads is the whole of the server's message, which says
   // where the question belongs. The refusal now opens with the server's code, because
   // `skill://dispatch` has every agent branch on the code and the command printed none
@@ -3535,6 +3741,31 @@ describe("the dispatch CLI's envoy.json", () => {
     );
     return file;
   }
+
+  test("a checkout's askNudge section adds no CLI output or cliRefusals", async () => {
+    const file = serverConfig(join(stateDir, "profile"));
+    const checkout = join(stateDir, ".envoy", "envoy.json");
+    mkdirSync(join(stateDir, ".envoy"), { recursive: true });
+    for (const askNudge of [{ enabled: false }, { on: false }]) {
+      writeFileSync(checkout, JSON.stringify({ askNudge }));
+      for (const host of [
+        omp,
+        { DISPATCH_HOST: "claude", CLAUDE_CODE_SESSION_ID: "ses-1" },
+        { DISPATCH_HOST: "codex", CODEX_THREAD_ID: "ses-1" },
+      ]) {
+        const result = await run(["projects"], { ...fromFile, ...host, ENVOY_CONFIG_FILE: file });
+        expect(result).toEqual({ code: 0, stdout: "CORE Core\nSMOKE684 Smoke\n", stderr: "" });
+        expect(cliRefusals(`${result.stderr}${result.stdout}`)).toEqual([]);
+      }
+    }
+    expect(requests).toEqual(
+      Array.from({ length: 6 }, () => ({
+        method: "GET",
+        path: "/api/v1/projects",
+        body: undefined,
+      }))
+    );
+  });
 
   /** A directory whose envoy.json is not JSON, so a command that reads it exits 2. */
   function brokenConfigDirectory(): string {
@@ -3790,7 +4021,7 @@ describe("the dispatch CLI's envoy.json", () => {
         dispatch: {
           enabled: true,
           serverUrl: `http://127.0.0.1:${server.port}`,
-          token: `!touch ${marker}; echo old-token`,
+          token: `!touch ${shellQuote(marker)}; echo old-token`,
         },
       })
     );
@@ -3836,7 +4067,7 @@ describe("the dispatch CLI's envoy.json", () => {
         dispatch: {
           enabled: true,
           serverUrl: `http://127.0.0.1:${server.port}`,
-          token: `!touch ${marker}; echo old-token`,
+          token: `!touch ${shellQuote(marker)}; echo old-token`,
         },
       })
     );
@@ -3911,7 +4142,7 @@ describe("the dispatch CLI's envoy.json", () => {
 
 describe("the dispatch CLI's subscription note", () => {
   const note =
-    "(not subscribed to DSP-1; envoy_subscribe notifications.dispatch.issue.DSP-1.> for every event on it)";
+    "(not subscribed to DSP-1; envoy_subscribe notifications.dispatch.issue.DSP.DSP-1.> for every event on it)";
   const withListener = { ...omp, ENVOY_URL: `http://127.0.0.1:${server.port}` };
   const post = () => run(["message", "--issue", "DSP-1", "--body", "hello"], withListener);
   const listed = (topics: readonly string[]) => () =>
@@ -3922,7 +4153,7 @@ describe("the dispatch CLI's subscription note", () => {
       ["its own topic alone", listed(["notifications.agent.ses-1"]), true],
       [
         "the issue",
-        listed(["notifications.agent.ses-1", "notifications.dispatch.issue.DSP-1.>"]),
+        listed(["notifications.agent.ses-1", "notifications.dispatch.issue.DSP.DSP-1.>"]),
         false,
       ],
       ["every Dispatch event", listed(["notifications.dispatch.>"]), false],
@@ -3953,10 +4184,11 @@ describe("the dispatch CLI's subscription note", () => {
 
   test("an ask names the subscribe line, in its result and its follow notice, only when no subscription covers the issue, reading the listener once", async () => {
     const ask = ["ask", "--issue", "DSP-1", "--question", "Which way?", "--option", "A"];
-    const line = "For every event on DSP-1: envoy_subscribe notifications.dispatch.issue.DSP-1.>";
+    const line =
+      "For every event on DSP-1: envoy_subscribe notifications.dispatch.issue.DSP.DSP-1.>";
     for (const [label, answer, named] of [
       ["its own topic alone", listed(["notifications.agent.ses-1"]), true],
-      ["the issue", listed(["notifications.dispatch.issue.DSP-1.>"]), false],
+      ["the issue", listed(["notifications.dispatch.issue.DSP.DSP-1.>"]), false],
       ["a listener error", () => Response.json({ error: "down" }, { status: 500 }), false],
     ] as const) {
       interests = answer;

@@ -156,9 +156,17 @@ name in another store.
 Every form below runs under the same credential, on GCP as on AWS, and a write the store's IAM
 refuses names the identity it refused ([Which sign-in may do what](#which-sign-in-may-do-what)).
 
-- **The name** is the one agents ask for, and the environment variable their command gets it in:
-  uppercase letters, digits and single underscores, starting with a letter. In Secrets Manager it
-  is `<namespace>demo-deploy-token`. Any other name is refused at once (exit 2).
+- **The name** is the name agents ask for and the key their command gets in its environment.
+  Use a dotted name such as `typesafe.alice` or an uppercase name such as `DEMO_DEPLOY_TOKEN`.
+  A dotted name has two or more labels and at most 200 characters. Each label starts with a
+  lowercase letter and uses lowercase letters, digits and single hyphens between groups.
+  An uppercase name starts with a letter and uses uppercase letters, digits and single
+  underscores between groups. An invalid name is refused before the write (exit 2).
+  In Secrets Manager the IDs are `<prefix>typesafe_alice` and `<prefix>demo-deploy-token`.
+  The broker checks a dotted name's first label against its `proxy` tag, if set, and its second
+  label against the owner when the namespace is undeclared.
+  See [Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret) for the
+  namespace rules and the setting that turns off uppercase names.
 - **`--owner me`** writes the email of the person your credential names, in lowercase: your
   Identity Center session name (AWS) or the email Google's userinfo endpoint answers for the token
   the command runs under (GCP). Where the credential names no person - a machine's role, a service

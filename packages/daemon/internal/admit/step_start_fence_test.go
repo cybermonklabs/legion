@@ -23,6 +23,7 @@ const linter claim.Role = "linter"
 // no slot and no linter starts. The control is the same row with the task at the linter's step 3,
 // which the pass keeps.
 func TestAnOwedStartOfAnotherStepsRoleIsEnded(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-101"
 	for _, tc := range []struct {
 		name string
@@ -49,16 +50,36 @@ func TestAnOwedStartOfAnotherStepsRoleIsEnded(t *testing.T) {
 				}
 				v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: fixedNow}
 				task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
-				steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+				steps := []record.PlanStep{
 					{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 					{Issue: key, Generation: 1, Task: "a", Position: 2, Role: string(checker), Type: "testing"},
 					{Issue: key, Generation: 1, Task: "a", Position: 3, Role: string(linter), Type: "testing"},
-				})
+				}
 				if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
 					t.Fatalf("seed the plan of %s: %v", key, err)
 				}
-				if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: tc.at}, record.TaskRunning); err != nil {
+				id := storedTaskID(t, tx, records, key, 1, "a")
+				place := record.TaskPlace{Kind: record.PlaceStep, Position: tc.at}
+				if err := records.MoveTask(ctx, tx, id, place, record.TaskRunning); err != nil {
 					t.Fatalf("seed the task of %s at step %d: %v", key, tc.at, err)
+				}
+				role := checker
+				if tc.at == 3 {
+					role = linter
+				}
+				token, err := claim.NewToken(project, key, role)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := records.StartRun(ctx, tx, id, place, record.RunStart{Claim: token, StartedAt: fixedNow}); err != nil {
+					t.Fatalf("open the %s's run: %v", role, err)
+				}
+				issue, err := records.Issue(ctx, tx, key)
+				if err != nil || issue == nil {
+					t.Fatalf("read %s: %v", key, err)
+				}
+				if err := records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Step}); err != nil {
+					t.Fatal(err)
 				}
 				if err := workflow.StartOrOwe(ctx, tx, records, key, record.SuperviseRequest{Op: "start", Tree: "LEGION-100", Role: linter,
 					Generation: 1, Phase: phase.Step, Task: "Lint " + key + ".", Entry: 1}, fixedNow); err != nil {

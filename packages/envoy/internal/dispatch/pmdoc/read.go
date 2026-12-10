@@ -2,7 +2,9 @@ package pmdoc
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/reearth/ygo/crdt"
@@ -32,6 +34,32 @@ func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
 	return readElement(e, readLiveText, 1, false)
 }
 
+// ReadInView is ReadForRendering of frag as a remote apply has left it, read through view, the
+// apply's own view of the document (crdt.ApplyView), for the document's apply check
+// (crdt.WithApplyCheck), which runs under the document's write lock: ReadForRendering reads each
+// text through ygo's ToDelta, which takes that lock and so deadlocks there. view.TextDelta answers
+// what ToDelta answers and takes no lock, and the rest of the walk - an element's children, its
+// name and its attribute values - takes none either. Like ReadForRendering it makes no copy of
+// the document's values, so the caller renders the tree and drops it before the check returns.
+func ReadInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
+	return readDocument(frag, viewTextReader(view), false)
+}
+
+// ReadOwnedInView reads frag through view without validating the tree. Its values
+// are owned, so the caller can validate it with ValidateReadDocument after the view
+// returns, without holding the document's lock.
+func ReadOwnedInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
+	return readDocumentTree(frag, viewTextReader(view), true)
+}
+
+// viewTextReader reads a text through view's delta of it (crdt.ApplyView.TextDelta), which is the
+// delta readLiveText reads through ToDelta, taken without the document's lock.
+func viewTextReader(view *crdt.ApplyView) textReader {
+	return func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
+		return textNodesOfDelta(view.TextDelta(&text.YText), copyAttrs)
+	}
+}
+
 // ReadUnshared is Read for a document no other goroutine reads or writes for the whole of the
 // call - its caller either holds the only reference to the document or holds the lock every
 // reader and writer of it takes. The tree is the caller's own, as Read's is (ownedValue). It
@@ -40,11 +68,7 @@ func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
 // nodes, and it returns the tree validated once, with the Validate and so the errors Read gives,
 // so its holder never validates it again.
 func ReadUnshared(frag *crdt.YXmlFragment) (ValidDocument, error) {
-	doc, err := readDocument(frag, readUnsharedText, true)
-	if err != nil {
-		return ValidDocument{}, err
-	}
-	return ValidDocument{doc: doc}, nil
+	return readValidatedDocument(frag, readUnsharedText, true)
 }
 
 // ReadInTransaction reads a live tree while the caller's Yjs transaction holds
@@ -77,19 +101,39 @@ func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 	return textNodesOfDelta(delta, copyAttrs)
 }
 
-// readDocument is what every read of a whole fragment into a tree does: Read, ReadForRendering,
-// ReadUnshared, ReadInTransaction, and a write's read of the document it starts from
-// (heldInFragment).
+// readDocument reads and validates a whole fragment for Read, ReadForRendering,
+// ReadInTransaction, ReadInView, and heldInFragment.
 func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
+	doc, err := readValidatedDocument(frag, readText, copyAttrs)
+	return doc.Node(), err
+}
+
+func readValidatedDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (ValidDocument, error) {
+	doc, err := readDocumentTree(frag, readText, copyAttrs)
+	if err != nil {
+		return ValidDocument{}, err
+	}
+	return ValidateReadDocument(doc)
+}
+
+func readDocumentTree(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
 	children, err := readChildren(frag, readText, 1, copyAttrs)
 	if err != nil {
 		return nil, err
 	}
-	doc := &Node{Type: "doc", Children: children}
-	if err := doc.Validate(); err != nil {
-		return nil, unknownBeside(doc, err)
+	return &Node{Type: "doc", Children: children}, nil
+}
+
+// ValidateReadDocument validates a fragment's tree, such as one from ReadOwnedInView.
+// It reports unknown elements alongside schema errors, as Read does.
+func ValidateReadDocument(doc *Node) (ValidDocument, error) {
+	if doc == nil || doc.Type != "doc" {
+		return ValidDocument{}, wantsDocument("ValidateReadDocument")
 	}
-	return doc, nil
+	if err := doc.Validate(); err != nil {
+		return ValidDocument{}, unknownBeside(doc, err)
+	}
+	return ValidDocument{doc: doc}, nil
 }
 
 func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs bool) ([]*Node, error) {
@@ -119,20 +163,12 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
-	n := &Node{Type: e.NodeName}
-	if attrs := e.GetAttributeValues(); len(attrs) > 0 {
-		// The map is GetAttributeValues' own; its values are the document's.
-		if copyAttrs {
-			for name, value := range attrs {
-				attrs[name] = ownedValue(value)
-			}
-		}
-		n.Attrs = treeAttrs(e.NodeName, attrs)
-	}
+	// GetAttributeValues owns its map; its values still belong to the document.
+	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, copyAttrs)}
 	// A typed block an earlier build wrote may lack an attribute added since; it reads with the
 	// attribute's default, as the browser editor reads it.
 	if typ, typed := typedBlock(e.NodeName); typed {
-		n.Attrs = withWrittenDefaults(typ, n.Attrs)
+		n.Attrs.Block = withWrittenDefaults(typ, n.Attrs.Block)
 	}
 	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs)
 	if err != nil {
@@ -142,7 +178,6 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 	return n, nil
 }
 
-// textNodesOfDelta is the text node of each insert in delta (deltaTextNode).
 func textNodesOfDelta(delta []crdt.Delta, copyAttrs bool) ([]*Node, error) {
 	var out []*Node
 	for _, d := range delta {
@@ -158,9 +193,6 @@ func textNodesOfDelta(delta []crdt.Delta, copyAttrs bool) ([]*Node, error) {
 	return out, nil
 }
 
-// deltaTextNode is the text node of insert, a text delta's insert, carrying a mark for each of
-// attributes, the formatting it is inserted under; a node without marks has nil Marks. Only a
-// string makes a text node: any other embed is outside the schema.
 func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Node, error) {
 	s, ok := insert.(string)
 	if !ok {
@@ -168,14 +200,12 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 	}
 	n := &Node{Type: "text", Text: s}
 	for name, raw := range attributes {
-		if copyAttrs {
-			raw = ownedValue(raw)
-		}
-		attrs, err := attrsFromY(raw)
+		typ := yattrToMarkName(name)
+		attrs, err := attrsFromY(typ, raw, copyAttrs)
 		if err != nil {
 			return nil, fmt.Errorf("%w: mark %q attributes: %v", ErrSchema, name, err)
 		}
-		n.Marks = append(n.Marks, Mark{Type: yattrToMarkName(name), Attrs: attrs})
+		n.Marks = append(n.Marks, Mark{Type: typ, Attrs: attrs})
 	}
 	sortMarks(n.Marks)
 	return n, nil
@@ -191,14 +221,18 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 //
 //   - A deleted item is skipped. A format sets its key in the live set, and an untyped nil value
 //     deletes the key (crdt's updateAttr); a typed nil sets it.
+//
 //   - A string starts a run when none is buffered, the run taking a snapshot of the live set (nil
 //     when it is empty). It ends the run and starts another only when a format arrived since the
 //     last string and the live set differs from the run's snapshot, comparing each value with
-//     reflect.DeepEqual, so a NaN never matches. Every string, an empty one too, clears that a
-//     format arrived. A run with no text makes no node, so an empty string never makes one.
+//     reflect.DeepEqual, so distinct mark objects holding NaN do not match. Every string, an
+//     empty one too, clears that a format arrived. A run with no text makes no node, so an empty
+//     string never makes one.
+//
 //   - An embed ends the run. A string embed is its own node, never joined to a neighbour, carrying
 //     the live set rather than a run's snapshot, and an empty node when the string is empty; any
 //     other embed is refused, as deltaTextNode refuses it.
+//
 //   - Any other content in a text (a type, Any, JSON, binary, deleted content) is ignored.
 //
 // A run's text is a string of its own, never a string item's Str, which can be a slice of a longer
@@ -210,17 +244,6 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 	var runAttrs crdt.Attributes // the buffered run's attributes; nil when it is unformatted
 	attrsDirty := false
 
-	sameAsRun := func() bool {
-		if len(current) != len(runAttrs) {
-			return false
-		}
-		for key, value := range current {
-			if runValue, ok := runAttrs[key]; !ok || !reflect.DeepEqual(value, runValue) {
-				return false
-			}
-		}
-		return true
-	}
 	flush := func() error {
 		if run.Len() == 0 {
 			return nil
@@ -244,7 +267,7 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 			switch {
 			case run.Len() == 0:
 				runAttrs = cloneYAttributes(current)
-			case attrsDirty && !sameAsRun():
+			case attrsDirty && !sameYTextRunAttrs(runAttrs, current):
 				if err := flush(); err != nil {
 					return nil, err
 				}
@@ -276,27 +299,30 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 	return out, nil
 }
 
-// treeAttrs is attrs, a live element's attributes, as the tree holds them: the value liveNulls
-// writes for a null attribute is null. It maps attrs in place.
-func treeAttrs(nodeName string, attrs map[string]any) Attrs {
-	for name, value := range liveNulls[nodeName] {
-		if attrs[name] == value {
-			attrs[name] = nil
-		}
-	}
-	return Attrs(attrs)
+// sameYTextRunAttrs matches ygo's ToDelta: format values keep their exact Go types here,
+// unlike attributes compared for equality between trees. A nil snapshot equals an empty set.
+func sameYTextRunAttrs(a, b crdt.Attributes) bool {
+	return maps.EqualFunc(a, b, reflect.DeepEqual)
 }
 
-func attrsFromY(raw any) (Attrs, error) {
+func attrsFromY(typ string, raw any, own bool) (MarkAttrs, error) {
+	attrs, ok := rawMarkAttrs(raw)
+	if !ok {
+		return MarkAttrs{}, fmt.Errorf("want object, got %T", raw)
+	}
+	return decodeMarkAttrs(typ, attrs, own), nil
+}
+
+func rawMarkAttrs(raw any) (map[string]any, bool) {
 	switch attrs := raw.(type) {
 	case nil:
-		return nil, nil
+		return nil, true
 	case map[string]any:
-		return Attrs(attrs), nil
+		return attrs, true
 	case crdt.Attributes:
-		return Attrs(attrs), nil
+		return attrs, true
 	default:
-		return nil, fmt.Errorf("want object, got %T", raw)
+		return nil, false
 	}
 }
 
@@ -324,6 +350,10 @@ func ownedValue(value any) any {
 			owned[index] = ownedValue(item)
 		}
 		return owned
+	case []byte:
+		return slices.Clone(value)
+	case []string:
+		return slices.Clone(value)
 	default:
 		return value
 	}

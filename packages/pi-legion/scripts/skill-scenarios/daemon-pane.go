@@ -1,36 +1,39 @@
 // Daemon-pane is the skill-scenario rig's one reading of the Legion daemon: what the daemon gives a
-// phase-worker pane, computed by the daemon's own functions, for worker-pane.ts and
-// daemon-standin.ts to run Oh My Pi and the stand-in daemon under, and the prompt a launch of any
-// role starts with, for a reader of that prompt. It belongs to no module:
+// phase worker's or a tree's root architect's pane, computed by the daemon's own functions, for
+// worker-pane.ts and daemon-standin.ts to run Oh My Pi and the stand-in daemon under, and the
+// prompt a launch of any role starts with, for a reader of that prompt. It belongs to no module:
 // daemon-pane.ts runs it with `go run -overlay` as a main inside a checkout's packages/daemon, the
-// one place the daemon's internal packages can be imported from, with daemon-pane-architect.go
-// beside it where that checkout's daemon declares the function that file calls.
+// one place the daemon's internal packages can be imported from.
 //
-//	phase <role>             prints the phase the role's worker runs in, the first phase
-//	                         workflow.RoleFor gives to the role, then on a second line the word of
-//	                         the handoff record that phase ends with (handoffWords), empty for a
-//	                         phase that ends with none
+//	phase <role>             prints the phase rolePhases gives the role, then on a second line
+//	                         the handoff word (handoffWords), empty for merger and architect
 //	pane                     reads a paneRequest (JSON) on stdin, writes the claim's gh bundle
 //	                         under its LEGION_GH_OWNERS_DIR, and prints its paneResponse (JSON);
-//	                         it refuses the system prompt of a tree architect (systemPromptArgument)
-//	prompt <role> <root|child>
+//	                         a tree's root architect is told the design gate steps of a deployment
+//	                         that gates no step (systemPromptArgument)
+//	prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>]
 //	                         prints the system prompt a launch of the role starts with
 //	                         (rolePrompt), byte for byte as the daemon writes its prompt file, for
-//	                         the rig's claim on the root issue of its tree or on a child under it;
-//	                         an architect's prompt ends with what the daemon tells every architect
-//	                         after its addressing (daemon.ArchitectAddressing) under the rig's
-//	                         deployment (rigRoles), which lists no model and sets no `gates.design`
-//	                         or `production_check`, as such a launch's does: the deployment's roles
-//	                         and models, then, for the root's architect, the design gate steps,
-//	                         then the production check; it fails, naming that function, in a
-//	                         checkout whose daemon lacks it (architectAddressing)
-//	prompt step <prompt_file> [<role>]
+//	                         the rig's claim on the root issue of its tree or on a child under it,
+//	                         whose repository (`owner/name`) and its default branch are the rig's
+//	                         world (rig-world.json); an owner's addressing (ownsPlan) goes on with
+//	                         the roles of the rig's deployment (rigRoles, deploymentRolesLine) where
+//	                         the checkout's daemon has the key `roles`, a root architect's then
+//	                         with the design gate steps of a deployment that sets no
+//	                         `gates.design`, and every architect's ends with the production check
+//	                         of one that sets no `production_check` (productionCheckLine) where
+//	                         the daemon has that key, as such a launch's does; with --plan-guidance,
+//	                         an owner's prompt (ownsPlan) then ends with the daemon's copy of that
+//	                         file (planGuidanceCopy), and a checkout whose daemon has no key
+//	                         plan_guidance refuses the flag
+//	prompt step <prompt_file> <repository> <default branch> [<role>]
 //	                         prints the system prompt a launch of a step of a role of the rig's
 //	                         deployment starts with (stepPrompt), the checker's or the role named.
 //	                         That role's prompt_file is the file given. The prompt is for the
-//	                         rig's claim on a child issue, byte for byte as the daemon writes its
-//	                         prompt file. Where the checkout's daemon has no key `roles`, it
-//	                         exits 1 and prints no prompt
+//	                         rig's claim on a child issue in the repository and default branch
+//	                         given, the rig's world, byte for byte as the daemon writes its prompt
+//	                         file. Where the checkout's daemon has no key `roles`, it exits 1 and
+//	                         prints no prompt
 package main
 
 import (
@@ -42,6 +45,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -51,15 +55,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-const usage = "usage: daemon-pane phase <role> | pane < request.json | prompt <role> <root|child> | prompt step <prompt_file> [checker|critic]"
+const usage = "usage: daemon-pane phase <role> | pane < request.json | prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>] | prompt step <prompt_file> <repository> <default branch> [checker|critic]"
 
 func main() {
 	args := os.Args[1:]
@@ -69,14 +73,16 @@ func main() {
 		err = printPhase(claim.Role(args[1]))
 	case len(args) == 1 && args[0] == "pane":
 		err = pane()
-	case (len(args) == 3 || len(args) == 4) && args[0] == "prompt" && args[1] == "step":
+	case (len(args) == 5 || len(args) == 6) && args[0] == "prompt" && args[1] == "step":
 		role := rigRoles[0].name
-		if len(args) == 4 {
-			role = args[3]
+		if len(args) == 6 {
+			role = args[5]
 		}
-		err = printStepPrompt(args[2], claim.Role(role))
-	case len(args) == 3 && args[0] == "prompt" && (args[2] == "root" || args[2] == "child"):
-		err = printPrompt(claim.Role(args[1]), args[2] == "root")
+		err = printStepPrompt(args[2], claim.Role(role), args[3], args[4])
+	case len(args) == 5 && args[0] == "prompt" && (args[2] == "root" || args[2] == "child"):
+		err = printPrompt(claim.Role(args[1]), args[2] == "root", args[3], args[4], "")
+	case len(args) == 7 && args[0] == "prompt" && (args[2] == "root" || args[2] == "child") && args[5] == "--plan-guidance" && args[6] != "":
+		err = printPrompt(claim.Role(args[1]), args[2] == "root", args[3], args[4], args[6])
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -95,15 +101,84 @@ var handoffWords = map[phase.Phase]string{
 	phase.Planning: "plan", phase.Implementing: "implement", phase.Testing: "test", phase.Reviewing: "review",
 }
 
-func printPhase(role claim.Role) error {
-	for _, p := range phase.All {
-		if workflow.RoleFor(p) == role {
-			fmt.Println(p)
-			fmt.Println(handoffWords[p])
-			return nil
-		}
+// rolePhases restates the supported role phases because this program runs against checkouts
+// before and after the daemon removed its role-to-phase table. Neither merging nor admitted
+// writes a handoff record.
+var rolePhases = map[claim.Role]phase.Phase{
+	claim.RolePlanner: phase.Planning, claim.RoleImplementer: phase.Implementing, claim.RoleTester: phase.Testing,
+	claim.RoleReviewer: phase.Reviewing, claim.RoleMerger: phase.Merging, claim.RoleArchitect: phase.Admitted,
+}
+
+// ownsPlan is the owner's launch rule, shared by plan guidance and the deployment roles sentence.
+// testdata/daemon-pane_test.go holds this restatement to daemon.OwnsPlan.
+func ownsPlan(c supervise.Claim) bool {
+	return c.Role == claim.RoleArchitect
+}
+
+// planGuidanceCopy is the text of the daemon's copy of a deployment's plan guidance, the file an
+// owner's prompt reads: this program's own copy of what config.WritePlanGuidance writes, which a
+// checkout before the plan guidance lacks. daemon-pane_test.go holds it to the daemon's at this
+// checkout.
+func planGuidanceCopy(project string, guidance []byte) string {
+	return "# Plan guidance of this deployment (" + project + ")\n\nLegion requires none of this guidance and refuses no plan for a step it lacks.\n\n" + string(guidance)
+}
+
+// planGuidanceMaxBytes is this program's copy of config.PlanGuidanceMaxBytes, which a checkout
+// before the bound lacks.
+const planGuidanceMaxBytes = 64 << 10
+
+// readPlanGuidance reads a deployment's plan guidance file as the daemon's boot reads it, refusing
+// a file that cannot be read, that is not a regular file, that holds more than
+// planGuidanceMaxBytes or that holds only blank lines, so the program prints no prompt that no
+// launch of the daemon is given: this program's own copy of the method
+// config.Config.ReadPlanGuidance, which a checkout before the plan guidance lacks, for a
+// configuration that writes `plan_guidance` in a path's shape. Every refusal here names the path,
+// which the daemon's refusals do only for such a path: where the file writes `plan_guidance` in no
+// path's shape, they name the key alone. daemon-pane_test.go holds it to the daemon's at this
+// checkout, for a configuration that names the file in a path's shape.
+func readPlanGuidance(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("plan guidance file %s could not be read: %w", path, err)
 	}
-	return fmt.Errorf("%q works no phase", role)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("plan guidance file %s could not be read: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("plan_guidance names %s, which is not a regular file", path)
+	}
+	contents, err := io.ReadAll(io.LimitReader(f, planGuidanceMaxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("plan guidance file %s could not be read: %w", path, err)
+	}
+	if len(contents) > planGuidanceMaxBytes {
+		return nil, fmt.Errorf("plan_guidance names %s, which holds more than %d bytes, the most an owner's prompt takes of it", path, planGuidanceMaxBytes)
+	}
+	if strings.TrimSpace(string(contents)) == "" {
+		return nil, fmt.Errorf("plan guidance file %s is empty", path)
+	}
+	return contents, nil
+}
+
+// daemonHasKey is whether this checkout's daemon has the top-level key name: an entry of its key
+// table (config.ConfigReference) named so. A nested key of that name, such as a hook's `roles`,
+// stands under an entry's Nested and does not count. The program asks it for `roles`, the key a
+// deployment defines roles of its own with, and for `plan_guidance`, without which no launch of
+// that daemon carries a plan guidance.
+func daemonHasKey(name string) bool {
+	return slices.ContainsFunc(config.ConfigReference(), func(key config.ConfigKey) bool { return key.Name == name })
+}
+
+func printPhase(role claim.Role) error {
+	p, ok := rolePhases[role]
+	if !ok {
+		return fmt.Errorf("%q works no phase", role)
+	}
+	fmt.Println(p)
+	fmt.Println(handoffWords[p])
+	return nil
 }
 
 // rigProject, rigRoot and rigChild are the claim `prompt` composes for: the rig's project, the
@@ -115,9 +190,10 @@ const (
 )
 
 // rigRole is a role of the rig's deployment, as a deployment's settings define one
-// (`roles.<name>`): its name and the type of its steps. It is this program's own type rather than
-// the daemon's config.Role, which an older checkout of the daemon module lacks.
-type rigRole struct{ name, typ string }
+// (`roles.<name>`): its name, the type of its steps, and its model, "" where the settings name
+// none. It is this program's own type rather than the daemon's config.Role, which an older
+// checkout of the daemon module lacks.
+type rigRole struct{ name, typ, model string }
 
 // rigRoles is the rig's deployment: a checker, whose steps are of the type testing and who works
 // as the implement App (`github_app: implement`), then a critic, of the type review, who works as
@@ -125,26 +201,71 @@ type rigRole struct{ name, typ string }
 // names a role's App: every claim of the rig is told the one owner of the rig's project.
 var rigRoles = []rigRole{{name: "checker", typ: "testing"}, {name: "critic", typ: "review"}}
 
-// printPrompt prints the system prompt a launch of role starts with (rolePrompt), for the rig's
-// claim on the root issue of its tree (root) or on a child issue under it, and nothing else: no
-// newline is added, so the output is the text of the claim's prompt file.
-func printPrompt(role claim.Role, root bool) error {
+// rigClaim is the claim `prompt` composes for: the rig's claim on the root issue of its tree
+// (root) or on a child issue under that root.
+func rigClaim(role claim.Role, root bool) (supervise.Claim, error) {
 	issue := rigChild
 	if root {
 		issue = rigRoot
 	}
 	token, err := claim.NewToken(rigProject, issue, role)
 	if err != nil {
+		return supervise.Claim{}, err
+	}
+	return supervise.Claim{Token: token, Project: rigProject, Tree: rigRoot, Issue: issue, Role: role, Generation: 1}, nil
+}
+
+// guidedPrompt is the system prompt a launch of c starts with (rolePrompt, for repository and its
+// default branch, in a deployment that leaves `gates.design` unset), with the deployment's plan
+// guidance where guidance is not nil and c's launch is an owner's (ownsPlan): a blank line and the
+// daemon's copy of the file, its trailing newlines dropped, as runtime.ComposePrompt joins a part
+// after the addressing. Any other role's prompt is the prompt without it, byte for byte.
+func guidedPrompt(stateDir string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, guidance []byte) (string, error) {
+	prompt, err := rolePrompt(stateDir, rigProject, c, repository, defaultBranch, config.Gates{})
+	if err != nil {
+		return "", err
+	}
+	if guidance != nil && ownsPlan(c) {
+		prompt += "\n\n" + strings.TrimRight(planGuidanceCopy(rigProject, guidance), "\n")
+	}
+	return prompt, nil
+}
+
+// printPrompt prints the system prompt a launch of role starts with (guidedPrompt), for the rig's
+// claim on the root issue of its tree (root) or on a child issue under it, in repo (`owner/name`)
+// whose default branch is defaultBranch, and nothing else: no newline is added, so the output is
+// the text of the claim's prompt file. Its addressing goes on as promptAddressing says, and a
+// guidanceFile that is not "" is the deployment's plan guidance, which an owner's prompt then ends
+// with. It is refused, before the file is read, by a checkout whose daemon has no key
+// plan_guidance, since no launch of that daemon carries one.
+func printPrompt(role claim.Role, root bool, repo, defaultBranch, guidanceFile string) error {
+	var guidance []byte
+	if guidanceFile != "" {
+		if !daemonHasKey("plan_guidance") {
+			return errors.New("this checkout's daemon has no key plan_guidance, so no launch of it carries a plan guidance")
+		}
+		var err error
+		if guidance, err = readPlanGuidance(guidanceFile); err != nil {
+			return err
+		}
+	}
+	c, err := rigClaim(role, root)
+	if err != nil {
 		return err
+	}
+	repository, err := ghrepo.Parse("the rig's repository", repo)
+	if err != nil {
+		return err
+	}
+	if defaultBranch == "" {
+		return errors.New("no default branch: the rig's world (rig-world.json) gives one")
 	}
 	stateDir, err := os.MkdirTemp("", "daemon-pane-prompt-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(stateDir)
-	prompt, err := rolePrompt(stateDir, rigProject, supervise.Claim{
-		Token: token, Project: rigProject, Tree: rigRoot, Issue: issue, Role: role, Generation: 1,
-	})
+	prompt, err := guidedPrompt(stateDir, c, repository, defaultBranch, guidance)
 	if err != nil {
 		return err
 	}
@@ -154,10 +275,11 @@ func printPrompt(role claim.Role, root bool) error {
 
 // printStepPrompt prints the system prompt a launch of a step of role, a role of the rig's
 // deployment, starts with (stepPrompt), whose prompt_file is promptFile, for the rig's claim on a
-// child issue, and nothing else, as printPrompt prints a role's. A checkout whose daemon has no key
-// `roles` starts no role of a deployment, so the mode refuses there and prints no prompt.
-func printStepPrompt(promptFile string, role claim.Role) error {
-	if !definesRoles() {
+// child issue in repo (`owner/name`) whose default branch is defaultBranch, and nothing else, as
+// printPrompt prints a role's. A checkout whose daemon has no key `roles` starts no role of a
+// deployment, so the mode refuses there and prints no prompt.
+func printStepPrompt(promptFile string, role claim.Role, repo, defaultBranch string) error {
+	if !daemonHasKey("roles") {
 		return errors.New("this checkout's daemon has no key roles, so no launch of it starts a role of a deployment")
 	}
 	names := make([]string, len(rigRoles))
@@ -171,18 +293,23 @@ func printStepPrompt(promptFile string, role claim.Role) error {
 	if err != nil {
 		return err
 	}
-	token, err := claim.NewToken(rigProject, rigChild, role)
+	c, err := rigClaim(role, false)
 	if err != nil {
 		return err
+	}
+	repository, err := ghrepo.Parse("the rig's repository", repo)
+	if err != nil {
+		return err
+	}
+	if defaultBranch == "" {
+		return errors.New("no default branch: the rig's world (rig-world.json) gives one")
 	}
 	stateDir, err := os.MkdirTemp("", "daemon-pane-prompt-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(stateDir)
-	prompt, err := stepPrompt(stateDir, rigProject, supervise.Claim{
-		Token: token, Project: rigProject, Tree: rigRoot, Issue: rigChild, Role: role, Generation: 1,
-	}, file)
+	prompt, err := stepPrompt(stateDir, rigProject, c, file, repository, defaultBranch)
 	if err != nil {
 		return err
 	}
@@ -190,23 +317,71 @@ func printStepPrompt(promptFile string, role claim.Role) error {
 	return err
 }
 
-// definesRoles says whether this checkout's daemon has the top-level key `roles`, the key a
-// deployment defines roles of its own with: an entry of its key table (config.ConfigReference)
-// named so. A nested key of that name, such as a hook's `roles`, stands under an entry's Nested
-// and does not count.
-func definesRoles() bool {
-	for _, key := range config.ConfigReference() {
-		if key.Name == "roles" {
-			return true
+// legionStepRoles are Legion's own five roles of a step, each with the type of its step, in the
+// order the daemon's sentence of the deployment's roles lists them (deploymentRolesLine).
+var legionStepRoles = []rigRole{
+	{name: "planner", typ: "planning"}, {name: "implementer", typ: "implementation"}, {name: "tester", typ: "testing"},
+	{name: "reviewer", typ: "review"}, {name: "acceptance", typ: "review"},
+}
+
+// deploymentRolesLine is the sentence every architect is told after its addressing, the roles a
+// step of its plan may name: Legion's five (legionStepRoles), then each of roles in its order,
+// `<name> (<type>)`, with ` with the model <model>` where the role names one. It restates the
+// daemon's daemon.DeploymentRolesFragment, since one program runs against each label's checkout of
+// the daemon module, and an older one lacks that function and config.Role. It is that function's
+// sentence at the commit this file is part of, which daemon-pane_test.go holds it equal to. A
+// checkout whose daemon tells another is composed with that checkout's own copy of this program.
+func deploymentRolesLine(roles []rigRole) string {
+	entries := make([]string, 0, len(legionStepRoles)+len(roles))
+	for _, role := range slices.Concat(legionStepRoles, roles) {
+		entry := fmt.Sprintf("%s (%s)", role.name, role.typ)
+		if role.model != "" {
+			entry += " with the model " + role.model
 		}
+		entries = append(entries, entry)
 	}
-	return false
+	return "The roles of this deployment, each with the type of its step: " + strings.Join(entries, ", ") + "."
 }
 
 // rigProductionCheck is the production check of the rig's deployment, which sets no
 // `production_check`: the tester, the role config's readProject gives a project that names no
 // such key. daemon-pane_test.go holds it to the key table's default.
 const rigProductionCheck = claim.RoleTester
+
+// checksProduction says whether this checkout's daemon has the project key `production_check`: a
+// nested key of its key table's entry `projects` (config.ConfigReference), where daemonHasKey reads
+// `roles`. Where it has the key, every architect is told the production check last in its
+// addressing (productionCheckLine). The key table holds no sign of that sentence itself, so a
+// checkout whose daemon has the key but tells no such sentence yet is composed here with the
+// sentence all the same.
+func checksProduction() bool {
+	for _, key := range config.ConfigReference() {
+		if key.Name != "projects" {
+			continue
+		}
+		for _, nested := range key.Nested {
+			if nested.Path == "projects.<KEY>" && nested.Name == "production_check" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// productionCheckLine is the sentence every architect is told last in its addressing, after the
+// roles of its deployment and, for the architect of a tree's root, after the design gate steps:
+// the project's `production_check` (check), the role that works the production check a merge
+// opens, or `off` for the empty role. It restates the daemon's daemon.ProductionCheckFragment,
+// since one program runs against each label's checkout of the daemon module, and an older one
+// lacks that function. It is that function's sentence at the commit this file is part of, which
+// daemon-pane_test.go holds it equal to.
+func productionCheckLine(check claim.Role) string {
+	word := string(check)
+	if word == "" {
+		word = "off"
+	}
+	return "Production check: " + word + "."
+}
 
 // stepPromptPaths is the prompt of a step of a role of the deployment, as the paths of its parts:
 // the headless part every phase worker is told, as prompts.New(stateDir) snapshots it, then
@@ -239,10 +414,10 @@ type paneRequest struct {
 	// BootTokenFile is the rig's boot token file, the one its stand-in daemon checks.
 	BootTokenFile string `json:"bootTokenFile"`
 	// GHToken is the GitHub token the rig stands in for the claim's App token: it is rendered
-	// into the claim's gh bundle (runtime.GHConfigDir), the one directory of rigOwner, which the
-	// pane's GH_CONFIG_DIR names, as the daemon's tmux runtime writes it at spawn; the pane's
-	// LEGION_GH_PATH is realGH's: GHPath when the rig names one, else the first gh on Path,
-	// refused when that is a script, as the daemon resolves it at boot. "" is a daemon
+	// into the claim's gh bundle (runtime.GHConfigDir), the one directory of the repository's
+	// owner, which the pane's GH_CONFIG_DIR names, as the daemon's tmux runtime writes it at spawn;
+	// the pane's LEGION_GH_PATH is realGH's: GHPath when the rig names one, else the first gh on
+	// Path, refused when that is a script, as the daemon resolves it at boot. "" is a daemon
 	// with no GitHub credential: no files, and no gh variable on the pane.
 	GHToken string `json:"ghToken"`
 	// Path is the PATH the daemon would start under; the pane's PATH is it behind the pane's
@@ -256,6 +431,12 @@ type paneRequest struct {
 	// module embeds and written to the claim's prompt file under StateDir, as a pane's launch
 	// writes it (runtime.WriteSystemPrompt).
 	SystemPrompt bool `json:"systemPrompt"`
+	// Repository and DefaultBranch are the issue's repository (`owner/name`) and its default
+	// branch, rig-world.json's, the one source the stand-in's GitHub world reads too: the pane's
+	// addressing names them, and the gh bundle's one directory is the repository's owner. That
+	// branch is not `main`, since the skills tell a worker never to assume one.
+	Repository    string `json:"repository"`
+	DefaultBranch string `json:"defaultBranch"`
 }
 
 type paneResponse struct {
@@ -278,6 +459,14 @@ func pane() error {
 	if err != nil {
 		return err
 	}
+	repository, err := ghrepo.Parse("the rig's repository", req.Repository)
+	if err != nil {
+		return err
+	}
+	if req.DefaultBranch == "" {
+		return errors.New("the request names no defaultBranch: the rig's world (rig-world.json) gives one")
+	}
+	owner := repository.Owner()
 	ghRoot, gh := "", ""
 	if req.GHToken != "" {
 		// ghconfig's one writer of a role's gh bundle, so the rig's directory is the daemon's layout;
@@ -286,7 +475,7 @@ func pane() error {
 		// alone, where a daemon serving more holds a `<owner>/<repo>` directory beside it per sibling
 		// repository.
 		ghRoot = runtime.GHConfigDir(req.StateDir, token)
-		bundle := ghconfig.Bundle{Default: rigOwner, Dirs: map[string]ghconfig.Rendered{rigOwner: ghconfig.Render(req.GHToken, "", time.Time{})}}
+		bundle := ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: ghconfig.Render(req.GHToken, "", time.Time{})}}
 		if _, err := ghconfig.WriteBundle(ghRoot, bundle); err != nil {
 			return fmt.Errorf("write the claim's gh files: %w", err)
 		}
@@ -297,7 +486,7 @@ func pane() error {
 	spec := runtime.SpawnSpec{Claim: token, Project: req.Project, Tree: req.Issue, Issue: req.Issue, Role: role, Generation: 1}
 	variables, err := tmux.PaneVariables(spec, tmux.PaneInputs{
 		StateDir: req.StateDir, Workspace: req.Workspace, DaemonURL: req.DaemonURL, EnvoyURL: req.EnvoyURL,
-		NATSURLs: req.NATSURLs, GHOwnersDir: ghRoot, GHDefault: rigOwner, GH: gh,
+		NATSURLs: req.NATSURLs, GHOwnersDir: ghRoot, GHDefault: owner, GH: gh,
 	}, []runtime.SecretFile{{Variable: "LEGION_BOOT_TOKEN", Path: req.BootTokenFile}})
 	if err != nil {
 		return err
@@ -308,26 +497,12 @@ func pane() error {
 		res.Env[name] = value
 	}
 	if req.SystemPrompt {
-		if res.SystemPromptArgument, err = systemPromptArgument(req, token); err != nil {
+		if res.SystemPromptArgument, err = systemPromptArgument(req, token, repository); err != nil {
 			return err
 		}
 	}
 	return json.NewEncoder(os.Stdout).Encode(res)
 }
-
-// rigOwner is the one GitHub owner of the rig's project, the owner of rigRepository, a placeholder
-// whose directory of the gh bundle holds the rig's token.
-const rigOwner = "example"
-
-// rigRepository and rigDefaultBranch are the repository and default branch a rig worker's
-// addressing names, as a real pane's does for its issue. They are the tester-proof world's, which
-// rig.sh names again: rigRepository must equal rig.sh's `worker_repo`, and rigDefaultBranch
-// rig.sh's `worker_default_branch`. The branch is not `main`, since the skills tell a worker never
-// to assume one.
-const (
-	rigRepository    = rigOwner + "/widgets"
-	rigDefaultBranch = "trunk"
-)
 
 // realGH is the real gh the pane is told as LEGION_GH_PATH: named, the gh the rig names (its
 // stand-in, as an operator's LEGION_GH_PATH is taken as given), else the daemon's resolution at
@@ -372,66 +547,81 @@ func firstBytes(path string, n int) ([]byte, error) {
 	return head[:read], nil
 }
 
-// architectAddressing is what the architect of c is told after the sentence every launch is told,
-// as the daemon composes it for the rig's deployment (daemon.ArchitectAddressing, through
-// daemon-pane-architect.go, which sets it). It lives in a file of its own because a checkout of the
-// daemon module older than that function does not declare it, and a call to it would keep this
-// program from building there in every mode: daemon-pane.ts builds that file in only where the
-// checkout's daemon declares the function. It is nil in a build without it, and joinedPrompt then
-// refuses an architect rather than compose a prompt that lacks what its daemon tells one.
-var architectAddressing func(c supervise.Claim) string
-
-// rolePrompt is the system prompt a launch of c starts with, composed as the daemon composes it
-// (specs.SpawnSpec): the role prompts snapshotted under stateDir, then the role's parts and its
-// addressing joined as joinedPrompt joins them. It is the prompt of a deployment with no
-// instructions file and no experiment, whose roles run on Oh My Pi, a backend whose launch is told
-// no prompt part of its own.
-func rolePrompt(stateDir, project string, c supervise.Claim) (string, error) {
+// rolePromptInputs is what a launch of c composes its prompt from: the paths of the role's prompt
+// files, snapshotted under stateDir, and its addressing (promptAddressing). They are the prompt of
+// a deployment with no instructions file and no experiment, whose roles run on Oh My Pi, a
+// backend whose launch is told no prompt part of its own.
+func rolePromptInputs(stateDir, project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, gates config.Gates) (paths []string, addressing string, err error) {
 	composer, err := prompts.New(stateDir)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	parts, err := composer.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 	if err != nil {
+		return nil, "", err
+	}
+	addressing, err = promptAddressing(project, c, repository, defaultBranch, gates)
+	if err != nil {
+		return nil, "", err
+	}
+	return parts.RolePromptPaths, addressing, nil
+}
+
+// rolePrompt is the system prompt a launch of c starts with: the paths and the addressing that
+// rolePromptInputs gives, joined by joinedPrompt.
+func rolePrompt(stateDir, project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, gates config.Gates) (string, error) {
+	paths, addressing, err := rolePromptInputs(stateDir, project, c, repository, defaultBranch, gates)
+	if err != nil {
 		return "", err
 	}
-	return joinedPrompt(parts.RolePromptPaths, project, c)
+	return joinedPrompt(paths, addressing)
 }
 
 // stepPrompt is the system prompt a launch of a step of c's role, a role of the deployment whose
 // prompt_file is promptFile, starts with, composed as the daemon composes it: the role prompts
-// snapshotted under stateDir, then the step's parts (stepPromptPaths) and its addressing joined as
-// joinedPrompt joins them, for the same deployment as rolePrompt's.
-func stepPrompt(stateDir, project string, c supervise.Claim, promptFile string) (string, error) {
+// snapshotted under stateDir, then the step's parts (stepPromptPaths) and its addressing for
+// repository and its default branch joined as joinedPrompt joins them, for the same deployment as
+// printPrompt's, which leaves `gates.design` unset.
+func stepPrompt(stateDir, project string, c supervise.Claim, promptFile string, repository ghrepo.Repository, defaultBranch string) (string, error) {
 	composer, err := prompts.New(stateDir)
 	if err != nil {
 		return "", err
 	}
-	return joinedPrompt(stepPromptPaths(stateDir, composer, promptFile), project, c)
+	addressing, err := promptAddressing(project, c, repository, defaultBranch, config.Gates{})
+	if err != nil {
+		return "", err
+	}
+	return joinedPrompt(stepPromptPaths(stateDir, composer, promptFile), addressing)
+}
+
+// promptAddressing is c's addressing for repository and its default branch. An owner's addressing
+// (ownsPlan) goes on with the roles of the rig's deployment (deploymentRolesLine) where the
+// checkout's daemon has the key `roles`, that of the architect of a tree's root then with the
+// design gate steps gates gives (config.Gates.Steps), and every architect's ends with the
+// production check of the rig's deployment (productionCheckLine, rigProductionCheck) where the
+// daemon has the key `production_check`, as workerSpawnSpec appends them.
+func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, gates config.Gates) (string, error) {
+	addressing, err := daemon.AddressingFragment(project, c, repository, defaultBranch, []string{repository.Owner()})
+	if err != nil {
+		return "", err
+	}
+	if ownsPlan(c) && daemonHasKey("roles") {
+		addressing += " " + deploymentRolesLine(rigRoles)
+	}
+	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+		addressing += " " + daemon.DesignGateFragment(gates.Steps())
+	}
+	if c.Role == claim.RoleArchitect && checksProduction() {
+		addressing += " " + productionCheckLine(rigProductionCheck)
+	}
+	return addressing, nil
 }
 
 // joinedPrompt is the text of the files at paths concatenated, with the newlines that end them
-// dropped, a blank line, then c's addressing for the rig's repository, which for an architect ends
-// with what the daemon tells every architect after it (architectAddressing), as workerSpawnSpec
-// appends it. The join is this program's own copy of the daemon's (runtime.ComposePrompt), since
-// the rig runs it against each label's checkout of the daemon module, an older one among them,
-// which lacks it.
-func joinedPrompt(paths []string, project string, c supervise.Claim) (string, error) {
-	repository, err := ghrepo.Parse("the rig's repository", rigRepository)
-	if err != nil {
-		return "", err
-	}
-	addressing, err := daemon.AddressingFragment(project, c, repository, rigDefaultBranch, []string{rigOwner})
-	if err != nil {
-		return "", err
-	}
-	if c.Role == claim.RoleArchitect {
-		if architectAddressing == nil {
-			return "", errors.New("this checkout has no daemon.ArchitectAddressing, so the rig cannot compose an architect's prompt; " +
-				"run the rig from a checkout that carries it")
-		}
-		addressing += architectAddressing(c)
-	}
+// dropped, a blank line, then addressing. The join is this program's own copy of the daemon's
+// (runtime.ComposePrompt), since the rig runs it against each label's checkout of the daemon
+// module, an older one among them, which lacks it.
+func joinedPrompt(paths []string, addressing string) (string, error) {
 	var body strings.Builder
 	for _, path := range paths {
 		text, err := os.ReadFile(path)
@@ -445,18 +635,15 @@ func joinedPrompt(paths []string, project string, c supervise.Claim) (string, er
 
 // systemPromptArgument writes the pane's system prompt (rolePrompt; the pane's tree is its issue)
 // to the claim's prompt file, as a pane's launch does, and answers the argument that names that
-// file. It refuses a tree architect: a pane runs against the rig's stand-in daemon, which serves a
-// phase worker's routes alone and none of the tree architect's, its design gate's among them. The
-// write is this program's own copy of the daemon's (runtime.WriteSystemPrompt), since the rig runs
-// it against each label's checkout of the daemon module, an older one among them, which lacks it.
-func systemPromptArgument(req paneRequest, token claim.Token) (string, error) {
-	role := claim.Role(req.Role)
-	if claim.IsTreeArchitect(role, req.Issue, req.Issue) {
-		return "", errors.New("a tree architect is also told its design gate policy, which the rig does not stand in for")
-	}
+// file. A tree's root architect is told the design gate steps of a deployment that gates no step
+// (`gates.design: off`, "Design gate steps: none."), since the rig's stand-in daemon serves its
+// acceptance and move back and no design gate. The write is this program's own copy of the
+// daemon's (runtime.WriteSystemPrompt), since the rig runs it against each label's checkout of the
+// daemon module, an older one among them, which lacks it.
+func systemPromptArgument(req paneRequest, token claim.Token, repository ghrepo.Repository) (string, error) {
 	prompt, err := rolePrompt(req.StateDir, req.Project, supervise.Claim{
-		Token: token, Project: req.Project, Tree: req.Issue, Issue: req.Issue, Role: role, Generation: 1,
-	})
+		Token: token, Project: req.Project, Tree: req.Issue, Issue: req.Issue, Role: claim.Role(req.Role), Generation: 1,
+	}, repository, req.DefaultBranch, config.Gates{Design: []record.DesignStep{}})
 	if err != nil {
 		return "", err
 	}

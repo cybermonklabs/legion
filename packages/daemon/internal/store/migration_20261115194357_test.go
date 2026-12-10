@@ -58,8 +58,8 @@ func TestTheProjectPauseRecordsWith20261115194357(t *testing.T) {
 	}
 	t.Logf("after the migration every resume's clock starts at its wake")
 
-	// An insert that names no clock_at, as a daemon of the earlier release wrote one, still writes
-	// a row, with the clock at the wake.
+	// A daemon of the earlier release names clock_at nowhere: its insert still writes a row, with
+	// the clock at the wake.
 	var clock time.Time
 	if err := store.Pool().QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at)
 		values (0, 'legion', 'LEGION-210', 'tester', 'legion-legion-legion-210-tester', 'checks', $1) returning clock_at`, at).Scan(&clock); err != nil {

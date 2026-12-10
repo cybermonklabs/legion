@@ -63,12 +63,13 @@ type ownerDoesStepLive struct {
 }
 
 // TestOwnerDoesStepLive drives the proof's checks against one booted daemon and one Dispatch, over
-// three issues of one project: the first walks its owner's plan `implementer:owner` to merging, the
-// third is given `implementer`, whose step is a fresh implementer's, and the second walks `tester`
-// to done with no merge. Each control runs a check's own assertion over an issue it must fail on,
-// prints `control: FAIL <check> over <KEY>` with what the assertion said, and fails the run unless
-// the assertion failed for the reason it names.
+// three issues of one project: the first walks its owner's plan `implementer:owner` to merging,
+// with its retro beside the merge, the third is given `implementer`, whose step is a fresh
+// implementer's, and the second walks `tester` to done with no merge. Each control runs a check's
+// own assertion over an issue it must fail on, prints `control: FAIL <check> over <KEY>` with what
+// the assertion said, and fails the run unless the assertion failed for the reason it names.
 func TestOwnerDoesStepLive(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
 	l := &ownerDoesStepLive{newOwnerStepsLive(t, "scripts/e2e/owner-does-step.sh", 3)}
 	owned, alone, fresh := l.issues[0].key, l.issues[1].key, l.issues[2].key
 	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s, %s and %s; daemon at dispatch_url %s",
@@ -113,9 +114,10 @@ func (l *ownerDoesStepLive) launched() int {
 
 // ownerStep is owner-step: the first issue's owner gives `implementer:owner`, and is told step 1 as
 // one notice owner-step, with no claim of the issue launched for it (ownerTold); its report of step
-// 1 with `complete_step`, the pull request open on the issue's branch, moves the issue to the retro,
-// which is the owner's and is told the same way; its report of the retro with a rating moves the
-// issue to merging, and the merger is launched.
+// 1 with `complete_step`, the pull request open on the issue's branch, moves the issue to merging,
+// with the retro beside the merge (lastStepInto), and the merger is launched; the retro is the
+// owner's and is told the same way, with no other claim of the issue launched for it; its report of
+// the retro with a rating leaves the issue in merging, on its merge.
 func (l *ownerDoesStepLive) ownerStep() {
 	t := l.t
 	t.Helper()
@@ -130,19 +132,23 @@ func (l *ownerDoesStepLive) ownerStep() {
 	l.github.open("legion/"+l.key, l.number)
 	owner := l.worker(claim.RoleArchitect)
 	id, version := l.writeHandoff(owner.session, "implement")
-	since = l.launched()
 	status, body := l.ownerReports(1, api.CompleteStepRequest{Summary: "implemented", Commit: stepRecordsHead, HandoffID: id, HandoffVersion: version})
 	if status != http.StatusOK {
 		t.Fatalf("the owner's complete_step of step 1 of %s = %d %s, want 200", l.key, status, body)
 	}
-	l.waitPhase(phase.Retro)
-	l.note("GitHub lists pull request #%d open on legion/%s; the owner's complete_step of step 1 (commit %s, its implement handoff version %d under its session %s): %d %s; %s stands in retro",
-		l.number, l.key, stepRecordsHead[:12], version, owner.session, status, strings.TrimSpace(body), l.key)
+	into := l.lastStepInto()
+	l.waitPhase(into)
+	if into == phase.Merging {
+		l.awaitLaunch(l.token(claim.RoleMerger))
+	}
+	since = l.launched()
+	l.note("GitHub lists pull request #%d open on legion/%s; the owner's complete_step of step 1 (commit %s, its implement handoff version %d under its session %s): %d %s; %s stands in %s",
+		l.number, l.key, stepRecordsHead[:12], version, owner.session, status, strings.TrimSpace(body), l.key, into)
 
 	if told, err = l.ownerTold(since, 2, "", phase.Retro, "retro", 0); err != nil {
 		t.Fatal(err)
 	}
-	l.note("the owner was told a second owner-step (role none, phase %s), and no claim of %s was launched; its task: %q", told.Phase, l.key, told.Reason)
+	l.note("the owner was told a second owner-step (role none, phase %s), and no claim of %s was launched for it; its task: %q", told.Phase, l.key, told.Reason)
 	status, body = l.rateRetro()
 	if status != http.StatusOK {
 		t.Fatalf("the owner's complete_step of the retro of %s = %d %s, want 200", l.key, status, body)

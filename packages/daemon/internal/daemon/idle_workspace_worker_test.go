@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -16,43 +17,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRig(t)
-	ctx := context.Background()
-	worker := rig.implementerOfAnotherAgent(t, claim.Agent(claim.RoleTester), supervise.StateIdle, "").Claim().Token
-	notices := &outboxPublisher{}
-	rig.runner.notices = notices
-	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
-	marked, err := rig.st.ReleaseIdleIssue(ctx, "legion", rig.issue.Key, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		view.Phase, view.StepRole = phase.Step, claim.RoleImplementer
-		view.Phases = map[claim.Role]pods.IdlePhase{claim.RoleImplementer: {Claim: worker, StepTask: "keyed-task"}}
-		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
-			{Token: rig.token, Role: claim.RoleImplementer},
-			{Token: worker, Role: claim.RoleImplementer},
-		}}, time.Now().UTC())
-	})
-	if err != nil || !marked {
-		t.Fatalf("mark the two-claim release = %t, %v", marked, err)
-	}
-	rig.drain(t)
-	if got := roleMessages(notices, string(worker)); len(got) != 1 {
-		t.Fatalf("workspace decline delivered %d messages to step worker %s, want one; all topics: %v", len(got), worker, notices.topics())
-	}
-	if got := roleMessages(notices, string(rig.token)); len(got) != 0 {
-		t.Fatalf("workspace decline reached older role claim %s: %v", rig.token, got)
-	}
-}
-
+// A workspace check reads through the claim that works the issue's open step, where that claim is
+// live (checkClaim, the claim of the open run the step's role works: pods.IdleView.Runs), and
+// through the first live role's own claim otherwise. Here the tester's open run is the agent of key
+// a's, `…-implementer`, on the tester's step, beside the tester's own claim, `…-tester`, which works
+// no step. The check names the claim's role, and names the claim itself only where it is not that
+// role's own token
+// (record.IssueWorkspaceCheck.Claim): key a's claim holding the implementer's role is that role's
+// own token and is named by its role alone, and key a's claim holding the tester's role is named
+// beside it, where the tester's role alone would reach the tester's own claim. Where key a's claim
+// is not live, the check falls back to the architect's own claim, the first live role's.
 func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
-	older := mustClaimToken(t, issue, claim.RoleImplementer)
-	worker := mustClaimToken(t, issue, claim.RoleTester)
-	first := mustClaimToken(t, issue, claim.RoleArchitect)
+	keyed := mustClaimToken(t, issue, claim.RoleImplementer)
 	view := pods.IdleView{Project: "legion", Issue: issue, Tree: issue, Generation: 1,
-		Phase: phase.Step, StepRole: claim.RoleImplementer,
-		Phases: map[claim.Role]pods.IdlePhase{claim.RoleImplementer: {Claim: worker, StepTask: "keyed-task"}}}
+		StepStanding: pods.StepStanding{Phase: phase.Testing},
+		Runs:         map[claim.Role]claim.Token{claim.RoleTester: keyed}}
 	view.Root.Generation = 1
 	for _, writer := range []struct {
 		name  string
@@ -63,75 +44,98 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 	} {
 		for _, test := range []struct {
 			name string
+			// role is the role key a's claim holds, "" where it is not live.
 			role claim.Role
-		}{{"worker-live", claim.RoleImplementer}, {"worker-live-at-another-role", claim.RoleTester}, {"worker-not-live", ""}} {
+			// wantRole and wantNamed are the check's role and the claim it names, and want the claim
+			// those read back as (record.ClaimOrOwn).
+			wantRole  claim.Role
+			wantNamed claim.Token
+			want      claim.Token
+		}{
+			{"worker-live", claim.RoleImplementer, claim.RoleImplementer, "", keyed},
+			{"worker-live-at-the-steps-role", claim.RoleTester, claim.RoleTester, keyed, keyed},
+			{"worker-not-live", "", claim.RoleArchitect, "", mustClaimToken(t, issue, claim.RoleArchitect)},
+		} {
 			t.Run(writer.name+"/"+test.name, func(t *testing.T) {
-				live := []store.ReleasedClaim{{Token: first, Role: claim.RoleArchitect}, {Token: older, Role: claim.RoleImplementer}}
-				want := first
+				t.Parallel()
+				view := view
+				view.Claims = []pods.IdleClaim{
+					{Token: mustClaimToken(t, issue, claim.RoleArchitect), Role: claim.RoleArchitect, State: supervise.StateIdle},
+					{Token: mustClaimToken(t, issue, claim.RoleTester), Role: claim.RoleTester, State: supervise.StateIdle},
+				}
 				if test.role != "" {
-					live = append(live, store.ReleasedClaim{Token: worker, Role: test.role})
-					want = worker
+					view.Claims = append(view.Claims, pods.IdleClaim{Token: keyed, Role: test.role, State: supervise.StateIdle})
+				}
+				var live []store.ReleasedClaim
+				for _, c := range view.Claims {
+					live = append(live, store.ReleasedClaim{Token: c.Token, Role: c.Role})
 				}
 				mark, err := writer.write(view, workflow.IdleDecision{Claims: live}, time.Now().UTC())
 				if err != nil || len(mark.Rows) == 0 {
 					t.Fatalf("workspace rows = %+v, %v", mark, err)
 				}
-				var check struct {
-					Claim claim.Token `json:"claim"`
-				}
+				var check record.IssueWorkspaceCheck
 				if err := json.Unmarshal(mark.Rows[0].Payload, &check); err != nil {
 					t.Fatal(err)
 				}
-				if check.Claim != want {
-					t.Fatalf("workspace check reaches %s, want %s", check.Claim, want)
+				if check.Role != test.wantRole || check.Claim != test.wantNamed {
+					t.Fatalf("workspace check names the role %s and the claim %q, want %s and %q", check.Role, check.Claim, test.wantRole, test.wantNamed)
+				}
+				if got, err := record.ClaimOrOwn("legion", issue, check.Role, check.Claim); err != nil || got != test.want {
+					t.Fatalf("workspace check reads through %s (%v), want %s", got, err, test.want)
 				}
 			})
 		}
 	}
 }
 
-func TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole(t *testing.T) {
+// A declined workspace check tells the claim the check read through that the release waits for
+// its push (roleDecline): here the implementer's open run is the agent of key a's, `…-tester`,
+// live on the implementer's step, beside the implementer's own claim, which works no step. The
+// release's check names key a's claim (checkClaim), so its read and its decline's message go to
+// key a's claim, and the implementer's own claim is told nothing.
+func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
 	worker := mustClaimToken(t, rig.issue.Key, claim.RoleTester)
-	work := runtime.WorkspaceWork{Head: "unchanged-head", Count: 1}
-	at := time.Now().UTC()
-	for index, test := range []struct {
-		token claim.Token
-		want  bool
-	}{
-		{rig.token, true},
-		{worker, true},
-		{worker, false},
-	} {
-		decline, _, _, err := rig.runner.declineFor(ctx, rig.issue.Key, record.IssueWorkspaceCheck{Role: claim.RoleImplementer}, test.token,
-			at.Add(time.Duration(index)*time.Minute), work, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		told, err := rig.st.DeclineLeftPodClose(ctx, "legion", rig.issue.Key, decline)
-		if err != nil || told != test.want {
-			t.Fatalf("decline %d through %s told = %t, %v; want %t", index, test.token, told, err, test.want)
-		}
-	}
-	rows, err := rig.pool.Query(ctx, `select payload->>'role' from outbox where issue = $1 and kind = 'role_message' order by id`, rig.issue.Key)
+	locator, err := rig.rt.Spawn(ctx, runtime.SpawnSpec{Claim: worker, Role: claim.RoleImplementer})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("mint key a's locator: %v", err)
 	}
-	defer rows.Close()
-	var recipients []string
-	for rows.Next() {
-		var recipient string
-		if err := rows.Scan(&recipient); err != nil {
-			t.Fatal(err)
-		}
-		recipients = append(recipients, recipient)
+	stored := supervise.Claim{Token: worker, Project: "legion", Tree: rig.issue.Tree, Issue: rig.issue.Key,
+		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle,
+		Locator: &locator, Session: "ses-a", SessionFile: "/tmp/a.jsonl", PluginContract: api.DaemonAPIVersion()}
+	if err := rig.st.PutClaim(ctx, stored); err != nil {
+		t.Fatalf("seed key a's claim: %v", err)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
+	if _, err := rig.sup.restore(ctx, []supervise.Claim{stored}); err != nil {
+		t.Fatalf("restore key a's claim: %v", err)
 	}
-	if len(recipients) != 2 || recipients[0] != string(rig.token) || recipients[1] != string(worker) {
-		t.Fatalf("decline recipients = %v, want [%s %s] once each", recipients, rig.token, worker)
+	if _, err := rig.pool.Exec(ctx, `update claims set updated_at = now() - interval '30 minutes',
+		activity_at = now() - interval '25 minutes', activity_background = false,
+		activity_kinds = '', activity_next_reminder_at = null where token = $1`, string(worker)); err != nil {
+		t.Fatalf("backdate key a's claim: %v", err)
+	}
+	notices := &outboxPublisher{}
+	rig.runner.notices = notices
+	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
+	marked, err := rig.st.ReleaseIdleIssue(ctx, "legion", rig.issue.Key, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+		view.Runs = map[claim.Role]claim.Token{claim.RoleImplementer: worker}
+		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
+			{Role: claim.RoleImplementer}, {Role: claim.RoleImplementer}}}, time.Now().UTC())
+	})
+	if err != nil || !marked {
+		t.Fatalf("mark the two-claim release = %t, %v", marked, err)
+	}
+	rig.drain(t)
+	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 || reads[0].Token != worker {
+		t.Fatalf("the workspace was read %+v, want one read through key a's claim %s", reads, worker)
+	}
+	if got := roleMessages(notices, string(worker)); len(got) != 1 {
+		t.Fatalf("workspace decline delivered %d messages to step worker %s, want one; all topics: %v", len(got), worker, notices.topics())
+	}
+	if got := roleMessages(notices, string(rig.token)); len(got) != 0 {
+		t.Fatalf("workspace decline reached older role claim %s: %v", rig.token, got)
 	}
 }

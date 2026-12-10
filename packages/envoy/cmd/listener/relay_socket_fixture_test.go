@@ -92,8 +92,8 @@ type relaySocketRig struct {
 type relaySocketRigOption func(*relaySocketRigConfig)
 
 type relaySocketRigConfig struct {
-	// natsLatency is the round trip the socket replica's own connection is given (a
-	// testnats.Proxy with ProxyLatency), so a row can tell a subscribe that reached the server
+	// natsLatency is the round trip the socket replica's own connection is given once it has
+	// connected (testnats.Proxy.SetLatency), so a row can tell a subscribe that reached the server
 	// from one that has not yet; none by default.
 	natsLatency time.Duration
 	// proxied puts the socket replica's connection behind a proxy with no added latency
@@ -182,14 +182,28 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 
 	url := owner.url
 	var proxy *testnats.Proxy
-	switch {
-	case config.natsLatency > 0:
-		proxy = testnats.StartProxy(t, url, testnats.ProxyLatency(config.natsLatency))
-		url = proxy.URL()
-	case config.proxied:
+	if config.natsLatency > 0 || config.proxied {
 		proxy = testnats.StartProxy(t, url)
 		url = proxy.URL()
 	}
+	rig := newRelaySocketReplica(t, url, config)
+	// The replica connects (newRelaySocketReplica) before its link slows: through the latency, its
+	// CONNECT would reach nats-server a round trip after the server sent its INFO, against the
+	// server's auth timeout (Proxy.SetLatency).
+	if config.natsLatency > 0 {
+		proxy.SetLatency(config.natsLatency)
+	}
+	rig.owner, rig.proxy = owner, proxy
+	return rig
+}
+
+// newRelaySocketReplica is the socket's replica of an edge deployment alone, over the server url
+// names, built as config says: its /v1 behind apiAuth with broker tokens on, on a NATS connection
+// of its own, the broker the stub that answers what each row says each token is. The rig it
+// answers holds no owner: whatever publishes on a session's relay subject on that server is what
+// the session's socket is offered.
+func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig) *relaySocketRig {
+	t.Helper()
 	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the socket's replica: %v", err)
@@ -254,8 +268,8 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 	t.Cleanup(server.Close)
 	t.Cleanup(sockets.stop)
 	return &relaySocketRig{
-		owner: owner, client: client, sockets: sockets, server: server,
-		broker: broker, caller: ciphertokentest.NewCaller(t), clock: clock, logs: logs, proxy: proxy,
+		client: client, sockets: sockets, server: server,
+		broker: broker, caller: ciphertokentest.NewCaller(t), clock: clock, logs: logs,
 	}
 }
 

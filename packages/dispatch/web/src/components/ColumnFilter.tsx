@@ -1,13 +1,9 @@
 import type { Column } from "@tanstack/react-table";
 import type { ReactNode } from "react";
-import {
-  borderDefault,
-  surfaceBg,
-  surfaceMutedHoverBg,
-  tableFilterActive,
-  textMutedOnCanvas,
-} from "../theme/classes";
-import { CONTROL, type ControlSize } from "./control-names";
+import { surfaceMutedHoverBg, tableFilterActive, textMutedOnCanvas } from "../theme/classes";
+import { borderDefault, surfaceBg } from "../theme/shell-classes";
+import { FUNNEL_PATH } from "./bar-look";
+import { CONTROL, type ControlSize, glyphTarget } from "./control-names";
 import type { RowNoun } from "./DataTable";
 import { MultiSelect } from "./MultiSelect";
 import { PanelTrigger } from "./PanelTrigger";
@@ -16,23 +12,13 @@ function FunnelIcon(): ReactNode {
   return (
     <svg aria-hidden="true" className="size-3.5" fill="currentColor" viewBox="0 0 16 16">
       <title>Filter</title>
-      <path d="M1.5 2h13l-5 6.2V13l-3 1.5V8.2z" />
+      <path d={FUNNEL_PATH} />
     </svg>
   );
 }
 
-/** The funnel's touch target at each size. The comfortable size keeps 44 px at every width. The
- *  compact size keeps 44 px wherever a finger is the pointer and gives it up only from `md`,
- *  where a mouse is, for 32 px. */
-const FILTER_TARGET: Record<ControlSize, string> = {
-  comfortable: "min-h-11 min-w-11",
-  compact: "min-h-11 min-w-11 md:min-h-8 md:min-w-8",
-  // A header's funnel is no toolbar's control: at the toolbar size it takes the compact target.
-  toolbar: "min-h-11 min-w-11 md:min-h-8 md:min-w-8",
-};
-
 const filterTrigger = (active: boolean, size: ControlSize) =>
-  `${FILTER_TARGET[size]} rounded p-1 ${active ? tableFilterActive : `${textMutedOnCanvas} ${surfaceMutedHoverBg}`}`;
+  `${glyphTarget[size]} rounded p-1 ${active ? tableFilterActive : `${textMutedOnCanvas} ${surfaceMutedHoverBg}`}`;
 
 export interface ColumnFilterProps<TData> {
   readonly column: Column<TData, unknown>;
@@ -44,13 +30,9 @@ export interface ColumnFilterProps<TData> {
    *  has not answered. A value that is not counted draws no count beside it, never a 0 that
    *  would say no row holds it; every other value draws its count. */
   readonly counted?: boolean | ((value: string) => boolean);
-  /** What one row of the table is, which a count of rows is read in: `3 issues` on the project
-   *  List, `3 priorities` on the priorities table. */
   readonly noun: RowNoun;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  /** How much room the funnel takes (`ControlSize`): the table's own `size`, which is the
-   *  page's. */
   readonly size?: ControlSize;
   /** The values whose rows are not loaded yet: each says `load` rather than count them as
    *  none, as Status does for Done before the closed issues are read. */
@@ -80,12 +62,12 @@ export function ColumnFilter<TData>({
     return (
       <PanelTrigger
         align="right"
+        appearance={{ className: filterTrigger(value !== "", size), kind: "class" }}
         control={CONTROL.columnFilter}
         label={<FunnelIcon />}
         onOpenChange={onOpenChange}
         open={open}
         title={`Filter ${name}`}
-        triggerClassName={filterTrigger(value !== "", size)}
       >
         {() => (
           <input
@@ -141,8 +123,6 @@ export function ColumnFilter<TData>({
       onChange={(next) => column.setFilterValue(next.length === 0 ? undefined : next)}
       onOpenChange={onOpenChange}
       open={open}
-      // An option whose rows are not read yet says so rather than claim a count of zero, and one
-      // that is not counted yet draws no count at all.
       optionDetail={detail}
       optionDetailLabel={detailLabel}
       optionLabel={show}

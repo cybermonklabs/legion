@@ -31,10 +31,18 @@ const (
 // cwAt is the test engine's clock (testEngine), which stamps every move these tests make.
 var cwAt = time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
 
-// cwSeedParent records key as a root of its own standing in at, at generation 1, on its open pull
-// request number at head, and answers the record. A parent held from a phase shows the status of
-// the phase it was held from, as a hold leaves it.
+// cwSeedParent records key as a root of its own standing in at, at generation 1 (seedAt), on its
+// open pull request number at head, and answers the record. A parent held from a phase shows the
+// status of the phase it was held from, as a hold leaves it.
 func cwSeedParent(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, number int, change ...func(*record.Issue)) record.Issue {
+	t.Helper()
+	return cwSeedParentOn(t, pool, key, at, number, nil, change...)
+}
+
+// cwSeedParentOn is cwSeedParent on the plan rows ownPlan writes once the issue is recorded, which
+// a test of a line of other steps seeds as its own. seedAt then places that plan's task and runs
+// and writes the issue's standing copy. Where ownPlan is nil it uses today's plan.
+func cwSeedParentOn(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, number int, ownPlan func(), change ...func(*record.Issue)) record.Issue {
 	t.Helper()
 	status := PhaseStatus(at)
 	if status == "" {
@@ -45,7 +53,13 @@ func cwSeedParent(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, 
 	for _, apply := range change {
 		apply(&issue)
 	}
-	seedIssue(t, pool, issue)
+	if ownPlan != nil {
+		bare := issue
+		bare.ChildrenWait, bare.Awaiting = nil, nil
+		seedIssue(t, pool, bare)
+		ownPlan()
+	}
+	seedAt(t, pool, issue, at)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: number,
 		Branch: "legion/" + key, HeadSHA: "head", Failing: []string{}})
 	return issue
@@ -55,8 +69,15 @@ func cwSeedParent(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, 
 // moment of the wait, as the move leaves a parent.
 func cwSeedWaiting(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase) record.Issue {
 	t.Helper()
+	return cwSeedWaitingOn(t, pool, key, start, nil)
+}
+
+// cwSeedWaitingOn is cwSeedWaiting on the plan rows ownPlan writes (cwSeedParentOn), whose task
+// runs at the place of start.
+func cwSeedWaitingOn(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, ownPlan func()) record.Issue {
+	t.Helper()
 	waited := cwAt.Add(-time.Hour)
-	return cwSeedParent(t, pool, key, phase.AwaitingChildren, 42, func(issue *record.Issue) {
+	return cwSeedParentOn(t, pool, key, phase.AwaitingChildren, 42, ownPlan, func(issue *record.Issue) {
 		issue.Status = "in_progress"
 		issue.ChildrenWait = &record.ChildrenWait{Start: start, Task: "Continue parent. Issue: " + key + ". Phase: " + string(start) + ".",
 			Reason: "the tester completed testing, while these Dispatch children of " + key + " were open: " + cwChild + " (todo)", Since: waited}
@@ -75,21 +96,22 @@ func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 		if err != nil || issue == nil {
 			return fmt.Errorf("read %s: %v", key, err)
 		}
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
+		if err != nil {
+			return err
+		}
+		s, err := firstScope(ctx, tx, engine, *issue)
 		if err != nil {
 			return err
 		}
 		var place record.TaskPlace
 		if target != "" {
-			w, err := engine.walk(ctx, tx, *issue)
-			if err != nil {
-				return err
-			}
-			if place, _ = w.PlaceOf(target); place == (record.TaskPlace{}) {
+			var found bool
+			if place, found = s.walk.PlaceOf(target); !found {
 				return fmt.Errorf("the walk of %s holds no place of %s", key, target)
 			}
 		}
-		if err := engine.transition(ctx, tx, *issue, trigger, place, handoff, pr, reason); err != nil {
+		if err := engine.transition(ctx, tx, s, trigger, place, handoff, pr, reason); err != nil {
 			return err
 		}
 		return engine.SettleFact(ctx, tx)
@@ -147,7 +169,7 @@ func TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting(t *testing.
 		t.Run(fmt.Sprintf("%s on %s to %s", row.From, row.Trigger, row.To), func(t *testing.T) {
 			cwSeedParent(t, pool, key, row.From, number)
 			seedMirrorChild(t, pool, child, "todo", key)
-			handoff := record.PhaseRow{Issue: key, Role: phase.RoleFor(row.From), Summary: "the work of " + string(row.From), Verdict: cwVerdict(row.Trigger)}
+			handoff := record.PhaseRow{Issue: key, Role: record.TodaysRole(row.From), Summary: "the work of " + string(row.From), Verdict: cwVerdict(row.Trigger)}
 
 			cwTransition(t, pool, engine, key, row.Trigger, row.To, handoff, "the words of the move")
 
@@ -184,26 +206,34 @@ func TestAnOpenChildHoldsNoStartOutsideTheRule(t *testing.T) {
 	for i, tc := range []struct {
 		name    string
 		from    phase.Phase
+		role    claim.Role
 		trigger TriggerKind
 		want    phase.Phase
 		merged  bool
 	}{
-		{name: "the first phase", from: phase.Admitted, trigger: TriggerGateOpened, want: phase.Planning},
-		{name: "the implementer's move back from retro", from: phase.Retro, trigger: TriggerBackward, want: phase.Implementing},
-		{name: "the merger's move back from merging", from: phase.Merging, trigger: TriggerBackward, want: phase.Implementing},
-		{name: "the architect's sign-off", from: phase.Accepting, trigger: TriggerSignOff, want: phase.Retro},
-		{name: "a merged pull request", from: phase.Testing, trigger: TriggerTesterPassed, want: phase.Reviewing, merged: true},
+		{name: "the first phase", from: phase.Admitted, role: claim.RoleArchitect, trigger: TriggerGateOpened, want: phase.Planning},
+		{name: "the implementer's move back from retro", from: phase.Retro, role: claim.RoleImplementer, trigger: TriggerBackward, want: phase.Implementing},
+		{name: "the merger's move back from merging", from: phase.Merging, role: claim.RoleMerger, trigger: TriggerBackward, want: phase.Implementing},
+		{name: "the architect's sign-off", from: phase.Accepting, role: claim.RoleArchitect, trigger: TriggerSignOff, want: phase.Retro},
+		{name: "a merged pull request", from: phase.Testing, role: claim.RoleTester, trigger: TriggerTesterPassed, want: phase.Reviewing, merged: true},
 	} {
 		key, child, number := fmt.Sprintf("LEGION-%d", 500+i), fmt.Sprintf("LEGION-%d", 800+i), 500+i
 		t.Run(tc.name, func(t *testing.T) {
-			cwSeedParent(t, pool, key, tc.from, number)
+			// The gate's opening settles the run's plan before its move (gateOpened's
+			// planFirstStep): a run whose owner gave none holds the default plan, its task waiting
+			// at no act, which the move out of admitted starts.
+			var ownPlan func()
+			if tc.from == phase.Admitted {
+				ownPlan = func() { seedDefaultPlan(t, pool, key, 1) }
+			}
+			cwSeedParentOn(t, pool, key, tc.from, number, ownPlan)
 			if tc.merged {
 				seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: key, Repo: "sjawhar/legion", Number: number,
 					Branch: "legion/" + key, HeadSHA: "head", MergeSHA: "merge", Failing: []string{}})
 			}
 			seedMirrorChild(t, pool, child, "todo", key)
 
-			cwTransition(t, pool, engine, key, tc.trigger, tc.want, record.PhaseRow{Issue: key, Role: phase.RoleFor(tc.from), Verdict: cwVerdict(tc.trigger)}, "redo")
+			cwTransition(t, pool, engine, key, tc.trigger, tc.want, record.PhaseRow{Issue: key, Role: tc.role, Verdict: cwVerdict(tc.trigger)}, "redo")
 
 			if got := storedIssue(t, pool, key); got.Phase != tc.want || got.ChildrenWait != nil {
 				t.Fatalf("%s after the move = phase %s, held start %+v; want %s and nothing held", key, got.Phase, got.ChildrenWait, tc.want)
@@ -311,6 +341,64 @@ func TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree(t *testing.
 	}
 }
 
+// A child of another project counts as an open child of its parent, but the parent's architect
+// neither releases nor ends it: it runs as the top of a tree of its own, in its own project, once
+// it has the legion label. Each text that tells that architect to release and run each open child
+// says so once: the children-first notice, the awaiting_children notice, the sign-off's and the
+// close's refusals over an open Dispatch child, the retro-held notice of such a child, and the
+// WAITING_ON_CHILDREN refusal an architect receives.
+func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T) {
+	t.Parallel()
+	const sentence = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+		"once it has the legion label, and its own architect or a person moves it."
+	open := []record.OpenChild{{Key: "OTHR-9", Status: "todo"}, {Key: cwChild, Status: "backlog"}}
+	held := acceptanceHold{code: signOffChildOpen, names: openChildNames(open)}
+	signOff, refused := held.refusal(actSignOff, cwParent, "")
+	if !refused || signOff.Refusal == nil {
+		t.Fatalf("the sign-off over open children = %+v, want it refused", signOff)
+	}
+	closeRoot, closeRefused := held.refusal(actCloseRoot, cwParent, "")
+	if !closeRefused || closeRoot.Refusal == nil {
+		t.Fatalf("the close over open children = %+v, want it refused", closeRoot)
+	}
+	for name, text := range map[string]string{
+		"children-first": ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: open}).Reason,
+		"awaiting_children": awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open},
+			todaysWalk().childrenReturn(phase.Reviewing)).Reason,
+		"sign-off refusal":                       signOff.Refusal.Message,
+		"close refusal":                          closeRoot.Refusal.Message,
+		"retro-held over an open Dispatch child": retroHeldNotice(cwParent, claim.RoleImplementer, held, false, phase.Retro).Reason,
+		"retro-held over an open Dispatch child, before its merge": retroHeldNotice(cwParent, claim.RoleImplementer, held, false, phase.Merging).Reason,
+	} {
+		if got := strings.Count(text, sentence); got != 1 {
+			t.Errorf("the %s text says %q %d times, want once: %q", name, sentence, got, text)
+		}
+	}
+
+	t.Run("WAITING_ON_CHILDREN refusal", func(t *testing.T) {
+		pool := migratedPool(t)
+		cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: "OTHR-9", Project: "OTHR", Seq: 1,
+				Status: record.Carry("todo"), Parent: record.Carry(cwParent), Blockers: record.Carry[[]string](nil)})
+		})
+		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		for _, tc := range []struct {
+			name string
+			fact intake.Fact
+		}{
+			{name: "sign_off", fact: intake.SignOff{Issue: cwParent, By: claim.Token(treeRoleToken(t, cwParent, claim.RoleArchitect))}},
+			{name: "request_backward_move", fact: intake.BackwardMove{Issue: cwParent, Requester: claim.RoleArchitect, To: phase.Implementing, Reason: "redo it",
+				By: claim.Token(treeRoleToken(t, cwParent, claim.RoleArchitect))}},
+		} {
+			message := refusedWith(t, apply(tc.name, tc.fact), waitingOnChildren, "OTHR-9 (todo)")
+			if got := strings.Count(message, sentence); got != 1 {
+				t.Errorf("the WAITING_ON_CHILDREN %s refusal says %q %d times, want once: %q", tc.name, sentence, got, message)
+			}
+		}
+	})
+}
+
 // The move writes what the return reads: the held start with the task the start would have given
 // its worker, its reason and the moment the wait began; the moment of the move, which outlives the
 // phase; and the status in_progress, written to Dispatch from the status the record held.
@@ -376,11 +464,11 @@ func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 	rows := outboxRows(t, pool)
 
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		w, err := engine.walk(ctx, tx, first)
+		s, err := firstScope(ctx, tx, engine, first)
 		if err != nil {
 			return err
 		}
-		return engine.awaitChildren(ctx, tx, first, w, childrenHold{Start: phase.Implementing, Task: "another task", Cause: "a later pass",
+		return engine.awaitChildren(ctx, tx, s, s.at(), childrenHold{Start: phase.Implementing, Task: "another task", Cause: "a later pass",
 			Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}, Ended: claim.RoleTester})
 	}); err != nil {
 		t.Fatalf("the second move: %v", err)
@@ -400,7 +488,9 @@ func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 // The counts of a held move run as they run today (R10): a move back counts the implementer's pass
 // and its pair, while no hook of the deployment fires, since no role of the parent has a phase to
 // hear it; the same move with no child open fires the hook. A request for changes counts its
-// round, and the cap's message names the parent as waiting on its children.
+// round, the cap's message opens with its counts and names the parent as waiting on its children,
+// and each agent of the task gets the cap's prompt; only the pr-blocked notice to the architect
+// adds that a child of another project is not theirs to release or end.
 func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 	t.Parallel()
 	hooked := New(record.NewStore(), Config{
@@ -425,7 +515,7 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 
 			cwTransition(t, pool, hooked, cwParent, TriggerTesterFailed, phase.Implementing, record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Verdict: "fail"}, "")
 
-			implementer := phaseRowOf(t, pool, claim.RoleImplementer)
+			implementer := returnCountsOf(t, pool, cwParent)
 			if implementer.Pass != 1 || implementer.BackwardMoves["testing-implementing"] != 1 {
 				t.Fatalf("the implementer's counts = pass %d, moves %v; want one pass and one testing-implementing", implementer.Pass, implementer.BackwardMoves)
 			}
@@ -439,25 +529,27 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		pool := migratedPool(t)
 		cwSeedParent(t, pool, cwParent, phase.Reviewing, 42)
 		seedMirrorChild(t, pool, cwChild, "todo", cwParent)
-		seedPhase(t, pool, record.PhaseRow{Issue: cwParent, Role: claim.RoleImplementer, Rounds: 2})
+		seedReturnCounts(t, pool, cwParent, record.ReturnCounts{Rounds: 2})
 
 		cwTransition(t, pool, testEngine(config.DesignGateRootIssues, nil), cwParent, TriggerReviewRejected, "", record.PhaseRow{Issue: cwParent, Role: claim.RoleReviewer}, "rename the widget")
 
 		if got := storedIssue(t, pool, cwParent); got.Phase != phase.AwaitingChildren {
 			t.Fatalf("the parent = %s, want awaiting_children", got.Phase)
 		}
-		implementer := phaseRowOf(t, pool, claim.RoleImplementer)
+		implementer := returnCountsOf(t, pool, cwParent)
 		if implementer.Rounds != 3 {
 			t.Fatalf("rounds = %d, want the request for changes counted", implementer.Rounds)
 		}
-		want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. " + cwParent +
+		posted := capReached(3, 3, 0) + " " + cwParent +
 			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)."
-		if bodies := messageBodies(t, pool); len(bodies) != 1 || bodies[0] != want {
-			t.Fatalf("messages = %q, want the cap's %q", bodies, want)
+		if bodies := messageBodies(t, pool); len(bodies) != 1 || !strings.HasPrefix(bodies[0], posted) || strings.Contains(bodies[0], otherProjectChild) {
+			t.Fatalf("messages = %q, want the cap's one, opening %q and saying nothing of a child of another project", bodies, posted)
 		}
-		if told := noticesOfKind(t, pool, cwParent, "pr-blocked"); len(told) != 1 || told[0].Reason != want {
-			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", told, want)
+		if told := noticesOfKind(t, pool, cwParent, "pr-blocked"); len(told) != 1 || !strings.Contains(told[0].Reason, posted) ||
+			!strings.HasSuffix(told[0].Reason, " "+otherProjectChild) {
+			t.Fatalf("pr-blocked notices = %+v, want one carrying %q and ending %q", told, posted, " "+otherProjectChild)
 		}
+		assertCapPrompts(t, pool, cwParent, promptsTo(t, cwParent, defaultCapPrompt(t, cwParent), claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer))
 		if held := storedIssue(t, pool, cwParent).ChildrenWait; held == nil || !strings.Contains(held.Reason, "a review asked for changes: rename the widget") {
 			t.Fatalf("the held start = %+v, want its reason to carry the review's words", held)
 		}
@@ -482,8 +574,8 @@ func TestTheMoveCancelsThePodsOpenBackstops(t *testing.T) {
 	t.Run("with the pod tables", func(t *testing.T) {
 		rig := newWakeRig(t)
 		seedMirrorChild(t, rig.pool, cwChild, "todo", cwParent)
-		armBackstop(t, rig.pool, wakeToken(t, claim.RoleImplementer), claim.RoleImplementer, wakeAt.Add(time.Hour))
-		armBackstop(t, rig.pool, wakeToken(t, claim.RoleTester), claim.RoleTester, wakeAt.Add(2*time.Hour))
+		armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(time.Hour))
+		armBackstop(t, rig.pool, claim.RoleTester, wakeAt.Add(2*time.Hour))
 
 		rig.apply("back", back)
 
@@ -499,7 +591,7 @@ func TestTheMoveCancelsThePodsOpenBackstops(t *testing.T) {
 		pool := migratedPool(t)
 		cwSeedParent(t, pool, cwParent, phase.Implementing, 42)
 		seedMirrorChild(t, pool, cwChild, "todo", cwParent)
-		armBackstop(t, pool, wakeToken(t, claim.RoleImplementer), claim.RoleImplementer, wakeAt.Add(time.Hour))
+		armBackstop(t, pool, claim.RoleImplementer, wakeAt.Add(time.Hour))
 
 		applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("back", back)
 
@@ -535,7 +627,7 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 			got.Phase, got.ChildrenWait)
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		pr, err := record.NewStore().PullRequest(t.Context(), tx, cwParent)
+		pr, err := record.NewStore().PullRequestOnBranch(t.Context(), tx, cwParent, claim.IssueBranch(cwParent))
 		if err != nil || pr == nil {
 			return fmt.Errorf("read the pull request of %s: %v", cwParent, err)
 		}
@@ -636,7 +728,7 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 // reviewing or accepting (%[1]s, the start it holds) comes back once no child under it is open: as
 // testing, and to the start it holds only where its pull request merged during the wait
 // (ReturnFromChildren; dispatch://INFRA-3320 R12).
-const cwBackAsTesting = "goes back to testing by itself, or to %[1]s, the start it holds, if its pull request merged during the wait"
+const cwBackAsTesting = "goes back to testing by itself, or to %[1]s, the start it holds, if its pull request merged during the wait (a merge into another issue's branch is no merge of it)"
 
 // request_backward_move — the architect's and a worker's — and sign_off on a parent in
 // awaiting_children are refused WAITING_ON_CHILDREN, naming the open children and the start the
@@ -655,7 +747,7 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	back := fmt.Sprintf(cwBackAsTesting, phase.Reviewing)
 	architects := "Act on the children: release one that should run, or move one out from under " + cwParent + " to an issue outside its tree or to no parent. " +
-		record.StatusNotTakenYet + " " + record.EndChildRule
+		otherProjectChild + " " + record.StatusNotTakenYet + " " + record.EndChildRule
 	workers := "The architect of " + cwParent + " acts on its children; tell it what you found."
 
 	for _, tc := range []struct {
@@ -715,7 +807,12 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 					issue.ChildrenWait = &record.ChildrenWait{Start: phase.Testing, Task: "test it", Reason: "a child is open", Since: waited}
 				}
 			})
-			seedPhase(t, pool, record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Claim: "test-claim", Entry: 1, EntryTask: "test it", EntryRaisedAt: tc.raised})
+			seedPhase(t, pool, record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Claim: "test-claim"})
+			// The tester's step ran testing, the step its completion is of, under the tester's own
+			// claim, which a completion of test-claim names (factClaim), and ended there: its start
+			// raised entry 1 with its task at tc.raised (record.RunEntry, record.Run.StartedAt).
+			seedRunAt(t, pool, cwParent, 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 3}, wakeTokenOf(t, cwParent, claim.RoleTester),
+				record.RunEntry{Entry: 1, Task: "test it"}, tc.raised, false)
 			if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 				values ('test-claim', 'LEGION', $1, $1, 'tester', 1, '', '', 'working', 0, 0, 0, 0)`, cwParent); err != nil {
@@ -730,6 +827,344 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 			row := phaseRowOf(t, pool, claim.RoleTester)
 			if recorded := row.HandoffRecord == "test-1"; recorded == tc.refused {
 				t.Fatalf("the tester's row = %+v, want its completion recorded %t", row, !tc.refused)
+			}
+		})
+	}
+}
+
+// A start of one task's step is held by an open Dispatch child unless the entry of that step's own
+// role is one a move out of retro or merging raised (samePhaseExempt, R9's exemption), whatever
+// entry another task's role stands on. LEGION-208, at step under an open child, runs task a at the
+// checker's step and holds task b at the linter's for a failed claim, each step its own agent's,
+// and c, which needs both, waits: two steps of roles the deployment defines (deploymentEngine's
+// checker and linter) stand at the one phase step, so the issue's phase, and the first step that
+// runs at it, are a's checker's. The architect's retry of b starts b's step again. Where the
+// checker's stored run holds an entry a move out of retro raised and the linter's holds none, the
+// child holds b's start: LEGION-208 waits in awaiting_children holding step, and no linter is
+// started. Where the linter's run holds such an entry and the checker's holds none, R9 leaves b's
+// start alone, and the linter is started again while the child is open.
+//
+// The fault it catches is the exemption read for the role of the issue's phase, not the role of the
+// step of the starting task (its control: samePhaseExempt reading the role that works the issue's
+// phase, record.Issue.WorkerAt, which reads a's checker for b's start and decides each row the
+// other way).
+func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// accepted is the role whose stored run holds an entry a move out of retro raised.
+		accepted claim.Role
+		held     bool
+	}{
+		{name: "another task's role stands on an entry out of retro", accepted: "checker", held: true},
+		{name: "the task's own role stands on an entry out of retro", accepted: "linter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := deploymentEngine()
+			root := stepRoot(t, pool, phase.Step)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"linter"}, agents: []claim.Agent{"linter"}, state: record.TaskHeld, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			for task, role := range map[string]claim.Role{"a": "checker", "b": "linter"} {
+				token := agentClaim(t, root.Key, claim.Agent(role))
+				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: token, StepTask: task, StepPlace: 1})
+				entry := record.RunEntry{Entry: 1}
+				if role == tc.accepted {
+					entry.From = phase.Retro
+				}
+				seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: task, Kind: record.PlaceStep, Place: 1},
+					token, entry, stepClock, true)
+			}
+			mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+
+			mustTake(t, "the architect's retry of b", applyFacts(t, pool, engine)("retry-b",
+				intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try b again"}))
+
+			issue := issueOf(t, pool, engine, root.Key)
+			starts := roleStartsOf(t, pool, root.Key, "linter")
+			if tc.held {
+				if issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil || issue.ChildrenWait.Start != phase.Step || len(starts) != 0 {
+					t.Fatalf("%s after the retry of b stands in %s holding %+v, with the linter's starts %+v; want awaiting_children holding step and no linter started",
+						root.Key, issue.Phase, issue.ChildrenWait, starts)
+				}
+				return
+			}
+			if issue.Phase != phase.Step || issue.ChildrenWait != nil || len(starts) != 1 {
+				t.Fatalf("%s after the retry of b stands in %s holding %+v, with the linter's starts %+v; want step and the linter started once",
+					root.Key, issue.Phase, issue.ChildrenWait, starts)
+			}
+		})
+	}
+}
+
+// A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the
+// parent, so R9's guard holds its start for its open child as it holds an unmerged parent's
+// (childrenHoldingStart): the tester's pass of a parent whose pull request merged into another
+// issue's branch moves it into awaiting_children, holding the start of reviewing. The control is
+// the same parent whose pull request merged into main, which the guard leaves alone: it goes on
+// into reviewing and holds nothing, as TestAnOpenChildHoldsNoStartOutsideTheRule's merged pull
+// request does.
+func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChildren(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		stacked bool
+		want    phase.Phase
+	}{
+		{name: "merged into another issue's branch", stacked: true, want: phase.AwaitingChildren},
+		{name: "merged into main", want: phase.Reviewing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			cwSeedParent(t, pool, cwParent, phase.Testing, 42)
+			pr := record.PullRequest{State: record.PullRequestMerged, Issue: cwParent, Repo: "sjawhar/legion", Number: 42,
+				Branch: "legion/" + cwParent, Base: "main", HeadSHA: "head", MergeSHA: "merge", Failing: []string{}}
+			if tc.stacked {
+				pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-300", true
+			}
+			seedPR(t, pool, pr)
+			seedMirrorChild(t, pool, cwChild, "todo", cwParent)
+
+			cwTransition(t, pool, engine, cwParent, TriggerTesterPassed, phase.Reviewing,
+				record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Verdict: "pass"}, "tested")
+
+			got := storedIssue(t, pool, cwParent)
+			if got.Phase != tc.want {
+				t.Fatalf("%s after the tester's pass = %s holding %+v, want %s", cwParent, got.Phase, got.ChildrenWait, tc.want)
+			}
+			if held := got.ChildrenWait != nil && got.ChildrenWait.Start == phase.Reviewing; held != tc.stacked {
+				t.Fatalf("%s holds %+v after the tester's pass, want the start of reviewing held %t", cwParent, got.ChildrenWait, tc.stacked)
+			}
+		})
+	}
+}
+
+// The children a return names as merged during the wait are those whose own merge the record holds
+// (mergedChildren). A child whose pull request merged into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase) has no merge of its own, so the held implementing of a
+// parent whose two children merged, one into main and one into another issue's branch, comes back
+// on a task that names the first alone. The control is the same two children both merged into
+// main, whose return names both, in the order the wait recorded them.
+func TestAReturnFromChildrenNamesNoChildWhosePullRequestMergedIntoAnotherIssuesBranch(t *testing.T) {
+	t.Parallel()
+	const sibling = "LEGION-210"
+	for _, tc := range []struct {
+		name    string
+		stacked bool
+		named   string
+	}{
+		{name: "one merged into main and one into another issue's branch", stacked: true, named: cwChild + " (pull request #43)"},
+		{name: "both merged into main", named: cwChild + " (pull request #43), " + sibling + " (pull request #44)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			waited := cwAt.Add(-time.Hour)
+			cwSeedParent(t, pool, cwParent, phase.AwaitingChildren, 42, func(issue *record.Issue) {
+				issue.Status, issue.ChildrenWaitedAt = "in_progress", &waited
+				issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Continue parent. Issue: " + cwParent + ". Phase: implementing.",
+					Reason: "a child is open", Since: waited, Children: []string{cwChild, sibling}}
+			})
+			stepChild(t, pool, cwChild, phase.Done, nil)
+			stepChild(t, pool, sibling, phase.Done, nil)
+			seedChildPR(t, pool, record.PullRequestMerged)
+			pr := record.PullRequest{State: record.PullRequestMerged, Issue: sibling, Repo: "sjawhar/legion", Number: 44,
+				Branch: "legion/" + sibling, Base: "main", HeadSHA: "head-44", MergeSHA: "merge-44", Failing: []string{}}
+			if tc.stacked {
+				pr.Base, pr.MergedIntoIssueBase = "legion/"+cwChild, true
+			}
+			seedPR(t, pool, pr)
+
+			returnsFromChildren(t, pool, engine, cwParent)
+
+			starts := roleStartsOf(t, pool, cwParent, claim.RoleImplementer)
+			want := "These Dispatch children of " + cwParent + " merged during the wait: " + tc.named + "."
+			if len(starts) != 1 || !strings.Contains(starts[0].Task, want) {
+				t.Fatalf("the implementer's starts after the return = %+v, want one whose task says %q", starts, want)
+			}
+		})
+	}
+}
+
+// A move of one task writes the one Dispatch status of where its tasks put the issue, by the rule
+// the issue's write keeps (tasksStanding, derivedStanding), so Dispatch is shown no status the
+// issue never stood in. LEGION-208 runs task a, `implementer tester`, and task b, `implementer
+// reviewer`, each at its implementer's step, each step its own agent's, and c, which needs both,
+// waits. With a Dispatch child of LEGION-208 open, b's implementation moves b on to its reviewer's
+// step, whose start the child holds: LEGION-208 waits in awaiting_children holding reviewing. The
+// child is then done, and before the admission pass takes the parent back, a's implementation
+// moves a on to its tester's step, whose start no open child holds now: LEGION-208 still waits
+// over b's held start, and no status is written, since its in_progress stands. The twin, with no
+// child: b's implementation leaves LEGION-208 in implementing, and a's moves it to testing, with
+// the one status of testing.
+//
+// The fault it catches is a move that writes the status of the phase its tasks derive, the first
+// of them in today's order, where the issue's write keeps the wait (its control: arrive writing
+// the status of issuePhaseOfTasks over the moved walks, under which a's move writes
+// testing and then the issue's write writes in_progress).
+func TestAMoveOfATaskWritesTheOneStatusWhereItsTasksPutTheIssue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		waits bool
+		at    phase.Phase
+		want  []record.StatusWrite
+	}{
+		{name: "the parent waits over another task's held start", waits: true, at: phase.AwaitingChildren},
+		{name: "the twin: no child", at: phase.Testing, want: []record.StatusWrite{record.OrdinaryStatusWrite("testing", "in_progress", "")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Implementing)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			if tc.waits {
+				mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+			}
+			taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+			if tc.waits {
+				if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing {
+					t.Fatalf("%s after b's implementation stands in %s holding %+v, want awaiting_children holding reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
+				}
+				mirrorChild(t, pool, cwChild, root.Key, "done", 2)
+			}
+			before := len(statusWrites(t, pool, root.Key))
+
+			taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+
+			assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
+			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != tc.at {
+				t.Fatalf("%s after a's implementation stands in %s, want %s", root.Key, issue.Phase, tc.at)
+			}
+			if got := statusWrites(t, pool, root.Key)[before:]; !slices.Equal(got, tc.want) {
+				t.Fatalf("the status writes of a's move = %+v, want %+v: one write of the status of where the tasks put %s, none where it stands", got, tc.want, root.Key)
+			}
+		})
+	}
+}
+
+// planOf is a plan of tasks, each of which has the steps `implementer reviewer`.
+func planOf(tasks ...record.PlanTask) *record.StoredPlan {
+	stored := &record.StoredPlan{Tasks: tasks, Steps: map[string][]record.PlanStep{}}
+	for _, task := range tasks {
+		stored.Steps[task.Task] = []record.PlanStep{{Task: task.Task, Position: 1, Role: "implementer"}, {Task: task.Task, Position: 2, Role: "reviewer"}}
+	}
+	return stored
+}
+
+// The standing of a parent that waits on its open Dispatch children is awaiting_children over the
+// start it holds wherever a running task stands at that start, and where none does it is where its
+// tasks put it (derivedStanding). With task a at its implementer's step, task b at its reviewer's
+// and c, which needs both, waiting, a wait holding reviewing, b's, or implementing, a's, stands in
+// awaiting_children, and one holding testing, where no task stands, stands in implementing, where
+// the tasks put the issue. A plan of one task reads the issue's one wait: its task at its
+// reviewer's step keeps a wait holding reviewing and not one holding implementing, and a held
+// task keeps none.
+//
+// The fault it catches is a wait kept only where its start is the phase the tasks derive, the first
+// of them in today's order (its control: derivedStanding comparing the start with that phase, under
+// which the wait holding b's reviewing stands in implementing).
+func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
+	t.Parallel()
+	a := record.PlanTask{Task: "a", State: record.TaskRunning, Place: stepPlace(1)}
+	b := record.PlanTask{Task: "b", State: record.TaskRunning, Place: stepPlace(2)}
+	c := record.PlanTask{Task: "c", Needs: []string{"a", "b"}, State: record.TaskWaiting}
+	alone := record.PlanTask{Task: "a", State: record.TaskRunning, Place: stepPlace(2)}
+	held := record.PlanTask{Task: "a", State: record.TaskHeld, Place: stepPlace(2)}
+	for _, tc := range []struct {
+		name   string
+		stored *record.StoredPlan
+		start  phase.Phase
+		want   phase.Phase
+	}{
+		{name: "two tasks, the start of the later one's phase", stored: planOf(a, b, c), start: phase.Reviewing, want: phase.AwaitingChildren},
+		{name: "two tasks, the start of the earlier one's phase", stored: planOf(a, b, c), start: phase.Implementing, want: phase.AwaitingChildren},
+		{name: "two tasks, the start of a phase no task stands at", stored: planOf(a, b, c), start: phase.Testing, want: phase.Implementing},
+		{name: "one task, the start of its phase", stored: planOf(alone), start: phase.Reviewing, want: phase.AwaitingChildren},
+		{name: "one task, the start of another phase", stored: planOf(alone), start: phase.Implementing, want: phase.Reviewing},
+		{name: "one held task", stored: planOf(held), start: phase.Reviewing, want: phase.Held},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issue := record.Issue{Key: cwParent, Phase: phase.AwaitingChildren, ChildrenWait: &record.ChildrenWait{Start: tc.start}}
+			walks := walksOf(cwParent, tc.stored)
+			got, hold := derivedStanding(issue, walks)
+			if got != tc.want || (hold != nil) != (tc.want == phase.Held) {
+				t.Fatalf("a wait holding %s stands in %s (hold %+v), want %s", tc.start, got, hold, tc.want)
+			}
+		})
+	}
+}
+
+// The return out of awaiting_children writes Dispatch the status of the phase the parent's tasks
+// put it in once they are back, once (ReturnFromChildren over tasksStanding), and never the status
+// of the phase a task it sends goes back to where its tasks put the parent elsewhere. LEGION-208
+// runs task b at its implementer's step and task a at a later step of its own, and c, which needs
+// both, waits; a Dispatch child of LEGION-208 is open. b's implementation moves b on to its
+// reviewer's step, whose start the child holds, so LEGION-208 waits in awaiting_children, which
+// shows in_progress. Once the child is done, b's start goes back to reviewing and LEGION-208 stands
+// where a puts it, a's phase coming first in today's order:
+//
+//   - a at its implementer's step: LEGION-208 stands in implementing, whose status, in_progress,
+//     Dispatch shows already, so the return queues no status write;
+//   - a at its tester's step: LEGION-208 stands in testing, and the return queues one status write,
+//     testing.
+//
+// The fault it catches is a return that writes the status of the phase of the first task it sends
+// and then the status of the phase its tasks put the parent in (its control: ReturnFromChildren
+// writing Dispatch the status of reviewing, the phase b's start goes back to, before the status of
+// the phase tasksStanding reads, under which Dispatch is written needs_review and then the right
+// status, two writes, the first one wrong).
+func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		a      planTask
+		stands phase.Phase
+		writes []string
+	}{
+		{name: "a at its implementer's step", stands: phase.Implementing, writes: []string{},
+			a: planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)}},
+		{name: "a at its tester's step", stands: phase.Testing, writes: []string{"testing"},
+			a: planTask{id: "a", steps: []string{"implementer", "tester", "reviewer"}, agents: []claim.Agent{"implementer", "tester", "reviewer"},
+				state: record.TaskRunning, place: stepPlace(2)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Implementing)
+			seedTasks(t, pool, root.Key, root.Generation, tc.a,
+				planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+
+			taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+			if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing {
+				t.Fatalf("%s after b's implementation stands in %s holding %+v, want awaiting_children holding reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
+			}
+			before := queuedStatuses(t, pool)
+
+			returnsFromChildren(t, pool, engine, root.Key)
+
+			if writes := queuedStatuses(t, pool)[len(before):]; !slices.Equal(writes, tc.writes) {
+				t.Fatalf("the status writes the return queued for %s = %q, want %q: the status of %s, where its tasks put it, once and alone",
+					root.Key, writes, tc.writes, tc.stands)
+			}
+			back := issueOf(t, pool, engine, root.Key)
+			if back.Phase != tc.stands || back.Status != PhaseStatus(tc.stands) || back.ChildrenWait != nil {
+				t.Fatalf("%s after the return stands in %s with status %q holding %+v, want %s with status %q, holding nothing",
+					root.Key, back.Phase, back.Status, back.ChildrenWait, tc.stands, PhaseStatus(tc.stands))
 			}
 		})
 	}

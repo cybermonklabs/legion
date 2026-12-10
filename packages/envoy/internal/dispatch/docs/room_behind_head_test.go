@@ -19,6 +19,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1783,7 +1784,8 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 	if err != nil {
 		t.Fatalf("copy the room's document: %v", err)
 	}
-	if fresh, _, _, err = renderDocumentForUpdate(copied.GetXmlFragment(fragmentName)); err != nil {
+	_, rendered, err := renderDocumentForUpdate(copied.GetXmlFragment(fragmentName))
+	if err != nil {
 		t.Fatalf("render the room's document: %v", err)
 	}
 	_, listed := listedReplica(t, service, artifactID)
@@ -1799,7 +1801,7 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 	if replica.rendering == nil {
 		t.Fatal("the replica keeps no rendering")
 	}
-	return replica.rendering.markdown, fresh
+	return replica.rendering.markdown, rendered.markdown
 }
 
 // A comment's margin write changes only the marks map, and the update it publishes carries only
@@ -1864,7 +1866,7 @@ func TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto(t *testin
 		t.Fatalf("sync the browser from the room: %v", err)
 	}
 	marks := browser.GetMap(marksMapName)
-	note := docstest.Transact(browser, func(txn *crdt.Transaction) {
+	note := docspeer.Transact(browser, func(txn *crdt.Transaction) {
 		marks.Set(txn, "browser-note", map[string]any{"kind": "comment", "text": "a browser's note"})
 	})
 	if note == nil {

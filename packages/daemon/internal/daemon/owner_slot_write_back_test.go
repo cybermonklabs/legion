@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -37,7 +37,7 @@ func TestAWriteBackThatAlwaysFailsHoldsLaterNoticesForItsAttemptsAlone(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	r := newOwnerHoldRig(t, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, "implementer:owner", "reviewer")
-	r.started(t, "step", 1, true)
+	r.started(t, record.PlaceStep, 1, true)
 	r.rt.ScriptSlotWrite(errors.New("render the review App's credential: the App has no installation on acme"))
 	slot := r.slotCredentialRow(t)
 	notice := leasedOutboxRow(t, r.pool, r.records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "phase-finished", Role: claim.RoleReviewer,
@@ -76,7 +76,7 @@ func TestAWriteBackThatAlwaysFailsHoldsLaterNoticesForItsAttemptsAlone(t *testin
 func TestAWriteBackCutOffByAStopOnItsLastAttemptRunsAgain(t *testing.T) {
 	t.Parallel()
 	r := newOwnerHoldRig(t, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, "implementer:owner", "reviewer")
-	r.started(t, "step", 1, true)
+	r.started(t, record.PlaceStep, 1, true)
 	r.rt.ScriptSlotWrite(context.Canceled)
 	slot := r.slotCredentialRow(t)
 	slot.Attempts, slot.LeaseToken = slotWriteBackAttempts-1, leaseOutboxRow(t, r.pool, slot.ID)
@@ -95,12 +95,12 @@ func TestAWriteBackCutOffByAStopOnItsLastAttemptRunsAgain(t *testing.T) {
 	}
 }
 
-// A write-back reads the App of the role the owner's slot acts as now (sameApp). While the owner
-// does `coder:owner`, a step of a role its issue's plan defines, a read of that plan that fails is
-// the row's error and no answer: the row writes nothing and stands, to be retried on its backoff,
-// and the notice queued after it still waits. Once the read answers coder of the type testing,
-// which acts as the review App, the owner's own, the row writes the slot back once, and the notice
-// is published.
+// A write-back reads the App of the role the owner's slot acts as now (sameApp, over the outbox's
+// roleApp). While the owner does `coder:owner`, a step of a role its issue's plan defines, a read of
+// that plan that fails is the row's error and no answer: the row writes nothing and stands, to be
+// retried on its backoff, and the notice queued after it still waits. Once the read answers coder
+// of the type testing, which acts as the review App, the owner's own, the row writes the slot back
+// once, and the notice is published.
 //
 // The control: the write-back that read a failed read as another App finished with no write and let
 // the notice publish.
@@ -108,15 +108,15 @@ func TestAWriteBackRetriesAReadOfItsRolesAppThatFailed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := newOwnerHoldRig(t, phase.Step, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, "coder:owner", "reviewer")
-	r.started(t, "step", 1, false)
+	r.started(t, record.PlaceStep, 1, false)
 	var down atomic.Bool
 	down.Store(true)
-	r.runner.roleApps = appauth.RoleApps{Plan: func(_ context.Context, issue string, role claim.Role) (appauth.Planned, error) {
+	r.runner.roleApp = appauth.RoleApps{Plan: func(_ context.Context, issue string, role claim.Role) (appauth.Planned, error) {
 		if down.Load() {
 			return appauth.Planned{}, errors.New("read the plan of " + issue + ": the store is down")
 		}
-		return appauth.Planned{Defines: role == "coder", Type: stepplan.TypeTesting}, nil
-	}}
+		return appauth.Planned{Defines: role == "coder", Type: planwords.TypeTesting}, nil
+	}}.Of
 	slot := r.slotCredentialRow(t)
 	notice := leasedOutboxRow(t, r.pool, r.records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "phase-finished", Role: claim.RoleReviewer,
 		Phase: phase.Reviewing, Summary: "approved"}, r.now))

@@ -23,7 +23,7 @@ import (
 const seededArchitectTask = "LEGION-208 is yours. Take it up in this turn."
 
 // architectEntryRoot is the root these cases stand on: an admitted root of a tree of its own,
-// whose architect holds a phases row as every phase worker does.
+// whose architect holds a phases row, which keeps its entry (record.ArchitectRow).
 func architectEntryRoot() record.Issue {
 	return record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: entryIssue, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1,
@@ -66,25 +66,29 @@ func architectStartOf(t *testing.T, pool *pgxpool.Pool, issue string) record.Sup
 }
 
 // A root's architect holds a row of the phases record carrying the entry its work stands at,
-// that entry's task and the moment it was raised, exactly as every phase worker does
-// (record.PhaseRow.Entry, EntryTask, EntryRaisedAt). EnterArchitect is the one way that entry is
-// raised, and it raises the number rather than writing one: a tree whose architect has been
-// handed work before counts from where it stood, which is what tells the work of one entry from
-// the work of the next.
+// that entry's task and the moment it was raised (record.PhaseRow.Entry, EntryTask,
+// EntryRaisedAt): the architect runs no step, so its entry stays on its own row
+// (record.ArchitectRow), where a phase worker's is its run's. EnterArchitect is the one way that
+// entry is raised, and it raises the number rather than writing one: a tree whose architect has
+// been handed work before counts from where it stood, which is what tells the work of one entry
+// from the work of the next.
 //
 // Each raise writes the wait a resume's entry answers (record.PhaseRow.EntryAwaiting), so the wait
 // a resume's entry kept goes with that entry: a raise that names none clears it.
 //
 // The row is the architect's own: the entry of a phase worker of the same issue stands where it
-// was, because each raise writes only the row of the role it starts, at one above every row of
-// the issue, and the architect's claim is no worker's.
+// was, on its run, because the record counts the entries each role has been handed.
 func TestTheRootArchitectEntryIsRaisedWithItsTaskAndTheMomentItWasRaised(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := architectEntryRoot()
 	seedIssue(t, pool, root)
 	seedArchitectEntryRow(t, pool)
-	seedEntryRow(t, pool, claim.RoleImplementer, "implement-claim")
+	// The implementer's entry stands on an ended run of the stored default task's line.
+	seedDefaultPlan(t, pool, entryIssue, root.Generation)
+	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: "implement-claim"})
+	seedRunAt(t, pool, entryIssue, root.Generation, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 2},
+		wakeToken(t, claim.RoleImplementer), record.RunEntry{Entry: seededEntry, Task: seededEntryTask, MovedBack: true}, seededRaisedAt, false)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	const first = "A person answered your ask ask-1 on LEGION-208."
@@ -167,8 +171,7 @@ func TestOwedEntryReadsARootArchitectEntryAsItReadsAPhaseWorkers(t *testing.T) {
 			}
 
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				runs, err := record.NewStore().RoleRuns(t.Context(), tx, []record.RoleRunKey{
-					{Token: token, Issue: root.Key, Role: claim.RoleArchitect, Generation: root.Generation}})
+				runs, err := record.NewStore().RoleRuns(t.Context(), tx, []record.RoleRunKey{record.RunKey(token, root, claim.RoleArchitect)})
 				if err != nil {
 					return err
 				}
@@ -343,8 +346,7 @@ func TestAWakeStartRaisesNoArchitectEntryAndLeavesTheArchitectOwedItsWork(t *tes
 		if err != nil {
 			return err
 		}
-		runs, err := store.RoleRuns(t.Context(), tx, []record.RoleRunKey{
-			{Token: token, Issue: entryIssue, Role: claim.RoleArchitect, Generation: root.Generation}})
+		runs, err := store.RoleRuns(t.Context(), tx, []record.RoleRunKey{record.RunKey(token, *root, claim.RoleArchitect)})
 		if err != nil {
 			return err
 		}

@@ -3,8 +3,10 @@ package sandbox
 import (
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -51,9 +53,97 @@ func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
 	return runtime.PodImageConfigured
 }
 
+// PodLacksTaskBranch satisfies runtime.IssuePodTaskBranches: the uid of the issue's live pod
+// (IssuePodContract, the reading the reviewer's floor rule takes) whose record of its maker is below
+// the first contract whose shim adopts a task's own branch, or records no maker (an older daemon's
+// pod), and true (Contracts.BelowTaskBranch); "" and false where the issue has no Sandbox, no live
+// pod, or a pod recorded at or above that contract, whatever image it runs. It reads the informers'
+// stores and the runtime's clock alone, and makes no API call, as PodLacks does.
+func (r *Runtime) PodLacksTaskBranch(issue string) (string, bool) {
+	return r.livePodBelow(issue, Contracts.BelowTaskBranch)
+}
+
+// PodLacksMergedHeads satisfies runtime.IssuePodMergedHeads: the uid of the issue's live pod
+// (IssuePodContract) whose record of its maker is below the first contract whose shim and launcher
+// leave a workspace read's merged heads out of the work they count, or records no maker, and true
+// (Contracts.BelowMergedHeads); "" and false where the issue has no Sandbox, no live pod, or a pod
+// recorded at or above that contract, whatever image it runs. It reads the informers' stores and
+// the runtime's clock alone, and makes no API call: the daemon asks it of each issue's pod at each
+// sweep.
+func (r *Runtime) PodLacksMergedHeads(issue string) (string, bool) {
+	return r.livePodBelow(issue, Contracts.BelowMergedHeads)
+}
+
+// livePodBelow is the uid of the issue's live pod and true where below, one of the rules that read
+// a pod's record of its maker against an entry (Contracts.BelowTaskBranch,
+// Contracts.BelowMergedHeads), holds that pod below the entry under this runtime's contracts, and
+// "" and false otherwise: the one reading of PodLacksTaskBranch and PodLacksMergedHeads.
+func (r *Runtime) livePodBelow(issue string, below func(Contracts, PodContract) bool) (string, bool) {
+	pod, live := r.IssuePodContract(issue)
+	if !live || !below(r.contracts, pod) {
+		return "", false
+	}
+	return pod.Pod, true
+}
+
+var (
+	_ runtime.IssuePodTaskBranches = (*Runtime)(nil)
+	_ runtime.IssuePodMergedHeads  = (*Runtime)(nil)
+)
+
+// IssuePodContract is the contract the live pod of issue's Sandbox records its maker at
+// (contractAnnotation, read from the stored Sandbox's pod template), with that pod's uid, and
+// whether a live pod is there to read: the daemon reads it before it hands a reviewer a task, and
+// at each sweep, against its own floor (Contracts.Below), since a reviewer works only in a pod at
+// or above the floor (internal/daemon's reviewerPods), PodLacksTaskBranch reads it against the
+// first contract whose shim adopts a task's own branch (Contracts.BelowTaskBranch), and
+// PodLacksMergedHeads against the first whose shim and launcher leave a workspace read's merged
+// heads out (Contracts.BelowMergedHeads). live is
+// false where the Sandbox holds no pod a launch would keep, by the one reading relaunch keeps a pod
+// by (podLiveness): no Sandbox, a suspended one, no pod of its own, a pod that ended, whose init
+// container failed, or that its node has not started past its start bound, the longer one of a
+// Sandbox that owns a kept volume (startBoundFor). A launch then makes a fresh pod, which records
+// this daemon's contract. It is the informer's store and no decode (storedObject), as IssuePod is.
+func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
+	name, err := issueSandboxName(r.project, issue)
+	if err != nil {
+		return PodContract{}, false
+	}
+	u, err := r.storedObject(name)
+	if err != nil || u == nil {
+		return PodContract{}, false
+	}
+	mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode")
+	pod := r.storedPod(name)
+	if liveness := r.podLiveness(pod, u.GetUID(), mode == modeSuspended, storedOwnsKeptVolume(u)); !liveness.live || liveness.stuck {
+		return PodContract{}, false
+	}
+	recorded, present, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "metadata", "annotations", contractAnnotation)
+	return PodContract{Pod: string(pod.UID), Recorded: recorded, Present: present}, true
+}
+
+// podLiveness is how a launch reads the pod a Sandbox holds, by the Sandbox's uid, whether it is
+// suspended and whether it owns a kept volume: live where the Sandbox is not suspended and the pod
+// is its own, has not ended and has no failed init container; stuck where its node has not
+// started it past its start bound (neverStarted over startBoundFor), with how long it has gone
+// unstarted and how long its node has had it. A launch keeps a pod that is live and not stuck
+// (relaunch), and IssuePodContract and PodLacks (through livePod) answer live by the same
+// reading.
+type podLiveness struct {
+	live, stuck                    bool
+	unstarted, scheduledFor, bound time.Duration
+}
+
+func (r *Runtime) podLiveness(pod *corev1.Pod, uid types.UID, suspended, keptVolume bool) podLiveness {
+	_, initExit := failedInit(pod)
+	l := podLiveness{bound: r.startBoundFor(keptVolume)}
+	l.live = !suspended && ownedBy(pod, uid) && !terminal(pod) && initExit == nil
+	l.unstarted, l.scheduledFor, l.stuck = neverStarted(pod, r.now(), l.bound)
+	return l
+}
+
 // IssueSandbox says whether the runtime still holds the Sandbox of issue, and what that Sandbox
-// is called: the one name every claim of the issue shares, each named for its agent, Legion's six
-// and the roles of the deployment alike, which its pod carries too
+// is called: the one name every role claim of the issue shares, which its pod carries too
 // (SandboxName, through issueSandboxName), read from the Sandbox the runtime's store holds. The
 // name is built from the issue key and never read off the object, and the object is taken as the
 // informer holds it (storedObject), never decoded: decoding a whole Sandbox to answer it would
@@ -133,9 +223,11 @@ func releasedKept(u *unstructured.Unstructured) bool {
 // keep_volume, the issue's sandbox, the microVM block's storage class or issue_volume moves the
 // shape, and each of them is also a reason for the round itself. It reads the object as the
 // informer holds it, without a decode, as IssueSandbox does, and it decodes only the claim
-// templates, at the end, for the shape. The daemon asks it only at those three moments, and at the
+// templates, at the end, for the shape. The daemon asks it only at those three moments, at the
 // release of a pod no claim owns only for a pod that release would otherwise take with a read of its
-// disk (internal/daemon's unowned pass, R6 of #5285), never at every tick of the
+// disk (internal/daemon's unowned pass, R6 of #5285), and at the fence of a start that waits for a
+// pod no claim records only where the decline on record holds that pod because its read failed
+// (internal/daemon's podlessDeclineHold), never at every tick of the
 // idle pass, so that decode is rare. Anything that leaves the Sandbox unread answers
 // false, and the issue of a round is then told what the issue of a pod on an ephemeral disk is
 // told: the work its roles did not push is lost.

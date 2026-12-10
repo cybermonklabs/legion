@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -23,15 +24,11 @@ import (
 )
 
 // The documents of the steps these tests gate. gateDoc is the root's primary document, which the
-// spec step binds to; criteriaDoc is its Verification document and decisionsDoc its decisions
-// document. register_gate carries no step of its own yet, so a registration writes the row the
-// document it names already holds and records the spec step for a document no row holds: a step
-// other than spec is given its row once with PutGate, to bind the document to the step, and every
-// fact after that is the engine's own.
-const (
-	criteriaDoc  = "artifact-criteria"
-	decisionsDoc = "artifact-decisions"
-)
+// spec step binds to, and criteriaDoc is its Verification document. register_gate carries no step
+// of its own yet, so a registration writes the row the document it names already holds and
+// records the spec step for a document no row holds: a step other than spec is given its row once
+// with PutGate, to bind the document to the step, and every fact after that is the engine's own.
+const criteriaDoc = "artifact-criteria"
 
 // gatedRoot is the root whose tree these tests gate.
 const gatedRoot = "LEGION-208"
@@ -705,8 +702,8 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	pool := migratedPool(t)
 	engine := stepsEngine(twoSteps(), nil)
 	apply := applyFacts(t, pool, engine)
-	seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: gatedRoot, Project: "LEGION", Title: "the old root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: gatedRoot, Project: "LEGION", Title: "the old root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}, phase.Done)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-209", Project: "LEGION", Title: "the carried root", Parent: new(gatedRoot), Phase: phase.Admitted, Generation: 2,
 		Status: "in_progress", Rank: "V", HandedOver: true, HandedOverFrom: gatedRoot, LastDispatchSeq: 1})
@@ -759,20 +756,20 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 func TestGatedStepsNameEachStepsOwnDocumentOnItsDecision(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := stepsEngine([]record.DesignStep{record.DesignStepDecisions, record.DesignStepSpec}, nil)
+	engine := stepsEngine(twoSteps(), nil)
 	apply := applyFacts(t, pool, engine)
 	seedGatedTree(t, pool)
-	bindStep(t, pool, record.DesignStepDecisions, decisionsDoc)
+	bindStep(t, pool, record.DesignStepCriteria, criteriaDoc)
 
-	apply("register-decisions", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepDecisions, ArtifactID: decisionsDoc, Version: 3})
+	apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 3})
 	apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
-	apply("approve-decisions", stepApproval(gatedRoot, decisionsDoc, 3, record.EventMark{Seq: 7}))
+	apply("approve-criteria", stepApproval(gatedRoot, criteriaDoc, 3, record.EventMark{Seq: 7}))
 	apply("changes-on-the-spec", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactChangesRequested,
 		Version: 4, Reason: "say what it does not do", Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: record.EventMark{Seq: 8}})
 
 	approved := noticesOfKind(t, pool, gatedRoot, "design-approved")
-	if len(approved) != 1 || approved[0].Ref != "dispatch://"+gatedRoot+"/artifact/decisions-md" {
-		t.Fatalf("design-approved notices = %#v, want one naming the decisions document", approved)
+	if len(approved) != 1 || approved[0].Ref != "dispatch://"+gatedRoot+"/artifact/verification-md" {
+		t.Fatalf("design-approved notices = %#v, want one naming the Verification document", approved)
 	}
 	changes := noticesOfKind(t, pool, gatedRoot, "design-changes-requested")
 	if len(changes) != 1 || changes[0].Ref != "dispatch://"+gatedRoot+"/spec" {
@@ -787,7 +784,7 @@ func TestGatedStepsNameEachStepsOwnDocumentOnItsDecision(t *testing.T) {
 // Neither root tells the controller anything.
 func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 	t.Parallel()
-	steps := []record.DesignStep{record.DesignStepDecisions, record.DesignStepSpec}
+	steps := twoSteps()
 	t.Run("the step nobody registered", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := stepsEngine(steps, nil)
@@ -795,12 +792,12 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 		seedGatedTree(t, pool)
 
 		// The spec step alone is registered and approved, each through its own fact; the
-		// decisions step has no row at all.
+		// criteria step has no row at all.
 		apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4,
 			RequestAsk: "ask-spec", Since: record.EventMark{Seq: 5}})
 		apply("approve-spec", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 6}))
 		if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
-			t.Fatalf("the root = %s with the decisions step unregistered, want it admitted", got)
+			t.Fatalf("the root = %s with the criteria step unregistered, want it admitted", got)
 		}
 
 		reconcileAwaiting(t, pool, engine)
@@ -811,15 +808,15 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 			t.Fatalf("the controller was told %q, want nothing for a step nobody registered", told)
 		}
 
-		bindStep(t, pool, record.DesignStepDecisions, decisionsDoc)
-		apply("register-decisions", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepDecisions, ArtifactID: decisionsDoc, Version: 3})
+		bindStep(t, pool, record.DesignStepCriteria, criteriaDoc)
+		apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 3})
 		if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
-			t.Fatalf("the root = %s with the decisions step registered and closed, want it admitted", got)
+			t.Fatalf("the root = %s with the criteria step registered and closed, want it admitted", got)
 		}
-		apply("approve-decisions", stepApproval(gatedRoot, decisionsDoc, 3, record.EventMark{Seq: 8}))
+		apply("approve-criteria", stepApproval(gatedRoot, criteriaDoc, 3, record.EventMark{Seq: 8}))
 		admissionPass(t, pool, engine)
 		if got := phaseOf(t, pool, gatedRoot); got != phase.Planning {
-			t.Fatalf("the root = %s once the decisions step is registered and approved, want planning", got)
+			t.Fatalf("the root = %s once the criteria step is registered and approved, want planning", got)
 		}
 	})
 
@@ -828,20 +825,20 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 		engine := stepsEngine(steps, nil)
 		apply := applyFacts(t, pool, engine)
 		seedGatedTree(t, pool)
-		bindStep(t, pool, record.DesignStepDecisions, decisionsDoc)
+		bindStep(t, pool, record.DesignStepCriteria, criteriaDoc)
 
 		apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4,
 			RequestAsk: "ask-spec", Since: record.EventMark{Seq: 5}})
 		apply("approve-spec", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 6}))
-		apply("register-decisions", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepDecisions, ArtifactID: decisionsDoc, Version: 3,
-			RequestAsk: "ask-decisions", Since: record.EventMark{Seq: 7}})
+		apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 3,
+			RequestAsk: "ask-criteria", Since: record.EventMark{Seq: 7}})
 
 		if entered := reconcileAwaiting(t, pool, engine); len(entered) != 1 || entered[0] != gatedRoot {
-			t.Fatalf("the pass returned %v, want the root, which handed its decisions document to a person", entered)
+			t.Fatalf("the pass returned %v, want the root, which handed its Verification document to a person", entered)
 		}
 		waiting := recordedRoot(t, pool)
-		if waiting.Phase != phase.AwaitingPerson || waiting.Awaiting == nil || waiting.Awaiting.Artifact != decisionsDoc {
-			t.Fatalf("the root = %#v, want it waiting on the decisions document", waiting.Awaiting)
+		if waiting.Phase != phase.AwaitingPerson || waiting.Awaiting == nil || waiting.Awaiting.Artifact != criteriaDoc {
+			t.Fatalf("the root = %#v, want it waiting on the Verification document", waiting.Awaiting)
 		}
 		if told := controllerNoticesOn(t, pool, gatedRoot); len(told) != 0 {
 			t.Fatalf("the controller was told %q of the wait a registered closed step raises, want nothing", told)
@@ -850,15 +847,15 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 }
 
 // A step nobody has registered holds the work, and that is all it does: the wait a registered
-// step after it raised still reaches the person. Under the decisions step and the spec, with the
-// decisions step unregistered and the spec registered, unapproved and its approval request with
+// step after it raised still reaches the person. Under the criteria step and the spec, with the
+// criteria step unregistered and the spec registered, unapproved and its approval request with
 // the person, the root enters the wait on its primary document, and the controller is told
 // nothing of it. Reading the unregistered step as the step the person has would leave the root
 // with nothing to answer the wait that never began, while the person holds its request.
 func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := stepsEngine([]record.DesignStep{record.DesignStepDecisions, record.DesignStepSpec}, nil)
+	engine := stepsEngine(twoSteps(), nil)
 	apply := applyFacts(t, pool, engine)
 	seedGatedTree(t, pool)
 
@@ -895,8 +892,8 @@ func TestChangedStepListTakesHoldAtTheNextBoot(t *testing.T) {
 		t.Fatalf("the root = %s under the one step it holds unapproved, want it admitted", got)
 	}
 
-	// The next boot gates the decisions step as well, which this tree has never registered.
-	longer := stepsEngine([]record.DesignStep{record.DesignStepDecisions, record.DesignStepSpec}, nil)
+	// The next boot gates the criteria step as well, which this tree has never registered.
+	longer := stepsEngine(twoSteps(), nil)
 	applyMirrored(t, pool, longer, "child-todo", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2,
 		Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V"})
 	applyFacts(t, pool, longer)("approve-spec", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}))
@@ -986,8 +983,8 @@ func TestLegacyPolicyRootIssuesBehavesAsItDoesToday(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		apply := applyFacts(t, pool, engine)
-		seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: gatedRoot, Project: "LEGION", Title: "the old root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"})
+		seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: gatedRoot, Project: "LEGION", Title: "the old root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}, phase.Done)
 		seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: "LEGION-209", Project: "LEGION", Title: "the carried root", Parent: new(gatedRoot), Phase: phase.Admitted,
 			Generation: 2, Status: "in_progress", Rank: "V", HandedOver: true, HandedOverFrom: gatedRoot, LastDispatchSeq: 1})
@@ -1072,7 +1069,7 @@ func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testi
 					t.Fatalf("%s after the first approval = %s, want it admitted: the other document is not approved", held, got)
 				}
 			}
-			if engine.standingGateOpen(gatesOf(t, pool, gatedRoot)) {
+			if _, held := classify.StandingGate(engine.cfg.Steps, gatesOf(t, pool, gatedRoot)); !held {
 				t.Fatal("the standing gate is open after the first approval, want it closed until the second")
 			}
 
@@ -1082,7 +1079,7 @@ func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testi
 				t.Fatalf("LEGION-209 once both documents are approved = %s, want planning", got)
 			}
 			assertRootWaitsOnItsChild(t, pool, gatedRoot)
-			if !engine.standingGateOpen(gatesOf(t, pool, gatedRoot)) {
+			if _, held := classify.StandingGate(engine.cfg.Steps, gatesOf(t, pool, gatedRoot)); held {
 				t.Fatal("the standing gate is closed once both documents are approved, want it open")
 			}
 		})
@@ -1091,9 +1088,9 @@ func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testi
 
 // A new version of a registered Verification document closes the standing gate under the workers
 // already running, as a new spec version does: the merger and the root architect are told it
-// closed, and the predicate the merger's start hold reads (standingGateOpen, which the outbox's
-// designGateClosed asks through classify.StandingGate) holds the merge until a person approves
-// that version. The approval opens the gate, and they are told that too: each took the version
+// closed, and the predicate the merger's start hold reads (classify.StandingGate, which the
+// outbox's readGateSnapshot asks) holds the merge until a person approves that version. The
+// approval opens the gate, and they are told that too: each took the version
 // before, so each is owed the new one's news, and the task that carries it leads with the opening,
 // its told row recording the opening as owed in place of the opened message (openingDelivery).
 func TestANewVerificationVersionClosesTheGateAndHoldsTheMerger(t *testing.T) {
@@ -1109,7 +1106,7 @@ func TestANewVerificationVersionClosesTheGateAndHoldsTheMerger(t *testing.T) {
 	seedTold(t, pool, gatedRoot, record.AudienceHolder, took)
 	seedTold(t, pool, gatedRoot, record.AudienceArchitect, took)
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	if !engine.standingGateOpen(gatesOf(t, pool, gatedRoot)) {
+	if _, held := classify.StandingGate(engine.cfg.Steps, gatesOf(t, pool, gatedRoot)); held {
 		t.Fatal("the standing gate is closed with both documents approved, want it open")
 	}
 
@@ -1120,7 +1117,7 @@ func TestANewVerificationVersionClosesTheGateAndHoldsTheMerger(t *testing.T) {
 		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: closed},
 		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: closed},
 	})
-	if engine.standingGateOpen(gatesOf(t, pool, gatedRoot)) {
+	if _, held := classify.StandingGate(engine.cfg.Steps, gatesOf(t, pool, gatedRoot)); !held {
 		t.Fatal("the standing gate is open under a new Verification version nobody approved, want it closed: the merge waits")
 	}
 
@@ -1130,7 +1127,7 @@ func TestANewVerificationVersionClosesTheGateAndHoldsTheMerger(t *testing.T) {
 		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: closed},
 	})
 	assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder")
-	if !engine.standingGateOpen(gatesOf(t, pool, gatedRoot)) {
+	if _, held := classify.StandingGate(engine.cfg.Steps, gatesOf(t, pool, gatedRoot)); held {
 		t.Fatal("the standing gate is closed once the new Verification version is approved, want it open")
 	}
 }

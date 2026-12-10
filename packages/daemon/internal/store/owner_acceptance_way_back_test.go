@@ -17,21 +17,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ownerDoesAStepExtract is this package's copy of the statements docs/kubernetes.md gives under
-// "Rolling back below the release whose owner does a step". No migration header carries those
-// statements on the queued rows the release before cannot read, so the guide is where an operator
-// reads them. This file reads the copy alone, so the guide stays out of this package's CI filter.
+// ownerDoesAStepExtract is this package's copy of the statements
+// docs/rollbacks/20261128211638_step_owner_told.md gives under "Rolling back below the release
+// whose owner does a step". No migration header carries those statements on the queued rows the
+// release before cannot read, so that page is where an operator reads them. This file reads the
+// copy alone.
 const ownerDoesAStepExtract = "owner_does_a_step_way_back_extract.txt"
 
-// ownerDoesAStepWayBack is the block ownerDoesAStepExtract carries, with <PROJECT> for the project
-// that rolls back: every byte under the blank line that ends the file's `#` header. A copy with no
+// extractBlock is the block the extract file name carries, with <PROJECT> for the project that
+// rolls back: every byte under the blank line that ends the file's `#` header. A copy with no
 // blank line under its header, or with nothing under it, stops the test by name, since a block this
 // cannot read is a block the test would pass while running nothing.
-func ownerDoesAStepWayBack(t *testing.T) string {
+func extractBlock(t *testing.T, name string) string {
 	t.Helper()
-	text, err := os.ReadFile(ownerDoesAStepExtract)
+	text, err := os.ReadFile(name)
 	if err != nil {
-		t.Fatalf("read %s: %v", ownerDoesAStepExtract, err)
+		t.Fatalf("read %s: %v", name, err)
 	}
 	body := string(text)
 	for strings.HasPrefix(body, "#") {
@@ -39,12 +40,12 @@ func ownerDoesAStepWayBack(t *testing.T) string {
 	}
 	body, ended := strings.CutPrefix(body, "\n")
 	if !ended {
-		t.Fatalf("%s carries no blank line under its `#` header: that line is what ends the header, and every byte under it is the block", ownerDoesAStepExtract)
+		t.Fatalf("%s carries no blank line under its `#` header: that line is what ends the header, and every byte under it is the block", name)
 	}
 	if block := strings.TrimRight(body, "\n"); block != "" {
 		return block
 	}
-	t.Fatalf("%s carries nothing under its header: its copy of the guide's block is gone", ownerDoesAStepExtract)
+	t.Fatalf("%s carries nothing under its header: its copy of the guide's block is gone", name)
 	return ""
 }
 
@@ -71,7 +72,7 @@ func decodedRow(t *testing.T, row record.OutboxRow) record.OutboxPayload {
 	return value
 }
 
-// The operator's statement of the release whose owner does a step (ownerDoesAStepWayBack) leaves
+// The operator's statement of the release whose owner does a step (ownerDoesAStepExtract) leaves
 // the project whose daemon rolls back only queued rows the release before reads: it deletes its
 // owner-step notices. Another project's owner-step rows stand as they are, and so does every row
 // the release before reads, of either project: a phase-finished notice, a task-stopped notice and
@@ -113,7 +114,7 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 			{name: "a suspend", payload: record.SuperviseRequest{Op: "suspend", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
 		}
 	}
-	scoped := ownerDoesAStepWayBack(t)
+	scoped := extractBlock(t, ownerDoesAStepExtract)
 	unscoped := strings.ReplaceAll(scoped, ownerStepsProjectPredicate, "")
 	for _, tc := range []struct {
 		name  string

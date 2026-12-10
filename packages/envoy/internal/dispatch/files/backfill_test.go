@@ -320,6 +320,7 @@ func TestRestoreWritesTheBytesBackIntoEveryRowWhoseObjectReadsBack(t *testing.T)
 // kind doc. The passes select a version by what it stores, so they move, verify and restore that
 // version's bytes as any file's, and pass over the document version beside it.
 func TestThePassesKeepAConvertedDocumentsFileVersions(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	body := []byte("The plan, typed in an editor and saved as plan.txt.\n")
@@ -364,6 +365,8 @@ func TestASecondPassIsRefusedWhileOneHoldsTheLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection: %v", err)
 	}
+	// Return the connection even if an assertion fails, so the database cleanup can close the pool.
+	defer holder.Release()
 	var held bool
 	if err := holder.QueryRow(ctx, `select pg_try_advisory_lock(x'4c4547494f4e3532'::bigint)`).Scan(&held); err != nil || !held {
 		t.Fatalf("hold the lock: %v (%t)", err, held)

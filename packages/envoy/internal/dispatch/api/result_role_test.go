@@ -17,7 +17,7 @@ import (
 )
 
 // The tests of this file hold the rule of dispatch://INFRA-3994: a result's stored role is the
-// role its session holds on the recording issue (issue_role_holders, which the Legion daemon
+// role its session holds on the recording issue (issue_role_session_holders, which the Legion daemon
 // publishes), never the role the request names, and the empty string for a session or a person
 // that holds none.
 
@@ -57,9 +57,11 @@ func recordAs(t *testing.T, handler http.Handler, issue, session string, body ma
 	return decodeBody[roleAnswer](t, response)
 }
 
-// unnamed is a result body that names no role.
+// unnamed is resultBody with no role.
 func unnamed(check, verdict, commit string) map[string]any {
-	return map[string]any{"check": check, "verdict": verdict, "commit": commit}
+	body := resultBody(check, verdict, commit, nil)
+	delete(body, "role")
+	return body
 }
 
 // named is a result body that names role.
@@ -113,6 +115,7 @@ func TestTheStoredRoleIsTheRoleTheSessionHolds(t *testing.T) {
 // roles arrive. Dispatch counts and logs each write that named a role, by whether it was held.
 // This is not the refusal of a named role, which a later change of dispatch://INFRA-3994 makes.
 func TestANamedRoleThatTheSessionDoesNotHoldIsNotTaken(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &bytes.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	registry := metrics.New()

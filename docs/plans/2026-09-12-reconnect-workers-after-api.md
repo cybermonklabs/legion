@@ -25,8 +25,7 @@ notice drain/spawn block — to immediately after `api = startLegionApi(...)` an
 **Tech stack:** TypeScript on Bun; Bun test (`bun:test` `spyOn`); tmux 3.7c private server
 `tmux -L legion-<project>`; jj.
 
-**Spec:** `dispatch://LEGION-11/spec` (version 3; design gate approved by Sami 2026-09-12 via
-`dispatch://LEGION-11/ask/522eaa0a-da53-44bc-96f6-3784203294bb`). This plan argues from it:
+**Spec:** `dispatch://LEGION-11/spec` (version 3). This plan argues from it:
 Acceptance 1–4, Design 1–5, Errors, Testing, Rejected.
 
 ## Decisions needed

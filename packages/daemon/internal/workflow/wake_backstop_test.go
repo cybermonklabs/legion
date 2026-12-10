@@ -6,7 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -20,13 +24,12 @@ import (
 // admission finishes it without acting (finishFencedStarts), so it brings no worker back, and a
 // backstop it silenced would leave the released worker with nothing to wake it.
 //
-// At step the judgement reads the role of the running step too (record.Issue.HoldsQueued): with
-// the task of `implementer checker` at the checker's step, a start of the checker's step waits for
-// the slot and silences the checker's backstop, while the same start of the implementer's step,
-// which the task has left, is one admission finishes without acting, and the backstop wakes the
-// checker. The store answers both starts alike (store's
-// TestTheStartsThatWaitForTheirSlotAreAnsweredWhateverStepTheTaskStandsAt), so the role is this
-// judgement's alone to read.
+// At step, the store's PodRecords.WaitsForItsSlot uses pods.QueuedStartStandsSQL: a queued start
+// counts only where its claim, task and generation match an open run at its phase. With the task of
+// `implementer checker` at the checker's step, the checker's start waits for the slot and silences
+// the checker's backstop. The same start of the implementer's step, which the task has left, waits
+// for nothing, and the backstop wakes the checker. Admission's OwedStarts reads the same predicate
+// (store's TestOnlyTheStartOfTheRunningStepWaitsForItsSlot).
 func TestABackstopWakesNoWorkerOfAnIssueThatWaitsForItsSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -47,14 +50,19 @@ func TestABackstopWakesNoWorkerOfAnIssueThatWaitsForItsSlot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newWakeRig(t)
 			ctx := context.Background()
 			woken := claim.RoleImplementer
+			var ownPlan func(*pgxpool.Pool)
 			if tc.atStep {
-				issue := standAtStep(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, false)
+				ownPlan = func(pool *pgxpool.Pool) {
+					issue := standAtStep(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+						Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, false)
+					woken = issue.RunWorkerAt(nil, "", phase.Step)
+				}
+			}
+			rig := newWakeRigOn(t, ownPlan)
+			if tc.atStep {
 				seedReleasedClaim(t, rig.pool, deploymentChecker, "session-checker")
-				woken = issue.StepRole
 			}
 			if _, err := rig.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 				values ('supervise', 'LEGION-208', $1, 0, now(), '')`,
@@ -67,11 +75,11 @@ func TestABackstopWakesNoWorkerOfAnIssueThatWaitsForItsSlot(t *testing.T) {
 					t.Fatalf("give the issue its slot: %v", err)
 				}
 			}
-			fact := armBackstop(t, rig.pool, wakeToken(t, woken), woken, wakeAt.Add(-time.Minute))
-			rig.apply("backstop", fact)
+			id := armBackstop(t, rig.pool, woken, wakeAt.Add(-time.Minute))
+			rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: woken})
 
 			var fired bool
-			if err := rig.pool.QueryRow(ctx, `select fired from pod_wake_backstops where id = $1`, fact.ID).Scan(&fired); err != nil {
+			if err := rig.pool.QueryRow(ctx, `select fired from pod_wake_backstops where id = $1`, id).Scan(&fired); err != nil {
 				t.Fatalf("read the backstop: %v", err)
 			}
 			if !fired {

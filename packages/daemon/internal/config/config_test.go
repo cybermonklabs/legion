@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -65,7 +66,7 @@ github_apps:
     private_key: review-test-key
 nats_urls: [nats://127.0.0.1:4222]
 gates:
-  design: [decisions, criteria]
+  design: [criteria, spec]
 `
 
 const gatesEmptyListFile = `project: DEMO
@@ -240,6 +241,7 @@ func defaultsFor(port int) Config {
 		WorkerWakesPerMinute:                    8,
 		WorkerWakeBurst:                         1,
 		GitHubGraphQLShare:                      0.5,
+		GitHubSessionRESTBudget:                 ghconfig.DefaultSessionRESTBudget,
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		NatsURLs:                                []string{"nats://127.0.0.1:4222"},
 		DispatchURL:                             "http://127.0.0.1:8080",
@@ -355,6 +357,7 @@ prompt_failure_limit: 6
 prompt_retire_limit: 7
 worker_wakes_per_minute: 12
 worker_wake_burst: 3
+github_session_rest_budget: 731
 operator_token_file: tokens/OPERATOR_TOKEN
 envoy_url: http://127.0.0.1:19020
 nats_urls: [nats://127.0.0.1:4222, nats://127.0.0.1:4223, nats://127.0.0.1:4222]
@@ -392,6 +395,7 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	want.PromptRetireLimit = 7
 	want.WorkerWakesPerMinute = 12
 	want.WorkerWakeBurst = 3
+	want.GitHubSessionRESTBudget = 731
 	want.OperatorTokenFile = filepath.Join(dir, "tokens/OPERATOR_TOKEN")
 	want.EnvoyURL = "http://127.0.0.1:19020"
 	// A set, as the shipped `readStringArray` makes it (config.ts): the repeat is dropped, first
@@ -566,7 +570,9 @@ func TestDispatchTokenTransitionFileNeedsTheBroker(t *testing.T) {
 // words it took before the list as the lists they mean. A key that names nothing, written as
 // `design:` or as the empty string, is the unset key the loader read before the list, the single
 // step spec. A value it does not take, and a list naming one step twice, are refused by a
-// message naming what the key takes.
+// message naming what the key takes. The `decisions` step an earlier release gated is refused by
+// a message of its own, which says the step is gone, that decisions are nodes of the spec, and to
+// gate `spec`, and still names the steps the key takes.
 func TestLoadReadsTheDesignGateSteps(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -574,7 +580,7 @@ func TestLoadReadsTheDesignGateSteps(t *testing.T) {
 		want    []record.DesignStep
 		refusal string
 	}{
-		{name: "a list", body: gatesListFile, want: []record.DesignStep{record.DesignStepDecisions, record.DesignStepCriteria}},
+		{name: "a list", body: gatesListFile, want: []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}},
 		{name: "the empty list", body: gatesEmptyListFile, want: []record.DesignStep{}},
 		{name: "no gates key", body: gatesAbsentFile, want: []record.DesignStep{record.DesignStepSpec}},
 		{name: "the word root-issues", body: minimalFile, want: []record.DesignStep{record.DesignStepSpec}},
@@ -584,13 +590,16 @@ func TestLoadReadsTheDesignGateSteps(t *testing.T) {
 		{
 			name:    "a word the key does not take",
 			body:    gatesUnknownWordFile,
-			refusal: "gates.design must be a list of 'decisions', 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step",
+			refusal: "gates.design must be a list of 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step",
 		},
 		{name: "a step named twice", body: gatesRepeatedStepFile, refusal: "gates.design names 'spec' twice"},
 		{name: "a step the key does not take", body: strings.Replace(minimalFile, "design: root-issues", "design: [spec, later]", 1),
-			refusal: "gates.design[1] must be 'decisions', 'criteria' or 'spec'"},
+			refusal: "gates.design[1] must be 'criteria' or 'spec'"},
+		{name: "the decisions step, which is gone", body: strings.Replace(minimalFile, "design: root-issues", "design: [decisions]", 1),
+			refusal: "gates.design[0] names the 'decisions' step, which is gone: decisions are nodes of the spec, " +
+				"so gate 'spec' to have a person approve them; gates.design[0] must be 'criteria' or 'spec'"},
 		{name: "a value that is neither a string nor a list", body: strings.Replace(minimalFile, "design: root-issues", "design: {step: spec}", 1),
-			refusal: "gates.design must be a list of 'decisions', 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step"},
+			refusal: "gates.design must be a list of 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := Load(writeConfigFile(t, tc.body), noEnv)
@@ -1364,7 +1373,7 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 		{
 			name: "gates design is invalid",
 			body: minimalFile + "gates: {design: later}\n",
-			want: "gates.design must be a list of 'decisions', 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step",
+			want: "gates.design must be a list of 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step",
 		},
 		{
 			name: "gates has an unknown setting",
@@ -1407,6 +1416,18 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			want: "github_apps.implement.private_key_secret must be a single secretsd key name (no whitespace)",
 		},
 		{
+			// The test deployment's setting says one App runs both roles, so a file that names two
+			// is refused by the loader, before the boot reads either App's login.
+			name: "github_apps one_app_for_both_roles names two Apps",
+			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}, one_app_for_both_roles: true}\n",
+			want: "github_apps.one_app_for_both_roles is true, but github_apps.review names App 2 and github_apps.implement App 1: the setting runs one App in both roles",
+		},
+		{
+			name: "github_apps one_app_for_both_roles is not a boolean",
+			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"1\", private_key: key}, one_app_for_both_roles: \"true\"}\n",
+			want: "github_apps.one_app_for_both_roles must be true or false",
+		},
+		{
 			name: "linger_hours exceeds the timer bound",
 			body: minimalFile + "linger_hours: 597\n",
 			want: "linger_hours must be at most 596",
@@ -1429,6 +1450,42 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			}
 			if err.Error() != tc.want {
 				t.Errorf("Load error = %q, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// `github_apps.one_app_for_both_roles` is a test deployment's setting, read through Load so the
+// resolved Apps carry it (ResolveGitHubApps): true where both roles name one App, its id compared
+// trimmed as the loader reads an id, and off where the file leaves it out or sets it false, the two
+// Apps then read as they always were.
+func TestGitHubAppsOneAppForBothRolesIsReadWhereBothRolesNameOneApp(t *testing.T) {
+	reviewApp := "  review:\n    app_id: \"2\"\n"
+	if !strings.Contains(minimalFile, reviewApp) {
+		t.Fatalf("minimalFile names no review App %q to replace", reviewApp)
+	}
+	setting := func(body, value string) string {
+		return strings.Replace(body, "github_apps:\n", "github_apps:\n  one_app_for_both_roles: "+value+"\n", 1)
+	}
+	oneApp := func(id string) string {
+		return strings.Replace(minimalFile, reviewApp, "  review:\n    app_id: \""+id+"\"\n", 1)
+	}
+	for name, tc := range map[string]struct {
+		body string
+		want bool
+	}{
+		"true, both roles naming App 1":                  {setting(oneApp("1"), "true"), true},
+		"true, the review App's id written with a space": {setting(oneApp(" 1 "), "true"), true},
+		"absent, two Apps":                               {minimalFile, false},
+		"false, two Apps":                                {setting(minimalFile, "false"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := Load(writeConfigFile(t, tc.body), noEnv)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.GitHubApps.OneAppForBothRoles != tc.want {
+				t.Errorf("OneAppForBothRoles = %t, want %t", cfg.GitHubApps.OneAppForBothRoles, tc.want)
 			}
 		})
 	}
@@ -1668,6 +1725,31 @@ func TestLoadRefuses(t *testing.T) {
 			name: "admission_cap negative",
 			body: minimalFile + "admission_cap: -1\n",
 			want: "admission_cap must be a positive integer",
+		},
+		{
+			name: "github_session_rest_budget zero",
+			body: minimalFile + "github_session_rest_budget: 0\n",
+			want: "github_session_rest_budget must be a positive integer",
+		},
+		{
+			name: "github_session_rest_budget negative",
+			body: minimalFile + "github_session_rest_budget: -1\n",
+			want: "github_session_rest_budget must be a positive integer",
+		},
+		{
+			name: "github_session_rest_budget fractional",
+			body: minimalFile + "github_session_rest_budget: 1.5\n",
+			want: "github_session_rest_budget must be an integer",
+		},
+		{
+			name: "github_session_rest_budget not a number",
+			body: minimalFile + "github_session_rest_budget: many\n",
+			want: "github_session_rest_budget must be an integer",
+		},
+		{
+			name: "github_session_rest_budget quoted",
+			body: minimalFile + "github_session_rest_budget: \"731\"\n",
+			want: "github_session_rest_budget must be an integer",
 		},
 		{
 			name: "omp_invocation not a string",
@@ -2352,9 +2434,14 @@ func TestLoadRefuses(t *testing.T) {
 			want: "hooks[0].roles names no role: the hook puts its words in front of the roles it names",
 		},
 		{
-			name: "a hook naming a role that is not a Legion role",
+			name: "a hook naming a role no hook takes",
 			body: aHook("{name: stuck, on: work_back, every: 1, roles: [reviewr], prompt: Words.}"),
-			want: `hooks[0].roles names "reviewr", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger)`,
+			want: `hooks[0].roles names "reviewr", which is not a role a hook takes (planner, implementer, tester, reviewer, merger)`,
+		},
+		{
+			name: "a hook naming the architect",
+			body: aHook("{name: stuck, on: work_back, every: 1, roles: [architect], prompt: Words.}"),
+			want: "hooks[0].roles names the architect, which is no hook's own role: the daemon's own wake to an architect is a notice it writes itself",
 		},
 		{
 			name: "a hook whose moves are a word other than any",
@@ -2373,8 +2460,8 @@ func TestLoadRefuses(t *testing.T) {
 		},
 		{
 			name: "a hook naming a move the daemon does not count",
-			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, retro-retro], roles: [tester], prompt: Words.}"),
-			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step and in a phase a step runs as moved back to itself, which a role at two steps of one task makes`,
+			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, testing-testing], roles: [tester], prompt: Words.}"),
+			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step`,
 		},
 		{
 			name: "a hook with both prompt and prompt_file",
@@ -2599,6 +2686,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 
 		{key: "daemon_url", line: "daemon_url: http://127.0.0.1:13370", class: modelled},
 		{key: "instructions", line: "instructions: /etc/legion/instructions.md", class: modelled},
+		{key: "plan_guidance", line: "plan_guidance: /etc/legion/plan-guidance.md", class: modelled},
 		{key: "omp_invocation", line: "omp_invocation: mise x github:acme/omp@1 -- omp", class: modelled},
 		{key: "omp_launch_prefix", line: "omp_launch_prefix: [env, OMP_PROFILE=legion]", class: modelled},
 		{key: "worker_stream_port", line: "worker_stream_port: 13371", class: modelled},
@@ -2635,11 +2723,11 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
 		{
 			key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned,
-			want: "setting max_fix_attempts changes nothing: nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and sends the architect a pr-blocked notice, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)",
+			want: "setting max_fix_attempts changes nothing: nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue, sends the architect a pr-blocked notice and prompts each agent of the task's implementation, testing and review steps to agree on one list of the open findings, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)",
 		},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
-			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to the topic of each claim it asks rather than queueing it as a task, and the round ends at its bound whatever the claims answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
+			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
 		},
 		{
 			key: "pod_update_notice_hours", line: "pod_update_notice_hours: 4", class: warned,

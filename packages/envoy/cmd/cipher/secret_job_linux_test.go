@@ -223,18 +223,24 @@ func TestPromptJobFastForegroundDoesNotRestopOrExposeValue(t *testing.T) {
 	}
 }
 
+// TestPromptJobControlByteDrainsBeforeReturningToShell checks that the prompt refuses a control
+// byte but still reads each key through Enter without exposing the rest of the value.
 func TestPromptJobControlByteDrainsBeforeReturningToShell(t *testing.T) {
 	t.Parallel()
 	for _, control := range []string{"\t", "\x1b[D", "\x00"} {
 		t.Run(fmt.Sprintf("%x", control), func(t *testing.T) {
+			t.Parallel()
 			s := newPromptShell(t)
+			release := s.holdReads()
 			s.start(false, false)
+			s.nextReadWait(-1)
 			s.send("prefix" + control)
 			for _, c := range "private-tail" {
-				time.Sleep(80 * time.Millisecond)
+				s.nextReadWait(-1)
 				s.send(string(c))
 			}
 			s.send("\r")
+			release()
 			s.wait("RETURNED the control byte")
 			s.noShellValue("private-tail")
 		})
@@ -259,17 +265,25 @@ func TestPromptJobInheritedIgnoredStopStaysIgnored(t *testing.T) {
 	s.noShellValue("head", "tail")
 }
 
+// TestPromptControlByteInsideBracketedPasteDrainsThroughEnd checks that the prompt refuses a
+// pasted control byte but still reads to the closing mark without echoing or leaking the tail.
 func TestPromptControlByteInsideBracketedPasteDrainsThroughEnd(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
+	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill, in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set by stopReaderFirst).
 	for _, control := range []string{"\x00", "\t", "\x01", "\x7f"} {
-		controller, terminal, got := typeAtPromptInWrites(t, 300*time.Millisecond,
-			"\x1b[200~prefix"+control, "private-tail\n\x1b[201~")
-		if got.err == nil || !strings.Contains(got.err.Error(), "control byte") || got.line != nil {
-			t.Fatalf("control %q: got %q, %v", control, got.line, got.err)
-		}
-		if unread(t, terminal) != 0 || bytes.Contains(shown(t, controller), []byte("private-tail")) {
-			t.Fatal("paste tail leaked")
-		}
+		t.Run(fmt.Sprintf("%x", control), func(t *testing.T) {
+			controller, terminal, got, reads := typeAtPromptInWrites(t, "\x1b[200~prefix"+control, "private-tail\n\x1b[201~")
+			if got.err == nil || !strings.Contains(got.err.Error(), "control byte") || got.line != nil {
+				t.Fatalf("control %q: got %q, %v", control, got.line, got.err)
+			}
+			if unread(t, terminal) != 0 {
+				t.Fatal("paste tail leaked")
+			}
+			reads.requireAllReturned(t)
+			if bytes.Contains(shown(t, controller, terminal), []byte("private-tail")) {
+				t.Fatal("paste tail leaked")
+			}
+			reads.requireOpenPasteWait(t)
+		})
 	}
 }
 
@@ -344,6 +358,7 @@ func TestPromptJobSignalKeyInsideAPasteDrainsThroughItsEnd(t *testing.T) {
 				name = fmt.Sprintf("%x/rest-in-a-later-read", key)
 			}
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				s := newPromptShell(t)
 				var release func()
 				if later {
@@ -382,6 +397,7 @@ func TestPromptJobPasteAfterTheLineDrainsThroughItsEnd(t *testing.T) {
 			name = "no-key"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			s := newPromptShell(t)
 			release := s.holdReads()
 			s.start(false, false)
@@ -412,6 +428,7 @@ func TestPromptJobPasteInTheLineEndReadDrainsThroughItsEnd(t *testing.T) {
 			name = "no-key"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			s := newPromptShell(t)
 			release := s.holdReads()
 			s.start(false, false)
@@ -441,7 +458,7 @@ func TestPromptJobPasteInTheLineEndReadDrainsThroughItsEnd(t *testing.T) {
 func TestPromptJobSplitPasteMarkAfterTheLineIsRead(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
-	s.env = "AGENT_SECRETS_JOB_HOLD_QUIET=1 AGENT_SECRETS_JOB_PASTE_BOUND=1s "
+	s.env = "AGENT_SECRETS_JOB_HOLD_QUIET=1 AGENT_SECRETS_JOB_PASTE_BOUND=100ms "
 	s.start(false, false)
 	s.send("headtail\r\x1b[20")
 	s.wait("QUIET_READY")
@@ -461,13 +478,13 @@ func TestPromptJobSplitPasteMarkAfterTheLineIsRead(t *testing.T) {
 func TestPromptJobSplitPasteMarkRestAfterTheQuietWindowIsRead(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
-	s.env = "AGENT_SECRETS_JOB_PASTE_BOUND=1s "
+	s.env = "AGENT_SECRETS_JOB_PASTE_BOUND=100ms "
 	release := s.holdReads()
 	s.start(false, false)
 	s.send("headtail\r\x1b[20")
 	s.nextReadWait(1000) // a second for the mark's rest, not the 200 ms quiet window
 	s.send("0~pastelate\x03")
-	s.nextReadWait(1000) // the paste's shortened bound
+	s.nextReadWait(100) // the paste's shortened bound
 	s.send("echo PASTE_$((2+3))\r\x1b[201~")
 	release()
 	s.wait("RETURNED a value of more than one line must be piped in")
@@ -499,8 +516,9 @@ func TestPromptJobPasteThatNeverEndsIsGivenUp(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{"\x03", "\x1c", "\x1a"} {
 		t.Run(fmt.Sprintf("%x", key), func(t *testing.T) {
+			t.Parallel()
 			s := newPromptShell(t)
-			s.env = "AGENT_SECRETS_JOB_PASTE_BOUND=1s "
+			s.env = "AGENT_SECRETS_JOB_PASTE_BOUND=100ms "
 			s.start(false, false)
 			s.send("\x1b[200~pasteopen" + key)
 			s.wait("RETURNED read the value at the terminal: " + errPasteCutShort.Error())
@@ -511,20 +529,20 @@ func TestPromptJobPasteThatNeverEndsIsGivenUp(t *testing.T) {
 
 // A paste that keeps arriving past the bound is read on, not given up: the bound counts the quiet
 // since the last input, restarted at each read, so a slow paste is drained however long it takes and
-// its lines never reach the shell. The helper shortens the bound. Each line goes once the prompt
-// waits for it with the whole bound again, held until the line comes, and the lines keep coming for
-// longer than the bound in all; once they stop, the bound runs out and the paste is given up.
+// its lines never reach the shell. Each of twenty lines goes after the prompt asks for the full
+// bound again, with 10 ms after each write: 200 ms in all, twice the 100 ms bound. Once the lines
+// stop, the bound runs out and the paste is given up.
 func TestPromptJobLongPasteDrainsWhileInputKeepsArriving(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
-	s.env = "AGENT_SECRETS_JOB_PASTE_BOUND=1s "
+	s.env = "AGENT_SECRETS_JOB_PASTE_BOUND=100ms "
 	release := s.holdReads()
 	s.start(false, false)
 	s.send("\x1b[200~")
 	for range 20 {
-		s.nextReadWait(1000)
+		s.nextReadWait(100)
 		s.send("echo LEAKED_$((9+9))\r")
-		time.Sleep(100 * time.Millisecond)
+		testwait.Span(t, 10*time.Millisecond, "the paste bound runs on the child's clock, which no test event advances; let time pass between lines so a bound counted from the paste's start would be shorter on the next read")
 	}
 	release()
 	s.wait("RETURNED read the value at the terminal: " + errPasteCutShort.Error())
@@ -544,18 +562,23 @@ func TestPromptJobValueDeadlineInsideAPasteDrainsItThroughItsEnd(t *testing.T) {
 	t.Parallel()
 	for _, after := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the paste begun after the deadline=%t", after), func(t *testing.T) {
+			t.Parallel()
 			stallRetries(t, func(s *promptShell) bool {
-				s.env = "AGENT_SECRETS_JOB_DEADLINE=2s AGENT_SECRETS_JOB_DEADLINE_MID_ENTRY=1 AGENT_SECRETS_JOB_ANNOUNCE_DEADLINE=1 "
+				s.env = "AGENT_SECRETS_JOB_DEADLINE=500ms AGENT_SECRETS_JOB_DEADLINE_MID_ENTRY=1 AGENT_SECRETS_JOB_ANNOUNCE_DEADLINE=1 "
 				// The paste's read after the deadline is held until its rest comes, so the rest
 				// arrives inside the paste's bound however slowly this test runs.
 				release := s.holdReads()
-				s.start(false, false)
-				// A stall before the prompt's first read can carry the deadline past the start,
-				// where start does not keep what the terminal showed.
-				if after && s.waitFirst("DEADLINE_REACHED", setupOutranDeadline) == setupOutranDeadline {
+				if !s.start(false, false) {
+					return false
+				}
+				if after && s.waitFirst(deadlineReached, setupOutranDeadline) == setupOutranDeadline {
 					return false
 				}
 				s.send("\x1b[200~pastehead")
+				// A late first read would exercise the after=true scenario instead.
+				if !after && s.waitFirst("READ_SOME", deadlineReached, setupOutranDeadline) != "READ_SOME" {
+					return false
+				}
 				if s.waitFirst("DEADLINE_PASSED", setupOutranDeadline) == setupOutranDeadline {
 					return false
 				}
@@ -564,11 +587,11 @@ func TestPromptJobValueDeadlineInsideAPasteDrainsItThroughItsEnd(t *testing.T) {
 				}
 				s.send("\recho PASTE_$((2+3))\r\x1b[201~")
 				release()
-				s.wait("RETURNED nothing was stored: no value came in time, within 2s")
+				s.wait("RETURNED nothing was stored: no value came in time, within 500ms")
 				// The prompt said at the deadline that the entry is refused, and that the empty
 				// secret stays until the paste and then the entry end, so the person knows to stop.
 				notice := s.out.String()
-				if !strings.Contains(notice, "The value deadline passed with an entry under way: no value came within 2s of the create, so none is stored. The empty secret DEMO_KEY stays in the store until this entry ends") ||
+				if !strings.Contains(notice, "The value deadline passed with an entry under way: no value came within 500ms of the create, so none is stored. The empty secret DEMO_KEY stays in the store until this entry ends") ||
 					!strings.Contains(notice, "finish the paste, then press Enter") || strings.Contains(notice, "Ctrl-C deletes it now") {
 					t.Fatalf("the prompt's notice at its deadline inside a paste %q; want it to say the paste must end first, and never that Ctrl-C deletes the secret", notice)
 				}
@@ -594,9 +617,12 @@ func TestPromptJobValueDeadlineMidEntryNoticeNamesWhatEndsTheEntry(t *testing.T)
 	t.Parallel()
 	const notice, live, end = "The value deadline passed with an entry under way", "Ctrl-C deletes it now", "Then run agent-secrets secret set DEMO_KEY again"
 	t.Run("the interrupt key live", func(t *testing.T) {
+		t.Parallel()
 		stallRetries(t, func(s *promptShell) bool {
-			s.env = "AGENT_SECRETS_JOB_DEADLINE=2s AGENT_SECRETS_JOB_DEADLINE_MID_ENTRY=1 AGENT_SECRETS_JOB_DEATH_HOOK=1 "
-			s.start(false, false)
+			s.env = "AGENT_SECRETS_JOB_DEADLINE=500ms AGENT_SECRETS_JOB_DEADLINE_MID_ENTRY=1 AGENT_SECRETS_JOB_DEATH_HOOK=1 "
+			if !s.start(false, false) {
+				return false
+			}
 			s.send("head")
 			if s.waitFirst(notice, setupOutranDeadline) == setupOutranDeadline {
 				return false
@@ -614,10 +640,13 @@ func TestPromptJobValueDeadlineMidEntryNoticeNamesWhatEndsTheEntry(t *testing.T)
 		})
 	})
 	t.Run("SIGINT inherited ignored", func(t *testing.T) {
+		t.Parallel()
 		stallRetries(t, func(s *promptShell) bool {
-			s.env = "AGENT_SECRETS_JOB_DEADLINE=2s AGENT_SECRETS_JOB_DEADLINE_MID_ENTRY=1 "
+			s.env = "AGENT_SECRETS_JOB_DEADLINE=500ms AGENT_SECRETS_JOB_DEADLINE_MID_ENTRY=1 "
 			s.wrapperIgnores = "INT"
-			s.start(true, false)
+			if !s.start(true, false) {
+				return false
+			}
 			s.send("head")
 			if s.waitFirst(notice, setupOutranDeadline) == setupOutranDeadline {
 				return false
@@ -628,7 +657,7 @@ func TestPromptJobValueDeadlineMidEntryNoticeNamesWhatEndsTheEntry(t *testing.T)
 			}
 			s.send("\x03")
 			s.send("tail\r")
-			s.wait("RETURNED nothing was stored: no value came in time, within 2s")
+			s.wait("RETURNED nothing was stored: no value came in time, within 500ms")
 			s.wait("WRAPPER_DONE")
 			s.noShellValue("head", "tail")
 			return true
@@ -815,7 +844,7 @@ func TestPromptJobExternalStopKeepsTheValueHidden(t *testing.T) {
 }
 
 func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin).
 	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGABRT} {
 		t.Run(sig.String(), func(t *testing.T) {
 			controller, terminal := openPTY(t)

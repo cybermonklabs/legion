@@ -199,8 +199,7 @@ var frozenAnswers = []Answer{
 	// OwnerPlanContract's, and the answer it shares is older than it, as the no-content answer is
 	// older than two of its routes. The child route that childRouteRemovedContract removed
 	// answered it too: that route now answers every call with the refusal (removedChildRoute), and
-	// no plugin at that contract calls it. `steps/complete` answers it too, and the entry that
-	// added that route adds it to this row in its own file (completeStepContract's answerRoutes).
+	// no plugin at that contract calls it.
 	{ID: AnswerEmptyObject, Routes: []string{
 		"POST /legion/v1/issues/status",
 		"POST /legion/v1/gates/register",
@@ -509,10 +508,11 @@ var stateEnumeratedFields = []EnumeratedField{
 	// served down below that contract whole (shaping.go's withoutHeld), so no body below 98
 	// carries a value of it. Its list grew: `children_before_retro` and `task_stopped` arrived
 	// at OwnerPlanContract, after the field, and a row of either word is served as
-	// `unclassified` below that contract (shaping.go's withoutUnadmittedHeldWords); and
+	// `unclassified` below that contract (shaping.go's withoutUnadmittedHeldWords);
 	// `awaiting_children` arrived at gateBasisContract, and a row of it is served as
-	// `children_first` below that contract, the one word the strip stands another in for
-	// (shaping.go's heldReasonStandIn).
+	// `children_first` below that contract; and `close_waits` arrived at defectCallsContract, and a
+	// row of it is served as `at_work` below that contract. Those are the two words the strip stands
+	// another in for (shaping.go's heldReasonStandIn).
 	{Answer: AnswerState, KeyPath: "admission.held.*.reason", Values: heldReasons},
 	// `holdReason` of a held issue, why it is held (api.Issue.HoldReason, record.HoldReason).
 	// Older than the floor, and read with a literal of its one value until OwnerPlanContract,
@@ -537,20 +537,6 @@ func valuesFrom[V ~string](since int, values ...V) []EnumeratedValue {
 		recorded = append(recorded, EnumeratedValue{Value: string(value), Since: since})
 	}
 	slices.SortFunc(recorded, func(a, b EnumeratedValue) int { return strings.Compare(a.Value, b.Value) })
-	return recorded
-}
-
-// arrivedWith is values as a field that arrived at contract carries them: each value recorded at
-// the later of its own arrival and the field's, since a field carries no value older than itself
-// (EnumeratedFields says why the earliest arrival of a list is its field's own). It is how a later
-// key path of a field already enumerated elsewhere takes that field's list. contract may be an
-// entry's id: the lists it takes are frozen rows, each value of which arrived at or below
-// LastNumberedContract, so the entry is the later, and the registry resolves its id to its number.
-func arrivedWith(contract int, values []EnumeratedValue) []EnumeratedValue {
-	recorded := slices.Clone(values)
-	for i := range recorded {
-		recorded[i].Since = max(recorded[i].Since, contract)
-	}
 	return recorded
 }
 
@@ -684,7 +670,8 @@ var lineKinds = []EnumeratedValue{
 // `task_stopped`, a task its owner stopped, arrived at OwnerPlanContract (version.go's 219). So
 // it is written out value by value, sorted by value, as waitAnswers is. The gate-basis entry adds
 // `awaiting_children`, a parent waiting on its open children (record.HeldAwaitingChildren), in its
-// own file. It names each constant rather than
+// own file, and the defect-calls entry adds `close_waits`, a merged issue whose close waits in
+// verifying (record.HeldCloseWaits), in its own file. It names each constant rather than
 // reading record.HeldReasons, because a word added to the ladder later arrives at its own
 // contract.
 var heldReasons = []EnumeratedValue{
@@ -723,7 +710,9 @@ var claimViewStates = valuesFrom(ServingFloor,
 
 // floorRoles is every role a claim could hold at ServingFloor, named constant by constant. It
 // names each one rather than reading claim.Roles, as failureCauses does its causes, because these
-// lists record the contract a value arrived at.
+// lists record the contract a value arrived at. It is the domain of the four role rows below
+// deploymentRolesContract's entry, so that entry's band and its refusal of a registration decide
+// by it too (shaping.go's floorRole).
 var floorRoles = []claim.Role{
 	claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
 	claim.RoleReviewer, claim.RoleMerger,
@@ -737,9 +726,9 @@ var floorRoles = []claim.Role{
 // of the four fields by that grammar. So the entry opens the four rows at its number
 // (EnumeratedField.OpenFrom), and the six stay their domain below it, where a reader still
 // parses each field with an enumeration of the six. A caller below the entry is served no
-// stranded claim, waiting wake or pause stop of a role outside the six (shaping.go's
-// withoutDeploymentRoleClaims), and no registration of a claim of such a role (claims.go's
-// register refuses it).
+// stranded claim, waiting wake, pause stop or worker of a role outside the six (shaping.go's
+// withoutDeploymentRoleClaims and withoutDeploymentRoles), and no registration of a claim of such
+// a role (claims.go's register refuses it).
 var claimRoles = valuesFrom(ServingFloor, floorRoles...)
 
 // wakeRoles is the same list of roles at the contract `wakesWaiting` arrived at: no wake of that
@@ -784,9 +773,14 @@ var mergeWaitStates = valuesFrom(mergeWaitContract,
 // contract `gatedSteps` arrived at, and gatedStepStatuses every place an issue can stand in one.
 // Four statuses arrived with `gatedSteps`, and the gate-basis entry adds two in its own file:
 // `open_on_basis` and `pending_on_basis`, a step on an ancestor's basis (dispatch://INFRA-3320).
-// So it is written out value by value, sorted by value, as waitAnswers is.
+// So it is written out value by value, sorted by value, as waitAnswers is. `decisions` is no step
+// any more (record.DesignSteps: decisions are nodes of the spec, and a gate row or a queued
+// publication naming the step is left out), so no answer of this daemon carries it; it stays
+// recorded because a value, once a contract admits it, stays admitted (each contract's record in
+// contract-shapes.json holds it), and this build's reader of the view still parses it
+// (packages/contracts' legionGatedStepView reads GATED_STEPS).
 var designSteps = valuesFrom(gatedStepsContract,
-	record.DesignStepDecisions, record.DesignStepCriteria, record.DesignStepSpec)
+	record.DesignStep("decisions"), record.DesignStepCriteria, record.DesignStepSpec)
 var gatedStepStatuses = []EnumeratedValue{
 	{Value: string(GatedStepApproved), Since: gatedStepsContract},
 	{Value: string(GatedStepChangesRequested), Since: gatedStepsContract},

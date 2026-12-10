@@ -8,14 +8,15 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type adviceAsk struct {
@@ -129,7 +130,7 @@ type adviceAsks struct {
 // ordinary issue gains no query at all. status is the issue's status as the write committed it,
 // the same value writeAdvice reports. route names the caller for the two queries whose failure
 // is logged rather than returned (declinedAsksAdvice, legionManagedStatusAdvice). appending is
-// the event the write appends after the advice is read (writeAdvice), and asks what the write
+// the event the write appends after the advice is read (writeAdvice), and moved what the write
 // moves about the issue's open asks (adviceAsks). row is the issue row as the write leaves it
 // when the write reads its advice before it writes that row (writeAdviceBefore), nil to read
 // the stored one.
@@ -139,7 +140,7 @@ func (s *server) computeWriteAdvice(
 	route string,
 	issueKey string,
 	actor model.Actor,
-	asks adviceAsks,
+	moved adviceAsks,
 	status string,
 	appending string,
 	opensAQuestion bool,
@@ -170,15 +171,17 @@ func (s *server) computeWriteAdvice(
 	if err := s.runAdviceQueryHook(ctx, tx, "your_open_asks"); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
+	// An ask is open as its node holds it (asks.NodeStateOf), as every read of an answer reads it
+	// (R3): the read takes one issue's asks, so it picks by the node alone.
 	rows, err := tx.Query(ctx, `
-		select id::text, question from asks
+		select id::text, question from asks a
 		where issue_key = $1
 		  and author->>'kind' = 'session' and author->>'id' = $2
-		  and ((state = 'open' and id::text <> all(coalesce($3::text[], '{}')))
+		  and ((`+asks.NodeStateOf("a")+` = 'open' and id::text <> all(coalesce($3::text[], '{}')))
 		    or id::text = any(coalesce($5::text[], '{}')))
 		order by created_at, id
 		limit $4
-	`, issueKey, actor.ID, asks.excluded, adviceOpenAskLimit, asks.opened)
+	`, issueKey, actor.ID, moved.excluded, adviceOpenAskLimit, moved.opened)
 	if err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
@@ -296,26 +299,25 @@ const declinedAskHeadUnits = 200
 // declinedAskHeadUnits UTF-16 units with an ellipsis where it was cut, so a reader is never
 // shown a sentence that stops for no reason.
 //
-// The count is itemblocks.Units16's, the unit the rest of this package bounds a text in, and
-// the walk reads whole runes, so a character whose UTF-16 form is a surrogate pair is carried
-// whole or not at all (model.EventBody cuts the same way). A combining sequence can still be
-// cut in two, exactly as textHead's own slice cuts one: the two sides agree, and the mark that
-// is left behind sits on the ellipsis.
-func declinedAskHead(text string) string {
-	flat := strings.Join(strings.Fields(text), " ")
-	units := 0
-	for index, r := range flat {
-		if units+utf16.RuneLen(r) > declinedAskHeadUnits {
-			return flat[:index] + "…"
-		}
-		units += utf16.RuneLen(r)
+// The cut is text.HeadUnits16's, in the unit the rest of this package bounds a text in, of
+// whole runes, so a character whose UTF-16 form is a surrogate pair is carried whole or not at all
+// (model.EventBody cuts the same way). A combining sequence can still be cut in two, exactly as
+// textHead's own slice cuts one: the two sides agree, and the mark that is left behind sits on the
+// ellipsis.
+func declinedAskHead(body string) string {
+	head, cut := text.HeadUnits16(strings.Join(strings.Fields(body), " "), declinedAskHeadUnits)
+	if cut {
+		return head + "…"
 	}
-	return flat
+	return head
 }
 
-// declinedAsk is the SQL predicate, on asks, that holds for an ask a person declined to answer
-// (model.AskResolutionDeclined), as withdrawnAsk is the one for an ask a close withdrew.
-const declinedAsk = `state = 'resolved' and resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
+// declinedResolution is the SQL predicate, on resolution, an ask's resolution as its node holds it
+// (asks.NodeResolutionOf), that holds for an ask a person declined to answer
+// (model.AskResolutionDeclined), as withdrawnAsk is the one for an ask a close withdrew. The
+// resolution is read off the node, as every read of an answer reads it (R3); it is none on an ask
+// the node holds other than resolved.
+const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
 
 // readDeclinedAsks is declinedAsksAdvice's read, apart so its rows are closed before the
 // savepoint they were read on is released. Nil, not an empty list, where the issue holds no
@@ -334,9 +336,11 @@ func (s *server) readDeclinedAsks(ctx context.Context, tx pgx.Tx, issueKey strin
 	}
 	// The note is the resolution's reason, which a person who wrote none leaves empty.
 	rows, err := tx.Query(ctx, `
-		select id::text, question, coalesce(resolution->>'reason', '') from asks
-		where issue_key = $1 and `+declinedAsk+`
-		order by created_at, id
+		select a.id::text, a.question, coalesce(r.resolution->>'reason', '')
+		from asks a
+		cross join lateral (select `+asks.NodeResolutionOf("a")+` as resolution) r
+		where a.issue_key = $1 and r.`+declinedResolution+`
+		order by a.created_at, a.id
 	`, issueKey)
 	if err != nil {
 		return nil, err
@@ -539,7 +543,7 @@ type editBlocks struct {
 	DecisionBlockChecks []decisionBlockCheck `json:"decision_block_checks,omitempty"`
 }
 
-// decisionBlockCheck is one added decision block's related-item check: the block, its
+// decisionBlockCheck is one added ask block's related-item check: the block, its
 // question, and the check's result.
 type decisionBlockCheck struct {
 	BlockID     string             `json:"block_id"`
@@ -585,7 +589,8 @@ type supersededApproval struct {
 // the one the advice is about, so the row names it nowhere.
 type supersededApprovalGate struct {
 	Issue string `json:"issue"`
-	Step  string `json:"step" enum:"decisions,criteria,spec"`
+	// kept for one release: steps-write-admits
+	Step string `json:"step" enum:"decisions,criteria,spec"`
 }
 
 // supersededApprovalAdvice reports the approval the write of version just made stale, or nil when
@@ -686,7 +691,10 @@ func (s *server) supersededApprovalAdvice(
 // working.
 //
 // The order is the issue's key and then the order a gate runs the steps in ($2,
-// model.GatedStepsKnown), the order the issue read lists an issue's own gates in.
+// model.GatedStepsKnown), the order the issue read lists an issue's own gates in. A row of a step
+// outside that list, the retired `decisions` step a daemon of the release before wrote, is left
+// out, and a project's stored list of that step alone reads as [spec], as every read of a stored
+// list does (gatedStepsWithout).
 func supersededApprovalGates(ctx context.Context, q docs.Queryer, artifactID string) ([]supersededApprovalGate, error) {
 	rows, err := q.Query(ctx, `
 		select g.issue, g.step
@@ -694,9 +702,12 @@ func supersededApprovalGates(ctx context.Context, q docs.Queryer, artifactID str
 		join issues i on i.key = g.issue
 		join projects p on p.key = i.project_key
 		where g.artifact_id = $1 and i.status <> 'done'
-			and coalesce(g.holds, g.step = any(p.gated_steps))
+		  and g.step = any($2::text[]) -- kept for one release: design-gate-rows
+		  and coalesce(g.holds, g.step = any(p.gated_steps) or (g.step = $3 and p.gated_steps = array[$4]::text[])) -- kept for one release: check-narrowings
 		order by g.issue, array_position($2::text[], g.step)
-	`, artifactID, model.GatedStepsKnown)
+	`, artifactID, model.GatedStepsKnown,
+		// kept for one release: check-narrowings
+		model.GatedStepSpec, retiredDecisionsStep)
 	if err != nil {
 		return nil, fmt.Errorf("read the design gates this document records: %w", err)
 	}
@@ -928,7 +939,7 @@ var typedOpening = regexp.MustCompile(`:{3,}[A-Za-z0-9_-]+\{`)
 func readDocumentBlocks(markdown string) *documentBlocks {
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
-		slog.Warn("dispatch: decision block count failed", "error", err)
+		slog.Warn("dispatch: ask block count failed", "error", err)
 		return nil
 	}
 	return documentBlocksOf(tree)
@@ -938,10 +949,10 @@ func readDocumentBlocks(markdown string) *documentBlocks {
 func documentBlocksOf(tree *pmdoc.Node) *documentBlocks {
 	blocks := &documentBlocks{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		switch node.Type {
-		case "ask":
+		switch {
+		case pmdoc.TypeWaitsOnPerson(node.Type):
 			blocks.DecisionBlocks++
-		case "code_block":
+		case node.Type == "code_block":
 			// Code is text on purpose, and its children are text nodes, whose own visits read
 			// nothing, so the walk moves on past it: pmdoc.Walk's false stops the whole
 			// traversal, which would leave every block after the code uncounted.

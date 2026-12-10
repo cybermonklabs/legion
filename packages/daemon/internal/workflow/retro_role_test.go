@@ -13,15 +13,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// coderToken is the claim token of the agent coder of key, the agent of its step coder.
-func coderToken(t *testing.T, key string) claim.Token {
-	t.Helper()
-	return claim.Token(treeRoleToken(t, key, "coder"))
-}
-
 // coderCheckerAtStep2 is the root standing at step 2 of `coder checker`, coder of the type
 // implementation and checker of the type testing, its checker's report of pass on the checker's
-// row, with heldParentChild beneath it in implementing where child is true.
+// row, with heldParentChild beneath it in implementing where child is true. Its run was seeded at
+// its step, so no start of it wrote a row of run_retros, and its task walks the line of a run with
+// none: its retro, then its merge (Walk.RetroBesideMerge false). The line of the retro beside the
+// merge keeps its own tests (retro_beside_merge_test.go, retro_hold_test.go).
 func coderCheckerAtStep2(t *testing.T, pool *pgxpool.Pool, child bool) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Step)
@@ -35,9 +32,9 @@ func coderCheckerAtStep2(t *testing.T, pool *pgxpool.Pool, child bool) record.Is
 }
 
 // assertRetroStartsCoder fails unless key's retro started the agent coder alone: one start of the
-// role coder in retro, the coder's row naming the coder's claim, and no start of the implementer
-// in retro.
-func assertRetroStartsCoder(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+// role coder in retro, the retro's stored run naming the coder's claim with an entry, as the coder's
+// work, and no start of the implementer in retro. It answers the retro's run.
+func assertRetroStartsCoder(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record.Run {
 	t.Helper()
 	if starts := startsIn(t, pool, key, "coder", phase.Retro); len(starts) != 1 {
 		t.Fatalf("the retro of %s wrote %d starts of the coder, want one", key, len(starts))
@@ -45,9 +42,11 @@ func assertRetroStartsCoder(t *testing.T, pool *pgxpool.Pool, engine *Engine, ke
 	if starts := startsIn(t, pool, key, claim.RoleImplementer, phase.Retro); len(starts) != 0 {
 		t.Fatalf("the retro of %s wrote %d starts of the implementer, want none: its agent is the coder", key, len(starts))
 	}
-	if row := roleRowOf(t, pool, engine, key, "coder"); row.Claim != coderToken(t, key) || row.Entry != 1 {
-		t.Fatalf("the coder's row of %s = %+v, want the coder's claim %s at entry 1", key, row, coderToken(t, key))
+	run := featureRun(t, pool, engine, key, "a", 0)
+	if coder := wakeTokenOf(t, key, "coder"); run.Claim != coder || run.Role != "coder" || run.Kept.Role != "coder" || run.Entry.Entry == 0 {
+		t.Fatalf("the retro's run of %s = %+v, want the coder's claim %s as the coder, with an entry", key, run, coder)
 	}
+	return run
 }
 
 // The retro of a task is run by the agent of its last step of the type implementation, as that
@@ -55,10 +54,9 @@ func assertRetroStartsCoder(t *testing.T, pool *pgxpool.Pool, engine *Engine, ke
 // checker's pass starts the coder's retro under the coder's own claim, and no implementer; the
 // coder's completion at the retro, with its rating, ends the retro and moves the issue to the
 // merge of its pull request; and a parent held before its retro for a child starts the coder's
-// retro once the child leaves. The controls: the retro read as the implementer's (Walk.RoleAt of
-// the retro, StartHeldRetro's role) starts the implementer, and a completion judged by the role
-// of the phase retro (phase.Of) leaves the coder's completion a report of a phase it left, the
-// issue at its retro.
+// retro once the child leaves. The controls: the retro read as the implementer's starts the
+// implementer, and a completion judged by the role of the phase retro alone leaves the coder's
+// completion a report of a phase it left, the issue at its retro.
 func TestTheRetroRunsAsTheRoleOfItsAgent(t *testing.T) {
 	t.Parallel()
 
@@ -78,8 +76,9 @@ func TestTheRetroRunsAsTheRoleOfItsAgent(t *testing.T) {
 		engine := coderEngine()
 		root := coderCheckerAtStep2(t, pool, false)
 		move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
-		fact := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "coder", Claim: coderToken(t, root.Key), Summary: "retro done",
-			Commit: stepHead, Entry: 1, PlanRating: &record.PlanRating{Rating: 4, Reason: "the steps fit the work"}}
+		run := assertRetroStartsCoder(t, pool, engine, root.Key)
+		fact := intake.HandoffComplete{Generation: run.Ref.Generation(), Issue: root.Key, Task: "a", Role: "coder", Claim: run.Claim,
+			Summary: "retro done", Commit: stepHead, Entry: run.Entry.Entry, PlanRating: &record.PlanRating{Rating: 4, Reason: "the steps fit the work"}}
 		if result := applyFacts(t, pool, engine)("coder-retro", fact); result.Refusal != nil {
 			t.Fatalf("the coder's completion of the retro was refused: %+v", result.Refusal)
 		}
@@ -104,22 +103,22 @@ func TestTheRetroRunsAsTheRoleOfItsAgent(t *testing.T) {
 }
 
 // A report of the retro that lands after the issue moved on without it is of the retro, whichever
-// role's agent did the retro (record.PhaseLeftBy): in `coder checker`, coder of the type
-// implementation, the coder's report of its retro, landing once the issue stands at its merge, is
-// judged as a report of the retro the coder left, as the implementer's is under phase.LeftBy. It
-// ends no retro: carrying a rating it is refused PLAN_RATING_UNEXPECTED, naming the retro, and
-// without one it is recorded on the coder's row and moves nothing, the issue still at its merge.
-// The control is the phase alone (phase.LeftBy), which reads the coder's report as one of a step.
+// role's agent did the retro: in `coder checker`, coder of the type implementation, the coder's
+// report of its retro, landing once the issue stands at its merge, is judged as a report of the
+// retro the coder left, as the implementer's is. It ends no retro: carrying a rating it is refused
+// PLAN_RATING_UNEXPECTED, naming the retro, and without one it is recorded on the coder's row and
+// moves nothing, the issue still at its merge. The control is the phase alone, which reads the
+// coder's report as one of a step.
 func TestALateReportOfTheRetroOfARoleOfTheDeploymentIsOfTheRetro(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := coderEngine()
 	root := coderCheckerAtStep2(t, pool, false)
 	move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
-	assertRetroStartsCoder(t, pool, engine, root.Key)
+	run := assertRetroStartsCoder(t, pool, engine, root.Key)
 	coder := seedPhaseWorker(t, pool, root.Key, "coder", "")
-	if coder != coderToken(t, root.Key) {
-		t.Fatalf("the coder's claim is %s and its retro's start names %s: this test proves nothing", coder, coderToken(t, root.Key))
+	if coder != run.Claim {
+		t.Fatalf("the coder's claim is %s and its retro's run names %s: this test proves nothing", coder, run.Claim)
 	}
 	move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
@@ -127,7 +126,8 @@ func TestALateReportOfTheRetroOfARoleOfTheDeploymentIsOfTheRetro(t *testing.T) {
 		t.Fatalf("the coder's row before its late report = %+v, want no completion recorded: this test proves nothing", row)
 	}
 	apply := applyFacts(t, pool, engine)
-	late := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "coder", Claim: coder, Summary: "retro done", Commit: stepHead, Entry: 1}
+	late := intake.HandoffComplete{Generation: run.Ref.Generation(), Issue: root.Key, Task: "a", Role: "coder", Claim: coder, Summary: "retro done",
+		Commit: stepHead, Entry: run.Entry.Entry}
 
 	rated := late
 	rated.PlanRating = &record.PlanRating{Rating: 4, Reason: "the steps fit the work"}
@@ -144,45 +144,20 @@ func TestALateReportOfTheRetroOfARoleOfTheDeploymentIsOfTheRetro(t *testing.T) {
 	assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 }
 
-// The retro of a task with no step of the type implementation is the owner's (record.PlaceWorker):
-// on the plan `tester`, the tester's pass moves the root into its retro, which tells the owner, the
-// root's own architect, one owner-step of the retro, step 0, and starts no claim, the implementer's
-// among them. The owner's report of step 0 with its rating, the completion of the role of the
-// owner's retro under the owner's claim that the route complete_step applies, ends the retro,
-// moves the issue on to the merge of its pull request, and writes the rating on the retro's step.
-// The control is PlaceWorker that gives the implementer at the retro the owner does, which starts
-// an implementer claim and queues no owner-step.
-func TestTheOwnersRetroIsToldAndReportedWithItsRating(t *testing.T) {
+// A retro held for a child names the role of the agent that does it (record.PlaceWorker): in
+// `coder checker`, coder of the type implementation, the checker's pass while heldParentChild is in
+// the workflow holds the root before its retro, and its one retro-held notice names the coder at
+// the retro, not the implementer, whose work the hold does not keep.
+func TestARetroHeldNoticeNamesTheRoleOfTheRetrosAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Testing)
-	seedStepsAt(t, pool, root.Key, root.Generation, 1, nil, "tester")
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: "tester-claim", HandoffCommit: stepHead, Verdict: "pass",
-		StepTask: "a", StepPlace: 1})
-	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-	assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-
-	told := ownerSteps(t, pool, root.Key)
-	if len(told) != 1 || told[0].Phase != phase.Retro || told[0].OwnerStep == nil ||
-		told[0].OwnerStep.Task != "a" || told[0].OwnerStep.Kind != record.PlaceRetro || told[0].OwnerStep.Place != 0 {
-		t.Fatalf("the pass into the retro told %+v, want one owner-step of task a's retro, step 0", told)
+	engine := coderEngine()
+	root := coderCheckerAtStep2(t, pool, true)
+	move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
+	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
+		t.Fatalf("%s after the checker's pass stands in %s with hold %+v, want held before its retro for its children", root.Key, held.Phase, held.Hold)
 	}
-	assertNoClaimStarts(t, pool, root.Key)
-
-	owner := claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect))
-	row := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer)
-	if row.Claim != owner || row.StepPlace != 0 || row.Entry == 0 {
-		t.Fatalf("the implementer's row = %+v, want the owner's retro on it at place 0", row)
-	}
-	rating := record.PlanRating{Rating: 4, Reason: "The steps fit the work."}
-	report := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer, Claim: owner, Summary: "retro done",
-		Commit: stepHead, Entry: row.Entry, Step: 0, PlanRating: &rating, MustRate: true}
-	if result := applyFacts(t, pool, engine)("owner-retro", report); result.Refusal != nil {
-		t.Fatalf("the owner's rated report of its retro was refused: %+v", result.Refusal)
-	}
-	assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
-	if _, rated := retroEndsAndRatings(t, pool, root.Key); len(rated) != 1 || rated[0].Kind != record.PlaceRetro || *rated[0].PlanRating != rating {
-		t.Fatalf("the ratings written = %+v, want the owner's rating %+v on the retro", rated, rating)
+	if notices := noticesOf(t, pool, root.Key, "retro-held"); len(notices) != 1 || notices[0].Role != "coder" || notices[0].Phase != phase.Retro {
+		t.Fatalf("the retro-held notices = %+v, want one of the retro naming coder, the role of the retro's agent", notices)
 	}
 }

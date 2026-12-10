@@ -22,6 +22,7 @@ import { stallLimits } from "@legion/pi-shared/stall-limits"
 import { workspaceRecreated, workspaceRecreatedNotice } from "@legion/pi-shared/workspace-recreated"
 import { z } from "zod"
 import { configuredValue } from "./claude-session"
+import type { BridgeStopOutcome } from "./legion-inbox"
 
 /**
  * The endless phase reminder's Claude Code host (INFRA-220). A Claude Code phase worker runs no Oh
@@ -121,7 +122,6 @@ function backgroundWorkRunning(tasks: string | undefined): boolean {
   return list.success && list.data.some((task) => task.status === "running")
 }
 
-/** The tool as `tools/list` declares it. */
 export function phaseHookToolDefinition() {
   return {
     name: PHASE_HOOK_TOOL_NAME,
@@ -142,6 +142,8 @@ export interface PhaseHookAnswer {
 export interface PhaseHookEndpoint {
   /** Answers one hook call, with the record written before the answer. */
   readonly handle: (input: unknown) => Promise<PhaseHookAnswer>
+  /** The operator's Stop is not a Claude Code hook. Only a confirmed stop ends the turn here. */
+  readonly bridgeStopSettled: (outcome: BridgeStopOutcome["outcome"]) => void
   /** The `legion` tool's `ready_for_update` returned without throwing: the worker has pushed
    * what it wants kept and waits for the process its claim runs in to be replaced, and the `Stop`
    * of the turn it answered in must block nothing: the work a continuation did would go with the
@@ -208,8 +210,6 @@ export function phaseStallFile(configDir: string, sessionID: string): string {
   return join(configDir, `legion-phase-stall-${sessionID}.json`)
 }
 
-/** `PhaseReminderLog` over the pane's own log (`logLegion`, `./legion-claim`): one line each,
- * with its context as JSON. */
 export function paneReminderLog(write: (line: string) => void): PhaseReminderLog {
   const line = (level: string, message: string, context?: Record<string, unknown>): void => {
     write(
@@ -262,22 +262,18 @@ export interface BackgroundReading {
    * reading of another generation describes a process the launch replaced, and no task of that
    * process outlives it. */
   readonly generation: number
-  /** Whether that launch's last turn end left background work of its own running. */
   readonly backgroundWork: boolean
   /** Whether a tool has run since that turn end, the worker's or a subagent's: a tool call may
    * have started a background task that only the next `Stop` can see. */
   readonly toolSince: boolean
 }
 
-/** `BackgroundReading` as the file holds it: a key of any other shape is no reading. */
 const recordedBackgroundReading = z.object({
   generation: z.number().int(),
   backgroundWork: z.boolean(),
   toolSince: z.boolean(),
 })
 
-/** A file this session holds no record in: a fresh session, an unreadable one, or one written by
- * a build whose state this one does not know. */
 const NO_RECORD: PhaseStallRecord = {
   entry: undefined,
   recreatedNoticeSent: false,
@@ -377,20 +373,11 @@ export function writePhaseStallRecord(
   }
 }
 
-/**
- * The endpoint the pane's `legion_phase_hook` tool calls, over this session's own record, which is
- * restored here before any hook can be answered.
- */
 export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint {
   const limits = stallLimits(deps.env, deps.log, configuredValue(deps.env["LEGION_ROLE"]))
   const restored = readPhaseStallRecord(deps.stateFile, deps.log)
-  // The machine's entry and this host's own keys are one record, so the last entry written is
-  // kept for the writes the notice and the background reading make.
   let entry: PhaseStallEntry = restored.entry ?? { state: "active", count: 0, reported: false }
   let recreatedNoticeSent = restored.recreatedNoticeSent
-  /** The last background reading written to the record (`BackgroundReading`), of this launch or
-   * of the one before it: `readingOf` tells which. Undefined while none says anything
-   * (`keepReading`). */
   let reading = restored.backgroundReading
   const saveRecord = (next: PhaseStallEntry): void => {
     entry = next
@@ -411,8 +398,6 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     saveRecord(entry)
   }
 
-  /** The one timer this server has armed, or undefined when none is. One at a time: arming the
-   * next drops it, and so does the server's `stop`. */
   let timer: ReturnType<typeof setTimeout> | undefined
   const dropTimer = (): void => {
     if (timer === undefined) return
@@ -540,12 +525,14 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     bounded: typeof reportActivityWithin,
   ): Promise<void> => {
     const request = sessionActivityRequest({
+      project: configuredValue(deps.env["LEGION_PROJECT"]),
       claim,
       report: sessionActivity(
         backgroundWork ? [CLAUDE_BACKGROUND_TASK_KIND] : [],
         reminder.phaseWake(),
       ),
     })
+    if (request === undefined) return
     try {
       await bounded(deps.reportActivity, request)
     } catch (error) {
@@ -591,9 +578,34 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     if (claim.role !== "architect") reminder.armResumeReminder()
   })
 
+  // Neither StopFailure nor an operator's Stop carries a current background-task reading.
+  // A tool since the previous reading may have started a task that survives the turn.
+  const retainBackgroundReading = (claim: ClaimCapability): boolean => {
+    const before = readingOf(claim)
+    const backgroundWork = before.backgroundWork || before.toolSince
+    keepReading(claim, backgroundWork, false)
+    return backgroundWork
+  }
+  let closed = false
+
   return {
+    bridgeStopSettled(outcome) {
+      if (outcome !== "stopped" || closed) return
+      const claim = deps.claim()
+      if (claim === undefined || claim.role === "architect") return
+      const backgroundWork = retainBackgroundReading(claim)
+      // Settle as StopFailure does: no continuation, just the ordinary timer. The report
+      // includes that wake and runs separately so a slow daemon cannot hold the Stop answer.
+      void reminder.settle({ kind: "refused", message: "" }).then(() => {
+        if (!closed) return sendActivity(claim, backgroundWork, reportActivityBetweenTurns)
+        return undefined
+      })
+    },
     updateAnswered: () => reminder.apply({ kind: "update-answered" }),
-    stop: dropTimer,
+    stop() {
+      closed = true
+      dropTimer()
+    },
     handle: async (input) => {
       const parsed = hookArguments.safeParse(input)
       // An event this endpoint does not know, or none at all, is the model calling the tool
@@ -668,8 +680,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           // `worker_background_hours` the daemon tells the architect. A refused turn that ran no
           // tool started no task: its report repeats what the last turn end left running, and
           // when that was nothing, as on a fresh launch, it lets the idle release take the pod.
-          const before = readingOf(claim)
-          keepReading(claim, before.backgroundWork || before.toolSince, false)
+          retainBackgroundReading(claim)
           await reminder.settle({ kind: "refused", message: event.lastAssistantMessage ?? "" })
           return {}
         }

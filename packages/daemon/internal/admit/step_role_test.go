@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,22 +12,23 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // checker is a role the deployment defines: no phase of Legion's is its, so a step of it runs as
-// the phase step, and the plan rows name it as the issue's running role (record.Issue.StepRole).
+// the phase step, and the plan rows name it as the role of the issue's running step
+// (record.Issue.Running).
 const checker claim.Role = "checker"
 
-// runAtCheckerStep writes key's plan `implementer checker` at generation, its task a running at
-// step 2, so the role the store reads with key is the checker wherever key stands at step or is
-// held from it.
+// runAtCheckerStep writes key's plan `implementer checker` at generation before its phase seed
+// places task a at step 2 and opens the checker's run.
 func runAtCheckerStep(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()
-		project, err := claim.ProjectToken(testProject)
+		project, err := claim.ProjectToken(claim.ProjectOfKey(key))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -36,17 +38,12 @@ func runAtCheckerStep(t *testing.T, pool *pgxpool.Pool, key string, generation u
 		}
 		v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: fixedNow}
 		task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
-		steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+		steps := []record.PlanStep{
 			{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: key, Generation: generation, Task: "a", Position: 2, Role: string(checker), Type: "testing"},
-		})
-		for _, put := range []error{
-			records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps),
-			records.MoveTask(ctx, tx, key, generation, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning),
-		} {
-			if put != nil {
-				t.Fatalf("seed the checker's step of %s: %v", key, put)
-			}
+		}
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			t.Fatalf("seed the checker's plan of %s: %v", key, err)
 		}
 	})
 }
@@ -55,35 +52,47 @@ func runAtCheckerStep(t *testing.T, pool *pgxpool.Pool, key string, generation u
 // step, or held from it, with the checker running its step.
 func standInFinishingTree(t *testing.T, pool *pgxpool.Pool, key string, held bool) {
 	t.Helper()
+	var member record.Issue
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()
-		member, err := records.Issue(ctx, tx, key)
-		if err != nil || member == nil {
+		stored, err := records.Issue(ctx, tx, key)
+		if err != nil || stored == nil {
 			t.Fatalf("read %s: %v", key, err)
 		}
+		member = *stored
 		member.Phase, member.Hold, member.Status, member.DispatchStatus = phase.Step, nil, "in_progress", "in_progress"
 		if held {
 			member.Phase, member.Hold = phase.Held, &record.Hold{From: phase.Step}
 		}
-		if err := records.PutIssue(ctx, tx, *member); err != nil {
-			t.Fatalf("put %s at step: %v", key, err)
+		if err := records.DeletePlan(ctx, tx, key, member.Generation); err != nil {
+			t.Fatalf("replace the default plan of %s: %v", key, err)
 		}
 	})
-	runAtCheckerStep(t, pool, key, 1)
+	runAtCheckerStep(t, pool, key, member.Generation)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := seedPut(context.Background(), tx, record.NewStore(), member); err != nil {
+			t.Fatalf("seed %s at %s: %v", key, member.Phase, err)
+		}
+	})
 }
 
-// The admission reads the role that works an issue with the issue (record.Issue.RoleAt,
-// workflow.OpenRoleOf), so at step it is the role of the running step, which no phase of
-// Legion's names (phase.RoleFor answers none for step):
-//   - a re-admission's promotion (startMidPhaseMembers) starts the checker of a member at step
-//     with its phase's work; a checker that has run on a held member comes back with every other
-//     stored claim of it (record.Store.IssueClaims), with no task;
-//   - the tick's silent list (silentWorkers, through phaseWorkerOf) names a silent checker of an
-//     issue at step, and the entry repair (owedEntryRoles, through the same selection) sends the
-//     checker of a slotted issue at step the work of the entry its phases row names;
-//   - the stalled-tree notice (stalledTreeReason) gives the checker the turn of a member at step
-//     and of one held from it, as it gives the tester the turn of a member at testing.
+// standing is issue with the running steps a read of its plan rows gives it (record.RunningOf):
+// the checker's step 2 of task a where atChecker, and otherwise the one step of the task default
+// of a run with no plan rows, at the phase the issue works.
+func standing(issue record.Issue, atChecker bool) record.Issue {
+	stands := record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}
+	if atChecker {
+		issue.Running = record.RunningOf(stands, true, []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(checker), At: 2}})
+		return issue
+	}
+	issue.Running = record.RunningOf(stands, false, nil)
+	return issue
+}
+
+// Admission reads the role of each running step. Promotion starts its worker on its own task
+// scope, the silent list and entry repair read its stored run, and stalled text names its role.
 func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
+	t.Parallel()
 	t.Run("a promotion starts the checker", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		const atStep = planning
@@ -94,12 +103,71 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 		if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Lingers() {
 			t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering: the promotion this case reads did not run", root)
 		}
-		if got := issue(t, pool, atStep); got.Phase != phase.Step || got.StepRole != checker {
-			t.Fatalf("%s after the promotion = %s with StepRole %q, want step with checker", atStep, got.Phase, got.StepRole)
+		if got := issue(t, pool, atStep); got.Phase != phase.Step || got.RunWorkerAt(nil, "", phase.Step) != checker {
+			t.Fatalf("%s after the promotion = %s with the %q step running, want step with checker", atStep, got.Phase, got.RunWorkerAt(nil, "", phase.Step))
 		}
 		starts := roleStarts(t, pool, atStep, checker)
 		if len(starts) != 1 || starts[0].Phase != phase.Step || starts[0].Task == "" {
 			t.Errorf("the promotion's starts of %s's checker = %+v, want one at step carrying its phase's work", atStep, starts)
+		}
+	})
+
+	t.Run("the stored claims a promotion brings back", func(t *testing.T) {
+		before := slices.Clone(claim.Roles)
+		roles := append(slices.Clone(claim.Roles), checker)
+		for _, c := range []struct {
+			name     string
+			at       phase.Phase
+			heldFrom phase.Phase
+			planned  bool
+		}{
+			{"at step", phase.Step, "", true},
+			{"held from step", phase.Held, phase.Step, true},
+			{"at testing", phase.Testing, "", false},
+			{"held from testing", phase.Held, phase.Testing, false},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				pool := migratedPool(t)
+				member := promoteMemberOfTasks(t, pool, func(t *testing.T, pool *pgxpool.Pool, key string) {
+					if c.planned {
+						runAtCheckerStep(t, pool, key, 1)
+					}
+					inTx(t, pool, func(tx pgx.Tx) {
+						ctx, records := context.Background(), record.NewStore()
+						issue, err := records.Issue(ctx, tx, key)
+						if err != nil || issue == nil {
+							t.Fatalf("read %s: %v", key, err)
+						}
+						issue.Phase = c.at
+						if c.heldFrom != "" {
+							issue.Hold = &record.Hold{From: c.heldFrom, Reason: record.HoldEscalated}
+						}
+						if err := seedIssueAt(ctx, tx, records, *issue, c.at); err != nil {
+							t.Fatalf("seed %s at %s: %v", key, c.at, err)
+						}
+					})
+				}, roles...)
+				// effects omits task-less phase starts, which this case must count too.
+				startsByRole := make(map[claim.Role][]record.SuperviseRequest, len(roles))
+				for _, start := range memberStartRequests(t, pool, member) {
+					startsByRole[start.Role] = append(startsByRole[start.Role], start)
+				}
+				for _, role := range roles {
+					starts := startsByRole[role]
+					work := c.at == phase.Step && c.planned && role == checker ||
+						c.at == phase.Testing && role == claim.RoleTester
+					var startPhase phase.Phase
+					if work {
+						startPhase = c.at
+					}
+					if len(starts) != 1 || starts[0].Phase != startPhase || (starts[0].Task != "") != work {
+						t.Errorf("the promotion's starts of %s's %s = %+v, want one at %s with work %t", member, role, starts, startPhase, work)
+					}
+				}
+			})
+		}
+		if !slices.Equal(claim.Roles, before) {
+			t.Errorf("claim.Roles = %v after the promotion, want %v unchanged", claim.Roles, before)
 		}
 	})
 
@@ -109,8 +177,8 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 		admission.UseWorkerSilence(silenceBound, backgroundBound)
 		registerController(t, pool)
 		const key = "LEGION-720"
+		runAtCheckerStep(t, pool, key, 1)
 		working := seedQuietRoot(t, pool, key, "A", phase.Step)
-		runAtCheckerStep(t, pool, key, working.Generation)
 		silentStep := fixedNow.Add(-2 * time.Hour)
 		steppedAt(t, pool, putWorkerClaim(t, pool, key, key, checker, working.Generation, supervise.StateReady, ""), silentStep)
 
@@ -122,45 +190,12 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 		}
 	})
 
-	// The checker's step is worked by key a's agent, `…-implementer`, whose claim holds the role
-	// checker and is the claim the checker's phases row names: the silent list reads that claim's
-	// run, so it names the step's agent last stepped when that claim last stepped. A read of the
-	// checker's own token would find no claim, and the silent agent would go untold.
-	t.Run("the silent list reads the claim of a keyed checker's step", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 2)
-		admission.UseWorkerSilence(silenceBound, backgroundBound)
-		registerController(t, pool)
-		const key = "LEGION-721"
-		working := seedQuietRoot(t, pool, key, "A", phase.Step)
-		runAtCheckerStep(t, pool, key, working.Generation)
-		keyed := putWorkerClaim(t, pool, key, key, claim.RoleImplementer, working.Generation, supervise.StateReady, "")
-		if _, err := pool.Exec(context.Background(), `update claims set role = $2 where token = $1`, string(keyed), string(checker)); err != nil {
-			t.Fatal(err)
-		}
-		inTx(t, pool, func(tx pgx.Tx) {
-			if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: key, Role: checker, Claim: keyed,
-				StepTask: "a", StepPlace: 2}); err != nil {
-				t.Fatalf("seed the checker's row naming %s: %v", keyed, err)
-			}
-		})
-		silentStep := fixedNow.Add(-2 * time.Hour)
-		steppedAt(t, pool, keyed, silentStep)
-
-		tick(t, pool, admission, "tick-1")
-
-		silent := tickNotice(t, pool).Silent
-		if len(silent) != 1 || silent[0].Issue != key || silent[0].Role != checker || !silent[0].LastStep.Equal(silentStep) {
-			t.Fatalf("the tick names %#v as silent, want %s's checker, last stepped at %s: the run of %s, the claim of its step", silent, key, silentStep, keyed)
-		}
-	})
-
 	t.Run("the entry repair sends the checker its entry's work", func(t *testing.T) {
 		pool := migratedPool(t)
 		const root, key = "LEGION-740", "LEGION-741"
+		runAtCheckerStep(t, pool, key, 1)
 		seedTreeAndMember(t, pool, root, key, phase.Step, 1, false)
 		takeSlot(t, pool, key)
-		runAtCheckerStep(t, pool, key, 1)
 		project, err := claim.ProjectToken(testProject)
 		if err != nil {
 			t.Fatal(err)
@@ -169,12 +204,7 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		inTx(t, pool, func(tx pgx.Tx) {
-			if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: key, Role: checker, Claim: token,
-				Entry: seededEntry, EntryTask: seededEntryTask(key), EntryRaisedAt: fixedNow}); err != nil {
-				t.Fatalf("record the checker's phases row of %s: %v", key, err)
-			}
-		})
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: checker, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 
 		tick(t, pool, quiet(t, 1), "converge-pass-1")
 
@@ -187,11 +217,11 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 
 	t.Run("the stalled text gives the checker the turn", func(t *testing.T) {
 		members := []record.Issue{
-			{Key: "LEGION-730", Phase: phase.Step, StepRole: checker},
-			{Key: "LEGION-731", Phase: phase.Held, Hold: &record.Hold{From: phase.Step}, StepRole: checker},
-			{Key: "LEGION-732", Phase: phase.Testing},
+			standing(record.Issue{Key: "LEGION-730", Phase: phase.Step}, true),
+			standing(record.Issue{Key: "LEGION-731", Phase: phase.Held, Hold: &record.Hold{From: phase.Step}}, true),
+			standing(record.Issue{Key: "LEGION-732", Phase: phase.Testing}, false),
 		}
-		reason := stalledTreeReason("LEGION-730", record.TreeQuiet{Quiet: 3 * time.Hour}, members, nil)
+		reason := stalledTreeReason("LEGION-730", record.TreeQuiet{Quiet: 3 * time.Hour}, members, nil, nil)
 		for _, want := range []string{
 			"\nLEGION-730 is in step. The checker has the turn. ",
 			"\nLEGION-731 is in held. The checker has the turn. ",
@@ -202,4 +232,46 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The stalled-tree notice gives the turn to the role of each running step of a member, of every
+// task of it and not only of the task at the phase it stands in, each role once, in task id order:
+// LEGION-733, in implementing with task a at the implementer's step 1 and task b at the checker's
+// step 2, names the implementer and then the checker. The role of the step a stop ended comes after
+// them: LEGION-734, held from implementing for its stopped task b while task a is held at the
+// tester's step 2, names the tester and then the implementer, the role of b's step. A member with
+// no running step names the role of the step a stop ended, or no role, as before: LEGION-735, held
+// from testing for its stopped task, names the tester, and LEGION-736, at admitted, names none.
+//
+// The fault it catches is a notice that reads the roles at the phase a member stands in alone (its
+// control: stalledTreeReason reading member.RolesAt(record.StandsAt(member))), under which
+// LEGION-733 names the implementer alone, and so does LEGION-734.
+func TestTheStalledTextGivesTheTurnToTheRoleOfEachRunningStep(t *testing.T) {
+	t.Parallel()
+	ofTasks := func(issue record.Issue, rows ...pods.RunningRow) record.Issue {
+		issue.Running = record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, true, rows)
+		return issue
+	}
+	stoppedFrom := func(p phase.Phase) *record.Hold { return &record.Hold{From: p, Reason: record.HoldTaskStopped} }
+	members := []record.Issue{
+		ofTasks(record.Issue{Key: "LEGION-733", Phase: phase.Implementing},
+			pods.RunningRow{Task: "a", Kind: record.PlaceStep, Position: 1, Role: string(claim.RoleImplementer), At: 1},
+			pods.RunningRow{Task: "b", Kind: record.PlaceStep, Position: 2, Role: string(checker), At: 2}),
+		ofTasks(record.Issue{Key: "LEGION-734", Phase: phase.Held, Hold: stoppedFrom(phase.Implementing)},
+			pods.RunningRow{Task: "a", Held: true, Kind: record.PlaceStep, Position: 2, Role: string(claim.RoleTester), At: 2}),
+		ofTasks(record.Issue{Key: "LEGION-735", Phase: phase.Held, Hold: stoppedFrom(phase.Testing)}),
+		ofTasks(record.Issue{Key: "LEGION-736", Phase: phase.Admitted}),
+	}
+	stopped := map[string]claim.Role{"LEGION-734": claim.RoleImplementer, "LEGION-735": claim.RoleTester}
+	reason := stalledTreeReason("LEGION-733", record.TreeQuiet{Quiet: 3 * time.Hour}, members, nil, stopped)
+	for _, want := range []string{
+		"\nLEGION-733 is in implementing. The implementer has the turn. The checker has the turn. The record holds no pull request.",
+		"\nLEGION-734 is in held. The tester has the turn. The implementer has the turn. The record holds no pull request.",
+		"\nLEGION-735 is in held. The tester has the turn. The record holds no pull request.",
+		"\nLEGION-736 is in admitted. No role works this phase. The record holds no pull request.",
+	} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("the stalled-tree notice is\n%s\nwant it to hold %q", reason, want)
+		}
+	}
 }

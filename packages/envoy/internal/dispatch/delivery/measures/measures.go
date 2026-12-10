@@ -1,6 +1,6 @@
 // Package measures is the delivery measures' pure computation (LEGION-567 slice 2): deploys a day,
 // lead time, change failure rate, time to restore, rework share, deploy-run success and their
-// per-UTC-day series, judged against Sami's KPI targets. It ports the prototype's
+// per-UTC-day series, judged against the default KPI targets. It ports the prototype's
 // web/src/lib/dora.ts formula by formula, and each function cites the prototype lines it ports. It
 // reads no settings, applies no facet and filters no window: the caller hands it the population
 // PRs that survived the facets and the deploy runs its store query selected, and Compute counts
@@ -28,22 +28,27 @@ type PR struct {
 	MergedAt      time.Time
 	FirstCommitAt *time.Time
 	DeployRunID   *int64
-	DeployedAt    *time.Time // the production job's CompletedAt (delivery.Apply.CompletedAt)
-	Rework        bool
+	DeployedAt    *time.Time // the deployed_at of its deploy (delivery.PullRequestDeploy)
+	// LeadTimed is whether its lead times to production count: it is deployed and merged at or
+	// after its repository's first deploy (delivery.PullRequestDeploy.LeadTimed). One merged
+	// before that deploy is deployed all the same, and counts as deployed everywhere else.
+	LeadTimed bool
+	Rework    bool
 }
 
-// PROf is pr as the day builders read it, shipped by apply, the production apply that first ships
-// it (delivery.ContainingRun), nil where none does yet: one stored pull request as the day rows
-// and the eval items route of cybermonklabs/legion#3976 build it. pr carries its opening and its
-// merge; a partial row has no lead time to count, and its caller leaves it out.
-func PROf(pr delivery.DeliveryPullRequest, apply *delivery.Apply) PR {
+// PROf is pr as the day builders read it, shipped by the deploy attributed to it (pr.Deploy, the
+// first deploy whose commit holds its merge), unshipped where none is yet, and lead-timed where
+// that deploy says so: one stored pull request as the day rows and the eval items route build it.
+// pr carries its opening and its merge; a partial row has no lead time to count, and its caller
+// leaves it out.
+func PROf(pr delivery.DeliveryPullRequest) PR {
 	measured := PR{
 		ID: pr.Repo + "#" + strconv.Itoa(pr.Number), CreatedAt: *pr.CreatedAt, MergedAt: *pr.MergedAt,
 		FirstCommitAt: pr.FirstCommitAt, Rework: pr.Rework,
 	}
-	if apply != nil {
-		runID, completedAt := apply.RunID, apply.CompletedAt
-		measured.DeployRunID, measured.DeployedAt = &runID, &completedAt
+	if pr.Deploy != nil {
+		deployedAt := pr.Deploy.DeployedAt
+		measured.DeployRunID, measured.DeployedAt, measured.LeadTimed = pr.Deploy.RunID, &deployedAt, pr.Deploy.LeadTimed
 	}
 	return measured
 }
@@ -55,8 +60,9 @@ type Run struct {
 	StartedAt         time.Time
 	Conclusion        *delivery.DeliveryRunConclusion
 	ReachedProduction bool // the production job concluded success (delivery.ProductionApplies found it)
-	// ShippedPRs is every population PR whose first shipping apply is this run, whenever it
-	// merged and before facets (delivery.Deploys.ShippedBy).
+	// ShippedPRs is every population PR whose stored deploy (delivery's pull_request_deploys) is
+	// this run's, whenever it merged and before facets: the window's, and those merged before it,
+	// which are read from the run's deploy (delivery.Deploys.ShippedBy, Deploys.Earlier).
 	ShippedPRs int
 }
 
@@ -115,7 +121,8 @@ type DeployFrequency struct {
 }
 
 // LeadTime is the four lead-time spreads: merge, first commit and open to production over the
-// deployed PRs, and open to merge over every PR.
+// deployed PRs merged at or after their repository's first deploy (PR.LeadTimed), and open to
+// merge over every PR.
 type LeadTime struct {
 	MergeToProduction       Spread `json:"merge_to_production"`
 	FirstCommitToProduction Spread `json:"first_commit_to_production"`
@@ -156,8 +163,8 @@ type Result struct {
 	Daily             []DailyPoint      `json:"daily"`
 }
 
-// Targets are Sami's engineering targets (the prototype's KPI_TARGETS, CONTRACT.md "KPI targets",
-// set 2026-09-28): "under" is strictly below, "at least" is >=.
+// Targets are the engineering targets (the prototype's KPI_TARGETS, CONTRACT.md "KPI targets"):
+// "under" is strictly below, "at least" is >=.
 type Targets struct {
 	DeploysPerDay              float64 `json:"deploys_per_day"`                // at least
 	ChangeFailureRate          float64 `json:"change_failure_rate"`            // under, per deploy
@@ -219,15 +226,11 @@ func cancelled(run Run) bool {
 	return run.Conclusion != nil && *run.Conclusion == delivery.DeliveryRunConclusionCancelled
 }
 
-// Midnight is the UTC midnight of the UTC day t is on: the day a day part, a day row and an eval
-// window's day are of.
 func Midnight(t time.Time) time.Time {
 	t = t.UTC()
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 }
 
-// windowDays is the UTC midnight of every day window covers, oldest first, and always at least
-// one: a window ending exactly at midnight covers none of the day that starts then.
 func windowDays(window Window) []time.Time {
 	first := Midnight(window.From)
 	last := Midnight(window.To)
@@ -255,8 +258,8 @@ func windowDays(window Window) []time.Time {
 
 // DeployFrequencyDay is deploy-frequency's part of one UTC day, from the deploy runs started that
 // day (dora.ts:169-174): the runs that reached production, a cancelled one included, with how many
-// of those shipped a pull request in CountWithPRs. A deploy shipped a pull request when it is the
-// first shipping apply of any population pull request, whenever that pull request merged
+// of those shipped a pull request in CountWithPRs. A deploy shipped a pull request when any
+// population pull request is attributed to it, whenever that pull request merged
 // (Run.ShippedPRs): with_prs is the deploy's own, so the delivery routes and the day rows count
 // one deploy alike in every window that holds it. Counting only the pull requests merged inside
 // the window would count a deploy that shipped only pull requests merged before a window as one
@@ -295,39 +298,53 @@ func DeployRunSuccessDay(day time.Time, runs []Run) []DayPart {
 }
 
 // MergeToProductionDay is merge-to-production's part of one UTC day, from the population pull
-// requests merged that day: the minutes from each deployed one's merge to its deploy
+// requests merged that day: the minutes from each lead-timed one's merge to its deploy
 // (dora.ts:176-184).
 func MergeToProductionDay(day time.Time, prs []PR) []DayPart {
 	return leadTimeDay(day, prs, func(pr PR) (float64, bool) {
-		if pr.DeployedAt == nil {
+		deployedAt := pr.leadTimeEnd()
+		if deployedAt == nil {
 			return 0, false
 		}
-		return minutesBetween(pr.MergedAt, *pr.DeployedAt), true
+		return minutesBetween(pr.MergedAt, *deployedAt), true
 	})
 }
 
 // FirstCommitToProductionDay is first-commit-to-production's part of one UTC day, from the
-// population pull requests merged that day: the minutes from each deployed one's first commit to
+// population pull requests merged that day: the minutes from each lead-timed one's first commit to
 // its deploy, where its first commit is known (dora.ts:176-184).
 func FirstCommitToProductionDay(day time.Time, prs []PR) []DayPart {
 	return leadTimeDay(day, prs, func(pr PR) (float64, bool) {
-		if pr.DeployedAt == nil || pr.FirstCommitAt == nil {
+		deployedAt := pr.leadTimeEnd()
+		if deployedAt == nil || pr.FirstCommitAt == nil {
 			return 0, false
 		}
-		return minutesBetween(*pr.FirstCommitAt, *pr.DeployedAt), true
+		return minutesBetween(*pr.FirstCommitAt, *deployedAt), true
 	})
 }
 
 // OpenToProductionDay is open-to-production's part of one UTC day, from the population pull
-// requests merged that day: the minutes from each deployed one's opening to its deploy
+// requests merged that day: the minutes from each lead-timed one's opening to its deploy
 // (dora.ts:176-184).
 func OpenToProductionDay(day time.Time, prs []PR) []DayPart {
 	return leadTimeDay(day, prs, func(pr PR) (float64, bool) {
-		if pr.DeployedAt == nil {
+		deployedAt := pr.leadTimeEnd()
+		if deployedAt == nil {
 			return 0, false
 		}
-		return minutesBetween(pr.CreatedAt, *pr.DeployedAt), true
+		return minutesBetween(pr.CreatedAt, *deployedAt), true
 	})
+}
+
+// leadTimeEnd is the deploy time pr's lead times to production end at, nil where they count
+// nothing: for a pull request with no deploy, and for one that is not LeadTimed, merged before its
+// repository's first deploy, which is attributed to that deploy although Dispatch has no record of
+// the deploy that shipped it first.
+func (pr PR) leadTimeEnd() *time.Time {
+	if !pr.LeadTimed {
+		return nil
+	}
+	return pr.DeployedAt
 }
 
 // OpenToMergeDay is pr-open-to-merge's part of one UTC day, from the population pull requests
@@ -339,7 +356,6 @@ func OpenToMergeDay(day time.Time, prs []PR) []DayPart {
 	})
 }
 
-// leadTimeDay is a lead time's part of day: the minutes of every pull request minutesOf times.
 func leadTimeDay(day time.Time, prs []PR, minutesOf func(PR) (float64, bool)) []DayPart {
 	var minutes []float64
 	for _, pr := range prs {

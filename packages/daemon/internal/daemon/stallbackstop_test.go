@@ -357,6 +357,38 @@ func TestARoleOfAPlanRunsUnderTheBackstopOfARoleTheFileNamesNoBoundFor(t *testin
 	}
 }
 
+// A fresh step and a missing step cannot be stalled under either possible role definition.
+// Such claims must not pay for a plan transaction, including when the deployment bound is off.
+func TestTheStallBackstopReadsNoPlanBeforeEitherBoundCanApply(t *testing.T) {
+	t.Parallel()
+	for _, off := range []bool{false, true} {
+		t.Run(fmt.Sprintf("named bound disabled=%t", off), func(t *testing.T) {
+			t.Parallel()
+			rig := newBackstopRig(t)
+			unnamed := rig.s.cfg.UnnamedStallBackstopFor("prober")
+			if unnamed <= 0 {
+				t.Fatal("the rig has no positive unnamed backstop")
+			}
+			rig.s.cfg.WorkerStallBackstops["prober"] = 2 * unnamed
+			if off {
+				rig.s.cfg.WorkerStallBackstops["prober"] = 0
+			}
+			reads := 0
+			rig.s.planRole = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
+				reads++
+				return record.PlanRole{}, false, errors.New("this read is unnecessary")
+			}
+			fresh := rig.claim("prober", "LEGION-43", unnamed/2, true)
+			missing := rig.claim("prober", "LEGION-44", 3*unnamed, true)
+			missing.Step = supervise.StepRecord{}
+			rig.sweep(rig.supervising(fresh, missing))
+			if reads != 0 {
+				t.Fatalf("the backstop read a plan %d times for claims no bound can judge", reads)
+			}
+		})
+	}
+}
+
 // A read of the plan the stall backstop makes that fails while the daemon runs is the store's
 // fault, and one line names it. A read that fails because the sweep's context ended, the daemon
 // stopping, says nothing of the store, and the backstop writes no line for it, as no other reader
@@ -588,7 +620,7 @@ func TestTheStallBackstopKeepsTheNewerNoticeOwedWhileTheSweepRetriedTheOlder(t *
 	newer := stopAt("toolu_newer", time.Now().Add(-backstopBound-time.Hour))
 	for _, tc := range []struct {
 		name      string
-		newerOwed string // "during" the refused retry, "after" it, or "never"
+		newerOwed string
 		told      supervise.StallBackstopStop
 		untold    supervise.StallBackstopStop
 	}{

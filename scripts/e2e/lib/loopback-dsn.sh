@@ -29,7 +29,7 @@
 # NAME is the environment variable the caller read DSN from, and it starts that line. WHAT is
 # what the run does on that server, in a few words.
 #
-# Fourteen call sites read a DSN with this guard before they start anything, because the server
+# Fifteen call sites read a DSN with this guard before they start anything, because the server
 # must be this machine's. Seven are proofs of their own: plan-pointer-drive.sh,
 # verification-results.sh, dispatch-claimant-delivery.sh, clean-session-stop-tmux.sh,
 # envoy-session-states.sh, envoy-session-delivery.sh and dispatch-session-settings.sh. The
@@ -49,10 +49,12 @@
 # require_loopback_env, before it takes the base commit's tree. The fourteenth is
 # left-session-claims.sh's negative control, which reads LEGION_TEST_PG_DSN with this guard before
 # it takes the base commit's tree, through the copy lib/live-daemon-proof.sh sources, as the
-# tenth does. Twelve of the fourteen call sites call this function. envoy-session-delivery.sh and
-# dispatch-session-settings.sh read their DSN with run_database_url alone, through
-# run_database_url_env, which begins with this guard's own check. Every proof that writes a server
-# its caller's DSN names reads that DSN with this guard before it starts anything.
+# tenth does. The fifteenth is merger-queued-conflict.sh's arguments check, which reads
+# LEGION_TEST_PG_DSN with this guard before it builds or extracts anything, through that same
+# copy, as the eleventh does. Thirteen of the fifteen call sites call this function.
+# envoy-session-delivery.sh and dispatch-session-settings.sh read their DSN with run_database_url
+# alone, through run_database_url_env, which begins with this guard's own check. Every proof that
+# writes a server its caller's DSN names reads that DSN with this guard before it starts anything.
 #
 # libpq's own parser answers which host the DSN names, because libpq and a URL parser read
 # different text as the host. libpq ends the user name at the first `@` and starts no query
@@ -61,7 +63,7 @@
 # localhost as well. A WHATWG URL ends the user name at the last `@` and starts the query at the
 # first `?`, so it reads the hosts 10.1.2.3 and evil.example, and a run that connects with its
 # reading writes another machine. lib/loopback-dsn.py holds the answer, and its own section of
-# scripts/e2e/README.md says what it reads and what it refuses.
+# scripts/e2e/docs/lib/loopback-dsn.md says what it reads and what it refuses.
 #
 # So the client the run connects with must be this one. A proof that reads the DSN with a second
 # parser decides the host twice, and the host it connects to is the second answer. Each of the
@@ -78,7 +80,7 @@
 # pinned pgx reads these shapes as libpq does, because pgx v5.11.0's own pgconn/parse_url.go is
 # written to match libpq's URI parser and says so in its first comment. And all four run
 # Dispatch with DISPATCH_DEV_SIGNIN=1, whose boot reads the host again with pgx and refuses one
-# that is not loopback (loopbackDatabase, packages/envoy/cmd/dispatch/main.go:1270-1284).
+# that is not loopback (loopbackDatabase, packages/envoy/cmd/dispatch/boot_config_features.go).
 #
 # Nothing enforces that pin. The pin is `github.com/jackc/pgx/v5 v5.11.0` in
 # packages/envoy/go.mod:31 and packages/daemon/go.mod:13, with its checksum in each go.sum.
@@ -86,7 +88,7 @@
 # and no CI job runs `go mod tidy`, `go mod verify` or any other check that reads which pgx
 # version is in use. dispatch://INFRA-2338 tracks that gap. A raise is a deliberate edit of those
 # files, and this comment is the one text that says what such a raise moves:
-# scripts/e2e/README.md and packages/daemon/internal/testpg/testdb/testdb_test.go point here
+# scripts/e2e/docs/lib/loopback-dsn.md and packages/daemon/internal/testpg/testdb/testdb_test.go point here
 # rather than write it again. Whoever raises pgx moves the safety of those four proofs, and of
 # the rewrite check the next paragraph names, and must drive this guard's own cases
 # (lib/loopback-dsn.test.ts) and that check's own cases
@@ -113,9 +115,9 @@ require_loopback_dsn() {
 # require_loopback_env VAR NAME WHAT is require_loopback_dsn on the DSN the variable NAME holds,
 # read here rather than at the call: a caller's `require_loopback_dsn VAR NAME "$NAME" WHAT` line
 # carries the DSN, which a run under `bash -x` writes into its transcript, while this call carries
-# the variable's name alone. lib/live-daemon-proof.sh's prerequisites, approved-version-news.sh's
-# arguments check and the negative controls of busy-relaunch-delivery.sh and
-# left-session-claims.sh read LEGION_TEST_PG_DSN through it.
+# the variable's name alone. lib/live-daemon-proof.sh's prerequisites, the arguments checks of
+# approved-version-news.sh and merger-queued-conflict.sh, and the negative controls of
+# busy-relaunch-delivery.sh and left-session-claims.sh read LEGION_TEST_PG_DSN through it.
 require_loopback_env() {
   local -
   set +x
@@ -143,7 +145,7 @@ require_loopback_env() {
 #
 # lib/loopback-dsn.py does the work: it rebuilds the connection string from the keywords libpq
 # reads of DSN, rather than appending a `?dbname=` to the DSN's own text. Its docstring and
-# scripts/e2e/README.md's lib/loopback-dsn.py section say what it refuses and why it rebuilds.
+# scripts/e2e/docs/lib/loopback-dsn.md's lib/loopback-dsn.py section say what it refuses and why it rebuilds.
 # A keyword the DSN sets in its query outranks the same keyword in its path for libpq and for
 # pgx, so `?dbname=other` names the database a text join of server, database and parameters
 # would leave in place. The rebuilt string carries one dbname, which is DATABASE.
@@ -181,7 +183,10 @@ psql_env() {
 #
 #   empty_public_schema "$database_url" || fail "could not empty the database's public schema"
 #
-# Every table, view, routine and type of the public schema goes, and the extensions it holds stay.
+# Every table, view, sequence, routine and type of the public schema goes, and the extensions it
+# holds stay. A table takes the sequences it owns with it; a sequence a migration creates on its own,
+# such as 20261129073743_pull_request_window_facts's merge_window_queue_requests, would otherwise
+# stay and refuse the next run's migration with "relation ... already exists".
 # `vector` is installed by the cluster's master role (0072_embeddings_core.up.sql says so, and
 # takes it as given with `create extension if not exists`), which the role a run connects as need
 # not be, so dropping the schema would leave a database no build can migrate. A Legion pod's test
@@ -200,6 +205,13 @@ begin
     else
       execute format('drop table if exists public.%I cascade', object.table_name);
     end if;
+  end loop;
+  for object in
+    select c.oid::regclass as name from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind = 'S'
+      and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e')
+  loop
+    execute format('drop sequence if exists %s cascade', object.name);
   end loop;
   for object in
     select p.oid::regprocedure as signature from pg_proc p join pg_namespace n on n.oid = p.pronamespace

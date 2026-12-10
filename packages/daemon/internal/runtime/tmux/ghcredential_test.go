@@ -3,7 +3,6 @@ package tmux
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -28,19 +27,8 @@ import (
 // staticCredentialExpiry is the lease expiry every rendered test credential carries.
 var staticCredentialExpiry = time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
 
-// appOf is the App a role of Legion's acts as (appauth.AppRoleFor, under a deployment that
-// defines no role of its own); a role it does not define fails the test.
-func appOf(t testing.TB, role claim.Role) appauth.AppRole {
-	t.Helper()
-	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return app
-}
-
-// legionApp is appOf for a helper with no test to fail: it panics on a role the deployment does
-// not define, which only a test of a role Legion does not have reaches.
+// legionApp is the App a role of Legion's acts as (appauth.AppRoleFor, under a deployment that
+// defines no role of its own); it panics on any other role, which no caller hands it.
 func legionApp(role claim.Role) appauth.AppRole {
 	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 	if err != nil {
@@ -62,11 +50,11 @@ func staticOwnerToken(role claim.Role, owner string) string {
 	return "ghs_" + string(legionApp(role)) + "_lease_" + owner
 }
 
-// staticCredential is the runtime's GitHubCredential in every test that needs one: a bundle of
-// the two owners acme and sjawhar (and repo's own, when it is another), the role's App's token
-// for repo's owner (appauth.AppRoleFor) in that owner's directory — acme when repo is the zero
-// Repository — and each other owner's own lease in its own, rendered as gh's files with a fixed
-// expiry.
+// staticCredential is the credential of the runtime's bundles (appauth.BundlesOf) in every test
+// that needs one: a bundle of the two owners acme and sjawhar (and repo's own, when it is
+// another), the role's App's token for repo's owner (appauth.AppRoleFor) in that owner's
+// directory — acme when repo is the zero Repository — and each other owner's own lease in its
+// own, rendered as gh's files with a fixed expiry.
 func staticCredential(_ context.Context, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 	if err != nil {
@@ -97,6 +85,11 @@ func staticControllerCredential(ctx context.Context, defaultOwner string) (ghcon
 	return bundle, nil
 }
 
+func claimNamedRole(_ context.Context, token claim.Token) (claim.Role, error) {
+	_, agent, _ := token.Cut()
+	return claim.Role(agent), nil
+}
+
 // fakeServerRuntime is a runtime built by New over a tmux that is never run: its PATH names a stub
 // tmux so New resolves one, and run and readProc are replaced by a server that answers every
 // launch command as a fresh private server would — no session, then one window, pane %1 with pid
@@ -107,15 +100,14 @@ type fakeServerRuntime struct {
 	argvs [][]string
 }
 
-// newFakeServerRuntime is a runtime over a fake tmux whose roles' gh bundles come from credential,
-// a bundle function that reads a role's App itself (appauth.CredentialOf); nil mints none.
-func newFakeServerRuntime(t *testing.T, credential runtime.GitHubCredential, log *slog.Logger) *fakeServerRuntime {
+func newFakeServerRuntime(t *testing.T, credential appauth.RoleCredential, log *slog.Logger) *fakeServerRuntime {
 	t.Helper()
 	return newFakeServerRuntimeWith(t, credential, log, nil)
 }
 
 // newFakeServerRuntimeWith is newFakeServerRuntime over the Options change makes, when not nil.
-func newFakeServerRuntimeWith(t *testing.T, credential runtime.GitHubCredential, log *slog.Logger, change func(*Options)) *fakeServerRuntime {
+// A nil credential is a runtime with no bundle source, whose panes hold no gh files.
+func newFakeServerRuntimeWith(t *testing.T, credential appauth.RoleCredential, log *slog.Logger, change func(*Options)) *fakeServerRuntime {
 	t.Helper()
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
@@ -125,8 +117,11 @@ func newFakeServerRuntimeWith(t *testing.T, credential runtime.GitHubCredential,
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
 		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
-		Executable: func() (string, error) { return "/opt/legion", nil }, GitHubCredential: appauth.CredentialOf(credential), ControllerCredential: staticControllerCredential,
-		GH: fakeGH, ClaimRepository: acmeWidgets, Log: log,
+		Executable: func() (string, error) { return "/opt/legion", nil }, ControllerCredential: staticControllerCredential,
+		GH: fakeGH, ClaimRepository: acmeWidgets, ClaimRole: claimNamedRole, Log: log,
+	}
+	if credential != nil {
+		opts.GitHubBundles = appauth.BundlesOf(credential)
 	}
 	if change != nil {
 		change(&opts)
@@ -150,6 +145,8 @@ func newFakeServerRuntimeWith(t *testing.T, credential runtime.GitHubCredential,
 		switch path {
 		case "/proc/4242/stat":
 			return []byte("4242 (sh) " + statTail), nil
+		case "/proc/4242/environ":
+			return []byte(strings.Join(f.pairs(t), "\x00") + "\x00"), nil
 		case "/proc/1/stat":
 			return []byte("1 (tmux: server) " + statTail), nil
 		}
@@ -167,8 +164,8 @@ func acmeWidgets(context.Context, claim.Token) (ghrepo.Repository, error) {
 // fakeGH is the real gh every fake server runtime is told, which a pane's LEGION_GH_PATH names.
 const fakeGH = "/usr/bin/gh"
 
-// spec is testSpec on acme/widgets, with the issue's workspace provisioned and a role prompt that
-// exists, as a launch requires.
+// spec is testSpec on acme/widgets, with the issue's workspace provisioned — for the reviewer,
+// its own clone of the issue — and a role prompt that exists, as a launch requires.
 func (f *fakeServerRuntime) spec(t *testing.T, role claim.Role) runtime.SpawnSpec {
 	t.Helper()
 	prompt := filepath.Join(t.TempDir(), "role.md")
@@ -187,7 +184,13 @@ func (f *fakeServerRuntime) spec(t *testing.T, role claim.Role) runtime.SpawnSpe
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(located.Dir, 0o700); err != nil {
+	dir := located.Dir
+	if role == claim.RoleReviewer {
+		if dir, err = workspace.ReviewLocation(f.stateDir, spec.Repository, spec.Issue); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return spec
@@ -392,11 +395,29 @@ func TestNewRefusesACredentialFunctionWithoutTheRealGh(t *testing.T) {
 			Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 			EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
 			AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
-			Executable: func() (string, error) { return "/opt/legion", nil }, GitHubCredential: appauth.CredentialOf(staticCredential), GH: gh, ClaimRepository: acmeWidgets,
+			Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: appauth.BundlesOf(staticCredential), GH: gh, ClaimRepository: acmeWidgets,
+			ControllerCredential: staticControllerCredential, ClaimRole: claimNamedRole,
 		})
 		if err == nil || !strings.Contains(err.Error(), "real gh") {
 			t.Errorf("New with GH %q = %v, want a refusal naming the real gh", gh, err)
 		}
+	}
+}
+
+func TestNewRefusesGitHubBundlesWithoutClaimRole(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := New(Options{
+		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
+		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
+		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
+		Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: appauth.BundlesOf(staticCredential),
+		ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets,
+	})
+	if err == nil || !strings.Contains(err.Error(), "ClaimRole") {
+		t.Fatalf("New with GitHubBundles and no ClaimRole = %v, want a refusal naming ClaimRole", err)
 	}
 }
 
@@ -406,8 +427,7 @@ func TestNewRefusesACredentialFunctionWithoutTheRealGh(t *testing.T) {
 // touches nothing else: a stale owner's hosts.yml is replaced whole, by rename, and logged with the
 // claim, role, App, expiry and the owners it rewrote; an owner already at the render is not
 // rewritten; a root that is gone is made again, including the controller's, whose render is the
-// review App's (appauth.AppRoleFor); a pane whose role it cannot know, a token that names no claim,
-// is skipped. A mint that fails is
+// review App's (appauth.AppRoleFor); a token that names no role is skipped. A mint that fails is
 // logged and leaves the pane's last tokens in place until the next tick, and so does a render whose
 // default is not the owner of the pane's own repository.
 func TestTheRefresherRewritesOnlyTheOwnersWhoseHostsAreStale(t *testing.T) {
@@ -415,7 +435,7 @@ func TestTheRefresherRewritesOnlyTheOwnersWhoseHostsAreStale(t *testing.T) {
 	var logs strings.Builder
 	r := &Runtime{
 		stateDir:             t.TempDir(),
-		gitHubCredential:     appauth.CredentialOf(staticCredential),
+		newGitHubBundles:     appauth.BundlesOf(staticCredential),
 		controllerCredential: staticControllerCredential,
 		log:                  slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
 		tracked:              map[string]*trackedProcess{},
@@ -431,16 +451,21 @@ func TestTheRefresherRewritesOnlyTheOwnersWhoseHostsAreStale(t *testing.T) {
 	}
 	stale, current, gone := token("LEGION-43", claim.RoleTester), token("LEGION-44", claim.RoleImplementer), token("LEGION-45", claim.RoleReviewer)
 	controller, nameless := claim.ControllerToken("omp"), claim.Token("not-a-claim")
-	repos := map[claim.Token]ghrepo.Repository{
-		stale: ghrepo.MustParse("acme/widgets"), current: ghrepo.MustParse("sjawhar/widgets"),
-		gone: ghrepo.MustParse("sjawhar/widgets"), controller: {}, nameless: ghrepo.MustParse("acme/widgets"),
-	}
-	launched := map[claim.Token]claim.Role{stale: claim.RoleTester, current: claim.RoleImplementer, gone: claim.RoleReviewer, controller: claim.RoleController}
-	for i, token := range []claim.Token{stale, current, gone, controller, nameless} {
+	for i, pane := range []struct {
+		token claim.Token
+		role  claim.Role
+		repo  ghrepo.Repository
+	}{
+		{stale, claim.RoleTester, ghrepo.MustParse("acme/widgets")},
+		{current, claim.RoleImplementer, ghrepo.MustParse("sjawhar/widgets")},
+		{gone, claim.RoleReviewer, ghrepo.MustParse("sjawhar/widgets")},
+		{controller, claim.RoleController, ghrepo.Repository{}},
+		{nameless, "", ghrepo.MustParse("acme/widgets")},
+	} {
 		r.track(runtime.Locator{
-			Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:" + string(rune('1'+i)),
+			Runtime: runtime.RuntimeTmux, Claim: pane.token, Incarnation: "4242:" + string(rune('1'+i)),
 			Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%" + string(rune('1'+i))},
-		}, "LEGION-45", repos[token], "acme", launched[token])
+		}, "LEGION-45", pane.repo, "acme", pane.role)
 	}
 	root := func(token claim.Token) string { return runtime.GHConfigDir(r.stateDir, token) }
 	staleBundle, _ := staticCredential(ctx, "", claim.RoleTester, ghrepo.MustParse("acme/widgets"))
@@ -511,7 +536,7 @@ func TestTheRefresherRewritesOnlyTheOwnersWhoseHostsAreStale(t *testing.T) {
 	// the owner of the pane's own repository is refused the same way; their siblings are still refreshed, each only
 	// for the owner that turned.
 	logs.Reset()
-	r.gitHubCredential = appauth.CredentialOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	r.newGitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 		switch role {
 		case claim.RoleTester:
 			return ghconfig.Bundle{}, errors.New("no installation token: GitHub is down")
@@ -519,19 +544,13 @@ func TestTheRefresherRewritesOnlyTheOwnersWhoseHostsAreStale(t *testing.T) {
 			return staticCredential(ctx, issue, role, ghrepo.MustParse("acme/widgets"))
 		}
 		bundle, err := staticCredential(ctx, issue, role, repo)
-		if err != nil {
-			return bundle, err
-		}
 		bundle.Dirs["acme"] = ghconfig.Render("ghs_acme_second", string(legionApp(role)), staticCredentialExpiry)
-		return bundle, nil
+		return bundle, err
 	})
 	r.controllerCredential = func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
 		bundle, err := staticControllerCredential(ctx, defaultOwner)
-		if err != nil {
-			return bundle, err
-		}
 		bundle.Dirs["acme"] = ghconfig.Render("ghs_acme_second", string(legionApp(claim.RoleController)), staticCredentialExpiry)
-		return bundle, nil
+		return bundle, err
 	}
 	r.refreshGitHubCredentials(ctx)
 	if got := readHostsToken(t, ghconfig.Dir(root(stale), "sjawhar")); got != staticOwnerToken(claim.RoleTester, "sjawhar") {
@@ -590,7 +609,7 @@ func TestAnAdoptedPanesRepositoryIsTheDaemonsRecordNotItsGhDirectory(t *testing.
 	controller := claim.ControllerToken("omp")
 	r := &Runtime{
 		stateDir:             t.TempDir(),
-		gitHubCredential:     appauth.CredentialOf(staticCredential),
+		newGitHubBundles:     appauth.BundlesOf(staticCredential),
 		controllerCredential: staticControllerCredential,
 		claimRepository: func(_ context.Context, token claim.Token) (ghrepo.Repository, error) {
 			asked = append(asked, token)
@@ -599,11 +618,11 @@ func TestAnAdoptedPanesRepositoryIsTheDaemonsRecordNotItsGhDirectory(t *testing.
 			}
 			return ghrepo.MustParse("acme/widgets"), nil
 		},
-		// Each pane here was adopted, so its role is the daemon's record of its claim, which for
-		// these claims is the role their token names.
 		claimRole: func(_ context.Context, token claim.Token) (claim.Role, error) {
-			_, agent, _ := token.Cut()
-			return claim.Role(agent), nil
+			if token == planner {
+				return claim.RolePlanner, nil
+			}
+			return claim.RoleTester, nil
 		},
 		log:         slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
 		tracked:     map[string]*trackedProcess{},
@@ -662,12 +681,12 @@ func TestAControllerPaneIsRefreshedForTheOwnerItsLaunchRecorded(t *testing.T) {
 	ctx := context.Background()
 	var logs strings.Builder
 	var asked []string
-	app := string(appOf(t, claim.RoleController))
+	app := string(legionApp(claim.RoleController))
 	// The project served sjawhar alone when the pane was launched, and has since gained acme,
 	// which sorts before it.
 	r := &Runtime{
 		stateDir: t.TempDir(),
-		gitHubCredential: appauth.CredentialOf(func(context.Context, string, claim.Role, ghrepo.Repository) (ghconfig.Bundle, error) {
+		newGitHubBundles: appauth.BundlesOf(func(context.Context, string, claim.Role, ghrepo.Repository) (ghconfig.Bundle, error) {
 			return ghconfig.Bundle{}, errors.New("the controller's bundle is not asked for by repository")
 		}),
 		controllerCredential: func(_ context.Context, defaultOwner string) (ghconfig.Bundle, error) {
@@ -759,7 +778,7 @@ func TestAPaneWithNoRepositoryIsRenderedForThatSameAbsentRepository(t *testing.T
 		mu.Lock()
 		asked = append(asked, repo.String())
 		mu.Unlock()
-		return bundle.Bundle(ctx, issue, role, repo)
+		return bundle(ctx, issue, role, repo)
 	}
 	f := newFakeServerRuntime(t, credential, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	spec := f.spec(t, claim.RoleImplementer)
@@ -811,52 +830,6 @@ func TestAPaneWithNoRepositoryIsRenderedForThatSameAbsentRepository(t *testing.T
 	}
 }
 
-// Key a's claim `…-implementer` took the role tester for its tester step, and its pane was
-// launched as the tester. The refresh of that pane writes the review App's bundle, the tester's:
-// the role the pane was launched as, and for a pane this runtime adopted, the daemon's record of
-// the claim's role, never the token's name.
-func TestATmuxPaneOfAReroledClaimFollowsItsRole(t *testing.T) {
-	ctx := context.Background()
-	keyed, err := claim.NewToken("omp", "LEGION-48", claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	adopted, err := claim.NewToken("omp", "LEGION-49", claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &Runtime{
-		stateDir:             t.TempDir(),
-		gitHubCredential:     appauth.CredentialOf(staticCredential),
-		controllerCredential: staticControllerCredential,
-		claimRepository:      acmeWidgets,
-		claimRole:            func(context.Context, claim.Token) (claim.Role, error) { return claim.RoleTester, nil },
-		log:                  slog.New(slog.NewTextHandler(io.Discard, nil)),
-		tracked:              map[string]*trackedProcess{},
-		writeBundle:          ghconfig.WriteBundle,
-	}
-	r.track(runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: keyed, Incarnation: "4242:1",
-		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}, "LEGION-48", ghrepo.MustParse("acme/widgets"), "acme", claim.RoleTester)
-	r.track(runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: adopted, Incarnation: "4242:2",
-		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%2"}}, "", ghrepo.Repository{}, "", "")
-
-	r.refreshGitHubCredentials(ctx)
-
-	for _, token := range []claim.Token{keyed, adopted} {
-		if got := readHostsToken(t, ghconfig.Dir(runtime.GHConfigDir(r.stateDir, token), "acme")); got != staticCredentialToken(claim.RoleTester) {
-			t.Errorf("%s's pane holds %q, want the tester's App's %q", token, got, staticCredentialToken(claim.RoleTester))
-		}
-	}
-}
-
-// appLeaseTokens is leaseTokens whose write lease names the App that minted it,
-// "ghs_<app>_<owner>", so a test reads which App each pane's files hold.
-type appLeaseTokens struct{ leaseTokens }
-
-func (appLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {
-	return appauth.Lease{Token: "ghs_" + string(app) + "_" + owner, ExpiresAt: staticCredentialExpiry}, nil
-}
-
 // planOf43 is the plan in force of LEGION-43 alone: coder, of the type implementation, and prober,
 // of the type testing. Every other issue's plan defines no role.
 func planOf43(_ context.Context, issue string, role claim.Role) (appauth.Planned, error) {
@@ -873,7 +846,7 @@ func planOf43(_ context.Context, issue string, role claim.Role) (appauth.Planned
 // type, read on the pane's own issue: coder of LEGION-43 (implementation) holds the implement
 // App's lease, and prober (testing) the review App's. The coder's pane is one this runtime
 // launched, which recorded its issue; the prober's is one it adopted after a restart, whose
-// launch it never saw, so its issue is the one its claim's token names.
+// launch it never saw, so its issue is the one its claim's token names (claim.Token.IssueKey).
 func TestAPaneOfARoleOfAPlanHoldsTheAppOfItsType(t *testing.T) {
 	ctx := context.Background()
 	var logs strings.Builder
@@ -886,11 +859,10 @@ func TestAPaneOfARoleOfAPlanHoldsTheAppOfItsType(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	apps := appauth.RoleApps{Plan: planOf43}
 	r := &Runtime{
-		stateDir:             t.TempDir(),
-		gitHubCredential:     appauth.GitHubCredential(appLeaseTokens{}, servesOneOf(widgets), ghrepo.Renames{}, nil, nil, apps, slog.Default()),
-		roleApps:             apps,
+		stateDir: t.TempDir(),
+		newGitHubBundles: appauth.GitHubBundles(appLeaseTokens{}, servesOneOf(widgets), ghrepo.Renames{}, nil, nil,
+			appauth.RoleApps{Plan: planOf43}, slog.Default()),
 		controllerCredential: staticControllerCredential,
 		claimRepository:      acmeWidgets,
 		claimRole:            func(context.Context, claim.Token) (claim.Role, error) { return "prober", nil },
@@ -908,18 +880,19 @@ func TestAPaneOfARoleOfAPlanHoldsTheAppOfItsType(t *testing.T) {
 	if failed := logLines(logs.String(), "github credential refresh failed"); len(failed) != 0 {
 		t.Errorf("the runtime logged failures %q, want both panes refreshed", failed)
 	}
-	for token, want := range map[claim.Token]string{coder: "ghs_implement_acme", prober: "ghs_review_acme"} {
+	for token, want := range map[claim.Token]string{coder: "implement-write-acme", prober: "review-write-acme"} {
 		if got := readHostsToken(t, ghconfig.Dir(runtime.GHConfigDir(r.stateDir, token), "acme")); got != want {
 			t.Errorf("%s's pane holds %q, want %q", token, got, want)
 		}
 	}
 }
 
-// A role of the deployment acts as one App on every issue whose plan does not define its name, so
-// one walk of the panes builds its bundle once for the repository however many issues' panes run
-// it (Options.RoleApps, appauth.NewBundles), while a role of a plan is built once for each App it
-// acts as, since each issue's plan decides its App: coder of LEGION-43 (implementation) and coder
-// of LEGION-45 (review) are two builds.
+// One walk of the panes builds each App's bundle once for a repository, whichever role asks for it
+// (appauth.Bundles, keyed by the App a role acts as on its issue): a role of the deployment acts as
+// one App on every issue whose plan does not define its name, so the checker's panes of LEGION-43
+// and LEGION-45 are one build, and a role of a plan acts as the App of its type on its own issue,
+// so coder of LEGION-43 (implementation) shares the implement App's build while coder of LEGION-45
+// (review) is the review App's. Each pane holds the App its role acts as on its own issue.
 func TestAWalkBuildsARoleOfTheDeploymentOnceForEveryIssue(t *testing.T) {
 	ctx := context.Background()
 	widgets := ghrepo.MustParse("acme/widgets")
@@ -934,31 +907,35 @@ func TestAWalkBuildsARoleOfTheDeploymentOnceForEveryIssue(t *testing.T) {
 	var built []string
 	counting := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 		built = append(built, issue+"/"+string(role))
-		return credential.Bundle(ctx, issue, role, repo)
+		return credential(ctx, issue, role, repo)
 	}
-	f := newFakeServerRuntimeWith(t, counting, slog.New(slog.NewTextHandler(io.Discard, nil)), func(o *Options) { o.RoleApps = apps })
+	f := newFakeServerRuntimeWith(t, nil, slog.New(slog.DiscardHandler), func(o *Options) {
+		o.GitHubBundles = appauth.BundlesOver(counting, apps)
+	})
+	want := map[claim.Token]string{}
 	for i, pane := range []struct {
 		issue string
 		role  claim.Role
-	}{{"LEGION-43", "checker"}, {"LEGION-45", "checker"}, {"LEGION-43", "coder"}, {"LEGION-45", "coder"}} {
+		app   string
+	}{{"LEGION-43", "checker", "implement"}, {"LEGION-45", "checker", "implement"}, {"LEGION-43", "coder", "implement"}, {"LEGION-45", "coder", "review"}} {
 		token, err := claim.AgentToken("omp", pane.issue, claim.Agent(pane.role))
 		if err != nil {
 			t.Fatal(err)
 		}
 		f.track(runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:" + string(rune('1'+i)),
 			Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%" + string(rune('1'+i))}}, pane.issue, widgets, "acme", pane.role)
+		want[token] = pane.app + "-write-acme"
 	}
 
 	f.refreshGitHubCredentials(ctx)
 
-	builds := map[claim.Role][]string{}
-	for _, b := range built {
-		issue, role, _ := strings.Cut(b, "/")
-		builds[claim.Role(role)] = append(builds[claim.Role(role)], issue)
+	if len(built) != 2 || !slices.Contains(built, "LEGION-45/coder") {
+		t.Errorf("the walk built %v, want one build of each App for the repository: the checker at most once for both issues, and the coder of LEGION-45 as the review App", built)
 	}
-	slices.Sort(builds["coder"])
-	if len(builds["checker"]) != 1 || !slices.Equal(builds["coder"], []string{"LEGION-43", "LEGION-45"}) {
-		t.Errorf("the walk built %v, want the checker once for both issues and the coder once for each", built)
+	for token, lease := range want {
+		if got := readHostsToken(t, ghconfig.Dir(runtime.GHConfigDir(f.stateDir, token), "acme")); got != lease {
+			t.Errorf("%s's pane holds %q, want %q", token, got, lease)
+		}
 	}
 }
 
@@ -983,8 +960,7 @@ func TestAPaneRecordedOnAPairsFromKeepsRefreshing(t *testing.T) {
 	credential := appauth.GitHubCredential(pairTokens{},
 		servesOneOf(ghrepo.MustParse("cybermonklabs/legion"), ghrepo.MustParse("sjawhar/ygo")),
 		pair, nil, nil, appauth.RoleApps{}, slog.Default())
-	f := newFakeServerRuntimeWith(t, nil, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
-		func(o *Options) { o.GitHubCredential = credential })
+	f := newFakeServerRuntime(t, credential, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	token, err := claim.NewToken("omp", "LEGION-48", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -992,10 +968,11 @@ func TestAPaneRecordedOnAPairsFromKeepsRefreshing(t *testing.T) {
 	f.claimRepository = func(context.Context, claim.Token) (ghrepo.Repository, error) {
 		return ghrepo.MustParse("sjawhar/legion"), nil
 	}
+	f.claimRole = func(context.Context, claim.Token) (claim.Role, error) { return claim.RoleImplementer, nil }
 	f.track(runtime.Locator{
 		Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:8",
 		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%8"},
-	}, "", ghrepo.Repository{}, "", claim.RoleImplementer)
+	}, "", ghrepo.Repository{}, "", "")
 
 	f.refreshGitHubCredentials(ctx)
 
@@ -1013,9 +990,71 @@ func TestAPaneRecordedOnAPairsFromKeepsRefreshing(t *testing.T) {
 	}
 }
 
+// Both a tracked launch and a pane adopted after restart use the claim's role, not its slot.
+func TestATmuxPaneOfAReroledClaimFollowsItsRole(t *testing.T) {
+	ctx := context.Background()
+	repo := ghrepo.MustParse("acme/widgets")
+	launched := claim.Token("legion-omp-legion-47-implementer")
+	adopted := claim.Token("legion-omp-legion-48-implementer")
+	r := &Runtime{
+		stateDir:             t.TempDir(),
+		newGitHubBundles:     appauth.BundlesOf(staticCredential),
+		controllerCredential: staticControllerCredential,
+		claimRepository:      acmeWidgets,
+		claimRole: func(_ context.Context, token claim.Token) (claim.Role, error) {
+			if token != adopted {
+				t.Fatalf("role lookup on %s, want only the adopted pane's claim %s", token, adopted)
+			}
+			return claim.RoleTester, nil
+		},
+		log:         slog.New(slog.DiscardHandler),
+		tracked:     map[string]*trackedProcess{},
+		writeBundle: ghconfig.WriteBundle,
+	}
+	r.track(runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: launched, Incarnation: "4242:1",
+		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}, "LEGION-47", repo, "acme", claim.RoleTester)
+	r.track(runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: adopted, Incarnation: "4242:2",
+		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%2"}}, "", ghrepo.Repository{}, "", "")
+
+	r.refreshGitHubCredentials(ctx)
+	for _, token := range []claim.Token{launched, adopted} {
+		dir := ghconfig.Dir(runtime.GHConfigDir(r.stateDir, token), "acme")
+		if got, want := readHostsToken(t, dir), staticCredentialToken(claim.RoleTester); got != want {
+			t.Errorf("the pane for %s holds %q, want its tester role's token %q", token, got, want)
+		}
+	}
+}
+
+func TestAnOrphanSweepKeepsThePanesLaunchRoleForRefresh(t *testing.T) {
+	ctx := context.Background()
+	var rendered []claim.Role
+	credential := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		rendered = append(rendered, role)
+		return staticCredential(ctx, issue, role, repo)
+	}
+	f := newFakeServerRuntime(t, credential, slog.New(slog.DiscardHandler))
+	spec := f.spec(t, claim.RoleTester)
+	loc, err := f.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	f.claimRole = func(_ context.Context, token claim.Token) (claim.Role, error) {
+		t.Fatalf("role lookup on %s after the orphan sweep, want the pane's launch role", token)
+		return "", nil
+	}
+	if err := f.ReconcileOrphans(ctx, []runtime.Known{{Claim: loc.Claim, Locator: &loc}}, 0); err != nil {
+		t.Fatalf("ReconcileOrphans: %v", err)
+	}
+
+	rendered = nil
+	f.refreshGitHubCredentials(ctx)
+	if !slices.Equal(rendered, []claim.Role{spec.Role}) {
+		t.Errorf("the refresh rendered roles %v, want only the pane's launch role %s", rendered, spec.Role)
+	}
+}
+
 // One walk of the tracked panes builds one gh bundle per App role and repository
-// (appauth.Bundles): a bundle of Legion's roles is that pair and no more (a role that is none of
-// Legion's is held under its own name too), and each build opens with a live read
+// (appauth.Bundles): a bundle is that pair and no more, and each build opens with a live read
 // of every page of its App's installations under a fresh JWT (appauth.GitHubCredential), so
 // the panes of one issue running as one App cost the tick one read rather than one apiece. The
 // memo is the walk's own: the next walk builds afresh, which is what a bundle's directories
@@ -1038,7 +1077,7 @@ func TestAWalkBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 		tracked:              map[string]*trackedProcess{},
 		writeBundle:          ghconfig.WriteBundle,
 	}
-	r.gitHubCredential = appauth.CredentialOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	r.newGitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 		app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 		if err != nil {
 			return ghconfig.Bundle{}, err
@@ -1108,76 +1147,5 @@ func TestAWalkBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 		if claim := string(token("LEGION-43", pane)); !strings.Contains(logs.String(), "claim="+claim) {
 			t.Errorf("the runtime logged %q, want the failure of %s named", logs.String(), claim)
 		}
-	}
-}
-
-// A pane whose role names no App on its claim's issue — the checker, which the deployment no
-// longer defines and no plan defines — is passed over by the refresher without a word, and its gh
-// files keep what they hold until it expires: the pane launched as the checker keeps the lease its
-// launch wrote, and a pane the runtime adopted, whose role is the daemon's record of its claim's
-// (Options.ClaimRole), gets no gh directory. In the same tick the tester's pane is refreshed, its
-// root made again. The walk's read of a pane's App (appauth.RoleApps.Of, here over a deployment
-// and plans that define no role) refuses such a role (appauth.ErrRoleNotDefined) before it asks
-// GitHub for anything. The fault: the refusal logged for each such pane at every tick for the
-// pane's life.
-func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
-	ctx := context.Background()
-	const checker claim.Role = "checker"
-	var logs strings.Builder
-	repo := ghrepo.MustParse("sjawhar/widgets")
-	r := &Runtime{
-		stateDir:             t.TempDir(),
-		gitHubCredential:     appauth.CredentialOf(staticCredential),
-		controllerCredential: staticControllerCredential,
-		claimRepository:      func(context.Context, claim.Token) (ghrepo.Repository, error) { return repo, nil },
-		claimRole:            func(context.Context, claim.Token) (claim.Role, error) { return checker, nil },
-		log:                  slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
-		tracked:              map[string]*trackedProcess{},
-		writeBundle:          ghconfig.WriteBundle,
-	}
-	token := func(issue string, role claim.Role) claim.Token {
-		t.Helper()
-		token, err := claim.NewToken("omp", issue, role)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return token
-	}
-	launched, adopted, tester := token("LEGION-50", checker), token("LEGION-51", checker), token("LEGION-52", claim.RoleTester)
-	for i, pane := range []struct {
-		token claim.Token
-		issue string
-		role  claim.Role
-	}{{launched, "LEGION-50", checker}, {adopted, "", ""}, {tester, "LEGION-52", claim.RoleTester}} {
-		var at ghrepo.Repository
-		if pane.issue != "" {
-			at = repo
-		}
-		r.track(runtime.Locator{
-			Runtime: runtime.RuntimeTmux, Claim: pane.token, Incarnation: "4242:" + string(rune('1'+i)),
-			Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%" + string(rune('1'+i))},
-		}, pane.issue, at, "sjawhar", pane.role)
-	}
-	root := func(token claim.Token) string { return runtime.GHConfigDir(r.stateDir, token) }
-	written := ghconfig.Bundle{Default: "sjawhar", Dirs: map[string]ghconfig.Rendered{
-		"sjawhar": ghconfig.Render("ghs_checker_launch_lease", string(appauth.Implement), staticCredentialExpiry),
-	}}
-	if _, err := ghconfig.WriteBundle(root(launched), written); err != nil {
-		t.Fatal(err)
-	}
-
-	r.refreshGitHubCredentials(ctx)
-
-	if failed := logLines(logs.String(), "refresh failed"); len(failed) != 0 {
-		t.Errorf("the refresher logged %q, want no failure for a pane whose role names no App", failed)
-	}
-	if got := readHostsToken(t, ghconfig.Dir(root(launched), "sjawhar")); got != "ghs_checker_launch_lease" {
-		t.Errorf("the checker's pane's sjawhar hosts.yml holds %q, want the lease its launch wrote", got)
-	}
-	if _, err := os.Stat(root(adopted)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the refresher made a gh directory for the adopted checker's pane (%v), want none", err)
-	}
-	if got := readHostsToken(t, ghconfig.Dir(root(tester), "sjawhar")); got != staticCredentialToken(claim.RoleTester) {
-		t.Errorf("the tester's pane's sjawhar hosts.yml holds %q, want the refreshed %q: the tick refreshed no pane", got, staticCredentialToken(claim.RoleTester))
 	}
 }

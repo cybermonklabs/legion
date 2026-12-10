@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -75,12 +76,16 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 
 // loadProject reads the project row, every column model.Project carries but the open-ask count,
 // which only the project list reads. A project.updated event carries what this answers, so its
-// payload is the whole row a reader of the project list sees. An unknown key is 404
-// PROJECT_NOT_FOUND (errProjectNotFound).
+// payload is the whole row a reader of the project list sees, and a stored list of gated steps is
+// read without the retired `decisions` step here as the list reads it (scanListedProject). An
+// unknown key is 404 PROJECT_NOT_FOUND (errProjectNotFound).
 func (s *server) loadProject(ctx context.Context, q queryer, key string) (model.Project, error) {
 	var project model.Project
 	if err := q.QueryRow(ctx, `
-		select key, name, gated_steps, default_repo, proven_sessions, created_at from projects where key = $1
+		select p.key, p.name, p.gated_steps, p.default_repo, p.proven_sessions, p.created_at,
+			`+deliveryrank.SettingColumn+`
+		from projects p`+deliveryrank.SettingJoin+`
+		where p.key = $1
 	`, key).Scan(
 		&project.Key,
 		&project.Name,
@@ -88,12 +93,17 @@ func (s *server) loadProject(ctx context.Context, q queryer, key string) (model.
 		&project.DefaultRepo,
 		&project.ProvenSessions,
 		&project.CreatedAt,
+		&project.RankOrder,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return model.Project{}, errorf(apicode.ProjectNotFound, "project not found")
 		}
 		return model.Project{}, err
 	}
+	// A stored list may hold the retired `decisions` step until the decisions step rewrites it,
+	// and the database's check still admits it.
+	// kept for one release: check-narrowings
+	project.GatedSteps = gatedStepsWithout(project.GatedSteps)
 	return project, nil
 }
 

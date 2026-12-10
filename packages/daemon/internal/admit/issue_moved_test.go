@@ -46,6 +46,7 @@ const movedIssue = "LEGION-208"
 // and runs the change's own migration over the rows written without it, which is the same
 // before-and-after the helper builds.
 func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 
@@ -292,7 +293,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 7, Branch: claim.IssueBranch(movedIssue),
 			HeadSHA: "a1", UpdatedAt: at(26)})
 	inTx(t, pool, func(tx pgx.Tx) {
-		pr, err := record.NewStore().PullRequest(ctx, tx, movedIssue)
+		pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, movedIssue, claim.IssueBranch(movedIssue))
 		if err != nil || pr == nil {
 			t.Fatalf("read the pull request of %s = %+v, %v", movedIssue, pr, err)
 		}
@@ -327,7 +328,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		intake.PullRequestChecks{Repo: "acme/widgets", Number: 7, HeadSHA: "a1", Generation: 1, Snapshot: "settled-a1",
 			CheckRuns: []record.AttemptRun{{Name: "unit", ID: 70}}, Failing: []string{}, Cancelled: []string{}})
 	inTx(t, pool, func(tx pgx.Tx) {
-		pr, err := record.NewStore().PullRequest(ctx, tx, movedIssue)
+		pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, movedIssue, claim.IssueBranch(movedIssue))
 		if err != nil || pr == nil {
 			t.Fatalf("read the pull request of %s = %+v, %v", movedIssue, pr, err)
 		}
@@ -359,7 +360,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		t.Helper()
 		var got record.PullRequest
 		inTx(t, pool, func(tx pgx.Tx) {
-			pr, err := record.NewStore().PullRequest(ctx, tx, movedIssue)
+			pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, movedIssue, claim.IssueBranch(movedIssue))
 			if err != nil || pr == nil {
 				t.Fatalf("read the pull request of %s = %+v, %v", movedIssue, pr, err)
 			}
@@ -583,7 +584,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// last stepped past the bound this deployment gives it, and writes again the start that sends
 	// it its phase's task, built where every start of a phase worker is built (workflow's
 	// Engine.started, through workflow.StartOrOwe's own body). The claim here is level with the
-	// entry its phases row names, so the start is the phase's resume task at no entry of its own,
+	// entry its run stands on, so the start is the phase's resume task at no entry of its own,
 	// the repair's own branch; a claim behind that entry is sent the entry's work through the one
 	// function every send of an owed entry is written by, which is the eighth kind below. Either
 	// start is the daemon re-asserting work the record already owes the worker, and R3 counts the
@@ -664,7 +665,11 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		now = started
 		inTx(t, pool, func(tx pgx.Tx) {
 			fact := engine.OpenFact(ctx)
-			if _, err := engine.StartPromotedWorker(fact, tx, issue(t, pool, issueKey), claim.RoleImplementer, false); err != nil {
+			s, err := engine.PromotedScope(fact, tx, issue(t, pool, issueKey), claim.RoleImplementer)
+			if err != nil {
+				t.Fatalf("read the scope of %s's implementer: %v", issueKey, err)
+			}
+			if _, err := engine.StartPromotedWorker(fact, tx, s, claim.RoleImplementer, false, nil); err != nil {
 				t.Fatalf("start the implementer of %s again: %v", issueKey, err)
 			}
 			if err := engine.SettleFact(fact, tx); err != nil {
@@ -679,7 +684,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 
 	// An owed entry the daemon sends, which is the eighth kind, and the fact that made it owed,
 	// which is its control. A transition raises the entry of the role it starts and writes that
-	// entry's work on the role's phases row in its own transaction (workflow's enter), and the
+	// entry's work on the run its start begins, in its own transaction (workflow's enter), and the
 	// daemon then closes any difference between that entry and the one the role's claim was
 	// given: every admission pass and a sweep of its own each minute (intake.EntrySweep) send
 	// the work of the entry to a role behind it (workflow's sendOwedEntry, through
@@ -805,7 +810,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 			t.Helper()
 			var got record.PullRequest
 			inTx(t, pool, func(tx pgx.Tx) {
-				pr, err := record.NewStore().PullRequest(ctx, tx, issueKey)
+				pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, issueKey, claim.IssueBranch(issueKey))
 				if err != nil || pr == nil {
 					t.Fatalf("read the pull request of %s = %+v, %v", issueKey, pr, err)
 				}
@@ -951,8 +956,12 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 			t.Fatalf("take the column off the migrated pool: %v", err)
 		}
 		for _, key := range []string{"LEGION-301", "LEGION-302"} {
-			putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: testProject, Title: key, Tree: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := record.NewStore().PutIssue(ctx, tx, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Project: testProject, Title: key, Tree: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
+					t.Fatalf("write %s before the movement column: %v", key, err)
+				}
+			})
 		}
 
 		// The change's own migration, run in one transaction as store's apply runs it, so now()
@@ -1005,7 +1014,7 @@ func movedAtMigration(t *testing.T) string {
 // sources alone.
 func applyMovement(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, source, eventID string, fact intake.Fact) {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, source, eventID, fact, engine, admission)
+	result, err := applyRankedFact(t, context.Background(), pool, source, eventID, fact, engine, admission)
 	if err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}

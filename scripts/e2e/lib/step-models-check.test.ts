@@ -14,9 +14,7 @@ import { heldModels, transcriptResponses } from "./step-models-check";
 // testdata/step-models/printed-steps-16.txt, printed-steps-16-b.txt and printed-steps-16-c.txt, or
 // of the whole-chain test's printed-steps-16-captured-A.txt and -B.txt. The daemon's logs, the
 // transcripts and the agents files are the other files of testdata/step-models. Its README names
-// each record (A0 to A8, C1 to C3, C1b, C3b, D1 to D10, T1, S1, K1, K2 and N1), and which fixtures
-// are made. The keyed agent's records K1 and K2, and N1 of the second agent of a role of 32 bytes,
-// are written below, with their session and read lines.
+// each record (A0 to A8, C1 to C3, C1b, C3b, D1 to D10, T1 and S1), and which fixtures are made.
 const script = join(import.meta.dir, "..", "step-models-check.sh");
 const data = join(import.meta.dir, "testdata", "step-models");
 const dir = temporaryDirectory("step-models-check-test");
@@ -44,7 +42,6 @@ const [, D1, D2, D3, D4, D5, D6, D7, D8, D9, D10, T1, S1] = sixteenC;
 const A = "LEGION-3550";
 const B = "LEGION-3551";
 const D = "LEGION-3552";
-const K = "LEGION-3553";
 const implementer = "legion-legion-legion-3550-implementer";
 const tester = "legion-legion-legion-3550-tester";
 const omp = "gateway-openai/openai/gpt-6.1-sol";
@@ -55,8 +52,6 @@ const sonnet = "anthropic/claude-sonnet-4-5";
 const A1Passes = `PASS: c-real: harness omp: ${A} default 2 step attempt 1: ${omp}=4,${fallback}=2`;
 const A6Passes = `PASS: live-at-both-reads: harness omp: ${A} default 2 step attempt 6: ${omp}=2`;
 
-/** What `dispatch steps --issue <issue>` prints of these lines: a header that counts steps runs,
- *  by default one for each line, then each line. */
 function answer(issue: string, lines: string[], steps = lines.length): string {
   return `${[`${issue}: ${steps} steps in 1 tasks`, ...lines].join("\n")}\n`;
 }
@@ -72,24 +67,6 @@ const completionLog = join(data, "daemon-log-reads-completion.jsonl");
 // The same log with line 6, A2's end read, cut to its first 200 bytes, as a copy made while the
 // daemon writes may be. The cut line still holds the read line's message.
 const cutLog = join(dir, "daemon-log-cut.jsonl");
-// A keyed agent of `implementer:a tester:a` on LEGION-3553. Its one claim, named for the role of
-// its first step, runs the implementer's step and then the tester's in one Oh My Pi session, each
-// at the model the settings give that step's role. K1 is the implementer's step at omp, which its
-// agent ended with handoff_complete. K2 is the tester's step at sonnet, which the task's stop ended.
-const keyed = "legion-legion-legion-3553-implementer";
-const keyedSession = join(dir, "omp-session-keyed.jsonl");
-const keyedLog = join(dir, "daemon-log-keyed.jsonl");
-const K1 = `default 2 step implementer implementation attempt 1 ${keyed} ${omp} 2026-11-22T10:00:00.081234Z 2026-11-22T10:00:10.104521337Z passed set ${omp} answered ${omp}=3(100%)`;
-const K2 = `default 3 step tester testing attempt 1 ${keyed} ${sonnet} 2026-11-22T10:01:00.081234Z 2026-11-22T10:01:10.104521337Z stopped set ${sonnet} answered ${sonnet}=2(100%)`;
-// The second agent of a role of 32 bytes, the longest name a role takes, on LEGION-3554. The daemon
-// cuts the role so that the agent's name holds 32 bytes: the role's first 30 bytes and `-2`
-// (claim.NumberedAgentName), which is no role. N1 is that agent's step at omp, with K1's times and
-// counts in the keyed agent's session, which its agent ended with handoff_complete.
-const N = "LEGION-3554";
-const longRole = "r".repeat(32);
-const numbered = `legion-legion-legion-3554-${"r".repeat(30)}-2`;
-const numberedLog = join(dir, "daemon-log-numbered.jsonl");
-const N1 = `default 2 step ${longRole} implementation attempt 1 ${numbered} ${omp} 2026-11-22T10:00:00.081234Z 2026-11-22T10:00:10.104521337Z passed set ${omp} answered ${omp}=3(100%)`;
 beforeAll(() => {
   const one = (claim: string, harness: string, transcript: string, setModel: string) =>
     JSON.stringify({ [claim]: { harness, transcript: join(data, transcript), setModel } });
@@ -124,108 +101,12 @@ beforeAll(() => {
   const log = readFileSync(daemonLog, "utf8").split("\n");
   log[5] = log[5].slice(0, 200);
   writeFileSync(cutLog, log.join("\n"));
-  // The keyed agent's session, in the cut shape of omp-session-completion.jsonl: three responses
-  // of K1 at omp, the last calling handoff_complete 0.050 s before K1's end read, a model change
-  // to sonnet between the steps, and two responses of K2. Each read is at least 3 s from any
-  // other response.
-  const response = (timestamp: string, model: string, op = "") => {
-    const slash = model.indexOf("/");
-    return {
-      type: "message",
-      timestamp,
-      message: {
-        role: "assistant",
-        provider: model.slice(0, slash),
-        model: model.slice(slash + 1),
-        stopReason: "toolUse",
-        content: [
-          op === ""
-            ? { type: "toolCall", name: "bash" }
-            : { type: "toolCall", name: "legion", arguments: { op } },
-        ],
-      },
-    };
-  };
-  const session = [
-    { type: "session", version: 3, timestamp: "2026-11-22T09:59:50.120Z" },
-    { type: "model_change", timestamp: "2026-11-22T09:59:50.530Z", model: omp },
-    response("2026-11-22T10:00:03.000Z", omp),
-    response("2026-11-22T10:00:06.000Z", omp),
-    response("2026-11-22T10:00:09.950Z", omp, "handoff_complete"),
-    { type: "model_change", timestamp: "2026-11-22T10:00:30.000Z", model: sonnet },
-    response("2026-11-22T10:01:03.000Z", sonnet),
-    response("2026-11-22T10:01:06.000Z", sonnet),
-  ];
-  writeFileSync(keyedSession, `${session.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
-  // Its read lines hold the keys the check reads. Both steps are of one launch of the claim.
-  const readsOf =
-    (issue: string, claim: string) =>
-    (place: number, startedAt: string, side: string, readAt: string, endedBy?: string) =>
-      JSON.stringify({
-        msg: "workflow: a step used a read of its agent's calls",
-        issue,
-        task: "default",
-        kind: "step",
-        place,
-        startedAt,
-        side,
-        claim,
-        generation: 1,
-        final: false,
-        readAt,
-        endedBy,
-      });
-  const read = readsOf(K, keyed);
-  const reads = [
-    read(2, "2026-11-22T10:00:00.081234Z", "start", "2026-11-22T10:00:00.000318273Z"),
-    read(2, "2026-11-22T10:00:00.081234Z", "end", "2026-11-22T10:00:10.000216347Z", "agent"),
-    read(3, "2026-11-22T10:01:00.081234Z", "start", "2026-11-22T10:01:00.000318273Z"),
-    read(3, "2026-11-22T10:01:00.081234Z", "end", "2026-11-22T10:01:10.000216347Z", "TaskStopped"),
-  ];
-  writeFileSync(keyedLog, `${reads.join("\n")}\n`);
-  // N1's two reads, at K1's, name the second agent's claim on LEGION-3554.
-  const readN = readsOf(N, numbered);
-  const numberedReads = [
-    readN(2, "2026-11-22T10:00:00.081234Z", "start", "2026-11-22T10:00:00.000318273Z"),
-    readN(2, "2026-11-22T10:00:00.081234Z", "end", "2026-11-22T10:00:10.000216347Z", "agent"),
-  ];
-  writeFileSync(numberedLog, `${numberedReads.join("\n")}\n`);
-  // The settings give the second agent's role omp, as its claim's setModel.
-  writeFileSync(
-    agentsFile("numbered-long"),
-    JSON.stringify({ [numbered]: { harness: "omp", transcript: keyedSession, setModel: omp } })
-  );
-  // The settings give the keyed agent's own role, the implementer, omp, and the tester sonnet. A
-  // second file gives the tester another model, and a third gives the agent its own role's model
-  // alone, as a file that forgot the tester's would.
-  for (const [name, testerModel] of [
-    ["keyed", sonnet],
-    ["keyed-tester-fallback", fallback],
-  ]) {
-    writeFileSync(
-      agentsFile(name),
-      JSON.stringify({
-        [keyed]: {
-          harness: "omp",
-          transcript: keyedSession,
-          setModel: omp,
-          setModelByRole: { tester: testerModel },
-        },
-      })
-    );
-  }
-  writeFileSync(
-    agentsFile("keyed-own-role"),
-    JSON.stringify({ [keyed]: { harness: "omp", transcript: keyedSession, setModel: omp } })
-  );
 });
 
 const readOf = fakeDispatchRead(script, dir, []);
 // The run needs bun on its PATH beside the fake, for lib/step-models-check.ts.
 const path = `${dir}:${dirname(process.execPath)}:/usr/bin:/bin`;
 
-/** One run on each issue's records, in the order given, with the log and the agents file. A
- *  header counts more.steps runs where it is given. */
 function check(
   records: Readonly<Record<string, string[]>>,
   agents: string,
@@ -322,7 +203,6 @@ describe("step-models-check.sh", () => {
     expect(run.stdout).toContain(
       `FAIL: c-real: harness omp: ${A} default 2 step attempt 2: its counts total 0`
     );
-    // Its counts equal the transcript's none, so only the clause of at least 1 call fails it.
     expect(run.stdout).not.toContain("between the two reads");
     expect(run.verdicts).toEqual(["c-real: FAIL", "live-at-both-reads: UNKNOWN"]);
     expect(run.code).toBe(1);
@@ -414,6 +294,54 @@ describe("step-models-check.sh", () => {
     expect(run.stdout).not.toContain("PASS");
     expect(run.verdicts).toEqual(["c-real: UNKNOWN", "live-at-both-reads: UNKNOWN"]);
     expect(run.code).toBe(2);
+  });
+
+  test("a run's line that ends with its commits and the check a fix fixes is a run: the comparison passes", () => {
+    for (const tail of [
+      " at a1b2c3d4e5..b2c3d4e5f6",
+      " at a1b2c3d4e5..-",
+      " fix of k-ci",
+      ' at a1b2c3d4e5..b2c3d4e5f6 fix of "ci / go test (1.27)"',
+    ]) {
+      const run = check({ [A]: [`${A1}${tail}`, A0] }, agentsFile("implementer"));
+      expect(run.stdout, tail).toContain(A1Passes);
+      expect(run.stdout, tail).not.toContain("UNKNOWN: a line");
+      expect(run.verdicts, tail).toEqual(["c-real: PASS", "live-at-both-reads: UNKNOWN"]);
+      expect(run.code, tail).toBe(0);
+    }
+  });
+
+  test("a run's line that ends with anything else after its 16 words is no run: UNKNOWN, exit 2", () => {
+    for (const tail of [
+      " more",
+      " at",
+      " at a1b2c3d4e5",
+      " at a1b2c3d4e5..b2c3d4e5f6 again",
+      " at a1b2c3..b2c3d4e5f6",
+      " at a1b2c3..b2",
+      " at A1B2C3D4E5..-",
+      " at a1b2c3d4e5f6..-",
+      " fix of",
+      " fix of k ci",
+      " fix of k\\ci",
+      ' fix of "k-ci',
+      ' fix of "k ci',
+      ' fix of "k-ci" more',
+      ' fix of "k\\qci"',
+      " fix of k-ci at a1b2c3d4e5..-",
+      " at a1b2c3d4e5..- at a1b2c3d4e5..-",
+      " fix of k-ci fix of k-ci",
+      "  at a1b2c3d4e5..-",
+    ]) {
+      const line = `${A1}${tail}`;
+      const run = check({ [A]: [line, A0] }, agentsFile("implementer"));
+      expect(run.stdout, tail).toContain(
+        `UNKNOWN: a line of ${A} has words after the 16 that name a step's models that are neither a run's commits nor the check of a fix: ${line}\n`
+      );
+      expect(run.stdout, tail).not.toContain("PASS");
+      expect(run.verdicts, tail).toEqual(["c-real: UNKNOWN", "live-at-both-reads: UNKNOWN"]);
+      expect(run.code, tail).toBe(2);
+    }
   });
 
   // Where the records of the issue's newest run name an experiment, dispatch steps prints the line
@@ -522,7 +450,6 @@ describe("step-models-check.sh", () => {
   });
 
   test("the printer renders printed-steps-16.txt from its records", async () => {
-    /** One run of a step, as Dispatch holds it: the fields its printed line shows. */
     const run = (
       issue: string,
       fields: Pick<
@@ -552,6 +479,9 @@ describe("step-models-check.sh", () => {
       rating_reason: null,
       experiment: null,
       variant: null,
+      start_commit: null,
+      end_commit: null,
+      fix_check: null,
       ...fields,
     });
     const implementation = (
@@ -656,7 +586,6 @@ describe("step-models-check.sh", () => {
         answers: null,
       }),
     ];
-    // The second issue's file is made to the same shape, so the printer holds it too.
     const recordsB: StepRecord[] = [
       testing(B, 1, "2026-10-30T09:01:20.079934Z", "2026-10-30T09:01:45.093118446Z", "passed", 2),
       testing(B, 2, "2026-10-30T09:01:46.081234Z", "2026-10-30T09:02:05.097531246Z", "stopped", 1),
@@ -699,13 +628,10 @@ describe("step-models-check.sh", () => {
     expect(run.stdout).not.toContain("FAIL");
     expect(run.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: PASS"]);
     expect(run.code).toBe(0);
-    // Each issue is read once, with `dispatch steps --issue <KEY>`, in the order given.
     expect(run.calls).toBe(`steps --issue ${A}\nsteps --issue ${B}\n`);
   });
 
   test("a captured Claude Code session counts each main response once and no subagent response", () => {
-    // The input holds what the row needs. One response has two lines, and the main ids are the
-    // list's. The subagent's file holds the one line of the list's subagent response.
     const [mainLines, subagentLines] = [captured, capturedSubagent].map((name) =>
       lines(name)
         .map((line) => JSON.parse(line))
@@ -725,7 +651,6 @@ describe("step-models-check.sh", () => {
   });
 
   test("a captured session holds its set model", () => {
-    // The input holds what the row needs: Claude Code asked for claude-model, which never answered.
     expect(servedMain.length).toBeGreaterThan(0);
     for (const response of servedMain) {
       expect(response).toMatchObject({ asked: "claude-model", model: "claude-served-model" });
@@ -741,8 +666,6 @@ describe("step-models-check.sh", () => {
     const [headerA, ...recordsA] = lines("printed-steps-16-captured-A.txt");
     const [headerB, ...recordsB] = lines("printed-steps-16-captured-B.txt");
     const [issueA, issueB] = [headerA, headerB].map((header) => header.split(":")[0]);
-    // The chain's own run judged these records before a step's completion call counted. Its two
-    // live-at-both-reads PASS lines stand, and its c-real answer was UNKNOWN.
     const compared = lines("compare-captured.txt");
     const livePasses = compared.filter((line) => line.startsWith("PASS: live-at-both-reads: "));
     expect(livePasses.length).toBe(2);
@@ -812,8 +735,6 @@ describe("step-models-check.sh", () => {
     expect(run.stdout).toContain(
       `GAP: ${D} default 2 step attempt 4 (omp): start read 2026-11-21T10:03:00.000318273Z: the last response ended 49.000 s before it, the next 1.000 s after it. end read 2026-11-21T10:03:10.000216347Z: the last response ended 4.000 s before it, the next 3.000 s after it. The end read leaves out the response of 2026-11-21T10:03:09.950Z, which holds the completion call and ended 0.050 s before it. Not taken: a response ended within 2 s of its start read.`
     );
-    // D5's only response is the completion's, 1 s after its start read. The start read leaves out
-    // no response.
     expect(run.stdout).toContain(
       `GAP: ${D} default 2 step attempt 5 (omp): start read 2026-11-21T10:04:00.000318273Z: the last response ended 47.000 s before it, the next 1.000 s after it. end read 2026-11-21T10:04:01.050216347Z: the last response ended 48.050 s before it, the next 3.000 s after it. The end read leaves out the response of 2026-11-21T10:04:01.000Z, which holds the completion call and ended 0.050 s before it. Not taken: a response ended within 2 s of its start read.`
     );
@@ -827,7 +748,6 @@ describe("step-models-check.sh", () => {
     expect(run.stdout).toContain(
       `GAP: ${D} default 2 step attempt 6 (omp): start read 2026-11-21T10:05:00.000318273Z: the last response ended 55.950 s before it, the next 3.000 s after it. end read 2026-11-21T10:05:10.000216347Z: the last response ended 4.000 s before it, the next 3.080 s after it. The end read leaves out the response of 2026-11-21T10:05:10.080Z, which holds the completion call and ended 0.080 s after it.`
     );
-    // The count holds that response too, so it equals the record's 3.
     expect(run.stdout).toContain(
       `PASS: c-real: harness omp: ${D} default 2 step attempt 6: ${omp}=3`
     );
@@ -846,7 +766,6 @@ describe("step-models-check.sh", () => {
   });
 
   test("a step whose transcript holds no completion call keeps the plain 2 s rule", () => {
-    // The real cut session holds no `content`, and A1's reads are more than 2 s from any response.
     const run = check({ [A]: [A1] }, agentsFile("implementer"));
     expect(run.stdout).toContain(
       `GAP: ${A} default 2 step attempt 1 (omp): start read 2026-11-20T00:00:30.000913551Z: no response ended before it, the next 3.044 s after it. end read 2026-11-20T00:07:30.003562114Z: the last response ended 3.563 s before it, the next 3.346 s after it. No response holds the completion call, so the end read leaves out none.`
@@ -857,7 +776,6 @@ describe("step-models-check.sh", () => {
   });
 
   test("a legion call of another op is no completion call", () => {
-    // D8's last response before its end read calls the `legion` tool with `ready_for_update`.
     const run = check({ [D]: [D8] }, agentsFile("d-implementer"), { log: completionLog });
     expect(run.stdout).toContain(
       `GAP: ${D} default 2 step attempt 8 (omp): start read 2026-11-21T10:07:00.000318273Z: the last response ended 47.000 s before it, the next 3.000 s after it. end read 2026-11-21T10:07:10.000216347Z: the last response ended 0.050 s before it, the next 3.000 s after it. No response holds the completion call, so the end read leaves out none. Not taken: a response ended within 2 s of its end read.`
@@ -868,7 +786,6 @@ describe("step-models-check.sh", () => {
   });
 
   test("the step's completion call is the last one between its reads", () => {
-    // D9's agent called handoff_complete 5.000 s before the end read, and again 0.050 s before it.
     const run = check({ [D]: [D9] }, agentsFile("d-implementer"), { log: completionLog });
     expect(run.stdout).toContain(
       `GAP: ${D} default 2 step attempt 9 (omp): start read 2026-11-21T10:08:00.000318273Z: the last response ended 47.000 s before it, the next 3.000 s after it. end read 2026-11-21T10:08:10.000216347Z: the last response ended 3.000 s before it, the next 3.000 s after it. The end read leaves out the response of 2026-11-21T10:08:09.950Z, which holds the completion call and ended 0.050 s before it.`
@@ -881,8 +798,6 @@ describe("step-models-check.sh", () => {
   });
 
   test("a call after the end read and after the claim's next read is no completion call", () => {
-    // D10's only call of the `legion` tool ends 0.080 s after its end read, as D6's does. A read
-    // of the same claim for its next step comes 0.040 s after the end read, before that call.
     const run = check({ [D]: [D10] }, agentsFile("d-implementer"), { log: completionLog });
     expect(run.stdout).toContain(
       `GAP: ${D} default 2 step attempt 10 (omp): start read 2026-11-21T10:09:00.000318273Z: the last response ended 47.000 s before it, the next 3.000 s after it. end read 2026-11-21T10:09:10.000216347Z: the last response ended 4.000 s before it, the next 0.080 s after it. No response holds the completion call, so the end read leaves out none. Not taken: a response ended within 2 s of its end read.`
@@ -900,59 +815,6 @@ describe("step-models-check.sh", () => {
     expect(run.stdout).toContain(
       `PASS: c-real: harness omp: ${D} default 5 step attempt 1: ${omp}=3`
     );
-    expect(run.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: UNKNOWN"]);
-    expect(run.code).toBe(0);
-  });
-
-  test("a keyed agent's step of each role is held to the model the settings give that role", () => {
-    // K1, the implementer's step, is held to the claim's setModel, and K2, the tester's step in
-    // the same claim, to the tester's model in its setModelByRole.
-    const run = check({ [K]: [K1, K2] }, agentsFile("keyed"), { log: keyedLog });
-    expect(run.stdout).toContain(
-      `PASS: c-real: harness omp: ${K} default 2 step attempt 1: ${omp}=3`
-    );
-    expect(run.stdout).toContain(
-      `PASS: live-at-both-reads: harness omp: ${K} default 3 step attempt 1: ${sonnet}=2`
-    );
-    expect(run.stdout).not.toContain("FAIL");
-    expect(run.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: PASS"]);
-    expect(run.code).toBe(0);
-    // Where the settings give the tester another model, K2 fails on it.
-    const other = check({ [K]: [K1, K2] }, agentsFile("keyed-tester-fallback"), { log: keyedLog });
-    expect(other.stdout).toContain(
-      `FAIL: live-at-both-reads: harness omp: ${K} default 3 step attempt 1: its set model is ${sonnet}, and the settings give its role ${fallback}`
-    );
-    expect(other.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: FAIL"]);
-    expect(other.code).toBe(0);
-  });
-
-  test("a keyed agent's step of a role its agents file gives no model is UNKNOWN", () => {
-    // The file gives the keyed agent the model of its own role alone. K1, the implementer's step,
-    // is held to it. K2, the tester's step in the same claim, is held to no model, since the
-    // implementer's model is not the tester's: held to it, a K2 that kept the implementer's model
-    // would pass. Its counts hold, so it is UNKNOWN and fails nothing.
-    const run = check({ [K]: [K1, K2] }, agentsFile("keyed-own-role"), { log: keyedLog });
-    expect(run.stdout).toContain(
-      `PASS: c-real: harness omp: ${K} default 2 step attempt 1: ${omp}=3`
-    );
-    expect(run.stdout).toContain(
-      `UNKNOWN: live-at-both-reads: harness omp: ${K} default 3 step attempt 1: the agents file gives ${keyed} no model of the role tester`
-    );
-    expect(run.stdout).not.toContain("FAIL");
-    expect(run.stdout).not.toContain(`PASS: live-at-both-reads`);
-    expect(run.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: UNKNOWN"]);
-    expect(run.code).toBe(0);
-  });
-
-  test("a step of the second agent of a role of 32 bytes is held to that role's model", () => {
-    // N1's claim is named for the role's first 30 bytes and `-2`, so the name before the number is
-    // no role. The fault: that cut name was read as the claim's role, so N1, a step of the role of
-    // 32 bytes, was held to no model.
-    const run = check({ [N]: [N1] }, agentsFile("numbered-long"), { log: numberedLog });
-    expect(run.stdout).toContain(
-      `PASS: c-real: harness omp: ${N} default 2 step attempt 1: ${omp}=3`
-    );
-    expect(run.stdout).not.toContain("FAIL");
     expect(run.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: UNKNOWN"]);
     expect(run.code).toBe(0);
   });

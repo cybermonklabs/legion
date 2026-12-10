@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -58,9 +59,9 @@ var documentRouteXidWindows = []routeXidWindowCase{
 		ready: readyArtifactRemoval, window: storetest.XidWindowOf(16,
 			"the eleven deletes of the document's rows in other tables - its versions, updates, snapshots, "+
 				"checkpoints, search row, compaction debt, search-term queue, threads, "+
-				"references, grammar debt and excerpt backoff - the node write stating the document's node gone, "+
-				"the delete of its own row, the dispatch_doc_removed notify, the batch appending artifact.removed "+
-				"and the gone statement it causes, and the COMMIT ending them"),
+				"references, grammar debt with its excerpt freshness, and excerpt backoff - the node write "+
+				"stating the document's node gone, the delete of its own row, the dispatch_doc_removed notify, "+
+				"the batch appending artifact.removed and the gone statement it causes, and the COMMIT ending them"),
 	},
 	{
 		name: "the project file upload route", route: "POST /api/v1/projects/{key}/artifacts on a file it has (storeArtifact)",
@@ -101,7 +102,7 @@ var documentRouteXidWindows = []routeXidWindowCase{
 		ready: readyEditRestoringTheApprovedText, window: storetest.XidBatchedWindow,
 	},
 	{
-		name: "the spec upload restoring the approved text under an open approval request", route: "POST /api/v1/issues/{key}/artifacts restoring the approved text (docs.CarryRestoredApproval, writeCarriedReview, answerApprovalAsk)",
+		name: "the spec upload restoring the approved text under an open approval request", route: "POST /api/v1/issues/{key}/artifacts restoring the approved text (docs.CarryUploadedApproval, writeCarriedReview, answerApprovalAsk)",
 		ready: readyUploadRestoringTheApprovedText, window: storetest.XidBatchedWindow,
 	},
 	{
@@ -184,7 +185,7 @@ func readyProjectDocumentUpload(t *testing.T, base routeFixture) lockedItemWrite
 func readyConvertingUpload(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Converting upload")
-	picture := seedRoleDocumentAsFile(t, fixture.database, fixture.issueKey, "verification.md", "image", "image/png",
+	picture := apitest.SeedRoleDocumentAsFile(t, fixture.database.Pool, fixture.issueKey, "verification.md", "image", "image/png",
 		pngBytes("the Verification document, drawn"))
 	return fixture.routeWrite(t, "the Verification document the picture becomes",
 		func(handler http.Handler) *httptest.ResponseRecorder {
@@ -400,7 +401,7 @@ func readyEditRestoringTheApprovedText(t *testing.T, base routeFixture) lockedIt
 // readyUploadRestoringTheApprovedText drives POST /api/v1/issues/{key}/artifacts uploading the
 // approved version's text under an open approval request: the upload moves the request to its
 // version and then carries alice's approval, which answers the request
-// (docs.CarryRestoredApproval, writeCarriedReview, answerApprovalAsk).
+// (docs.CarryUploadedApproval, writeCarriedReview, answerApprovalAsk).
 func readyUploadRestoringTheApprovedText(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Upload restoring the approved text")

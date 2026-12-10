@@ -20,7 +20,8 @@ import (
 // forget is required, and a clear handed none is refused before it writes anything, whichever of
 // the two clears it is. It answers no emptied issue, so its caller queues no publication of the
 // empty set of gates, and a caller that commits its transaction after the refusal finds the issue
-// as it was: its handoff, its rounds and its entry's task, and its gate.
+// as it was: its handoff and its rounds on the implementer's row, its entry's task on the run whose
+// start raised it (RunEntry.Task, which a clear empties), and its gate.
 func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
@@ -33,7 +34,7 @@ func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *tes
 			return records.ClearGeneration(ctx, tx, issue, nil)
 		}},
 		{name: "the clear of a tree", clear: func(tx pgx.Tx, issue Issue) ([]string, error) {
-			return records.ClearTreeGeneration(ctx, tx, issue.Tree, nil)
+			return records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, nil)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -41,9 +42,10 @@ func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *tes
 			issue := issueFixture("LEGION-288")
 			approved := 2
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, issue))
+				seedAt(t, tx, issue, issue.Phase)
 				must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer",
-					HandoffCommit: "head", Rounds: 2, Entry: 3, EntryTask: task}))
+					HandoffCommit: "head", Rounds: 2}))
+				seedEntry(t, tx, issue.Key, claim.RoleImplementer, RunEntry{Entry: 3, Task: task}, time.Time{})
 				must(t, records.PutGate(ctx, tx, DesignGate{Issue: issue.Key, ArtifactID: "artifact-288", LatestVersion: 2, ApprovedVersion: &approved}))
 			})
 			inTx(t, st, func(tx pgx.Tx) {
@@ -60,9 +62,15 @@ func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *tes
 			inTx(t, st, func(tx pgx.Tx) {
 				rows, err := records.Phases(ctx, tx, issue.Key)
 				must(t, err)
-				if len(rows) != 1 || rows[0].HandoffCommit != "head" || rows[0].Rounds != 2 || rows[0].EntryTask != task {
-					t.Fatalf("phases after %s was refused = %#v, want the implementer's row as it was put: handoff head, two rounds, its entry's task",
+				if len(rows) != 1 || rows[0].HandoffCommit != "head" || rows[0].Rounds != 2 {
+					t.Fatalf("phases after %s was refused = %#v, want the implementer's row as it was put: handoff head, two rounds",
 						tc.name, rows)
+				}
+				runs, err := records.EntryRuns(ctx, tx, []string{issue.Key})
+				must(t, err)
+				if run, ran := RoleEntryRun(runs, issue.Key, claim.RoleImplementer); !ran || run.Entry.Entry != 3 || run.Entry.Task != task {
+					t.Fatalf("the implementer's entry after %s was refused = %+v, want entry 3 carrying its task %q as it was raised",
+						tc.name, run.Entry, task)
 				}
 				gates, err := records.GatesOf(ctx, tx, issue.Key)
 				must(t, err)
@@ -78,12 +86,12 @@ func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *tes
 // the changes requests the outbox holds on them, while those issues' gates still stand
 // (Postgres.forgetKept): the clear of one issue hands over that issue's, and the clear of a tree
 // those of every issue of it. Neither hands over a decision kept on, or a request queued on,
-// another tree, nor the tree's kept approval, which the forget deletes nothing of, nor a queued
-// approval, whose own notice is the person's later word. A request is handed over as the row
-// carries it, a design-changes-requested notice for the architect or its relay to the controller
-// read as the Notice it is, with the version, the mark and the document the forget asks of. The
-// forget asks each of the gates of the issue it was made on, so a set handed over after the gates
-// went would ask a gate that is gone.
+// another tree, nor the tree's kept approval, a row of another table that the clear's read leaves
+// out, owed to the root's next start, nor a queued approval, whose own notice is the person's
+// later word. A request is handed over as the row carries it, a design-changes-requested notice
+// for the architect or its relay to the controller read as the Notice it is, with the version,
+// the mark and the document the forget asks of. The forget asks each of the gates of the issue it
+// was made on, so a set handed over after the gates went would ask a gate that is gone.
 func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
@@ -138,7 +146,7 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 			return records.ClearGeneration(ctx, tx, issues[1], forget)
 		}, want: []string{kept[1].Ref}, queued: queuedOn(child)},
 		{name: "the clear of the tree", clear: func(tx pgx.Tx, forget KeptForget) ([]string, error) {
-			return records.ClearTreeGeneration(ctx, tx, root, forget)
+			return records.ClearTreeGeneration(ctx, tx, root, issues[0].Generation, forget)
 		}, want: []string{kept[0].Ref, kept[1].Ref}, queued: queuedOn(root, child)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -146,7 +154,7 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 			approved := 2
 			inTx(t, st, func(tx pgx.Tx) {
 				for i, issue := range issues {
-					must(t, records.PutIssue(ctx, tx, issue))
+					seedAt(t, tx, issue, issue.Phase)
 					must(t, records.PutGate(ctx, tx, DesignGate{Issue: issue.Key, ArtifactID: "artifact-" + issue.Key, LatestVersion: 3,
 						ApprovedVersion: &approved}))
 					must(t, records.AddParkedDecision(ctx, tx, kept[i]))
@@ -206,7 +214,7 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 					tc.name, refs, tc.want)
 			}
 			if handed.KeptApproval != (KeptApproval{}) {
-				t.Fatalf("%s handed its forget the kept approval %#v, want none: the forget deletes no approval",
+				t.Fatalf("%s handed its forget the kept approval %#v, want none: a clear hands over the decisions kept, and the kept approval is owed to the root's next start",
 					tc.name, handed.KeptApproval)
 			}
 			got := map[string]Notice{}

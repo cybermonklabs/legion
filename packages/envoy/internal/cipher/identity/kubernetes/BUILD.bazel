@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "kubernetes",
+    srcs = [
+        "entries.go",
+        "kubernetes.go",
+        "pods.go",
+        "principal.go",
+        "settings.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/identity/kubernetes",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/oidc",
+        "@com_github_go_jose_go_jose_v4//jwt",
+    ],
+)
+
+go_test(
+    name = "kubernetes_test",
+    srcs = [
+        "audiences_test.go",
+        "contract_test.go",
+        "pods_test.go",
+        "settings_test.go",
+    ],
+    deps = [
+        ":kubernetes",
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/identitytest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+    ],
+)

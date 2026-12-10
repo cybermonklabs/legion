@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -15,11 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The operator's retry of a phase worker (intake.RestartPhase) starts the phase that worker works
-// and gives it that phase's task, which is what a claim relaunched with none would otherwise sit
-// without: the issue standing in the phase, where an operator's stop leaves it, and the issue held
-// from it, where its worker's failure left it, both reach the same start, and the held one leaves
-// its hold behind. A role that works neither is refused, and nothing is started under its name.
+// The operator's retry starts the worker of the phase the issue stands in, or the phase it is
+// held from, and releases that hold. A role that works neither is refused, and a closed issue or
+// lingering tree starts nothing; each refusal keeps the issue's phase unchanged.
 func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
@@ -30,7 +30,6 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 		role      claim.Role
 		lingers   bool
 		wantPhase phase.Phase
-		wantTask  string
 		wantCode  string
 	}{
 		{
@@ -38,14 +37,12 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 			issue:     record.Issue{Phase: phase.Implementing},
 			role:      claim.RoleImplementer,
 			wantPhase: phase.Implementing,
-			wantTask:  "Working copy: branch legion/LEGION-209.\nContinue child. Issue: LEGION-209. Phase: implementing. Reason: the operator retried this phase's worker.",
 		},
 		{
 			name:      "the issue is held from the phase",
 			issue:     record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}},
 			role:      claim.RoleTester,
 			wantPhase: phase.Testing,
-			wantTask:  "Working copy: branch legion/LEGION-209.\nContinue child. Issue: LEGION-209. Phase: testing. Reason: the operator retried this phase's worker.",
 		},
 		{
 			name:      "another role's phase",
@@ -55,7 +52,8 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 			wantCode:  "PHASE_NOT_RESTARTED",
 		},
 		{
-			// Admitted is the architect's own phase (phase.RoleFor), which no phase worker works.
+			// Admitted is the architect's own phase, its admission, where today's line names no
+			// step's role (record.TodaysRole), so no phase worker works it.
 			name:      "the architect's own phase, admitted",
 			issue:     record.Issue{Phase: phase.Admitted},
 			role:      claim.RolePlanner,
@@ -86,14 +84,14 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 			if tc.lingers {
 				rootIssue.Phase, rootIssue.Status, rootIssue.LingerUntil = phase.Done, "done", &until
 			}
-			seedIssue(t, pool, rootIssue)
+			seedAt(t, pool, rootIssue, rootIssue.Phase)
 			child := tc.issue
 			child.Key, child.Repo, child.DefaultBranch, child.GitHubRepo = "LEGION-209", "acme/widgets", "main", "acme/widgets"
 			child.Tree, child.Parent, child.Project, child.Title, child.Generation, child.Rank = root, &root, "LEGION", "child", 1, "V"
 			if child.Status == "" {
 				child.Status = "in_progress"
 			}
-			seedIssue(t, pool, child)
+			seedAt(t, pool, child, child.Phase)
 
 			result, err := intake.ApplyFact(ctx, pool, "api", "operator-restart",
 				intake.RestartPhase{Issue: child.Key, Role: tc.role}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
@@ -122,8 +120,11 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 			if gotPhase != tc.wantPhase || heldFrom != nil {
 				t.Fatalf("after the restart the child is in %s held from %v, want %s and no hold", gotPhase, heldFrom, tc.wantPhase)
 			}
-			if len(starts) != 1 || starts[0].Role != tc.role || starts[0].Phase != tc.wantPhase || starts[0].Task != tc.wantTask {
-				t.Fatalf("the restart queued %+v, want one start of the %s on %s with %q", starts, tc.role, tc.wantPhase, tc.wantTask)
+			if len(starts) != 1 || starts[0].Role != tc.role || starts[0].Phase != tc.wantPhase {
+				t.Fatalf("the restart queued %+v, want one start of the %s on %s", starts, tc.role, tc.wantPhase)
+			}
+			if !strings.Contains(starts[0].Task, operatorRetryReason) {
+				t.Fatalf("the restart's task %q does not carry the operator's reason %q", starts[0].Task, operatorRetryReason)
 			}
 		})
 	}
@@ -153,12 +154,12 @@ func TestARestartOfAPhaseNotHeldLogsNoRelease(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			var logged bytes.Buffer
-			seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-				Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+				Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 			child := tc.issue
 			child.Key, child.Repo, child.DefaultBranch, child.GitHubRepo = "LEGION-209", "acme/widgets", "main", "acme/widgets"
 			child.Tree, child.Parent, child.Project, child.Title, child.Generation, child.Rank, child.Status = root, &root, "LEGION", "child", 1, "V", "in_progress"
-			seedIssue(t, pool, child)
+			seedAt(t, pool, child, child.Phase)
 
 			result, err := intake.ApplyFact(context.Background(), pool, "api", "operator-restart",
 				intake.RestartPhase{Issue: child.Key, Role: claim.RoleImplementer},
@@ -173,6 +174,62 @@ func TestARestartOfAPhaseNotHeldLogsNoRelease(t *testing.T) {
 			}
 			if strings.Contains(line, tc.mustMiss) {
 				t.Errorf("the log of the restart = %q, want no %q", line, tc.mustMiss)
+			}
+		})
+	}
+}
+
+// The operator's restart of a role whose step no task runs, but a stopped task stands at, is read
+// on that stopped task (scopeOfRole) and refused as a retry of a stopped task is
+// (planHoldRefusal): 409 TASK_STOPPED naming the task, nothing started and the issue where it
+// stood. Each row stops task b, `implementer reviewer`, at its review, and restarts the reviewer.
+// In the row of two tasks, task a runs at its implementer's step, so the issue stands in
+// implementing; in the twin b is the plan's one task, and the issue is held from reviewing for it.
+//
+// The fault it catches is the stopped task's role read at the phase its copy stands in, held,
+// where no role works, so the restart is read on the task that stands where the issue stands (its
+// control: scopeOfRole reading s.walk.endingRole(s.issue.Phase), which refuses the row of two
+// tasks PHASE_NOT_RESTARTED, on a's implementing, and never reaches b's stop).
+func TestTheOperatorsRestartOfAStoppedTasksRoleIsReadOnThatTask(t *testing.T) {
+	t.Parallel()
+	const stopped = "task b of LEGION-208 was stopped by its owner"
+	b := planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"},
+		state: record.TaskRunning, place: stepPlace(2)}
+	for _, tc := range []struct {
+		name  string
+		tasks []planTask
+		// at and hold are where the issue stands with b stopped.
+		at   phase.Phase
+		hold *record.Hold
+	}{
+		{"task a runs at its implementer's step", []planTask{
+			{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
+			b}, phase.Implementing, nil},
+		{"the twin: b is the plan's one task", []planTask{b}, phase.Held, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Implementing)
+			seedTasks(t, pool, root.Key, root.Generation, tc.tasks...)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				return records.StopTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), stopped)
+			})
+			standAsRows(t, pool, root.Key)
+			if issue := storedIssue(t, pool, root.Key); issue.Phase != tc.at || (issue.Hold == nil) != (tc.hold == nil) ||
+				tc.hold != nil && (issue.Hold.From != tc.hold.From || issue.Hold.Reason != tc.hold.Reason) {
+				t.Fatalf("premise: %s with b stopped stands in %s with hold %+v, want %s with hold %+v", root.Key, issue.Phase, issue.Hold, tc.at, tc.hold)
+			}
+
+			result := applyFacts(t, pool, engine)("restart", intake.RestartPhase{Issue: root.Key, Role: claim.RoleReviewer})
+
+			if result.Refusal == nil || result.Refusal.Code != "TASK_STOPPED" || !strings.HasPrefix(result.Refusal.Message, stopped) {
+				t.Fatalf("the reviewer's restart = %+v, want TASK_STOPPED naming task b's stop", result.Refusal)
+			}
+			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != tc.at || len(roleStartsOf(t, pool, root.Key, claim.RoleReviewer)) != 0 {
+				t.Fatalf("the refused restart left %s in %s with the reviewer's starts %+v, want %s and nothing started",
+					root.Key, issue.Phase, roleStartsOf(t, pool, root.Key, claim.RoleReviewer), tc.at)
 			}
 		})
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -39,6 +40,9 @@ import (
 // the release of the owner's plan. It is found by its name rather than its number, so the store of
 // the release before is the same whatever number a later merge gives it.
 const inFlightPlanMigration = "_issue_plans.up.sql"
+
+const stepRunsMigrationSuffix = "_step_runs.up.sql"
+const planStepAgentMigrationSuffix = "_plan_step_agent.up.sql"
 
 // inFlightIssue is one issue the release before left mid-walk: where it stands, and the session the
 // earlier release recorded for each of its claims.
@@ -71,10 +75,10 @@ var inFlightTitles = []string{"Planner drafts outline", "Implementer writes code
 // plugin contract below the owner's plan, are migrated and walked to done on the branch's daemon.
 // Each goes on from its phase: its first worker launch is a resume of the session the release
 // before recorded for the role of that phase, and no planner starts for an issue past planning. Each
-// claim keeps its session, the counts of the issue in reviewing go on on its implementer's phases
-// row from where the release before left them, no phases row names a step, and no issue has plan
-// rows at the end. The control is an eighth issue seeded as the one in testing with its phase
-// deleted from the seed: it starts again from its first step, and the same check must say so.
+// claim keeps its session, and the counts of the issue in reviewing continue from the earlier
+// implementer's row on the backfilled default task. The step runs' migration supplies that plan and
+// stamps each run with its task, claim and role. It does not repeat completed work.
+// The control deletes the phase from an eighth issue seeded in testing: it starts at its first step.
 func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 	t.Parallel()
 	r := newInFlightRig(t)
@@ -95,17 +99,28 @@ func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 	}
 	reviewing := r.walks[3]
 	r.on(reviewing.key)
-	if implementer := r.phaseOf(claim.RoleImplementer); implementer.Pass != 2 || implementer.Rounds != 2 {
-		t.Fatalf("%s's implementer row holds pass %d and rounds %d after one round that requested changes, want 2 and 2: the release before left 1 and 1 there, and an issue with no plan rows counts on that row",
-			reviewing.key, implementer.Pass, implementer.Rounds)
-	}
-	var named int
-	if err := r.st.Pool().QueryRow(ctx, `select count(*) from phases where issue = any($1) and (step_task <> '' or step_place <> 0)`,
-		keys).Scan(&named); err != nil {
+	var pass, rounds int
+	if err := r.st.Pool().QueryRow(ctx, `select pass, rounds from plan_tasks where issue = $1 and generation = 1 and task = 'default'`,
+		reviewing.key).Scan(&pass, &rounds); err != nil {
 		t.Fatal(err)
 	}
-	if named != 0 {
-		t.Fatalf("%d phases rows of the issues that ran before the release name a step, want none", named)
+	if pass != 2 || rounds != 2 {
+		t.Fatalf("%s's default task holds pass %d and rounds %d after one round that requested changes, want 2 and 2: the migration must preserve the earlier 1 and 1",
+			reviewing.key, pass, rounds)
+	}
+	// Every run names its generation, the task default, its claim and its role, and every
+	// worker's phases row stands at its step of the task default, which the step runs' migration
+	// stamped on each row of no step. Issues seeded in retro and merging run no step after the upgrade,
+	// so a run of a step is no requirement of each issue.
+	var invalid, unstamped int
+	if err := r.st.Pool().QueryRow(ctx, `select
+		(select count(*) from step_starts where issue = any($1) and (generation <> 1 or task <> 'default' or claim = '' or role = '')),
+		(select count(*) from phases where issue = any($1) and role <> 'architect' and step_task <> 'default')`,
+		keys).Scan(&invalid, &unstamped); err != nil {
+		t.Fatal(err)
+	}
+	if invalid != 0 || unstamped != 0 {
+		t.Fatalf("the upgraded issues hold %d runs of no full identity and %d workers' phases rows off the task default, want none of either", invalid, unstamped)
 	}
 	var plans, tasks, steps int
 	if err := r.st.Pool().QueryRow(ctx, `select (select count(*) from issue_plans where issue = any($1)),
@@ -113,8 +128,8 @@ func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 		keys).Scan(&plans, &tasks, &steps); err != nil {
 		t.Fatal(err)
 	}
-	if plans+tasks+steps != 0 {
-		t.Fatalf("the issues that ran before the release hold %d issue_plans, %d plan_tasks and %d plan_steps rows, want none", plans, tasks, steps)
+	if plans != len(keys) || tasks != len(keys) || steps != len(record.TodaysSteps)*len(keys) {
+		t.Fatalf("the upgraded issues hold %d issue_plans, %d plan_tasks and %d plan_steps rows, want one default plan and its %d steps per issue", plans, tasks, steps, len(record.TodaysSteps))
 	}
 
 	// The control: the issue seeded as the one in testing, with its phase deleted from the seed,
@@ -169,8 +184,8 @@ func (r *inFlightRig) goOn(issue *inFlightIssue) {
 // left it in. Its first launch of a worker is a resume of the session the release before recorded
 // for that phase's role (the architect's for accepting, whose first launch of a worker is the
 // implementer's retro), no planner was launched for an issue past planning, each claim the release
-// before recorded holds the same session, and the issue has no plan rows. The error names the first
-// thing that does not hold.
+// before recorded holds the same session, and the step runs' migration supplied exactly today's default task and steps.
+// The error names the first thing that does not hold.
 func (r *inFlightRig) wentOn(issue *inFlightIssue) error {
 	r.t.Helper()
 	stood := issue.stands
@@ -183,10 +198,7 @@ func (r *inFlightRig) wentOn(issue *inFlightIssue) error {
 			}
 		}
 	}
-	first := phase.RoleFor(stood)
-	if stood == phase.Accepting {
-		first = claim.RoleArchitect
-	}
+	first := record.TodaysRole(stood)
 	var resumed *fake.Call
 	for i := range launches {
 		if launches[i].Spec.Role == first {
@@ -220,8 +232,19 @@ func (r *inFlightRig) wentOn(issue *inFlightIssue) error {
 	}); err != nil {
 		return fmt.Errorf("read the plan of %s: %w", issue.key, err)
 	}
-	if stored != nil {
-		return fmt.Errorf("%s, left in %s by the release before, holds plan rows %+v: it started again from its first step on a plan", issue.key, stood, stored.Version)
+	if stored == nil || stored.Version.Source != record.PlanSourceDefault || stored.Version.Version != 0 ||
+		len(stored.Tasks) != 1 || stored.Tasks[0].Task != planwords.DefaultTask || stored.Tasks[0].Branch != claim.IssueBranch(issue.key) {
+		return fmt.Errorf("%s, left in %s, lacks its backfilled default plan and original branch: %+v", issue.key, stood, stored)
+	}
+	steps := stored.Steps[planwords.DefaultTask]
+	if len(steps) != len(record.TodaysSteps) {
+		return fmt.Errorf("%s's backfilled default plan has %d steps, want %d", issue.key, len(steps), len(record.TodaysSteps))
+	}
+	for i, step := range steps {
+		want := record.TodaysSteps[i]
+		if step.Position != want.Position || step.Role != want.Role || step.AgentKey != want.AgentKey || step.Type != want.Type {
+			return fmt.Errorf("%s's backfilled step %d is %+v, want today's step %+v", issue.key, i+1, step, want)
+		}
 	}
 	return nil
 }
@@ -270,10 +293,10 @@ func newInFlightRig(t *testing.T) *inFlightRig {
 		if stood == phase.Admitted {
 			status = "in_progress"
 		}
-		var created createdIssue
-		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": inFlightTitles[place]}, http.StatusCreated, &created)
+		created, spec := r.approvedIssue(inFlightTitles[place])
 		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: inFlightTitles[place], number: int(number) + 1 + place},
+		// Each walks today's line, which an issue with no plan rows walks whatever its run's record says.
+		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: inFlightTitles[place], number: int(number) + 1 + place, retroBefore: true},
 			stands: stood, sessions: map[claim.Role]inFlightSession{}}
 		r.issues = append(r.issues, issue.walkIssue)
 		r.github.open("legion/"+issue.key, issue.number)
@@ -285,7 +308,7 @@ func newInFlightRig(t *testing.T) *inFlightRig {
 		} else {
 			r.walks = append(r.walks, issue)
 		}
-		r.seedInFlight(issue, seeded, status, created)
+		r.seedInFlight(issue, seeded, status, created, spec)
 	}
 	if _, err := st.Migrate(context.Background()); err != nil {
 		t.Fatalf("migrate the store the release before left to the branch's schema: %v", err)
@@ -302,10 +325,17 @@ func newInFlightRig(t *testing.T) *inFlightRig {
 	return r
 }
 
-// storeBeforeThePlans is a database of this test's own carrying every embedded migration whose
-// version is below the first one of the owner's plan (inFlightPlanMigration), applied by hand in
-// version order (applyMigrationsByHand), which is the schema the release before leaves.
+// storeBeforeThePlans is the store the release before the owner's plan leaves (storeBefore its
+// first migration, inFlightPlanMigration).
 func storeBeforeThePlans(t *testing.T) (*store.Store, string) {
+	t.Helper()
+	return storeBefore(t, inFlightPlanMigration)
+}
+
+// storeBefore is a database of this test's own carrying every embedded migration whose version is
+// below the one whose name ends suffix, applied by hand in version order (applyMigrationsByHand),
+// which is the schema the release before that migration leaves.
+func storeBefore(t *testing.T, suffix string) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, "legion_in_flight")
 	st, err := store.Open(context.Background(), dsn)
@@ -319,12 +349,12 @@ func storeBeforeThePlans(t *testing.T) (*store.Store, string) {
 	}
 	first := 0
 	for _, migration := range all {
-		if strings.HasSuffix(migration.Name, inFlightPlanMigration) {
+		if strings.HasSuffix(migration.Name, suffix) {
 			first = migration.Version
 		}
 	}
 	if first == 0 {
-		t.Fatalf("no embedded migration ends %s, the first one of the owner's plan", inFlightPlanMigration)
+		t.Fatalf("no embedded migration ends %s", suffix)
 	}
 	var before []migrations.Migration
 	for _, migration := range all {
@@ -338,14 +368,17 @@ func storeBeforeThePlans(t *testing.T) (*store.Store, string) {
 }
 
 // seedInFlight writes issue as the release before leaves it in seeded, with plain SQL in that
-// release's columns: the root handed to Legion, its tree under the workflow, its approved design
-// gate, its slot while its phase holds one, the pull request it opened once it is past
+// release's columns: the root handed to Legion, its tree under the workflow, its design gate
+// approved on spec, the issue's own document a person approved at version 1 (approvedIssue), its
+// slot while its phase holds one, at the issue's place among the rig's issues (each caller appends
+// issue to r.issues first, so no two issues of a rig share an index, whatever titles the rig
+// names), the pull request it opened once it is past
 // implementing, the implementer's phases row once it has implemented (pass and rounds 1 on the
 // issue in reviewing, which had one round that requested changes), the row of the role at work at
 // entry 1, and the claim of that role and of the architect each a launch the release before began
 // in the session it recorded, which the boot resumes. Its phase is the seeded one's but on the
 // control, which stands at admitted.
-func (r *inFlightRig) seedInFlight(issue *inFlightIssue, seeded phase.Phase, status string, created createdIssue) {
+func (r *inFlightRig) seedInFlight(issue *inFlightIssue, seeded phase.Phase, status string, created createdIssue, spec string) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
@@ -362,11 +395,11 @@ func (r *inFlightRig) seedInFlight(issue *inFlightIssue, seeded phase.Phase, sta
 		key, r.cfg.Project, issue.title, string(issue.stands), status, created.Rank, created.LastSeq, liveRepo)
 	exec("the tree of "+key, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, r.project, key)
 	exec("the design gate of "+key, `insert into design_gates (issue, artifact_id, latest_version, approved_version, ever_opened, step)
-		values ($1, $2, 1, 1, true, 'spec')`, key, "spec-"+key)
+		values ($1, $2, 1, 1, true, 'spec')`, key, spec)
 	order := slices.Index(phase.Order, seeded)
-	if record.PhaseKeepsSlot(seeded) {
+	if record.MainRule.PhaseKeepsSlot(seeded) {
 		exec("the slot of "+key, `insert into slots (issue, index, admitted_at) values ($1, $2, now() - interval '1 day')`,
-			key, slices.Index(inFlightTitles, issue.title)+1)
+			key, len(r.issues))
 	}
 	if order > slices.Index(phase.Order, phase.Implementing) {
 		exec("the pull request of "+key, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
@@ -383,10 +416,7 @@ func (r *inFlightRig) seedInFlight(issue *inFlightIssue, seeded phase.Phase, sta
 				key, string(r.tokenOf(key, claim.RoleImplementer)), stepRecordsHead, counts, "implement-record-"+key)
 		}
 	}
-	working := phase.RoleFor(seeded)
-	if seeded == phase.Accepting {
-		working = claim.RoleArchitect
-	}
+	working := record.TodaysRole(seeded)
 	if working != claim.RoleArchitect {
 		handoff, last := "", ""
 		if seeded == phase.Retro {

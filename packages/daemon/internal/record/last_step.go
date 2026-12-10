@@ -2,64 +2,79 @@ package record
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// LastStepPass is what the pass of the last step of an issue's task stored on the issue's own
-// record (the issues columns last_step_*): whether the issue then had a pull request record, in
-// any state, and the run of that step the value was written at (Run: that step's whole key in
-// step_starts, its task, kind and place, and its count of starts there). The move out of the
-// retro reads the value only while the issue's current task and the current run of its last step
-// are the run it names (workflow's retroDecision): a run the release before started again, or a
-// task of another id standing in place of a stopped one, is another run, decided by the pull
-// request record at the move.
-type LastStepPass struct {
-	PullRequest bool
-	Run         StepEntry
-}
-
-// MarkLastStepPassed writes pass onto issue's own record, over whatever an earlier pass wrote: the
-// pass of the last step of the issue's task writes it in its own transaction, whether that pass
-// moves the issue into the retro or into the hold before it (workflow's transition). Nothing else
-// writes the columns but the migration that added them, for the issues whose last step had passed
-// at the upgrade (store migration 20261129221754_last_step_pull_request).
-func (s *Postgres) MarkLastStepPassed(ctx context.Context, tx pgx.Tx, issue string, pass LastStepPass) error {
-	tag, err := tx.Exec(ctx, `update issues set last_step_pull_request = $2, last_step_task = $3, last_step_kind = $4,
-		last_step_place = $5, last_step_starts = $6 where key = $1`,
-		issue, pass.PullRequest, pass.Run.Place.Task, pass.Run.Place.Kind, pass.Run.Place.Place, pass.Run.Starts)
-	if err != nil {
-		return fmt.Errorf("store whether %s had a pull request when its last step passed: %w", issue, err)
+// MarkLastStepPassed stores, in the transaction of the pass of the last step of a task, whether the
+// issue then had a pull request record, in any state, on ref, the run of that step that passed
+// (step_starts.passed_with_pull_request), and keeps ref as the task's last passed run
+// (plan_tasks.last_pass_*). A value already stored on ref stays: the first pass of a run decides its
+// merge. The move out of the retro reads it (workflow's retroDecision), not the pull request record
+// at that move, so a record put or removed during the retro changes nothing. A run with no plan
+// rows stores the value on its run alone; a run whose stored task is missing is an error.
+func (s *Postgres) MarkLastStepPassed(ctx context.Context, tx pgx.Tx, ref StepRef, pullRequest bool) error {
+	if ref.zero() {
+		return errNoRun
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("store whether %s had a pull request when its last step passed: no issue %s is recorded", issue, issue)
+	tag, err := tx.Exec(ctx, `update step_starts set passed_with_pull_request = coalesce(passed_with_pull_request, $7) where `+runKey,
+		ref.keyArgs(pullRequest)...)
+	if err != nil {
+		return fmt.Errorf("freeze PR presence for %s: %w", ref.describe(), err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("freeze PR presence for %s: the stored run is missing", ref.describe())
+	}
+	noteRowsWritten(ctx, tag)
+	tag, err = tx.Exec(ctx, `update plan_tasks set last_pass_generation = $2, last_pass_place = $4, last_pass_starts = $5
+		where issue = $1 and generation = $2 and task = $3`, ref.task.issue, int64(ref.task.generation), ref.task.id, ref.place, ref.starts)
+	if err != nil {
+		return fmt.Errorf("keep the last passed run of %s: %w", ref.describe(), err)
+	}
+	if tag.RowsAffected() != 1 {
+		planned, err := s.hasPlan(ctx, tx, ref.task.issue, ref.task.generation)
+		if err != nil {
+			return fmt.Errorf("read whether %s has stored plan rows: %w", ref.describe(), err)
+		}
+		if planned {
+			return fmt.Errorf("keep the last passed run of %s: its stored task is missing", ref.describe())
+		}
 	}
 	noteRowsWritten(ctx, tag)
 	return nil
 }
 
-// LastStepPassed is what the pass of issue's last step stored (MarkLastStepPassed), nil where
-// none is stored: an issue whose last step has not passed under a release that writes it, and an
-// issue that is not recorded.
-func (s *Postgres) LastStepPassed(ctx context.Context, tx pgx.Tx, issue string) (*LastStepPass, error) {
-	var (
-		pullRequest *bool
-		pass        LastStepPass
-	)
-	err := tx.QueryRow(ctx, `select last_step_pull_request, coalesce(last_step_task, ''), coalesce(last_step_kind, ''),
-		coalesce(last_step_place, 0), coalesce(last_step_starts, 0) from issues where key = $1`, issue).
-		Scan(&pullRequest, &pass.Run.Place.Task, &pass.Run.Place.Kind, &pass.Run.Place.Place, &pass.Run.Starts)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+// LastStepPassed is what the pass of ref stored (MarkLastStepPassed), nil where none is stored: a
+// run whose last step has not passed under a release that writes it, which the caller decides by the
+// pull request record as the release before did.
+func (s *Postgres) LastStepPassed(ctx context.Context, tx pgx.Tx, ref StepRef) (*bool, error) {
+	if ref.zero() {
+		return nil, errNoRun
 	}
+	var present *bool
+	if err := tx.QueryRow(ctx, `select passed_with_pull_request from step_starts where `+runKey,
+		ref.keyArgs()...).Scan(&present); err != nil {
+		return nil, fmt.Errorf("read frozen PR presence for %s: %w", ref.describe(), err)
+	}
+	return present, nil
+}
+
+// LastPassedRun is the run of task's last step at place that passed last (plan_tasks.last_pass_*),
+// and whether one is kept: for a task carried to a later generation, the run of the generation it
+// passed at, which the task's own runs at the new generation do not hold, so the decision that run
+// stored stays the task's (workflow's lastStepRun).
+func (s *Postgres) LastPassedRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (Run, bool, error) {
+	if task.zero() {
+		return Run{}, false, errNoTask
+	}
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
+		where issue = $1 and task = $3 and kind = 'step' and place = $4 and (generation, place, starts) =
+			(select last_pass_generation, last_pass_place, last_pass_starts from plan_tasks
+				where issue = $1 and generation = $2 and task = $3)`,
+		task.issue, int64(task.generation), task.id, place.Position))
 	if err != nil {
-		return nil, fmt.Errorf("read whether %s had a pull request when its last step passed: %w", issue, err)
+		return Run{}, false, fmt.Errorf("read the last passed run of %s/%s: %w", task.issue, task.id, err)
 	}
-	if pullRequest == nil {
-		return nil, nil
-	}
-	pass.PullRequest = *pullRequest
-	return &pass, nil
+	return run, found, nil
 }

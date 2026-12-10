@@ -2,197 +2,242 @@ package sandbox
 
 import (
 	"context"
-	"errors"
-	"strings"
-	"sync/atomic"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	k8sruntime "k8s.io/apimachinery/pkg/runtime"
-	k8stesting "k8s.io/client-go/testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Key a's claim `…-implementer` is re-roled to the tester and launched into the pod it keeps, and
-// that launch writes the slot `implementer`'s Secret for the review App, whose token digest its
-// start frame names and its launcher waits for. A refresh that the launch overtakes leaves the
-// slot on that App: one whose read of the stored claims came before the re-role, whether the
-// launch then lands before the refresh reads the slot's Secret or between that read and the
-// refresh's write of it, which the Secret's resourceVersion refuses. The refresh judges the slot's
-// role on the Secret it writes, under that Secret's lock, and not on the claims it read when its
-// tick began. The slot holds a lease the daemon has since re-minted, so the refresh has a write to
-// make. The control is the same launch made before the tick.
+// A same-role launch finishes after the refresh read the slot but before it writes. Both
+// operations use the same App, so the refresh's memo cannot tell the two leases apart.
+func TestARefreshALaunchOvertakesLeavesTheSlotOnTheLaunchesToken(t *testing.T) {
+	t.Parallel()
+	root := rootSpec(t)
+	next := root
+	next.Generation++
+	var g *rig
+	interleave, launched := false, false
+	lease := "initial"
+	g = newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			bundle, err := namedAppBundle(lease)(ctx, issue, role, repo)
+			if interleave && role == root.Role {
+				interleave = false
+				lease = "launch"
+				g.spawn(next)
+				launched = true
+			}
+			return bundle, err
+		})
+	}))
+	name := g.spawn(root).Sandbox.Name
+	lease = "refresh"
+	interleave = true
+	g.r.refreshGitHubCredentials(g.ctx)
+	if !launched {
+		t.Fatal("the launch did not overtake the refresh's read")
+	}
+	const want = "ghs_review_launch"
+	if start := lastStart(t, g, next.Claim); start.Generation != next.Generation || start.GitHubCredential == nil ||
+		start.GitHubCredential.TokenDigest != shimwire.GitHubTokenDigest(want) {
+		t.Fatalf("generation %d names %+v, want generation %d and the launch lease's digest", start.Generation, start.GitHubCredential, next.Generation)
+	}
+	if got := slotHostsToken(t, g, name, root.Role); got != want {
+		t.Fatalf("the refresh replaced the launch token with %q, want %q", got, want)
+	}
+}
+
+// The launch changes the implementer slot to the review App as it starts a tester step. A tick
+// that read the old claim may have also read the slot's old Secret. Neither read lets the tick
+// write the implement App's credential after the launch.
 func TestARefreshALaunchOvertakesLeavesTheSlotOnTheLaunchesApp(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// during is the role of the refresh's mint the launch lands in: "" for the control, which
-		// launches before the tick; the architect's, a slot the tick writes before the implementer's;
-		// or the implementer's own, after the refresh read that slot's Secret.
-		during claim.Role
+		name     string
+		during   claim.Role
+		noHolder bool
 	}{
-		{name: "control: the launch comes before the tick reads the stored claims"},
-		{name: "the launch lands after the tick read the stored claims and before it reads the slot", during: claim.RoleArchitect},
-		{name: "the launch lands after the refresh read the slot and before it writes it", during: claim.RoleImplementer},
+		{name: "the launch comes before the tick reads the stored claims"},
+		{name: "the launch follows the tick's claim read but precedes its slot read", during: claim.RoleArchitect},
+		{name: "the launch follows the tick's slot read but precedes its write", during: claim.RoleImplementer},
+		{name: "the claim is stored and launched after the tick's claim read", during: claim.RoleArchitect, noHolder: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			keyed := claim.Token("legion-legion-legion-208-implementer")
+			spec := reroledSpec(t)
 			var g *rig
-			var refreshing, landing, landed, refused atomic.Bool
 			launch := func() {
-				// The claim's re-role, as supervise.Machine.Rerole persists it, then its launch into
-				// the kept pod as the tester.
 				g.store.mu.Lock()
 				for i := range g.store.claims {
-					if g.store.claims[i].Token == keyed {
-						g.store.claims[i].Role = claim.RoleTester
+					if g.store.claims[i].Token == spec.Claim {
+						g.store.claims[i].Role = spec.Role
 					}
+				}
+				if tc.noHolder {
+					g.store.claims = append(g.store.claims, supervise.Claim{
+						Token: spec.Claim, Project: testProject, Tree: testTree, Issue: testTree, Role: spec.Role, Generation: spec.Generation,
+					})
 				}
 				g.store.mu.Unlock()
-				g.spawn(testSpec(t, keyed, claim.RoleTester, testTree))
+				g.spawn(spec)
 			}
+			during := claim.Role("")
+			landed := false
 			g = newRig(t, nil, withOptions(func(o *Options) {
-				o.GitHubCredential = appauth.CredentialOf(func(_ context.Context, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-					if refreshing.Load() && tc.during != "" && role == tc.during && landing.CompareAndSwap(false, true) {
+				o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+					bundle, err := namedAppBundle("current")(ctx, issue, role, repo)
+					if role == during {
+						during = ""
 						launch()
-						landed.Store(true)
+						landed = true
 					}
-					owner := strings.ToLower(repo.Owner())
-					if owner == "" {
-						owner = "sjawhar"
-					}
-					appRole, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
-					if err != nil {
-						return ghconfig.Bundle{}, err
-					}
-					app := string(appRole)
-					return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{
-						"acme": ghconfig.Render("ghs_"+app+"_read", app, staticCredentialExpiry),
-						owner:  ghconfig.Render("ghs_"+app, app, staticCredentialExpiry),
-					}}, nil
+					return bundle, err
 				})
 			}))
-			g.spawn(rootSpec(t))
-			issue := SandboxName(rootToken)
-			slot := roleSecretName(issue, claim.RoleImplementer)
-			editSecret(g, slot, func(s *corev1.Secret) { s.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts("ghs_stale_lease")) })
-			// The API server refuses a write of the slot's Secret read before the launch wrote it,
-			// as its resourceVersion says: here the refresh's one write that the launch overtook.
-			g.kube.PrependReactor("update", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-				secret := a.(k8stesting.UpdateAction).GetObject().(*corev1.Secret)
-				if tc.during == claim.RoleImplementer && secret.Name == slot && refreshing.Load() && landed.Load() && refused.CompareAndSwap(false, true) {
-					return true, nil, apierrors.NewConflict(corev1.Resource("secrets"), slot, errors.New("the object has been modified"))
-				}
-				return false, nil, nil
+			root := g.spawn(rootSpec(t))
+			name := root.Sandbox.Name
+			slot := roleSecretName(name, claim.RoleImplementer)
+			editSecret(g, slot, func(s *corev1.Secret) {
+				s.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts("ghs_stale_lease"))
 			})
-			// The keyed claim is stored, on its first step's role, as the supervisor stores it.
-			g.store.mu.Lock()
-			g.store.claims = append(g.store.claims, supervise.Claim{Token: keyed, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleImplementer})
-			g.store.mu.Unlock()
+			if !tc.noHolder {
+				g.store.mu.Lock()
+				g.store.claims = append(g.store.claims, supervise.Claim{Token: spec.Claim, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleImplementer})
+				g.store.mu.Unlock()
+			}
 			if tc.during == "" {
 				launch()
 			}
-			refreshing.Store(true)
+			during = tc.during
 			g.r.refreshGitHubCredentials(g.ctx)
-			refreshing.Store(false)
-			if tc.during != "" && !landed.Load() {
-				t.Fatal("the launch never landed inside the refresh: the case saw no window")
+			if tc.during != "" && !landed {
+				t.Fatal("the launch never overtook the refresh")
 			}
-			if tc.during == claim.RoleImplementer && !refused.Load() {
-				t.Fatal("the refresh never tried to write the slot after the launch: the case's premise, a write the launch overtook")
+			const want = "ghs_review_current"
+			if start := lastStart(t, g, spec.Claim); start.Generation != spec.Generation || start.GitHubCredential == nil ||
+				start.GitHubCredential.TokenDigest != shimwire.GitHubTokenDigest(want) {
+				t.Fatalf("generation %d names %+v, want generation %d and the review lease's digest", start.Generation, start.GitHubCredential, spec.Generation)
 			}
-			start := lastStart(t, g, keyed)
-			if start.GitHubCredential == nil {
-				t.Fatal("the launch into the kept pod named no credential: the case's premise")
-			}
-			token, err := ghconfig.TokenFromHosts(g.secret(slot).Data[GitHubHostsKey("sjawhar")])
-			if err != nil {
-				t.Fatalf("the implementer slot's hosts.yml: %v", err)
-			}
-			testerApp, err := appauth.AppRoleFor(claim.RoleTester, nil, appauth.Planned{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if want := "ghs_" + string(testerApp); token != want {
-				t.Fatalf("after the refresh the implementer slot's hosts.yml holds %q, the App of the claim's old role %s; the launch's start frame waits for %q (digest %s), the App of its role now, %s",
-					token, claim.RoleImplementer, want, start.GitHubCredential.TokenDigest, claim.RoleTester)
+			if got := slotHostsToken(t, g, name, claim.RoleImplementer); got != want {
+				t.Fatalf("the refresh left the implementer slot on %q, want the launch's %q", got, want)
 			}
 		})
 	}
 }
 
-// The record a launch leaves on its slot's Secret (launchedRoleAnnotation) is of the process that
-// launch started, and a later process of the claim, started by a release that writes no record —
-// one the daemon rolled back to, whose launches leave the record as it was — runs the role the
-// stored claim holds. So the refresher reads the record only while the stored claim is at the
-// generation that launch started or before it: key a's claim, re-roled to the tester and launched
-// at generation 1, which left the record, is stored again as the implementer at generation 2, and
-// its slot is refreshed for the implement App. The control is the same stored claim at
-// generation 1, whose slot holds the tester's App the record names.
+// A tick uses the record only if it is at least as recent as the generation the tick read
+// from the store. Test records written directly and records written by an actual launch.
 func TestARefreshReadsTheLaunchRecordOnlyOfTheClaimsLatestGeneration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		generation uint64
-		role       claim.Role
 		want       string
+		spawn      bool
 	}{
-		{name: "control: the stored claim is at the generation the record is of", generation: 1, role: claim.RoleTester, want: "ghs_review"},
-		{name: "the stored claim is at a later generation a release that writes no record started", generation: 2, role: claim.RoleImplementer, want: "ghs_implement"},
+		{name: "tick read an older claim", generation: 1, want: "ghs_review_current"},
+		{name: "record is of the current generation", generation: 2, want: "ghs_review_current"},
+		{name: "claim is newer than the record", generation: 3, want: "ghs_implement_current"},
+		{name: "a launch wrote the current generation's record", generation: 2, want: "ghs_review_current", spawn: true},
+		{name: "a launch wrote an older generation's record", generation: 3, want: "ghs_implement_current", spawn: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			keyed := claim.Token("legion-legion-legion-208-implementer")
 			g := newRig(t, nil, withOptions(func(o *Options) {
-				o.GitHubCredential = appauth.CredentialOf(func(_ context.Context, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-					owner := strings.ToLower(repo.Owner())
-					if owner == "" {
-						owner = "sjawhar"
-					}
-					appRole, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
-					if err != nil {
-						return ghconfig.Bundle{}, err
-					}
-					app := string(appRole)
-					return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{
-						"acme": ghconfig.Render("ghs_"+app+"_read", app, staticCredentialExpiry),
-						owner:  ghconfig.Render("ghs_"+app, app, staticCredentialExpiry),
-					}}, nil
-				})
+				o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
 			}))
-			g.spawn(rootSpec(t))
+			name := g.spawn(rootSpec(t)).Sandbox.Name
+			if tc.spawn {
+				spec := reroledSpec(t)
+				spec.Generation = 2
+				g.spawn(spec)
+			}
 			g.store.mu.Lock()
-			g.store.claims = append(g.store.claims, supervise.Claim{Token: keyed, Project: testProject, Tree: testTree, Issue: testTree,
-				Role: claim.RoleTester, Generation: 1})
+			g.store.claims = append(g.store.claims, supervise.Claim{
+				Token: implementerToken, Issue: testTree, Role: claim.RoleImplementer, Generation: tc.generation,
+			})
 			g.store.mu.Unlock()
-			launch := testSpec(t, keyed, claim.RoleTester, testTree)
-			launch.Generation = 1
-			g.spawn(launch)
-			g.store.mu.Lock()
-			for i := range g.store.claims {
-				if g.store.claims[i].Token == keyed {
-					g.store.claims[i].Role, g.store.claims[i].Generation = tc.role, tc.generation
+			editSecret(g, roleSecretName(name, claim.RoleImplementer), func(s *corev1.Secret) {
+				if !tc.spawn {
+					s.Annotations[launchedRoleAnnotation] = launchedRecord(2, claim.RoleTester)
 				}
-			}
-			g.store.mu.Unlock()
-			slot := roleSecretName(SandboxName(rootToken), claim.RoleImplementer)
-			editSecret(g, slot, func(s *corev1.Secret) { s.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts("ghs_stale_lease")) })
-
+				s.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts("ghs_stale"))
+			})
 			g.r.refreshGitHubCredentials(g.ctx)
-
-			token, err := ghconfig.TokenFromHosts(g.secret(slot).Data[GitHubHostsKey("sjawhar")])
-			if err != nil {
-				t.Fatalf("the implementer slot's hosts.yml: %v", err)
-			}
-			if token != tc.want {
-				t.Fatalf("after the refresh the implementer slot's hosts.yml holds %q, want %q: the stored claim is the %s at generation %d",
-					token, tc.want, tc.role, tc.generation)
+			if got := slotHostsToken(t, g, name, claim.RoleImplementer); got != tc.want {
+				t.Errorf("with stored generation %d and launch record at 2 the slot holds %q, want %q", tc.generation, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestForgettingASandboxDuringASlotLaunchDropsTheFenceAtRelease(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(rootSpec(t))
+	key := slotKey{sandbox: loc.Sandbox.Name, slot: claim.Agent(claim.RoleTester)}
+	release, err := g.r.markSlotLaunch(g.ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.r.forgetLauncherCredentials(g.sandbox(key.sandbox))
+	g.r.launchedMu.Lock()
+	fence := g.r.slotFences[key]
+	g.r.launchedMu.Unlock()
+	if fence == nil {
+		t.Fatal("forget dropped the fence before the launch released it")
+	}
+	release()
+	g.r.launchedMu.Lock()
+	_, kept := g.r.slotFences[key]
+	g.r.launchedMu.Unlock()
+	if kept {
+		t.Fatal("the deleted Sandbox still has a slot fence after the launch released it")
+	}
+}
+
+// deleteRoleSecrets forgets everything the runtime holds of a slot it deletes (forgetSlotHeld), the
+// slot's launch fence among it. A launch into a kept pod leaves a fence behind once it ends, its
+// version no longer zero (dropIdleSlotFence). A replacement deletes the Secret of each slot the old
+// template named that the new pod's roles lack (relaunch), so a plan slot the plan no longer names
+// loses its fence with the pod that drops it. Here a pod is built with a plan-agent slot, that slot
+// is launched, the plan drops the agent, and the next launch replaces the pod and drops the slot.
+// The control is dropping the forget from forgetSlotHeld, which leaves the fence behind.
+func TestAReplacementThatDropsASlotForgetsItsLaunchFence(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	name := loc.Sandbox.Name
+	key := slotKey{sandbox: name, slot: claim.Agent("implementer-2")}
+	release, err := g.r.markSlotLaunch(g.ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	g.r.launchedMu.Lock()
+	_, launched := g.r.slotFences[key]
+	g.r.launchedMu.Unlock()
+	if !launched {
+		t.Fatal("the launched slot kept no fence for the replacement to drop")
+	}
+	g.store.plan(testTree, map[claim.Agent]claim.Role{})
+	if err := g.kube.CoreV1().Secrets(testNamespace).Delete(g.ctx, roleSecretName(name, claim.RoleImplementer), metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	next := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	if next.Sandbox.PodUID == loc.Sandbox.PodUID {
+		t.Fatalf("the launch kept pod %s, want it replaced so the dropped slot's Secret is deleted", loc.Sandbox.PodUID)
+	}
+	g.r.launchedMu.Lock()
+	_, kept := g.r.slotFences[key]
+	g.r.launchedMu.Unlock()
+	if kept {
+		t.Fatal("the dropped slot still has a launch fence after the replacement deleted its Secret")
 	}
 }

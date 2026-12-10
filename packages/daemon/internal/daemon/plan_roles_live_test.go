@@ -10,7 +10,7 @@
 // Nothing of a role's path is stood in for. Dispatch is the real server this checkout builds
 // (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's server, so the role block
 // of each version is read by Dispatch's own parser. The daemon is the whole daemon (run, through
-// startDaemonWithin) with dispatch_url at that server, no role of the deployment and the listed
+// startDaemonLogging) with dispatch_url at that server, no role of the deployment and the listed
 // models [prober-model], so register_plan reads the plan's version and its blocks from Dispatch with
 // the daemon's own client and judges the role's model against that list, and each step record goes
 // through the daemon's outbox to the real route. The issues walk as the package's whole-daemon test
@@ -23,14 +23,14 @@
 // tokens, Envoy's listener, and the panes, which the package's fake runtime launches and the driver
 // plays, each answering with the model its launch's spec named.
 //
-// Dispatch's block schema is at version 12 in this release, which reads plan_role and creates it
-// only from version 13 (pmdoc/schema/blocks.json), so what ships is the daemon's read of the roles
-// a stored plan defines. The driver first has the owner's write of the role block refused, through
-// the CLI and through the route, then writes creatable_since 12 on the plan_role node of Dispatch's
-// database and waits until Dispatch serves plan_role as creatable (makePlanRoleCreatable,
-// plan_roles_test.go), and proves the daemon reads the stored plan's role and runs it on that
-// store. This models a store whose manifest creates plan_role at version 12, not a real version-13
-// build.
+// Dispatch's block schema is at version 15 in this release, which reads plan_role from version 13
+// and creates it only from version 16 (pmdoc/schema/blocks.json), so what ships is the daemon's
+// read of the roles a stored plan defines. The driver first has the owner's write of the role block
+// refused, through the CLI and through the route, then writes creatable_since 15, the version
+// Dispatch serves, on the plan_role node of Dispatch's database and waits until Dispatch serves
+// plan_role as creatable (makePlanRoleCreatable, plan_roles_test.go), and proves the daemon reads
+// the stored plan's role and runs it on that store. This models a store whose manifest creates
+// plan_role at its own version, not a real build that creates it.
 package daemon
 
 import (
@@ -51,7 +51,7 @@ import (
 // planRolesLive is one run of the proof: the rig over the run's issues and the person's CLI over the
 // same rig.
 type planRolesLive struct {
-	*deploymentRolesRig
+	*planRolesRig
 	reads *stepRecordsLive
 }
 
@@ -61,13 +61,13 @@ type planRolesLive struct {
 // the second, the control, is given the same task with no role block; the third is given prober on
 // the model other-model, which the deployment does not list.
 func TestPlanRolesLive(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/plan-roles.sh")
 	proof.cfg.Models = []string{planProberModel}
 	root := liveCLICheckout(t)
-	rig := newDeploymentRolesRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, nil,
-		[]string{"Prober probes the change", "No role block is refused", "Unlisted model is refused"})
-	l := &planRolesLive{deploymentRolesRig: rig, reads: &stepRecordsLive{stepRecordsRig: rig.stepRecordsRig, root: root, cliHome: t.TempDir()}}
+	rig := newPlanRolesRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, nil, 3)
+	l := &planRolesLive{planRolesRig: rig, reads: &stepRecordsLive{stepRecordsRig: rig.stepRecordsRig, root: root, cliHome: t.TempDir()}}
 	l.reads.mintReader("plan-roles-reader")
 	runs, noBlock, otherModel := l.issues[0].key, l.issues[1].key, l.issues[2].key
 	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s, %s and %s; daemon at dispatch_url %s with no role of the deployment and the listed models %v",
@@ -76,10 +76,9 @@ func TestPlanRolesLive(t *testing.T) {
 	l.on(runs)
 	l.check("plan-role-refused", l.planRoleRefusedAtThisBuild)
 	l.check("plan-role-creatable", func() {
-		// This models a store whose manifest creates plan_role at version 12, not a real version-13 build.
-		l.makePlanRoleCreatable()
+		version := l.makePlanRoleCreatable()
 		l.note("creatable_since %d written on the plan_role supertag node of Dispatch's database; GET /api/v1/schema/blocks serves plan_role as a type it creates",
-			planRoleCreatableAt)
+			version)
 	})
 	var plan string
 	l.check("role-block-stored", func() { plan = l.roleBlockStored() })
@@ -200,7 +199,7 @@ func (l *planRolesLive) planRoleRuns(plan string) {
 	if err := l.walkImplementerProber(); err != nil {
 		t.Fatal(err)
 	}
-	l.note("%s walked implementing, step (prober, its spawn spec naming %s and its prompt holding the plan's), retro and merging to done", l.key, planProberModel)
+	l.note("%s walked implementing, step (prober, its spawn spec naming %s and its prompt holding the plan's), and merging with the retro beside the merge, to done", l.key, planProberModel)
 	var out string
 	var err error
 	// The records ride the outbox, so `dispatch steps` holds them a moment after the walk ends.

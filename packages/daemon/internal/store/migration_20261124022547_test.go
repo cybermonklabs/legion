@@ -21,9 +21,10 @@ const planTasksParentRefVersion = 20261124022547
 // column it does not know.
 //
 // The way back of the owner's plan (20261117034837) drops plan_tasks, this column with it, so its
-// block deletes this migration's version row too: the roll forward's Migrate then creates the
-// table and adds the column again. The control of that is the block without the delete of this
-// version's row: the roll forward then creates the table without the column, and this test fails.
+// block deletes this migration's version row too: the roll forward then creates the table and adds
+// the column again. The control of that is the block without the delete of this version's row: the
+// roll forward then creates the table without the column, and this test fails. Each migrate stops
+// at this version, where the column stands: 20261207052831_step_runs drops it later.
 func TestThePlanTasksParentStartsEmptyAndComesBackAfterTheOwnersPlanWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -47,9 +48,7 @@ func TestThePlanTasksParentStartsEmptyAndComesBackAfterTheOwnersPlanWayBack(t *t
 		t.Fatalf("reading parent_ref before the migration = %v, want the column to be unknown", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the parent of a plan task: %v", err)
-	}
+	migrateThrough(t, store, planTasksParentRefVersion)
 	if got, want := rowsAsText(t, store, parents), []string{"a="}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the tasks after the migration (task=parent_ref) = %v, want %v: the row it found reads no parent", got, want)
 	}
@@ -67,9 +66,7 @@ func TestThePlanTasksParentStartsEmptyAndComesBackAfterTheOwnersPlanWayBack(t *t
 	if got := rowsAsText(t, store, recorded); len(got) != 0 {
 		t.Fatalf("after the way back of %s the versions %v stay recorded, want neither: a roll forward runs only a migration with no row", ownerStepsMigration, got)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back of %s: %v", ownerStepsMigration, err)
-	}
+	migrateThrough(t, store, planTasksParentRefVersion)
 	exec(releaseBeforesPlan)
 	exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, parent_ref)
 		values ('LEGION-208', 1, 'c', 1, 'Build the gadget.', 'waiting', 'dispatch://ACME-1/spec#b-r1')`)

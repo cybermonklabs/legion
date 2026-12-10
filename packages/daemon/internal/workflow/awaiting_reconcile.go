@@ -36,7 +36,7 @@ import (
 // decideAwait's rule 0); the wait itself keeps that row (record.KeepsSlot). For an admitted
 // root the work it hands over is the architect writing the spec, before
 // the design gate first opens. That is the spec's own condition, and the boot's catch-up reads
-// the roots this pass can move (the daemon's catchesUp) by that same predicate.
+// the roots this pass can move (record.CatchesUp) by that same predicate.
 func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project string, issues []record.Issue, held func(string) bool) ([]string, bool, error) {
 	changed, err := e.answerOpenGates(ctx, tx, issues, held)
 	if err != nil {
@@ -71,7 +71,7 @@ func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project strin
 			continue
 		}
 		tokens[i] = architect
-		runKeys = append(runKeys, record.RoleRunKey{Token: architect, Issue: root.Key, Role: claim.RoleArchitect, Generation: root.Generation})
+		runKeys = append(runKeys, record.RunKey(architect, root, claim.RoleArchitect))
 	}
 	asks, err := e.store.RootAsks(ctx, tx, keys)
 	if err != nil {
@@ -351,7 +351,7 @@ type awaitDecision struct {
 // its first slot holds none, so it starts no wait however its architect's hand-back stands —
 // a re-admitted root the old architect declared on again before the linger's suspend ran is
 // kept out by this rule, not by rule 1. The boot's catch-up of the roots this pass can move
-// calls the same predicate (the daemon's catchesUp).
+// calls the same predicate (record.CatchesUp).
 //
 // The predicate reads the design gate as well, because a root whose gate has opened waits for
 // its children by the children-first rule: the row says the daemon started the root and nothing
@@ -590,7 +590,9 @@ func answerOfAct(ask record.RootAsk, seq int64, otherwise record.Answer) record.
 func (e *Engine) enterAwaiting(ctx context.Context, tx pgx.Tx, root record.Issue, waiting record.Awaiting, reason string) error {
 	// The root's task keeps its place (moveTask): the wait comes before its first step, so the task
 	// has not started, and awaiting_person, like admitted, is a phase of the architect before it.
-	root.Phase, root.Awaiting = phase.AwaitingPerson, &waiting
+	// The wait is the root's own state (record.Issue.Awaiting), which the one function reads over
+	// that admitted (derivedStanding), so the write gives no phase.
+	root.Awaiting = &waiting
 	if err := e.WriteIssue(ctx, tx, root); err != nil {
 		return err
 	}
@@ -684,7 +686,7 @@ func (e *Engine) ResumeAwaitedRoot(ctx context.Context, tx pgx.Tx, root record.I
 		return err
 	}
 	if err := e.enqueue(ctx, tx, root.Key, record.SuperviseRequest{
-		Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.Generation, Awaiting: &waiting, Entry: entry,
+		Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Awaiting: &waiting, Entry: entry,
 	}); err != nil {
 		return err
 	}
@@ -763,19 +765,26 @@ const DesignApprovedWake = "this resume is your design-approved wake"
 // root's document. An end that came after the act that answered the wait (basisEndedAfter) is
 // named after that act.
 //
+// How the gate stands is the standing the tree was last told (record.ToldStanding), as every text
+// that says it reads it, so a version that owes Dispatch's digest says nothing new until the
+// digest settles it (dispatch://INFRA-6065 R3). In hash mode a gate stands open on Dispatch's
+// verdict, whatever version the approval is of: a person's approval of an older version is named
+// with the version Dispatch reports it current for (approvedAtWords), and a gate closed below an
+// approval that stands is said to be at a version Dispatch does not report that approval current
+// for, never at one "which is not approved".
+//
 // Every sentence about the gate names step's own document (record.DesignStep.Document), which is
 // the document gate holds and the one whose version it prints: under a deployment that gates the
-// decisions or the criteria step first, the step in question is not the spec, and a task saying
-// "your spec" would send the architect to the wrong document. The READY refusal names a step's
-// document the same way (Engine.handoff). The sentence about the act that answered — a person's
-// review, or a newer version — names the document that act was of, which need not be step's
-// (answeredStep below). gates are the root's rows by step, and step the step in question
-// (stepInQuestion).
+// criteria step first, the step in question is not the spec, and a task saying "your spec" would
+// send the architect to the wrong document. The READY refusal names a step's document the same
+// way (Engine.handoff). The sentence about the act that answered — a person's review, or a newer
+// version — names the document that act was of, which need not be step's (answeredStep below).
+// gates are the root's rows by step, and step the step in question (stepInQuestion).
 func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gates map[record.DesignStep]record.DesignGate,
 	asks []record.RootAsk, armed bool) string {
 	gate := gateOf(gates, step)
 	document := step.Document()
-	gateOpen := gate != nil && classify.DesignGateOpen(*gate)
+	gateOpen := gate != nil && record.ToldStanding(*gate)
 	gateClosed := gate != nil && !gateOpen
 	onBasis := gateOpen && gate.OnBasis()
 	pending := gate != nil && gate.PendingOnBasis()
@@ -849,7 +858,7 @@ func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gat
 	case record.AnsweredByVersion:
 		fmt.Fprintf(&task, "A newer version of your %s on %s, %s, handed the approval request back to you. Read it and the request's thread.", actDocument, key, answer)
 	case record.AnsweredByRetraction:
-		fmt.Fprintf(&task, "Your ask %s on %s was retracted when its decision block left the spec, so no person will answer it. "+
+		fmt.Fprintf(&task, "Your ask %s on %s was retracted when its ask block left the spec, so no person will answer it. "+
 			"Read the spec as it stands; if you still need the decision, ask again.", waiting.Ask, key)
 	case record.AnsweredByClosed:
 		fmt.Fprintf(&task, "Your ask %s on %s was closed by %s, so no person will answer it. Read its thread; if you still need the decision, ask again.",
@@ -887,15 +896,15 @@ func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gat
 	case gateOpen && !armed:
 		fmt.Fprintf(&task, " The design gate is open at version %d: %s, so act on it as on design-approved.",
 			gate.LatestVersion, DesignApprovedWake)
-	case onBasis && openedOnBasis && openedBy == basisApproval(*gate):
+	case onBasis && openedOnBasis && namesBasisApproval(openedBy, *gate):
 		fmt.Fprintf(&task, " The step stands open on that approval at version %d, and the design gate is open: %s, so act on it as on design-approved.",
 			gate.LatestVersion, DesignApprovedWake)
 	case onBasis:
 		fmt.Fprintf(&task, " Your %s step stands open at version %d on an ancestor's approval: %s. No person approved that version of your %s. "+
 			"The design gate is open: %s, so act on it as on design-approved.", step, gate.LatestVersion, basisApproval(*gate), document, DesignApprovedWake)
 	case gateOpen:
-		fmt.Fprintf(&task, " Your %s is approved at version %d and the design gate is open: %s, so act on it as on design-approved.",
-			document, gate.LatestVersion, DesignApprovedWake)
+		fmt.Fprintf(&task, " Your %s is approved %s and the design gate is open: %s, so act on it as on design-approved.",
+			document, approvedAtWords(*gate), DesignApprovedWake)
 	case !armed:
 		fmt.Fprintf(&task, " The design gate is closed at version %d, as no registration of that version has opened it: when the %s is ready, "+
 			"register it at its current version, which opens the gate with no approval.", gate.LatestVersion, document)
@@ -903,6 +912,11 @@ func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gat
 		fmt.Fprintf(&task, " Your %s step is closed at version %d. It waits on approval request %s of version %d of %s. "+
 			"A person's approval of that version opens the step. Do not request approval of your own %s.",
 			step, gate.LatestVersion, gate.Basis.Pending.Ask, gate.Basis.Version, documentOf(gate.Basis.Issue, step), document)
+	case approved && superseded == nil && act == step && gate.ApprovedVersion != nil && gate.Verdict != nil:
+		// In hash mode the gate is closed on Dispatch's verdict that the approval does not stand for
+		// the latest version, or on a version whose verdict is still owed (dispatch://INFRA-6065).
+		fmt.Fprintf(&task, " The approval of version %d stands, and the %s is now at version %d, for which Dispatch does not report that approval current.",
+			*gate.ApprovedVersion, document, gate.LatestVersion)
 	case approved && superseded == nil && act == step && gate.ApprovedVersion != nil:
 		// The approval that answered still stands, and the gate is closed: a newer version of the
 		// document, which no person has approved, closed it. An approval of another step's

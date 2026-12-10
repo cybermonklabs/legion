@@ -90,18 +90,42 @@ func (m *memoryController) RegisterController(_ context.Context, _ string, gener
 }
 
 // statusWrites is Dispatch as the issue status route reaches it: every status it was asked to
-// set. Any other Dispatch call is a test failure (the embedded nil Client panics).
+// set, as `<issue>=<status>`, and in sequences the sequence of the reading each of those writes
+// was fenced on, in the same order. An issue standsAt placed at a last_seq refuses a write fenced
+// on any other sequence with ISSUE_CHANGED and keeps none of it, as Dispatch does. Any other
+// Dispatch call is a test failure (the embedded nil Client panics).
 type statusWrites struct {
 	dispatch.Client
-	mu     sync.Mutex
-	writes []string
+	mu        sync.Mutex
+	writes    []string
+	sequences []int64
+	lastSeq   map[string]int64
 }
 
-func (s *statusWrites) SetStatus(_ context.Context, key, status string) (dispatch.Issue, error) {
+// standsAt has Dispatch hold issue at lastSeq from here on.
+func (s *statusWrites) standsAt(issue string, lastSeq int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.writes = append(s.writes, key+"="+status)
+	if s.lastSeq == nil {
+		s.lastSeq = map[string]int64{}
+	}
+	s.lastSeq[issue] = lastSeq
+}
+
+func (s *statusWrites) SetStatusAt(_ context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if at, ok := s.lastSeq[reading.Key]; ok && reading.LastSeq != at {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed since the sequence you read"}
+	}
+	s.writes = append(s.writes, reading.Key+"="+status)
+	s.sequences = append(s.sequences, reading.LastSeq)
 	return dispatch.Issue{}, nil
+}
+
+// SetStatusMarked is this stand-in's own SetStatusAt too: the marked write is a status write.
+func (s *statusWrites) SetStatusMarked(ctx context.Context, reading dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return s.SetStatusAt(ctx, reading, status)
 }
 
 // controllerDaemon is the daemon's HTTP surface as `legion controller start` and `legion issue status`
@@ -734,6 +758,7 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
+	t.Setenv(ghconfig.SessionRESTBudgetVariable, "731")
 	baseline := map[string]string{}
 	for _, entry := range os.Environ() {
 		name, value, _ := strings.Cut(entry, "=")
@@ -784,6 +809,11 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	}
 
 	env := c.env()
+	for kind, environment := range map[string]map[string]string{"load probe": c.probeEnv(), "controller": env} {
+		if value, set := environment[ghconfig.SessionRESTBudgetVariable]; set {
+			t.Errorf("the %s inherits %s=%q, want it unset so legion gh uses the built-in default", kind, ghconfig.SessionRESTBudgetVariable, value)
+		}
+	}
 	added := map[string]string{}
 	for name, value := range env {
 		if old, ok := baseline[name]; !ok || old != value {
@@ -1192,15 +1222,17 @@ func TestControllerStartNeverMintsWhenTheRepositoryReadFails(t *testing.T) {
 
 // A daemon that answers the secret without the steps it gates is refused, never guessed at: the
 // controller would otherwise promise, or withhold, a design approval on an assumption. A daemon
-// from before the list names no `designGateSteps` at all, and one beyond this release may name a
-// step this one does not know; the empty list is neither, and is the deployment that gates
+// from before the list names no `designGateSteps` at all, one from before this release may name
+// the `decisions` step, which this one no longer has, and one beyond this release may name a step
+// this one does not know; the empty list is none of them, and is the deployment that gates
 // nothing.
 func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ body, want string }{
 		{`{"secret":"s"}`, "answered no design gate steps (designGateSteps); upgrade the daemon"},
 		{`{"secret":"s","designGateSteps":null}`, "answered no design gate steps (designGateSteps); upgrade the daemon"},
-		{`{"secret":"s","designGateSteps":["sometimes"]}`, `answered design gate step "sometimes", not 'decisions', 'criteria' or 'spec'; upgrade the daemon`},
+		{`{"secret":"s","designGateSteps":["decisions","spec"]}`, `answered design gate step "decisions", not 'criteria' or 'spec'; upgrade the daemon`},
+		{`{"secret":"s","designGateSteps":["sometimes"]}`, `answered design gate step "sometimes", not 'criteria' or 'spec'; upgrade the daemon`},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")

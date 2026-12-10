@@ -9,35 +9,31 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// roleHoldersBySessionVersion is the migration that keys issue_role_holders by session, so two
-// sessions can hold one role of an issue (20261124213825_issue_role_holders_by_session).
-const roleHoldersBySessionVersion = 20261124213825
+// roleHoldersBySessionVersion is the migration that holds a role's holders by session, so two
+// sessions can hold one role of an issue (20261203183106_issue_role_holders_by_session). It keeps
+// issue_role_holders as the release before has it and adds issue_role_session_holders beside it.
+const roleHoldersBySessionVersion = 20261203183106
 
-// The statements the release before this migration sends to issue_role_holders
-// (api/issue_role_holders.go before it): the read of an issue's set, the read of one session's
-// role, and the insert of its PUT.
-const (
-	releaseBeforeSetRead = `
-	select i.key, h.role, h.session, h.recorded_at
-	from issues i
-	left join issue_role_holders h on h.issue_key = i.key
-	where i.key = $1
-	order by array_position($2::text[], h.role) nulls last, h.role
-`
-	releaseBeforeHeldRole = `
-		select role from issue_role_holders where issue_key = $1 and session = $2
-	`
-	releaseBeforeInsert = `
+// releaseBeforeInsert is the insert the release before's PUT runs on issue_role_holders, keyed by
+// (issue_key, role): the key the migration keeps, so the insert still succeeds after it.
+const releaseBeforeInsert = `
 			insert into issue_role_holders (issue_key, role, session)
 			select $1::text, published.role, published.session
 			from unnest($2::text[], $3::text[]) as published(role, session)
 			on conflict (issue_key, role) do nothing
 		`
-)
+
+// releaseBeforeMark is the update the release before's PUT runs to mark a kept pair's provenance
+// (its marked_pairs arm): it sets daemon_proven on the rows it picks by their (role, session) pair
+// whose value changes, and fires the mirror trigger's UPDATE arm as every update does.
+const releaseBeforeMark = `
+			update issue_role_holders set daemon_proven = $4
+			where issue_key = $1 and daemon_proven <> $4
+			  and (role, session) in (select * from unnest($2::text[], $3::text[]))
+		`
 
 // wayBackOf is the transaction a migration's header closes with, from its `-- begin;` line to its
 // `-- commit;` line, each line with its comment marker taken off: the way back an operator runs.
@@ -64,18 +60,17 @@ func wayBackOf(t *testing.T, file string) string {
 	return ""
 }
 
-// The migration keeps every stored holder, as a holder with no claim that works no step, and from
-// then on takes two sessions of one role: the agent of a key on the tester's step beside the
-// tester's own claim. A session still holds one role of an issue. The release before reads the
-// rekeyed table as it did, both its read of an issue's set and its read of one session's role,
-// and its PUT's insert is refused (42P10), the 500 the daemon retries until a server of this
-// release takes the publication. The control is the table before the migration, which refuses
-// the second session of the tester (23505).
-//
-// The way back folds each role two sessions hold back to one row, the session whose claim works
-// the role's step, else the newest, puts the key on (issue_key, role) back and deletes the
-// version row, so the roll forward runs the migration again.
-func TestTheBySessionMigrationTakesTwoSessionsOfOneRoleAndItsWayBackFoldsThem(t *testing.T) {
+// The migration keeps issue_role_holders as the release before has it — its primary key on
+// (issue_key, role), its unique index on (issue_key, session) and its columns — and adds
+// issue_role_session_holders keyed by (issue_key, session), filled from issue_role_holders with no
+// claim, works_step false and the stored recorded_at. A write of the release before, which writes
+// issue_role_holders alone with its `on conflict (issue_key, role)` insert, still succeeds and
+// reaches the new table through the mirror trigger: an insert mirrors a row, a delete removes it. A
+// write of this release sets legion.role_holders_by_session, which the trigger reads and skips, so
+// its own write of issue_role_holders does not fire the trigger over a set it already wrote to
+// issue_role_session_holders.
+func TestTheBySessionMigrationAddsTheNewTableAndMirrorTrigger(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	migrateThrough(t, store, roleHoldersBySessionVersion-1)
@@ -88,98 +83,157 @@ func TestTheBySessionMigrationTakesTwoSessionsOfOneRoleAndItsWayBackFoldsThem(t 
 			t.Fatalf("seed %q: %v", statement, err)
 		}
 	}
-	insert := func(role, session, claim string, worksStep bool, age string) error {
-		_, err := store.Pool.Exec(ctx, `insert into issue_role_holders (issue_key, role, session, claim, works_step, recorded_at)
-			values ('INFRA-1', $1, $2, $3, $4, now() - $5::interval)`, role, session, claim, worksStep, age)
-		return err
-	}
-	var refusal *pgconn.PgError
-	if _, err := store.Pool.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ('INFRA-1', 'tester', 'ses-keyed')`); !errors.As(err, &refusal) || refusal.Code != "23505" {
-		t.Fatalf("before the migration the table answered a second session of the tester with %v, want its key refusing it (23505)", err)
-	}
 
 	migrateThrough(t, store, roleHoldersBySessionVersion)
 
+	// The new table is filled from issue_role_holders, with no claim, works_step false, and the
+	// stored recorded_at carried over.
 	var stored string
-	if err := store.Pool.QueryRow(ctx, `select string_agg(role || '=' || session || ':' || claim || ':' || works_step, ',' order by session) from issue_role_holders`).Scan(&stored); err != nil {
-		t.Fatalf("read the stored holders: %v", err)
+	if err := store.Pool.QueryRow(ctx, `select string_agg(role || '=' || session || ':' || claim || ':' || works_step, ',' order by session) from issue_role_session_holders`).Scan(&stored); err != nil {
+		t.Fatalf("read the new table after the migration: %v", err)
 	}
 	if want := "tester=ses-own::false"; stored != want {
-		t.Fatalf("after the migration the table holds %q, want the tester's row with no claim and no step, %q", stored, want)
+		t.Fatalf("the new table holds %q after the fill, want the tester's row with no claim and no step, %q", stored, want)
 	}
-	if err := insert("tester", "ses-keyed", "legion-infra-infra-1-implementer", true, "0 seconds"); err != nil {
-		t.Fatalf("the table refused the keyed agent's session of the tester: %v", err)
-	}
-	if err := insert("reviewer", "ses-keyed", "", false, "0 seconds"); !errors.As(err, &refusal) || refusal.Code != "23505" {
-		t.Fatalf("the table answered a session of a second role with %v, want its key refusing it (23505)", err)
+	var carried bool
+	if err := store.Pool.QueryRow(ctx, `
+		select s.recorded_at = h.recorded_at
+		from issue_role_session_holders s join issue_role_holders h on h.issue_key = s.issue_key and h.session = s.session
+		where s.role = 'tester'
+	`).Scan(&carried); err != nil || !carried {
+		t.Fatalf("the fill carried recorded_at = %v, %v; want the stored time", carried, err)
 	}
 
-	rows, err := store.Pool.Query(ctx, releaseBeforeSetRead, "INFRA-1", legionclaim.Roles)
+	// issue_role_holders keeps its primary key on (issue_key, role): a second session of the tester
+	// is refused (23505), as it was before the migration.
+	var refusal *pgconn.PgError
+	if _, err := store.Pool.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ('INFRA-1', 'tester', 'ses-keyed')`); !errors.As(err, &refusal) || refusal.Code != "23505" {
+		t.Fatalf("after the migration the table answered a second session of the tester with %v, want its key refusing it (23505)", err)
+	}
+
+	// A write of the release before (no setting) reaches the new table through the trigger: its
+	// insert of a new pair mirrors a row, and its delete of the pair removes it.
+	if _, err := store.Pool.Exec(ctx, releaseBeforeInsert, "INFRA-1", []string{"reviewer"}, []string{"ses-r"}); err != nil {
+		t.Fatalf("the release before's insert: %v", err)
+	}
+	var mirrored string
+	if err := store.Pool.QueryRow(ctx, `select coalesce(role, '') from issue_role_session_holders where issue_key = 'INFRA-1' and session = 'ses-r'`).Scan(&mirrored); err != nil || mirrored != "reviewer" {
+		t.Fatalf("the trigger mirrored the release before's insert as role %q, %v; want reviewer", mirrored, err)
+	}
+	if _, err := store.Pool.Exec(ctx, `delete from issue_role_holders where issue_key = 'INFRA-1' and role = 'reviewer'`); err != nil {
+		t.Fatalf("the release before's delete: %v", err)
+	}
+	var present bool
+	if err := store.Pool.QueryRow(ctx, `select exists (select 1 from issue_role_session_holders where issue_key = 'INFRA-1' and session = 'ses-r')`).Scan(&present); err != nil || present {
+		t.Fatalf("after the release before's delete the new table still holds ses-r = %v, %v; want the trigger to have removed it", present, err)
+	}
+
+	// A write of the release before to a legacy row drives the trigger's UPDATE arm. Its PUT's own
+	// statement updates daemon_proven alone (its marked_pairs arm, releaseBeforeMark), and the
+	// trigger fires on every UPDATE: its arm upserts the by-session row with the legacy row's role
+	// and recorded_at and resets its claim and works_step, which the release before knows nothing
+	// of. So the reset alone shows the UPDATE arm.
+	if _, err := store.Pool.Exec(ctx, releaseBeforeInsert, "INFRA-1", []string{"planner"}, []string{"ses-p"}); err != nil {
+		t.Fatalf("the release before's insert of the planner: %v", err)
+	}
+	// Give the by-session row a claim and a step, as a write of this release would, so the UPDATE
+	// arm's reset of them shows.
+	if _, err := store.Pool.Exec(ctx, `update issue_role_session_holders set claim = 'claim-p', works_step = true where session = 'ses-p'`); err != nil {
+		t.Fatalf("seed ses-p's claim and step: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, releaseBeforeMark, "INFRA-1", []string{"planner"}, []string{"ses-p"}, true); err != nil {
+		t.Fatalf("the release before's mark of the planner: %v", err)
+	}
+	var updatedRole, updatedClaim string
+	var updatedStep bool
+	if err := store.Pool.QueryRow(ctx, `
+		select role, claim, works_step from issue_role_session_holders where session = 'ses-p'
+	`).Scan(&updatedRole, &updatedClaim, &updatedStep); err != nil || updatedRole != "planner" || updatedClaim != "" || updatedStep {
+		t.Fatalf("the trigger's UPDATE arm mirrored ses-p as role %q claim=%q step=%v, %v; want planner with claim and step reset", updatedRole, updatedClaim, updatedStep, err)
+	}
+
+	// A write of this release sets legion.role_holders_by_session, so the trigger does not fire for
+	// its own write of issue_role_holders: a legacy row written under the setting is not mirrored.
+	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("the release before's read of the set: %v", err)
+		t.Fatalf("begin: %v", err)
 	}
-	var sessions []string
-	for rows.Next() {
-		var key, role, session string
-		var recordedAt any
-		if err := rows.Scan(&key, &role, &session, &recordedAt); err != nil {
-			t.Fatalf("the release before's read of the set: %v", err)
-		}
-		sessions = append(sessions, role+"="+session)
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local legion.role_holders_by_session = 'on'`); err != nil {
+		t.Fatalf("set the marker: %v", err)
 	}
-	if err := rows.Err(); err != nil || len(sessions) != 2 || sessions[0] != "tester=ses-keyed" && sessions[1] != "tester=ses-keyed" {
-		t.Fatalf("the release before read the set %v, %v; want both sessions of the tester", sessions, err)
+	if _, err := tx.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ('INFRA-1', 'merger', 'ses-m')`); err != nil {
+		t.Fatalf("the marked write of the legacy table: %v", err)
 	}
-	var role string
-	if err := store.Pool.QueryRow(ctx, releaseBeforeHeldRole, "INFRA-1", "ses-keyed").Scan(&role); err != nil || role != "tester" {
-		t.Fatalf("the release before read the keyed session's role as %q, %v; want tester", role, err)
+	var fired bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from issue_role_session_holders where issue_key = 'INFRA-1' and session = 'ses-m')`).Scan(&fired); err != nil || fired {
+		t.Fatalf("the trigger fired for a marked write = %v, %v; want it to skip a write of this release", fired, err)
 	}
-	_, err = store.Pool.Exec(ctx, releaseBeforeInsert, "INFRA-1", []string{"tester"}, []string{"ses-other"})
-	if !errors.As(err, &refusal) || refusal.Code != "42P10" {
-		t.Fatalf("the release before's insert answered %v, want Postgres refusing its conflict target (42P10), a 500 the daemon retries", err)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
 	}
+	// The commit did not fire the trigger either: the new table still holds no ses-m.
+	if err := store.Pool.QueryRow(ctx, `select exists (select 1 from issue_role_session_holders where issue_key = 'INFRA-1' and session = 'ses-m')`).Scan(&fired); err != nil || fired {
+		t.Fatalf("after the marked write committed the new table holds ses-m = %v, %v; want none", fired, err)
+	}
+}
 
-	if err := insert("reviewer", "ses-r-old", "", false, "2 hours"); err != nil {
-		t.Fatal(err)
+// The way back drops the trigger, its function and the new table, and deletes the version row, so
+// the roll forward runs the migration again. It leaves issue_role_holders untouched.
+func TestTheBySessionMigrationWayBackDropsTheNewTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	migrateThrough(t, store, roleHoldersBySessionVersion)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('INFRA', 'Infra', 'alice@d.example')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('INFRA-1', 'INFRA', 1, 'One', '{"kind":"user","id":"alice"}', 'U')`,
+		`insert into issue_role_holders (issue_key, role, session) values ('INFRA-1', 'tester', 'ses-own')`,
+	} {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed %q: %v", statement, err)
+		}
 	}
-	if err := insert("reviewer", "ses-r-new", "", false, "1 minute"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Pool.Exec(ctx, wayBackOf(t, "20261124213825_issue_role_holders_by_session.up.sql")); err != nil {
+	if _, err := store.Pool.Exec(ctx, wayBackOf(t, "20261203183106_issue_role_holders_by_session.up.sql")); err != nil {
 		t.Fatalf("the way back: %v", err)
 	}
-	if err := store.Pool.QueryRow(ctx, `select string_agg(role || '=' || session, ',' order by role) from issue_role_holders`).Scan(&stored); err != nil {
-		t.Fatalf("read the holders after the way back: %v", err)
+	var exists bool
+	if err := store.Pool.QueryRow(ctx, `select exists (select 1 from information_schema.tables where table_name = 'issue_role_session_holders')`).Scan(&exists); err != nil || exists {
+		t.Fatalf("after the way back issue_role_session_holders still exists = %v, %v; want it dropped", exists, err)
 	}
-	if want := "reviewer=ses-r-new,tester=ses-keyed"; stored != want {
-		t.Fatalf("after the way back the table holds %q, want %q: the session of the step's claim, else the newest", stored, want)
-	}
-	if _, err := store.Pool.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ('INFRA-1', 'tester', 'ses-third')`); !errors.As(err, &refusal) || refusal.Code != "23505" {
-		t.Fatalf("after the way back the table answered a second session of the tester with %v, want the key on (issue_key, role) refusing it (23505)", err)
-	}
-	if _, err := store.Pool.Exec(ctx, releaseBeforeInsert, "INFRA-1", []string{"planner"}, []string{"ses-p"}); err != nil {
-		t.Fatalf("after the way back the release before's insert answered %v, want it taken", err)
+	var stored string
+	if err := store.Pool.QueryRow(ctx, `select string_agg(role || '=' || session, ',' order by role) from issue_role_holders`).Scan(&stored); err != nil || stored != "tester=ses-own" {
+		t.Fatalf("after the way back issue_role_holders holds %q, %v; want it untouched", stored, err)
 	}
 	var recorded int
 	if err := store.Pool.QueryRow(ctx, `select count(*) from schema_migrations where version = $1`, roleHoldersBySessionVersion).Scan(&recorded); err != nil || recorded != 0 {
 		t.Fatalf("after the way back the version is recorded %d times, %v; want none", recorded, err)
 	}
-
+	// The release before's insert still succeeds, and the roll forward runs the migration again.
+	if _, err := store.Pool.Exec(ctx, releaseBeforeInsert, "INFRA-1", []string{"planner"}, []string{"ses-p"}); err != nil {
+		t.Fatalf("after the way back the release before's insert answered %v, want it taken", err)
+	}
 	migrateThrough(t, store, roleHoldersBySessionVersion)
-	if err := insert("tester", "ses-own-again", "legion-infra-infra-1-tester", false, "0 seconds"); err != nil {
-		t.Fatalf("after the roll forward the table refused a second session of the tester: %v", err)
+	if _, err := store.Pool.Exec(ctx, releaseBeforeInsert, "INFRA-1", []string{"reviewer"}, []string{"ses-r"}); err != nil {
+		t.Fatalf("after the roll forward the release before's insert answered %v, want it taken", err)
+	}
+	var role string
+	if err := store.Pool.QueryRow(ctx, `select role from issue_role_session_holders where issue_key = 'INFRA-1' and session = 'ses-r'`).Scan(&role); err != nil || role != "reviewer" {
+		t.Fatalf("after the roll forward the trigger mirrored ses-r as %q, %v; want reviewer", role, err)
 	}
 }
 
-// The migration drops the primary key without cascade and adds two columns at constant defaults:
-// an alter table of catalog-only subcommands, which the census exempts from the table size limit at
-// any size, and whose own census answers 0. The limit is one byte, so a migration the census did not
-// exempt would be refused on issue_role_holders, which holds its two indexes' pages even empty.
-func TestCensusExemptsTheBySessionMigrationAtAnyTableSize(t *testing.T) {
+// The migration creates a new table, fills it from issue_role_holders and adds a function and a
+// trigger: it reads rows but refuses and rewrites none, so its census answers 0 and it is admitted
+// at the production table-size limit (the fill is no catalog-only statement, so it is not exempt at
+// any size, as the previous additive role-holder migrations were; it is admitted because the tables
+// it reads are under the limit, as spec_writer_guard's fill is).
+func TestCensusOfTheBySessionMigrationAnswersZero(t *testing.T) {
+	t.Parallel()
 	store := openEmptyTestStore(t)
 	migrateThrough(t, store, roleHoldersBySessionVersion-1)
 	report, err := census(context.Background(), store.Pool.Config().ConnString(), migrationsThrough(t, roleHoldersBySessionVersion),
-		pgmigrate.CensusOptions{TableLimit: 1})
+		pgmigrate.CensusOptions{TableLimit: pgmigrate.CensusTableLimit})
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}
@@ -190,14 +244,8 @@ func TestCensusExemptsTheBySessionMigrationAtAnyTableSize(t *testing.T) {
 		if len(entry.Refusals) != 0 {
 			t.Fatalf("%s refused: %v", entry.Migration.Name, entry.Refusals)
 		}
-		if entry.TableSizeExemption != "alter table" {
-			t.Errorf("TableSizeExemption = %q, want %q", entry.TableSizeExemption, "alter table")
-		}
 		if entry.Count == nil || *entry.Count != 0 {
 			t.Errorf("the census of %s answered %v, want 0", entry.Migration.Name, entry.Count)
-		}
-		if len(entry.Tables) != 1 || entry.Tables[0].Name != "issue_role_holders" || entry.Tables[0].Bytes <= 1 {
-			t.Errorf("tables = %+v, want issue_role_holders alone, over the one-byte limit", entry.Tables)
 		}
 		return
 	}

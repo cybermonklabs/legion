@@ -58,9 +58,9 @@ func onBasis(basis *record.GateBasis, since int64) intake.GateRegistered {
 // by it reaches its architect.
 func seedLiveAncestor(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "T",
-		HandedOver: true, LastDispatchSeq: 1})
+		HandedOver: true, LastDispatchSeq: 1}, phase.Planning)
 	seedTreeLifecycle(t, pool, basisAncestor)
 }
 
@@ -70,9 +70,9 @@ func seedLiveAncestor(t *testing.T, pool *pgxpool.Pool) {
 func seedAncestorOnTheBacklog(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	until := basisEngineNow.Add(time.Hour)
-	seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog",
-		Rank: "T", HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until})
+		Rank: "T", HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until}, phase.Done)
 }
 
 // pendingSeeds is every pending-basis seed the outbox holds for issue, in order.
@@ -99,7 +99,7 @@ const basisOpenedBody = "Design gate opened on an ancestor's approval.\n" +
 	"- No person approved version 4 of this document.\n" +
 	"- The ancestor is LEGION-100.\n" +
 	"- The primary document of LEGION-100 for this step is dispatch://LEGION-100/spec (artifact-100).\n" +
-	"- A person approved version 3 of this document.\n" +
+	"- A person's approval of this document stands for its version 3.\n" +
 	"- The person is user:alice.\n" +
 	"- Dispatch recorded this approval at 2026-09-22T10:00:00Z.\n" +
 	"- The checks of LEGION-208 serve these requirements of LEGION-100:\n" +
@@ -367,9 +367,9 @@ func TestARegistrationOnABasisAnswersAWaitingRootAsItLeavesTheStep(t *testing.T)
 			pool := migratedPool(t)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			apply := applyFacts(t, pool, engine)
-			seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.AwaitingPerson, Generation: 1, Status: "in_progress", Rank: "U",
-				HandedOver: true, LastDispatchSeq: 1, Awaiting: &record.Awaiting{Artifact: gateDoc, GateVersion: 4, Since: record.EventMark{Seq: 5}}})
+				HandedOver: true, LastDispatchSeq: 1, Awaiting: &record.Awaiting{Artifact: gateDoc, GateVersion: 4, Since: record.EventMark{Seq: 5}}}, phase.AwaitingPerson)
 			seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: basisEngineNow})
 			seedArchitectClaim(t, pool, gatedRoot)
 			seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4})

@@ -1,9 +1,11 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { controlBar, withCss } from "../../__tests__/chips-line";
 import { drawnSize } from "../../__tests__/control-size";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { FootFloat } from "../../__tests__/foot-float";
@@ -17,12 +19,14 @@ import { ApiError, api, issuePatchRequest, REQUEST_DEADLINE_MS } from "../../api
 import { boardMoveMutationKey, projectIssuesQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
+import { HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/DataTable";
 import { causedByReader, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
 import { SELECTION_BAR_TOP_PROPERTY } from "../../components/SelectionBar";
 import { useTableLayout } from "../../components/table-layout";
 import { readLayout } from "../../components/table-storage";
 import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../../hooks/useFootInset";
 import { newSendKey } from "../../lib/send-key";
+import { thePageLeftItThere } from "../doc/readers-place";
 import { answerStatusChanges, fixtureRefusal } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
@@ -31,9 +35,10 @@ import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendExpiredError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
+import { tableStorageKey } from "./issues-table-action-storage";
 import { issueTableLayout } from "./issues-table-columns";
 import type { IssueListing } from "./issues-table-data";
-import { ISSUE_TABLE_COLUMNS, tableStorageKey } from "./issues-table-model";
+import { ISSUE_TABLE_COLUMNS } from "./issues-table-model";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -61,6 +66,7 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
     route: null,
     repo: null,
     resolved_repo: null,
+    due_date: null,
     route_status: null,
     route_holder: null,
     route_status_reason: null,
@@ -76,12 +82,14 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
   };
 }
 /** An issue as a Dispatch process of the release before the one that added `created_by` and
- *  `created_at` answers it: neither member is there. While a release rolls out, a page of this
- *  build reads such a row ("Two builds at once", `packages/envoy/cmd/dispatch/README.md`). */
+ *  `created_at` answers it: neither member is there, nor the due date that came after them. While
+ *  a release rolls out, a page of this build reads such a row ("Two builds at once",
+ *  `packages/envoy/cmd/dispatch/README.md`). */
 function issueFromOlderServer(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary {
   const row: Partial<IssueSummary> = issue(key, overrides);
   delete row.created_at;
   delete row.created_by;
+  delete row.due_date;
   return row as IssueSummary;
 }
 function savedIssue(key: string): Issue {
@@ -230,6 +238,12 @@ async function groupRowsBy(user: UserEvent, option: string) {
   await user.click(screen.getByRole("radio", { name: option }));
 }
 
+/** The List's control bar itself: a chip is drawn there and, while the Filters panel is open,
+ *  again at the panel's top, which is portalled outside the bar. */
+function listBar(): HTMLElement {
+  return controlBar("the List");
+}
+
 test("rows keep parent links, unread marks, asks, progress and route reach, with priority editable", async () => {
   table([
     issue("CORE-1", {
@@ -251,7 +265,7 @@ test("rows keep parent links, unread marks, asks, progress and route reach, with
     "Nobody holds it right now"
   );
   expect(within(row).getByTitle("Unread")).toBeDefined();
-  expect(within(row).getByRole("combobox", { name: "Priority of CORE-1" })).toBeDefined();
+  expect(within(row).getByRole("button", { name: pickNamed("Priority of CORE-1") })).toBeDefined();
 });
 
 test("j and k focus table issues and o and Enter open the issue rather than its parent", async () => {
@@ -333,8 +347,9 @@ test("a row shows ten of its labels and a +N, and its opened labels stay open wh
 
   const search = screen.getByRole("searchbox", { name: "Search issues" });
   await user.type(search, "sextant");
-  // A query longer than the box ends in an ellipsis, so the whole query is the box's title.
-  expect(search).toHaveAttribute("title", "sextant");
+  // A query longer than the box ends in an ellipsis, so the whole query is the title's first
+  // line, and the box's cap its second.
+  expect(search).toHaveAttribute("title", `sextant\nAt most ${SEARCH_QUERY_MAX} characters`);
   await waitFor(() =>
     expect(screen.queryByRole("row", { name: "CORE-1 Work with many labels" })).toBeNull()
   );
@@ -639,12 +654,30 @@ test("Clear filters also clears Needs you, Unread and the lapsed-claim filter", 
     screen.getByRole("button", { name: /^Filter Claimed by/ }).getAttribute("aria-label")
   ).toBe("Filter Claimed by");
   // The flags are behind the row's one filter trigger now, so the reader opens it to read them.
-  await user.click(screen.getByRole("button", { name: /^Filters · \d+$/ }));
+  // It says no count once nothing is on.
+  await user.click(screen.getByRole("button", { name: "Filters" }));
   for (const name of ["Needs you", "Unread", "Unclaimed"]) {
     await waitFor(() =>
       expect(screen.getByRole("button", { name }).getAttribute("aria-pressed")).toBe("false")
     );
   }
+});
+
+// A search alone needs Clear filters even though the trigger does not count the search.
+// The default open-status filter does not need it.
+test("the List's bar offers Clear filters only while something it sets back differs from the open view", async () => {
+  const user = userEvent.setup();
+  table([issue("CORE-1", { title: "Rank the queue" })]);
+  await screen.findByRole("row", { name: "CORE-1 Rank the queue" });
+  const search = within(listBar()).getByRole("searchbox", { name: "Search issues" });
+  expect(search).toHaveAttribute("placeholder", "Search issues");
+  expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+  await user.type(search, "rank");
+  const clear = await within(listBar()).findByRole("button", { name: "Clear filters" });
+  within(listBar()).getByRole("button", { name: "Filters" });
+  await user.click(clear);
+  await waitFor(() => expect(search).toHaveValue(""));
+  expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
 });
 
 // R2: each control takes its size from the page, comfortable or compact, as a value the page
@@ -656,7 +689,7 @@ test("R2: the Filters panel's chips and the bar's Move to epic draw the List's c
   table([issue("CORE-1"), issue("CORE-2")]);
   await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
   const moveTo = screen.getByRole("button", { name: pickNamed("Move to epic") });
-  await user.click(screen.getByRole("button", { name: /^Filters · \d+$/ }));
+  await user.click(screen.getByRole("button", { name: "Filters" }));
   const chip = (name: string) => drawnSize(screen.getByRole("button", { name }));
   expect({
     moveTo: drawnSize(moveTo),
@@ -1289,8 +1322,9 @@ test("after a selection that marked a row has ended, a select-all from the table
   restores.push(() => boxRect.mockRestore());
   box.style.overflowX = "auto";
   box.style.overflowY = "auto";
-  const scrolled = spyOn(box, "scrollBy").mockImplementation(() => undefined);
-  restores.push(() => scrolled.mockRestore());
+  // Its scroll is only noted: down, a write of its `scrollTop`, and across, a write of its
+  // `scrollLeft` (readers-place.ts's moveTheBox).
+  const { moved } = scrollBoxBy(box, () => undefined);
   restores.push(layRowsOut("[data-issue-row]", 9));
   await user.click(screen.getByRole("checkbox", { name: "Select every row on this page" }));
   expect(readSelectedIssues()).toHaveLength(20);
@@ -1306,7 +1340,7 @@ test("after a selection that marked a row has ended, a select-all from the table
   const landing = screen.getByRole("checkbox", { name: `Select ${order[10]}` });
   await waitFor(() => expect(focusedName()).toBe(`Select ${order[10]}`));
   expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: landing });
-  expect<readonly unknown[]>(scrolled.mock.calls).toEqual([]);
+  expect(moved).toEqual([]);
   expect(moves.scrolled).toEqual([]);
 });
 
@@ -1397,6 +1431,50 @@ const tableBox = () => document.querySelector<HTMLElement>('[data-testid="issues
 
 /** The List's rows, in the order the table draws them. */
 const drawnRows = () => [...(tableBox()?.querySelectorAll("[data-issue-row]") ?? [])];
+
+/** Scrolls `box`, the List's own, as a browser does where the List's landing scrolls it - down by
+ *  a write of its `scrollTop` and across by a write of its `scrollLeft`, which readers-place.ts's
+ *  `moveTheBox` makes - handing each move down to `move`, by how far it moves the box, and noting
+ *  each move of either kind in `moved`. `place` stands the box where the case puts it, as the
+ *  reader's own scroll would, moving and noting nothing. happy-dom scrolls nothing it lays out,
+ *  so `move` moves what the case lays out by hand. */
+function scrollBoxBy(
+  box: HTMLElement,
+  move: (dy: number) => void
+): { moved: ScrollToOptions[]; place: (top: number) => void } {
+  const moved: ScrollToOptions[] = [];
+  let top = box.scrollTop;
+  let left = box.scrollLeft;
+  Object.defineProperties(box, {
+    scrollLeft: {
+      configurable: true,
+      get: () => left,
+      set: (value: number) => {
+        moved.push({ left: value - left });
+        left = value;
+      },
+    },
+    scrollTop: {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        moved.push({ top: value - top });
+        move(value - top);
+        top = value;
+      },
+    },
+  });
+  restores.push(() => {
+    Reflect.deleteProperty(box, "scrollLeft");
+    Reflect.deleteProperty(box, "scrollTop");
+  });
+  return {
+    moved,
+    place: (at: number) => {
+      top = at;
+    },
+  };
+}
 
 /** Where the row of `key` stands from the window's top, as `layTableOut` draws it; undefined
  *  where the table draws no such row. */
@@ -1576,10 +1654,9 @@ test("Clear selection hands the focus to the checkbox of the issue marked last u
   const cellBox = spyOn(cell, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 44, 60));
   restores.push(() => cellBox.mockRestore());
   // Model only the checkbox's movement. Other rows need no layout in this case.
-  const scrolled = spyOn(box, "scrollBy").mockImplementation((by?: ScrollToOptions | number) => {
-    if (typeof by === "object") markTop -= by.top ?? 0;
+  const { moved } = scrollBoxBy(box, (dy) => {
+    markTop -= dy;
   });
-  restores.push(() => scrolled.mockRestore());
   act(() => screen.getByRole("button", { name: "Clear selection" }).focus());
   const moves = watchMoves();
   restores.push(moves.restore);
@@ -1587,7 +1664,7 @@ test("Clear selection hands the focus to the checkbox of the issue marked last u
   await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
   await waitFor(() => expect(mark).toHaveFocus());
   expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
-  expect<readonly unknown[]>(scrolled.mock.calls).toEqual([[{ top: -64 }]]);
+  expect(moved).toEqual([{ top: -64 }]);
   // The rows moved down 64 px, and the head stayed: the checkbox's top meets the edge of the box's
   // own scroll padding, 64 px below the box's top and 4 px below the head's bottom.
   expect(mark.getBoundingClientRect().top).toBe(box.getBoundingClientRect().top + 64);
@@ -1661,10 +1738,8 @@ test("Take out of epic lands its focus wholly in the box the List draws once the
     return y < 40 ? null : (drawnRows()[index] ?? null);
   });
   restores.push(() => point.mockRestore());
-  const scrolled = spyOn(box, "scrollBy").mockImplementation((by?: ScrollToOptions | number) => {
-    if (typeof by === "object") box.scrollTop += by.top ?? 0;
-  });
-  restores.push(() => scrolled.mockRestore());
+  // Where the landing scrolls the box, it writes the box's `scrollTop` (readers-place.ts's
+  // moveTheBox), which happy-dom keeps and the rows' boxes above read.
   const order = drawnRows().map((row) => row.getAttribute("data-issue-row") ?? "");
   // The two marked, the upper one last.
   const [last, marked] = order.slice(3, 5);
@@ -1957,12 +2032,9 @@ test("when the List's landing scrolls its box off its end, the kept foot room is
   if (head === null) throw new Error("The List drew no header cell");
   head.getBoundingClientRect = () => new DOMRect(0, 300, 800, 40);
   let markTop = 190;
-  const scrolled = spyOn(box, "scrollBy").mockImplementation((by?: ScrollToOptions | number) => {
-    const dy = typeof by === "object" ? (by.top ?? 0) : 0;
-    box.scrollTop += dy;
+  const scrolled = scrollBoxBy(box, (dy) => {
     markTop -= dy;
   });
-  restores.push(() => scrolled.mockRestore());
   let floatNode: HTMLElement | null = null;
   Object.defineProperty(document, "elementsFromPoint", {
     configurable: true,
@@ -1977,7 +2049,7 @@ test("when the List's landing scrolls its box off its end, the kept foot room is
     float.unmount();
   };
   restores.push(() => {
-    box.scrollTop = 0;
+    scrolled.place(0);
     unmountFloat();
     footPassNow();
   });
@@ -1995,7 +2067,7 @@ test("when the List's landing scrolls its box off its end, the kept foot room is
   await user.click(liveMark());
   const bar = screen.getByRole("toolbar", { name: "Selected issues" });
   liveMark().getBoundingClientRect = () => new DOMRect(10, markTop, 16, 16);
-  box.scrollTop = 2000 - keptWithRoom;
+  scrolled.place(2000 - keptWithRoom);
   unmountFloat();
   expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
   expect(main.style.paddingBottom).toBe("80px");
@@ -2562,7 +2634,7 @@ test("a status bar narrower than its names draws the counts alone and the names 
     "Todo",
     "In progress",
   ]);
-  expect(legend?.querySelector("span")?.className).toContain("bg-sky-400");
+  expect(legend?.querySelector("span")?.className).toContain("bg-status-todo");
 });
 
 // Where the names fit, or where the table does not ask for it, as a project's does not, each
@@ -2616,14 +2688,14 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   };
   table([issue("CORE-1", { claim: held }), issue("CORE-2")]);
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-  await user.click(screen.getByRole("button", { name: "Filters · 0" }));
+  await user.click(screen.getByRole("button", { name: "Filters" }));
   await user.click(screen.getByRole("button", { name: "Unclaimed" }));
   await waitFor(() =>
     expect(screen.getByTestId("route-search").textContent).toContain("unclaimed=1")
   );
   await waitFor(() => expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull());
   expect(screen.getByRole("row", { name: "CORE-2 Work CORE-2" })).toBeDefined();
-  expect(screen.getByRole("button", { name: "Remove Unclaimed filter" })).toBeDefined();
+  expect(within(listBar()).getByRole("button", { name: "Remove Unclaimed filter" })).toBeDefined();
 });
 
 // Which claims have lapsed is the agent registry's answer. Until `/api/v1/agents` answers, no
@@ -3688,8 +3760,8 @@ test("Clear filters restores the default view rather than loading every closed i
 // The List draws its toolbar while it reads issues it has not loaded, as the Board draws its
 // controls: a press in the toolbar that starts that read leaves the toolbar where it was, with
 // the keyboard focus in it, and the skeleton stands in for the table alone. **Clear filters**
-// takes every chip off with it, so it moves from the chips line into the first line and hands
-// its focus to the row's filter trigger, which is the rule for it on every page
+// sets every narrowing back, and goes with them, since nothing it sets back differs any more; it
+// hands its focus to the bar's filter trigger beside it, which is the rule for it on every page
 // (`components/ControlRow.tsx`); what must not happen is the focus dropping to the page's body.
 test("a press in the toolbar that sends the List off to read its issues keeps the toolbar, and the focus in it", async () => {
   const user = userEvent.setup();
@@ -3704,8 +3776,8 @@ test("a press in the toolbar that sends the List off to read its issues keeps th
   expect(await screen.findByRole("status", { name: "Loading issues" })).toBeDefined();
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
   expect(screen.getByRole("searchbox", { name: "Search issues" })).toBeDefined();
-  expect(screen.getByRole("button", { name: "Clear filters" })).toBeDefined();
-  const trigger = screen.getByRole("button", { name: /^Filters · \d+$/ });
+  expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+  const trigger = screen.getByRole("button", { name: "Filters" });
   // Not the page's body, from which a keyboard reader would start again at its first link.
   expect(trigger).toHaveFocus();
   open.resolve([issue("CORE-1")]);
@@ -3717,9 +3789,9 @@ test("a press in the toolbar that sends the List off to read its issues keeps th
 // issues. The pick is the pointer's, whose option keeps the focus in the list's text box, and the
 // List stands in the shell's main content: the press inside the list's panel is the reader's own,
 // armed at the List's section (`armOnPress`), so the List's own hand-off walks back over the main
-// content from the place the panel was opened from. Its walk back passes over the search box,
-// which takes typed text, to the toolbar's Clear filters, and never sends the focus out of the main
-// content to the shell's navigation.
+// content from the place the panel was opened from. Its walk back reaches the control bar above the
+// table, whose last control is the display menu, and never sends the focus out of the main content
+// to the shell's navigation, nor to the search box.
 test("a column filter press that sends the List off to read its issues leaves the focus on the toolbar", async () => {
   const user = userEvent.setup();
   // Opened on Done and Todo, whose listing answers. Unticking Done goes back to the open issues,
@@ -3738,12 +3810,12 @@ test("a column filter press that sends the List off to read its issues leaves th
   await afterFrameAndTasks();
   // Not the page's body, from which a keyboard reader would start again at its first link, nor
   // that link itself, outside the main content, nor the search box.
-  const clear = screen.getByRole("button", { name: "Clear filters" });
-  expect(clear).toHaveFocus();
+  const view = within(listBar()).getByRole("button", { name: "View" });
+  expect(view).toHaveFocus();
   expect(screen.getByRole("link", { name: "Inbox" })).not.toHaveFocus();
   open.resolve([issue("CORE-1")]);
   expect(await screen.findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
-  expect(clear).toHaveFocus();
+  expect(view).toHaveFocus();
 });
 
 // A row's own Start next is held (`aria-disabled`, `heldPress`) from its press until the list
@@ -4613,13 +4685,12 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     // The box clips what overflows it, as its `overflow-auto` makes it do in a browser.
     box.style.overflowX = "auto";
     box.style.overflowY = "auto";
-    const scrolled = spyOn(box, "scrollBy").mockImplementation((by?: ScrollToOptions | number) => {
-      if (typeof by === "object") markTop -= by.top ?? 0;
+    const { moved } = scrollBoxBy(box, (dy) => {
+      markTop -= dy;
     });
-    restores.push(() => scrolled.mockRestore());
     await held.letGo();
     await waitFor(() => expect(landing).toHaveFocus());
-    expect<readonly unknown[]>(scrolled.mock.calls).toEqual([[{ top: -14 }]]);
+    expect(moved).toEqual([{ top: -14 }]);
     expect(landing.getBoundingClientRect().top).toBe(64);
   });
 
@@ -5001,7 +5072,7 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     await waitFor(() =>
       expect(screen.queryByRole("checkbox", { name: `Select ${last}` })).toBeNull()
     );
-    expect(`${focusedRow()} ${focusedName()}`).toBe(`${before} Priority of ${before}`);
+    expect(`${focusedRow()} ${focusedName()}`).toBe(`${before} Priority`);
   });
 });
 
@@ -5423,6 +5494,30 @@ test("a collapsed group keeps its heading and reopens", async () => {
   expect(await screen.findByRole("row", { name: "CORE-2 Bravo" })).toBeDefined();
 });
 
+test("the list put back at its own start when the controls change is the page's own move", async () => {
+  const user = userEvent.setup();
+  table([issue("CORE-1", { open_asks: 2 })], "?needs-you=1&unread=1&unclaimed=1");
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  const box = screen.getByTestId("issues-table-scroll");
+  // Where the reader has scrolled to: nothing of the page's own left the box here.
+  box.scrollTop = 400;
+  expect(thePageLeftItThere(box)).toBe(false);
+
+  // Clearing the filters lists different issues, so the list starts again at its own top. That
+  // is the page moving what it draws, written through the one call that records it
+  // (`putTheBoxAt`, `features/doc/readers-place.ts`), so a landing correction watching the same
+  // box goes on watching rather than reading the list's own scroll as the reader taking it over
+  // (`refocus-when-settled.ts`).
+  await user.click(screen.getByRole("button", { name: "Clear filters" }));
+
+  await waitFor(() => expect(box.scrollTop).toBe(0));
+  expect(thePageLeftItThere(box)).toBe(true);
+
+  // The reader scrolls the list themselves, and the box stands where the page did not leave it.
+  box.scrollTop = 250;
+  expect(thePageLeftItThere(box)).toBe(false);
+});
+
 /** The issue keys the table is listing, in the order the rows stand in. */
 function listedKeys(): string[] {
   return screen
@@ -5440,7 +5535,7 @@ const priorityRows = [
 test("the List's Priority column shows the inherited level and links its source", async () => {
   table(priorityRows);
   const row = await screen.findByRole("row", { name: "ACME-2 Work ACME-2" });
-  const picker = within(row).getByRole("combobox", { name: "Priority of ACME-2" });
+  const picker = within(row).getByRole("button", { name: pickNamed("Priority of ACME-2") });
   const cell = picker.closest("td");
   expect(cell, "List Priority cell for ACME-2").toHaveTextContent("P0 · from ACME-1");
   if (cell === null) throw new Error("List Priority cell missing");
@@ -5622,7 +5717,7 @@ test("a column filter is a chip of the row, counted by the trigger, while its co
   await user.click(chip());
   await waitFor(() => expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-2", "CORE-3"]));
   expect(screen.getByTestId("route-search").textContent).not.toContain("label=");
-  expect(screen.getByRole("button", { name: "Filters · 0" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Filters" })).toBeDefined();
 });
 
 // The statuses the List opens with are no narrowing of the reader's: a link leaves them out and
@@ -6500,12 +6595,11 @@ test("Finish of a merge whose source closed since drops its refused move of the 
 // An epic group's Merge: the confirmation hands the focus back to the source's Epic actions, and
 // the list read after the merge takes the source's heading line away with them once the epic's
 // last issue has moved out. The confirm armed the hand-off at those actions too, and the table
-// counts a group's heading line as a row for its hand-off, so the focus walks back over the main
-// content from where the Epic actions stood. The source's issue CORE-3 now stands at that place,
-// under the heading line of the epic it merged into, but it never stood in the source's line, so
-// the walk passes over its checkbox to the nearest control before it in sight: the Epic actions of
-// that heading line. So it goes for a source group drawn first, with the target's group after it,
-// and for the last group, with no group after it. Never the page's body.
+// counts a group's heading line as a row for its hand-off, so the focus goes to the heading line
+// now at the source line's place among the table's heading lines, else to the one before it, at
+// the Epic actions' place in that line: its own Epic actions. A source group drawn first leaves its
+// place to the target's heading line, drawn after it; the last group, with no group after it,
+// hands the focus to the line before it, the target's. Never the page's body.
 test.each([
   {
     where: "first, before the target's",
@@ -6526,7 +6620,7 @@ test.each([
     target: "CORE-1",
   },
 ])(
-  "an epic group's Merge, its group drawn $where, hands the focus from its Epic actions to the nearest control before their place once its heading line goes, never to the body",
+  "an epic group's Merge, its group drawn $where, hands the focus from its Epic actions to the Epic actions of the heading line now at their place, else of the one before it, once its heading line goes, never to the body",
   async (merge) => {
     const user = userEvent.setup();
     const rows = merge.rows();
@@ -6564,6 +6658,225 @@ test.each([
     expect(target?.contains(document.activeElement)).toBe(true);
   }
 );
+
+/**
+ * An epic group's Merge of "Source" into "Target" in the order the browser draws it (the
+ * architect's census, dispatch://INFRA-3135/comment/329916e9-0496-4bd9-afcf-63d27d2f8d70, item 2,
+ * measured in builds Job infra-3135-m32-p09i-8smhv): the merge's moves land, and the list is read
+ * again before the source closes, as the live update a landed write sends reads it. That read
+ * draws the source's issue under the target's heading line while the source's line still stands,
+ * the source epic's own row under it now that no issue is. The source is CORE-1, whose group the
+ * List draws first, before the target CORE-2's; with `drawnLast`, it is CORE-2, whose group the
+ * List draws after the target CORE-1's, so the read draws the source's issue above the source's
+ * line. The source's close waits until the case lets it go (`letClose`), and the read after it
+ * takes the source's line and that row away together, so the line drawn after them, if any, moves
+ * up into their place. Answers the source's Epic actions (`trigger`), which hold the focus the
+ * confirm handed back, each element the focus lands on from the confirm on (`landed`), the heading
+ * line of an epic by its key (`lineOf`), and `letClose`, which ends once the merge is over and the
+ * source's line has gone.
+ */
+async function mergeDrawnBeforeClose(
+  user: UserEvent,
+  { drawnLast = false, extraRows = [] }: { drawnLast?: boolean; extraRows?: IssueSummary[] } = {}
+) {
+  const [sourceKey, targetKey] = drawnLast ? ["CORE-2", "CORE-1"] : ["CORE-1", "CORE-2"];
+  // `mergeRows("in_progress")`, with the source and the target as `sourceKey` and `targetKey` say.
+  const titles: Record<string, string> = { [sourceKey]: "Source", [targetKey]: "Target" };
+  const epic = (key: string) =>
+    issue(key, { labels: ["epic"], status: "in_progress", title: titles[key] });
+  const rows = [
+    epic("CORE-1"),
+    epic("CORE-2"),
+    issue("CORE-3", { parent: sourceKey, status: "in_progress" }),
+    ...extraRows,
+  ];
+  const sent = answerOnRows(rows);
+  // A route answered later answers first, so this one takes every `PATCH` from `answerOnRows`'s.
+  const closing = Promise.withResolvers<void>();
+  answerIssuePatches().mockImplementation(async (key, input) => {
+    sent.push(["PATCH", key, input]);
+    if (input.status === "done") await closing.promise;
+    rewrite(rows, key, {
+      ...(input.parent === undefined ? {} : { parent: input.parent }),
+      ...(typeof input.status === "string" ? { status: input.status } : {}),
+    });
+    return savedIssue(key);
+  });
+  const { client } = table(rows, "?group=epic", { inMain: true });
+  await mergeInto(user, sourceKey, "Target");
+  const lineOf = (key: string) =>
+    screen.getByRole("link", { name: new RegExp(`^${key} · `) }).closest("tr");
+  const source = lineOf(sourceKey);
+  if (!source) throw new Error("The source epic has no heading row");
+  const trigger = within(source).getByRole("button", { name: "Epic actions ▾" });
+  const landed: Element[] = [];
+  const note = ({ target }: FocusEvent) => {
+    if (target instanceof Element) landed.push(target);
+  };
+  document.addEventListener("focusin", note);
+  restores.push(() => document.removeEventListener("focusin", note));
+  const question = await screen.findByRole("dialog", { name: "Merge this epic?" });
+  await user.click(within(question).getByRole("button", { name: "Merge" }));
+  await waitFor(() => expect(sent).toContainEqual(["PATCH", "CORE-3", { parent: targetKey }]));
+  // The read the live update of the landed move makes, while the close waits.
+  await act(() => client.invalidateQueries({ queryKey: ["issues"] }));
+  // The target's line with CORE-3 under it, and the source's line with the source epic's own row
+  // under it: the source's first, then the target's, or the target's first where the source's
+  // group is drawn last.
+  await waitFor(() =>
+    expect(lineOf(targetKey)?.nextElementSibling?.getAttribute("data-issue-row")).toBe("CORE-3")
+  );
+  expect(source.nextElementSibling?.getAttribute("data-issue-row")).toBe(sourceKey);
+  const [first, second] = drawnLast ? [lineOf(targetKey), source] : [source, lineOf(targetKey)];
+  expect(first?.nextElementSibling?.nextElementSibling).toBe(second);
+  // The confirm handed the focus back to the source's Epic actions, which still hold it.
+  expect(landed.includes(trigger)).toBe(true);
+  expect(document.activeElement).toBe(trigger);
+  const letClose = async () => {
+    closing.resolve();
+    await noticeOnceDone("Merged “Source” into “Target”.");
+    await waitFor(() => expect(trigger.isConnected).toBe(false));
+  };
+  return { landed, letClose, lineOf, trigger };
+}
+
+// The read after the close leaves the target's line at the lost line's place, and no control of
+// the lost line stands there, so the walk back over the main content from that place reached the
+// table's column head first: the focus landed on "Filter Created". The heading line now at the
+// lost line's place takes it instead, at the lost control's place in its own line: the target's
+// Epic actions (`mergeDrawnBeforeClose`).
+test("an epic group's Merge whose moves the list draws before the source closes hands the focus from the source's Epic actions to the Epic actions of the target's heading line, now at their place, never to the column head or the body", async () => {
+  const user = userEvent.setup();
+  const { landed, letClose, lineOf, trigger } = await mergeDrawnBeforeClose(user);
+  await letClose();
+  const target = lineOf("CORE-2");
+  await waitFor(() => expect(focusedName()).toBe("Epic actions ▾"));
+  expect(target?.contains(document.activeElement)).toBe(true);
+  // A frame and two tasks on, the focus is still there, and no control of the column head took
+  // it on the way.
+  await afterFrameAndTasks();
+  expect(target?.contains(document.activeElement)).toBe(true);
+  const handedOn = landed.slice(landed.indexOf(trigger) + 1);
+  expect(handedOn.filter((element) => element.closest("thead") !== null)).toEqual([]);
+});
+
+// The step inside a line: No epic sorts after both epics, so it is directly after the source
+// when the source is the last epic. Once the source closes, the No epic heading takes its place.
+// That line has no Epic actions or epic link, so its earlier control, the toggle, takes the focus.
+test("merging the last epic group before No epic focuses the No epic heading's toggle", async () => {
+  const user = userEvent.setup();
+  const { landed, letClose, lineOf, trigger } = await mergeDrawnBeforeClose(user, {
+    drawnLast: true,
+    extraRows: [issue("CORE-4")],
+  });
+  const name = "Collapse No epic, 1 issue";
+  const toggle = screen.getByRole("button", { name });
+  const heading = toggle.closest("tr");
+  if (heading === null) throw new Error("No epic has no heading row");
+  const source = lineOf("CORE-2");
+  if (!source) throw new Error("The source epic has no heading row");
+  expect(source.nextElementSibling?.nextElementSibling).toBe(heading);
+  expect(heading.nextElementSibling).toHaveAttribute("data-issue-row", "CORE-4");
+  const rect = spyOn(toggle, "getBoundingClientRect").mockReturnValue(new DOMRect(16, 48, 160, 32));
+  restores.push(() => rect.mockRestore());
+
+  await letClose();
+  expect(heading.getAttribute("data-index")).toBe(source.getAttribute("data-index"));
+  await waitFor(() => expect(focusedName()).toBe(name));
+  await afterFrameAndTasks();
+  expect(toggle).toHaveFocus();
+  const handedOn = landed.slice(landed.indexOf(trigger) + 1);
+  expect(handedOn.filter((element) => element.closest("thead") !== null)).toEqual([]);
+});
+
+// The same Merge with the source's group drawn last, as the browser row draws it at 390x664
+// (`e2e/table-controls-interactions.e2e.ts`). The read before the close draws the source's issue under the
+// target's heading line, above the source's line, and the source epic's own row under the
+// source's line. Measured in builds Jobs infra-3135-m33-p09c-l66gj and infra-3135-m33-p09d-wqwm8,
+// that draw took the source's Epic actions, which hold the focus, 153 px down, from 347..391 px to
+// 500..544 px, below the bottom of the List's box, which stands from -8 to 392 px, with no scroll:
+// the page's `scrollY` stayed 513 and the box's `scrollTop` 20. A move of the page's own draw is
+// no scroll of the reader's (`readSight`), so the close's loss of those actions is handed on, to
+// the Epic actions of the target's heading line, the line before the source's, which is in sight.
+// Read as a scroll of the reader's, the loss left the focus on the body.
+test("an epic group's Merge, its group drawn last, whose draw of the moves takes its Epic actions out of sight with no scroll, hands the focus to the Epic actions of the target's heading line before it, in sight, never to the body", async () => {
+  const user = userEvent.setup();
+  // The List's box scrolls (`overflow-auto`) and clips the rows it holds, but happy-dom loads none
+  // of the app's CSS, so the case gives the box its overflow. It does so in a style sheet, which
+  // holds from the box's first draw: the case can reach the box only once the confirm has handed
+  // the focus back (`mergeDrawnBeforeClose`), and by then the press has read which boxes clip the
+  // focused actions, the only boxes it reads after (`sightOfFocused`), so an inline style given
+  // there would come too late. happy-dom does not expand the `overflow` shorthand.
+  restores.push(withCss('[data-testid="issues-table-scroll"]{overflow-x:auto;overflow-y:auto}'));
+  const { letClose, lineOf, trigger } = await mergeDrawnBeforeClose(user, { drawnLast: true });
+  const box = tableBox();
+  const target = lineOf("CORE-1");
+  if (box === null || target === null) throw new Error("The List drew no box, or no target line");
+  const scrolled = { box: box.scrollTop, window: window.scrollY };
+  // The draw of the moves, as the browser lays it out: happy-dom lays nothing out. The target's
+  // Epic actions stand in sight, and the source's below the box's bottom.
+  const targetActions = within(target).getByRole("button", { name: "Epic actions ▾" });
+  for (const [element, drawn] of [
+    [box, new DOMRect(0, -8, 390, 400)],
+    [targetActions, new DOMRect(280, 200, 100, 44)],
+    [trigger, new DOMRect(280, 500, 100, 44)],
+  ] as const) {
+    const rect = spyOn(element, "getBoundingClientRect").mockReturnValue(drawn);
+    restores.push(() => rect.mockRestore());
+  }
+  // The armed press reads what the reader can see of the focused actions at its next frame.
+  await afterFrameAndTasks();
+  const moves = watchMoves();
+  restores.push(moves.restore);
+  await letClose();
+  await waitFor(() => expect(focusedName()).toBe("Epic actions ▾"));
+  expect(lineOf("CORE-1")?.contains(document.activeElement)).toBe(true);
+  // A frame and two tasks on, the focus is still there, and nothing scrolled.
+  await afterFrameAndTasks();
+  expect(lineOf("CORE-1")?.contains(document.activeElement)).toBe(true);
+  expect(moves.scrolled).toEqual([]);
+  expect({ box: box.scrollTop, window: window.scrollY }).toEqual(scrolled);
+});
+
+// The same Merge with the target's heading line, the one now at the lost line's place and the only
+// one left, out of the reader's sight: no heading line the focus could go to is in sight, so the
+// List's own stop, its named table, takes it with no scroll (`DataTable`'s `headingAtPlace`). With
+// no such stop the walk back over the main content from the place reached the column head first.
+test("an epic group's Merge whose heading line goes with no heading line in sight to take the focus hands it from the source's Epic actions to the List's own stop, its named table, with no scroll, never to the column head or the body", async () => {
+  const user = userEvent.setup();
+  const { landed, letClose, trigger } = await mergeDrawnBeforeClose(user);
+  const stop = screen.getByRole("table", { name: "Project issues table" });
+  const box = tableBox();
+  if (box === null) throw new Error("The List drew no scroll box");
+  // Every heading line the table draws, and each control in one, drawn below the window's
+  // bottom: happy-dom lays nothing out, and every other element keeps its own box, in sight.
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.closest(`tbody [${HAND_OFF_CONTAINER_ATTRIBUTE}]`) === null
+      ? real.call(this)
+      : new DOMRect(0, window.innerHeight + 1000, 200, 48);
+  });
+  restores.push(() => rect.mockRestore());
+  const moves = watchMoves();
+  restores.push(moves.restore);
+  const scrollTop = box.scrollTop;
+  await letClose();
+  await waitFor(() => expect(document.activeElement).toBe(stop));
+  // Focused with no scroll of the engine's own, and nothing scrolled after.
+  expect(moves.focused.filter(({ target }) => target === stop)).toEqual([
+    { options: { preventScroll: true }, target: stop },
+  ]);
+  expect(moves.scrolled).toEqual([]);
+  expect(box.scrollTop).toBe(scrollTop);
+  // A frame and two tasks on, the focus is still there, and no control of the column head took
+  // it on the way.
+  await afterFrameAndTasks();
+  expect(document.activeElement).toBe(stop);
+  const handedOn = landed.slice(landed.indexOf(trigger) + 1);
+  expect(handedOn.filter((element) => element.closest("thead") !== null)).toEqual([]);
+});
 
 /** The dry run of a merge's close of its source CORE-1. */
 const sourceDoneDryRun = { dry_run: true, status: "done" };
@@ -7329,7 +7642,14 @@ describe("selection bar line pointer focus and List keymap", () => {
     table([issue("CORE-1"), issue("CORE-2"), issue("CORE-3")]);
     let helpOpened = 0;
     const unregisterHelp = appKeymap.register("global", [
-      { id: "help", keys: "?", label: "Keyboard shortcuts", run: () => (helpOpened += 1) },
+      {
+        // It only counts its presses, so it moves no one's focus.
+        effect: "moves nothing",
+        id: "help",
+        keys: "?",
+        label: "Keyboard shortcuts",
+        run: () => (helpOpened += 1),
+      },
     ]);
     try {
       const secondMark = await screen.findByRole("checkbox", { name: "Select CORE-2" });

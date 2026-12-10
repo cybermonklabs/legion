@@ -38,8 +38,8 @@ func failedChecker(t *testing.T, handler intake.Handler) (*harness, claim.Token)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", worker); recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("spawn of a checker whose every launch the runtime refused = %d, want 500; body %s", recorder.Code, recorder.Body)
 	}
-	workingIssue(t, h, phase.Step)
 	seedCheckerStep(t, h, "LEGION-209")
+	workingIssue(t, h, phase.Step)
 	token, err := claim.NewToken(testProject, worker.Issue, worker.Role)
 	if err != nil {
 		t.Fatal(err)
@@ -83,8 +83,8 @@ func TestAFreshSessionOfADeploymentRolesClaimRestartsItsStep(t *testing.T) {
 	}).Handler
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", "checker")
 	h.ready(token, "ses_checker", 1)
-	workingIssue(t, h, phase.Step)
 	seedCheckerStep(t, h, "LEGION-209")
+	workingIssue(t, h, phase.Step)
 	// The issue holds its admission slot, so the step's start is claimable at once and the answer
 	// names no wait for one (claimstart's restartWorkedPhase).
 	slotOf(t, h, "LEGION-209")
@@ -112,11 +112,10 @@ func TestAFreshSessionOfADeploymentRolesClaimRestartsItsStep(t *testing.T) {
 	}
 }
 
-// The roles a claim can be on are Legion's six, each role the deployment defines and each role the
-// plan of an issue defines: the controller's fresh_session and compact say so when they refuse the
-// role controller.
+// The roles a claim can be on are Legion's six and each role the deployment defines: the
+// controller's fresh_session and compact say so when they refuse the role controller.
 func TestTheRoleListNamesARoleOfTheDeployment(t *testing.T) {
-	const roles = "role must be one of architect, planner, implementer, tester, reviewer, merger, acceptance, or a role of this deployment or of an issue's plan; the project's controller is none of them, "
+	const roles = "role must be one of architect, planner, implementer, tester, reviewer, merger, acceptance, or a role of this deployment; the project's controller is none of them, "
 	for _, tc := range []struct {
 		route, ending string
 		harness       func(t *testing.T) *harness

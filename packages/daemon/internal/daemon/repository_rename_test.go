@@ -114,7 +114,7 @@ func TestHeardRepositoriesKeepGitHubsSpellingOverThePairs(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			for index, repo := range tc.recorded {
 				if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch, github_repo)
-					values ($1, $1, 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1, $2, 'main', $2)`, fmt.Sprintf("LEGION-%d", index+1), repo); err != nil {
+					values ($1, $1, 'LEGION', 'root', 'admitted', 1, 'in_progress', 'A', 1, $2, 'main', $2)`, fmt.Sprintf("LEGION-%d", index+1), repo); err != nil {
 					t.Fatal(err)
 				}
 			}

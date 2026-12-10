@@ -14,8 +14,12 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -34,7 +38,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // restrictedGuest is on PRIV's list from outside the sign-in domain, so Dispatch calls them a
@@ -50,6 +56,7 @@ const restrictedGuest = "guest@outside.example"
 // 503 MEMBER_KIND_UNCHECKABLE with nothing written. The control: once Dispatch calls carol a full
 // member, her grant list holds the first grant, and she dismisses the request and ends that grant.
 func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
+	t.Parallel()
 	ts, access := hiddenServer(t, sharedKeyJudged(t))
 	// The judge's grant asks Dispatch afresh whether a reader naming no person sees PRIV, which
 	// only a public PRIV allows (requests.Machine.ApplyJudgeDecision).
@@ -162,6 +169,7 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 // MEMBER_KIND_UNCHECKABLE, each deciding nothing; for bob, a full member, the control, it is 200
 // denied.
 func TestARestrictedMemberDeniesNoServicesLoginOnTheRoute(t *testing.T) {
+	t.Parallel()
 	access := &projectaccesstest.Swappable{}
 	stand := projectaccesstest.NewServer(t, nil, map[string]string{
 		restrictedGuest:   projectaccess.MemberRestricted,
@@ -253,6 +261,7 @@ func restrictedStand(t *testing.T) (*testServer, *projectaccesstest.Swappable, *
 // them neither record, and their dismissal of the expired one is 403 NOT_APPROVER, saying why,
 // dismissing nothing. The control: bob, a full member, lists both and dismisses the expired one.
 func TestAServicesLegacyLoginIsOnNoRestrictedMembersList(t *testing.T) {
+	t.Parallel()
 	ts, _, _ := restrictedStand(t)
 	pending := ts.insertLegacyServiceLogin(t, "WXYZ-ABCD", time.Now().Add(15*time.Minute))
 	expired := ts.insertLegacyServiceLogin(t, "QRST-UVWX", time.Now().Add(-time.Hour))
@@ -334,6 +343,7 @@ func (ts *testServer) machineLoginLive(t *testing.T, id string) bool {
 // revoke of the daemon's login answers 404 NOT_FOUND and ends nothing. The control: bob, a full
 // member, lists both service logins and ends the daemon's.
 func TestARestrictedMemberListsAndEndsNoServicesMachineLogin(t *testing.T) {
+	t.Parallel()
 	ts, access, stand := restrictedStand(t)
 	tokenLogin, _ := ts.mintServiceLauncherCredential(t)
 	legacyLogin, _ := ts.mintOutstandingServiceCredential(t, testApprover)
@@ -386,6 +396,7 @@ func TestARestrictedMemberListsAndEndsNoServicesMachineLogin(t *testing.T) {
 // (api.MachineLoginsOwnOnlyMessage) once, since it writes it at most once per person per minute.
 // The control: once Dispatch answers him a full member, his list holds the daemon's login again.
 func TestAFullMemberEndsTheirOwnMachineLoginWhileTheirKindCannotBeRead(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const bob = "bob@example.com"
 	ts, access, stand := restrictedStand(t)
 	tokenLogin, _ := ts.mintServiceLauncherCredential(t)
@@ -446,6 +457,7 @@ func TestAFullMemberEndsTheirOwnMachineLoginWhileTheirKindCannotBeRead(t *testin
 // call: Dispatch's page reads the list each time it opens. While Dispatch is down, bob lists his
 // machine logins three times and carol once: one line names bob and one names carol.
 func TestTheOwnLoginsLineIsWrittenOncePerPersonPerMinute(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const bob = "bob@example.com"
 	ts, access, _ := restrictedStand(t)
 	down := projectaccesstest.NewServer(t, nil, nil)
@@ -484,6 +496,7 @@ func TestTheOwnLoginsLineIsWrittenOncePerPersonPerMinute(t *testing.T) {
 // line, and is counted cancelled (answer.Recorder.NoteCallerEnded), as every route counts a caller
 // that hung up.
 func TestARevokeWhoseCallerHungUpWritesNothingAndNoErrorLine(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	ts := newTestServer(t)
 	box, boxKey := ts.newSessionEnrollment(t, "hang-up-box-"+t.Name(), "operator@example.com")
 	grant := ts.approveAs(t, ts.requestAs(t, boxKey, box, "DEEL_API_KEY"), testApprover)
@@ -552,6 +565,7 @@ func (h hangsUpAfterKinds) MemberKind(ctx context.Context, person string) (strin
 // ERROR line and is counted cancelled (answer.Recorder.NoteCallerEnded), as a hang-up during the
 // read is; it ends nothing, since its transaction never began.
 func TestARevokeWhoseCallerHungUpAfterTheMemberKindReadWritesNoErrorLine(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	ts := newTestServer(t)
 	box, boxKey := ts.newSessionEnrollment(t, "hang-up-after-box-"+t.Name(), "operator@example.com")
 	grant := ts.approveAs(t, ts.requestAs(t, boxKey, box, "DEEL_API_KEY"), testApprover)
@@ -588,17 +602,27 @@ func TestARevokeWhoseCallerHungUpAfterTheMemberKindReadWritesNoErrorLine(t *test
 	}
 }
 
+type stalledKindRead struct {
+	now       time.Time
+	armed     []time.Time
+	ctx       context.Context
+	unbounded bool
+}
+
 // stalledKinds is a projectaccess.Access whose member-kind reads, once stall is set, Dispatch never
-// answers: each waits until its caller's context ends, and records how long that context had left.
-// A read whose context has no deadline would wait as long as its caller, so it is answered at once
-// with an error and counted as unbounded, which the row reads as the fault. Until stall is set,
-// and for every other question, it answers as answers does.
+// answers: each captures the server fake clock's present and armed deadlines before signalling
+// entered, then waits until its caller's context ends. A read not bounded at exactly
+// projectaccess.RelayedReadBound on fake is recorded as unbounded and answered at once with an
+// error so the row fails immediately rather than waiting forever. Until stall is set, and for every
+// other question, it answers as answers does.
 type stalledKinds struct {
 	answers   projectaccess.Access
+	fake      *clocktest.Fake
 	stall     atomic.Bool
+	entered   chan stalledKindRead
 	mu        sync.Mutex
 	unbounded int
-	bounds    []time.Duration
+	reads     int
 }
 
 func (s *stalledKinds) Access(ctx context.Context, project, person string) (projectaccess.Answer, error) {
@@ -613,17 +637,141 @@ func (s *stalledKinds) MemberKind(ctx context.Context, person string) (string, e
 	if !s.stall.Load() {
 		return s.answers.MemberKind(ctx, person)
 	}
-	deadline, bounded := ctx.Deadline()
+	now := s.fake.Now()
+	armed := s.fake.Armed()
+	wantDeadline := now.Add(projectaccess.RelayedReadBound)
+	bounded := len(armed) == 1 && armed[0].Equal(wantDeadline)
 	s.mu.Lock()
+	s.reads++
 	if !bounded {
 		s.unbounded++
 		s.mu.Unlock()
-		return "", errors.New("stalledKinds: a member-kind read with no deadline")
+		s.entered <- stalledKindRead{now: now, armed: armed, ctx: ctx, unbounded: true}
+		return "", errors.New("stalledKinds: member-kind read not bounded at RelayedReadBound on server clock")
 	}
-	s.bounds = append(s.bounds, time.Until(deadline))
 	s.mu.Unlock()
+	s.entered <- stalledKindRead{now: now, armed: armed, ctx: ctx}
 	<-ctx.Done()
 	return "", ctx.Err()
+}
+
+type uiAnswer struct {
+	status int
+	body   []byte
+	err    error
+}
+
+// callUI issues method path as the listed UI caller on ctx without touching testing.T, so a test
+// may call it from a goroutine of its own.
+func (ts *testServer) callUI(ctx context.Context, method, path string, body any) uiAnswer {
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return uiAnswer{err: fmt.Errorf("marshal request body: %w", err)}
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, ts.URL+path, reader)
+	if err != nil {
+		return uiAnswer{err: fmt.Errorf("build request: %w", err)}
+	}
+	request.Header.Set("Authorization", "Bearer "+ts.uiToken)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return uiAnswer{err: err}
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return uiAnswer{err: fmt.Errorf("read response body: %w", err)}
+	}
+	return uiAnswer{status: resp.StatusCode, body: respBody}
+}
+
+func driveStalledMachineLogin(t *testing.T, ts *testServer, fake *clocktest.Fake, stalled *stalledKinds, what, method, path string, body any) uiAnswer {
+	t.Helper()
+	reqCtx, cancelReq := context.WithCancel(testwait.Context(t))
+	defer cancelReq()
+	answered := make(chan uiAnswer, 1)
+	go func() {
+		answered <- ts.callUI(reqCtx, method, path, body)
+	}()
+
+	var capture stalledKindRead
+	select {
+	case capture = <-stalled.entered:
+	case res := <-answered:
+		select {
+		case capture = <-stalled.entered:
+		default:
+			t.Fatalf("%s answered before reaching the member-kind read: status=%d body=%s err=%v", what, res.status, res.body, res.err)
+		}
+	case <-reqCtx.Done():
+		t.Fatalf("%s neither reached the member-kind read nor answered: %v", what, reqCtx.Err())
+	}
+
+	wantDeadline := capture.now.Add(projectaccess.RelayedReadBound)
+	if capture.unbounded {
+		t.Fatalf("%s armed %v on the server clock at the member-kind read; want one bound at %s (RelayedReadBound=%s from %s)",
+			what, capture.armed, wantDeadline.Format(time.RFC3339Nano), projectaccess.RelayedReadBound, capture.now.Format(time.RFC3339Nano))
+	}
+	if err := capture.ctx.Err(); err != nil {
+		t.Fatalf("%s member-kind context already ended before advancing the server clock: %v", what, err)
+	}
+	select {
+	case res := <-answered:
+		t.Fatalf("%s answered before advancing the server clock: status=%d body=%s err=%v", what, res.status, res.body, res.err)
+	default:
+	}
+
+	fake.Advance(projectaccess.RelayedReadBound)
+	if err := capture.ctx.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("%s member-kind context err right after advancing the server clock by %s = %v; want %v",
+			what, projectaccess.RelayedReadBound, err, context.DeadlineExceeded)
+	}
+
+	res := testwait.Receive(t, what+" to answer after RelayedReadBound passed", answered)
+	if res.err != nil {
+		t.Fatalf("%s: %v", what, res.err)
+	}
+	return res
+}
+
+// recordingKinds is a projectaccess.Access that records the deadline left on the context handed to
+// MemberKind before answering at once, for testing the default (real) clock without waiting out
+// projectaccess.RelayedReadBound.
+type recordingKinds struct {
+	answers     projectaccess.Access
+	mu          sync.Mutex
+	calls       int
+	hasDeadline bool
+	left        time.Duration
+}
+
+func (r *recordingKinds) Access(ctx context.Context, project, person string) (projectaccess.Answer, error) {
+	return r.answers.Access(ctx, project, person)
+}
+
+func (r *recordingKinds) States(ctx context.Context, projects []string) (map[string]projectaccess.Answer, error) {
+	return r.answers.States(ctx, projects)
+}
+
+func (r *recordingKinds) MemberKind(ctx context.Context, person string) (string, error) {
+	deadline, hasDeadline := ctx.Deadline()
+	var left time.Duration
+	if hasDeadline {
+		left = time.Until(deadline)
+	}
+	r.mu.Lock()
+	r.calls++
+	r.hasDeadline = hasDeadline
+	r.left = left
+	r.mu.Unlock()
+	return r.answers.MemberKind(ctx, person)
 }
 
 // TestTheMachineLoginRoutesReadTheMemberKindWithinTheRelaysWait: Dispatch waits 5 seconds for the
@@ -633,30 +781,75 @@ func (s *stalledKinds) MemberKind(ctx context.Context, person string) (string, e
 // Dispatch did not answer: bob, a full member, is listed his own login and not the Legion daemon's,
 // and ends his own login.
 func TestTheMachineLoginRoutesReadTheMemberKindWithinTheRelaysWait(t *testing.T) {
+	t.Parallel()
 	const bob = "bob@example.com"
 	const dispatchRelayWait = 5 * time.Second
 	stand := projectaccesstest.NewServer(t, nil, map[string]string{bob: projectaccess.MemberFull})
-	stalled := &stalledKinds{answers: projectaccess.New(stand.URL, stand.Account, nil)}
-	ts := newTestServerWith(t, func(d *api.Deps) { d.Enroll.Projects = stalled })
+	fake := clocktest.New(time.Now())
+	stalled := &stalledKinds{
+		answers: projectaccess.New(stand.URL, stand.Account, nil),
+		fake:    fake,
+		entered: make(chan stalledKindRead, 2),
+	}
+	ts := newTestServerOf(t, "", fake, func(d *api.Deps) { d.Enroll.Projects = stalled })
 	tokenLogin, _ := ts.mintServiceLauncherCredential(t)
 	own, _ := ts.mintLauncherCredential(t, bob, "bob-laptop")
 	stalled.stall.Store(true)
 
-	if got := ts.machineLoginIDs(t, bob); !slices.Contains(got, own) || slices.Contains(got, tokenLogin) {
-		t.Fatalf("GET /v1/launcher-credentials?approver=%s while Dispatch does not answer = %v; want his own login %s and not the daemon's %s", bob, got, own, tokenLogin)
+	listPath := "/v1/launcher-credentials?approver=" + url.QueryEscape(bob)
+	listRes := driveStalledMachineLogin(t, ts, fake, stalled, "GET "+listPath, http.MethodGet, listPath, nil)
+	if listRes.status != http.StatusOK {
+		t.Fatalf("GET %s while Dispatch does not answer = %d %s; want 200", listPath, listRes.status, listRes.body)
 	}
-	if got := ts.revokeMachineLoginAs(t, bob, own); got.status != http.StatusOK || ts.machineLoginLive(t, own) {
-		t.Fatalf("%s's revoke of his own machine login while Dispatch does not answer = %d %s; want 200, and it ended", bob, got.status, got.body)
+	listed := decode[struct {
+		Credentials []wireLauncherCredential `json:"credentials"`
+	}](t, listRes.body).Credentials
+	var got []string
+	for _, login := range listed {
+		got = append(got, login.CredentialID)
 	}
+	if !slices.Contains(got, own) || slices.Contains(got, tokenLogin) {
+		t.Fatalf("GET %s while Dispatch does not answer = %v; want his own login %s and not the daemon's %s", listPath, got, own, tokenLogin)
+	}
+
+	revokePath := "/v1/launcher-credentials/" + own + "/revoke-by-approver"
+	revokeRes := driveStalledMachineLogin(t, ts, fake, stalled, "POST "+revokePath, http.MethodPost, revokePath, map[string]any{"approver": bob})
+	if revokeRes.status != http.StatusOK || ts.machineLoginLive(t, own) {
+		t.Fatalf("%s's revoke of his own machine login while Dispatch does not answer = %d %s; want 200, and it ended", bob, revokeRes.status, revokeRes.body)
+	}
+
 	stalled.mu.Lock()
 	defer stalled.mu.Unlock()
-	if stalled.unbounded != 0 || len(stalled.bounds) != 2 {
-		t.Fatalf("the two routes asked %d member-kind reads with no deadline and %d with one; want two, each bounded", stalled.unbounded, len(stalled.bounds))
+	if stalled.reads != 2 || stalled.unbounded != 0 {
+		t.Fatalf("the two routes asked %d member-kind reads (%d unbounded); want 2, 0 unbounded", stalled.reads, stalled.unbounded)
 	}
-	for _, bound := range stalled.bounds {
-		if bound >= dispatchRelayWait {
-			t.Fatalf("a machine-login route read a member kind with %s to run; want less than the %s Dispatch waits for the route", bound, dispatchRelayWait)
-		}
+	if projectaccess.RelayedReadBound >= dispatchRelayWait {
+		t.Fatalf("projectaccess.RelayedReadBound = %s; want less than the %s Dispatch waits for the route", projectaccess.RelayedReadBound, dispatchRelayWait)
+	}
+}
+
+func TestTheMachineLoginRoutesBoundTheMemberKindReadOnTheDefaultClock(t *testing.T) {
+	t.Parallel()
+	const bob = "bob@example.com"
+	stand := projectaccesstest.NewServer(t, nil, map[string]string{bob: projectaccess.MemberFull})
+	recorded := &recordingKinds{answers: projectaccess.New(stand.URL, stand.Account, nil)}
+	ts := newTestServerWith(t, func(d *api.Deps) { d.Enroll.Projects = recorded })
+
+	status, body := ts.ui(t, http.MethodGet, "/v1/launcher-credentials?approver="+url.QueryEscape(bob), nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /v1/launcher-credentials?approver=%s = %d %s; want 200", bob, status, body)
+	}
+	recorded.mu.Lock()
+	calls, hasDeadline, left := recorded.calls, recorded.hasDeadline, recorded.left
+	recorded.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("MemberKind called %d time(s); want 1", calls)
+	}
+	if !hasDeadline {
+		t.Fatalf("MemberKind context had no deadline on the default clock; want one within %s", projectaccess.RelayedReadBound)
+	}
+	if left <= 0 || left > projectaccess.RelayedReadBound {
+		t.Fatalf("MemberKind context deadline left = %s; want > 0 and <= %s", left, projectaccess.RelayedReadBound)
 	}
 }
 
@@ -665,6 +858,7 @@ func TestTheMachineLoginRoutesReadTheMemberKindWithinTheRelaysWait(t *testing.T)
 // grants. A person Dispatch calls a restricted member sees nothing beyond their own projects, so
 // GET /v1/grants does not list it to them; bob, a full member, the control, sees it.
 func TestAServicePodsGrantIsOnNoRestrictedMembersList(t *testing.T) {
+	t.Parallel()
 	ts, _, _ := restrictedStand(t)
 	credentialID, launcherKey := ts.mintOutstandingServiceCredential(t, testApprover)
 	podUID := uuid.NewString()

@@ -36,7 +36,8 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 	// heldSentence is the why of the root's hold that a person reads beside the board's move,
 	// naming the issue beneath it.
 	const heldSentence = "LEGION-208 waits before its retro while these issues beneath it are still in the workflow: LEGION-209. " +
-		"Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow, " +
+		"Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
+		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 	for _, tc := range []struct {
 		name string
@@ -68,14 +69,20 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 					GivenBy: mustClaimToken(t, rootKey, claim.RoleArchitect), GivenAt: now.Add(-time.Hour)}
 				task := record.PlanTask{Issue: rootKey, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.",
 					State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceRetro}}
-				steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+				steps := []record.PlanStep{
 					{Issue: rootKey, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 					{Issue: rootKey, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
-				})
+				}
+				seed := func(issue record.Issue) error {
+					_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
+					return err
+				}
+				// The root's own plan is written first, so the seed places its task in it, held at
+				// the retro for the issue beneath it.
 				for _, put := range []error{
-					records.PutIssue(ctx, tx, root),
-					records.PutIssue(ctx, tx, child),
 					records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
+					seed(root),
+					seed(child),
 				} {
 					if put != nil {
 						return put
@@ -95,8 +102,8 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 					t.Fatalf("apply %s = %+v, %v; want it taken", id, result.Refusal, err)
 				}
 			}
-			// writeRootStatuses runs each status row of the root the outbox holds, oldest first, and
-			// finishes it, as the outbox's status lane does.
+			// writeRootStatuses runs each status row of the root the outbox holds, oldest first, under
+			// a lease, and finishes it, as the outbox's status lane does.
 			writeRootStatuses := func() {
 				t.Helper()
 				var rows []record.OutboxRow
@@ -111,6 +118,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 					if row.Issue != rootKey {
 						continue
 					}
+					row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
 					if err := runner.execute(ctx, row); err != nil {
 						t.Fatalf("run the status row %d of %s: %v", row.ID, rootKey, err)
 					}

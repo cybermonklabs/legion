@@ -13,13 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A model a role names wins over an experiment, and the experiment still reaches the role: an
-// issue whose plan defines prober on model m-plan, drawn into an arm of an experiment that names
+// Both a model a role of the plan names and an experiment arm drawn for the role reach its launch:
+// an issue whose plan defines prober on model m-plan, drawn into an arm of an experiment that names
 // no roles, launches prober with the model m-plan and with the arm, whose overlay each runtime
 // names last in PI_CONFIG_FILES (runtime.SpawnSpec.Variants). The control is a prober of no model,
 // which launches on the default model (a spec's Model "", which each runtime passes as
 // `--model @default`) with the same arm.
-func TestAPlanRolesModelWinsOverAnExperimentArmThatStillReachesIt(t *testing.T) {
+func TestAPlanRolesModelAndAnExperimentArmBothReachItsLaunch(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -32,10 +32,7 @@ func TestAPlanRolesModelWinsOverAnExperimentArmThatStillReachesIt(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
-				planRole: func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
-					return record.PlanRole{Issue: issue, Role: string(role), Type: "testing", Model: tc.model, Prompt: "# Prober\n\nProbe the change."},
-						issue == "LEGION-43" && role == "prober", nil
-				},
+				planRole: planRoleOn("LEGION-43", record.PlanRole{Role: "prober", Type: "testing", Model: tc.model, Prompt: "# Prober\n\nProbe the change."}),
 				variants: func(_ context.Context, _, issue string, role claim.Role) (experiment.Arms, error) {
 					if issue != "LEGION-43" || role != "prober" {
 						t.Errorf("the arms were read for %s on %s, want the prober on LEGION-43", role, issue)

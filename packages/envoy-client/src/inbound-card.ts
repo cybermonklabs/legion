@@ -27,12 +27,14 @@ export interface InboundCard {
   /** The card's `body_note`: that the event carried its body in part, or not at all. */
   readonly bodyNote: string | undefined;
   /** An Envoy message's `message` where its sender sent an object, as the card lays it out: the
-   *  payload of a structured message, such as a Legion notice (its kind, and for an `owner-step`
-   *  the run it tells, `ownerStep`). Undefined on a card whose message is text or absent, and on a
-   *  Dispatch event. */
+   *  payload of a structured message, such as a Legion notice. Undefined on a card whose message
+   *  is text or absent, and on a Dispatch event. Any session can send an object, so a host reads
+   *  it as the daemon's notice only after it checks `from`. */
   readonly structured?: Readonly<Record<string, unknown>> | undefined;
-  /** The card's `summary`: the line its sender gave beside a structured message (a Legion notice's
-   *  `<kind> on <issue>`), or undefined where the card writes none. */
+  /** The card's `summary`, which `renderInbound` writes on every card that is not a Dispatch
+   *  event: the sender's `payload_summary` (a Legion notice's `<kind> on <issue>`), or `unknown`
+   *  where the sender gave none. A text message's card carries it too, except where it is the
+   *  head of the message's own words. Undefined on a Dispatch event and on such a text card. */
   readonly summary?: string | undefined;
 }
 

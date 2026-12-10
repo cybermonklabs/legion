@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -56,8 +54,14 @@ func planRoleOf(st *store.Store) planRoleReader {
 	if st == nil {
 		return nil
 	}
+	return planRoleOnPool(st.Pool())
+}
+
+// planRoleOnPool reads through the caller's pool, in a read-only transaction of its own.
+// The outbox uses its pool rather than opening a second store connection.
+func planRoleOnPool(pool *store.Pool) planRoleReader {
 	return func(ctx context.Context, issue string, role claim.Role) (defined record.PlanRole, found bool, err error) {
-		err = store.TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		err = store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			defined, found, err = planRoleIn(tx)(ctx, issue, role)
 			return err
@@ -69,25 +73,26 @@ func planRoleOf(st *store.Store) planRoleReader {
 // claimRole is what a claim's role is on its issue, resolved once (resolveClaimRole) for
 // everything a launch derives from it: its type, its model and its harness (def), whose
 // definition the name takes (source: Legion's, the issue's plan's or the deployment's, by
-// stepplan.SourceOf), its prompt (the plan's text, or the deployment's prompt file), and the App it
-// acts as (appauth.AppRoleFor). A role nobody defines resolves with source SourceNone and no App,
-// and its launch is refused (specs.rolePromptPaths).
+// stepplan.SourceOf), the plan's prompt for a role of the plan (a role of the deployment runs the
+// daemon's copy of its prompt file, config.RolePromptCopy), and the App it acts as
+// (appauth.AppRoleFor). A role nobody defines resolves with source SourceNone and no App, and its
+// launch is refused (specs.rolePromptPaths).
 type claimRole struct {
-	def        stepplan.RoleDef
-	source     stepplan.Source
-	prompt     string
-	promptFile string
-	app        appauth.AppRole
+	def    stepplan.RoleDef
+	source stepplan.Source
+	prompt string
+	app    appauth.AppRole
 }
 
 // resolveClaimRole is the one resolution of a claim's role on its issue, which the launch, its git
-// identity, its addressing and the outbox's check of a running process all read. The plan is read
-// once, through read, and only for a role that is none of Legion's on a claim of an issue; a nil
-// read reads none. Whose definition the name takes is stepplan.RoleOf's, with the deployment's
-// role of the name from roles, built as the deployment builds it (config.Role.Def), on the harness
-// backendFor names; a role of a plan runs on Oh My Pi whatever backendFor says of its name.
-func resolveClaimRole(ctx context.Context, read planRoleReader, roles []config.Role, backendFor func(claim.Role) runtime.Backend,
-	issue string, role claim.Role) (claimRole, error) {
+// identity and its addressing read. The plan is read once, through read, and only for a role that
+// is none of Legion's on a claim of an issue; a nil read reads none. Whose definition the name
+// takes is stepplan.RoleOf's, with the deployment's role of the name from roleOf
+// (config.Config.RoleOf; nil knows none), built as the deployment builds it (config.Role.Def), on
+// the harness backendFor names; a role of a plan runs on Oh My Pi whatever backendFor says of its
+// name.
+func resolveClaimRole(ctx context.Context, read planRoleReader, roleOf func(claim.Role) (config.Role, bool),
+	backendFor func(claim.Role) runtime.Backend, issue string, role claim.Role) (claimRole, error) {
 	var planned *stepplan.PlanRole
 	row, found, err := read.of(ctx, issue, role)
 	if err != nil {
@@ -102,24 +107,18 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, roles []config.R
 		backend = backendFor(role)
 	}
 	var d stepplan.Deployment
-	var deployed config.Role
-	apps := appauth.DeploymentApps{}
-	for _, defined := range roles {
-		if defined.Name == role {
-			deployed = defined
-			d.Roles = map[string]stepplan.RoleDef{string(role): defined.Def(backend)}
-			apps = deploymentApps([]config.Role{defined})
+	var apps appauth.DeploymentApps
+	if roleOf != nil {
+		if deployed, defined := roleOf(role); defined {
+			d.Roles = map[string]stepplan.RoleDef{string(role): deployed.Def(backend)}
+			apps = deploymentApps([]config.Role{deployed})
 		}
 	}
 	resolved := claimRole{}
 	resolved.def, resolved.source = stepplan.RoleOf(string(role), planned, d)
-	switch resolved.source {
-	case stepplan.SourcePlan:
+	if resolved.source == stepplan.SourcePlan {
 		resolved.prompt = planned.Prompt
-	case stepplan.SourceDeployment:
-		resolved.promptFile = deployed.PromptFile
-	}
-	if resolved.source != stepplan.SourcePlan {
+	} else {
 		resolved.def.Backend = string(backend)
 	}
 	if resolved.source != stepplan.SourceNone {
@@ -132,23 +131,14 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, roles []config.R
 	return resolved, nil
 }
 
-// fingerprint is the definition a launch of a role of a plan runs, as the supervisor keeps it
-// (runtime.SpawnSpec.RoleDefinition): a hash of the role's type, its model and its prompt, which
-// any change of the role block changes; "" for a role no plan defines.
-func (r claimRole) fingerprint() string {
-	if r.source != stepplan.SourcePlan {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(string(r.def.Type) + "\x00" + r.def.Model + "\x00" + r.prompt))
-	return hex.EncodeToString(sum[:])
-}
-
-// roleApps is the one value every reader of a claim's App holds (appauth.RoleApps): deployed, the
-// App of each role the deployment defines (deploymentApps), and read, the daemon's one reader of a
-// role of a plan, read for the role's type (planRoleReader.of, so a nil read reads none), so a role
-// of an issue's plan acts as the App of its type. The boot builds it once, over the store it opened
-// (run), and hands it to the workflow (openWorkflow), whose identities read it, and to the runtime
-// it builds (runtimeFactory), whose gh credential and each walk's memo of bundles read it.
+// roleApps is what every reader of a claim's App asks (appauth.RoleApps): deployed, the App of each
+// role the deployment defines (deploymentApps), and read, the reader of a role of a plan, read for
+// the role's type (planRoleReader.of, so a nil read reads none), so a role of an issue's plan acts
+// as the App of its type. The boot builds it once, over the store it opened (run's claimApps), and
+// hands it to the workflow (workflowRuntime.roleApps, set once openWorkflow returns), whose
+// identities read it, and to the runtime it builds (openSupervision), whose gh credential and each
+// walk's memo of bundles read it; a launch builds it from the same parts for its role identities
+// (specs.roleIdentities).
 func roleApps(deployed appauth.DeploymentApps, read planRoleReader) appauth.RoleApps {
 	return appauth.RoleApps{Deployed: deployed, Plan: func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
 		defined, found, err := read.of(ctx, issue, role)

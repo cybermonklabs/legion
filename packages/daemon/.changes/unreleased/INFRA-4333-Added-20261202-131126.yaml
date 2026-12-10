@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A task whose remaining step names a role neither its plan nor the deployment defines is stopped.
+  This check runs when it would move onto the step, at boot, and when its issue returns to todo.
+  The stop names the missing role and step, so no step waits for a role nothing can start.
+  Boot passes over a task waiting on a person or its children, since no stop can stand there.
+  Such a task stops when it moves onto the lost step, including a return from `awaiting_children`.
+  The workflow resolves a step's role in the plan first, then the deployment.
+time: 2026-12-02T13:11:26Z
+custom:
+    Issue: INFRA-4333

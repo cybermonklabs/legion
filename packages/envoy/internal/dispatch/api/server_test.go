@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,7 +27,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
-	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -35,14 +36,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -69,16 +73,19 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const apiTestParallelism = 8
 
-// TestMain runs the package's tests through the Dispatch harness's Main, which drops their
-// databases and their templates, inside the broker harness's Run, which then drops the database
-// brokerstoretest.URL made the contract rows' broker schemas in. Both waits end at the bound
-// testdb.TeardownDeadline gives the test binary, and the broker's, which begins where the Dispatch
-// harness's may have reached that bound, still waits testdb's floor for its own drop.
+// TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
+// the Dispatch harness's Main, which waits for their databases to drop and drops the templates the
+// binary made for itself (Open's, the server's, stays on the server). The contract rows' broker
+// databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so no
+// broker harness wraps the run. Once the tests end it removes the counted test binary that the
+// walks of the list of terms share (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(brokerstoretest.Run(func() int { return storetest.Main(m) }))
+	code := storetest.Main(m)
+	removeCountedWalkBuild()
+	os.Exit(code)
 }
 
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
@@ -145,6 +152,12 @@ type testServerOptions struct {
 	// A test that seeds a pair by SQL reads them from its store after the seed (readRenames) and
 	// passes that store too. The zero value holds no pairs.
 	renames refs.Renames
+	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
+	// nil is the window off, as every test but the merge window's runs.
+	mergeWindowRepos []string
+	// mergeWindowQueueCaps is each of those repositories' queue cap
+	// (DepsInput.MergeWindowQueueCaps); nil gives none a cap.
+	mergeWindowQueueCaps mergewindow.QueueCaps
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
@@ -153,8 +166,23 @@ type testServerOptions struct {
 	// settle is the document closer delay. The default keeps settlement-dependent
 	// tests fast; a test that holds an issue row lock across the seeded spec's
 	// settlement passes a delay that cannot fire before it finishes, because that
-	// settlement locks the same row and would otherwise queue behind the test.
+	// settlement locks the same row and would otherwise queue behind the test. It
+	// stays zero where documentClock is set, whose service runs docs.DefaultSettle
+	// (newRegisteredTestServer refuses the two together).
 	settle time.Duration
+	// deferBlockIndexBlocks is the docs.Deps.DeferBlockIndexBlocks the server's document service is
+	// built with; zero is production's.
+	deferBlockIndexBlocks int
+	// documentClock is the document service's clock (docs.Deps.Clock), which each room's settlement
+	// timer runs on beside the service's other bounds and waits (a mark's wait, MarkWait, a room
+	// query's wait, the compaction queue's checks, an issue close's settlement budget and
+	// Shutdown's drain budget); nil is the real clock. Where it is set the service runs production's
+	// settle delay (Deps.Settle stays zero, docs.DefaultSettle): a test that drives a settlement
+	// moves the fake to the timer's deadline (awaitSettledOn, runCreatedSpecSettlement), and a test
+	// that needs no settlement passes a fake it never moves (clocktest.Held()), so no settlement
+	// runs during the test. Set, it is also the moment the reference excerpt reconciliation stamps
+	// and judges its retries at.
+	documentClock clock.Clock
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
 	oidc ServiceTokenVerifier
@@ -186,6 +214,10 @@ type testServerOptions struct {
 	// (connectBrowserPeer) can open a document's socket as alice, as a person's editor does; false
 	// is every test that edits no document through its socket.
 	documentSocket bool
+	// documentLogger is where the document service writes its lines (docs.Deps.Logger): nil is the
+	// default logger, and a test that reads the service's lines passes one of its own, so it runs
+	// beside the others.
+	documentLogger *slog.Logger
 	// agentStream is the live agent conversation relay; nil is the deployment with no NATS,
 	// where an agent view is refused STREAM_UNAVAILABLE.
 	agentStream agentstream.Source
@@ -196,9 +228,6 @@ type testServerOptions struct {
 	// queues none.
 	agentPublisher   AgentPublisher
 	noAgentPublisher bool
-	// agentWatchInterval replaces how often an agent view re-arms its session (ten seconds), so a
-	// test of the re-arm need not wait one out.
-	agentWatchInterval time.Duration
 	// embedder wires meaning search (LEGION-549); nil (every test but the meaning search tests'
 	// own) is the deployment with no embedder configured, where search answers keyword-only.
 	embedder embed.Embedder
@@ -216,7 +245,10 @@ type testServerOptions struct {
 	// can cancel itself. It must end by the test's end, so derive it from t.Context().
 	lifetime context.Context
 	// clock is the server's Deps.Clock, which its timers and the listener client's window run
-	// on: nil is clock.Real(), and a test that drives a timer passes a clocktest.Fake.
+	// on, which the deploy routes and every agent-state cutoff read their now from, and which
+	// dates a Define use and a Rewrite request's row: nil is clock.Real(), and a test that drives
+	// a timer, or sets the moment a route judges against or a row is dated at, passes a
+	// clocktest.Fake.
 	clock clock.Clock
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration
@@ -224,9 +256,6 @@ type testServerOptions struct {
 	// testTakeoverWindow. A test proving the window itself passes its own, listenerTakeoverWindow
 	// for the production twelve seconds.
 	takeoverWindow time.Duration
-	// testHookTimeout replaces the test hooks' acknowledgement timeout (Deps.TestHookTimeout);
-	// zero keeps the production ten seconds.
-	testHookTimeout time.Duration
 	// tracer is installed on every connection of the server's pool (storetest.Traced), so a test
 	// sees each statement the server runs; nil leaves the pool untraced. The xid window tests
 	// (xid_window_test.go) pass a storetest.XidTracer.
@@ -239,15 +268,41 @@ type testServerOptions struct {
 	// clock.Real(), and a test whose sockets must not end on a late pong passes clocktest.Held(), or
 	// a fake it moves to each deadline.
 	liveSocketClock clock.Clock
+	// liveSocketPingClock is the server's Deps.LiveSocketPingClock, which a live socket's pings and
+	// heartbeat frames run on: nil is clock.Real(), and a test that drives the heartbeat passes a
+	// fake it moves a heartbeat at a time.
+	liveSocketPingClock clock.Clock
+	// goingStreamPollClock is the server's Deps.GoingStreamPollClock, which an open going stream's
+	// wait between two reads of its run runs on: nil is clock.Real(), and a test that drives a
+	// stream's polls passes a fake it moves to each poll the stream has armed.
+	goingStreamPollClock clock.Clock
+	// bodyDrainClock is the server's Deps.BodyDrainClock, which a drain of a request's body reads
+	// its read deadline from: nil is clock.Real(), and a test that judges a drain's deadline passes
+	// a fake standing at the moment it judges it from.
+	bodyDrainClock clock.Clock
 	// liveKinds adds view kinds to the ones a live socket serves beside the delivery views, or
 	// replaces them, before any socket opens.
 	liveKinds map[string]liveKind
 	// dashboardEntry is the entry chunk of the dashboard build the server serves; empty is a
 	// server with no dashboard, as the Go test rigs are.
 	dashboardEntry string
+	// rewriteDefine is a person's Rewrite and Define (Deps.RewriteDefine); nil is a deployment
+	// that sets no model group for them.
+	rewriteDefine *RewriteDefine
+	// testModels are the models a request may name in its Dispatch-Test-Model header
+	// (Deps.TestModels), which a server with testHooks reads.
+	testModels map[string]reviewer.Model
 	// buildCommit is the commit the server says it was built from (Deps.BuildCommit), which its
 	// list validators name; empty is a build nothing stamped, as every `go test` binary is.
 	buildCommit string
+	// dashboardAssets is the store of the files the dashboard builds published
+	// (Deps.DashboardAssets), which GET /api/v2/source-maps/{file} reads a map from; nil is a
+	// server with none, as the Go test rigs are, which answers every map 404.
+	dashboardAssets DashboardAssets
+	// browserPeers admits a browser peer to the document service's rooms (connectBrowserPeer),
+	// which dials with the X-Dispatch-User header its Identity reads: a test that writes as a
+	// person's own editor does. Without it the service holds no identity and admits no peer.
+	browserPeers bool
 	// duplicateBound is the near-copy gate's bound (server.duplicateBound); zero keeps
 	// production's duplicateGateTimeout. A case that reads the gate's verdict passes
 	// nearCopyVerdictBound, so whether the machine met duplicateGateTimeout is not what it measures.
@@ -256,12 +311,35 @@ type testServerOptions struct {
 	// (server.inboxStatementBound); zero keeps production's inboxReadStatementTimeout. A case that
 	// holds a dismissal behind a lock of its own passes pastTheRun (seedHeldInboxRead).
 	inboxStatementBound time.Duration
+	// searchHedgeAfter is the server's Deps.SearchHedgeAfter (DISPATCH_SEARCH_HEDGE_AFTER): how
+	// long a search of the present lets its meaning statement run before it starts its keyword
+	// statement beside it. Zero is no hedge, the deployment that has not set it.
+	searchHedgeAfter time.Duration
+	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
+	// statement and keyword fallback (server.cutStatementBound); zero keeps searchStatementBound.
+	// Only a test sets it.
+	cutStatementBound time.Duration
+	// claimWalkStatement is the statement the claim's Legion-managed walk runs
+	// (server.claimWalkStatement); empty keeps production's legionManagedStatusSQL. A case that
+	// stands in for a walk Postgres refuses, or for one that hangs, passes its own.
+	claimWalkStatement string
+	// claimWalkBound is the claim's Legion-managed walk's statement_timeout
+	// (server.claimWalkBound); zero keeps production's claimWalkTimeout. A case that asserts the
+	// walk's answer passes pastTheRun (claimHandler); a case whose walk hangs passes a short bound
+	// its stand-in never finishes inside.
+	claimWalkBound time.Duration
 	// mentionLookupBound is the server's bound on each listener lookup a comment's creation
 	// makes, by the target looked up (server.mentionLookupBound); nil keeps production's
-	// mentionLookupTimeout. A case whose verdict needs a lookup the listener answers to count as
-	// answered gives that lookup a bound no run reaches, so a loaded machine cannot turn the
-	// answer into an unanswered lookup.
+	// mentionLookupTimeout. A case that counts the lookups that read the bound passes a function
+	// that notes each target and returns production's bound
+	// (TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost).
 	mentionLookupBound func(target string) time.Duration
+	// processLiveWindow is the live window the CI reconcile passes routes judge a pass's process
+	// by (server.processLiveWindow); zero keeps production's processes.LiveWindow. A case that
+	// reads a pass as running passes pastTheRun, so a heartbeat it wrote at its start still counts
+	// as live however long a loaded machine takes to reach the read; production's fifteen seconds
+	// would read a slow run's process as gone.
+	processLiveWindow time.Duration
 	// afterIssueLoad is the hold writeIssue runs once it has read the issue it writes under that
 	// issue's owner lock (server.afterIssueLoad); nil holds nothing, as every server the
 	// deployment builds does.
@@ -292,6 +370,15 @@ type testServerOptions struct {
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
+	// questionMapETagKeys overrides the derived AES-256 keys for question-map ETags. Nil uses
+	// testSigningKey.Derive(QuestionMapETagKeyInfo).
+	questionMapETagKeys [][]byte
+	// questionBlocksCache replaces the server's parsed-blocks cache for tests that isolate
+	// per-server cache counters. Nil keeps the one register gives every server,
+	// refs.DefaultQuestionBlocksCache().
+	questionBlocksCache *refs.QuestionBlocksCache
+	// questionMapHooks installs synchronization hooks inside readSourceQuestionMap for snapshot tests.
+	questionMapHooks *questionMapReadHooks
 }
 
 // testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
@@ -375,8 +462,49 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 // delivery hub and open sockets a socket test reads.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
+	return buildTestServer(t, options, t.Cleanup)
+}
+
+// newStoppableTestServer is newRegisteredTestServer for a server that has to stop before its test
+// ends: the one a filled template's Fill stands up (storetest.Filled), whose template must hold no
+// session of the server's once Fill returns, long before t's cleanups run. It runs on a lifetime
+// of its own, ended by stop, which then runs the steps newRegisteredTestServer leaves to t's
+// cleanups, in the order those run: the wait for the server's background work
+// (waitBackgroundOf), its removal from the quiet wait's registry and its document service's
+// Shutdown. stop runs them once, however often it is called. It closes no pool: the server runs on
+// options.store, whose owner closes it once stop has returned.
+func newStoppableTestServer(t testing.TB, options testServerOptions) (handler http.Handler, deps Deps, stop func()) {
+	t.Helper()
+	if options.lifetime == nil {
+		options.lifetime = t.Context()
+	}
+	lifetime, end := context.WithCancel(options.lifetime)
+	options.lifetime = lifetime
+	var steps []func()
+	handler, _, deps, _ = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
+	// A sync.Once, not sync.OnceFunc: a step that ends its test (testwait's Fatalf at the deadline)
+	// leaves through runtime.Goexit, which sync.OnceFunc turns into panic(nil).
+	var once sync.Once
+	return handler, deps, func() {
+		once.Do(func() {
+			end()
+			for _, step := range slices.Backward(steps) {
+				step()
+			}
+		})
+	}
+}
+
+// buildTestServer builds the server newRegisteredTestServer and newStoppableTestServer answer,
+// handing each step that has to run once the server is done to atEnd, in the order they register:
+// t.Cleanup for newRegisteredTestServer, which runs them last first.
+func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())) (http.Handler, *store.Store, Deps, *server) {
+	t.Helper()
+	if options.documentClock != nil && options.settle != 0 {
+		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.settle)
+	}
 	settle := options.settle
-	if settle == 0 {
+	if options.documentClock == nil && settle == 0 {
 		settle = 20 * time.Millisecond
 	}
 	lifetime := options.lifetime
@@ -401,15 +529,18 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	origins := text.ServerOrigins(testServerURL, options.servedOrigins, options.formerOrigins)
 	var socketIdentity identity.Identity
-	if options.documentSocket {
+	if options.documentSocket || options.browserPeers {
 		socketIdentity = headerIdentity(database)
 	}
 	documentService := docs.New(docs.Deps{
-		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
-		Origins: origins,
+		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
+		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 	})
-	t.Cleanup(func() {
-		if err := documentService.Shutdown(context.Background()); err != nil {
+	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
+	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
+	// (documentClock) does not move at the cleanup, so that give-up is its one bound there.
+	atEnd(func() {
+		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -429,6 +560,10 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	if options.agentSecretsURL != "" {
 		agentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
 	}
+	questionMapKeys := options.questionMapETagKeys
+	if questionMapKeys == nil {
+		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
+	}
 	deps, err := NewDeps(DepsInput{
 		Store:            database,
 		Identity:         people,
@@ -442,6 +577,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		Docs:             documentService,
 		Events:           broker,
 		Renames:          options.renames,
+		MergeWindowRepos: options.mergeWindowRepos,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
 		TestHooksEnabled: options.testHooks,
@@ -449,11 +585,10 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		EnvoyURL:         options.envoyURL,
 		EnvoyTimeout:     options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
-		// one it refuses every send for a role (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
+		// one it refuses every send (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
 		// check no bearer.
 		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
-		TestHookTimeout:        options.testHookTimeout,
 		// The horizon warns of a stall at horizontest.StallWarning rather than at the production
 		// five and thirty seconds, as a cmd/dispatch test process's does, so a row's output names
 		// whoever holds the horizon while it waits; the wait itself reads no warning
@@ -470,12 +605,18 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		Answerer:               options.answerer,
 		Files:                  options.files,
 		DashboardEntry:         options.dashboardEntry,
+		RewriteDefine:          options.rewriteDefine,
+		TestModels:             options.testModels,
 		BuildCommit:            options.buildCommit,
+		QuestionMapETagKeys:    questionMapKeys,
+		DashboardAssets:        options.dashboardAssets,
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
 		LegionStatusScope:      options.legionStatusScope,
+		SearchHedgeAfter:       options.searchHedgeAfter,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,
+		MergeWindowQueueCaps:   options.mergeWindowQueueCaps,
 		Clock:                  options.clock,
 	})
 	if err != nil {
@@ -483,22 +624,33 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	deps.LiveSocketAge = options.liveSocketAge
 	deps.LiveSocketClock = options.liveSocketClock
+	deps.LiveSocketPingClock = options.liveSocketPingClock
+	deps.GoingStreamPollClock = options.goingStreamPollClock
+	deps.BodyDrainClock = options.bodyDrainClock
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
-	if options.agentWatchInterval != 0 {
-		served.agentWatchInterval = options.agentWatchInterval
-	}
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
+	served.cutStatementBound = options.cutStatementBound
+	served.claimWalkStatement = options.claimWalkStatement
+	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound
+	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
+	if options.questionBlocksCache != nil {
+		served.questionBlocksCache = options.questionBlocksCache
+	}
+	served.questionMapHooks = options.questionMapHooks
 	served.withRelatedBound(options.relatedBound)
+	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
+	// background work and its document service's; registerQuietServerUntil counts its read workers too.
+	registerQuietServerUntil(atEnd, database, served, documentService)
 	// waitBackground, as production's shutdown calls it: every keyed handler and every delivery a
 	// handler detached from its request, then the sockets, the hub, the relay and the test hooks'
 	// listener. A broadcast's deliveries and a keyed handler outlive the client that started them,
 	// so a test that did not wait for them would close its database under a worker still writing.
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	atEnd(func() { waitBackgroundOf(t, served) })
 	return mux, database, deps, served
 }
 
@@ -564,14 +716,21 @@ func awaitArmedCountAt(t *testing.T, fake *clocktest.Fake, what string, at time.
 // serves as its live list, so one literal gives both answers and the two agree the way a real
 // listener's do. Dispatch resolves a session through this route rather than through the list,
 // so a stub that served only the list would answer every lookup "no live session"; an id no row
-// names is the listener's own 404, the one absence a caller may act on.
-//
-// A row that names no state or no last_seen is filled in here as a live session seen just now,
-// which is what a real listener answers for a session that is registered and heartbeating: the
-// stubs that predate session state say nothing about either, and a row read as unresponsive
-// (or as last seen at the epoch) would have Dispatch hold claims it should hand on. A row that
-// names them keeps what it names, which is how a test stands up a stalled session.
+// names is the listener's own 404, the one absence a caller may act on. It is
+// writeSessionRecordAt at the wall clock.
 func writeSessionRecord(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string) {
+	t.Helper()
+	writeSessionRecordAt(t, w, sessionsJSON, sessionID, time.Now())
+}
+
+// writeSessionRecordAt is writeSessionRecord with a row that names no state or no last_seen
+// filled in as a live session seen at now, which is what a real listener answers for a session
+// that is registered and heartbeating: the stubs that predate session state say nothing about
+// either, and a row read as unresponsive (or as last seen at the epoch) would have Dispatch hold
+// claims it should hand on. A row that names them keeps what it names, which is how a test
+// stands up a stalled session. A stub listener of a server on a fake clock passes that clock's
+// moment as now.
+func writeSessionRecordAt(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string, now time.Time) {
 	t.Helper()
 	var rows []map[string]any
 	if err := json.Unmarshal([]byte(sessionsJSON), &rows); err != nil {
@@ -587,7 +746,7 @@ func writeSessionRecord(t *testing.T, w http.ResponseWriter, sessionsJSON, sessi
 			row["state"] = envoy.StateLive
 		}
 		if _, named := row["last_seen"]; !named {
-			row["last_seen"] = time.Now().UnixMilli()
+			row["last_seen"] = now.UnixMilli()
 		}
 		_ = json.NewEncoder(w).Encode(row)
 		return
@@ -1082,6 +1241,7 @@ func TestEventNotifyRules(t *testing.T) {
 		{name: "project creation", event: model.Event{Type: "project.created", Actor: user}, want: false},
 		{name: "repository project mapping", event: model.Event{Type: "settings.repo_project.updated", Actor: user}, want: false},
 		{name: "architecture source", event: model.Event{Type: "settings.architecture_source.updated", Actor: user}, want: false},
+		{name: "spec source", event: model.Event{Type: "settings.spec_source.updated", Actor: user}, want: false},
 		{name: "project default assignee", event: model.Event{Type: "settings.project_default_assignee.updated", Actor: user}, want: false},
 		{name: "user state", event: model.Event{Type: "user_state.updated", Actor: user}, want: false},
 		{name: "user thread state", event: model.Event{Type: "user_thread_state.updated", Actor: user}, want: false},
@@ -2258,6 +2418,7 @@ func TestIssueDocumentCreationIndexesDispatchReferences(t *testing.T) {
 // A link to a tab of an issue that is a view of the issue (the dashboard's pages file: the
 // Activity tab, `dispatch://<KEY>/activity`) is an edge to the issue, as a link to the issue is.
 func TestADocumentsLinkToATabOfAnIssueIsAnEdgeToTheIssue(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -2530,48 +2691,222 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 }
 
 // The two waits below live here, in a file every build compiles, because tests built with and
-// without -race both call them: the xid-window tests (built without -race only), and the
-// read-only results and drive tests (built with it too).
+// without -race both call them.
 
-// awaitSettledDocuments waits until no document owes a settlement and no backend has held an xid
-// for a quiet spell, so a test that needed settlement to run first measures its request alone.
+// awaitSettledDocuments waits until no document owes a settlement, nothing the servers on database
+// run past their requests is left and no other backend holds an xid (awaitQuietDatabase), so a
+// test that needed settlement to run first measures its request alone.
 func awaitSettledDocuments(t *testing.T, database *store.Store) {
 	t.Helper()
 	awaitQuietDatabase(t, database, true)
 }
 
-// awaitQuietDatabase waits until no backend has held an xid for a quiet spell and, where settled
-// asks it, no document owes a settlement either. A document of a closed issue owes its settlement
-// until the issue reopens - a closed issue settles nothing, and the reopen arms what it owes
-// (docs' settlement) - so a request made on a closed issue waits for the quiet alone. The quiet
-// spell is what the measurement needs (no background writer beside it), not a bound: the wait ends
-// only once the database has held quiet that long, and its one bound is the test binary's deadline
-// (testwait.Until), whose failure says whether the last read found the database busy.
+// awaitQuietDatabase waits until no writer runs beside a measurement on database: nothing the test
+// servers on it run past their requests is left, no other backend of it holds an xid and, where
+// settled asks it, no document owes a settlement either. A document of a closed issue owes its
+// settlement until the issue reopens - a closed issue settles nothing, and the reopen arms what it
+// owes (docs' settlement) - so a request made on a closed issue waits for the rest alone.
+//
+// It waits on that work itself, not on a spell of quiet. Each read (quietBusy) asks every server
+// registered on database (registerQuietServer), in this order: whether its boot mark is still
+// being taken; whether it counts detached work or a read worker running (backgroundWork); whether
+// its mention sender holds a send (mentionSender.idle); then, joining each, whether a refresh of a
+// project's statistics runs (termStats) and whether its document service has work
+// (docs.Service.IdleForTest). It then reads the database once: another backend's xid and, where
+// settled, a pending settlement. A read that finds work says which, and the wait reads again at
+// testwait's pace, so a writer that starts while it waits is waited for too. Its one bound is the
+// test binary's deadline (testwait.Until), whose failure names what the last read found busy. A
+// database no server is registered on fails at once, naming it: the wait would know nothing of
+// the work that runs on it.
 func awaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
 	t.Helper()
-	const quiet = 300 * time.Millisecond
-	what := "the database to fall quiet (busy at the last read)"
-	if settled {
-		what = "documents to finish settling and the database to fall quiet (busy at the last read)"
+	awaitQuiet(t, database, settled, nil)
+}
+
+// quietRead is what a read of the quiet wait tells the one hearing it (awaitQuiet): joining names a
+// writer the read is about to join, before a join that blocks for as long as that writer runs, and
+// busy is what the read found busy, told as the read ends and empty for a read that found nothing.
+type quietRead struct {
+	joining string
+	busy    string
+}
+
+// awaitQuiet is awaitQuietDatabase on any testing.TB, telling heard, when it is set, of each join
+// a read is about to block on and of each read's end: the quiet wait's state table
+// (quiet_wait_test.go) reads that the wait found its held writer busy through it.
+func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(quietRead)) {
+	t.Helper()
+	name := database.Pool.Config().ConnConfig.Database
+	if len(quietServersOn(name)) == 0 {
+		t.Fatalf("awaitQuietDatabase: no test server is registered on database %s, so nothing tells the wait what runs there past a request (newRegisteredTestServer and newRepairFixtureOn register theirs)", name)
 	}
-	var calm time.Time
-	testwait.Until(t, what, func() (bool, bool) {
-		var busy bool
-		if err := database.Pool.QueryRow(context.Background(), `
-			select ($1::boolean and exists (select 1 from doc_settlements_pending))
-			    or exists (select 1 from pg_stat_activity
-			               where datname = current_database() and backend_xid is not null and pid <> pg_backend_pid())
-		`, settled).Scan(&busy); err != nil {
-			t.Fatalf("read settlement state: %v", err)
-		}
-		switch {
-		case busy:
-			calm = time.Time{}
-		case calm.IsZero():
-			calm = time.Now()
-		case time.Since(calm) >= quiet:
-			return busy, true
-		}
-		return busy, false
+	if heard == nil {
+		heard = func(quietRead) {}
+	}
+	ctx := testwait.Context(t)
+	what := "the work the servers on database " + name + " run past their requests to end and no other backend to hold an xid (busy at the last read)"
+	if settled {
+		what = "every document to settle, " + what
+	}
+	testwait.Until(t, what, func() (string, bool) {
+		busy := quietBusy(t, ctx, database, name, settled, heard)
+		heard(quietRead{busy: busy})
+		return busy, busy == ""
 	})
+}
+
+// quietBusy is one read of the quiet wait (awaitQuietDatabase) on database, whose name is name:
+// what it found busy, the first in the wait's order, or "" when it found nothing. A join of a
+// statistics refresh that found one running reads busy too, once that refresh has ended, so the
+// next read asks every server again.
+func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name string, settled bool, heard func(quietRead)) string {
+	t.Helper()
+	servers := quietServersOn(name)
+	for index, quiet := range servers {
+		served, at := quiet.served, fmt.Sprintf("server %d", index+1)
+		if mark := served.bootMark; mark != nil {
+			select {
+			case <-mark:
+			default:
+				return at + ": its boot mark is still being taken"
+			}
+		}
+		if workRunning(&served.detached) {
+			return at + ": detached work is running"
+		}
+		if workRunning(served.readWorkers) {
+			return at + ": a read worker is running"
+		}
+		if !served.mentions.idle() {
+			return at + ": the mention sender holds a send"
+		}
+	}
+	projects := quietProjects(t, database)
+	joined := map[*docs.Service]bool{}
+	for index, quiet := range servers {
+		served, at := quiet.served, fmt.Sprintf("server %d", index+1)
+		for _, project := range projects {
+			refresh := fmt.Sprintf("%s: the refresh of project %s's statistics", at, project)
+			heard(quietRead{joining: refresh})
+			select {
+			case result := <-served.termStats.DoChan(project, func() (any, error) { return nil, nil }):
+				if result.Shared {
+					return refresh + " was running"
+				}
+			case <-ctx.Done():
+				return refresh + " is running: " + ctx.Err().Error()
+			}
+		}
+		if quiet.documents == nil || joined[quiet.documents] {
+			continue
+		}
+		joined[quiet.documents] = true
+		heard(quietRead{joining: at + ": its document service's work"})
+		if err := quiet.documents.IdleForTest(ctx); err != nil {
+			return at + ": its document service: " + err.Error()
+		}
+	}
+	var xid, owed bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select 1 from pg_stat_activity
+		               where datname = current_database() and backend_xid is not null and pid <> pg_backend_pid()),
+		       $1::boolean and exists (select 1 from doc_settlements_pending)
+	`, settled).Scan(&xid, &owed); err != nil {
+		t.Fatalf("read whether another backend holds an xid or a document owes its settlement: %v", err)
+	}
+	switch {
+	case xid:
+		return "another backend of the database holds an xid"
+	case owed:
+		return "a document owes its settlement"
+	}
+	return ""
+}
+
+// quietProjects reads every project key of database: the keys a statistics refresh runs under
+// (ensureSearchTermStats), which the quiet wait joins, read as the statistics pass reads them
+// (searchTermStatsProjects).
+func quietProjects(t testing.TB, database *store.Store) []string {
+	t.Helper()
+	projects, err := searchTermStatsProjects(context.Background(), database.Pool)
+	if err != nil {
+		t.Fatalf("read the projects whose statistics may be refreshing: %v", err)
+	}
+	return projects
+}
+
+// workRunning reports whether work counts work running now, without waiting for it; a nil counter,
+// a server's read workers where nothing counts them, counts none.
+func workRunning(work *backgroundWork) bool {
+	if work == nil {
+		return false
+	}
+	work.mu.Lock()
+	defer work.mu.Unlock()
+	return work.running > 0
+}
+
+// idle reports whether the sender holds no send: none queued, parked or in flight (held, from
+// which a send leaves only once its try has returned, claimedDuring). While it holds none its
+// claims refresh writes nothing either (refreshHeldClaims). The quiet wait reads it; production
+// never asks.
+func (m *mentionSender) idle() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.held) == 0
+}
+
+// quietServer is a server the quiet wait waits out, with the document service it serves, nil for
+// a server with none of its own.
+type quietServer struct {
+	served    *server
+	documents *docs.Service
+}
+
+// quietServers is every server an API test stood up through newRegisteredTestServer or
+// newRepairFixtureOn and whose test has not ended, and every server newStoppableTestServer stood up
+// and no stop has stopped, by the name of the database it runs on: the servers awaitQuietDatabase
+// waits out. A traced and an untraced store of one database share the name, so a wait given either
+// finds the same servers.
+var quietServers = struct {
+	sync.Mutex
+	byDatabase map[string][]*quietServer
+}{byDatabase: map[string][]*quietServer{}}
+
+// registerQuietServer records served, and documents, the document service it serves, as running
+// on database until t ends (registerQuietServerUntil).
+func registerQuietServer(t testing.TB, database *store.Store, served *server, documents *docs.Service) {
+	registerQuietServerUntil(t.Cleanup, database, served, documents)
+}
+
+// registerQuietServerUntil records served, and documents, the document service it serves, as
+// running on database until the step it hands atEnd runs. It also counts the read workers served
+// starts past their requests (readWorkers, goReadWorker), which production leaves uncounted, so the
+// wait sees them; a test that sets a counter of its own afterwards, as the drive rig does, replaces
+// this one, and the wait reads whichever the field holds when it reads.
+func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service) {
+	served.readWorkers = &backgroundWork{}
+	name := database.Pool.Config().ConnConfig.Database
+	entry := &quietServer{served: served, documents: documents}
+	quietServers.Lock()
+	quietServers.byDatabase[name] = append(quietServers.byDatabase[name], entry)
+	quietServers.Unlock()
+	atEnd(func() {
+		quietServers.Lock()
+		defer quietServers.Unlock()
+		kept := slices.DeleteFunc(quietServers.byDatabase[name], func(registered *quietServer) bool { return registered == entry })
+		if len(kept) == 0 {
+			delete(quietServers.byDatabase, name)
+			return
+		}
+		quietServers.byDatabase[name] = kept
+	})
+}
+
+// quietServersOn is a copy of the servers registered on the database named name, in the order they
+// were registered.
+func quietServersOn(name string) []*quietServer {
+	quietServers.Lock()
+	defer quietServers.Unlock()
+	return slices.Clone(quietServers.byDatabase[name])
 }

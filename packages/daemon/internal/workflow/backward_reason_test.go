@@ -40,8 +40,8 @@ func TestABackwardMoveThatKeepsItsStatusPostsItsReasonAsAMessage(t *testing.T) {
 				t.Fatalf("%s shows %q and %s %q: this case is for two phases of one status", tc.from, PhaseStatus(tc.from), tc.to, PhaseStatus(tc.to))
 			}
 			pool := migratedPool(t)
-			role := phase.RoleFor(tc.from)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: tc.from, Generation: 1, Status: PhaseStatus(tc.from), Rank: "U"})
+			role := record.TodaysRole(tc.from)
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: tc.from, Generation: 1, Status: PhaseStatus(tc.from), Rank: "U"}, tc.from)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: "claim"})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			move := intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: tc.to, Reason: "the plan names the wrong table"}
@@ -81,7 +81,7 @@ func TestABackwardMoveThatKeepsItsStatusPostsItsReasonAsAMessage(t *testing.T) {
 // architect's close is (api's closeRoot): refused at the post, the reason would reach no issue and
 // the worker would never learn why. The bound is the post's, the move's sentence under the
 // outbox's marker, so a reason of as many blocks as Dispatch takes on its own is refused for the
-// block the marker adds; a decision block is refused however short the reason is, under a code of
+// block the marker adds; an ask block is refused however short the reason is, under a code of
 // its own. Each refusal moves, counts and queues nothing.
 func TestABackwardMoveWhosePostDispatchWouldRefuseIsRefused(t *testing.T) {
 	t.Parallel()
@@ -93,13 +93,13 @@ func TestABackwardMoveWhosePostDispatchWouldRefuseIsRefused(t *testing.T) {
 		{"a reason of as many blocks as Dispatch holds a body to",
 			strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n"), "BACKWARD_REASON_TOO_LONG",
 			[]string{"the reason makes a message Dispatch refuses", "the move was not applied", "shorter reason"}},
-		{"a reason holding a decision block",
+		{"a reason holding an ask block",
 			"The plan is wrong.\n\n" + decision, "BACKWARD_REASON_DECISION_BLOCK",
-			[]string{"the reason holds a decision block", "the move was not applied"}},
+			[]string{"the reason holds an ask block", "the move was not applied"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: phase.Testing, Generation: 1, Status: PhaseStatus(phase.Testing), Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: phase.Testing, Generation: 1, Status: PhaseStatus(phase.Testing), Rank: "U"}, phase.Testing)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 			result, err := intake.ApplyFact(context.Background(), pool, "api", "backward", intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleTester, To: phase.Implementing, Reason: tc.reason}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})

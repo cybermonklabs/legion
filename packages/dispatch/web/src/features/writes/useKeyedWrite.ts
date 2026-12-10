@@ -34,7 +34,7 @@ import { plainWrite, useWrites, type WriteKind } from "./write-store";
  *  opening it. */
 export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Omit<
   UseMutationOptions<TData | null, DefaultError, TVariables, TContext>,
-  "mutationFn" | "networkMode"
+  "mutationFn" | "networkMode" | "onSuccess"
 > & {
   /** What the shell's pending-writes indicator names this write, in the reader's words. */
   readonly label: (variables: TVariables) => string;
@@ -57,6 +57,14 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
    *  rollback in its place before the hold ends. A write of queries other people write names its
    *  event, or holds nothing. */
   readonly holds?: (variables: TVariables) => ReadHold;
+  /** A press whose onSuccess refreshes its own queries even when Dispatch kept no answer. */
+  readonly refreshesUnanswered?: (variables: TVariables) => boolean;
+  readonly onSuccess?: (
+    data: TData | null,
+    variables: TVariables,
+    result: TContext,
+    context: MutationFunctionContext
+  ) => unknown;
   /** `false` for a write that goes under no key whatever its method (`WriteSpec.keyed`). */
   readonly keyed?: false;
 } & KeyedWriteMade<TData, TVariables> &
@@ -230,33 +238,6 @@ export function useRefusalOfSubject<TVariables>(
   return write.isError && !gone;
 }
 
-/** The variables of `write`'s newest press while that press is out or refused: the press the
- *  surface still shows, with its `…ing` or its refusal and Retry; `undefined` once Dispatch has
- *  decided it, or before any press. A host may draw one control for one subject after another,
- *  so what a live write asks the list around it to hold is this press's subject, never the one
- *  the control is drawn for by then (`useLiveRegistration`). */
-export function livePress<TVariables>(write: {
-  readonly isError: boolean;
-  readonly isPending: boolean;
-  readonly variables: TVariables | undefined;
-}): TVariables | undefined {
-  return write.isPending || write.isError ? write.variables : undefined;
-}
-
-/** Registers `subject` with `register` while a write of it is live: `true` once it is, and
- *  `false` once the write is decided, the subject changes, or the surface goes. `subject` is the
- *  live press's own (`livePress`), and `undefined` registers nothing. */
-export function useLiveRegistration(
-  subject: string | undefined,
-  register: (subject: string, live: boolean) => void
-): void {
-  useEffect(() => {
-    if (subject === undefined) return;
-    register(subject, true);
-    return () => register(subject, false);
-  }, [register, subject]);
-}
-
 /** The callbacks a surface hands one `mutate`, as TanStack calls them with the press the hook made
  *  of it: each is handed that press's variables, as it would be from a `useMutation` of its own. */
 function pressCallbacks<TData, TVariables, TContext>(
@@ -349,6 +330,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   onMutate,
   onSettled,
   onSuccess,
+  refreshesUnanswered,
   request,
   target,
   write,
@@ -396,6 +378,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         kind: (kind ?? plainWrite) as WriteKind<D, K>,
         label: label(variables),
         presentation: "indicator",
+        refreshesUnanswered: refreshesUnanswered?.(variables),
       } as const;
       return (
         write === undefined
@@ -470,7 +453,10 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         UseMutateFunction<TData | null, DefaultError, TVariables, TContext>
       >
     ) => {
-      const press = { key: newSendKey(), variables: variables as TVariables };
+      const press = {
+        key: newSendKey(),
+        variables: variables as TVariables,
+      };
       newestMade.current = press;
       makePress(press, pressCallbacks(callbacks));
     },
@@ -482,7 +468,10 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         UseMutateAsyncFunction<TData | null, DefaultError, TVariables, TContext>
       >
     ) => {
-      const press = { key: newSendKey(), variables: variables as TVariables };
+      const press = {
+        key: newSendKey(),
+        variables: variables as TVariables,
+      };
       newestMade.current = press;
       return makePressAsync(press, pressCallbacks(callbacks));
     },

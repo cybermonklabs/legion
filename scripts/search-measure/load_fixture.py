@@ -201,7 +201,6 @@ def pg_array(values):
 
 
 def psql(dsn, statement, tolerate=False):
-    # The statement names the failure, so a run that stops says which of these calls stopped it.
     return pg.run(dsn, "-q", "-c", statement, label=f"psql {statement!r}", limit=None,
                   tolerate=tolerate)
 
@@ -210,8 +209,6 @@ def row_counts(dsn):
     return psql(dsn, FIXTURE_COUNTS)
 
 
-# FIXTURE_COUNTS is the one statement the report's row counts come from: each searchable kind as
-# the search legs count it, beside how many of its rows have a filled `search` vector.
 FIXTURE_COUNTS = """
 select 'issue' as kind, count(*) as rows, count(search) as with_search from issues
 union all select 'document', count(*), count(search) from document_search

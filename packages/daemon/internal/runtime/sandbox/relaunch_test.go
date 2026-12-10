@@ -40,7 +40,7 @@ import (
 )
 
 // steps names each write as the relaunch sequence reads: "create sandbox", "suspend", "run",
-// "create secret", "update secret", "delete secret", and "record addresses", the slot's address
+// "create secret", "update secret", "delete secret", and "record addresses", the role's address
 // record written before its generation starts (recordAddresses).
 func steps(t *testing.T, writes []action, sandboxName string) []string {
 	t.Helper()
@@ -72,10 +72,10 @@ func expectSteps(t *testing.T, got []string, want ...string) {
 	}
 }
 
-// A first launch creates the issue Sandbox Suspended, writes the init-only and every slot's private
-// Secret — the launching claim's slot, here the tester's own, holding its launcher token and the
-// two gh files of the App of the role it launches as, hosts.yml parsing back to that token — then
-// sets it Running. The returned locator addresses only the requested process in the shared pod.
+// A first launch creates the issue Sandbox Suspended, writes the init-only and every role-private
+// Secret — each role's holding its launcher token and the two gh files of its own App's token,
+// hosts.yml parsing back to that token — then sets it Running. The returned locator addresses only
+// the requested role process in the shared pod.
 func TestSpawnCreatesTheIssueSandboxAndRoleLocator(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -982,8 +982,8 @@ func TestRelaunchKeepsADriftedPodAndReplacesASuspendedSandboxs(t *testing.T) {
 	for name, tc := range map[string]struct {
 		spec      func(*testing.T) runtime.SpawnSpec
 		session   string
-		pinned    string            // the image the restarted daemon is configured with
-		stored    func(*corev1.Pod) // what the stored pod is edited to carry before the restart
+		pinned    string
+		stored    func(*corev1.Pod)
 		plugins   *runtime.PluginInstall
 		suspended bool // the Sandbox is suspended before the start, as a stopped issue's is
 		replaced  bool
@@ -1053,7 +1053,7 @@ func suspendSandbox(t *testing.T, g *rig, r *Runtime, name string) {
 	if err != nil || s == nil {
 		t.Fatalf("read sandbox %s: %+v, %v", name, s, err)
 	}
-	if err := r.setMode(g.ctx, s, modeSuspended); err != nil {
+	if _, err := r.suspend(g.ctx, s); err != nil {
 		t.Fatalf("suspend sandbox %s: %v", name, err)
 	}
 	g.eventually("the sandbox store to see "+name+" suspended", func() bool {
@@ -1097,12 +1097,12 @@ func TestASuspendedSandboxsInstallingResumeReplacesAndInstallsNothing(t *testing
 	}
 }
 
-// Stage 4b's finished-idle-planner-death: `kill 1` in an issue pod's `roles` container ends its launcher,
-// the kubelet restarts the container under restartPolicy Always, and the new launcher connects
-// before the pod status drops the killed instance's terminated state. The replacement generation
-// is judged by its own launcher, not by that stale status: reading it as dead reported every
-// relaunch Gone the moment it started, until the claim's launch budget ran out and the resident
-// role never came back.
+// `kill 1` in an issue pod's `roles` container ends its launcher, the kubelet restarts the
+// container under restartPolicy Always, and the new launcher connects before the pod status drops
+// the killed instance's terminated state. The replacement generation is judged by its own
+// launcher, not by that stale status: reading it as dead would report every relaunch Gone the
+// moment it started, until the claim's launch budget ran out and the resident role never came
+// back.
 func TestAReplacementGenerationOutlivesTheKilledInstancesTerminatedStatus(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -1286,7 +1286,7 @@ func TestAPatchIsFencedToTheSandboxItRead(t *testing.T) {
 	if err := g.dyn.Tracker().Update(sandboxGVR, u, testNamespace); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.r.setMode(g.ctx, read, modeSuspended); err == nil {
+	if _, err := g.r.suspend(g.ctx, read); err == nil {
 		t.Fatal("a patch fenced to another uid was applied")
 	}
 	if g.sandbox(name).mode() != modeRunning {
@@ -1377,7 +1377,7 @@ func TestALaunchThatWaitsOutItsPodSaysWhatTheSandboxReports(t *testing.T) {
 	// The controller reports on the generation it observed, and a condition of an earlier one is
 	// not read as this launch's, so the rig writes it as the controller would: after the Running
 	// patch, against the generation that patch produced.
-	apply := k8stesting.ObjectReaction(g.dyn.Tracker())
+	apply := applySandboxPatches(g.dyn.Tracker())
 	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		handled, object, err := apply(a)
 		if !handled || err != nil || !modePatched(t, string(a.(k8stesting.PatchAction).GetPatch()), modeRunning) {
@@ -1403,13 +1403,13 @@ func TestALaunchThatWaitsOutItsPodSaysWhatTheSandboxReports(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { _, err := g.r.Spawn(g.ctx, workerSpec(t)); result <- err }()
 	name := SandboxName(workerToken)
-	g.eventually("the store to hold the controller's condition", func() bool {
-		u, err := g.r.storedObject(name)
-		if err != nil || u == nil {
+	g.eventually("the store to hold the Running Sandbox with Ready=False PodSchedulingBlocked", func() bool {
+		s, err := g.r.storedSandbox(name)
+		if err != nil || s == nil || s.mode() != modeRunning {
 			return false
 		}
-		conditions, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
-		return len(conditions) > 0
+		ready := s.condition(conditionReady)
+		return ready != nil && ready.Status == blocked.Status && ready.Reason == blocked.Reason
 	})
 	awaitArmedAt(t, fc, "the launch's wait for its new pod", fc.Now().Add(g.r.bootTimeout), nil)
 	fc.Advance(g.r.bootTimeout)
@@ -1515,7 +1515,7 @@ func TestAFailedStepOfAnIssuePodsProvisioningReleasesThePodsTurn(t *testing.T) {
 					}
 					return staticCredential(ctx, issue, role, repo)
 				}
-				return withOptions(func(o *Options) { o.GitHubCredential = appauth.CredentialOf(credential) }), func(*rig) runtime.SpawnSpec { return rootSpec(t) }
+				return withOptions(func(o *Options) { o.GitHubBundles = appauth.BundlesOf(credential) }), func(*rig) runtime.SpawnSpec { return rootSpec(t) }
 			},
 			want: "write its launcher secrets: write the github credential for " + string(claim.Roles[0]) + ": no installation token",
 		},
@@ -2318,6 +2318,11 @@ func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.C
 	return nil
 }
 
+// MarkDeliveryRan marks nothing: this store keeps no delivery.
+func (*supervisedSandboxStore) MarkDeliveryRan(context.Context, claim.Token, string) error {
+	return nil
+}
+
 // PutClaimStep records the step columns alone, as the store's own narrow write does; these
 // tests read none of them.
 func (s *supervisedSandboxStore) PutClaimStep(_ context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {
@@ -2344,7 +2349,7 @@ func TestALaunchWhoseRunningPatchTimesOutAfterApplyingLeavesItsSandboxSuspended(
 	t.Parallel()
 	g := newRig(t, nil)
 	g.setHold(true)
-	applyThenTimeOut := k8stesting.ObjectReaction(g.dyn.Tracker())
+	applyThenTimeOut := applySandboxPatches(g.dyn.Tracker())
 	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		patch := a.(k8stesting.PatchAction)
 		if patch.GetName() != SandboxName(workerToken) || !modePatched(t, string(patch.GetPatch()), modeRunning) {

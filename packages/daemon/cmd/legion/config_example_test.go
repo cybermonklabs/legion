@@ -1,7 +1,5 @@
 package main
 
-//ci:reads deploy/kubernetes/daemon/legion.yaml.example stageShippedExample reads it from the repository root (runtime.Caller + ../../../..)
-
 import (
 	"bytes"
 	"context"
@@ -14,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	configpkg "github.com/sjawhar/legion/daemon/internal/config"
 )
 
@@ -172,17 +171,16 @@ func TestShippedLegionYAMLExamplesExperimentsPassCheckConfig(t *testing.T) {
 	}
 }
 
-// The example's commented experiment that sets how each issue is done, uncommented alone, passes
-// the same check, and names its two arms with the group each sets: `owner`, whose issues take the
-// plan their owner gives, and `default`, whose issues run the project's default steps. It needs no
-// volume and no mount: neither arm names a file.
+// The example's planning experiment passes the check with all three groups: the owner's plan,
+// the project's default steps, and one implementation step done by the owner.
+// None of the groups needs a volume or mount.
 func TestShippedLegionYAMLExamplesPlanningExperimentPassesCheckConfig(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
 	config := checkShippedExample(t, func(example string) string {
 		example = uncommentExample(t, example,
 			"  # WIDGETS:",
 			"  #   experiments:",
-			"  #     planning: {mode: random, unit: issue, variants: [{name: owner, plan: owner}, {name: default, plan: default}]}",
+			"  #     planning: {mode: random, unit: issue, variants: [{name: owner, plan: owner}, {name: default, plan: default}, {name: alone, plan: owner-alone}]}",
 		)
 		return strings.Replace(example, "\n  WIDGETS: {}", "\n  # WIDGETS: {}", 1)
 	})
@@ -197,6 +195,7 @@ func TestShippedLegionYAMLExamplesPlanningExperimentPassesCheckConfig(t *testing
 	want := []configpkg.Variant{
 		{Name: "owner", Weight: 1, Plan: configpkg.PlanGroupOwner},
 		{Name: "default", Weight: 1, Plan: configpkg.PlanGroupDefault},
+		{Name: "alone", Weight: 1, Plan: configpkg.PlanGroupOwnerAlone},
 	}
 	if !slices.EqualFunc(declared[0].Variants, want, func(got, want configpkg.Variant) bool {
 		return got.Name == want.Name && got.Weight == want.Weight && got.Plan == want.Plan && len(got.ConfigFiles) == 0
@@ -360,13 +359,14 @@ func TestShippedLegionYAMLExampleRefusesAWorkerBackgroundAtTheSilenceBound(t *te
 // memoryGuardExampleLines are the example's commented memory_guard block, line by line, as an
 // operator turning it on uncomments it: `issue_pods` first and `controller_pod` after it, in the
 // file's order, since uncommentExample takes the first commented line that starts with each, and
-// the two blocks carry the same members at the same defaults but the wait after a kill, 5 seconds
-// for issue pods and 1 for the controller's pod.
+// the two blocks carry the same members at the same defaults but the act share, 75 for issue pods
+// and 85 for the controller's pod, and the wait after a kill, 5 seconds for issue pods and 1 for
+// the controller's pod.
 var memoryGuardExampleLines = []string{
 	"    # memory_guard:",
 	"    #   issue_pods:",
 	"    #     enabled: true",
-	"    #     act_percent: 85",
+	"    #     act_percent: 75",
 	"    #     floor_percent: 10",
 	"    #     wait_seconds: 5",
 	"    #     interval_milliseconds: 100",
@@ -381,7 +381,11 @@ var memoryGuardExampleLines = []string{
 // The example's commented memory_guard block, uncommented, passes the same check and settles on
 // the guard on for both pod kinds at the defaults the block states, which are the wire's own
 // (config.DefaultMemoryGuard): a default changed in the wire and not in the example would have the
-// example teach a number no daemon runs. The controller pod's wait_seconds is 1.
+// example teach a number no daemon runs. Issue pods act at 75% and the controller's pod at 85%, and
+// the controller pod's wait_seconds is 1. The block writes issue_pods' act share out, and a share
+// the file sets is sent to every issue pod launcher, so an issue pod launcher whose hello does not
+// say that its guard acts again after a give-up is sent 75 under the block where the defaults send
+// it 85; the block's own comment says so.
 func TestMemoryGuardTheShippedExamplesBlockPassesCheckConfig(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
 	config := checkShippedExample(t, func(example string) string {
@@ -391,10 +395,16 @@ func TestMemoryGuardTheShippedExamplesBlockPassesCheckConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := cfg.Runtime.Kubernetes.MemoryGuard, configpkg.DefaultMemoryGuard(); got != want {
-		t.Errorf("the example's memory_guard block uncommented settles on %+v, want the defaults %+v", got, want)
+	guard := cfg.Runtime.Kubernetes.MemoryGuard
+	want := configpkg.DefaultMemoryGuard()
+	want.IssuePodsActPercentSet = true
+	if guard != want {
+		t.Errorf("the example's memory_guard block uncommented settles on %+v, want the defaults with issue_pods' act share set, so it is sent to every issue pod launcher %+v", guard, want)
 	}
-	if got := cfg.Runtime.Kubernetes.MemoryGuard.ControllerPod.WaitSeconds; got != 1 {
+	if issue, controller := guard.IssuePods.ActPercent, guard.ControllerPod.ActPercent; issue != 75 || controller != 85 {
+		t.Errorf("the example's issue_pods acts at %d%% and its controller_pod at %d%%, want 75 and 85", issue, controller)
+	}
+	if got := guard.ControllerPod.WaitSeconds; got != 1 {
 		t.Errorf("the example's controller_pod waits %d seconds after a kill, want 1", got)
 	}
 }
@@ -408,18 +418,24 @@ func TestMemoryGuardTheShippedExamplesBlockPassesCheckConfig(t *testing.T) {
 func TestMemoryGuardTheShippedExampleRefusesAnActShareAboveItsRange(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
 	for _, kind := range []struct {
-		name string
-		max  int
-	}{{"issue_pods", 90}, {"controller_pod", 90}} {
+		name    string
+		shipped int
+		max     int
+	}{{"issue_pods", 75, 90}, {"controller_pod", 85, 90}} {
 		t.Run(kind.name, func(t *testing.T) {
 			config := stageShippedExample(t, func(example string) string {
 				example = uncommentExample(t, example, memoryGuardExampleLines...)
-				// The kind's own act_percent: the first after its key, since both kinds carry 85.
+				// The kind's own act_percent, the one the example ships it with: the first after
+				// its key.
 				at := strings.Index(example, "\n      "+kind.name+":")
 				if at < 0 {
 					t.Fatalf("the uncommented example has no %s block", kind.name)
 				}
-				return example[:at] + strings.Replace(example[at:], "act_percent: 85", fmt.Sprintf("act_percent: %d", kind.max+1), 1)
+				shipped := fmt.Sprintf("act_percent: %d", kind.shipped)
+				if !strings.Contains(example[at:], shipped) {
+					t.Fatalf("the uncommented example's %s block has no %q", kind.name, shipped)
+				}
+				return example[:at] + strings.Replace(example[at:], shipped, fmt.Sprintf("act_percent: %d", kind.max+1), 1)
 			})
 
 			var out, errb bytes.Buffer
@@ -550,7 +566,7 @@ func stageShippedExample(t *testing.T, edit func(string) string) string {
 	if !ok {
 		t.Fatal("locate command test source")
 	}
-	example, err := os.ReadFile(filepath.Join(filepath.Dir(source), "../../../../deploy/kubernetes/daemon/legion.yaml.example"))
+	example, err := os.ReadFile(filepath.Join(filepath.Dir(testcheckout.Runfile(source)), "../../../../deploy/kubernetes/daemon/legion.yaml.example"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -606,7 +622,7 @@ func checkShippedExample(t *testing.T, edit func(string) string) string {
 
 // A role the deployment defines in `roles` gets one line of `legion config check` after
 // the projects' lines and the models line, which lists the role's model: its type, its model, the
-// GitHub App it works as (the review App, since the file names none) and its prompt file as the
+// GitHub App it names (the review App, since the file names none) and its prompt file as the
 // loader resolved it beside the file.
 func TestCheckConfigPrintsEachRoleOfTheDeployment(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
@@ -629,9 +645,9 @@ func TestCheckConfigPrintsEachRoleOfTheDeployment(t *testing.T) {
 	}
 }
 
-// A role whose prompt file the daemon cannot read refuses its start (config.Load), so the check
-// of the file refuses it too, naming the key and the path, rather than pass a file the start then
-// refuses.
+// A role whose prompt file boot cannot read refuses boot (daemon.CheckStart's readBoot, which
+// reads it as it reads a hook's), so the check of the file refuses it too, naming the key and the
+// path, rather than pass a file the start then refuses.
 func TestCheckConfigRefusesARolesPromptFileItCannotRead(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
 	config := stageShippedExample(t, func(example string) string {
@@ -642,8 +658,40 @@ func TestCheckConfigRefusesARolesPromptFileItCannotRead(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	want := "legion config check: roles.checker.prompt_file " + prompt + " cannot be read: "
-	if code != 1 || out.String() != "" || !strings.HasPrefix(errb.String(), want) {
-		t.Fatalf("legion config check with no prompt file = %d, stdout %q, stderr %q; want 1 and a refusal starting %q", code, out.String(), errb.String(), want)
+	want := "legion config check: roles.checker.prompt_file " + prompt + " could not be read: open " + prompt + ": no such file or directory\n"
+	if code != 1 || out.String() != "" || errb.String() != want {
+		t.Fatalf("legion config check with no prompt file = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)
+	}
+}
+
+// A role's model is any string to the loader, so the check's line shows it as written only where
+// it holds no token's run, and names the key `roles.<name>.model` in its place otherwise
+// (config.Role.ModelShown), on the role's line and on the models line that lists it:
+// neither stream holds an 8-character piece of a token pasted there. The token is made up, and
+// joined so that no scanner of this file reads one.
+func TestCheckConfigNamesATokenShapedRoleModelByItsKey(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
+	pasted := "sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0"
+	config := stageShippedExample(t, func(example string) string {
+		return example + "\nroles: {checker: {type: testing, prompt_file: checker.md, model: " + pasted + "}}\n"
+	})
+	prompt := filepath.Join(filepath.Dir(config), "checker.md")
+	if err := os.WriteFile(prompt, []byte("You check the change.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errb bytes.Buffer
+	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+
+	projectLines := productionCheckTesterLine("WIDGETS") + defaultStepsTodayLine("WIDGETS")
+	roleLines := "models: roles.checker.model\nroles.checker: type testing, model roles.checker.model, App review, prompt " + prompt + "\n"
+	want := strings.Replace(shippedExampleCheckOK, projectLines+modelsNoneLine, projectLines+roleLines, 1)
+	if code != 0 || out.String() != want {
+		t.Fatalf("legion config check with a token as a role's model = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	}
+	for i := 0; i+8 <= len(pasted); i++ {
+		if strings.Contains(out.String()+errb.String(), pasted[i:i+8]) {
+			t.Fatalf("legion config check printed %q of the model pasted from a token", pasted[i:i+8])
+		}
 	}
 }

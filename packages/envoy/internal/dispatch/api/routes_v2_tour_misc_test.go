@@ -11,10 +11,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -50,6 +52,15 @@ func miscTourSteps() []tourStep {
 					Path:  map[string]string{"session_id": tourRecipient},
 					Query: url.Values{"from": {from}, "to": {to}, "max_chars": {"1000"}, "limit": {"10"}},
 					As:    alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				tour.agentStream.SetHistory(plannerSessionID, "probe", agentstream.Frame(agentHistoryEmptyPage))
+				return tourRequest{
+					Path: map[string]string{"session_id": plannerSessionID}, Query: url.Values{"before": {"probe"}}, As: alice,
 				}
 			},
 		},
@@ -96,6 +107,39 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
+			// Alice's opened hit of her own search, the first hit it answered at rank 1, once the
+			// search's record is stored.
+			Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				search, hit := tour.searchRecord(t)
+				return tourRequest{
+					Path: map[string]string{"id": search},
+					Body: map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": 1},
+					As:   alice,
+				}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.SearchRecordNotFound}},
+		},
+		{
+			// The records of the last hour, alice's search of the toured issues among them, its first
+			// hit at rank 1 and its address, owner and title: she may see it.
+			Method: http.MethodGet, Pattern: "/search-records", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.searchRecord(t)
+				from, to := window()
+				return tourRequest{Query: url.Values{"from": {from}, "to": {to}, "real_callers": {"true"}, "limit": {"10"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search-records", Name: "the newest page below a position", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.searchRecord(t)
+				before := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano) + "," + uuid.NewString()
+				from, to := window()
+				return tourRequest{Query: url.Values{"from": {from}, "to": {to}, "before": {before}, "source": {"/api/v2/search-results"}, "limit": {"2"}}, As: alice}
+			},
+		},
+		{
 			// One person's nodes: alice's comment on a toured issue is one of them.
 			Method: http.MethodGet, Pattern: "/nodes", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
@@ -113,6 +157,16 @@ func miscTourSteps() []tourStep {
 				if _, err := embedqueue.Coverage(t.Context(), tour.database, ""); errors.Is(err, embedqueue.ErrCoverageNotFilled) {
 					fillCoverageCounts(t, tour.database)
 				}
+				return tourRequest{As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/legion/admission-blocks", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.project(t)
+				nameLegionDaemon(t, tour.handler, project, "http://legion-tour.example:13370")
+				seedLegionObservation(t, tour.database, project, legion.AdmissionKey, legion.FieldAdmission, `{"cap":2}`,
+					time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC))
 				return tourRequest{As: alice}
 			},
 		},
@@ -163,6 +217,15 @@ func miscTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/dashboard-builds", Status: http.StatusOK,
 			Setup: asAlice(nil),
+		},
+		{
+			// The map the tour's asset store holds (tourSourceMap); a name no build stored is the
+			// object the path names, missing.
+			Method: http.MethodGet, Pattern: "/source-maps/{file}", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"file": tourSourceMap}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "file", Value: "index-unstored.js.map", Code: apicode.SourceMapNotFound}},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/session-groups", Status: http.StatusCreated,
@@ -238,6 +301,24 @@ func (tour *routeTour) sessionGroup(t *testing.T) string {
 	return decodeBody[delivery.SessionGroup](t, created).ID
 }
 
+// searchRecord is alice's search of a toured issue through GET /api/v2/search-results once its
+// record is stored: the record's id, which the answer carried as search_id, and the first hit the
+// search answered, the hit at rank 1.
+func (tour *routeTour) searchRecord(t *testing.T) (string, model.SearchResult) {
+	t.Helper()
+	tour.issue(t)
+	response := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/search-results?q=toured+issue", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("search the toured issues: %d %s", response.Code, response.Body.String())
+	}
+	answer := decodeBody[searchResultsV2](t, response)
+	if answer.SearchID == "" || len(answer.Items) == 0 {
+		t.Fatalf("the search of the toured issues answered search_id %q and %d hits, want an id and a hit", answer.SearchID, len(answer.Items))
+	}
+	awaitBackgroundWrites(t, tour.served)
+	return answer.SearchID, answer.Items[0]
+}
+
 // tourDeployRun is the deploy-repository run deployRun records.
 const tourDeployRun = 7
 
@@ -290,6 +371,7 @@ func searchedIssues(results []model.SearchResult) []string {
 // those two, echoing both; one of a window that ends before the issues were written answers none;
 // and one project alone answers that project's issue, as /api/v1's one-project search does.
 func TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	var keys []string
 	for _, project := range []string{"SEVA", "SEVB", "SEVC"} {
@@ -332,6 +414,7 @@ func TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames(t *testing.T) {
 // joins, answers the issues of the two projects named out of three whose vectors all stand near
 // the query.
 func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
+	t.Parallel()
 	const spec = "Body text."
 	titles := map[string]string{"MSVA": "Astrolabe calibration", "MSVB": "Sextant calibration", "MSVC": "Quadrant calibration"}
 	vectors := map[string][]float32{}
@@ -371,9 +454,12 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 // pass with no end as running only while it is the newest pass of all, inside the window or not:
 // an open pass a newer one has overtaken reads ended_without_completing in a window that ends
 // before the newer began, though its process is live and the lease is held. With neither bound it
-// reads the last 24 hours, as /api/v1 does.
+// reads the last 24 hours, as /api/v1 does. The server's live window is pastTheRun, as in
+// TestCIReconcilePassesShowsARunningPass, so the newest pass still reads running however long a
+// loaded machine takes between the heartbeat and the read.
 func TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass(t *testing.T) {
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{processLiveWindow: pastTheRun})
 	instance := seedServerProcess(t, database, 0)
 	overtaken := openCIPass(t, database, instance, 26*time.Hour)
 	newest := openCIPass(t, database, instance, time.Minute)

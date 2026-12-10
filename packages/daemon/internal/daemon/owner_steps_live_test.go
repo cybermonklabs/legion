@@ -2,9 +2,10 @@
 
 // The live proof's driver of an owner's plan: the owner of an issue writes its plan.md through the
 // real `dispatch` CLI and gives it to Legion with register_plan, and the whole daemon runs the steps
-// that plan names, in the order it names them and no other, then the retro and the merge, while an
-// issue whose owner gives no plan runs the project's default steps. scripts/e2e/owner-steps.sh
-// builds this driver with `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
+// that plan names, in the order it names them and no other, then the merge with the retro beside
+// it, while an issue whose owner gives no plan runs the project's default steps.
+// scripts/e2e/owner-steps.sh builds this driver with `-tags e2e` and owns the nats-server and the
+// PostgreSQL it runs against.
 //
 // Nothing of the plan's path is stood in for. Dispatch is the real server this checkout builds
 // (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's server. The daemon is the
@@ -57,7 +58,7 @@ type ownerStepsLive struct {
 
 // TestOwnerStepsLive drives the proof's checks against one booted daemon and one Dispatch, over
 // five issues of one project: the first walks its owner's plan `implementer reviewer`, the second
-// the default steps, the third the default steps with its plan rows deleted while its planner works,
+// the default steps, the third finishes the default walk and checks its rows before and after deletion,
 // the fourth is given a plan Legion refuses and then a plan whose rows are deleted before its
 // gate opens, and the fifth walks its owner's plan `implementer reviewer tester`.
 func TestOwnerStepsLive(t *testing.T) {
@@ -88,7 +89,12 @@ func TestOwnerStepsLive(t *testing.T) {
 	})
 	l.check("control-default-rows-deleted", func() {
 		l.on(rowsDeleted)
-		l.walkDefaultWithRowsDeleted()
+		l.walkDefault()
+		if err := l.defaultRowsHold(); err != nil {
+			l.t.Fatalf("control: the default steps' rows on %s do not hold before deletion: %v", rowsDeleted, err)
+		}
+		l.deletePlanRows()
+		l.note("deleted %s's rows from plan_steps, plan_tasks and issue_plans after its default walk and row check passed", rowsDeleted)
 		err := l.defaultRowsHold()
 		if want := rowsDeleted + "'s issue_plans rows are []"; err == nil || !strings.Contains(err.Error(), want) {
 			l.t.Fatalf("control: the check of the default steps' rows on %s, whose rows were deleted, says %v, want it to say %q", rowsDeleted, err, want)
@@ -111,7 +117,7 @@ func TestOwnerStepsLive(t *testing.T) {
 		if err := l.launchedInOrder([]claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}); err != nil {
 			l.t.Fatal(err)
 		}
-		l.note("%s walked implementing, reviewing, testing, retro and merging to done, launching its implementer, its reviewer and its tester in that order", anyOrder)
+		l.note("%s walked implementing, reviewing, testing and merging, with its retro beside the merge, and left merging on its merge for verifying or done, launching its implementer, its reviewer and its tester in that order", anyOrder)
 		l.stepsRead(anyOrder, "a", ownerStepsAnyOrder)
 	})
 }
@@ -217,8 +223,9 @@ func (l *ownerStepsLive) planRegistered(plan string, steps []string) {
 }
 
 // ownersPlanWalked is walk-implementer-reviewer: the issue's gate opens, and it walks the steps of
-// its owner's plan (steps), then its retro and its merge, to done, with no planner and no tester
-// launched at any point. The error names what does not hold.
+// its owner's plan (steps), then its merge with its retro beside it, which takes it to verifying or
+// on to done, with no planner and no tester launched at any point. The error names what does not
+// hold.
 func (l *ownerStepsLive) ownersPlanWalked(steps []string) error {
 	l.t.Helper()
 	first := l.firstStep()
@@ -232,13 +239,13 @@ func (l *ownerStepsLive) ownersPlanWalked(steps []string) error {
 			return fmt.Errorf("%s's %s was launched %v on the plan %v, want never", l.key, role, launches, steps)
 		}
 	}
-	l.note("%s walked %s, then retro and merging, to done; no planner and no tester was launched", l.key, strings.Join(steps, ", "))
+	l.note("%s walked %s, then merging with its retro beside it, and left merging on its merge; no planner and no tester was launched", l.key, strings.Join(steps, ", "))
 	return nil
 }
 
 // stepsRead runs `dispatch steps --issue <issue>` as the person and holds that it prints task's
-// steps, each step of steps at its place, then the retro and the merge, each ended passed, and no
-// other run.
+// steps, each step of steps at its place, then the merge and the retro, which its last step's pass
+// starts together, each ended passed, and no other run.
 func (l *ownerStepsLive) stepsRead(issue, task string, steps []string) {
 	t := l.t
 	t.Helper()
@@ -249,8 +256,8 @@ func (l *ownerStepsLive) stepsRead(issue, task string, steps []string) {
 		role, _, _ := strings.Cut(step, ":")
 		want = append(want, stepWant{kind: "step", step: place + 1, attempt: 1, role: role, typ: types[step], result: "passed"})
 	}
-	want = append(want, stepWant{kind: "retro", attempt: 1, role: "implementer", result: "passed"},
-		stepWant{kind: "merge", attempt: 1, role: "merger", result: "passed"})
+	want = append(want, stepWant{kind: "merge", attempt: 1, role: "merger", result: "passed"},
+		stepWant{kind: "retro", attempt: 1, role: "implementer", result: "passed"})
 	var out string
 	var err error
 	// The records ride the outbox, so `dispatch steps` holds them a moment after the walk ends.
@@ -300,38 +307,15 @@ func taskLinesHold(issue, out, task string, want []stepWant) error {
 }
 
 // walkDefault is the walk of an issue whose owner gives no plan: its gate opens, and it walks the
-// default steps, then its retro and its merge, to done.
+// default steps, then its merge with its retro beside it, which takes it to verifying or on to done.
 func (l *ownerStepsLive) walkDefault() {
 	l.t.Helper()
 	l.openGate(phase.Planning)
 	l.walkSteps(ownerStepsDefault)
-	l.note("%s, given no plan, walked planning, implementing, testing, reviewing, accepting (the architect's sign-off), retro and merging to done", l.key)
+	l.note("%s, given no plan, walked planning, implementing, testing, reviewing, accepting (the architect's sign-off) and merging, with its retro beside the merge, and left merging on its merge for verifying or done", l.key)
 }
 
-// walkDefaultWithRowsDeleted is walkDefault with the issue's plan rows deleted from the daemon's
-// store once its planner has taken its task and before it completes: the rest of the walk is
-// today's line of an issue with no plan rows.
-func (l *ownerStepsLive) walkDefaultWithRowsDeleted() {
-	l.t.Helper()
-	l.openGate(phase.Planning)
-	planner := l.worker(claim.RolePlanner)
-	planner.take()
-	l.deletePlanRows()
-	l.note("deleted %s's rows from plan_steps, plan_tasks and issue_plans while its planner works", l.key)
-	l.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
-	for place, step := range ownerStepsDefault[1:] {
-		next := phase.Retro
-		if place+2 < len(ownerStepsDefault) {
-			next = stepPhase(l.t, ownerStepsDefault[place+2])
-		}
-		l.runStep(step, answerPass, next)
-	}
-	l.retro()
-	l.merge()
-	l.note("%s walked today's line to done", l.key)
-}
-
-// defaultRowsHold says whether the walk's issue, done, holds the rows of the default steps: one
+// defaultRowsHold says whether the walk's issue, merged, holds the rows of the default steps: one
 // plan version 0 of the source default, its task default done, a plan_steps row at each place 1 to
 // 5 naming the role of that default step, and one start of each in step_starts. The error names the
 // first that does not hold.

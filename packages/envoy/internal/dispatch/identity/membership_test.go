@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -90,7 +92,7 @@ func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, cla
 		now:      time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC),
 	}
 	// rig.now is the people store's clock, which stands in for the database's: it dates each
-	// confirmation and measures its age, and Membership reads no clock of its own.
+	// confirmation and measures its age. The refresh bound does not use this clock.
 	rig.people.now = func() time.Time { return rig.now }
 	if err := rule.WriteSignIn(context.Background(), rig.people, memberEmail, subject, session.RefreshToken); err != nil {
 		t.Fatalf("record sign-in: %v", err)
@@ -155,31 +157,48 @@ func TestDomainMembershipEndsTheSessionWhenTheRefreshedAccountNoLongerQualifies(
 	})
 }
 
-// slowAnswer is how long the slow token endpoint below waits before each answer. One answer fits
-// both Dispatch's refresh bound (refreshTimeout) and the bound oidc gives one request
-// (oidc.TokenTimeout); two answers do not fit refreshTimeout. oidc.TokenTimeout less slowAnswer
-// is the row's margin under load.
+// slowAnswer is how long the slow token endpoint below waits on the fake clock before each answer.
+// One answer fits both the membership and token request bounds. Two answers do not fit the
+// membership bound.
 const slowAnswer = 7600 * time.Millisecond
 
-// A refresh Google refuses from a slow token endpoint still ends the sign-in when one request fits
-// the refresh's bound, in a process that restarted since the person signed in: its code flow is
-// new, so the refused refresh is that flow's first grant, and only the style the discovery
-// document names makes it one request. A client that guessed would ask by HTTP Basic and, refused,
-// again in the form, as nothing has taught it the style. The endpoint waits slowAnswer before each
-// answer, so the second answer could never come in time, and the sign-in of a person Google
-// refused would be kept. The row fails first, naming the three durations, when they no longer let
-// one answer fit both bounds and keep two from fitting refreshTimeout.
+// A refresh Google refuses from a slow token endpoint still ends the sign-in after a restart.
+// The fresh code flow must use the authentication style in discovery on its first request. A
+// guessing client asks by HTTP Basic, then retries in the form after the refusal. The test moves
+// one clock for the issuer and both bounds: one answer fits, but a retry runs out of time.
 func TestDomainMembershipEndsTheSignInASlowTokenEndpointRefusesAfterARestart(t *testing.T) {
 	if slowAnswer >= oidc.TokenTimeout || slowAnswer >= refreshTimeout || 2*slowAnswer <= refreshTimeout {
 		t.Fatalf("slowAnswer is %s, refreshTimeout %s and oidc.TokenTimeout %s: this row needs one answer under both bounds and two answers over refreshTimeout", slowAnswer, refreshTimeout, oidc.TokenTimeout)
 	}
 	rig := newDomainMembershipRig(t)
-	rig.membership.SignIn = oidc.NewCodeFlow(rig.issuer.URL(), "dispatch-client", "dispatch-secret", memberDomain)
+	start := rig.now
+	fake := clocktest.New(start)
+	rig.membership.SignIn = oidc.NewCodeFlowOn(rig.issuer.URL(), "dispatch-client", "dispatch-secret", memberDomain, fake)
+	rig.membership.Clock = fake
 	rig.issuer.RevokeGrants()
-	rig.issuer.DelayToken(slowAnswer)
+	rig.issuer.DelayTokenOn(fake, slowAnswer)
+	t.Cleanup(func() {
+		// Release any held request before the issuer closes, even if an arm never appeared.
+		fake.Advance(2 * slowAnswer)
+	})
 	rig.now = rig.now.Add(2 * time.Hour)
 	before := len(rig.issuer.TokenRequests())
-	if err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
+	result := make(chan error, 1)
+	go func() { result <- rig.membership.Confirm(t.Context(), memberEmail) }()
+	fake.AwaitArmedAt(t, "the membership refresh bound", start.Add(refreshTimeout))
+	fake.AwaitArmedAt(t, "the token request bound", start.Add(oidc.TokenTimeout))
+	fake.AwaitArmedAt(t, "the issuer's answer", start.Add(slowAnswer))
+	fake.Advance(slowAnswer)
+
+	requests := testwait.Until(t, "Confirm to return or a second token request to arrive", func() ([]string, bool) {
+		got := rig.issuer.TokenRequests()[before:]
+		return got, len(result) != 0 || len(got) > 1
+	})
+	if len(requests) > 1 {
+		// Reach the refresh bound without releasing the second answer. The retry must time out.
+		fake.Advance(refreshTimeout - slowAnswer)
+	}
+	if err := testwait.Receive(t, "Confirm's result", result); !errors.Is(err, ErrNoIdentity) {
 		t.Fatalf("Confirm: err = %v (token requests %q), want ErrNoIdentity", err, rig.issuer.TokenRequests()[before:])
 	}
 	if got := rig.issuer.TokenRequests()[before:]; !slices.Equal(got, []string{"client_secret_basic"}) {
@@ -379,7 +398,7 @@ func TestMembershipRefreshesOnceForConcurrentRequests(t *testing.T) {
 	for range 16 {
 		wg.Go(func() { errs <- rig.membership.Confirm(context.Background(), memberEmail) })
 	}
-	wg.Wait()
+	testwait.Returns(t, "all concurrent Confirm calls to return", wg.Wait)
 	close(errs)
 	for err := range errs {
 		if err != nil {

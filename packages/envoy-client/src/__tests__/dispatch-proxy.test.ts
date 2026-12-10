@@ -2403,6 +2403,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   artifactAsk: "ask",
   editAsk: "edit-ask",
   resolveAsk: "resolve-ask",
+  answerAsk: "answer",
   followAsk: "follow",
   unfollowAsk: "unfollow",
   followCommentThread: "follow",
@@ -2439,6 +2440,15 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   recordSpecCheckResult: "result",
   recordDeploy: "deploy",
   writeHandoff: "handoff-write",
+  // The reasoning nodes' writes, each sent by its own command.
+  invokeLens: "lens",
+  addLensFinding: "finding",
+  writeRisk: "risk",
+  writeConstraint: "constraint",
+  writePointer: "pointer",
+  writeNodeState: "state",
+  settleNode: "settle",
+  convertPremortem: "premortem-convert",
   createProject: "project",
   turnOnProvenSessions: "project-update",
   turnOffProvenSessions: "project-update",
@@ -2446,6 +2456,12 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   // The route, and the older route where Dispatch has no route for the newer one.
   syncArchitectureSources: "architecture-sync",
   syncArchitectureSource: "architecture-sync",
+  // `dispatch architecture-source --action add` and `--action remove`.
+  putArchitectureSource: "architecture-source",
+  deleteArchitectureSource: "architecture-source",
+  // `dispatch spec-source --action add` and `--action remove`.
+  putSpecSource: "spec-source",
+  deleteSpecSource: "spec-source",
   // The host plugins' reply to a delivery. No command calls it, but its reply to a message is the
   // request that `messageReply` sends.
   deliveryReply: "message",

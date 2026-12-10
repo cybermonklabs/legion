@@ -1,0 +1,62 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "kvwatch",
+    srcs = [
+        "copy.go",
+        "entry.go",
+        "kvwatch.go",
+        "marks.go",
+        "options.go",
+        "repair.go",
+        "scan.go",
+        "serving.go",
+        "shutdown.go",
+        "stream.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/kvwatch",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "kvwatch_test",
+    srcs = [
+        "abandoned_watch_test.go",
+        "caught_up_test.go",
+        "end_test.go",
+        "export_test.go",
+        "keys_test.go",
+        "kvwatch_test.go",
+        "main_test.go",
+        "previous_stop_test.go",
+        "probe_test.go",
+        "recreated_under_watch_test.go",
+        "repair_test.go",
+        "replaced_test.go",
+        "reread_backoff_test.go",
+        "retire_test.go",
+        "rewatch_outlives_run_test.go",
+        "scan_end_test.go",
+        "scheduled_read_test.go",
+        "subscription_end_test.go",
+        "waitcomplete_test.go",
+        "warmup_test.go",
+        "written_before_read_test.go",
+    ],
+    embed = [":kvwatch"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

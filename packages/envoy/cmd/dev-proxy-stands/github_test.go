@@ -7,7 +7,6 @@
 package main
 
 import (
-	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -20,9 +19,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheInstallationPermissionsFlagSetsWhatAnInstallationHolds: --installation-permissions
@@ -30,6 +29,7 @@ import (
 // names and the token route holds a request to, and an owner it names nothing for holds nothing;
 // an owner it does not name keeps the stand's own map.
 func TestTheInstallationPermissionsFlagSetsWhatAnInstallationHolds(t *testing.T) {
+	t.Parallel()
 	out := startStands(t, "--dir", t.TempDir(),
 		"--installation", "acme-org=7", "--installation", "ada=8", "--installation", "Ada=9",
 		"--installation-permissions", "acme-org=contents:read,administration:read",
@@ -69,6 +69,7 @@ func TestTheInstallationPermissionsFlagSetsWhatAnInstallationHolds(t *testing.T)
 // named twice, and an owner no --installation installs the App on are usage errors, exit 2, each
 // naming what it refuses, before any stand is served.
 func TestTheInstallationPermissionsFlagRefusesWhatItCannotRead(t *testing.T) {
+	t.Parallel()
 	binary := buildStands(t)
 	for _, c := range []struct {
 		name string
@@ -84,9 +85,8 @@ func TestTheInstallationPermissionsFlagRefusesWhatItCannotRead(t *testing.T) {
 		{"an owner the App is not installed on", []string{"--installation-permissions", "other-org=contents:read"}, "other-org, on which no --installation installs the App"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, binary, append([]string{"--dir", t.TempDir()}, c.args...)...)
+			t.Parallel()
+			cmd := exec.CommandContext(testwait.Context(t), binary, append([]string{"--dir", t.TempDir()}, c.args...)...)
 			output, err := cmd.CombinedOutput()
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) || exit.ExitCode() != exitUsageError {
@@ -105,6 +105,7 @@ func TestTheInstallationPermissionsFlagRefusesWhatItCannotRead(t *testing.T) {
 // holds there is what --installation-permissions let the installation hold, and the commit the
 // report names is the one a status is written for.
 func TestTheGitHubStandsServeOneStandInOverPlainAndTLS(t *testing.T) {
+	t.Parallel()
 	out := startStands(t, "--dir", t.TempDir(), "--installation", "acme-org=7",
 		"--installation-permissions", "acme-org=metadata:read,statuses:write")
 	plain := out.Stands[standGitHub].URL
@@ -180,7 +181,7 @@ func installationsHeld(t *testing.T, url string) map[string]map[string]string {
 // makes, and answers its status and body.
 func mintAt(t *testing.T, url string, installation int, asked string) (int, string) {
 	t.Helper()
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost,
 		url+"/app/installations/"+strconv.Itoa(installation)+"/access_tokens", strings.NewReader(asked))
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +197,7 @@ func callGitHub(t *testing.T, client *http.Client, url, method, path, token stri
 	if method == http.MethodPost {
 		body = strings.NewReader(`{"state":"success","context":"stand-in"}`)
 	}
-	request, err := http.NewRequestWithContext(t.Context(), method, url+path, body)
+	request, err := http.NewRequestWithContext(testwait.Context(t), method, url+path, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,9 +210,7 @@ func callGitHub(t *testing.T, client *http.Client, url, method, path, token stri
 // send makes one request and answers its status and its body, trimmed.
 func send(t *testing.T, client *http.Client, request *http.Request) (int, string) {
 	t.Helper()
-	bounded := *client
-	bounded.Timeout = 10 * time.Second
-	answer, err := bounded.Do(request)
+	answer, err := client.Do(request)
 	if err != nil {
 		t.Fatalf("%s %s: %v", request.Method, request.URL, err)
 	}

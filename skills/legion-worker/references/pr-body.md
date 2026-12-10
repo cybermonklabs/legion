@@ -7,6 +7,7 @@ A check's result and the evidence each phase owes: `skill://legion-worker/refere
 
 The implementer writes the body from this template when the pull request opens; later phases keep it current.
 Edit the live body: read it (`gh api repos/{owner}/{repo}/pulls/{number} --jq .body`), change your lines, write it back (`--method PATCH ... -F body=@body.md`).
+If the repository asks for a pull request body format, include its sections and lines too, as `skill://legion-worker/references/repository-guides.md#the-implementer` says.
 
 ```
 ## For the reviewer
@@ -55,23 +56,16 @@ GitHub refuses a body over 65,536 characters: past about 48,000, link evidence r
 The implementer keeps `Outcome`, `Why`, `Change`, `Proven by` and `Size` true after every push.
 At each round the reviewer writes `Look at first`, and a risk on the `Not proven / risk` line where one stands.
 With no reviewer step, the implementer writes both, including what its own evidence does not prove; where the body claims a check that has not concluded at the head, the implementer names that check under `Not proven / risk`.
-With no reviewer step, at retro the implementer updates `Not proven / risk` after reading the handoff of each tester step where the task has one.
+With no reviewer step, at retro the implementer updates `Not proven / risk` after reading the tester's handoff where the task has a tester step.
+Apply the gap rule in `skill://legion-worker/references/results.md#what-a-result-is` to the `Not proven / risk` line.
 A stale `Outcome` is a finding against the implementer; the merger rewrites nothing.
 
 ## The simplify pass and the `Thermo` line
 
-- The implementer runs `skill://simplify-settled-diff` once per pull request, in its first implementing round, after its own results and before it completes.
-  The pass covers every file the diff touches, and a docs-only diff needs none.
+- The implementer runs `skill://simplify-settled-diff` once per pull request, in its first implementing round, after its own results and before it completes; a docs-only diff needs none.
   Applied: rerun the fast local checks and the issue's checks the simplify diff touches, and record them at the applied head.
   A defect the pass reports is fixed outside the pass and the results recorded again, never dropped as out of scope;
   the `Thermo` line names the count and the fixing commit.
 
 - The reviewer's pair runs at the head each round reviews, over the diff that round reads, when that diff touches runtime code;
   the `Thermo` line records the range it read and a row per half, and earlier rounds' rows stay beside them.
-
-## The footer of a comment
-
-- End every pull-request comment you post with `<!-- legion: {"session":"<session-id>","phase":"<phase>"} -->`.
-
-- A Dispatch comment or message never carries the `<!-- legion: … -->` footer.
-  Dispatch records the session that wrote it, and only a pull-request comment or review needs the footer.

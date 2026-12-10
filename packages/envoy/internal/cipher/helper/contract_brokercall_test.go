@@ -77,11 +77,15 @@ func (h *holdingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 }
 
 // heldContractRig is a logged-in contract rig whose helper sends its broker calls through held
-// and runs its server's timers on held's clock.
+// and runs its server's timers on held's clock. Its Broker runs on a fake of its own, never
+// held's, which its login moves to the first poll (contractRig.login).
 func heldContractRig(t *testing.T, held *holdingTransport) *contractRig {
 	t.Helper()
 	cr := startContractHelper(t, ciphertest.NewRig(t), filepath.Join(t.TempDir(), "agent-secrets", "machine.json"), &http.Client{Transport: held},
-		func(s *Server) { s.Clock = held.clock })
+		func(s *Server) {
+			s.Clock = held.clock
+			s.Broker.Clock = clocktest.New(time.Now())
+		})
 	cr.login(t)
 	return cr
 }

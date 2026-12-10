@@ -126,9 +126,9 @@ func (i *installations) asks() []string {
 
 // repositoryDispatch is a Dispatch whose project listing is listed (counted in listings, its next
 // listFailures reads failing, and the next one holdListing names kept unanswered until released),
-// whose issue detail is issues' entry for a key it names, failing's error for a key it names, and
-// the embedded issue for any other, each key it is asked recorded in detailAsked, and whose webhook
-// App check answers not installed for each repository webhookMissing names, by its "<owner>/<name>"
+// whose row of an issue (IssueRow) is issues' entry for a key it names, failing's error for a key
+// it names, and the embedded issue for any other, each key it is asked recorded in rowAsked,
+// and whose webhook App check answers not installed for each repository webhookMissing names, by its "<owner>/<name>"
 // without case, and installed for every other (the embedded Dispatch's answer). webhookAsked is
 // each repository it was asked the check for: the name each preparation read a repository under,
 // in GitHub's spelling (prepareName), and each repository a read of the live records added
@@ -141,7 +141,7 @@ type repositoryDispatch struct {
 	listFailures   int
 	issues         map[string]dispatch.Issue
 	failing        map[string]error
-	detailAsked    []string
+	rowAsked       []string
 	webhookMissing map[string]bool
 	webhookAsked   []string
 	// hold is what the next listing waits on once it has read what it lists, nil for none
@@ -223,9 +223,9 @@ func (d *repositoryDispatch) listingCount() int {
 	return d.listings
 }
 
-func (d *repositoryDispatch) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *repositoryDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
-	d.detailAsked = append(d.detailAsked, key)
+	d.rowAsked = append(d.rowAsked, key)
 	issue, named := d.issues[key]
 	failure := d.failing[key]
 	d.mu.Unlock()
@@ -235,15 +235,15 @@ func (d *repositoryDispatch) GetIssue(ctx context.Context, key string) (dispatch
 	if named {
 		return issue, nil
 	}
-	return d.outboxDispatch.GetIssue(ctx, key)
+	return d.outboxDispatch.IssueRow(ctx, key)
 }
 
-// detailReads is how many times Dispatch was asked the detail of key.
-func (d *repositoryDispatch) detailReads(key string) int {
+// rowReads is how many times Dispatch was asked to read key alone (IssueRow).
+func (d *repositoryDispatch) rowReads(key string) int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	count := 0
-	for _, asked := range d.detailAsked {
+	for _, asked := range d.rowAsked {
 		if asked == key {
 			count++
 		}
@@ -319,12 +319,9 @@ func TestADefaultBranchReadGitHubNeverAnswersHoldsUpNoJobOfTheRefresher(t *testi
 	if !recordsOn(w, "acme/widgets") {
 		t.Fatalf("acme/widgets is not recorded on (entry %+v), want it prepared beside zeta/tools' unanswered read", w.repositories.entryOf("acme/widgets"))
 	}
-	ctx := context.Background()
 	closed := anchorOn(anchorTools, "zeta/tools")
 	closed.Phase, closed.Status, closed.DispatchStatus = phase.Done, "done", "done"
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error { return w.records.PutIssue(ctx, tx, closed) }); err != nil {
-		t.Fatal(err)
-	}
+	putOutboxIssue(t, w.pool, w.records, closed)
 	testwait.Eventually(t, "the refresher's sixth job taking zeta/tools out of the cache set at its tree's close", func() bool {
 		return slices.Equal(repositoryNames(w.cacheRepositories()), []string{"acme/widgets"})
 	})
@@ -379,7 +376,7 @@ func TestTheBootsPreparationRecordsOnTheRepositoriesWhoseInstallationReadsAnswer
 	records := projectRecords{Store: record.NewStore(), project: "LEGION"}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range []record.Issue{doneOn("LEGION-1", "LEGION", "acme/widgets", "main"), doneOn("LEGION-2", "LEGION", "acme/gadgets", "main")} {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, issue, phase.Done); err != nil {
 				return err
 			}
 		}
@@ -664,15 +661,10 @@ func TestARepositoryOnlyARecordNamesWithoutTheWebhookAppIsWorkedAndNamed(t *test
 // is needed for it, so the gap stands on what the restarted process read itself.
 func TestARepositoryALiveRecordNamesIsNamedWithoutTheWebhookAppAfterARestart(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	w, _, installs, _ := preparationRig(t, &installations{}, withoutWebhookAppFor, func(w *workflowRuntime) {
 		// The tree an earlier process recorded, which this one boots over.
-		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return w.records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-952", Tree: "LEGION-952", Project: "LEGION", Title: "a tree on a repository no other record names",
-				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: strangerNamed, DefaultBranch: "trunk", GitHubRepo: strangerNamed})
-		}); err != nil {
-			t.Fatal(err)
-		}
+		putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "LEGION-952", Tree: "LEGION-952", Project: "LEGION", Title: "a tree on a repository no other record names",
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: strangerNamed, DefaultBranch: "trunk", GitHubRepo: strangerNamed})
 	})
 	testwait.Eventually(t, "the state naming "+strangerNamed+" without Dispatch's GitHub App from the first job", func() bool {
 		_, listed := liveEntry(w, strangerNamed)
@@ -722,7 +714,7 @@ func TestTheCheckOfTheRepositoriesTheLiveRecordsAddIsBoundedPerCheck(t *testing.
 		for _, issue := range recorded {
 			issue.Tree, issue.Project, issue.Title, issue.Phase, issue.Generation, issue.Status, issue.Rank = issue.Key, "LEGION", issue.Key, phase.Planning, 1, "in_progress", "A"
 			issue.DefaultBranch, issue.GitHubRepo = "main", issue.Repo
-			if err := w.records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, w.records, issue, phase.Planning); err != nil {
 				return err
 			}
 		}
@@ -968,6 +960,50 @@ func TestEveryReaderOfARepositoryTakesItsAnswerFromOneLookup(t *testing.T) {
 	}
 }
 
+// An unlabelled todo issue under a parent of another project is the top of a tree of its own, which
+// only its own legion label hands to Legion: admission records nothing of it, so its event is no
+// admission event (intake.DispatchIssue.AdmissionBound), and its preparation reads GitHub for
+// nothing and leaves no repository unread, after the boot or in its listing, since nothing would
+// ever record it and no recovery would ever let that repository go. An unlabelled todo issue under
+// a parent of its own project is a child its parent's tree records, and its preparation still
+// reads GitHub, here failing, so the repository is left unread for the recovery.
+func TestAnUnlabelledTodoIssueUnderAParentOfAnotherProjectIsNoAdmissionEvent(t *testing.T) {
+	t.Parallel()
+	const repo = "other/thing"
+	for _, tc := range []struct {
+		name, parent string
+		bound        bool
+	}{
+		{name: "under a parent of another project", parent: "OTHR-4"},
+		{name: "under a parent of its own project", parent: "LEGION-3", bound: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fact := intake.DispatchIssue{Key: "LEGION-7", Seq: 1, Status: "todo", Title: "todo", Rank: "A", Parent: tc.parent, ResolvedRepo: repo}
+			if got := fact.AdmissionBound(); got != tc.bound {
+				t.Errorf("AdmissionBound(%s under %s) = %v, want %v", fact.Key, tc.parent, got, tc.bound)
+			}
+			for _, boot := range []bool{false, true} {
+				installs := &installations{fail: errors.New("GitHub answered 502")}
+				w := &workflowRuntime{installs: installs, repositories: newRepositories("LEGION", ghrepo.Renames{}), dispatch: &repositoryDispatch{}, log: quietLogger()}
+				if _, err := w.prepareUnrecorded(context.Background(), fact, boot); err != nil {
+					t.Fatalf("prepare %s under %s (boot %v): %v", fact.Key, tc.parent, boot, err)
+				}
+				reads := 0
+				if tc.bound && !boot {
+					reads = len(appauth.Roles)
+				}
+				if got := installs.asks(); len(got) != reads {
+					t.Errorf("the preparation of %s under %s (boot %v) asked GitHub %v, want %d installation reads", fact.Key, tc.parent, boot, got, reads)
+				}
+				if got := w.repositoryUnread(repo); got != tc.bound {
+					t.Errorf("after the preparation of %s under %s (boot %v), %s unread = %v, want %v", fact.Key, tc.parent, boot, repo, got, tc.bound)
+				}
+			}
+		})
+	}
+}
+
 // A recovery's pass counts a repository as recovered, and tells its release waits, only where
 // GitHub answered for it, has not failed for it again, and no issue fell silent for it while the
 // pass ran. It lets a repository GitHub does not answer for go only where no preparation will
@@ -1173,12 +1209,12 @@ func TestAnUnrecordedIssuesLaunchWorksItsResolvedRepository(t *testing.T) {
 	if repo, branch, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || repo.String() != "Acme/Widgets" || branch != "release/v7.1" {
 		t.Fatalf("LEGION-9's launch works %s@%s, %v; want its resolved Acme/Widgets@release/v7.1", repo, branch, err)
 	}
-	if repo, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || repo.String() != "Acme/Widgets" || client.detailReads("LEGION-9") != 1 {
-		t.Fatalf("LEGION-9's second launch works %s, %v, after %d reads of Dispatch; want Acme/Widgets kept for the issue, Dispatch read once", repo, err, client.detailReads("LEGION-9"))
+	if repo, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || repo.String() != "Acme/Widgets" || client.rowReads("LEGION-9") != 1 {
+		t.Fatalf("LEGION-9's second launch works %s, %v, after %d reads of Dispatch; want Acme/Widgets kept for the issue, Dispatch read once", repo, err, client.rowReads("LEGION-9"))
 	}
 	held = false
-	if _, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || client.detailReads("LEGION-9") != 2 {
-		t.Fatalf("LEGION-9's launch once its workspace is gone = %v after %d reads of Dispatch, want Dispatch read again", err, client.detailReads("LEGION-9"))
+	if _, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || client.rowReads("LEGION-9") != 2 {
+		t.Fatalf("LEGION-9's launch once its workspace is gone = %v after %d reads of Dispatch, want Dispatch read again", err, client.rowReads("LEGION-9"))
 	}
 
 	for _, tc := range []struct{ key, want string }{
@@ -1229,7 +1265,7 @@ func TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet(t *testing.T
 	if err != nil || repo.String() != "Acme/Widgets" || branch != "main" {
 		t.Fatalf("LEGION-9's second launch works %s@%s, %v; want the kept Acme/Widgets@main", repo, branch, err)
 	}
-	if reads, asked := client.detailReads("LEGION-9"), installs.reads("implement acme/widgets"); reads != 1 || asked != 1 {
+	if reads, asked := client.rowReads("LEGION-9"), installs.reads("implement acme/widgets"); reads != 1 || asked != 1 {
 		t.Fatalf("Dispatch was read %d times and GitHub's installation %d times for LEGION-9, want once each: the second launch answers from what is kept", reads, asked)
 	}
 	if got := cached(); !slices.Equal(got, []string{"Acme/Widgets"}) {
@@ -1249,12 +1285,8 @@ func TestAnAdoptedPanesRepositoryIsTheOneItsIssueWorks(t *testing.T) {
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", installs: &installations{},
 		repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(), setRepositories: hearsNothing,
 		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)}
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-2", Tree: "LEGION-2", Project: "LEGION", Title: "root", Phase: phase.Implementing,
-			Generation: 1, Status: "in_progress", Rank: "A", Repo: "zeta/tools", DefaultBranch: "main", GitHubRepo: "zeta/tools"})
-	}); err != nil {
-		t.Fatal(err)
-	}
+	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "LEGION-2", Tree: "LEGION-2", Project: "LEGION", Title: "root", Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", Rank: "A", Repo: "zeta/tools", DefaultBranch: "main", GitHubRepo: "zeta/tools"})
 	issues := map[claim.Token]string{}
 	for _, issue := range []string{"LEGION-2", "LEGION-9"} {
 		token, err := claim.NewToken("legion", issue, claim.RoleImplementer)

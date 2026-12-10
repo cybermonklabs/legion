@@ -36,6 +36,8 @@
 -- The drop of plan_tasks takes with it plan_tasks.parent_ref, which a later migration,
 -- 20261124022547_plan_tasks_parent_ref, adds. So the block deletes that migration's version row
 -- too, and store.apply runs that file again after this one, which adds the column again.
+-- Dropping the task table also discards its last-pass pointers. Drop the matching run decisions
+-- and replay their migration on roll-forward so the recreated task table has its pointer columns.
 --
 -- The deletes and the update are owed to the release before: it decodes a notice, a controller
 -- notice and a supervise row strictly, knows no notice of the kinds task-stopped, retro-held and
@@ -62,6 +64,8 @@
 -- update issues set hold_reason = null where hold_reason in ('task-stopped', 'children') and split_part(key, '-', 1) = '<PROJECT>';
 -- delete from schema_version where version = 20261117034837;
 -- delete from schema_version where version = 20261124022547;
+-- alter table if exists step_starts drop column if exists passed_with_pull_request;
+-- delete from schema_version where version = 20261208192307;
 -- commit;
 create table issue_plans (
   issue text not null,

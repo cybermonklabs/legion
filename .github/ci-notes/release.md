@@ -118,9 +118,9 @@ and fails naming each package the list misses, with the targets that link it, or
 links any longer. It fails too naming each module file the build reads that no listed path
 covers: the go.mod of each first-party module it links, and go.work. ci.yaml's lint job holds the
 list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) on
-every change the go_notices filter selects, which names release.yaml, the target list, the check
-and the two scripts it runs, and every Go file but a `_test.go`, and every go.mod and go.sum, and
-runs it after the module cache that filter restores: it reads the step that
+every change from which Bazel reaches the targets of its go_notices step gate (the lint job's
+`BAZEL_TARGETS` for its go-notices unit), and runs it after the go-notices restore of the module
+cache: it reads the step that
 expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
 and the files git reads them as, so it also holds go.work, the release scripts and the target list,
 which no `go list` names. The check's header says which program it asks each question of, and
@@ -165,7 +165,8 @@ restore less, and `skip_attest` skips an attestation.
 and checks nothing out, so it runs no code of this repository, and its `timeout-minutes` of 5
 bounds a lost runner only. It is a job of its own in each workflow, never a step of a job that
 runs code of the checkout: a job's outputs are read when the job ends, after every step of it.
-release-envoy-listener.yaml, release-envoy-infra.yaml and docs-pages.yaml carry copies of it.
+release-envoy-listener.yaml, release-envoy-infra.yaml, docs-pages.yaml and
+dispatch-grant-backfill.yaml carry copies of it.
 
 ## What legion_build releases and why it holds no credential
 
@@ -203,6 +204,14 @@ workflow's one concurrency group keeps one run of main at a time, so no other ru
 tag between this step and the plugins' build jobs. publish's "legion: Check the linked
 plugin pair" refuses to release this legion unless npm then carries exactly this pair.
 
+## How legion_build stamps the contract order
+
+The checkout fetches full history so `daemon-contract-order.sh --stamp HEAD` can read main's
+merge order before dependency code runs. The build links that stamp into the archive.
+The smoke test checks the version, commit and linked plugins, then checks the contract
+count and every entry's number and slug against the stamp. An unstamped archive reports
+`order id`; the smoke test requires `order stamped`, even with no entries.
+
 ## What the legion build writes and why it is static
 
 CGO_ENABLED=0: a static binary, as the worker image builds it, so a linux archive runs on any
@@ -216,12 +225,9 @@ publish writes SHA256SUMS over the archives it accepts.
 
 ## What legion_names checks
 
-The private-name check of the changelog entries legion_build rendered, over the very file
-publish writes into the GitHub release's body, through
-.github/workflows/release-notes-names.yaml, whose header says why it is a job of its own and
-what it runs. It runs whenever legion_build released, and checks when that release rendered
-entries. publish needs this job, and its legion steps run only when it succeeded, so a finding
-releases nothing of legion.
+legion_names uses .github/actions/private-names-release-notes on the rendered changelog if
+legion_build produced one. It has its own job so the term list never reaches the build.
+The publish steps for Legion require it to succeed.
 
 ## What pi_envoy_build hands to publish
 
@@ -324,11 +330,19 @@ and extract-built put into the package before the pack), and the changelog entri
 as legion_names says. A job of its own, because the check reads the deployment's term list
 (PRIVATE_NAME_TERMS) and no build job holds it: this one checks out the .github cone and runs
 .github/actions/private-names-packed-plugin, which downloads the tarball, lays its two
-directories out at their repository path and runs the check, and
-.github/actions/private-names-release-notes when the release rendered entries, and no
-dependency code (.github/scripts/check-release-credentials.sh reads the actions' steps). The
-check fails a push's run without the list. publish needs this job, and its claude-envoy steps
-run only when it succeeded.
+directories out at their repository path under a directory of its own, and runs the check with
+that directory as the scan root, and .github/actions/private-names-release-notes when the
+release rendered entries, and no dependency code (.github/scripts/check-release-credentials.sh
+reads the actions' steps). The check fails a push's run without the list. publish needs this
+job, and its claude-envoy steps run only when it succeeded.
+
+## Why the jobs that read a secret run on the release Environment
+
+DEPLOY_KEY and PRIVATE_NAME_TERMS are secrets of the `release` GitHub Environment, not of the repository, and the Environment's branch policy admits runs from main alone.
+A push or a dispatched run of any other branch runs that branch's own workflow files, and a pull request's jobs run its own, so a repository secret could be printed by any change that edits a workflow before a person reviews it; an Environment secret reaches a job only when the run is on main, whose workflow files came through review and the merge queue.
+Each names and publish job that reads a stored secret names `environment: release` itself, with `deployment: false`.
+The names jobs call the scanner action from their own steps: an Environment secret resolves to an empty string in a reusable workflow if the caller does not pass it.
+The Environment and its branch policy are repository settings.
 
 ## What the publish job runs, and why one job publishes all four packages
 
@@ -344,6 +358,10 @@ private-name rules (.github/private-names.toml, from this checkout)
 over every write this job's steps make to a public repository and refuses the write when they match. That
 binary reads what is about to be published and nothing else, and it is a pinned upstream
 release, not code from a build job.
+The first protected write downloads the archive to the job's runner temp directory, with up to three retries.
+Later writes in that job copy and verify those same pinned archive bytes before running the scan.
+No archive comes from another job or an Actions cache.
+If the script cannot read the archive or verify its pinned digest, it refuses the write.
 It runs on main even when nothing releases: its pair_ok output decides
 whether worker_image_attest attests the image, and each step decides for its own package.
 
@@ -484,10 +502,11 @@ released it.
 ## Why the worker image call declares every scope worker-image.yaml names
 
 No `secrets:`: the called workflow reads only GITHUB_TOKEN, which it receives automatically;
-`inherit` would hand DEPLOY_KEY and every other repository secret to a job that runs a
+`inherit` would hand every secret the run can read to a job that runs a
 PR-authored Dockerfile. This job's permissions must cover every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the `attest` job this call skips: its workflow-level
 block (the build, with actions: read and checks: write for the ci-ok report its build runs
-only on ci.yaml's pull_request call) and its `attest` job's (id-token and attestations:
+only on ci.yaml's merge_group call,
+.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only) and its `attest` job's (id-token and attestations:
 write, for the image's GitHub attestation). The release note, which needs contents: write,
 and the legion version tag on ghcr.io, which needs packages: write, are the worker_image_release job's.
 

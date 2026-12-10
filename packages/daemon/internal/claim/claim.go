@@ -30,8 +30,8 @@ const (
 )
 
 // RoleSubOwner is the role of a task's sub-owner: the agent that writes the parts of a task whose
-// plan block names an `owner`. It is none of Roles, and IsRole refuses it as it refuses
-// RoleController, so no pod's role list holds it, no deployment defines a role of its name, and
+// plan block names an `owner`. It is none of Roles, so no pod's role list holds it, and IsRole
+// refuses it as it refuses RoleController, so no deployment defines a role of its name and
 // NewToken never builds a token of it.
 const RoleSubOwner Role = "sub-owner"
 
@@ -40,7 +40,5 @@ const RoleSubOwner Role = "sub-owner"
 // daemon holds such a claim only when it launches the controller itself (`controller: daemon`).
 const RoleController Role = "controller"
 
-// RoleAcceptance is the role of the step `acceptance` (plan.RunsAs gives it accepting), a role of
-// Legion's that is none of Roles: a step `acceptance:owner` is the owner's, whose claim keeps the
-// architect's role, and the owner-step that tells it names this role.
+// RoleAcceptance is a fresh step worker, distinct from owner acceptance.
 const RoleAcceptance Role = "acceptance"

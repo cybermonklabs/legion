@@ -212,7 +212,9 @@ func TestTheGroupDefaultPassesOverEveryCopyOfItsOwnersPlanOnce(t *testing.T) {
 	drawnInto(t, pool, root.Key, "planning", "b", "default")
 
 	firstStep(t, pool, engine, root.Key)
-	execSQL(t, pool, `update issues set generation = generation + 1, phase = 'admitted' where key = $1`, root.Key)
+	next := issueRecord(t, pool, root.Key)
+	next.Generation, next.Phase = next.Generation+1, phase.Admitted
+	seedAt(t, pool, *next, phase.Admitted)
 	firstStep(t, pool, engine, root.Key)
 
 	want := []record.Notice{{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: "The first step of " + root.Key +
@@ -228,9 +230,7 @@ func TestTheGroupDefaultPassesOverEveryCopyOfItsOwnersPlanOnce(t *testing.T) {
 
 // planNotTakenOfB is the answer to a plan given for key, in the variant b of planning.
 func planNotTakenOfB(key string) *intake.Refusal {
-	return &intake.Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: inPlanningB(key) +
-		" Legion takes no plan from its owner for this issue, only a version that changes nothing but the text of its running task default. " +
-		"This plan changed nothing."}
+	return planNotTakenIn(inPlanningB(key))
 }
 
 // drawnForMemory records key's tree as drawn into the arm memory of the `memory` experiment,
@@ -460,8 +460,7 @@ func TestTheGroupDefaultStopsNoTask(t *testing.T) {
 		firstStep(t, pool, engine, root.Key)
 
 		result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, plan.DefaultTask))
-		want := &intake.Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: inPlanningB(root.Key) +
-			" Legion takes no stop of its tasks from its owner. This stop changed nothing."}
+		want := stopNotTakenIn(inPlanningB(root.Key))
 		if !reflect.DeepEqual(result.Refusal, want) {
 			t.Fatalf("the owner's stop of default = %+v, want the refusal %+v", result.Refusal, want)
 		}

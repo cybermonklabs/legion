@@ -1,3 +1,4 @@
+import type { RelayTaskValue } from "@legion/envoy-client/relay-frame";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { SessionUserTurns } from "./injected-user-turns";
 import type { LegionRoleClaimBridge } from "./role-claim-bridge";
@@ -20,7 +21,7 @@ import type { LegionRoleClaimBridge } from "./role-claim-bridge";
  * `task` subagent, so a per-instance callback stored here would be the last instance's, not the
  * pane's (docs/solutions/envoy/heartbeat-role-reassertion-and-regain-hooks.md).
  */
-export const ENVOY_PLUGIN_INTERFACE_VERSION = 7;
+export const ENVOY_PLUGIN_INTERFACE_VERSION = 8;
 export const ENVOY_PLUGIN_INTERFACE_KEY = Symbol.for("legion.pi-shared.envoy-plugin-interface");
 /** Set by the Legion entry's factory to `{ from: import.meta.url, envoyInterface: <version> }`;
  * the daemon's boot gate reads it from `globalThis` to prove the Legion plugin loaded. */
@@ -31,6 +32,29 @@ export const LEGACY_LEGION_LOADED_KEY = Symbol.for("legion.pi-envoy.legion-loade
  * defined in a leaf module (`./envoy-notice`) because the phase-stall check reads it and is
  * bundled by a host with no Oh My Pi, which this module's logger would drag in. */
 export { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
+
+/**
+ * What the Envoy entry hands the Legion entry's taker of a claim's task value (`taskValues`), for
+ * the session `session`, the one whose relay it came on: `value`, a task value a task frame
+ * relayed (`@legion/envoy-client/relay-frame`), or `epoch`, that session's relay beginning a new
+ * epoch, after which a frame relayed while it was not subscribed is lost, so the taker is to read
+ * its claim's value from the daemon again.
+ */
+export type EnvoyTaskSignal =
+  | { readonly kind: "value"; readonly session: string; readonly value: RelayTaskValue }
+  | { readonly kind: "epoch"; readonly session: string };
+
+/** The claims' task values the Envoy entry publishes, for the Legion entry to take. */
+export interface EnvoyTaskValues {
+  /**
+   * The Legion entry's taker of each signal (`src/task-values.ts`), which no plugin of this
+   * release sets. One slot, as `roleClaim.regained` is: only the claim boot that establishes this
+   * process's Legion identity is to write it, never an extension factory, so a `task` subagent's
+   * re-bound instance cannot replace the pane's taker. Undefined until a claim boot sets it; a
+   * signal then reaches nobody.
+   */
+  taker: ((signal: EnvoyTaskSignal) => void) | undefined;
+}
 
 export interface EnvoyPluginInterface {
   readonly version: number;
@@ -62,6 +86,19 @@ export interface EnvoyPluginInterface {
    * unsent mark's hold.
    */
   startupTurn: { readonly session: string; readonly sentAt: number | undefined } | undefined;
+  /** The claims' task values: the Envoy entry publishes each one its relay hands over, and each
+   * new epoch of that relay, to the Legion entry's taker, if one is set (`src/task-values.ts`). */
+  readonly taskValues: EnvoyTaskValues;
+  /**
+   * The session whose task's turn is pending, undefined while none is. No plugin of this release
+   * sets it: the Legion entry's take of a claim's task value is to set it while it holds a value
+   * it will ask the daemon to take, until the task's turn starts or the take is refused or
+   * dropped. The Envoy entry reads it (`packages/pi-envoy/src/card-wake.ts`): while it names the
+   * Envoy entry's own live session, a card that finds the session idle starts no turn, and the
+   * wake for it waits, so neither a card nor the lane kept for the role is the turn the task's
+   * take goes into.
+   */
+  taskTurnPending: { readonly session: string } | undefined;
 }
 
 type EnvoyPluginInterfaceReading =
@@ -107,6 +144,8 @@ export function envoyPluginInterface(): EnvoyPluginInterface {
     injectedUserTurns: new Map(),
     bootstrappedSession: { file: undefined },
     startupTurn: undefined,
+    taskValues: { taker: undefined },
+    taskTurnPending: undefined,
   };
   store[ENVOY_PLUGIN_INTERFACE_KEY] = created;
   return created;

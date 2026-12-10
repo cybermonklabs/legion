@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-    Daemon API contract entry 20261129114541 (complete-step): the owner of an issue, its own
+    Daemon API contract entry 20261208191510 (complete-step): the owner of an issue, its own
     architect, reports a step of its own with `POST /legion/v1/steps/complete`, the architect's
     `complete_step`. A report names the step by its place (`step`) and the run it answers by the
     task and the count of starts the step's `owner-step` notice names (`task`, `run`), each
@@ -15,7 +15,7 @@ body: |-
     round. The commit the owner's review read is recorded, and the step's next run is told it
     (`Last reviewed commit:`). An architect above the issue can no longer move back a step of the
     owner's that is not an acceptance (`BACKWARD_REFUSED`); it keeps `sign_off` and
-    `request_backward_move` in accepting, and `stop_task`.
+    `request_backward_move` in accepting, and `stop_task` where the issue's experiment takes a plan.
 time: 2026-11-29T12:24:01Z
 custom:
     Issue: INFRA-4382

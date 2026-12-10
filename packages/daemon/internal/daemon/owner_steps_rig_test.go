@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -58,14 +56,6 @@ const (
 // on the first issue until on moves them.
 func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project) *ownerStepsRig {
 	t.Helper()
-	return newOwnerStepsRigOver(t, proof, dispatch, issues, project, nil)
-}
-
-// newOwnerStepsRigOver is newOwnerStepsRig whose daemon runs, at every boot, the runtime over
-// builds over that boot's fake (stepRecordsRig.over), the fake itself where over is nil.
-func newOwnerStepsRigOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project,
-	over func(*fake.Runtime) runtime.Runtime) *ownerStepsRig {
-	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
 	proof.cfg.Project = "OS" + randomSuffix(t)[:6]
@@ -80,7 +70,7 @@ func newOwnerStepsRigOver(t *testing.T, proof liveProof, dispatch *scratchDispat
 		t.Fatal(err)
 	}
 	r := &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: newStepRecordsGitHub(t),
-		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16), over: over}, specs: map[string]string{}}
+		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -259,7 +249,8 @@ func stepPhase(t *testing.T, step string) phase.Phase {
 
 // walkSteps walks the task of the walk's issue through steps from its first, the issue standing in
 // the first already, each step's agent answering as answers says in the order the steps run
-// (answerPass where answers names nothing), then its retro and its merge to done. A failed step
+// (answerPass where answers names nothing), then its retro and its merge (merge): the pass of the
+// last step moves the issue into the phase after it on its run's line (lastStepInto). A failed step
 // returns the task to its implementer, as the walk returns it.
 func (r *ownerStepsRig) walkSteps(steps []string, answers ...stepAnswer) {
 	r.t.Helper()
@@ -269,7 +260,7 @@ func (r *ownerStepsRig) walkSteps(steps []string, answers ...stepAnswer) {
 			answer = answers[run]
 		}
 		step := steps[place]
-		next := phase.Retro
+		next := r.lastStepInto()
 		if answer == answerFail {
 			place = slices.Index(steps, "implementer")
 			next = phase.Implementing
@@ -305,7 +296,9 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 		}
 		r.review(state, next)
 	case step == "acceptance:owner" && answer == answerPass:
-		r.signOff(r.key)
+		if into := r.signOff(r.key); into != next {
+			t.Fatalf("the architect's sign-off of %s moved it into %s, want %s", r.key, into, next)
+		}
 	default:
 		t.Fatalf("the walk has no answer %s for the step %s", answer, step)
 	}
@@ -324,12 +317,12 @@ func (r *ownerStepsRig) launchesOfRole(role claim.Role) []string {
 	return methods
 }
 
-// stepStarts is each row of step_starts of the walk's issue, `<task> <kind> <place> starts <n>
-// run <run>`, in key order.
+// stepStarts is each run of step_starts of the walk's issue, `<task> <kind> <place> starts <n>
+// run <run>`, in key order: by its place and its count.
 func (r *ownerStepsRig) stepStarts() []string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select task, kind, place, starts, run from step_starts where issue = $1
-		order by task, kind, place`, r.key)
+		order by task, kind, place, starts`, r.key)
 	if err != nil {
 		r.t.Fatalf("read the step starts of %s: %v", r.key, err)
 	}

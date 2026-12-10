@@ -274,8 +274,8 @@ func writeRigWorldAnswer(t *testing.T, path string, answer rigWorldAnswer) {
 //   - the engine is returnEngine's, for the request's project, the design-gate steps of a
 //     deployment that leaves `gates.design` unset (config.Gates.Steps), the request's repository
 //     and the request's workspace, which WorkspaceDir answers for every issue;
-//   - each issue is recorded at its phase and status, each root with its tree's lifecycle, then
-//     the gate and the subject's pull request;
+//   - each issue is recorded standing at its phase (seedAt) with its status, each root with its
+//     tree's lifecycle, then the gate and the subject's pull request;
 //   - a plan is given as register_plan gives it (intake.PlanGiven), at version 2, whose one task
 //     is the request's id and text;
 //   - a subject at admitted with a plan, or at a step's moment, starts its first phase as the
@@ -291,17 +291,17 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 	engine.cfg.Project = req.Project
 	engine.cfg.Steps = config.Gates{}.Steps()
 	engine.cfg.Repositories = fixedRepositories{served: map[string]string{req.Repository: req.DefaultBranch}}
-	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository) string { return req.Workspace }
+	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository, claim.Role) string { return req.Workspace }
 
 	for i, issue := range req.Issues {
 		at := phase.Admitted
 		if issue.Phase != nil {
 			at = phase.Phase(*issue.Phase)
 		}
-		seedIssue(t, pool, record.Issue{Key: issue.Key, Tree: issue.Tree, Project: req.Project, Title: issue.Title, Parent: issue.Parent,
+		seedAt(t, pool, record.Issue{Key: issue.Key, Tree: issue.Tree, Project: req.Project, Title: issue.Title, Parent: issue.Parent,
 			Phase: at, Generation: 1, Status: issue.Status, DispatchStatus: issue.Status, Rank: fmt.Sprintf("R%04d", i),
 			LastDispatchSeq: 1, HandedOver: claim.IsTreeRoot(issue.Key, issue.Tree),
-			Repo: req.Repository, DefaultBranch: req.DefaultBranch, GitHubRepo: req.Repository})
+			Repo: req.Repository, DefaultBranch: req.DefaultBranch, GitHubRepo: req.Repository}, at)
 		if claim.IsTreeRoot(issue.Key, issue.Tree) {
 			seedTreeLifecycle(t, pool, issue.Key)
 		}
@@ -461,7 +461,7 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 			w.t.Fatalf("earlier step %d is a review with the verdict %q: this test passes a review by an approval alone", position, verdict)
 		}
 		verdict = ""
-		entry = roleRowOf(w.t, w.pool, w.engine, subject.Key, role).Entry
+		entry = roleEntryOf(w.t, w.pool, w.engine, subject.Key, role).Entry.Entry
 		if _, err := w.pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 			values ($1, $2, $3, $4, 'reviewer', $5, $6, '', 'working', 0, 0, 0, 0)

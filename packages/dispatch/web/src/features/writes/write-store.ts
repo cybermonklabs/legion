@@ -1,4 +1,4 @@
-import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts";
+import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useRef, useSyncExternalStore } from "react";
 
@@ -12,6 +12,7 @@ import {
 } from "../../api/client";
 import { askSignInAgain } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
+import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
@@ -43,8 +44,9 @@ import {
  *  within its deadline (`sending`), out past it (`late`, `stopping` once the reader pressed Stop
  *  trying), refused - by Dispatch, or stopped - and not yet retried or discarded, or made: Dispatch
  *  answered it, and its kind shows the answer until it lets it go (`WriteKind.keepsMade`). A
- *  refused one is `claimed` while a surface mounted now settles its conflict with the reader
- *  (`WriteKind.claims`, `Writes.claim`), which the shell's line leaves to that surface. */
+ *  refused one is `claimed` while a surface shows it (`WriteSpec.inline`) or settles its
+ *  conflict with the reader (`WriteKind.claims`, `Writes.claim`). The shell's line leaves it
+ *  to that surface. */
 export type WriteState =
   | { readonly status: "queued" }
   | { readonly status: "sending" }
@@ -156,6 +158,9 @@ export interface WriteKind<D, K = D> {
    *  last went out as; left out, that request verbatim. `undefined` has nothing to make, and the
    *  write is let go. */
   readonly resume?: (detail: D, request: WriteRequest | null) => Attempt<unknown> | undefined;
+  /** This write's composer cannot be remounted after a reload. The shell then owns its Retry
+   *  and offers its draft to copy on any refusal. */
+  readonly recoverInIndicator?: (detail: D) => boolean;
   /** The write to make in place of one of this kind Dispatch refused `refusal`, from its record
    *  (`detail`): its record and the request it makes, the same change put the way a build of
    *  Dispatch that cannot read the refused request takes it. The store asks before it reads the
@@ -181,7 +186,7 @@ export interface WriteKind<D, K = D> {
     write: Write<D>,
     answer: unknown,
     awaited: boolean
-  ) => void;
+  ) => Promise<void> | void;
   /** What a write of this kind undoes once it is refused, discarded or dropped. */
   readonly undone?: (client: QueryClient, write: Write<D>) => void;
   /** Whether a surface takes `refusal`, a conflict only the reader can settle (`isConflict`), to
@@ -192,8 +197,7 @@ export interface WriteKind<D, K = D> {
    *  still undoes it, and its outcome is still told. A reload's kept one is asked again: no
    *  claim outlives the page. Left out, none is. */
   readonly claims?: (client: QueryClient, write: Write<D>, refusal: ApiError) => boolean;
-  /** The reader's own text the write carried, which the shell's line offers to copy while its
-   *  refusal is a conflict; left out, or `undefined`, it carried none. */
+  /** The reader's own text, if any, to offer to copy on a conflict or in the shell's recovery. */
   readonly draft?: (write: Write<D>) => string | undefined;
   /** Whether `refused`, a write of this kind that went out and a conflict refused, carries what
    *  `unsent` does: a write of this kind claimed with none of it sent (`Writes.claimUnsent`). The
@@ -251,9 +255,14 @@ export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | un
   return write.kind === kind.name ? (write as Write<D>) : undefined;
 }
 
-/** The reader's own text `write` carried, as its kind reads it (`WriteKind.draft`). */
+/** The reader's own text to copy from a refused write in the pending indicator. */
 export function writeDraft(write: Write): string | undefined {
-  return kinds.get(write.kind)?.draft?.(write);
+  if (write.status !== "refused") return undefined;
+  const kind = kinds.get(write.kind);
+  if (!isConflict(write.refusal) && kind?.recoverInIndicator?.(write.detail) !== true) {
+    return undefined;
+  }
+  return kind?.draft?.(write);
 }
 
 /** The kind of every write that has no record of its own: a status, a priority, an answer, a read
@@ -293,15 +302,19 @@ export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
       }
   );
 
+type InlineRefusal = boolean | ((refusal: Error) => boolean | "claim");
+
 interface WriteSpecBase<D, K> {
   readonly kind: WriteKind<D, K>;
   readonly detail: D;
   readonly label: string;
   readonly presentation: Presentation;
-  /** Whether the surface that made it shows its refusal itself - a form the reader is still in
-   *  front of, holding their draft - so a refused one goes at once rather than staying with
-   *  Retry and Discard: every refusal, or each one the function picks. */
-  readonly inline?: boolean | ((refusal: Error) => boolean);
+  /** `true` drops the refusal because its surface shows it. A function can decide for each
+   *  refusal, or return `"claim"` to keep it for reload but leave it to the press's surface
+   *  until it settles or unclaims it. A Retry from the shell has no press to claim this way. */
+  readonly inline?: InlineRefusal;
+  /** The press handles a landing with no response by refreshing its own queries in onSuccess. */
+  readonly refreshesUnanswered?: boolean;
   /** Writes to one target go out in press order: a later one waits while an earlier one is still
    *  being tried. A write of a kind that is made again from its request (no `resume`) is made
    *  from its `request` alone when it names a target. */
@@ -337,7 +350,12 @@ export interface UnsentClaimSpec<D, K>
 /** What became of a write: it landed (with Dispatch's answer, `null` for none), was refused, or
  *  the reader discarded its refusal. */
 export type WriteOutcome =
-  | { readonly kind: "landed"; readonly write: Write; readonly answer: unknown }
+  | {
+      readonly kind: "landed";
+      readonly write: Write;
+      readonly answer: unknown;
+      readonly readBack?: Promise<void>;
+    }
   | { readonly kind: "refused"; readonly write: Write; readonly refusal: Error }
   | { readonly kind: "discarded"; readonly write: Write };
 
@@ -400,6 +418,7 @@ interface Entry {
   readonly file: File | undefined;
   /** The press waiting for it, until it settles; none for a Retry or a reload. */
   press: Settlement | undefined;
+  readonly refreshesUnanswered?: boolean;
   /** How it starts once its turn comes; none while it is out. */
   turn: Turn | undefined;
   /** Ends a quiet write left unconfirmed five minutes after its press. */
@@ -423,9 +442,9 @@ interface Entry {
    *  write landed. */
   outdated: boolean;
   readonly endsWithSession: boolean;
-  /** `WriteSpec.inline`: whether its surface shows a refusal of it itself. A reload has no
-   *  surface, so a write it takes up shows every refusal in the indicator. */
-  readonly inline: boolean | ((refusal: Error) => boolean);
+  /** `WriteSpec.inline`: what the press's surface does with a refusal. A reload has no such
+   *  surface. */
+  readonly inline: InlineRefusal;
   /** Whether the write's issue was told it went out and not yet that it settled. */
   out: boolean;
 }
@@ -453,12 +472,12 @@ let watcher: ((store: Writes) => void) | undefined;
  * and a refused or stopped one no longer holds the line (its Retry joins at the back). Every write
  * is kept (`write-storage.ts`, an upload's file in `kept-files.ts`) from its press until Dispatch
  * answers, so a reload takes it up again (`resume`). A refusal stays, with Retry and Discard,
- * until the reader takes one - unless its surface shows refusals itself (`inline`), or it is never
- * shown (`quiet`), when it goes at once. One a surface takes to settle with the reader
- * (`WriteKind.claims`) stays too, kept as any refusal is, and is that surface's until the reader
- * settles it there (`settle`) or the surface goes (`unclaim`); so does a text of the reader's a
- * surface claims though no write of it was sent (`claimUnsent`), until a refused write that went
- * out carries it too (`WriteKind.supersedes`). A refused write that ended with no verdict, and
+ * until the reader takes one - unless its surface shows and drops it (`inline`), or it is never
+ * shown (`quiet`), when it goes at once. One its surface claims (`inline`, `WriteKind.claims`)
+ * stays kept as any refusal is, and is that surface's until the reader settles it there
+ * (`settle`) or the surface goes (`unclaim`); so does a text of the reader's a surface claims
+ * though no write of it was sent (`claimUnsent`), until a refused write that went out carries it
+ * too (`WriteKind.supersedes`). A refused write that ended with no verdict, and
  * that a newer write made on its change carries as that one lands (`WriteKind.outdates`), is
  * kept no longer, and its Retry sends nothing. A conflict (`isConflict`) refuses the same body
  * every time, so no Retry makes it again. A refusal its kind meets with the same change put the
@@ -619,6 +638,7 @@ export class Writes {
       out: false,
       outdated: false,
       press,
+      refreshesUnanswered: spec.refreshesUnanswered,
       request: request ?? null,
       stop: new AbortController(),
       turn: undefined,
@@ -866,11 +886,10 @@ export class Writes {
     return entry.write.id;
   }
 
-  /** Hands the claimed write `id` back to the shell's line, its draft to copy and Discard beside
-   *  it: the surface that took it is gone, and the reader's text beside what the write was of
-   *  with it. A surface drawn later that shows what it was of takes it again (`claim`). An unsent
-   *  claim on the line that a refused write which went out carries too goes, whichever of the two
-   *  came back first (`#supersedeUnsent`). */
+  /** Hands the claimed write `id` back to the shell's line for Retry and Discard, or to copy
+   *  its draft and Discard if its refusal is a conflict. A surface drawn later can take a
+   *  conflict again (`claim`). An unsent claim on the line that a refused write which went out
+   *  carries too goes, whichever of the two came back first (`#supersedeUnsent`). */
   unclaim(id: number): void {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || !entry.write.claimed) return;
@@ -878,10 +897,19 @@ export class Writes {
     this.#supersedeUnsent("unclaimed");
   }
 
-  /** Lets the claimed write `id` go: the reader settled its conflict on the surface that took it,
-   *  keeping the other person's text, or writing theirs again as a press of its own. No outcome
-   *  is told: its refusal was told already, and the reader dropped nothing the surface did not
-   *  show them. Says whether there was one. */
+  /** Releases a composer's write to its recovery surface without changing its request or turn. */
+  releaseComposer<D, K>(id: number, kind: WriteKind<D, K>, detail: D): void {
+    const entry = this.#entries.get(id);
+    const write = entry === undefined ? undefined : ofKind(entry.write, kind);
+    if (entry === undefined || write?.presentation !== "composer" || write.status === "made")
+      return;
+    const presentation = kind.recoverInIndicator?.(detail) === true ? "indicator" : "composer";
+    const released: Write<D> = { ...write, detail, presentation };
+    this.#update(entry, released.status === "refused" ? { ...released, claimed: false } : released);
+  }
+
+  /** Lets the claimed write `id` go when the surface that showed it no longer needs to report
+   *  it. No outcome is told: its refusal was told already. Says whether there was one. */
   settle(id: number): boolean {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || !entry.write.claimed) return false;
@@ -1146,7 +1174,7 @@ export class Writes {
         kind: kept.kind,
         label: kept.label,
         login: kept.login,
-        presentation: kept.presentation,
+        presentation: kind.recoverInIndicator?.(detail) === true ? "indicator" : kept.presentation,
         pressedAt: kept.pressedAt,
         pressedKey: kept.key,
         retried: false,
@@ -1303,7 +1331,9 @@ export class Writes {
           if (uploaded !== entry.write.uploaded) this.#show(entry, { ...entry.write, uploaded });
         },
         failed: () => {
-          if (current()) this.#show(entry, { ...entry.write, retried: true, uploaded: undefined });
+          if (current() && (!entry.write.retried || entry.write.uploaded !== undefined)) {
+            this.#show(entry, { ...entry.write, retried: true, uploaded: undefined });
+          }
         },
         signal: stop.signal,
         // The person's session may have lapsed under the write: the page reads who is signed in
@@ -1427,23 +1457,26 @@ export class Writes {
       this.#remove(entry);
     }
     this.#outdate(entry.write);
-    const refreshedAll = kind?.landed === undefined && (!awaited || answer === null);
-    if (kind?.landed !== undefined) kind.landed(this.#client, entry.write, answer, awaited);
-    this.#emit({ answer, kind: "landed", write: entry.write });
+    const refreshedAll =
+      kind?.landed === undefined && (!awaited || (answer === null && !entry.refreshesUnanswered));
+    const readBack = kind?.landed?.(this.#client, entry.write, answer, awaited);
+    const landed = { answer, kind: "landed", write: entry.write } as const;
+    this.#emit(readBack === undefined ? landed : { ...landed, readBack });
     if (refreshedAll) void this.#client.invalidateQueries();
     this.#settleOut(entry, "landed", refreshedAll);
     this.#advance(entry.write.target);
   }
 
-  /** The write `entry` was refused: it stays for Retry or Discard - unless its surface shows the
-   *  refusal itself or it is never shown, when it goes, and claimed where a surface takes it to
-   *  settle with the reader (`#claimed`) - and the next write of its target goes. A conflict that
-   *  stays takes the place of each unsent claim it carries too (`#supersedeUnsent`). One Dispatch
+  /** The write `entry` was refused: it stays for Retry or Discard unless it is dropped inline
+   *  or never shown. A refusal its press's surface takes, or a conflict its kind claims
+   *  (`#claimed`), stays claimed. The next write of its target goes. A conflict that stays
+   *  takes the place of each unsent claim it carries too (`#supersedeUnsent`). One Dispatch
    *  refused because someone else is signed in goes with every write of its login, and the page
    *  reads who is signed in again. A refused sign-out leaves its person signed in, so every write
    *  of theirs it held goes on. */
   #refused(entry: Entry, refusal: Error): void {
-    entry.press?.reject(refusal);
+    const press = entry.press;
+    press?.reject(refusal);
     entry.press = undefined;
     if (
       refusal instanceof ApiError &&
@@ -1456,9 +1489,11 @@ export class Writes {
       return;
     }
     const inline = typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline;
-    const stays = !inline && entry.write.presentation !== "quiet";
+    const stays = inline !== true && entry.write.presentation !== "quiet";
     const refused: Write = { ...baseOf(entry.write), claimed: false, refusal, status: "refused" };
-    const write: Write = stays ? { ...refused, claimed: this.#claimed(refused, refusal) } : refused;
+    const claimed =
+      stays && ((inline === "claim" && press !== undefined) || this.#claimed(refused, refusal));
+    const write = claimed ? { ...refused, claimed } : refused;
     if (stays) this.#update(entry, write);
     else this.#remove(entry);
     if (stays && isConflict(refusal)) this.#supersedeUnsent("all");
@@ -1554,6 +1589,7 @@ export class Writes {
       entry.turn = undefined;
       this.#forget(entry);
       kinds.get(entry.write.kind)?.undone?.(this.#client, entry.write);
+      endNamedWrite(entry.write.pressedKey);
       this.#settleOut(entry, "discarded");
     }
     if (taken.length > 0) this.#publish();
@@ -1639,7 +1675,11 @@ export class Writes {
     for (const listener of this.#listeners) listener();
   }
 
+  /** Tells every listener how a write ended. A named press still waiting on the write for an
+   *  answer gets none, so its run ends with it (`endNamedWrite`), under the key it was pressed
+   *  under. */
   #emit(outcome: WriteOutcome): void {
+    endNamedWrite(outcome.write.pressedKey);
     for (const listener of this.#outcomes) listener(outcome);
   }
 

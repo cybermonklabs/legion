@@ -13,11 +13,13 @@ package fake
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var (
@@ -48,18 +50,27 @@ type Call struct {
 	Known    []runtime.Known
 	Grace    time.Duration
 	Identity runtime.GitIdentity
+	// Branch is AdoptWorkingCopy's branch: the task's whose working copy it adopts, "" for the
+	// issue's own.
+	Branch string
 	// Tree is CleanupTree's tree.
 	Tree string
 	// Issue is IssuePod's, WorkspaceWork's and ReplaceIssuePod's issue.
 	Issue string
-	// Role is SlotHoldsCredential's: the role whose App the slot is asked to hold.
-	Role claim.Role
 	// PodUID is ReplaceIssuePod's pod, and the pod a launch replaced as its round's own
 	// replacement (ReplaceRoundPodAtLaunch, whose Spec is the launch's).
 	PodUID string
-	// Token is WorkspaceWork's claim, and WriteSlotCredential's and SlotHoldsCredential's: the
-	// claim whose slot is written or read.
+	// Token is the claim of WorkspaceWork, WriteSlotCredential and SlotHoldsCredential.
 	Token claim.Token
+	// Role is the App role requested by SlotHoldsCredential.
+	Role claim.Role
+	// AllHeads is the scope requested of the pod's launcher.
+	AllHeads bool
+	// MergedHeads are the merged heads WorkspaceWork's and PodWorkspaceWork's read was sent, which
+	// the read leaves out with their ancestors: what the daemon read from the issue's record.
+	MergedHeads []string
+	// StartAt is StartAtBranch's bookmark, base, and merged head.
+	StartAt runtime.StartAt
 }
 
 // SpawnResult is one scripted answer to Spawn or Resume.
@@ -125,6 +136,8 @@ type Runtime struct {
 	resumes      []SpawnResult
 	probes       []ProbeResult
 	failures     map[string]error
+	slotHolds    func(claim.Role) error
+	slotWrite    error
 	drift        map[claim.Token]runtime.DriftReasons
 	issueDrift   map[string]runtime.DriftReasons
 	repository   map[claim.Token]string
@@ -133,6 +146,7 @@ type Runtime struct {
 	keptVolumes  map[string]time.Time
 	sessions     map[claim.Token]string
 	work         map[string]runtime.WorkspaceWork
+	startedAt    runtime.StartedAt
 	holdReplace  func()
 	replaceNoPod bool
 	holdIssue    func()
@@ -174,8 +188,6 @@ type Runtime struct {
 	turn       sync.Mutex
 	holdResume func()
 	holdProbe  func(runtime.Locator)
-	slotHolds  func(claim.Role) error
-	slotWrite  error
 	queue      []runtime.Observation
 	minted     int
 	// probesOf is the answers queued for the probes of one claim's locators alone (ScriptProbeOf).
@@ -272,6 +284,17 @@ func (r *Runtime) FailReconcileOrphans(err error) { r.fail("ReconcileOrphans", e
 // FailAdoptWorkingCopy makes every later AdoptWorkingCopy return err.
 func (r *Runtime) FailAdoptWorkingCopy(err error) { r.fail("AdoptWorkingCopy", err) }
 
+// FailStartAtBranch makes every later StartAtBranch return err; nil clears it.
+func (r *Runtime) FailStartAtBranch(err error) { r.fail("StartAtBranch", err) }
+
+// ScriptStartAtBranch makes every later StartAtBranch that does not fail answer started. Until a
+// test sets it, the answer is the zero StartedAt: nothing moved.
+func (r *Runtime) ScriptStartAtBranch(started runtime.StartedAt) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.startedAt = started
+}
+
 // FailCleanupTree makes every later CleanupTree return err; nil clears it.
 func (r *Runtime) FailCleanupTree(err error) { r.fail("CleanupTree", err) }
 
@@ -348,14 +371,6 @@ func (r *Runtime) ScriptIssuePod(issue, pod string) {
 	r.issuePods[issue] = pod
 }
 
-// ScriptIssuePodUnread makes every later IssuePod of issue answer read false, as the Sandbox
-// runtime answers an issue whose Sandbox it cannot read, until a ScriptIssuePod names it again.
-func (r *Runtime) ScriptIssuePodUnread(issue string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.issuePods, issue)
-}
-
 // ScriptKeptVolume makes every later IssueKeepsVolume of issue answer as the Sandbox runtime
 // answers an issue Sandbox that owns a kept volume, carries no reset mark, has the disk shape that
 // the configuration renders and was made at created: true for a since whose second is after
@@ -397,9 +412,9 @@ func (r *Runtime) LaunchSession(loc runtime.Locator) (string, bool) {
 }
 
 // ScriptWorkspaceWork makes every later WorkspaceWork and PodWorkspaceWork of issue answer work, as
-// the Sandbox runtime answers what the shim of a claim in the issue's pod, or the pod's launcher,
-// read: the claims and the launcher of a pod read the one workspace. An issue no call named holds
-// no work, which is the uninteresting case.
+// the Sandbox runtime answers what the shim of a role in the issue's pod, or the pod's launcher,
+// read: the roles and the launcher of a pod read the one workspace. An issue no call named holds no
+// work, which is the uninteresting case.
 func (r *Runtime) ScriptWorkspaceWork(issue string, work runtime.WorkspaceWork) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -411,20 +426,20 @@ func (r *Runtime) ScriptWorkspaceWork(issue string, work runtime.WorkspaceWork) 
 // launcher refused. nil clears it, and the issue's scripted reading answers again.
 func (r *Runtime) FailWorkspaceWork(issue string, err error) { r.fail("WorkspaceWork:"+issue, err) }
 
-// WorkspaceWork records its call and answers what FailWorkspaceWork set for the issue, else what
-// ScriptWorkspaceWork set, else no work.
-func (r *Runtime) WorkspaceWork(_ context.Context, issue string, token claim.Token) (runtime.WorkspaceWork, error) {
+// WorkspaceWork records its call, the claim it reads through and the merged heads it was sent among
+// it, and answers what FailWorkspaceWork set for the issue, else what ScriptWorkspaceWork set, else
+// no work.
+func (r *Runtime) WorkspaceWork(_ context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "WorkspaceWork", Issue: issue, Token: token})
+	r.calls = append(r.calls, Call{Method: "WorkspaceWork", Issue: issue, Token: token, MergedHeads: slices.Clone(mergedHeads)})
 	return r.workspaceWork(issue)
 }
 
 // OnWorkspaceWork makes every later WorkspaceWork and PodWorkspaceWork run during first, before it
 // answers, with no lock of the fake held, so during may drive the daemon and the fake again: a test
-// starts a turn of a claim there, as a turn can start while the read runs in the pod. nil clears
-// it.
+// starts a turn of a role there, as a turn can start while the read runs in the pod. nil clears it.
 func (r *Runtime) OnWorkspaceWork(during func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -446,11 +461,11 @@ func (r *Runtime) reading() {
 // holds at the call (ScriptIssuePod, followed through the replacements the fake made), as the
 // Sandbox runtime names the pod its launcher read, error or not. An issue no ScriptIssuePod named
 // names no pod.
-func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue})
+	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue, AllHeads: allHeads, MergedHeads: slices.Clone(mergedHeads)})
 	pod := ""
 	if scripted, ok := r.issuePods[issue]; ok && scripted != "" {
 		if now, live := r.podNow(scripted); live {
@@ -482,51 +497,6 @@ func (r *Runtime) HoldResume(hold func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.holdResume = hold
-}
-
-// ScriptSlotHolds makes every later SlotHoldsCredential answer err, as a runtime answers a slot whose
-// gh files do not hold the credential yet (runtime.ErrSlotCredentialPending) or a pod whose
-// launcher cannot say (runtime.ErrAwaitsPodUpdate); nil, the default, is a slot that holds it.
-func (r *Runtime) ScriptSlotHolds(err error) {
-	r.ScriptSlotHoldsRole(func(claim.Role) error { return err })
-}
-
-// ScriptSlotHoldsRole makes every later SlotHoldsCredential answer holds of the role it is asked
-// of, as a runtime answers a slot whose gh files hold one App: nil for a role of that App, and
-// runtime.ErrSlotCredentialPending for a role of another.
-func (r *Runtime) ScriptSlotHoldsRole(holds func(claim.Role) error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.slotHolds = holds
-}
-
-// ScriptSlotWrite makes every later WriteSlotCredential answer err, as a runtime answers a write it
-// could not make; nil, the default, is a write made.
-func (r *Runtime) ScriptSlotWrite(err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.slotWrite = err
-}
-
-// WriteSlotCredential records its call and answers what ScriptSlotWrite set, nil by default. It
-// writes nothing: the fake holds no slots, and judges no role for one.
-func (r *Runtime) WriteSlotCredential(_ context.Context, token claim.Token) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "WriteSlotCredential", Token: token})
-	return r.slotWrite
-}
-
-// SlotHoldsCredential records its call and answers what ScriptSlotHolds or ScriptSlotHoldsRole
-// set, nil by default.
-func (r *Runtime) SlotHoldsCredential(_ context.Context, token claim.Token, role claim.Role) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "SlotHoldsCredential", Token: token, Role: role})
-	if r.slotHolds == nil {
-		return nil
-	}
-	return r.slotHolds(role)
 }
 
 // HoldProbe makes every later Probe run hold before it answers, with the locator it probes: the
@@ -851,11 +821,31 @@ func copyKnown(k runtime.Known) runtime.Known {
 	return k
 }
 
-func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id runtime.GitIdentity) error {
+func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "AdoptWorkingCopy", Locator: loc, Identity: id})
+	r.calls = append(r.calls, Call{Method: "AdoptWorkingCopy", Locator: loc, Identity: id, Branch: branch})
 	return r.failures["AdoptWorkingCopy"]
+}
+
+// StartAtBranch records the start of the working copy at the branch the daemon asked for, and
+// answers what ScriptStartAtBranch scripted, or FailStartAtBranch's error. The fake runs no shim
+// and no jj: the start itself is the shim's, which its own tests run (internal/shim). It first holds
+// the start to the rule the wire holds the frame the daemon would send to
+// (shimwire.StartAtBranch.Validate): a malformed start, an empty merged head or one that is no
+// commit id among them, is a bug the fake names rather than a start it records, as the wire would.
+func (r *Runtime) StartAtBranch(_ context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
+	frame := shimwire.StartAtBranch{ID: "fake", Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(runtime.StartAtBranchTimeout.Milliseconds())}
+	if err := frame.Validate(); err != nil {
+		return runtime.StartedAt{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "StartAtBranch", Locator: loc, StartAt: at})
+	if err := r.failures["StartAtBranch"]; err != nil {
+		return runtime.StartedAt{}, err
+	}
+	return r.startedAt, nil
 }
 
 func (r *Runtime) ProvisionsWorkspaces() bool {

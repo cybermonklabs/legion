@@ -51,7 +51,7 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	issue := clearedIssue("LEGION-285")
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, issue.Phase)
 	pr := record.PullRequest{
 		Issue: issue.Key, Repo: "acme/widgets", Number: 1359, Branch: "legion/LEGION-285",
 		HeadSHA: "red-tests", HeadUpdatedAt: time.Date(2026, 9, 25, 21, 0, 0, 0, time.UTC),
@@ -68,7 +68,7 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 	var got *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		got, err = record.NewStore().PullRequest(t.Context(), tx, issue.Key)
+		got, err = record.NewStore().PullRequestOnBranch(t.Context(), tx, issue.Key, claim.IssueBranch(issue.Key))
 		return err
 	})
 	if got == nil {
@@ -94,7 +94,7 @@ func TestClearGenerationKeepsThePassAndResetsTheRounds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	issue := clearedIssue("LEGION-286")
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, issue.Phase)
 	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-286-implementer",
 		HandoffCommit: "handoff-4", Pass: 4, Rounds: 2, Verdict: "pass"})
 	clearIssueGeneration(t, pool, issue)
@@ -113,7 +113,7 @@ func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T)
 	t.Parallel()
 	pool := migratedPool(t)
 	issue := clearedIssue("LEGION-286")
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, issue.Phase)
 	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: "tester", HandoffRecord: "test-record", HandoffVersion: 2, LastHandoff: "test-record", Verdict: "pass"})
 	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer", HandoffCommit: "head", HandoffRecord: "implement-record", HandoffVersion: 1, LastHandoff: "implement-record", Rounds: 1,
 		BackwardMoves: map[string]int{"testing-implementing": 1}, CapTold: 3})
@@ -136,45 +136,46 @@ func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T)
 // A re-admission clears the work a role's phase entry named and leaves the number where it
 // stands. The task goes because it is the old generation's, cleared with that generation's
 // handoffs (ClearGeneration): the tree runs again, and what the role is owed is whatever its
-// promotion hands it, not the task of a run that ended. The number stays because it is one counter
-// of the issue's phases rows (enter), and nothing of a re-admission unhands one: the promotion
-// raises it again (StartPromotedWorker), so the entry the new work is sent under is
-// above every entry a completion still in flight could name. The task the role was last given for
-// an entry, with that entry and the issue's generation it was given in (record.PhaseRow.Given,
-// record.GivenTask), is read back as it was written, and goes with the entry's task: it was the old
-// run's. The generation alone would not retire it on a member of a re-admitted tree, which keeps
-// its own generation.
+// promotion hands it, not the task of a run that ended. The number stays because it counts the
+// entries the role has been handed on this issue and nothing of a re-admission unhands one: the
+// promotion raises it again (StartPromotedWorker), so the entry the new work is sent under is
+// above every entry a completion still in flight could name. A phase worker's entry is its run's
+// (record.RunEntry), so the clear reads and writes the run. The task the role was last given for
+// the entry (record.RunEntry.Given, record.Run.GivenFor) is read back as it was written, and goes
+// with the entry's task: it was the old run's. The generation alone would not retire it on a
+// member of a re-admitted tree, which keeps its own generation.
 func TestClearGenerationClearsTheEntryTaskAndLeavesTheEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	issue := clearedIssue("LEGION-287")
 	raised := time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)
 	const retried = "Continue the change. Issue: LEGION-287. Phase: implementing. Reason: the runner is back."
-	given := record.GivenTask{Task: retried, Entry: 3, Generation: issue.Generation}
-	seedIssue(t, pool, issue)
-	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer",
-		Entry: 3, EntryTask: "Continue the change. Issue: LEGION-287. Phase: implementing.", EntryRaisedAt: raised, Given: given})
-	if rows := issuePhases(t, pool, issue.Key); len(rows) != 1 || rows[0].Given != given {
-		t.Fatalf("phases before ClearGeneration = %#v, want the one row carrying the retry's task %q for entry 3 in generation %d as it was put",
-			rows, retried, issue.Generation)
+	seedAt(t, pool, issue, issue.Phase)
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer"})
+	seedEntry(t, pool, issue.Key, claim.RoleImplementer,
+		record.RunEntry{Entry: 3, Task: "Continue the change. Issue: LEGION-287. Phase: implementing.", Given: retried}, raised)
+	if run := entryOf(t, pool, issue.Key, claim.RoleImplementer); run.Entry.Entry != 3 {
+		t.Fatalf("the implementer's entry before ClearGeneration stands on the run %+v, want entry 3 as it was seeded", run)
+	} else if given, ok := run.GivenFor(issue.Generation); !ok || given != retried {
+		t.Fatalf("the implementer's run before ClearGeneration = %+v, want it carrying the retry's task %q for entry 3 in generation %d as it was put",
+			run, retried, issue.Generation)
 	}
 	clearIssueGeneration(t, pool, issue)
-	rows := issuePhases(t, pool, issue.Key)
-	if len(rows) != 1 {
+	if rows := issuePhases(t, pool, issue.Key); len(rows) != 1 {
 		t.Fatalf("phases after ClearGeneration = %#v, want the one row kept", rows)
 	}
-	row := rows[0]
-	if row.EntryTask != "" {
-		t.Fatalf("the implementer's row still names the work %q of the generation that ended, want none: its promotion writes the task it is given",
-			row.EntryTask)
+	run := entryOf(t, pool, issue.Key, claim.RoleImplementer)
+	if run.Entry.Task != "" {
+		t.Fatalf("the implementer's run still names the work %q of the generation that ended, want none: its promotion writes the task it is given",
+			run.Entry.Task)
 	}
-	if row.Given != (record.GivenTask{}) {
-		t.Fatalf("the implementer's row still names the retry's task %q for entry %d in generation %d of the generation that ended, want none",
-			row.Given.Task, row.Given.Entry, row.Given.Generation)
+	if given, ok := run.GivenFor(issue.Generation); ok || run.Entry.Given != "" {
+		t.Fatalf("the implementer's run still names the retry's task %q (%q for generation %d) of the generation that ended, want none",
+			run.Entry.Given, given, issue.Generation)
 	}
-	if row.Entry != 3 || !row.EntryRaisedAt.Equal(raised) {
-		t.Fatalf("the implementer's row after ClearGeneration = entry %d raised at %s, want the entry 3 raised at %s it stood on",
-			row.Entry, row.EntryRaisedAt, raised)
+	if run.Entry.Entry != 3 || !run.StartedAt.Equal(raised) {
+		t.Fatalf("the implementer's run after ClearGeneration = entry %d raised at %s, want the entry 3 raised at %s it stood on",
+			run.Entry.Entry, run.StartedAt, raised)
 	}
 }
 
@@ -196,17 +197,17 @@ func TestClearGenerationClearsTheWaitTheArchitectsEntryKept(t *testing.T) {
 			return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, issue, time.Now().UTC())
 		}},
 		{name: "a re-admission of the tree", key: "LEGION-292", clear: func(tx pgx.Tx, issue record.Issue) error {
-			return testEngine(config.DesignGateRootIssues, nil).ClearTreeGeneration(t.Context(), tx, issue.Tree, time.Now().UTC())
+			return testEngine(config.DesignGateRootIssues, nil).ClearTreeGeneration(t.Context(), tx, issue.Tree, issue.Generation, time.Now().UTC())
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			issue := clearedIssue(tc.key)
-			seedIssue(t, pool, issue)
+			seedAt(t, pool, issue, issue.Phase)
 			seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: "architect", Entry: 3,
 				EntryTask: resumed, EntryAwaiting: &record.Awaiting{Ask: "ask-1", AnsweredBy: record.AnsweredByAsk}, EntryRaisedAt: raised})
 			seedRecord(t, pool, func(tx pgx.Tx) error { return tc.clear(tx, issue) })
-			got := record.PhaseRowOf(issuePhases(t, pool, issue.Key), claim.RoleArchitect)
+			got := record.ArchitectRow(issuePhases(t, pool, issue.Key))
 			if got.EntryTask != "" || got.EntryAwaiting != nil {
 				t.Fatalf("the architect's row after %s = task %q, wait %+v; want no task and no wait: both were the generation's that ended",
 					tc.name, got.EntryTask, got.EntryAwaiting)
@@ -286,7 +287,7 @@ func TestAClearForgetsTheKeptDecisionsAStartForgets(t *testing.T) {
 		clear func(ctx context.Context, tx pgx.Tx, tree string) error
 	}{
 		{name: "the clear of the tree", clear: func(ctx context.Context, tx pgx.Tx, tree string) error {
-			return engine.ClearTreeGeneration(ctx, tx, tree, engine.now())
+			return engine.ClearTreeGeneration(ctx, tx, tree, 1, engine.now())
 		}},
 		{name: "the clear of each issue", clear: func(ctx context.Context, tx pgx.Tx, tree string) error {
 			for _, key := range []string{superseded.Issue, stands.Issue} {

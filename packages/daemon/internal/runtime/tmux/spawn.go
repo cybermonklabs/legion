@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,7 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -71,7 +71,8 @@ var runtimeOwned = map[string]bool{
 	"XDG_STATE_HOME": true, "LEGION_BOOT_TOKEN_FILE": true, "DISPATCH_URL": true, "DISPATCH_TOKEN_FILE": true,
 	"GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 	"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
-	"PI_SHELL_PREFIX": true, "PI_CONFIG_FILES": true,
+	ghconfig.SessionRESTBudgetVariable: true,
+	"PI_SHELL_PREFIX":                  true, "PI_CONFIG_FILES": true,
 	// The deployment's manifest digest (Options.LeakCheckManifestSHA256), told where the deployment names a shared
 	// leak check: the daemon's setting alone, so no operator's pane variable and no spec moves it.
 	leakguard.CheckerVar: true,
@@ -97,12 +98,22 @@ var controllerOwned = map[string]bool{"LEGION_CONTROLLER": true, "LEGION_SLACK_C
 // pairs are written last on purpose (runtime.SpendAttributesVariable).
 var composed = map[string]bool{runtime.SpendAttributesVariable: true}
 
+// launcherOwned are the variables a pod's launcher sets itself on every role it starts, and no
+// pane is told by anything of Legion's: leakguard.BytecodeCheckerVar, the bytecode pair of the
+// shared leak check a pod's install built (internal/launcher's bytecodeCheckerEnv). A pane has no
+// such install, and its guard holds the check it finds to that pair wherever the name is set, so
+// no launch spec (ownedNames), operator's pane variable (checkPaneEnv) or provider key
+// (readProviderKeyNames) may set it. It stays out of runtimeOwned, which is exactly what panePairs
+// sets.
+var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
+
 // ownedNames is every variable a launch spec may not set: the ones the runtime sets on some pane
-// itself and the composed ones, whose value is the operator's to begin and the runtime's to
-// finish, since the shared refusal reads one set (runtime.ValidateSpawnSpec).
+// itself, the composed ones, whose value is the operator's to begin and the runtime's to finish,
+// and the ones only a pod's launcher sets (launcherOwned), since the shared refusal reads one set
+// (runtime.ValidateSpawnSpec).
 var ownedNames = func() map[string]bool {
 	owned := map[string]bool{}
-	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed} {
+	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed, launcherOwned} {
 		for name := range set {
 			owned[name] = true
 		}
@@ -126,8 +137,8 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 		return err
 	}
 	// The token names the pane's secret files, and it is one file name: the shared validation
-	// above holds it to the token of an agent of the spec's issue (claim.AgentToken), which has no
-	// separator in it.
+	// above holds it to the token of an agent of the spec's issue (claim.AgentToken), or the
+	// project's controller token, neither of which has a separator in it.
 	token := string(spec.Claim)
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("spawn %s: "+format, append([]any{token}, args...)...)
@@ -158,9 +169,11 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 }
 
 // workspaceDir is where spec's agent works, under the daemon's state directory: the issue's jj
-// workspace the daemon provisioned (WorkspaceDir), which must exist; for a configuration with no
-// repository, `<state_dir>/workspaces/<issue>`, made here; and for the controller, which works no
-// checkout, `<state_dir>/controller`, made here.
+// workspace the daemon provisioned (WorkspaceDir), or, for the reviewer, the reviewer's own clone
+// of the issue the daemon made at `<state_dir>/reviews/<owner>/<repo>/<issue>`
+// (workspace.ReviewLocation), which no other role's pane works in (workspace/reviewgit.go), each
+// of which must exist; for a configuration with no repository, `<state_dir>/workspaces/<issue>`,
+// made here; and for the controller, which works no checkout, `<state_dir>/controller`, made here.
 func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	if spec.Role == claim.RoleController {
 		dir := filepath.Join(r.stateDir, controllerWindow)
@@ -179,10 +192,17 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 		}
 		return dir, nil
 	}
+	missing := "the issue's workspace was never provisioned"
+	if spec.Role == claim.RoleReviewer {
+		if dir, err = workspace.ReviewLocation(r.stateDir, spec.Repository, spec.Issue); err != nil {
+			return "", err
+		}
+		missing = "the reviewer's own clone of the issue was never provisioned"
+	}
 	info, err := os.Stat(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return "", fmt.Errorf("workspace %s does not exist: the issue's workspace was never provisioned", dir)
+		return "", fmt.Errorf("workspace %s does not exist: %s", dir, missing)
 	case err != nil:
 		return "", fmt.Errorf("the workspace: %w", err)
 	case !info.IsDir():
@@ -218,18 +238,17 @@ func sortedKeys(m map[string]string) []string {
 }
 
 // secretFiles are the files a spec's secrets are written to, under `<state_dir>/secrets`: the
-// boot token as `<claim>`, each other secret as `<claim>-<lowercased name>`
-// (runtime.SecretFileName), so one claim token names every file its pane holds
-// (TmuxRuntime.paneEnvPairs, runtime-tmux.ts; extraSecretName, secrets.ts), and the daemon's prune
-// reads them back by the same names. The boot token's pointer is LEGION_BOOT_TOKEN_FILE and comes
-// first; the rest follow sorted by name.
+// boot token as `<claim>`, each other secret as `<claim>-<lowercased name>`, so one claim token
+// names every file its pane holds (TmuxRuntime.paneEnvPairs, runtime-tmux.ts; extraSecretName,
+// secrets.ts). The boot token's pointer is LEGION_BOOT_TOKEN_FILE and comes first; the rest follow
+// sorted by name.
 func secretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
 	dir := runtime.SecretsDir(stateDir)
 	files := []runtime.SecretFile{{Variable: "LEGION_BOOT_TOKEN", Path: filepath.Join(dir, string(spec.Claim)), Value: spec.BootToken}}
 	for _, name := range sortedKeys(spec.Secrets) {
 		files = append(files, runtime.SecretFile{
 			Variable: name,
-			Path:     filepath.Join(dir, runtime.SecretFileName(spec.Claim, name)),
+			Path:     filepath.Join(dir, runtime.ClaimFile(spec.Claim, strings.ToLower(name))),
 			Value:    spec.Secrets[name],
 		})
 	}
@@ -245,9 +264,11 @@ type PaneInputs struct {
 	// GH_CONFIG_DIR, and GH the real gh the pane's `legion gh` runs, its LEGION_GH_PATH; an empty
 	// GHDefault is the controller of a project with no GitHub owner, whose GH_CONFIG_DIR is the
 	// empty root itself, so its gh acts as nobody; an empty GHOwnersDir is none, and the pane is
-	// then told no gh variable at all: every pane of a runtime whose GitHubCredential function is
-	// nil.
+	// then told no gh credential variable at all. Every pane still receives the session REST
+	// budget, even when the runtime's GitHubBundles source is nil.
 	GHOwnersDir, GHDefault, GH string
+	// GitHubSessionRESTBudget is Options.GitHubSessionRESTBudget; zero uses the built-in default.
+	GitHubSessionRESTBudget int
 	// OperatorEnv is the operator's pane variables (runtime.tmux.pane_env), PiConfigFiles the
 	// operator's Oh My Pi overlays every pane names (runtime.tmux.pi_config_files),
 	// RoleConfigFiles the ones this pane's role alone names (role_config_files), and Variants the
@@ -344,6 +365,7 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add("LEGION_GH_OWNERS_DIR", in.GHOwnersDir)
 		add("LEGION_GH_PATH", in.GH)
 	}
+	add(ghconfig.SessionRESTBudgetVariable, strconv.Itoa(cmp.Or(in.GitHubSessionRESTBudget, ghconfig.DefaultSessionRESTBudget)))
 	add("PI_SHELL_PREFIX", shellprefix.For(workerbin.LauncherDir(in.StateDir)))
 	add("PI_CONFIG_FILES", strings.Join(slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants)), ":"))
 	add("GIT_TERMINAL_PROMPT", "0")
@@ -636,11 +658,25 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	}
 	// The credential is minted before the launch lock, since a mint is a network call every other
 	// launch would wait out; only the writes into the claim's directories wait for the refusal.
-	credential, err := r.mintGitHubCredential(ctx, spec)
-	if err != nil {
-		return runtime.Locator{}, err
+	var credential launchGitHubCredential
+	for {
+		credential, err = r.mintGitHubCredential(ctx, spec)
+		if err != nil {
+			return runtime.Locator{}, err
+		}
+		r.launchMu.Lock()
+		current, err := r.mintedForSlotRole(ctx, spec, credential)
+		if err == nil && current {
+			break
+		}
+		r.launchMu.Unlock()
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			return runtime.Locator{}, err
+		}
 	}
-	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
 	if err := r.refuseLiveIncarnation(ctx, spec.Claim); err != nil {
 		return runtime.Locator{}, err
@@ -653,7 +689,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	ghDefault, err := r.writeGitHubCredential(ctx, spec, credential)
+	ghDefault, err := r.writeGitHubCredential(spec, credential)
 	if err != nil {
 		return runtime.Locator{}, err
 	}
@@ -690,17 +726,14 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		}
 	}
 	// A role the plan of the claim's issue defines takes none of the settings the deployment keys
-	// by its name (runtime.SpawnSpec.PlanRole), so its pane names none of the overlays
+	// by its name (runtime.SpawnSpec.OwnConfigFiles), so its pane names none of the overlays
 	// role_config_files names for a deployment role of that name.
-	roleFiles := r.roleConfigFiles[spec.Role]
-	if spec.PlanRole {
-		roleFiles = nil
-	}
 	pairs := panePairs(spec, PaneInputs{
 		StateDir: r.stateDir, Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
-		OperatorEnv: r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: roleFiles,
+		OperatorEnv: r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
+		GitHubSessionRESTBudget: r.gitHubSessionRESTBudget,
 	}, files)
 	return r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
 }
@@ -710,66 +743,72 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 // the refusal has passed (writeGitHubCredential).
 type launchGitHubCredential struct {
 	// root is the claim's gh directory, "" when the runtime mints no credential
-	// (Options.GitHubCredential nil: a daemon with no GitHub Apps).
-	root string
-	// role is the role whose App bundle holds, as the mint judged it (runtime.SlotRole).
-	role   claim.Role
+	// (Options.GitHubBundles nil: a daemon with no GitHub Apps).
+	root   string
 	bundle ghconfig.Bundle
+	role   claim.Role
 	// noOwner is set for a controller whose project has no GitHub owner to mint for
 	// (runtime.ErrNoGitHubOwner): its gh acts as nobody, and bundle goes unwritten.
 	noOwner bool
 }
 
-// mintGitHubCredential mints spec's claim the GitHub credential of the role its pane works as
-// (runtime.SlotRole: spec's role, or the role the architect acts as: the step's while it does a
-// step of its own or the retro of one) for the repository spec names, the one its write
-// token reaches. The controller's is asked for by owner instead
+// mintGitHubCredential mints spec's role its GitHub credential for the repository spec names,
+// through a memo of its own from the daemon's source (Options.GitHubBundles), the one the
+// refresher's walks take theirs from, asked on the claim's issue, whose plan can define the role
+// and then decides its App (appauth.RoleApps.Of). The controller's is asked for by owner instead
 // (Options.ControllerCredential), the one function a controller's bundle is made from here, by
 // this launch and by the refresh of the pane it opens (refreshGitHubCredentials): it works no
 // repository, and the launch asks for no owner, which takes the first owner the project serves,
 // sorted, and is the default the tracked pane then records. A tree pane whose claim the daemon
-// records no repository for names none either, and gets a bundle that is read-only throughout,
-// its default the first owner (runtime.GitHubCredential).
+// records no repository for names none either, and gets the bundle appauth.GitHubCredential
+// builds for a call that names no repository. A set Options.ActsAs names the App role a tree
+// pane's credential is minted for in place of spec's (runtime.SlotRole).
 //
 // It writes nothing: a mint is a network call, made before the launch lock, and the claim's
-// directories are written only after the refusal (writeGitHubCredential), which judges the role
-// again under the lock. It is one claim's one ask, so it builds no walk's memo
-// (appauth.ClaimBundle).
+// directories are written only after the refusal (writeGitHubCredential).
 func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSpec) (launchGitHubCredential, error) {
-	if r.gitHubCredential == nil {
+	if r.newGitHubBundles == nil {
 		return launchGitHubCredential{}, nil
 	}
-	// The pane holds the App of the role its claim acts as now (runtime.SlotRole): the claim's
-	// stored role, the spec's role, which the machine builds from it, unless the runtime's ActsAs
-	// gives another: the step's role while the architect does a step of its own or the retro of
-	// one. The controller's is its own.
-	role := spec.Role
-	var err error
-	if role != claim.RoleController {
-		role, err = runtime.SlotRole(ctx, r.actsAs, spec.Claim, spec.Role)
-	}
 	var bundle ghconfig.Bundle
-	if err == nil {
-		bundle, err = appauth.ClaimBundle(ctx, r.gitHubCredential, r.controllerCredential, spec.Issue, role, spec.Repository, "")
+	var err error
+	role := spec.Role
+	if spec.Role == claim.RoleController {
+		bundle, err = r.controllerCredential(ctx, "")
+	} else {
+		var roleErr error
+		role, roleErr = runtime.SlotRole(ctx, r.actsAs, spec.Claim, spec.Role)
+		if roleErr != nil {
+			return launchGitHubCredential{}, roleErr
+		}
+		bundle, err = r.newGitHubBundles().Bundle(ctx, spec.Issue, role, spec.Repository)
 	}
 	noOwner := spec.Role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner)
 	if err != nil && !noOwner {
 		return launchGitHubCredential{}, fmt.Errorf("spawn %s: write the github credential: %w", spec.Claim, err)
 	}
-	return launchGitHubCredential{root: runtime.GHConfigDir(r.stateDir, spec.Claim), role: role, bundle: bundle, noOwner: noOwner}, nil
+	return launchGitHubCredential{root: runtime.GHConfigDir(r.stateDir, spec.Claim), bundle: bundle, role: role, noOwner: noOwner}, nil
+}
+
+// mintedForSlotRole is whether credential, which mintGitHubCredential minted for spec before the
+// launch lock, is still of the App role spec's slot works as (runtime.SlotRole), its caller
+// holding that lock. An owner whose step started or ended during the mint works as another role
+// now, and the launch mints again rather than write over a credential a step was already told its
+// slot holds. A runtime that mints nothing, and the controller, whose App no step decides, keep
+// what was minted.
+func (r *Runtime) mintedForSlotRole(ctx context.Context, spec runtime.SpawnSpec, credential launchGitHubCredential) (bool, error) {
+	if credential.root == "" || spec.Role == claim.RoleController {
+		return true, nil
+	}
+	role, err := runtime.SlotRole(ctx, r.actsAs, spec.Claim, spec.Role)
+	return err == nil && role == credential.role, err
 }
 
 // writeGitHubCredential writes credential, which mintGitHubCredential minted for spec, into the
 // claim's gh directory, its caller holding the launch lock past the refusal, and answers the
 // bundle's default owner, the directory GH_CONFIG_DIR names: "" when the runtime mints no
-// credential or the controller's gh acts as nobody. The pane's role is judged again here, under
-// the launch lock every write of a pane's gh files is made under (writePaneCredential), and where
-// it is no longer the role the mint judged, an act of the owner's, a step, a retro or a merge
-// forward asked of it, having started or ended in the mint, the bundle is minted again for the role
-// judged now: so the App the pane's
-// files hold is decided with the write, and an act's write of the slot made in the mint is never
-// undone by this one.
-func (r *Runtime) writeGitHubCredential(ctx context.Context, spec runtime.SpawnSpec, credential launchGitHubCredential) (string, error) {
+// credential or the controller's gh acts as nobody.
+func (r *Runtime) writeGitHubCredential(spec runtime.SpawnSpec, credential launchGitHubCredential) (string, error) {
 	switch {
 	case credential.root == "":
 		return "", nil
@@ -785,37 +824,27 @@ func (r *Runtime) writeGitHubCredential(ctx context.Context, spec runtime.SpawnS
 		r.log.Info("tmux runtime: no GitHub owner to act for; the controller's gh acts as nobody", "claim", spec.Claim)
 		return "", nil
 	}
-	bundle, role := credential.bundle, credential.role
-	if role != claim.RoleController {
-		now, err := runtime.SlotRole(ctx, r.actsAs, spec.Claim, spec.Role)
-		if err == nil && now != role {
-			role = now
-			bundle, err = appauth.ClaimBundle(ctx, r.gitHubCredential, r.controllerCredential, spec.Issue, role, spec.Repository, "")
-		}
-		if err != nil {
-			return "", fmt.Errorf("spawn %s: write the github credential: %w", spec.Claim, err)
-		}
-	}
+	bundle := credential.bundle
 	if _, err := ghconfig.WriteBundle(credential.root, bundle); err != nil {
 		return "", fmt.Errorf("spawn %s: write the github credential: %w", spec.Claim, err)
 	}
-	// The line names the role whose App the pane holds, the step's while the architect does a step
-	// of its own or the retro of one, and the claim's own role beside it, so the App it names reads
-	// as that role's.
+	// The line names the role whose App the pane holds (credential.role, runtime.SlotRole): the
+	// step's while the architect does a step of its own or the retro of one. The claim's own role
+	// stands beside it, so the App it names reads as that role's.
 	written := bundle.Dirs[bundle.Default]
-	r.log.Info("tmux runtime: github credential written", "claim", spec.Claim, "role", role, "claimRole", spec.Role, "app", written.App,
-		"expiresAt", written.ExpiresAt, "dirs", bundle.DirNames())
+	r.log.Info("tmux runtime: github credential written", "claim", spec.Claim, "role", credential.role, "claimRole", spec.Role,
+		"app", written.App, "expiresAt", written.ExpiresAt, "dirs", bundle.DirNames())
 	return bundle.Default, nil
 }
 
 // openPane puts the pane on the server, its caller holding the launch lock: into the window of a
 // pane of the same issue — or, for the controller, of the controller's own window — that still
 // verifies as its recorded process, else into a new window named for it (windowKey). The pane is
-// recorded — its incarnation read, the process watched with the repository its launch minted the
-// gh bundle's write token for (the zero Repository for none) and ghDefault, the bundle's default
-// owner, whose directory is the pane's GH_CONFIG_DIR ("" for a pane holding no gh files) — before
-// the lock is released, so the next spawn on the issue can share its window and no orphan sweep
-// mistakes it for one.
+// recorded — its incarnation read, the process watched with the repository its launch built the
+// gh bundle for, whose directory (ghconfig.RouteDir) is the bundle's default (the zero Repository
+// for none), and ghDefault, the bundle's default owner, whose directory is the pane's
+// GH_CONFIG_DIR ("" for a pane holding no gh files) — before the lock is released, so the next
+// spawn on the issue can share its window and no orphan sweep mistakes it for one.
 func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault string, pane []string) (runtime.Locator, error) {
 	key := windowKey(spec)
 	window, err := r.issueWindow(ctx, key)

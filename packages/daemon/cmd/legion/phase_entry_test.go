@@ -31,10 +31,11 @@ import (
 // root is named for its numbers where they differ, as every role a phase worker works is.
 //
 // The role is the one that works the issue's place where the state names it (api.Issue.PlaceRole),
-// the architect at a step the owner does, else the one the issue's current phase names
-// (phase.RoleFor), and at step the role of the running step (api.Issue.StepRole): an issue whose
-// phase names no role carries neither number, so the line never names one, and neither does an
-// issue held from step, which names its step's role and carries no number.
+// the architect at a step the owner does, else the one that works the issue's current phase on
+// today's line (record.TodaysRole), the architect at admitted, and at step the role of the running
+// step, which the state names (api.Issue.StepRole): an issue whose phase no role works carries
+// neither number, so the line never names one, and neither does an issue held from step, which
+// names its step's role and carries no number.
 func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	now := time.Now().UTC()

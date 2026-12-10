@@ -472,3 +472,52 @@ test("the frame's pass gives a float whose box stands as it was the same end roo
     expect(box.getAttribute("style")).toBe(room);
   });
 });
+
+/** The property the two page elements of the case below write (`topProperty`). */
+const TEST_TOP_PROPERTY = "--test-foot-top";
+
+/** A page element fixed at the foot of the screen, by `testid`, that writes `TEST_TOP_PROPERTY`
+ *  while `active`, as a selection bar writes `SELECTION_BAR_TOP_PROPERTY`. */
+function TopWriter({ active, testid }: { active: boolean; testid: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useFootInset(ref, active, "page", TEST_TOP_PROPERTY);
+  return <div data-testid={testid} ref={ref} style={{ position: "fixed" }} />;
+}
+
+// Two page elements write the same `topProperty`, whose writers the hook holds as a set
+// (`writeTop`). The property holds the higher band of the two; the higher one going leaves it at
+// the other's band rather than unset under the bar that stays; and it is unset once neither
+// counts.
+test("two page elements that write the same topProperty leave it at the higher band, at the other's when the higher one goes, and unset when both go", () => {
+  const screenFoot = window.innerHeight;
+  boxes = {
+    higher: { bottom: screenFoot - 16, top: screenFoot - 140 },
+    lower: { bottom: screenFoot - 16, top: screenFoot - 76 },
+  };
+  const property = () => document.documentElement.style.getPropertyValue(TEST_TOP_PROPERTY);
+  const page = (higher: boolean, lower: boolean) => (
+    <>
+      <TopWriter active={lower} testid="lower" />
+      <TopWriter active={higher} testid="higher" />
+    </>
+  );
+  const view = render(page(true, true));
+  try {
+    const read: Record<string, string> = { "both stand": property() };
+    view.rerender(page(false, true));
+    read["the higher one gone"] = property();
+    view.rerender(page(true, true));
+    view.rerender(page(true, false));
+    read["the lower one gone"] = property();
+    view.rerender(page(false, false));
+    read["both gone"] = property();
+    expect(read).toEqual({
+      "both gone": "",
+      "both stand": "140px",
+      "the higher one gone": "76px",
+      "the lower one gone": "140px",
+    });
+  } finally {
+    view.unmount();
+  }
+});

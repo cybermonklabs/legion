@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -65,13 +66,11 @@ func publishStates(t *testing.T, s *Store) *stateWakes {
 }
 
 // recordIssue writes the issues row of key, of the Dispatch project project, as the workflow
-// records an issue it runs.
+// records an issue it runs: in implementing, as its walk leaves it there (putRunIssue).
 func recordIssue(t *testing.T, s *Store, key, project string) {
 	t.Helper()
-	if _, err := s.pool.Exec(context.Background(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ($1, $1, $2, 'recorded', 'implementing', 1, 'in_progress', 'A', 1)`, key, project); err != nil {
-		t.Fatalf("record %s in %s: %v", key, project, err)
-	}
+	putRunIssue(t, s, record.Issue{Key: key, Tree: key, Project: project, Title: "recorded", Phase: phase.Implementing, Generation: 1,
+		Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
 }
 
 // openTree opens the lifecycle of the tree key roots, which an admission binds to.
@@ -395,47 +394,4 @@ func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 			}
 		}
 	})
-}
-
-// The state route shows, as the claim of each role of an issue, the claim of the worker on that
-// role's step (record.WorkerClaim), and Dispatch observes each role's claim from it
-// (`claim.<role>`), so a claim's state event names its state under each role whose step it works,
-// and under no other (workedRoles). In the plan `implementer:a reviewer:a` key a's agent,
-// `…-implementer`, works the implementer's step and the reviewer's, whose phases rows name it on a
-// step of task a, so a write of its state names both roles. The reviewer's own claim, of an
-// earlier version of the plan, works no step: a write of its state names no role, where it would
-// otherwise overwrite what Dispatch observes of the reviewer with the state of a claim the route
-// shows among `otherClaims`. The key's agent takes the role of the step it works next with its
-// state as it was (supervise's Rerole), and that write names its state under each role it works,
-// though the state did not move. The tester's own claim, which no row names, names the tester.
-func TestAClaimsStateEventNamesEachRoleWhoseStepItWorks(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const issue = "LEGION-306"
-	s := migratedStore(t)
-	wakes := publishStates(t, s)
-	recordIssue(t, s, issue, stateProject)
-	openTree(t, s, issue)
-	keyed := stateClaim(t, issue, claim.RoleImplementer, supervise.StateIdle)
-	if err := Transact(ctx, s.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue, Role: claim.RoleImplementer, Claim: keyed.Token, StepTask: "a", StepPlace: 1, Entry: 1}); err != nil {
-			return err
-		}
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue, Role: claim.RoleReviewer, Claim: keyed.Token, StepTask: "a", StepPlace: 2, Entry: 1})
-	}); err != nil {
-		t.Fatalf("seed the phases rows of %s: %v", issue, err)
-	}
-	put := func(c supervise.Claim) func() error { return func() error { return s.PutClaim(ctx, c) } }
-
-	queues(t, s, wakes, "a write of the reviewer's own claim", put(stateClaim(t, issue, claim.RoleReviewer, supervise.StateIdle)), issue)
-	queues(t, s, wakes, "a write of key a's agent", put(keyed), issue,
-		claimMoved(claim.RoleImplementer, "", supervise.StateIdle), claimMoved(claim.RoleReviewer, "", supervise.StateIdle))
-	queues(t, s, wakes, "the retirement of the reviewer's own claim", put(stateClaim(t, issue, claim.RoleReviewer, supervise.StateRetired)), issue)
-	reroled := keyed
-	reroled.Role = claim.RoleReviewer
-	queues(t, s, wakes, "key a's agent taking the reviewer's role", put(reroled), issue,
-		claimMoved(claim.RoleImplementer, supervise.StateIdle, supervise.StateIdle), claimMoved(claim.RoleReviewer, supervise.StateIdle, supervise.StateIdle))
-	queues(t, s, wakes, "a write of the tester's own claim", put(stateClaim(t, issue, claim.RoleTester, supervise.StateIdle)), issue,
-		claimMoved(claim.RoleTester, "", supervise.StateIdle))
 }

@@ -8,10 +8,10 @@ import (
 	"net/url"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // commentCommitHold is the comment write's test seam (server.beforeCommentCommit). It hands the
@@ -73,24 +73,67 @@ func heldCommentCreated(t *testing.T, held []model.Event) (model.Event, string) 
 	return model.Event{}, ""
 }
 
-// heldEventOnTheStream waits up to within for an event of held to arrive on published, and
-// answers the first that does. Events the server's other work publishes meanwhile are passed
-// over: what is held against the stream is this write's own events, not an empty stream.
-func heldEventOnTheStream(published <-chan model.Event, held []model.Event, within time.Duration) (model.Event, bool) {
-	deadline := time.After(within)
+// heldEventOnTheStream waits for an event of held to arrive on published, and answers the first
+// that does. Events the server's other work publishes meanwhile are passed over: what is held
+// against the stream is this write's own events, not an empty stream. It is the wait for a
+// presence, and has no bound of its own: it answers false only when the stream closes or the
+// shared wait gives up first (testwait.Context, 30 s before the test binary's deadline), and its
+// caller then fails naming the event it waited for.
+func heldEventOnTheStream(t *testing.T, published <-chan model.Event, held []model.Event) (model.Event, bool) {
+	t.Helper()
+	giveUp := testwait.Context(t).Done()
 	for {
 		select {
 		case event, open := <-published:
 			if !open {
 				return model.Event{}, false
 			}
-			if slices.ContainsFunc(held, func(appended model.Event) bool { return appended.ID == event.ID }) {
+			if isHeldEvent(held, event) {
 				return event, true
 			}
-		case <-deadline:
+		case <-giveUp:
 			return model.Event{}, false
 		}
 	}
+}
+
+// heldEventPublished answers the first event of held among those published already holds, and
+// waits for none: it reads the subscription's buffer until it is empty, passing over the events
+// the server's other work published, as heldEventOnTheStream passes them. It is the proof of an
+// absence read from state, and needs no span, because of where the comment write publishes. The
+// write runs on the goroutine that calls the handler (dispatchRequest calls handler.ServeHTTP, on
+// the goroutine the test starts for the request). Its test seam (beforeCommentCommit) runs
+// inside ledger.Commit, on that goroutine: ledger.Queue only puts the seam's statement on the
+// write phase's batch, and Commit sends that batch and reads its results, which runs the seam
+// (docs.Ledger.Commit, store.WriteBatch.Send). Once Commit has returned, the same goroutine
+// publishes (s.publish), and then writes its answer. The publish hands each event to the broker
+// (server.publish, events.Broker.Publish), whose Stream.Publish sends it into each subscriber's
+// buffered channel before it returns, with no goroutine between, and drops and closes a
+// subscriber whose buffer is full rather than wait for it. So once the test has received the
+// held events from the seam, every event the write published before its hold is in this buffer
+// already, and once the test has received the write's answer, so is every event the write
+// published before answering. A subscription the broker closed for a full buffer fails the test:
+// an event of held may be the one it dropped, so its buffer proves no absence.
+func heldEventPublished(t *testing.T, published <-chan model.Event, held []model.Event) (model.Event, bool) {
+	t.Helper()
+	for {
+		select {
+		case event, open := <-published:
+			if !open {
+				t.Fatalf("the event stream closed this test's subscription (its buffer was full), so its buffer cannot show that no event of %v was published", held)
+			}
+			if isHeldEvent(held, event) {
+				return event, true
+			}
+		default:
+			return model.Event{}, false
+		}
+	}
+}
+
+// isHeldEvent reports whether event is one of held, by its id.
+func isHeldEvent(held []model.Event, event model.Event) bool {
+	return slices.ContainsFunc(held, func(appended model.Event) bool { return appended.ID == event.ID })
 }
 
 // commentNodeReadable reports whether the API answers the comment's node, read as any reader
@@ -122,9 +165,15 @@ func commentNodeReadable(t *testing.T, handler http.Handler, ref string) bool {
 // this write's events there, and reads the comment's node through the API on a request of its
 // own and finds it absent. Released, the write commits, and the comment.created event arrives
 // on the stream with its node readable at the moment it arrives. The run does the whole sequence
-// again with the hold ending the write in a rollback, and no event of it ever arrives. So a
-// publish before the commit, and a publish for a write that rolled back, each fail here, and the
-// failure prints the event and the node address it could not read.
+// again with the hold ending the write in a rollback, and once that write has answered, no event
+// of it is on the stream. So a publish before the commit, and a publish for a write that rolled
+// back, each fail here, and the failure prints the event and the node address it could not read.
+//
+// Each absence is read from the stream's buffer, with no span (heldEventPublished): the write
+// publishes on its own goroutine, straight into the subscription's buffer, and that goroutine
+// reaches the hold, and later writes its answer, after any publish of its own before either.
+// The run waits for the write to reach its hold, and for the committed event, through the shared
+// wait (testwait), whose one bound is its give-up 30 s before the test binary's deadline.
 func TestNoEventOutrunsItsNode(t *testing.T) {
 	t.Parallel()
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{})
@@ -141,21 +190,34 @@ func TestNoEventOutrunsItsNode(t *testing.T) {
 			answered <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 				map[string]string{"body": "The write c-read-cost holds open, ending in a " + ending + "."}, "alice")
 		}()
+		// The write reaches its hold, or answers without reaching it. The wait reads which, without
+		// blocking, at the shared wait's pace: the hold hands the test its events on an unbuffered
+		// channel, and the write's answer comes on answered.
 		var held []model.Event
-		select {
-		case held = <-hold.held:
-		case response := <-answered:
+		var early *httptest.ResponseRecorder
+		testwait.Until(t, ending+": the comment write to reach its hold before the commit, or to answer", func() (string, bool) {
+			select {
+			case held = <-hold.held:
+				return "held", true
+			case early = <-answered:
+				return "answered", true
+			default:
+				return "neither held nor answered", false
+			}
+		})
+		if early != nil {
 			t.Fatalf("%s: the comment write answered %d %s without reaching its hold before the commit",
-				ending, response.Code, response.Body.String())
-		case <-time.After(10 * time.Second):
-			t.Fatalf("%s: the comment write never reached its hold before the commit", ending)
+				ending, early.Code, early.Body.String())
 		}
 		created, comment := heldCommentCreated(t, held)
 		node := "dispatch://" + issue.Key + "/comment/" + comment
 		t.Logf("%s: the write is held open with comment.created %d appended for the comment %s", ending, created.ID, node)
 
 		// The transaction is open. Nothing of it is on the stream, and its node is not readable.
-		if event, arrived := heldEventOnTheStream(published, held, 500*time.Millisecond); arrived {
+		// The write reached its hold on its own goroutine, inside ledger.Commit, after anything it
+		// published before its commit, so such an event is in the stream's buffer by now
+		// (heldEventPublished).
+		if event, arrived := heldEventPublished(t, published, held); arrived {
 			readable := commentNodeReadable(t, handler, node)
 			t.Fatalf("%s: event %d (%s) arrived on the event stream while the write that appended it was still open, and its node %s read as readable=%t: an event outran its commit",
 				ending, event.ID, event.Type, node, readable)
@@ -167,9 +229,9 @@ func TestNoEventOutrunsItsNode(t *testing.T) {
 
 		if ending == "commit" {
 			hold.release <- nil
-			event, arrived := heldEventOnTheStream(published, []model.Event{created}, 10*time.Second)
+			event, arrived := heldEventOnTheStream(t, published, []model.Event{created})
 			if !arrived {
-				t.Fatalf("commit: the committed comment.created %d never arrived on the event stream", created.ID)
+				t.Fatalf("commit: the committed comment.created %d had not arrived on the event stream by the shared wait's give-up", created.ID)
 			}
 			// Read at once, before anything else this goroutine does: the event is the reader's
 			// cue to read the node it announces.
@@ -188,7 +250,12 @@ func TestNoEventOutrunsItsNode(t *testing.T) {
 		if response := awaitResponse(t, answered); response.Code != http.StatusServiceUnavailable {
 			t.Fatalf("rollback: the comment write the hold rolled back answered %d %s, want the hold's 503", response.Code, response.Body.String())
 		}
-		if event, arrived := heldEventOnTheStream(published, held, time.Second); arrived {
+		// The write wrote its answer on its own goroutine, after anything it published there
+		// (s.publish), and awaitResponse has received that answer, so an event it published for
+		// the rolled-back transaction is in the stream's buffer by now (heldEventPublished). The
+		// node read below shows the transaction committed nothing, so no committed event of it is
+		// left for anything else to publish.
+		if event, arrived := heldEventPublished(t, published, held); arrived {
 			t.Fatalf("rollback: event %d (%s) of a write that rolled back arrived on the event stream, announcing the node %s, which readable=%t",
 				event.ID, event.Type, node, commentNodeReadable(t, handler, node))
 		}

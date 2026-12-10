@@ -31,6 +31,7 @@ import {
 import type * as EnvoyConfigModule from "../envoy-config";
 import {
   askgateSetting,
+  askNudgeSetting,
   commandTimeoutMs,
   type EnvoyConfig,
   type EnvoyHarness,
@@ -649,6 +650,7 @@ describe("readEnvoyConfig", () => {
         dispatch: { enabled: false },
         envoyError: null,
         askgateError: null,
+        askNudgeError: null,
       },
       missing: null,
       warnings: [],
@@ -1044,6 +1046,7 @@ describe("a ! command in envoy.json", () => {
     const directory = path.join(home, "config");
     const relativeSecret = fixtureSecret("relative");
     const checkoutSecret = fixtureSecret("checkout");
+    const directorySecret = fixtureSecret("cwd");
     writeFile(path.join(directory, "bin", "token"), `#!/bin/sh\necho ${relativeSecret}\n`);
     chmodSync(path.join(directory, "bin", "token"), 0o755);
     const session = tempDir();
@@ -1051,14 +1054,18 @@ describe("a ! command in envoy.json", () => {
     chmodSync(path.join(session, "bin", "token"), 0o755);
     const file = writeFile(path.join(directory, "envoy.json"), {
       dispatch: { ...dispatchOn, token: "!./bin/token" },
-      envoy: { ...envoyOn, token: `!pwd # ${home}` },
+      // A path used as a bearer would redact later tests' paths through the held-secret registry.
+      envoy: {
+        ...envoyOn,
+        token: `!test "$PWD" = ${JSON.stringify(realpathSync(directory))} && echo ${directorySecret}`,
+      },
     });
     const original = process.cwd();
     process.chdir(session);
     try {
       const config = await readEnvoyConfig(file, env, { cwd: session });
       expect(await dispatchSettings(env, config)).toMatchObject({ token: relativeSecret });
-      expect(await envoySettings(env, config)).toMatchObject({ token: realpathSync(directory) });
+      expect(await envoySettings(env, config)).toMatchObject({ token: directorySecret });
     } finally {
       process.chdir(original);
     }
@@ -1972,6 +1979,119 @@ describe("a checkout's .envoy/envoy.json", () => {
       url: "http://localhost:8766",
       token: ENVIRONMENT_DISPATCH_TOKEN,
     });
+  });
+});
+
+describe("the ask self-check switch", () => {
+  test("defaults on and accepts only a boolean session switch", async () => {
+    const dir = tempDir();
+    expect(await askNudgeSetting(path.join(dir, "none.json"))).toEqual({
+      enabled: true,
+      error: null,
+    });
+    const file = path.join(dir, "envoy.json");
+    for (const contents of [{}, { askNudge: {} }, { askNudge: { enabled: true } }]) {
+      writeFile(file, contents);
+      expect(await askNudgeSetting(file)).toEqual({ enabled: true, error: null });
+    }
+    writeFile(file, { askNudge: { enabled: false } });
+    expect(await askNudgeSetting(file)).toEqual({ enabled: false, error: null });
+  });
+
+  test("an invalid section stays on and names the file and key", async () => {
+    const file = path.join(tempDir(), "envoy.json");
+    for (const section of [
+      { enabled: "false" },
+      { enabled: 0 },
+      { enabled: null },
+      false,
+      null,
+      [],
+    ]) {
+      writeFile(file, { askNudge: section });
+      expect(await askNudgeSetting(file)).toEqual({
+        enabled: true,
+        error: `${file}: askNudge.enabled must be true or false`,
+      });
+    }
+    writeFile(file, { askNudge: { on: false } });
+    expect(await askNudgeSetting(file)).toEqual({
+      enabled: true,
+      error: `${file}: unrecognized askNudge key(s): askNudge.on; the one askNudge key is askNudge.enabled, true or false`,
+    });
+    writeFile(file, { askNudge: { enabled: false, on: false } });
+    expect(await askNudgeSetting(file)).toEqual({
+      enabled: true,
+      error: `${file}: unrecognized askNudge key(s): askNudge.on; the one askNudge key is askNudge.enabled, true or false`,
+    });
+  });
+
+  test("an unreadable file or invalid JSON stays on without quoting file contents", async () => {
+    const file = writeFile(path.join(tempDir(), "envoy.json"), "{");
+    expect(await askNudgeSetting(file)).toEqual({
+      enabled: true,
+      error: `${file}: invalid JSON at line 1, column 2; askNudge.enabled is not read`,
+    });
+    const dir = tempDir();
+    const unreadable = await askNudgeSetting(dir);
+    expect(unreadable.enabled).toBe(true);
+    expect(unreadable.error).toStartWith(`${dir}: could not be read (`);
+    expect(unreadable.error).toEndWith("askNudge.enabled is not read");
+  });
+
+  test("reads its switch independently of other sections", async () => {
+    const file = writeFile(path.join(tempDir(), "envoy.json"), {
+      dispatch: { unknown: true },
+      envoy: { unknown: true },
+      askgate: { enabled: "no" },
+      askNudge: { enabled: false },
+      natsUrls: ["nats://old.example"],
+    });
+    expect(await askNudgeSetting(file)).toEqual({ enabled: false, error: null });
+  });
+
+  test("valid and invalid switches change neither Dispatch nor Envoy settings", async () => {
+    const env = { HOME: tempDir() };
+    const cwd = tempDir();
+    const file = path.join(tempDir(), "envoy.json");
+    const read = async (askNudge?: unknown) => {
+      writeFile(file, {
+        dispatch: dispatchOn,
+        envoy: envoyOn,
+        ...(askNudge === undefined ? {} : { askNudge }),
+      });
+      const config = await readEnvoyConfig(file, env, { cwd });
+      return {
+        dispatch: await dispatchSettings(env, config),
+        envoy: await envoySettings(env, config),
+      };
+    };
+    const plain = await read();
+    expect(plain.dispatch.enabled).toBe(true);
+    expect(plain.envoy.enabled).toBe(true);
+    for (const askNudge of [{ enabled: false }, { enabled: "no" }, { on: false }]) {
+      expect(await read(askNudge)).toEqual(plain);
+    }
+  });
+
+  test("a checkout's askNudge section is ignored with a file and section notice", async () => {
+    const cwd = tempDir();
+    const env = { HOME: tempDir() };
+    const file = writeFile(path.join(tempDir(), "envoy.json"), {});
+    const checkout = path.join(cwd, ".envoy", "envoy.json");
+    for (const askNudge of [{ enabled: false }, { enabled: "no" }, { on: false }, false]) {
+      writeFile(checkout, { dispatch: dispatchOn, askNudge });
+      const config = await readEnvoyConfig(file, env, { cwd });
+      expect(config.kind).toBe("read");
+      if (config.kind !== "read") throw new Error("the checkout's switch failed the settings read");
+      expect(config.checkout).toMatchObject({
+        kind: "valid",
+        askNudgeError: `askNudge in ${checkout} is not read; set it in ${file}`,
+      });
+      expect(config.warnings).toEqual([]);
+      expect(await askNudgeSetting(file)).toEqual({ enabled: true, error: null });
+      expect((await dispatchSettings(env, config)).enabled).toBe(true);
+    }
   });
 });
 

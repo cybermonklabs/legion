@@ -38,19 +38,26 @@ func (r *Runtime) join(loc runtime.Locator) {
 	}
 }
 
-// adopt joins loc only when the watch holds nothing for its claim. The daemon's sweep reads its
-// claims unordered against the machines, so a located Known may be older than the incarnation a
-// relaunch already recorded here; the watch's entry is the newer one and stays.
-func (r *Runtime) adopt(loc runtime.Locator) {
+// adopt joins each of locs whose claim the watch holds nothing for, then writes the line of each
+// pod end read while no claim of its pod was watched (tellEndReadings), all in one hold of r.mu.
+// The daemon's sweep reads its claims unordered against the machines, so a located Known may be
+// older than the incarnation a relaunch already recorded here; the watch's entry is the newer one
+// and stays. A pod's event reads its end under r.mu too (captureEndReading), so at a boot an event
+// before this hold sees no claim of the pod and leaves the line to tellEndReadings, and an event
+// after it sees every claim of the pod locs names: either way the line names every one of them.
+func (r *Runtime) adopt(locs []runtime.Locator) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.watch[loc.Claim]; ok {
-		return
+	for _, loc := range locs {
+		if _, ok := r.watch[loc.Claim]; ok {
+			continue
+		}
+		r.watch[loc.Claim] = loc
+		if r.observer != nil {
+			r.observer.mark(loc.Claim)
+		}
 	}
-	r.watch[loc.Claim] = loc
-	if r.observer != nil {
-		r.observer.mark(loc.Claim)
-	}
+	r.tellEndReadings()
 }
 
 // forget drops the claim from the watch, whatever incarnation it held, and the session and the

@@ -1270,15 +1270,14 @@ func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 // mergeStateOwed refuses a pull request that is not open, so the state the record holds is the
 // one it held before the merge. A closed one merges nothing until a reopen, and a reopen asks for
 // a read of the head again (the opened handler, then Apply's askMergeState). Projection's
-// mergeWaitView makes no state test of its own and relies on this one.
-//
-// It does not hold at a review step the owner does (`reviewer:owner`, record.Issue.OwnersPlace):
-// that step ends by the owner's own report, and no review on GitHub settles it (workflow's
-// reviewRound answers no round there), so a qualifying review on GitHub, which still writes its
-// decision on the reviewer's row, leaves no round waiting on GitHub's answer: the engine reads no
-// merge state for it and the state build shows no mergeWait.
-func RoundWaitsOnMergeState(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) bool {
-	if issue.Phase != phase.Reviewing || issue.OwnersPlace() || pr == nil || reviewer.Decision == nil {
+// mergeWaitView makes no state test of its own and relies on this one. at is the phase the step of
+// the round stands at: the engine's the task's (workflow's TaskScope.at), the state build's the
+// issue's copy.
+func RoundWaitsOnMergeState(at phase.Phase, reviewer record.PhaseRow, pr *record.PullRequest) bool {
+	if at != phase.Reviewing || pr == nil || reviewer.Decision == nil {
+		return false
+	}
+	if record.IsArchitectClaim(reviewer.Claim) {
 		return false
 	}
 	// The moment passed is the record's own read time, not a clock: only whether the round ends is
@@ -1490,141 +1489,93 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 	return pr.ConflictRead != nil && pr.ConflictRead.Head == pr.HeadSHA
 }
 
-// MergeStateFact is the kind of fact that asks whether GitHub's merge state is read for a pull
-// request (MergeStateReadOwed). Workflow's askMergeState names it from the fact it applied, and
-// workflow's basePush names MergeStateFactBasePush for each pull request its walk recorded the
-// push on.
-type MergeStateFact int
-
-const (
-	// MergeStateFactOther is a fact that moves neither the head nor the base: a review, a CI
-	// settlement, a push to the pull request's branch, whose synchronize is the fact that moves
-	// the head.
-	MergeStateFactOther MergeStateFact = iota
-	// MergeStateFactHeadMove is a fact that moves the pull request's head or opens it at one: the
-	// pull request opened or reopened, a synchronize.
-	MergeStateFactHeadMove
-	// MergeStateFactBasePush is a push to the base branch the pull request sits on.
-	MergeStateFactBasePush
-)
-
 // MergeForwardStands says whether a merge forward is asked, and stands, at place, where a task
 // stands whose first step of the type implementation is at implementation (the workflow's
 // Walk.implementationStart: the implementer's step on the default steps and for an issue with no
 // plan rows, or a step of that type under another role's name; no place for a task with none):
-// that place, where the work already is, or any place after it on the task's line
-// (dispatch://INFRA-4374 R1), and, once the task's run has reached that step (reached: the
-// workflow's implementationReached), any place of its line at all, so a move back to a step before
-// it keeps the merge forward standing there. On the default steps that is implementing, testing,
-// reviewing, accepting, retro and merging. Where the task places a planner step after the
-// implementer, its planning is one too, since it works on a branch whose pull request is open. The
-// issue keeps that phase while the role asked (record.MergeForwardAsker) merges.
+// that place, where the work already is, or any place after it on the task's line. On the default
+// steps that is implementing, testing, reviewing, accepting, retro and merging. The retro's place
+// and the merge's come after every step, whether or not the task's line holds the retro
+// (record.TaskPlace.Rank). Where the task places a planner step after the implementer, its planning
+// is one too, since it works on a branch whose pull request is open. The issue keeps that phase
+// while the role asked merges.
 //
 // It reads the place and never the phase, because every step of a role the deployment or the
 // issue's plan defines runs as step: `checker implementer linter` reads step at place 1 and at
 // place 3, and only the place says that the checker's comes before the implementer's and the
 // linter's after it. The caller hands it the place the task stands at while its issue stands where
-// it does (the workflow's Walk.placeIn of record.StandsAt, so a hold counts as standing at the
+// it does (the workflow's Walk.placeIn of record.PlacedAt, so a hold counts as standing at the
 // place it is held from), which is no place for an issue that stands anywhere else - admitted,
-// awaiting_person, or out of the workflow - and such an issue, and one at a step before the
-// implementer whose run has not reached the implementer yet, has no pull request work to merge
-// forward and is asked for none; the first move into the implementation step is what reaches it
-// (the workflow's mergeForwardOnEntry). Where the merge comes next before merging - retro, or
-// accepting where no step of the task follows the acceptance (MergeComesNext) - nothing is asked
-// (ConflictNeedsMerge): the merger merges the base forward once the issue reaches merging
-// (cybermonklabs/legion#4979), and an ask made before stands there until it lands.
-func MergeForwardStands(implementation, place record.TaskPlace, reached bool) bool {
-	return implementation.Started() && place.Started() && (reached || place.Rank() >= implementation.Rank())
+// awaiting_person, or out of the workflow. Neither such an issue nor one at a step before the
+// implementation step is asked to merge forward, even if the task started that step before a move
+// back. Where the merge comes next before merging - retro, or accepting where no step of the task
+// follows the acceptance (MergeComesNext) - nothing is asked (ConflictNeedsMerge): the merger merges
+// the base forward once the issue reaches merging, and an ask made before stands there until it
+// lands.
+func MergeForwardStands(implementation, place record.TaskPlace) bool {
+	return implementation.Started() && place.Started() && place.Rank() >= implementation.Rank()
 }
 
-// MergeStateReadOwed is the gate of the read of GitHub's merge state for an issue's open pull
-// request (workflow's mergeStateOwed, which both a fact of one pull request reads by, to queue the
-// ladder behind daemon's readMergeState, and a base push reads by for each pull request on the
-// base, to queue that base's batch of reads, daemon's queueBaseMergeStates): whether a fact of
-// kind fact asks for it, for an issue whose task's first step of the type implementation is at
-// implementation, which its run has reached where reached, and which stands at place
-// (MergeForwardStands says which places stand). Each of two reasons asks, and one is enough:
-//
-//   - The fact moves the head, and a merge forward stands where the task stands
-//     (MergeForwardStands, dispatch://INFRA-4374 R0): the implementer's place, or a place after it
-//     on the task's line, and, once the task's run has reached the implementer's step (reached),
-//     any place of its line. GitHub runs no checks on a head that conflicts with its base, so
-//     without a read a conflicting push stands with no CI and nobody is told; the read that finds
-//     the head CONFLICTING is the first of the two reads that confirm a conflict (R2).
-//   - The fact is a push to the base, and a merge forward stands where the task stands at a place
-//     other than the implementer's on its line. GitHub sends no event of the pull request while
-//     it computes whether the head
-//     still merges into the moved base. In merging the merge is next (record.ConflictMergeNext),
-//     so a conflict there is acted on at once (R0). Where the merge comes next before merging
-//     (MergeComesNext: retro, or accepting where no step of the task follows the acceptance) it
-//     is recorded for the move into merging (cybermonklabs/legion#4979). Elsewhere, without a
-//     read, the record would keep the state the read before the push left: a record read
-//     `blocked` while GitHub answered DIRTY, because no read followed the base push (INFRA-4315,
-//     dispatch://INFRA-4374/spec#b-r4). A base push reads nothing for a task at the implementer's
-//     place or, before its run reached it, a place before it: there the head the implementer pushes
-//     next is read, by the reason above.
-//
-// Every other fact asks nothing here, and so does a head move or a base push of a task at no such
-// place. The third reason a read is owed is not the gate's: the issue's review round waiting on
-// GitHub's answer about the head, whatever the fact - an approval that stands on a head GitHub has
-// answered nothing for, or a state that does not end its round (RoundWaitsOnMergeState), or a head
-// whose first conflicting read waits for its second (workflow's reviewRound,
-// round.waitsOnMergeState). Only the engine works out the round, so workflow's mergeStateOwed adds
-// that reason, and works the round out only for a fact the gate owes no read for.
-func MergeStateReadOwed(implementation, place record.TaskPlace, reached bool, fact MergeStateFact) bool {
-	switch fact {
-	case MergeStateFactHeadMove:
-		return MergeForwardStands(implementation, place, reached)
-	case MergeStateFactBasePush:
-		return MergeForwardStands(implementation, place, reached) && place != implementation
-	}
-	return false
+// ConflictDefersForRound reports whether the task standing given by current and hold is testing
+// or reviewing, the rounds a confirmed conflict does not interrupt. A hold counts as the phase it
+// is held from (record.StandsAtOf). Entry to either phase withdraws the implementer's
+// earlier merge-forward ask, even one that would otherwise stand (workflow's mergeForwardOnEntry
+// and withdrawUnowed). ConflictNeedsMerge requests no merge in either phase, except for an issue
+// in reviewing itself, not held from it, after a technical handoff at the conflicting head
+// (ReviewedConflictingHead): ConflictNeedsMerge reads that case before this one and decides it
+// with technicalReviewNeedsMerge.
+func ConflictDefersForRound(current phase.Phase, hold *record.Hold) bool {
+	at := record.StandsAtOf(current, hold)
+	return at == phase.Testing || at == phase.Reviewing
 }
 
-// ConflictNeedsMerge is R0's decision on a confirmed conflict (dispatch://INFRA-4374 R0): why the
-// head that conflicts with its base must be merged forward now, or "" when nothing needs that yet,
-// and the conflict is recorded and nothing else is done. line is the phases the issue's task walks
-// (the workflow's Walk.Line: one for each step, then retro and merging). The reasons are read in
-// this order, and the first that holds is the answer:
+// MergeStateReadOnce reports whether an issue's pull request needs one read rather than a ladder
+// of reads (daemon's mergeStateLadder). It holds when the issue stands in merging or is held
+// from it, but not for its children (record.StandsAt): the head sits in GitHub's merge queue,
+// where GitHub answers `unknown`. A single read still gets an answer when GitHub has computed the
+// state. The workflow applies it like any other answer, and `unknown` moves nothing.
 //
-//   - record.ConflictMergeNext: the issue stands in merging, or is held from it. The merge is the
-//     merger's next step, GitHub merges no head that conflicts with its base, and the merger merges
-//     the base forward itself (record.MergeForwardAsker, cybermonklabs/legion#4979).
-//   - "": the merge comes next for the issue before merging (MergeComesNext): it stands in retro,
-//     or in accepting where no step of its task follows the acceptance, or is held from one of
-//     them. Every step of the task has run, so the conflict waits for merging, where the merger
-//     resolves it (workflow's mergeForwardOnEntry), rather than going back to the implementer
-//     (cybermonklabs/legion#4979). Neither the architect's acceptance nor retro needs a head that
-//     merges, so nothing there waits on the merge forward. In accepting where a tester or a
-//     reviewer step follows the acceptance, the reasons below decide, as in testing and
-//     reviewing: that step still needs a head the base's checks run on.
-//   - record.ConflictRulesUnread: the daemon could not read the base's rules (rules nil, or
-//     rules.Unread set). It cannot tell whether every check the base requires passed, so it acts
-//     at once, which is never later than a daemon that acted on every conflicting read. GitHub's
-//     refusal of rulesets to a plan that has none is no failed read: it reads as no rules
-//     (record.BaseRules).
-//   - record.ConflictRequiresCurrent: a ruleset of the base requires a pull request to be current
-//     with it (rules.Strict), so the head cannot merge whatever its checks say until the base is
-//     merged into it.
-//   - record.ConflictCheckNotGreen: a context the base requires (rules.Required) is not green on
-//     the head (green, which is GreenContexts of the pull request). GitHub runs no checks on a
-//     head that conflicts with its base, so a required check that has not passed there never
-//     will: only a merge forward gives it a head to run on. A check still running reads as not
-//     green too, since the record holds a run only once the head's CI settles, and R0 acts at
-//     once rather than wait for it.
+// A push to the base queues the one read in its batch (workflow's basePush). At daemon start,
+// the start read itself counts (readIssuesAtStart, ladderAtStart). If it fails, the base's batch
+// takes its place (startReadFailed).
+func MergeStateReadOnce(issue record.Issue) bool {
+	return record.StandsIn(issue, phase.Merging)
+}
+
+// ConflictNeedsMerge gives the reason to merge a confirmed conflict forward now, or an empty
+// reason to leave it on record. current and hold are the selected task's explicit standing, not
+// the issue's aggregate phase copy. line is the phases that task walks (the workflow's Walk.Line),
+// reviewer is the reviewer's phase row (nil reads as no technical handoff), and green is the
+// contexts green on the head, sorted (GreenContexts). The first case that holds is the answer:
 //
-// Otherwise every check the base requires is green on the head and no rule requires the head to
-// be current: the step the issue stands at goes on at that head, and the merge forward waits for
-// the step that needs it, the issue's move into merging, where record.ConflictMergeNext holds.
+//   - Merging, or held from it but not for its children (record.StandsAtOf):
+//     record.ConflictMergeNext. The merger merges the base forward.
+//   - Reviewing, not held, after a technical handoff at the conflicting head
+//     (ReviewedConflictingHead): technicalReviewNeedsMerge gives the answer.
+//   - Testing and reviewing otherwise (ConflictDefersForRound), retro, and an acceptance that no
+//     step of the task follows (MergeComesNext): empty. The round goes on at this head, or the
+//     merger merges the base forward once the issue reaches merging.
+//   - Every other phase (conflictDecidedByBaseRules) needs a head that merges:
+//     record.ConflictRulesUnread when the base's rules are unread, record.ConflictRequiresCurrent
+//     when a rule requires the head to be current with the base, whatever the head's checks;
+//     then, where a required context is not in green (notGreen; RequiredWithNoPass names each),
+//     empty while the read showed a check of the head still running (record.HeadChecksRunning)
+//     and record.ConflictCheckNotGreen otherwise; and empty when every required context is in
+//     green.
 //
-// It is pure, so the engine, which acts on the answer (workflow's mergeability and mergeForward),
-// and any reader of the record decide alike. green is the caller's, so the engine, which logs the
-// contexts green on the head when nothing needs a merge yet, reads them once.
-func ConflictNeedsMerge(issue record.Issue, line []phase.Phase, rules *record.BaseRules, green []string) record.ConflictWhy {
+// A run of the head's checks that started before the head came to conflict with its base goes
+// on, and a merge pushed onto the head while it runs cancels it. So a required check with no pass
+// while a check of the head still runs may yet pass, and the conflict stays on record until the
+// checks end: the merge-state read owed then decides it again, on the rollup that read gives
+// (ConflictReadsHeadChecks). A read that gave no rollup
+// (record.HeadChecksUnread) decides as one that showed the checks ended.
+func ConflictNeedsMerge(current phase.Phase, hold *record.Hold, line []phase.Phase, pr *record.PullRequest, reviewer *record.PhaseRow, rules *record.BaseRules, green []string) record.ConflictWhy {
 	switch {
-	case record.StandsIn(issue, phase.Merging):
+	case record.StandsAtOf(current, hold) == phase.Merging:
 		return record.ConflictMergeNext
-	case MergeComesNext(issue, line):
+	case current == phase.Reviewing && ReviewedConflictingHead(reviewer, pr):
+		return technicalReviewNeedsMerge(pr, rules)
+	case !conflictDecidedByBaseRules(current, hold, line):
 		return ""
 	case rules == nil || rules.Unread != "":
 		return record.ConflictRulesUnread
@@ -1632,32 +1583,146 @@ func ConflictNeedsMerge(issue record.Issue, line []phase.Phase, rules *record.Ba
 		return record.ConflictRequiresCurrent
 	}
 	for _, required := range rules.Required {
-		if at := sort.SearchStrings(green, required); at == len(green) || green[at] != required {
+		if notGreen(green, required) {
+			if pr != nil && pr.HeadChecks == record.HeadChecksRunning {
+				return ""
+			}
 			return record.ConflictCheckNotGreen
 		}
 	}
 	return ""
 }
 
-// MergeComesNext says whether the merge is the next step for issue, whose task walks line (one
-// phase for each step, then retro and merging): the issue stands in its retro or its merge, or in
-// accepting where no step of the task follows the acceptance, or is held from one of them. In
-// the default steps these are accepting, retro and merging. In merging the merger
-// merges the base forward itself, and before it the conflict waits for merging
-// (ConflictNeedsMerge, cybermonklabs/legion#4979). Where a step of the task follows the
-// acceptance, that step runs at the head before the merge, as a tester or a reviewer does after
-// the implementer. A line that holds no acceptance has no acceptance a step follows, so it answers
-// false in accepting.
-func MergeComesNext(issue record.Issue, line []phase.Phase) bool {
-	switch record.StandsAt(issue) {
+// conflictDecidedByBaseRules says whether the explicit task standing is where ConflictNeedsMerge
+// decides a confirmed conflict by the base's rules: not in the tester's or the reviewer's round
+// (ConflictDefersForRound), and not where the merge comes next (MergeComesNext), which covers
+// merging (record.ConflictMergeNext), a hold counting as the phase it is held from
+// (record.StandsAtOf). On the default steps that is implementing; a planner's step after the
+// implementer, a step of a role the deployment defines, and an acceptance a step of the task
+// follows are others. ConflictReadsHeadChecks answers true wherever it holds, so the read that
+// confirms a conflict there gives the rollup the decision waits on.
+func conflictDecidedByBaseRules(current phase.Phase, hold *record.Hold, line []phase.Phase) bool {
+	return !ConflictDefersForRound(current, hold) && !MergeComesNext(current, hold, line)
+}
+
+// ConflictReadsHeadChecks says whether a merge-state read that finds pr's head conflicting with
+// its base reads that head's checks too (GitHub's statusCheckRollup, which the read records as
+// record.PullRequest.HeadChecks), for the task standing given by current and hold, whose line is
+// line, with reviewer the reviewer's phase row (nil reads as no technical handoff). It never reads
+// the issue's aggregate phase copy. It holds where ConflictNeedsMerge decides on those checks:
+// in phases decided by the base's rules (conflictDecidedByBaseRules: implementing, a planner's
+// step after the implementer, a step of a role the deployment defines, an acceptance a step of
+// the task follows, and held from each),
+// where a required check with no pass waits while a check of the head runs; and in reviewing
+// itself, not held, after a technical handoff at the head (ReviewedConflictingHead), where
+// technicalReviewNeedsMerge decides on concluded checks alone. Everywhere else - testing,
+// reviewing otherwise, retro, merging, and an acceptance no step of the task follows - the
+// decision reads no check of the head, so the read asks GitHub for none. It reads no place of the
+// task, as ConflictNeedsMerge reads none: where no merge forward stands (MergeForwardStands), the
+// rollup is read and the act asks for nothing.
+//
+// It is asked at the read that confirms the conflict too, before the record names the head as
+// conflicting (record.PullRequest.ConflictingHead), so it takes pr's head as the conflicting head,
+// on its own copy of pr.
+func ConflictReadsHeadChecks(current phase.Phase, hold *record.Hold, line []phase.Phase, reviewer *record.PhaseRow, pr record.PullRequest) bool {
+	if conflictDecidedByBaseRules(current, hold, line) {
+		return true
+	}
+	pr.ConflictingHead = pr.HeadSHA
+	return current == phase.Reviewing && ReviewedConflictingHead(reviewer, &pr)
+}
+
+// RequiredWithNoPass is each context the base's rules require (record.BaseRules.Required) that
+// is not in green, the contexts green on the head, sorted (GreenContexts): the required checks
+// with no pass on the head, in the order of rules.Required, which holds each once and sorted, and
+// nil when rules is nil or every required context is in green. Where ConflictNeedsMerge decides a
+// confirmed conflict by the base's rules (conflictDecidedByBaseRules), it answers
+// record.ConflictCheckNotGreen on these unless the read showed a check of the head still running,
+// and the ask names them (record.MergeForwardMessage.Checks).
+func RequiredWithNoPass(rules *record.BaseRules, green []string) []string {
+	if rules == nil {
+		return nil
+	}
+	var missing []string
+	for _, required := range rules.Required {
+		if notGreen(green, required) {
+			missing = append(missing, required)
+		}
+	}
+	return missing
+}
+
+// notGreen says whether context is not in green, the contexts green on the head, sorted
+// (GreenContexts): the one test of a required context with no pass on the head, which
+// ConflictNeedsMerge and RequiredWithNoPass read.
+func notGreen(green []string, context string) bool {
+	at := sort.SearchStrings(green, context)
+	return at == len(green) || green[at] != context
+}
+
+// technicalReviewNeedsMerge is ConflictNeedsMerge's answer in reviewing after a technical handoff
+// at the conflicting head pr stands at (ReviewedConflictingHead). The first case that holds, in
+// this order, is the answer:
+//
+//   - The read does not show concluded checks (record.HeadChecksConcluded): empty, whatever the rules.
+//   - The base's rules are unread: record.ConflictRulesUnread.
+//   - A required check has no result on this head, neither a check run nor a commit status
+//     (hasCheckResultAtHead): record.ConflictCheckNotGreen.
+//   - Otherwise: empty. A strict rule, or a required check that failed on this head, does not
+//     request a merge after the handoff.
+func technicalReviewNeedsMerge(pr *record.PullRequest, rules *record.BaseRules) record.ConflictWhy {
+	switch {
+	case pr.HeadChecks != record.HeadChecksConcluded:
+		return ""
+	case rules == nil || rules.Unread != "":
+		return record.ConflictRulesUnread
+	}
+	for _, required := range rules.Required {
+		if !hasCheckResultAtHead(pr, required) {
+			return record.ConflictCheckNotGreen
+		}
+	}
+	return ""
+}
+
+// ReviewedConflictingHead reports a technical handoff at the current open, conflicting head
+// without a decision that advances or returns the review.
+func ReviewedConflictingHead(reviewer *record.PhaseRow, pr *record.PullRequest) bool {
+	return reviewer != nil && pr != nil && pr.State == record.PullRequestOpen && ConflictRound(*pr) &&
+		reviewer.HandoffRecord != "" && reviewer.HandoffCommit == pr.HeadSHA &&
+		(reviewer.Decision == nil || reviewer.Decision.State == "")
+}
+
+func hasCheckResultAtHead(pr *record.PullRequest, required string) bool {
+	for _, run := range pr.CheckRuns {
+		if run.Name == required && run.Head == pr.HeadSHA {
+			return true
+		}
+	}
+	for _, status := range pr.Statuses {
+		if status.Context == required && status.StampedWith(pr.HeadSHA) {
+			return true
+		}
+	}
+	return false
+}
+
+// MergeComesNext says whether the merge is the next step for the explicit task standing current
+// and hold, whose task walks line (one phase for each step, then retro and merging, or merging
+// alone on the line of the retro beside the merge): the task stands in its retro or its merge, or
+// in accepting where no step follows the acceptance, or is held from one. In the default steps
+// these are accepting, retro and merging. In merging the merger merges the base forward itself,
+// and before it the conflict waits for merging (ConflictNeedsMerge). Where a step of the task
+// follows the acceptance, that step runs at the head before the merge, as a tester or
+// a reviewer does after the implementer. A line that holds no acceptance has no acceptance a step
+// follows, so it answers false in accepting.
+func MergeComesNext(current phase.Phase, hold *record.Hold, line []phase.Phase) bool {
+	switch record.StandsAtOf(current, hold) {
 	case phase.Retro, phase.Merging:
 		return true
 	case phase.Accepting:
-		for at, p := range line {
-			if p == phase.Accepting {
-				return at+1 < len(line) && line[at+1] == phase.Retro
-			}
-		}
+		steps := record.LineSteps(line)
+		return len(steps) > 0 && steps[len(steps)-1] == phase.Accepting
 	}
 	return false
 }
@@ -1699,19 +1764,9 @@ func GreenContexts(pr record.PullRequest) []string {
 	return once
 }
 
-// ConflictRound says whether a backward move made now is a round a conflict with the base caused:
-// the record holds the pull request's own recorded head in a confirmed conflict
-// (record.PullRequest.ConflictingHead, which only the second CONFLICTING read of that head writes,
-// workflow's mergeability), whatever fact is making the move. The exemption keys on that mark
-// rather than on the cause, because every way back out of a conflicting head is the same round of
-// work - a reviewer's request for changes, a tester's fail, a worker's backward move to any
-// earlier step of its task - and what the conflict needs is the one forward merge, which the
-// implementer makes. That merge moves
-// the recorded head, the mark no longer equals it, and the next rejection counts, which is how the
-// exemption ends without a write of its own. The same mark is what says a head needs merging
-// forward before it can merge at all: an approval of it ends its review round (workflow's
-// reviewRound), and a move into accepting, retro or merging at it asks for the merge forward
-// (workflow's mergeForwardOnEntry).
+// ConflictRound reports a confirmed conflict at the current head. The second conflicting read
+// marks the head, and a mergeable read clears it. The review and the merge on phase entry use
+// this mark. The work-back count and the review cap instead use an open merge request.
 func ConflictRound(pr record.PullRequest) bool {
 	return pr.ConflictingHead != "" && pr.ConflictingHead == pr.HeadSHA
 }
@@ -1723,6 +1778,10 @@ const (
 	DesignGateApproved         DesignGateEventKind = "approved"
 	DesignGateChangesRequested DesignGateEventKind = "changes_requested"
 	DesignGateVersion          DesignGateEventKind = "version"
+	// DesignGateDigest is Dispatch's verdict on one version of the document (artifact.digest,
+	// dispatch://INFRA-6065): whether the approval of the document stands for that version. Only
+	// ApplyGateFact takes it; ApplyDesignGateEvent is the rule of a Dispatch that sends none.
+	DesignGateDigest DesignGateEventKind = "digest"
 )
 
 // ApplyDesignGateEvent updates a registered gate from one artifact observation, at mark: where
@@ -1747,6 +1806,11 @@ const (
 // version the basis opened; a changes request closes it and clears that approval too; and a
 // person's approval opens the step on that approval and leaves no basis behind. A review of an
 // earlier version, delivered late or twice, and a version the step already holds change nothing.
+//
+// This is the rule of a Dispatch that sends no verdict (version mode). A fact that may carry
+// Dispatch's verdict (dispatch://INFRA-6065) goes through ApplyGateFact, which applies this rule
+// unchanged to a row in version mode for a fact with no digest field, and as today's rules for a
+// review in hash mode.
 func ApplyDesignGateEvent(gate record.DesignGate, kind DesignGateEventKind, version int, mark record.EventMark) record.DesignGate {
 	registered := gate.LatestVersion
 	if version > gate.LatestVersion {
@@ -1948,11 +2012,28 @@ func FirstClosedStep(configured []record.DesignStep, gates map[record.DesignStep
 // are counted on (workflow's gateRequestArtifact), the wait it records (waitSubject) and the step
 // its resume speaks of (stepInQuestion).
 func StandingGate(configured []record.DesignStep, gates map[record.DesignStep]record.DesignGate) (record.DesignGate, bool) {
+	return standingGateBy(configured, gates, DesignGateOpen)
+}
+
+// StandingGateTold is StandingGate over the standing each row last told (record.ToldStanding)
+// rather than over DesignGateOpen: the two differ only while a row owes Dispatch's digest
+// (dispatch://INFRA-6065 R3), when the row reads closed to every reader that holds work on it, the
+// merger's start hold among them (the outbox's readGateSnapshot), and its told standing stays as
+// it was. Every reader that tells the tree's standing reads it (workflow's putGateTold), so a fill
+// window tells nobody, and a member is never told the gate opened while the hold still holds its
+// merger past that window, nor left untold when the hold lets it go.
+func StandingGateTold(configured []record.DesignStep, gates map[record.DesignStep]record.DesignGate) (record.DesignGate, bool) {
+	return standingGateBy(configured, gates, record.ToldStanding)
+}
+
+// standingGateBy is the rule of StandingGate and StandingGateTold, with open the reader of each
+// row's standing.
+func standingGateBy(configured []record.DesignStep, gates map[record.DesignStep]record.DesignGate, open func(record.DesignGate) bool) (record.DesignGate, bool) {
 	if len(configured) == 0 {
 		return record.DesignGate{}, false
 	}
 	for _, step := range (record.TreeGate{Steps: configured, Rows: gates}).Required() {
-		if gate, ok := gates[step]; ok && !DesignGateOpen(gate) {
+		if gate, ok := gates[step]; ok && !open(gate) {
 			return gate, true
 		}
 	}

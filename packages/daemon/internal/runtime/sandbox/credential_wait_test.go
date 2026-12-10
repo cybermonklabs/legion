@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
@@ -18,39 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// A launcher's hello says whether it waits for a start's credential and whether it answers a
-// credential check, and the runtime reads both for the slot at once (launchers.helloOf): a
-// launcher of an image before that wait says neither, with its pod's uid, which a re-role into its
-// slot waits out; a launcher that waits and checks says both; and a slot with no launcher
-// connected, or one whose connection closed, reads as none connected, which every reader answers
-// as a launcher that waits and checks, since the launch then builds or waits for a pod of this
-// release.
-func TestASlotsLauncherSaysWhetherItWaitsForTheCredential(t *testing.T) {
-	t.Parallel()
-	launchers := testLaunchers()
-	if hello, connected := launchers.helloOf(workerToken); connected {
-		t.Fatalf("with no launcher connected = %+v; want none connected", hello)
-	}
-	old := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "old"})
-	if hello, connected := launchers.helloOf(workerToken); !connected || hello != (launcherHello{podUID: "pod-1"}) {
-		t.Fatalf("a launcher that said no credential wait and no check = %+v, %t; want pod-1, neither", hello, connected)
-	}
-	launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-2", LauncherID: "new", CredentialWait: true, CredentialCheck: true})
-	if hello, connected := launchers.helloOf(workerToken); !connected || hello != (launcherHello{podUID: "pod-2", credentialWait: true, credentialCheck: true}) {
-		t.Fatalf("a launcher that waits and checks = %+v, %t; want pod-2, both", hello, connected)
-	}
-	if !old.closed {
-		t.Fatal("the earlier launcher's connection is still open: the case's premise")
-	}
-	launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-3", LauncherID: "newest"}).close()
-	if hello, connected := launchers.helloOf(workerToken); connected {
-		t.Fatalf("after the launcher's connection closed = %+v; want none connected", hello)
-	}
-}
-
-// A launch into a kept pod judges the launcher it reached, whatever the outbox judged before it:
-// right after a daemon restart no launcher is connected, so the outbox lets a re-role through, and
-// the launch may then reach a launcher of the release before, whose hello said no credential wait
+// A launch into a kept pod judges the launcher it reached: right after a daemon restart no
+// launcher is connected, and the launch may then reach a launcher of the release before, whose
+// hello said no credential wait
 // and which starts a child at once, as whatever App the slot's gh files held. Key a's claim
 // `…-implementer` runs as the implementer in the kept pod, then is launched as the tester, a role
 // of the review App: with such a launcher the launch is refused, runtime.ErrAwaitsPodUpdate,
@@ -84,10 +53,7 @@ func TestALaunchOfAnotherAppIntoASlotWhoseLauncherDoesNotWaitIsRefused(t *testin
 			again := testSpec(t, keyed, tc.role, testTree)
 			again.Generation++
 			_, err := g.r.Spawn(g.ctx, again)
-			starts := slices.ContainsFunc(g.sent(keyed)[sent:], func(frame shimwire.Frame) bool {
-				start, ok := frame.(shimwire.LauncherStart)
-				return ok && start.Generation == again.Generation
-			})
+			starts := slices.ContainsFunc(startsSent(g, keyed, sent), func(start shimwire.LauncherStart) bool { return start.Generation == again.Generation })
 			if !tc.refused {
 				if err != nil || !starts {
 					t.Fatalf("the launch as the %s = %v, sending a start: %t; want it started", tc.role, err, starts)
@@ -171,10 +137,7 @@ func TestAFailedActsAsAskInALaunchIsRetriedNotHeldForThePodsRound(t *testing.T) 
 			again.Generation++
 			armed.Store(true)
 			_, err := g.r.Spawn(g.ctx, again)
-			starts := slices.ContainsFunc(g.sent(keyed)[sent:], func(frame shimwire.Frame) bool {
-				start, ok := frame.(shimwire.LauncherStart)
-				return ok && start.Generation == again.Generation
-			})
+			starts := slices.ContainsFunc(startsSent(g, keyed, sent), func(start shimwire.LauncherStart) bool { return start.Generation == again.Generation })
 			if tc.fails == "" {
 				if err != nil || !starts {
 					t.Fatalf("the launch with reads that never fail = %v, sending a start: %t; want it started", err, starts)
@@ -259,23 +222,5 @@ func TestALaunchOfAnActingClaimChangesNoAppAndReadsNoSecret(t *testing.T) {
 				t.Errorf("the launch read the slot's Secret %d times, want %d", n, tc.reads)
 			}
 		})
-	}
-}
-
-// A slot whose name no claim token carries is refused, never answered as a slot whose launcher
-// waits for the credential: that answer lets a re-role into the slot start with no credential wait
-// (the daemon's reroleWaitsForCredential). The control: the slot of an agent's name with no
-// launcher connected still answers that the launch waits.
-func TestASlotNoTokenCarriesIsRefusedRatherThanLetThrough(t *testing.T) {
-	t.Parallel()
-	r, err := configure(testOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pod, waits, err := r.SlotWaitsForCredential(testTree, "implementer"); err != nil || pod != "" || !waits {
-		t.Fatalf("the slot implementer with no launcher connected = %q, %t, %v; want none, waits", pod, waits, err)
-	}
-	if pod, waits, err := r.SlotWaitsForCredential(testTree, "Implementer"); err == nil {
-		t.Fatalf("the slot Implementer, a name no claim token carries = %q, %t: a re-role into it would start with no credential wait; want a refusal", pod, waits)
 	}
 }

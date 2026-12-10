@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -39,15 +40,21 @@ func engineAt(now time.Time) *Engine {
 // owner-step reached no turn of.
 func seedIdleOwner(t *testing.T, pool *pgxpool.Pool, key, tree string, reminder time.Time) {
 	t.Helper()
+	seedIdleOwnerAt(t, pool, key, tree, 1, reminder)
+}
+
+// seedIdleOwnerAt is seedIdleOwner at the launch generation.
+func seedIdleOwnerAt(t *testing.T, pool *pgxpool.Pool, key, tree string, generation uint64, reminder time.Time) {
+	t.Helper()
 	var next *time.Time
 	if !reminder.IsZero() {
 		next = &reminder
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, step_at, activity_next_reminder_at, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $3, 'architect', 1, 'ses', '/sessions/ses.jsonl', 'idle', $4, $5, 0, 0, 0, 0)`,
-		treeRoleToken(t, key, claim.RoleArchitect), tree, key, owedIdleSince(), next); err != nil {
-		t.Fatalf("seed the idle owner of %s: %v", key, err)
+		values ($1, 'legion', $2, $3, 'architect', $6, 'ses', '/sessions/ses.jsonl', 'idle', $4, $5, 0, 0, 0, 0)`,
+		treeRoleToken(t, key, claim.RoleArchitect), tree, key, owedIdleSince(), next, int64(generation)); err != nil {
+		t.Fatalf("seed the idle owner of %s at launch %d: %v", key, generation, err)
 	}
 }
 
@@ -84,6 +91,7 @@ func ownerSteps(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 func acceptingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, root, phase.Reviewing)
 	move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	if told := ownerSteps(t, pool, root.Key); len(told) != 1 {
 		t.Fatalf("the move into accepting told %+v, want one owner-step", told)
@@ -93,16 +101,16 @@ func acceptingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 }
 
 // The move into accepting of an issue on the default steps queues one owner-step to the issue's
-// own architect, beside the reviewer's phase-finished: the owner-step names the run of step 5 the
-// move started and holds the task of the acceptance, the text a start of the step's agent is given,
-// here with the move's reason. It starts no claim.
+// own architect, beside the reviewer's phase-finished, which goes as before: the owner-step names
+// the run of step 5 the move started and holds the task of the acceptance, the text a start of
+// the step's agent is given, here with the move's reason. It starts no claim.
 //
-// The controls: a move that queues the phase-finished alone fails on the owner-step, and a move
-// that starts a fresh agent of acceptance beside the owner-step fails on the starts.
+// The control: before the owner-step, the move queued the phase-finished alone.
 func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, root, phase.Reviewing)
 	move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 
 	told := ownerSteps(t, pool, root.Key)
@@ -118,7 +126,9 @@ func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 	if finished := noticesOf(t, pool, root.Key, "phase-finished"); len(finished) != 1 || finished[0].Role != claim.RoleReviewer {
 		t.Fatalf("the move into accepting told the phase-finished notices %+v, want the reviewer's one", finished)
 	}
-	assertNoClaimStarts(t, pool, root.Key)
+	if starts := roleStartsOf(t, pool, root.Key, claim.RoleArchitect); len(starts) != 0 {
+		t.Fatalf("the move into accepting queued the architect starts %+v, want none", starts)
+	}
 }
 
 // An issue on the default steps stands at acceptance:owner, its phase-finished and owner-step
@@ -146,7 +156,9 @@ func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
 		if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != want || !strings.Contains(told[0].Reason, "Resume the existing phase work.") {
 			t.Fatalf("the pass told %+v, want the one owner-step of run %+v with the resume task of the acceptance", told, want)
 		}
-		assertNoClaimStarts(t, pool, root.Key)
+		if starts := roleStartsOf(t, pool, root.Key, claim.RoleArchitect); len(starts) != 0 {
+			t.Fatalf("the pass queued the architect starts %+v, want none", starts)
+		}
 		if result := applyOwned(t, pool, later, "owner-silent:1", ownerSilence(root.Key, 1)); !result.Duplicate {
 			t.Fatalf("the same silence again = %+v, want a duplicate", result)
 		}
@@ -197,7 +209,14 @@ type finishingStore struct {
 
 func (s finishingStore) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step record.NoticeStep) (bool, error) {
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, finish pgx.Tx) error {
-		return s.Store.MarkOwnerStepEnded(ctx, finish, issue, step, s.end)
+		run, ran, err := s.Store.RunOfNotice(ctx, finish, issue, step)
+		if err != nil {
+			return err
+		}
+		if !ran {
+			return fmt.Errorf("finish the owner-step of %s %+v: no stored run", issue, step)
+		}
+		return s.Store.MarkOwnerStepEnded(ctx, finish, run.Ref, s.end)
 	}); err != nil {
 		return false, err
 	}
@@ -231,15 +250,13 @@ func TestAFinishBetweenTheOwedReadsTellsTheOwnerNothing(t *testing.T) {
 // The owner of a root stands at its own acceptance:owner with an open run whose owner-step reached
 // no session of its claim's launch, and a person's decision kept for its tree is handed over
 // (Engine.HandOverKept), as the outbox hands over what a catch-up that reached no architect named.
-// Exactly one catch-up, written fresh in place of the one handed over, and exactly one owner-step,
-// with the resume task of the acceptance, are queued: Engine.CatchUpTheTreesOwed, which the
-// hand-over writes its catch-up through, tells the owed step after it by the ready's one rule
-// (tellOwedAfterCatchUp), as claimReady does. Where an owner-step of the run is still queued, the
-// hand-over writes the catch-up and no second owner-step.
+// Exactly one catch-up and exactly one owner-step, with the resume task of the acceptance, are
+// queued: Engine.CatchUpTheTreesOwed, which the hand-over writes its catch-up through, tells the
+// owed step after it by the ready's one rule (tellOwedAfterCatchUp), as claimReady does. Where an
+// owner-step of the run is still queued, the hand-over queues the catch-up and no second
+// owner-step.
 //
-// The controls: CatchUpTheTreesOwed with its telling deleted queues no owner-step in the first row;
-// CatchUpTheTreesOwed that tells the owed step and writes no catch-up leaves the catch-up handed
-// over in place, which fails both rows.
+// The control: CatchUpTheTreesOwed with its telling deleted queues no owner-step in the first row.
 func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -253,6 +270,7 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Reviewing)
+			seedAt(t, pool, root, phase.Reviewing)
 			move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 			if !tc.queued {
 				dropNotices(t, pool, root.Key)
@@ -288,14 +306,6 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 			if caught := noticesOf(t, pool, root.Key, "catch-up"); len(caught) != 1 || caught[0].CatchUp == nil || caught[0].CatchUp.Kept == nil {
 				t.Fatalf("the hand-over left the catch-ups %+v, want one that names the kept decision", caught)
 			}
-			var fresh int64
-			if err := pool.QueryRow(t.Context(), `select id from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'`,
-				string(record.OutboxKindNotice), root.Key).Scan(&fresh); err != nil {
-				t.Fatalf("read the catch-up's row after the hand-over: %v", err)
-			}
-			if fresh == from {
-				t.Fatalf("after the hand-over the catch-up is row %d, the row it handed over, want a fresh catch-up in its place", fresh)
-			}
 			told := ownerSteps(t, pool, root.Key)
 			run := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
 			if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != run {
@@ -311,8 +321,8 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 // A parent waits in awaiting_children holding the start of its acceptance:owner, and its last
 // child is done, its pull request merged during the wait: the return takes the parent to its
 // acceptance, queues exactly one owner-step with the whole task of the acceptance, the task the
-// wait held, which holdForChildren built for the place of the acceptance, and starts no claim. It
-// also tells the awaiting-children notice that the parent waits on its sign_off.
+// wait held, which holdForChildren built for the place of the acceptance, and starts no claim of a
+// step's worker. The awaiting-children notice that the parent waits on its sign_off goes as before.
 //
 // The control: ReturnFromChildren that gives Engine.start its empty task text at an architect's
 // place queues an owner-step that holds no task.
@@ -342,7 +352,11 @@ func TestAParentReturningFromItsChildrenIsToldItsAcceptance(t *testing.T) {
 	if want := parent.ChildrenWait.Task; told[0].Reason != want {
 		t.Fatalf("the owner-step's task is %q, want the task the wait held for the acceptance, line for line: %q", told[0].Reason, want)
 	}
-	assertNoClaimStarts(t, pool, cwParent)
+	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
+		if starts := roleStartsOf(t, pool, cwParent, role); len(starts) != 0 {
+			t.Fatalf("the return queued the %s starts %+v, want none", role, starts)
+		}
+	}
 	if waits := noticesOf(t, pool, cwParent, AwaitingChildrenNoticeKind); len(waits) != 1 {
 		t.Fatalf("the return told the awaiting-children notices %+v, want the one that says it waits on the sign_off", waits)
 	}
@@ -382,12 +396,21 @@ func failOwner(t *testing.T, pool *pgxpool.Pool, engine *Engine, n int) (starts 
 	return starts, died
 }
 
-// failedOwnerChild is LEGION-209 standing at its acceptance under LEGION-208, its own architect's
-// claim failed with session: "" for a claim whose session no store holds.
-func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string) {
+// failedOwnerChild is LEGION-209 at generation 3 standing at its acceptance under LEGION-208
+// (seedAt), its own architect's claim failed with session: "" for a claim whose session no store
+// holds. The child walks the plan acceptingChildPlan writes where planned, which needs the child's
+// record first, and today's plan otherwise.
+func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string, planned bool) {
 	t.Helper()
-	stepRoot(t, pool, phase.Implementing)
-	stepChild(t, pool, "LEGION-209", phase.Accepting, nil)
+	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
+	parent := "LEGION-208"
+	child := record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent, Project: "LEGION",
+		Title: "LEGION-209", Parent: &parent, Phase: phase.Accepting, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
+	if planned {
+		seedIssue(t, pool, child)
+		acceptingChildPlan(t, pool)
+	}
+	seedAt(t, pool, child, phase.Accepting)
 	seedChildPR(t, pool, record.PullRequestOpen)
 	seedArchitectClaimIn(t, pool, "LEGION-208", "LEGION-209", 1, supervise.StateFailed, "")
 	execSQL(t, pool, `update claims set session = $1 where issue = 'LEGION-209' and role = 'architect'`, session)
@@ -397,8 +420,7 @@ func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string) {
 // transaction, the plain start of that claim (childArchitectStart) and one worker-died to the
 // architect above, whose reason says the daemon starts it again now. The fourth failure of one run
 // does the same as the first: no count of restarts stops it. A claim whose session no store holds
-// gets the same plain start of the same claim, which asks for no fresh session
-// (record.SuperviseRequest.FreshSession).
+// gets the same plain start of the same claim, which the outbox's start runs in a fresh session.
 //
 // The control: a restart bounded at three queues no start at the fourth failure.
 func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) {
@@ -413,7 +435,7 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			failedOwnerChild(t, pool, tc.session)
+			failedOwnerChild(t, pool, tc.session, false)
 			engine := stepEngine(nil)
 			for n := 1; n <= 4; n++ {
 				starts, died := failOwner(t, pool, engine, n)
@@ -457,6 +479,10 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
 			t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
 		}
+		// The controller writes a root's backlog only on a person's word, so the reason has it ask.
+		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
+			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
+		}
 		var controller int
 		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
 			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 1 {
@@ -467,28 +493,41 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 	if got := issueAt(t, pool, root.Key); got != phase.Accepting {
 		t.Fatalf("%s stands at %s after four failures of its architect, want accepting", root.Key, got)
 	}
+	// A failure while the start the one before it queued still waits queues no second start, and
+	// its notice to the controller says the start is queued and how the owner is stopped.
+	for n := 5; n <= 6; n++ {
+		applyOwned(t, pool, engine, "root-owner-failed:"+string(rune('0'+n)),
+			intake.ClaimFailed{Issue: root.Key, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
+	}
+	if starts := roleStartsOf(t, pool, root.Key, claim.RoleArchitect); len(starts) != 1 {
+		t.Fatalf("two failures in a row queued the architect starts %+v, want the one the first queued", starts)
+	}
+	died := noticesOf(t, pool, root.Key, "worker-died")
+	want := "and a start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park " + root.Key + "."
+	if len(died) != 2 || !strings.Contains(died[1].Reason, want) {
+		t.Fatalf("the failure with its start queued told %+v, want a second worker-died that says %q", died, want)
+	}
 }
 
 // The architect above stops a child's own architect that fails at each start of its acceptance.
 // After the fourth failure, its stop_task of the child's task at acceptance:owner is taken and the
 // task is held task-stopped, and the next failure of the owner's claim queues no start and no
 // worker-died. For a child whose experiment's group runs the project's default steps, stop_task
-// answers PLAN_NOT_TAKEN; the architect above's status write backlog takes the child out of the
+// answers PLAN_NOT_TAKEN; the child's move to backlog, on a person's word, takes it out of the
 // workflow, and the next failure queues no start. A child stopped at admitted stands at no step of
 // its owner's, since its own architect works admitted as itself and no step stands there: a
 // failure of its claim starts nothing and tells the architect above that the next phase start
 // starts it again, as at any place the owner does not work.
 //
 // The controls: a restart that does not read a stopped task or a child out of the workflow starts
-// the owner again after the stop; and stoppedAtOwnersStep reading a stop at admitted as one at the
+// the owner again after the stop; and a restart that reads a stop at admitted as one at the
 // owner's step tells the architect above nothing of the failure at admitted.
 func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
 	t.Parallel()
 	t.Run("the stop of the child's task", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		failedOwnerChild(t, pool, "ses")
-		acceptingChildPlan(t, pool)
+		failedOwnerChild(t, pool, "ses", true)
 		engine := stepEngine(nil)
 		for n := 1; n <= 4; n++ {
 			failOwner(t, pool, engine, n)
@@ -509,8 +548,7 @@ func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
 	t.Run("the backlog write where the group runs the default steps", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		failedOwnerChild(t, pool, "ses")
-		acceptingChildPlan(t, pool)
+		failedOwnerChild(t, pool, "ses", true)
 		drawnInto(t, pool, "LEGION-209", "planning", "b", "default")
 		engine := stepEngine(nil)
 		for n := 1; n <= 4; n++ {

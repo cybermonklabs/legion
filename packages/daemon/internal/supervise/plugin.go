@@ -11,7 +11,7 @@ import (
 // 46), the op a worker answers the update round over its pod with. A claim whose registration
 // declared a contract below it has no op to answer that round's ask with: the op list is a
 // closed enum compiled into the plugin, and a Claude Code role's plugin is its image's own,
-// never installed. Such a claim is asked all the same, on its own Envoy topic
+// never installed. Such a claim is asked all the same, on its role's own Envoy topic
 // (internal/daemon's openPodUpdate), and the round over it ends at its bound whether or not it
 // answers, so its pod is replaced like any other. The end of a turn is no answer, at any
 // contract: an ask an older daemon queued as a task is answered with the op or not at all.
@@ -502,20 +502,20 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 	if got == m.deps.PluginContract {
 		return m.endCurrentPluginRound(ctx)
 	}
-	if m.deps.NoPluginInstall != nil {
-		none, err := m.deps.NoPluginInstall(ctx, m.claim)
-		if err != nil {
-			if ctx.Err() == nil {
-				m.log.Warn("supervise: a registration on another plugin contract stands unjudged: the read of whether this claim's launch installs a plugin failed; the stale-plugin lane reads it again at its next sweep",
-					"pluginContract", got, "daemonApiVersion", m.deps.PluginContract, "error", err)
-			}
-			return nil
+	reading, cancel := m.bounded(ctx)
+	installs, err := InstallsPlugin(reading, m.claim, m.deps.NoPluginInstall)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			m.log.Warn("supervise: a registration on another plugin contract stands unjudged: the read of whether this claim's launch installs a plugin failed; the stale-plugin lane reads it again at its next sweep",
+				"pluginContract", got, "daemonApiVersion", m.deps.PluginContract, "error", err)
 		}
-		if none {
-			m.log.Warn("supervise: this claim's launch installs no plugin, so no relaunch can move its contract; the registration stands, and the pod its issue gets after its idle release brings the new image",
-				"pluginContract", got, "daemonApiVersion", m.deps.PluginContract)
-			return nil
-		}
+		return nil
+	}
+	if !installs {
+		m.log.Warn("supervise: this claim's launch installs no plugin, so no relaunch can move its contract; the registration stands, and the pod its issue gets after its idle release brings the new image",
+			"pluginContract", got, "daemonApiVersion", m.deps.PluginContract)
+		return nil
 	}
 	if !m.deps.PluginRelaunchable {
 		m.log.Error(NoPluginSourceMessage,
@@ -532,7 +532,6 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 	// back stale and names OutcomeStalePlugin, which the policy charges to the launch budget. Any
 	// other stale registration is no failure of the claim's — its process predates the relaunch
 	// that will move it — and is the lane's uncharged relaunch (relaunchStale).
-	var err error
 	if m.claim.PluginRelaunchFor == m.deps.PluginContract {
 		err = m.relaunchAfterFailure(ctx, runtime.OutcomeStalePlugin, endStalePlugin, nil)
 	} else {
@@ -617,7 +616,9 @@ func InstallsPlugin(ctx context.Context, c Claim, noPluginInstall func(context.C
 // `legion` call of the claim is judged again when it comes (internal/api's staleClaim). A read
 // that fails because ctx ended, the daemon stopping, writes no line.
 func (m *Machine) staleRefusesClaim(ctx context.Context) bool {
-	refused, err := StaleRefusesCalls(ctx, m.claim, m.deps.PluginContract, m.deps.PluginRelaunchable, m.deps.NoPluginInstall)
+	reading, cancel := m.bounded(ctx)
+	refused, err := StaleRefusesCalls(reading, m.claim, m.deps.PluginContract, m.deps.PluginRelaunchable, m.deps.NoPluginInstall)
+	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
 			m.log.Warn("supervise: the read of whether this claim's launch installs a plugin failed, so its task is not held back for a stale plugin",

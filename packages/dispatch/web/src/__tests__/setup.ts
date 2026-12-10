@@ -2,25 +2,30 @@
 // one: Bun's preload list is the one order that holds, and an import written first inside a file
 // is not (`register-dom.ts` and package.json's `test:web` script say why).
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
-// happy-dom has no IndexedDB; the store of a document's unsent edits (`pending-edits.ts`) runs on
-// this in-memory one, which keeps IndexedDB's transaction ordering.
+// happy-dom has no IndexedDB; the store of a document's unsent edits (`@legion/proof-editor`'s
+// `pending-edits.ts`) runs on this in-memory one, which keeps IndexedDB's transaction ordering.
 import "fake-indexeddb/auto";
 import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
 import { resetFormRefusals } from "../features/doc/form-refusals";
+import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
 import { resetDraftStorage } from "../features/inbox/draft-store";
-import { resetOutstandingAnswers } from "../features/inbox/outstanding-answers";
 import { resetReplyDrafts } from "../features/inbox/reply-drafts";
 import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
 import { resetTimestampTick } from "../features/refs/Timestamp";
+import { resetOpenedHits } from "../features/search/opened-hits";
+import { resetQuotes } from "../features/threads/quote-reply";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
+import { themeTokenDeclarations } from "../theme/built-css-tokens";
 import {
   failOnActMessages,
   installActMessageRecorder,
@@ -56,11 +61,14 @@ expect.extend(reportableJestDomMatchers());
 //
 // The per-test deadline is the `--timeout` of the command line that runs the file: 60000 on the
 // `test:web` script, which runs `web/src` and which `test:web:cold` and `test:web:late-reads` run
-// with one more preload, read under load and written in `package.json`'s `"//"` note; and 60000
-// on `test:harness`, which runs `e2e/__tests__`. Bun's own default is 5000 ms, which a lane test
-// failed on a 2-core pod, where it read 4.45 s idle and 6.55 s loaded: "the Playwright config
-// refuses a --workers that is not the lane count", of `e2e/__tests__/harness-lanes.test.ts`, a
-// file pull request #3435 later deleted. The flag carries it rather than a `jest.setTimeout` here,
+// with one more preload, read under load and written in `package.json`'s `"//"` note, but for
+// `web/src/app-sign-out.test.tsx`, which `test`'s third command runs alone through `test:web`
+// with `--timeout 410000` after the script's own (Bun takes the last `--timeout` of a command
+// line); and 60000 on `test:harness`, which runs `e2e/__tests__`. Bun's own default is 5000 ms,
+// which a lane test failed on a 2-core pod, where it read 4.45 s idle and 6.55 s loaded: "the
+// Playwright config refuses a --workers that is not the lane count", of
+// `e2e/__tests__/harness-lanes.test.ts`, a file pull request #3435 later deleted. The flag
+// carries it rather than a `jest.setTimeout` here,
 // for two measured reasons: a preload's deadline is not dependable, since a 6 s probe in a
 // directory run started by hand ended "this test timed out after 5000ms" three times of three
 // with two scratch files beside it and passed with one, and what file of a run kept it and what
@@ -189,6 +197,27 @@ class WebSocketStub {
 
 globalThis.WebSocket = WebSocketStub as unknown as typeof WebSocket;
 
+// happy-dom loads no style sheet, so a script that reads a colour token's value off the root
+// element (`theme/color-tokens.ts`: a collaborator's presence colour, the delivery charts) would
+// read "" in every unit test. The tokens such a script reads are those of `styles.css`'s
+// `@theme static` block, so each of them is set on the root element's own style, with the light
+// scheme's value as that block declares it: read from the style sheet itself, so no test keeps a
+// copy of a value. They are set as this file loads, for what a test file's module scope reads,
+// and again before each row, since a row may set one of its own or remove one. Only a token
+// whose value differs is written: each write rewrites the root element's `style` attribute.
+const STATIC_COLOR_TOKENS: readonly (readonly [property: string, value: string])[] =
+  themeTokenDeclarations(readFileSync(join(import.meta.dir, "..", "styles.css"), "utf8"))
+    .filter(({ block }) => block === "@theme static")
+    .map(({ property, value }) => [property, value] as const);
+function setStaticColorTokens(): void {
+  const style = document.documentElement.style;
+  for (const [property, value] of STATIC_COLOR_TOKENS) {
+    if (style.getPropertyValue(property) !== value) style.setProperty(property, value);
+  }
+}
+setStaticColorTokens();
+beforeEach(setStaticColorTokens);
+
 // A failing assertion prints the values it compared, and happy-dom's DOM nodes print as their
 // whole object graph - megabytes for one element, which buries or replaces the failure. Nodes
 // print as their own markup instead. Bun asks a value for this only when a single-value matcher
@@ -214,16 +243,13 @@ notifyManager.setScheduler((callback) => callback());
 
 // Ask-reply and ask-answer drafts live in module-level stores that outlive every render, so a
 // draft one test leaves behind would pre-fill the next test's composer or answer box for the
-// same ask id. An answer still out when a test ends is held in one of its own
-// (`outstanding-answers.ts`), which would keep the next test's reading column on that ask id, and
-// a refusal of Approve for the form of The Spec is kept in one too (`form-refusals.ts`), which
-// would show on the next test's card of that ask id. What every draft store kept in the tab's
-// storage goes too, the composers' own with it: their stores go with the test's query client, and
-// the next test's sign-in would take it up.
+// same ask id. A refusal of Approve for the form of The Spec is kept in one too
+// (`form-refusals.ts`), which would show on the next test's card of that ask id.
+// What every draft store kept in the tab's storage goes too, the composers' own with it: their
+// stores go with the test's query client, and the next test's sign-in would take it up.
 afterEach(resetReplyDrafts);
 afterEach(resetAnswerDrafts);
 afterEach(resetDraftStorage);
-afterEach(resetOutstandingAnswers);
 afterEach(resetFormRefusals);
 
 // A write a test leaves out keeps writing what it keeps, and the next test's signed-in app would
@@ -248,6 +274,10 @@ afterEach(resetReachability);
 // So is whether the page went: a row that tells the page it goes (`pagehide`) ends no page, and
 // the next row's writes would else all be sent as the page goes (`api/client.ts`'s `pageGoing`).
 afterEach(resetPageGoing);
+// So is an opened hit's retry (`features/search/opened-hits.ts`), which outlives the bar on purpose
+// and so outlives the row that opened the hit: a retry still waiting would be sent in the next row,
+// where nothing answers it.
+afterEach(resetOpenedHits);
 // The origins a whoami answer named are the page's for every later read (`origins.ts`): a test
 // whose fake whoami named a second origin would otherwise have the next test read its links
 // against it.
@@ -258,6 +288,16 @@ afterEach(() => setDispatchOrigins([]));
 // `<Timestamp>` would tick. `clearTimeout` clears a timer of either clock (measured on Bun 1.4.4),
 // so this reset needs no place relative to the clock restore below.
 afterEach(resetTimestampTick);
+// What a page records about itself outlives the test that drew the page, and is that test's
+// alone: where the page's own place-keeping last left the window (`readers-place.ts`), which a
+// row whose own scroll puts the window there would read as the page's. Each record that a part of
+// the page holds only while it is mounted - the reader's scroll and press - is let go by that part
+// as it unmounts, and needs nothing here.
+afterEach(resetWhereThePageLeftIt);
+// A quote no reply box has taken yet (`quote-reply.ts`) is kept by the name of the box's send,
+// which a thread's id names. Rows draw their threads under the same ids, so a quote one row handed
+// to a box that never mounted would land in the next row's box of that name.
+afterEach(resetQuotes);
 // Each text a row reads is kept in one module-level cache (`row-references.ts`), and so is the id of
 // each list of keys it was read against. A rerun of the file keeps both with the module: a row that
 // counts the readings it makes found its texts read by the run before and counted fewer reads than

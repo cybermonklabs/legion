@@ -44,14 +44,15 @@ import (
 // holds it, and while the runtime answers that it does not yet, the owner is told nothing. Once
 // the slot holds it, the owner is told its step as one notice owner-step. Its complete_step of
 // step 1, with its handoff record written in its own session and the pull request open, moves the
-// issue to the retro, which is the owner's too (record.PlaceWorker), done as the implementer whose
-// step was the owner's (record.RetroActsAs). The end of step 1 queues the write of the owner's slot
-// back to its own App, which writes nothing, since the retro already runs as the implementer, and
-// the retro is told as an owner-step once the outbox has written the slot for the implementer's App
-// and the slot holds it, the App that can resolve the pull request's threads. The owner's
-// complete_step of the retro with its rating moves the issue to merging, the retro's end writes the
-// slot back to the owner's own App, and the merge ends it at done. The records of step 1 and of the
-// retro name the owner's claim and its session, and no implementer was ever launched.
+// issue to merging with the retro beside the merge (lastStepInto), and the retro is the owner's too
+// (record.PlaceWorker), done as the implementer whose step was the owner's (record.RetroActsAs).
+// The end of step 1 queues the write of the owner's slot back to its own App, which writes
+// nothing, since the retro already runs as the implementer, and the retro is told as an owner-step
+// once the outbox has written the slot for the implementer's App and the slot holds it, the App
+// that can resolve the pull request's threads. The owner's complete_step of the retro with its
+// rating ends the retro, the retro's end writes the slot back to the owner's own App, and the merge
+// ends it at done. The records of step 1 and of the retro name the owner's claim and its session,
+// and no implementer was ever launched.
 //
 // The control is a mutation of the release's code, run by hand: start's branch of the owner's
 // place taken out of workflow/effects.go. The step's start then launches the owner's claim again
@@ -64,7 +65,7 @@ func TestTheOwnerDoesAStep(t *testing.T) {
 	r.givePlan("implementer:owner")
 	r.rt.ScriptSlotHolds(runtime.ErrSlotCredentialPending)
 	r.openGate(phase.Implementing)
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool { return r.slotAsked("SlotHoldsCredential", owner.token, claim.RoleImplementer) }) {
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool { return r.slotAsked(owner.token, claim.RoleImplementer) }) {
 		t.Fatalf("the outbox never asked whether %s's slot holds the implementer's App: the implementer was launched %v (its claim recorded: %t), and the owner was told %d owner-step notices",
 			owner.token, r.launchesOfRole(claim.RoleImplementer), r.claimRecorded(r.token(claim.RoleImplementer)), len(r.ownerNotices(record.OwnerStepNotice)))
 	}
@@ -91,7 +92,7 @@ func TestTheOwnerDoesAStep(t *testing.T) {
 		HandoffID: handoff, HandoffVersion: version}); status != http.StatusOK {
 		t.Fatalf("the owner's complete_step of step 1 of %s = %d %s, want 200", r.key, status, body)
 	}
-	r.waitPhase(phase.Retro)
+	r.waitPhase(r.lastStepInto())
 	told = r.waitOwnerNotices(record.OwnerStepNotice, 2)
 	if told[1].Role != "" || told[1].Phase != phase.Retro {
 		t.Fatalf("the owner of %s was told %+v at the retro, want the owner-step of task a's retro", r.key, told[1])
@@ -282,7 +283,7 @@ func (r *ownerStepsRig) returnsToItsImplementer() {
 	implementer.take()
 	r.finish(implementer, "implement", implementCompletion, phase.Testing)
 	r.runStep("tester", answerPass, phase.Reviewing)
-	r.runStep("reviewer", answerPass, phase.Retro)
+	r.runStep("reviewer", answerPass, r.lastStepInto())
 	for _, c := range []*stepClaimant{implementer, reviewer} {
 		if launches := r.launchesOfRole(c.role); len(launches) != 1 {
 			t.Fatalf("%s's %s was launched %v by its second round, want its first launch alone: the task returned to the same agents", r.key, c.role, launches)
@@ -328,12 +329,13 @@ func (r *ownerStepsRig) returnsFiveTimes() {
 		return len(prompts) == len(want)
 	})
 	// The prompt of the fifth return is the message record.HookPrompt.Message writes from the
-	// firing's values: the hook and its words as the deployment gives them, the move from testing
-	// back to implementing, the hook's count 5, the task's counts of each move back (three from the
-	// review, two from the tests) and the issue's pull request.
+	// firing's values: the hook and its words as the deployment gives them, after the label of the
+	// task whose returns they were (workflow's taskLabel, `task a: ` on plan rows), the move from
+	// testing back to implementing, the hook's count 5, the task's counts of each move back (three
+	// from the review, two from the tests) and the issue's pull request.
 	prompt := record.HookPrompt{Hook: "work-back", From: phase.Testing, To: phase.Implementing, Count: 5,
 		Counts:      map[string]int{phase.Pair(phase.Reviewing, phase.Implementing): 3, phase.Pair(phase.Testing, phase.Implementing): 2},
-		PullRequest: fmt.Sprintf("%s#%d", liveRepo, r.number), Prompt: r.hookWords("work-back")}.Message(r.key)
+		PullRequest: fmt.Sprintf("%s#%d", liveRepo, r.number), Prompt: "task a: " + r.hookWords("work-back")}.Message(r.key)
 	for _, role := range want {
 		if got := prompts[role]; !slices.Equal(got, []string{prompt}) {
 			t.Fatalf("the hook prompted %s's %s with %q, want the one prompt of the fifth return from testing to implementing %q", r.key, role, got, prompt)
@@ -379,9 +381,9 @@ func (r *ownerStepsRig) ownersFailReturnsToTheTester() {
 // A step of the role acceptance with no key is a fresh agent's, not the owner's: the plan
 // `implementer acceptance` launches a claim of the role acceptance after the implementer's step,
 // whose prompt holds the shared role prompt roles/acceptance.md and the daemon's part of it, and
-// the owner is told no owner-step. The agent's pass, with the commit it read, starts the retro of
-// the implementer, the agent of the task's last step of the type implementation, and the merge ends
-// the walk at done.
+// the owner is told no owner-step. The agent's pass, with the commit it read, moves the issue to
+// merging with the retro of the implementer beside the merge (lastStepInto), the agent of the
+// task's last step of the type implementation, and the merge ends the walk at done.
 //
 // The control is a mutation of the release's code, run by hand: prompts.Compose without its case
 // of acceptance. Each launch of the claim then fails on its prompt (`unsupported role
@@ -405,7 +407,7 @@ func TestAFreshAgentAccepts(t *testing.T) {
 	if told := r.ownerNotices(record.OwnerStepNotice); len(told) != 0 {
 		t.Fatalf("the owner of %s was told %+v, want no owner-step: acceptance with no key is a fresh agent's", r.key, told)
 	}
-	r.finish(acceptance, "", api.HandoffCompleteRequest{Summary: "every criterion holds", Commit: stepRecordsHead, Verdict: "pass"}, phase.Retro)
+	r.finish(acceptance, "", api.HandoffCompleteRequest{Summary: "every criterion holds", Commit: stepRecordsHead, Verdict: "pass"}, r.lastStepInto())
 	r.retro()
 	r.merge()
 }
@@ -422,8 +424,9 @@ func planWithCoder() string {
 // as that role, on its model: the plan `coder checker`, coder of the type implementation on m-one.
 // The coder's step and the checker's pass, and the retro is the coder's (record.PlaceWorker): the
 // coder's claim takes it, its launch spec still of the role coder on m-one, the implementer's claim
-// never launched; the coder's completion of the retro with its rating moves the issue to merging,
-// and the merge ends the walk at done.
+// never launched; the coder's completion of the retro with its rating, beside the merge the
+// checker's pass moved the issue to (lastStepInto), leaves the issue in merging, and the merge
+// ends the walk at done.
 //
 // The control is a mutation of the release's code, run by hand: the retro's role read as the
 // implementer (workflow's Walk.RoleAt at the retro answering phase.RoleFor(phase.Retro)). The
@@ -435,9 +438,9 @@ func TestTheRetroOfARoleOfThePlanRunsOnItsModel(t *testing.T) {
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Models = []string{"m-one", "m-two"}
 	r := newOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
-	// This models a store whose manifest creates plan_role at version 12, as the tests of a role a
-	// plan defines do (plan_roles_test.go), so the owner can write the plan's role blocks.
-	(&deploymentRolesRig{stepRecordsRig: r.stepRecordsRig}).makePlanRoleCreatable()
+	// This models a store whose manifest creates plan_role at its own version, as the tests of a
+	// role a plan defines do (plan_roles_test.go), so the owner can write the plan's role blocks.
+	(&planRolesRig{ownerStepsRig: r}).makePlanRoleCreatable()
 	if status, body := r.registerPlan(r.document("plan.md", planWithCoder()), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's plan `coder checker` = %d %s, want 200", r.key, status, body)
 	}
@@ -448,13 +451,13 @@ func TestTheRetroOfARoleOfThePlanRunsOnItsModel(t *testing.T) {
 	r.finish(coder, "", api.HandoffCompleteRequest{Summary: "coded", Commit: stepRecordsHead, Verdict: "pass"}, phase.Step)
 	checker := r.worker("checker")
 	checker.take()
-	r.finish(checker, "", api.HandoffCompleteRequest{Summary: "every check holds", Commit: stepRecordsHead, Verdict: "pass"}, phase.Retro)
+	r.finish(checker, "", api.HandoffCompleteRequest{Summary: "every check holds", Commit: stepRecordsHead, Verdict: "pass"}, r.lastStepInto())
 
 	// The retro reaches the coder's claim either as a task in the session it runs, or as a launch
 	// of the claim, as the role coder still, which resumes that session in a new process.
-	launched := len(launchSpecsOf(r.rt, coder.token))
+	launched := len(r.launchesOfRole("coder"))
 	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
-		return len(coder.prompts) > 0 || len(launchSpecsOf(r.rt, coder.token)) > launched
+		return len(coder.prompts) > 0 || len(r.launchesOfRole("coder")) > launched
 	}) {
 		var launches []string
 		for _, call := range r.launchesOf(r.key) {
@@ -479,7 +482,8 @@ func TestTheRetroOfARoleOfThePlanRunsOnItsModel(t *testing.T) {
 // release on the project's default steps, `planner implementer tester reviewer acceptance:owner`,
 // written with plain SQL in its columns (seedOnTheDefaultSteps): one at accepting, step 5, the
 // owner's acceptance, with its architect's claim a launch that release began in the session it
-// recorded; and one at its retro, with its architect's and its implementer's claims so. This
+// recorded; and one at its retro, with its architect's and its implementer's claims so. Each run
+// walks the line of that release, the retro before the merge (walkIssue.retroBefore). This
 // release's migrations then run on it, as a deploy runs them, and the whole daemon boots on it and
 // resumes each claim in its session. Neither issue starts again: each stands where that release
 // left it, and no planner is launched. The owner of the first signs it off with sign_off, as the
@@ -555,10 +559,11 @@ func (r *inFlightRig) wentOnFrom(issue *inFlightIssue) error {
 }
 
 // newOwnerStepsUpgradeRig is the store the release before leaves, every migration below
-// plan_roles (storeBelow), seeded with an issue at accepting and an issue at its retro, each on the
-// default steps (seedOnTheDefaultSteps), migrated to this release's schema, with the daemon booted
-// on it at the real Dispatch of this package's tests and each issue's recorded claims resumed in
-// their sessions.
+// plan_roles (storeBelow), seeded with an issue at accepting and an issue at its retro, each with
+// its spec approved and its gate open on it (approvedIssue, seedInFlight) and each on the default
+// steps (seedOnTheDefaultSteps), migrated to this release's schema, with the daemon booted on it at
+// the real Dispatch of this package's tests and each issue's recorded claims resumed in their
+// sessions.
 func newOwnerStepsUpgradeRig(t *testing.T) *inFlightRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -587,14 +592,13 @@ func newOwnerStepsUpgradeRig(t *testing.T) *inFlightRig {
 	for place, stood := range []phase.Phase{phase.Accepting, phase.Retro} {
 		title := inFlightTitles[4+place]
 		status := workflow.PhaseStatus(stood)
-		var created createdIssue
-		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
+		created, spec := r.approvedIssue(title)
 		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: title, number: int(number) + 1 + place},
+		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: title, number: int(number) + 1 + place, retroBefore: true},
 			stands: stood, sessions: map[claim.Role]inFlightSession{}}
 		r.issues = append(r.issues, issue.walkIssue)
 		r.github.open("legion/"+issue.key, issue.number)
-		r.seedInFlight(issue, stood, status, created)
+		r.seedInFlight(issue, stood, status, created, spec)
 		r.seedOnTheDefaultSteps(issue)
 		r.walks = append(r.walks, issue)
 	}
@@ -617,13 +621,16 @@ func newOwnerStepsUpgradeRig(t *testing.T) *inFlightRig {
 // task default whose block names no steps, running at step 5, the acceptance of the key owner, or
 // at its retro, each of the five steps with the type of its role and the name that release gave its
 // agent as it wrote the step (record.NameAgents, none for the step of the key owner), the
-// implementer's row the row of step 2, and the claims' plugin contract, the owner's plan's.
+// implementer's row the row of step 2, or of the retro where the issue stands in it (seedInFlight
+// writes no other row of the implementer there), the run's row of run_retros on the line of the
+// retro before the merge (retro_beside_merge false), its retro started where the issue stands in
+// its retro, and the claims' plugin contract, the owner's plan's.
 func (r *inFlightRig) seedOnTheDefaultSteps(issue *inFlightIssue) {
 	r.t.Helper()
 	key := issue.key
-	kind, position := "step", 5
+	kind, position, implemented, retroStarted := "step", 5, 2, "null"
 	if issue.stands == phase.Retro {
-		kind, position = "retro", 0
+		kind, position, implemented, retroStarted = "retro", 0, 0, "now() - interval '1 hour'"
 	}
 	r.exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 		values ($1, 1, 0, 'default', '', '', now() - interval '5 hours')`, key)
@@ -640,7 +647,9 @@ func (r *inFlightRig) seedOnTheDefaultSteps(issue *inFlightIssue) {
 		r.exec(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 			values ($1, 1, 'default', $2, $3, $4, $5, $6)`, key, step.Position, step.Role, string(step.Type), step.AgentKey, string(step.Agent))
 	}
-	r.exec(`update phases set step_task = 'default', step_place = 2 where issue = $1 and role = 'implementer'`, key)
+	r.exec(`update phases set step_task = 'default', step_place = $2 where issue = $1 and role = 'implementer'`, key, implemented)
+	r.exec(`insert into run_retros (issue, generation, tree, started_at, retro_started_at, retro_beside_merge)
+		values ($1, 1, $1, now() - interval '5 hours', `+retroStarted+`, false)`, key)
 	r.exec(`update claims set plugin_contract = $2 where issue = $1`, key, api.OwnerPlanContract)
 }
 
@@ -648,6 +657,9 @@ func (r *inFlightRig) seedOnTheDefaultSteps(issue *inFlightIssue) {
 // to, with the commit it tested, which a tester's report in a task with no step of the type
 // implementation names, since no pull request's head stands for it.
 var failedTestCompletion = api.HandoffCompleteRequest{Summary: "a criterion fails", Verdict: "fail", Commit: stepRecordsHead}
+
+// implementCompletion is the implementer's completion of a round on the pull request's head.
+var implementCompletion = api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}
 
 // ownerReports is the owner of the walk's issue, its own architect, answering in a turn of its own
 // and reporting req, its report of the act at place of its task (complete_step), under a grant
@@ -677,12 +689,16 @@ func (r *ownerStepsRig) ownerReports(place int, req api.CompleteStepRequest) (in
 }
 
 // rateRetro is the owner's report of the retro of the walk's issue (step 0, ownerReports): the
-// commit it stands on and the rating of the plan with its reason, deploymentRating and
-// deploymentReason.
+// rating of the plan with its reason, deploymentRating and deploymentReason, and the commit it
+// stands on where the issue stands in its retro. The retro beside the merge, a task of no phase,
+// names no commit, as the implementer's report of it does (retroCompletionIn).
 func (r *ownerStepsRig) rateRetro() (int, string) {
 	r.t.Helper()
-	return r.ownerReports(0, api.CompleteStepRequest{Summary: "retro written", Commit: stepRecordsHead,
-		PlanRating: new(deploymentRating), PlanReason: new(deploymentReason)})
+	req := api.CompleteStepRequest{Summary: "retro written", PlanRating: new(deploymentRating), PlanReason: new(deploymentReason)}
+	if r.d.state().Issues[r.key].Phase == phase.Retro {
+		req.Commit = stepRecordsHead
+	}
+	return r.ownerReports(0, req)
 }
 
 // ownerNotices is every notice of kind the outbox has published to the topic of the walk's issue's
@@ -732,8 +748,8 @@ func (r *ownerStepsRig) slotCalls() []string {
 
 // slotAsked says whether the daemon has asked the runtime whether the slot of token holds the App
 // of role (runtime.SlotCredentials.SlotHoldsCredential).
-func (r *ownerStepsRig) slotAsked(method string, token claim.Token, role claim.Role) bool {
-	return slices.Contains(r.slotCalls(), fmt.Sprintf("%s %s %s", method, token, role))
+func (r *ownerStepsRig) slotAsked(token claim.Token, role claim.Role) bool {
+	return slices.Contains(r.slotCalls(), fmt.Sprintf("SlotHoldsCredential %s %s", token, role))
 }
 
 // slotWrites is how many writes of the slot of token the daemon has asked of the runtime
@@ -758,16 +774,20 @@ func (r *ownerStepsRig) claimRecorded(token claim.Token) bool {
 	return recorded
 }
 
-// hookPrompts is every message the outbox has published to the topic of a worker's claim of the
-// walk's issue, by the claim's role. The walk that reads it makes no move that sends a worker any
-// other message (no conflict, no update round, no check run, no note), so each is a prompt of the
-// hook, and the test compares each whole.
+// hookPrompts is every prompt of a hook (record.HookPrompt.Message) the outbox has published to the
+// topic of a worker's claim of the walk's issue, by the claim's role. The walk that reads it makes
+// no move that sends a worker any other message (no conflict, no update round, no check run, no
+// note) but one: the prompt of a task at its review_round_cap (workflow's capPrompt), which goes
+// on the same topics and is no hook's, so it is left out. Each prompt read is a prompt of the hook,
+// and the test compares each whole.
 func (r *ownerStepsRig) hookPrompts() map[claim.Role][]string {
 	r.t.Helper()
 	prompts := map[claim.Role][]string{}
 	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
 		for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(r.token(role))) {
-			prompts[role] = append(prompts[role], published.Message)
+			if strings.HasPrefix(published.Message, "Legion hook ") {
+				prompts[role] = append(prompts[role], published.Message)
+			}
 		}
 	}
 	return prompts

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -66,18 +67,25 @@ func storedStepRecord(t *testing.T, store *Store) record.StepRecord {
 	return got
 }
 
-// storedStepStart is the step_starts row of LEGION-208's place as the record reads it.
-func storedStepStart(t *testing.T, store *Store, place record.StepPlace) record.StepStart {
+// storedStart is the latest run of LEGION-208's place as the record reads it (record.Store.LatestRun),
+// in startWords.
+func storedStart(t *testing.T, store *Store, place record.StepPlace) string {
 	t.Helper()
-	var start record.StepStart
+	var run record.Run
 	if err := Transact(context.Background(), store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		start, err = record.NewStore().StepStarts(ctx, tx, "LEGION-208", place)
+		run, _, err = record.NewStore().LatestRun(ctx, tx, "LEGION-208", place)
 		return err
 	}); err != nil {
-		t.Fatalf("read the starts of LEGION-208: %v", err)
+		t.Fatalf("read the latest run of LEGION-208: %v", err)
 	}
-	return start
+	return startWords(run.Ref.Starts(), string(run.Claim), run.StartedAt, run.Mark, run.StartTotals != nil)
+}
+
+// startWords is a run as these tests compare it: its count, its claim, its moment, its mark, and
+// whether it keeps start totals.
+func startWords(starts int64, token string, started time.Time, mark record.StepRun, totals bool) string {
+	return fmt.Sprintf("starts %d, claim %s, started %s, %s, start totals %t", starts, token, started.UTC().Format(time.RFC3339), mark, totals)
 }
 
 // 20261125171320 adds the table claim_launches and the column step_starts.start_totals. Every row
@@ -114,7 +122,7 @@ func TestTheLaunchTotalsMigrationLeavesEveryRowReadable(t *testing.T) {
 	if got := rowsAsText(t, store, `select row(issue, starts, start_totals is null)::text from step_starts`); !slices.Equal(got, []string{"(LEGION-208,2,t)"}) {
 		t.Fatalf("the starts after the migration (issue, starts, no start totals) = %v, want the start of the release before with none", got)
 	}
-	if got, want := storedStepStart(t, store, testing3), (record.StepStart{Starts: 2, Agent: tester, StartedAt: started, Run: record.RunOpen}); got != want {
+	if got, want := storedStart(t, store, testing3), startWords(2, tester, started, record.RunOpen, false); got != want {
 		t.Fatalf("the start of the release before reads as %+v, want %+v", got, want)
 	}
 	session, model, result := "ses-tester", "anthropic/claude-opus-5", "passed"
@@ -154,13 +162,19 @@ func TestTheLaunchTotalsWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		SetModel: &model, Answers: &[]record.ModelCalls{{Model: "anthropic/claude-opus-5", Calls: 7}}}
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		if _, err := records.RaiseStepStarts(ctx, tx, "LEGION-208", testing3, func(int64) record.StepRecord {
-			return record.StepRecord{ID: end.ID, Task: "default", Step: 3, Kind: "step", Role: "tester", Type: "testing",
-				Agent: end.Agent, Generation: 1, StartedAt: &started}
-		}); err != nil {
+		if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: "LEGION-208", Generation: 1, Source: record.PlanSourceDefault, GivenAt: started},
+			[]record.PlanTask{{Issue: "LEGION-208", Generation: 1, Task: "default", BlockText: "The project's default steps.", State: record.TaskWaiting, StepsByDefault: true}}, nil); err != nil {
 			return err
 		}
-		if err := records.KeepStartTotals(ctx, tx, "LEGION-208", testing3,
+		run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, "LEGION-208", 1, "default"), record.TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, record.RunStart{Claim: agent.Token, StartedAt: started,
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: end.ID, Task: "default", Step: 3, Kind: "step", Role: "tester", Type: "testing",
+					Agent: end.Agent, Generation: 1, StartedAt: &started}
+			}})
+		if err != nil {
+			return err
+		}
+		if err := records.KeepStartTotals(ctx, tx, run.Ref,
 			record.StartTotals{Generation: agent.Generation, Live: true, Read: &read, FromZero: agent.Generation + 1}); err != nil {
 			return err
 		}
@@ -204,7 +218,7 @@ func TestTheLaunchTotalsWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward: %v", err)
 	}
-	if got, want := storedStepStart(t, store, testing3), (record.StepStart{Starts: 1, Agent: end.Agent, StartedAt: started, Run: record.RunOpen}); got != want {
+	if got, want := storedStart(t, store, testing3), startWords(1, end.Agent, started, record.RunOpen, false); got != want {
 		t.Fatalf("after the roll forward the start reads as %+v, want %+v with no start totals", got, want)
 	}
 	if got := rowsAsText(t, store, `select claim from claim_launches`); len(got) != 0 {

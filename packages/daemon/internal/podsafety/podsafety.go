@@ -17,7 +17,7 @@
 // the probe's pod nor an issue's mounts a disk that outlives it, an issue pod's being the pod's
 // own ephemeral volume (the project controller's pod does mount one its Sandbox owns, and it is
 // told the database like every other role). The state-home
-// directory: the one Oh My Pi's state root resolves to under the role's XDG_STATE_HOME
+// directory: the one Oh My Pi's state root resolves to under the agent's XDG_STATE_HOME
 // (EnsureStateHome), made before Oh My Pi starts, since Oh My Pi reads the variable only where
 // that directory exists. The scratch directories: each directory the runtime tells a role to
 // write what it writes without being told where — the temporary directory, the cache and data
@@ -27,12 +27,12 @@
 // an extension from (EnsureGhExtensions). Apply, the baseline
 // alone, runs only in a pod, for a worker's shim (`legion worker-shim
 // --pod-safety`) and for the image probe (`legion probe-image --pod-safety`), which certifies the
-// baseline a worker's Oh My Pi starts on. The directories are the shim's alone: every slot the
-// shim starts, one for each claim's agent, is told a state home of its own (sandbox.roleStateHome),
-// which in an issue pod keeps a slot's browser broker lock apart from its siblings', and the
-// issue's scratch on the issue's volume, which holds all of those but the two Go caches beside it
-// and which every slot of the pod is told the same of, while the probe pod runs one container, on
-// the image's own directories, and is told neither.
+// baseline a worker's Oh My Pi starts on. The directories are the shim's and never the probe's:
+// every agent the shim starts is told its slot's state home (sandbox.roleStateHome), which in an
+// issue pod keeps its browser broker lock apart from its siblings'. The issue's volume holds the
+// shared scratch, which every agent uses, and the two Go caches beside it. The probe pod runs one
+// container on the image's own directories and is told neither a state home nor the shared scratch.
+// A reviewer's role-init makes the scratch too, before its shim starts (EnsureScratch).
 //
 // Legion writes no settings overlay of its own. A role's PI_CONFIG_FILES is the operator's own
 // overlays, then the role's own, then those of each experiment arm its unit was drawn into,
@@ -147,15 +147,15 @@ func CheckOverlay(file string) error {
 // default one, but only when that directory already exists when Oh My Pi starts; otherwise they
 // fall back to the config root's `profiles/<profile>` (`$OMP_CONFIG_ROOT` when it names an
 // absolute directory, else `$HOME/$PI_CONFIG_DIR`, as ompdirs.StateRoot ports it), and a state
-// home the pod set to keep one slot's browser broker lock apart from its siblings', a slot being
-// a claim's agent's (sandbox.roleStateHome), changes nothing. The directory is the one ompdirs
-// answers (ompdirs.StateRootCandidate), so the shim and the port cannot drift: the profile is
-// OMP_PROFILE where environ defines it, else PI_PROFILE, as Oh My Pi reads them, and a name Oh My
-// Pi would refuse is refused here. With XDG_STATE_HOME unset or empty nothing is made: Oh My Pi
-// reads no state home then. Once made, ompdirs.StateRoot over environ, in the working directory
-// the shim's Oh My Pi inherits, must answer that directory; where it answers another — an honoured
+// home the pod set to keep one agent's browser broker lock apart from its siblings'
+// (sandbox.roleStateHome) changes nothing. The directory is the one ompdirs answers
+// (ompdirs.StateRootCandidate), so the shim and the port cannot drift: the profile is OMP_PROFILE
+// where environ defines it, else PI_PROFILE, as Oh My Pi reads them, and a name Oh My Pi would
+// refuse is refused here. With XDG_STATE_HOME unset or empty nothing is made: Oh My Pi reads no
+// state home then. Once made, ompdirs.StateRoot over environ, in the working directory the shim's
+// Oh My Pi inherits, must answer that directory; where it answers another — an honoured
 // PI_CODING_AGENT_DIR elsewhere turns Oh My Pi's XDG lookup off — this refuses, naming both,
-// rather than let the shim make a directory Oh My Pi ignores while every slot's broker takes one
+// rather than let the shim make a directory Oh My Pi ignores while every agent's broker takes one
 // lock name.
 func EnsureStateHome(environ []string) error {
 	env := lookup(environ)
@@ -188,10 +188,10 @@ func EnsureStateHome(environ []string) error {
 // wherever on the issue's volume the runtime puts them — the issue's scratch for the temporary
 // directory, the cache and data homes and bun's install cache, the pair beside it for the two Go
 // caches, every one of them the same for every slot of the pod — less XDG_STATE_HOME, which is
-// the slot's own, its claim's agent's, and EnsureStateHome's. The runtime is held to this list
-// rather than to a copy of it (sandbox.TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes), so
-// a directory the runtime starts naming that the shim would never make is a test failure, not a
-// role whose temporary directory does not exist.
+// the agent's own and EnsureStateHome's. The runtime is held to this list rather than to a copy
+// of it (sandbox.TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes), so a directory the
+// runtime starts naming that the shim would never make is a test failure, not a role whose
+// temporary directory does not exist.
 var ScratchVariables = []string{"TMPDIR", "XDG_CACHE_HOME", "XDG_DATA_HOME", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR"}
 
 // EnsureScratch makes every directory environ names in ScratchVariables — TMPDIR, XDG_CACHE_HOME,
@@ -214,13 +214,19 @@ var ScratchVariables = []string{"TMPDIR", "XDG_CACHE_HOME", "XDG_DATA_HOME", "GO
 // The shim is what makes them, not the kubelet: a subPath mount per directory would have the
 // kubelet create each one, but it would also contradict the rule that these paths sit on the issue
 // volume's own mount (sandbox.TestTheIssuesRolesShareOneScratchAndOneGoCachePair), ask the
-// kubelet for a directory for each — the four the issue's agents share, the two Go caches beside
-// them and a state home for each slot of the issue pod, one for each role and one for each agent
-// of its plan whose name no role has — and rest on an unproven
+// kubelet for a directory each — the four the issue's roles share, the two Go caches beside
+// them and a state home for each slot of the issue pod — and rest on an unproven
 // ownership behaviour: what mode a kubelet gives a nested sub-path directory it creates on a
 // fresh volume. The shim runs as the pod's own user, which can write the volume, and makes
 // exactly the directories the runtime told it to use, read from the same environment the agent
 // starts on, so the names cannot drift.
+//
+// A reviewer's role-init makes them too, before it starts the shim (internal/launcher's
+// roleWorkspace): the provisioning of the reviewer's own clone makes a directory in TMPDIR, and
+// the reviewer can be the first role a new issue pod starts, on a volume no shim has written yet.
+// It reads the environment it hands the shim and runs as the uid outside its namespaces that the
+// shim runs as, so the shim's own call finds every directory made and TMPDIR's bit cleared, and
+// changes nothing.
 //
 // TMPDIR is left without the set-group-ID bit. The issue's volume carries the pod's fsGroup, and
 // the kubelet's ownership change for it sets that bit on each of the volume's directories, so

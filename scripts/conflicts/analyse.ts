@@ -11,7 +11,6 @@ import {
   UsageError,
 } from "./types.ts";
 
-/** The pull request's merges, force pushes and (when open) its conflicts with its base now. */
 export async function analysePullRequest(
   git: GitRepo,
   pr: GraphPullRequest,
@@ -26,7 +25,6 @@ export async function analysePullRequest(
     let branch = parents.filter((p) => onPr.has(p));
     let outside = parents.filter((p) => !onPr.has(p));
     if (outside.length === 0) {
-      // Every parent on the PR (merging two PR lines): not a forward merge, and no git needed.
       merges.push({ ...commit, kind: "internal" });
       continue;
     }
@@ -52,8 +50,6 @@ export async function analysePullRequest(
       });
       continue;
     }
-    // No parent on the PR (rare): treat the parent not on upstream as the branch side; when that
-    // split fails too, it is not a forward merge.
     if (branch.length === 0 && outside.length >= 2) {
       const up: string[] = [];
       for (const p of outside) if (await git.isAncestor(p, upstreamRef)) up.push(p);
@@ -133,7 +129,6 @@ export async function upstreamRefFor(git: GitRepo, baseRefName: string): Promise
   return (await git.resolveCommit(ref)) !== null ? ref : ORIGIN_MAIN;
 }
 
-/** Resolves each `--fixed` commit to a full oid; refuses one git cannot resolve or not on main. */
 export async function resolveFixes(
   git: GitRepo,
   specs: Array<{ glob: string; commit: string }>
@@ -150,11 +145,6 @@ export async function resolveFixes(
   return fixes;
 }
 
-/**
- * Where each pair's merge stood against its glob's fix: `before` when the upstream parent lacks
- * the fix, `transition` when the upstream parent has it and the branch parent does not, `after`
- * when both have it. Throws when a merge's parent is absent or cannot be fetched.
- */
 export async function classifyFixes(git: GitRepo, pairs: FixPair[]): Promise<FixStates> {
   const states: FixStates = new Map();
   for (const { oid, glob, commit, branch_parent, upstream_parent } of pairs) {
@@ -180,7 +170,6 @@ export async function classifyFixes(git: GitRepo, pairs: FixPair[]): Promise<Fix
   return states;
 }
 
-/** `fn` over `items` with at most `limit` calls in flight; results in input order. */
 export async function mapLimit<T, R>(
   items: T[],
   limit: number,

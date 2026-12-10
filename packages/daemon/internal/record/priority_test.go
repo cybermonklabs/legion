@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // Dispatch serves an issue's priority as an integer from 0 (P0, the most urgent) to 3 (P3), or
@@ -46,41 +46,6 @@ func TestDispatchPriorityReadsDispatchsFourLevelsAndNone(t *testing.T) {
 	}
 }
 
-// The priority that places an issue is its own, else its tree root's, else none: a child's own
-// priority counts over its root's, a child with none takes its root's, and a root is its own tree
-// root. The root's is read from the root's record at that moment, never copied onto the child, so
-// a change of the root's priority in Dispatch moves its children with no event of theirs.
-func TestAnIssueTakesItsOwnPriorityElseItsTreeRootsElseNone(t *testing.T) {
-	root := linePartIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M")
-	root.Priority = P1
-	unranked := linePartIssue("LEGION-20", "LEGION-20", "in_progress", phase.Admitted, "N")
-	for _, tc := range []struct {
-		name  string
-		issue Issue
-		root  Issue
-		want  Priority
-	}{
-		{name: "a P0 child of a P1 tree", issue: withPriority(linePartIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "O"), P0), root: root, want: P0},
-		{name: "a P3 child of a P1 tree", issue: withPriority(linePartIssue("LEGION-12", "LEGION-10", "todo", phase.Admitted, "P"), P3), root: root, want: P3},
-		{name: "a child with none in a P1 tree", issue: linePartIssue("LEGION-13", "LEGION-10", "todo", phase.Admitted, "Q"), root: root, want: P1},
-		{name: "the P1 root itself", issue: root, root: root, want: P1},
-		{name: "a child with none in a tree whose root has none", issue: linePartIssue("LEGION-21", "LEGION-20", "todo", phase.Admitted, "R"), root: unranked, want: NoPriority},
-		{name: "a child with none whose root has no record", issue: linePartIssue("LEGION-31", "LEGION-30", "todo", phase.Admitted, "S"), root: Issue{}, want: NoPriority},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := PriorityOf(tc.issue, tc.root); got != tc.want {
-				t.Fatalf("PriorityOf(%s under %s) = %v, want %v", tc.issue.Key, tc.issue.Tree, got, tc.want)
-			}
-		})
-	}
-}
-
-// withPriority is issue with its own Dispatch priority set to priority.
-func withPriority(issue Issue, priority Priority) Issue {
-	issue.Priority = priority
-	return issue
-}
-
 // The store keeps an issue's own priority as Dispatch's own level, 0 to 3, and none as null: a
 // record written with P0 reads back P0 from a column holding 0, a change to P2 and then to none
 // reads back each in turn, and a record written with none holds null. The column is the one an
@@ -111,7 +76,7 @@ func TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel(t *testing.T) {
 
 	urgent := issueFixture("LEGION-401")
 	urgent.Priority = P0
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, urgent)) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, urgent, urgent.Phase) })
 	if got := read(urgent.Key); got != P0 {
 		t.Fatalf("%s reads back at %v, want P0", urgent.Key, got)
 	}
@@ -131,7 +96,7 @@ func TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel(t *testing.T) {
 	}
 
 	plain := issueFixture("LEGION-402")
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, plain)) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, plain, plain.Phase) })
 	if got := read(plain.Key); got != NoPriority {
 		t.Fatalf("%s, written with none, reads back at %v", plain.Key, got)
 	}

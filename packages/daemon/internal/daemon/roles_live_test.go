@@ -102,7 +102,7 @@ func TestRolesLive(t *testing.T) {
 		if err := l.walkImplementerChecker(); err != nil {
 			t.Fatal(err)
 		}
-		l.note("%s walked implementing, step (checker on %s), retro and merging to done; no planner and no tester was launched", l.key, deploymentCheckerModel)
+		l.note("%s walked implementing, step (checker on %s) and merging, with its retro beside the merge, to done; no planner and no tester was launched", l.key, deploymentCheckerModel)
 	})
 	l.step("checker-model", func() { l.stepRead(2, "checker", "testing", deploymentCheckerModel) })
 	l.step("owner-lists-checker", l.ownerListsChecker)
@@ -220,10 +220,11 @@ func (l *rolesLive) walkProber() {
 		t.Fatalf("the prober's spawn spec names the model %q, want none: the settings give prober none", model)
 	}
 	prober.take()
-	l.finish(prober, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, "retro")
+	l.finish(prober, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, l.lastStepInto())
+	l.awaitLaunch(l.token(claim.RoleMerger))
 	l.retro()
 	l.merge()
-	l.note("%s walked implementing, step (prober, its spawn spec naming no model), retro and merging to done", l.key)
+	l.note("%s walked implementing, step (prober, its spawn spec naming no model) and merging, with its retro beside the merge, to done", l.key)
 }
 
 // stepRead runs `dispatch steps --issue <KEY>` as the person and holds that it prints step 2 of task

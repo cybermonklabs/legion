@@ -69,8 +69,7 @@ const requestDeadline = time.Minute
 
 // portDeadline bounds a start of this store until its S3 port answers, in both places that start
 // it: startServer's wait strategy here, and the S3 port's wait of
-// .github/scripts/dispatch-browser-wait-for-store.sh in the shard job, whose seconds
-// TestTheStoreStepsRunTheRuleWholeUnderTheirBounds holds to this. The wait ends when the
+// .github/scripts/dispatch-browser-wait-for-store.sh in the shard job. The wait ends when the
 // port answers; its 2 minutes decide only a store that never does, and come from the shard job's
 // budget rule over the slowest store start read in CI, 66.2 s
 // (.github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object).
@@ -83,10 +82,14 @@ const portDeadline = 2 * time.Minute
 func Start(t testing.TB, bucket string) string {
 	t.Helper()
 	ctx := context.Background()
+	// Each phase logs one line as it ends, so the Time of that line's go test -json event splits the
+	// test's time into the server's start, its prepare, the first object and its checks.
 	container, endpoint := startServer(ctx, t, oneCollection)
+	t.Log("tests3: the S3 port answers")
 	if code, output := runScript(ctx, t, container, "prepare"); code != 0 {
 		t.Fatalf("give the S3-compatible server its one collection: exit %d:\n%s", code, output)
 	}
+	t.Log("tests3: prepare ended")
 	// The server creates a bucket on an anonymous PUT of its name.
 	if status, body := call(ctx, t, http.MethodPut, endpoint+"/"+bucket, ""); status != http.StatusOK {
 		t.Fatalf("create bucket %s: %d %s", bucket, status, body)
@@ -102,15 +105,18 @@ func Start(t testing.TB, bucket string) string {
 	if status, body := call(ctx, t, http.MethodDelete, object, ""); status != http.StatusNoContent {
 		t.Fatalf("delete the first object: %d %s", status, body)
 	}
+	t.Log("tests3: the first object written, read back and deleted")
 	if code, output := runScript(ctx, t, container, "check"); code != 0 {
 		t.Fatalf("check the S3-compatible server after its first write: exit %d:\n%s", code, output)
 	}
+	t.Log("tests3: check ended")
 	// The same check when the test is done with the server, so a write of the test's own that
 	// grew storage fails it by name. A cleanup registered after CleanupContainer's runs before it.
 	t.Cleanup(func() {
 		if code, output := runScript(ctx, t, container, "check"); code != 0 {
 			t.Errorf("check the S3-compatible server after the test: exit %d:\n%s", code, output)
 		}
+		t.Log("tests3: the check after the test ended")
 	})
 	filestest.PointSDKAt(t, endpoint)
 	return endpoint
@@ -124,7 +130,11 @@ func startServer(ctx context.Context, t testing.TB, script string) (testcontaine
 		// The image's own entrypoint, which adds the server's volume flags, with the server's
 		// output in serverLog, where one-collection.sh reads it, rather than the container's log.
 		testcontainers.WithEntrypoint("sh", "-c", `exec /entrypoint.sh "$@" > `+serverLog+` 2>&1`, "sh"),
-		testcontainers.WithCmd("server", "-s3", "-dir=/data", "-ip=0.0.0.0", "-s3.port=8333"),
+		testcontainers.WithCmd("server", "-s3", "-dir=/data", "-ip=0.0.0.0", "-s3.port=8333",
+			// The one-node master bootstraps its own HashiCorp Raft at once instead of
+			// waiting for the default Raft election.
+			"-master.raftHashicorp", "-master.raftBootstrap",
+		),
 		testcontainers.WithFiles(testcontainers.ContainerFile{
 			Reader:            strings.NewReader(script),
 			ContainerFilePath: scriptPath,
@@ -139,7 +149,10 @@ func startServer(ctx context.Context, t testing.TB, script string) (testcontaine
 			hostConfig.Memory = 1 << 30
 		}),
 	)
-	testcontainers.CleanupContainer(t, container)
+	// Start registers its final check after this cleanup, so the check runs first.
+	// The container holds nothing the test needs after its last check. A zero stop timeout
+	// kills it immediately instead of allowing the default 10 seconds for a clean stop.
+	testcontainers.CleanupContainer(t, container, testcontainers.StopTimeout(0))
 	if err != nil {
 		t.Fatalf("start the S3-compatible server: %v", err)
 	}

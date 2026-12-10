@@ -8,19 +8,22 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -32,9 +35,8 @@ import (
 // record is the same one. The implementer completes, under the key that names task a and pass 0;
 // the reviewer starts once, and the implementer's record ends passed under the id its start wrote.
 // The control deletes the issue's plan rows before the second boot, and the same check must fail:
-// the issue then walks today's line, where implementing is the task default's step 2, and the
-// second boot opens that run, which no start of this release counted (workflow's
-// OpenUncountedRuns), beside task a's.
+// the issue then gets today's default plan rather than its owner's line. The boot cannot preserve
+// task a's open run as the sole run, so the same structured continuity check must fail.
 func TestARestartBetweenAStepsStartAndItsCompletion(t *testing.T) {
 	t.Parallel()
 	rig := func(t *testing.T) *ownerStepsRig {
@@ -52,11 +54,22 @@ func TestARestartBetweenAStepsStartAndItsCompletion(t *testing.T) {
 		if err == nil {
 			t.Fatalf("the restart of %s with its plan rows deleted passed the check of the plan implementer reviewer", r.key)
 		}
-		if want := "default step 2 starts 0 run open"; !strings.Contains(err.Error(), want) {
-			t.Fatalf("the check of %s with its plan rows deleted says %q, want it to name %s", r.key, err, want)
+		var mismatch *restartedStepStartsMismatch
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("the check of %s with its plan rows deleted = %v, want the typed mismatch of its original open run", r.key, err)
 		}
 		t.Logf("control: the check of %s with its plan rows deleted fails: %v", r.key, err)
 	})
+}
+
+// restartedStepStartsMismatch is the continuity failure itself, not a setup or transport error.
+type restartedStepStartsMismatch struct {
+	issue     string
+	got, want []string
+}
+
+func (m *restartedStepStartsMismatch) Error() string {
+	return fmt.Sprintf("after the restart %s's step starts read %v, want %v", m.issue, m.got, m.want)
 }
 
 // restartBetweenStartAndCompletion is the walk of the test above, with between run on the store
@@ -81,7 +94,28 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 	if launches, starts := r.launchesOfRole(claim.RoleImplementer), r.stepStarts(); len(launches) != 1 || !reflect.DeepEqual(starts, oneStart) {
 		t.Fatalf("before the restart %s's implementer was launched %v and its step starts read %v, want one launch and %v", r.key, launches, starts, oneStart)
 	}
-	entry := r.phaseOf(claim.RoleImplementer).Entry
+	runOf := func() record.Run {
+		t.Helper()
+		var run record.Run
+		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			stored, found, err := r.records.LatestRun(ctx, tx, r.key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1})
+			if err != nil {
+				return err
+			}
+			if !found {
+				return fmt.Errorf("task a's first step has no run")
+			}
+			run = stored
+			return nil
+		}); err != nil {
+			t.Fatalf("read the implementer's stored run: %v", err)
+		}
+		return run
+	}
+	beforeRun := runOf()
+	if beforeRun.Entry.Entry < 1 || beforeRun.Claim != implementer.token {
+		t.Fatalf("before the restart the implementer's run is %+v, want its exact claim and raised entry", beforeRun)
+	}
 
 	r.restartWith(between)
 	// The boot's own resume by rule has run once its fact is applied, and a start it would make of
@@ -93,10 +127,10 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 		}
 	}
 	if starts := r.stepStarts(); !reflect.DeepEqual(starts, oneStart) {
-		return fmt.Errorf("after the restart %s's step starts read %v, want %v", r.key, starts, oneStart)
+		return &restartedStepStartsMismatch{issue: r.key, got: starts, want: oneStart}
 	}
-	if after := r.phaseOf(claim.RoleImplementer).Entry; after != entry {
-		return fmt.Errorf("after the restart %s's implementer is on entry %d, want %d, the entry its start raised", r.key, after, entry)
+	if after := runOf(); after.Ref != beforeRun.Ref || after.Entry != beforeRun.Entry || after.Claim != beforeRun.Claim {
+		return fmt.Errorf("after the restart %s's implementer run is %+v, want the same reference, claim and entry as %+v", r.key, after, beforeRun)
 	}
 
 	r.github.open("legion/"+r.key, r.number)
@@ -156,8 +190,11 @@ func (r *ownerStepsRig) waitBoots(count int) {
 // (step_stop), and a parent held before its retro for the child beneath it. The daemon stops and a
 // second one boots on the same store: once its boot has applied its resume by rule, neither issue
 // has a start queued or a launch, the tester is still suspended by the daemon, and each hold stands.
-// The control clears the stopped task's hold with SQL before the second boot, and the boot's resume
-// by rule then starts the tester again.
+// The control clears the stop before the second boot as the workflow writes and clears it together
+// (stopTask, startAtFirstStep), the issue's hold and its task's stopped state: task a running at
+// testing again, the issue standing in testing on it (seedIssueAt), where a stopped task's step is
+// no running step (record.Issue.Running), whatever the issue's phase. The boot's resume by rule
+// then starts the tester again.
 func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
@@ -184,11 +221,20 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 		}
 	})
 
-	t.Run("control: the hold cleared by SQL before the second boot", func(t *testing.T) {
+	t.Run("control: the stop cleared before the second boot", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 		stopped := r.stopAtTesting()
 		r.restartWith(func() {
-			r.exec("update issues set phase = 'testing', held_from = null where key = $1", stopped)
+			if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := r.records.Issue(ctx, tx, stopped)
+				if err != nil || issue == nil {
+					return fmt.Errorf("read %s: %v (recorded %t)", stopped, err, issue != nil)
+				}
+				_, err = seedIssueAt(ctx, tx, r.records, *issue, phase.Testing)
+				return err
+			}); err != nil {
+				t.Fatalf("clear the stop of %s: %v", stopped, err)
+			}
 		})
 		r.waitBoots(2)
 		r.awaitLaunch(r.tokenOf(stopped, claim.RoleTester))
@@ -196,21 +242,14 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	})
 }
 
-// stopAtTesting is stopAtTestingOn over the plan `implementer tester`.
+// stopAtTesting walks the walk's issue on the plan `implementer tester` to testing, has its tester
+// take its task, and has its owner stop task a there (stop_task). Once the tester's turn ends, the
+// outbox's step_stop suspends it, by the daemon, and the issue stands held from testing. The
+// tester's pane has stopped, so the walk forgets its claimant. It answers the issue's key.
 func (r *ownerStepsRig) stopAtTesting() string {
-	r.t.Helper()
-	return r.stopAtTestingOn("implementer", "tester")
-}
-
-// stopAtTestingOn walks the walk's issue on the plan steps, an implementer's step and then a
-// tester's, to testing, has its tester take its task, and has its owner stop task a there
-// (stop_task). Once the tester's turn ends, the outbox's step_stop suspends it, by the daemon, and
-// the issue stands held from testing. The tester's pane has stopped, so the walk forgets its
-// claimant. It answers the issue's key.
-func (r *ownerStepsRig) stopAtTestingOn(steps ...string) string {
 	t := r.t
 	t.Helper()
-	r.givePlan(steps...)
+	r.givePlan("implementer", "tester")
 	r.openGate(phase.Implementing)
 	r.runStep("implementer", answerPass, phase.Testing)
 	tester := r.worker(claim.RoleTester)

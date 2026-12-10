@@ -17,14 +17,6 @@ export function scriptFunctions(path: string): (name: string) => string {
   };
 }
 
-/**
- * Reads the shell script at `path` once and returns `assignment`, which gives the assignment of
- * the variable `name` exactly as the script writes it at the start of a line: `name='…'` through
- * the first line that ends in a quote when the value is single-quoted, `name=(` through the first
- * line that is `)` alone when the value is an array written over several lines, else `name=…` to
- * the end of its line, an array written on one line among them. `assignment` throws, naming the
- * script by its path under scripts/e2e, when the script assigns no such variable.
- */
 export function scriptAssignments(path: string): (name: string) => string {
   const script = readFileSync(path, "utf8");
   const shown = relative(dirname(import.meta.dir), path);
@@ -34,26 +26,6 @@ export function scriptAssignments(path: string): (name: string) => string {
     );
     if (found === null) throw new Error(`${shown} assigns no ${name}`);
     return found[0];
-  };
-}
-
-/**
- * Reads the shell script at `path` once and returns `checkpoint`, which gives the checkpoint the
- * line `begin <name>` opens, exactly as the script writes it: from that line, which is the whole
- * line, to the line before the next line that starts with `begin `. `name` is written as the
- * script writes it, quotes included (`"done"`). `checkpoint` throws, naming the script by its path
- * under scripts/e2e, when the script has no such line or no checkpoint after it.
- */
-export function scriptCheckpoints(path: string): (name: string) => string {
-  const lines = readFileSync(path, "utf8").split("\n");
-  const shown = relative(dirname(import.meta.dir), path);
-  return (name) => {
-    const start = lines.indexOf(`begin ${name}`);
-    const end = lines.findIndex((text, index) => index > start && text.startsWith("begin "));
-    if (start < 0 || end < 0) {
-      throw new Error(`${shown} has no checkpoint begin ${name} with another after it`);
-    }
-    return lines.slice(start, end).join("\n");
   };
 }
 
@@ -107,10 +79,6 @@ command_not_found_handle() {
 }`;
 }
 
-/**
- * Throws, naming each one, when a run's output shows the harness left a helper of the extracted
- * functions undefined. A harness calls it on every stream a run's shell writes.
- */
 export function expectNoMissingHelpers(...outputs: string[]): void {
   const named = outputs.flatMap((out) =>
     [...out.matchAll(/harness: no definition for (\S+)/g)].map((found) => found[1])

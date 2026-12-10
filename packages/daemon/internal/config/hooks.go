@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // hooksKey is `hooks`, the key every refusal of it names, each with the position of the hook in
@@ -30,9 +29,8 @@ const HookEventWorkBack = "work_back"
 var HookEvents = []string{HookEventWorkBack}
 
 // Hook is one entry of `hooks`, the deployment's own prompt in front of named roles every Every
-// moves back. PromptFile is kept as a path: this loader reads no hook's file, though the daemon's
-// own load reads each role's prompt_file (CheckRolePrompts), and boot reads the words
-// (ReadHookPrompt, daemon.readBoot).
+// moves back. PromptFile is kept as a path: this loader reads no file it names, and boot reads
+// the words (ReadHookPrompt, daemon.readBoot).
 type Hook struct {
 	Name       string
 	On         string   // the event; work_back is the one that ships
@@ -56,12 +54,10 @@ const DefaultWorkBackPrompt = "We read no progress on this issue: its work has g
 // DefaultHooks is the hook a deployment that names no `hooks:` key runs: every fifth move back of
 // any kind puts DefaultWorkBackPrompt in front of the three roles that do the work of a round in
 // the default steps, the implementer, the tester and the reviewer, each where the task has a step
-// that does its work; each is the agent of the task's step of the role's type, whether that step's
-// role is the role itself or a role the deployment or the plan defines (the workflow's fireHook),
-// and the reviewer's never the acceptance's. No hook may name the architect: the daemon's own
-// wake to an architect is a notice; where the architect does one of those steps itself, the hook
-// reaches it there. The answer is a fresh slice, so a caller that sorts or trims it leaves the next
-// caller's answer whole.
+// that does its work; each reaches the agent of that step (the workflow's workAgent). No hook may
+// name the architect: the daemon's own wake to an architect is a notice; where the owner, the
+// issue's own architect, does one of those steps itself, the hook reaches it there. The answer is
+// a fresh slice, so a caller that sorts or trims it leaves the next caller's answer whole.
 func DefaultHooks() []Hook {
 	return []Hook{{
 		Name:   "work-back",
@@ -176,14 +172,14 @@ func readHookEvery(value *yaml.Node, field string) (int, error) {
 }
 
 // readHookRoles is a hook's `roles`: the roles its words are put in front of, at least one, each
-// a role of an issue: a Legion role, or a name of the role grammar (claim.IsRole), which
-// checkDeploymentRoleKeys holds to a role of `roles` once every key is read. A name outside the
-// grammar (roleWordShape) is refused by its place alone (roleEntryAt), never as written; the
-// controller and the sub-owner, names of the grammar that are no role of an issue, are named. The
-// architect is refused as a hook's own role (hookRoleRefusal): the daemon's own wake to an architect
-// is a notice it writes itself. A Legion role of a step that the hook names can still be the owner's
-// work: where the task's step that does that role's work has the key owner (`tester:owner`, say),
-// the hook's prompt for that role reaches the owner's architect claim (the workflow's workAgent).
+// a name of the role grammar (roleWordShape), which checkDeploymentRoleKeys holds to a role a hook
+// takes once every key is read. A name outside the grammar is refused by its place alone
+// (roleEntryAt), never as written; every other name of the grammar, including the controller, the
+// sub-owner and pod names, is left to checkDeploymentRoleKeys. The architect is refused here as a
+// hook's own role (hookRoleRefusal): the daemon's own wake to an architect is a notice it writes
+// itself. A role the hook names can still be the owner's work: where the task's step that does that
+// role's work has the key owner (`tester:owner`, say), the hook's prompt for that role reaches the
+// owner's architect claim (the workflow's workAgent).
 func readHookRoles(value *yaml.Node, field string) ([]claim.Role, error) {
 	key := field + ".roles"
 	if value == nil {
@@ -202,9 +198,6 @@ func readHookRoles(value *yaml.Node, field string) ([]claim.Role, error) {
 			return nil, roleEntryAt(key, index, "a role's name is")
 		}
 		role := claim.Role(name)
-		if !claim.IsRole(role) {
-			return nil, fmt.Errorf("%s names %q, which is not a Legion role (%s)", key, name, runtime.JoinRoles(claim.Roles))
-		}
 		if role == claim.RoleArchitect {
 			return nil, &hookRoleRefusal{field: key, role: role}
 		}
@@ -230,16 +223,14 @@ func (r *hookRoleRefusal) Error() string {
 // by its own order, which need not be today's, so the move back of one task (testing-reviewing,
 // where its review comes before its test) is a forward move of another. A step of a role the
 // deployment defines runs as step, so a move may leave or reach step, and the move back from one
-// such step to another is step-step. A role at two steps of one task moves back from its later
-// step to its earlier, the self-pair of the phase it runs as (implementing-implementing, in
-// `implementer:a reviewer implementer:a`). A pair of the vocabulary that no line makes as a move
-// back is refused, since the hook would never fire, and so is a word that is no pair, retro or
-// merging paired with itself among them, that one by its place in the list alone, never as
-// written: only a word of the closed set of pairs passes phase.ParsePair, and any other, a token
-// pasted there among them, is no word a refusal may print. The key left out, and the word `any`,
-// each select every move back, which is the empty list this answers. The empty list in the file
-// is refused instead: it selects nothing, so the hook could never fire, and the operator meant
-// `any` or meant to name a move.
+// such step to another is step-step. A pair of two workflow phases that no line makes as a move
+// back is refused, since the hook would never fire, naming why as plan gives it
+// (plan.MoveBackRefusal). So is any other phase paired with itself or a word that is no pair, that
+// one by its place in the list alone, never as written: only a word of the closed set of pairs
+// passes phase.ParsePair, and any other, a token pasted there among them, is no word a refusal may
+// print. The key left out, and the word `any`, each select every move back, which is the empty
+// list this answers. The empty list in the file is refused instead: it selects nothing, so the
+// hook could never fire, and the operator meant `any` or meant to name a move.
 func readHookMoves(value *yaml.Node, field string) ([]string, error) {
 	key := field + ".moves"
 	if value == nil {
@@ -261,10 +252,10 @@ func readHookMoves(value *yaml.Node, field string) ([]string, error) {
 	for index, move := range moves {
 		from, to, ok := phase.ParsePair(move)
 		if !ok {
-			return nil, fmt.Errorf("%s entry %d is no move the daemon counts: a move is written \"<from>-<to>\", two workflow phases, which differ but in step-step and in a phase a step runs as moved back to itself, which a role at two steps of one task makes", key, index+1)
+			return nil, fmt.Errorf("%s entry %d is no move the daemon counts: a move is written \"<from>-<to>\", two workflow phases, which differ but in step-step", key, index+1)
 		}
-		if !plan.CanMoveBack(from, to) {
-			return nil, fmt.Errorf("%s names %q, which no task's line makes as a move back, so the hook would never fire: retro and merging end every line, in that order; the moves back are read off each task of at most %d steps that Legion takes (plan.MostEnumeratedSteps), and a longer task makes no move back those do not", key, move, plan.MostEnumeratedSteps)
+		if why := plan.MoveBackRefusal(from, to); why != "" {
+			return nil, fmt.Errorf("%s names %q, which no task's line makes as a move back, so the hook would never fire: %s", key, move, why)
 		}
 	}
 	return moves, nil

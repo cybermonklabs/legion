@@ -1,8 +1,10 @@
 # A copy of the outbox's way back of the release whose deployment defines roles, as
-# docs/kubernetes.md carries it under "Rolling back the release whose deployment defines roles":
-# the content of the fenced block that holds `update outbox set payload = payload - 'worker'`, in
-# the guide's own bytes and none of the prose around it, `<PROJECT>` standing for the key of the
-# project that rolls back.
+# docs/rollbacks/20261130141605_deployment_roles.md carries it under
+# "Rolling back the release whose deployment defines roles":
+# the content of the fenced block that holds
+# `where kind = 'controller_notice' and payload->>'kind' = 'pod-wait-held'`, in the guide's own
+# bytes and none of the prose around it, `<PROJECT>` standing for the key of the project that
+# rolls back.
 #
 # The guide answers for the block in two halves. This package's
 # TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads runs this copy over queued rows of
@@ -23,10 +25,6 @@ update outbox set payload = jsonb_set(payload, '{catch_up,issues}', (
     from jsonb_array_elements(payload->'catch_up'->'issues') with ordinality as listed(entry, place)))
 where kind = 'notice' and jsonb_path_exists(payload, '$.catch_up.issues[*].stepRole')
   and split_part(issue, '-', 1) = '<PROJECT>';
--- The worker each merge-forward review one project still has queued tells beside the architect.
-update outbox set payload = payload - 'worker'
-where kind = 'merge_forward' and payload ? 'worker'
-  and split_part(issue, '-', 1) = '<PROJECT>';
 -- The work one project still has queued for a role of the deployment.
 delete from outbox
 where (kind in ('phase_ended', 'hook_prompt', 'update_ask')
@@ -46,4 +44,10 @@ where kind = 'state_change' and exists (
     where moved.change->>'field' = 'stepRole'
       or (moved.change->>'field' = 'claim'
         and moved.change->>'role' not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger')))
+  and split_part(issue, '-', 1) = '<PROJECT>';
+-- The conflict notices one project still has queued to the claim of a role of the deployment.
+delete from outbox
+where kind = 'role_message' and payload ? 'conflict'
+  and substring(payload->>'role' from '^legion-[a-z0-9]+-[a-z0-9]+-[0-9]+-(.+)$')
+    not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger')
   and split_part(issue, '-', 1) = '<PROJECT>';

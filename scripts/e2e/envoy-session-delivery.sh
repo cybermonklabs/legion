@@ -4,7 +4,8 @@
 # connection, either listener or Dispatch was down (INFRA-594), and when it was stored for a
 # session before that session first registered (INFRA-771).
 #
-# The stack runs in the pod, every part of it built from a checkout: natsd
+# The stack runs in the pod, every part of it built from a checkout, by this script or, for a part
+# one of the prebuilt inputs below names, by its caller: natsd
 # (packages/envoy/internal/testnats/cmd/natsd, JetStream on a store directory of the run's own),
 # two Envoy listeners (machine id `shared`, where both sessions register, and `dispatch`, the one
 # Dispatch sends through), Dispatch (`envoy-dispatch`) on a database of the run's own in the
@@ -19,6 +20,19 @@
 #        pull request's tree carries no fresh dist/) as
 #        packages/daemon/internal/runtime/tmux/claude.go configures it (an MCP config naming
 #        dist/envoy-channel.js, both plugin directories, LEGION_CLAUDE_INBOX).
+#
+# Listener `dispatch` names Dispatch's principal (ENVOY_DISPATCH_PRINCIPAL,
+# system:serviceaccount:e2e:dispatch) and verifies tokens from packages/envoy/cmd/dev-oidc-issuer.
+# This checkout's issuer is built here unless SESSION_DELIVERY_OIDC_ISSUER_BIN names its caller's
+# build. It replaces a cluster's ServiceAccount token issuer and writes Dispatch's token into a file
+# it rewrites before the token lapses. Dispatch presents that token (ENVOY_ACCOUNT_TOKEN_FILE), as a
+# deployment gives it its identity: the listener takes a send's source dispatch from that principal
+# alone, and Dispatch makes every send on its identity. A listener that verifies identity tokens
+# takes a bearer on every /v1 call, so listener `dispatch` also takes a shared token of the run's
+# own (ENVOY_API_TOKEN), which the script's own calls through it carry on curl's standard input,
+# never on a command line; listener `shared` takes no credential. The notes quote listener
+# `dispatch`'s start line, which names the principal, and, at the table, count its send lines with
+# source dispatch by status.
 #
 # Each session reaches NATS only through a socat proxy of its own, which the script can cut. Every
 # server takes its port as lib/held-port.py gives it, never a port picked free a moment earlier:
@@ -108,9 +122,11 @@
 # replaces the Claude Code session, so the windows before it are counted in the transcript it had
 # then — the issue's comments are checked to appear in their publish order (the order the
 # stream stored them in, read back from it; a note says when Dispatch's outbox published them in
-# another order than they were written), and the table is printed. A Dispatch message Dispatch
-# reports it could not send (its listener down, window d) is expected 0 times: nothing was
-# published.
+# another order than they were written), and the table is printed. A Dispatch message is expected
+# once in every window but d, whatever Dispatch answered, so a send listener `dispatch` refused,
+# which Dispatch records failed, fails the run. Window d kills that listener by design, so there a
+# Dispatch message is expected 0 times when Dispatch could not reach its killed listener: nothing
+# was published.
 #
 #   bash scripts/e2e/envoy-session-delivery.sh [--disruptions a,b,c,d,e,f,g,h]
 #       [--build-from <rev> [--expect-lost <agent,issue,role,team>]] [--plugins-from <rev>]
@@ -119,13 +135,17 @@
 #
 # --build-from <rev> builds the listener, pi-envoy, claude-envoy and the `legion` bridge from <rev>
 # instead, extracted with `git archive <rev> | tar -x` into the run's directory; natsd and Dispatch
-# stay this checkout's. claude-envoy is that tree's `scripts/build.ts --out` build when its
-# build.ts takes `--out`, else (a revision from before pull requests stopped committing dist/) its
-# committed dist/ and legion/. The bridge's argv carries --replay-user-messages only when <rev>'s
-# argv source (claudelaunch.go, or tmux/claude.go before it) does. --expect-lost names the kinds that rev
-# is expected to lose under disruption a: the run then exits 0 only when every event of those kinds
-# in window a counted 0 in both sessions (the negative control), and the rest of the table is
-# printed and not judged.
+# stay this checkout's. SESSION_DELIVERY_LISTENER_BIN and SESSION_DELIVERY_LEGION_BIN are each,
+# when given, the caller's build of the listener or the bridge from <rev>, which the run then does
+# not build; it still reads <rev>'s source for how the listener takes its port and for the
+# bridge's argv.
+# claude-envoy is that tree's `scripts/build.ts --out` build when its build.ts takes `--out`, else
+# (a revision from before pull requests stopped committing dist/) its committed dist/ and legion/.
+# The bridge's argv carries --replay-user-messages only when <rev>'s argv source (claudelaunch.go,
+# or tmux/claude.go before it) does. --expect-lost names the kinds that rev is expected to lose
+# under disruption a: the run then exits 0 only when every event of those kinds in window a
+# counted 0 in both sessions (the negative control), and the rest of the table is printed and not
+# judged.
 #
 # --plugins-from <rev> is the mixed rollout: pi-envoy and claude-envoy are built from <rev>, as
 # --build-from builds them, and everything else — the listeners, natsd, Dispatch, the bridge —
@@ -147,17 +167,22 @@
 # topic it was stored for, and no cursor of another topic may rescue or drop it.
 #
 # --serve leaves the stack running instead of driving the windows, so a browser can open it. It
-# builds Dispatch's web app (`bun run build:web` in packages/dispatch) and serves that build,
-# writes both sessions an envoy.json naming this run's own Dispatch and its agent token (a
-# person's Send from the Agents page becomes that person's own turn only after the session's
-# plugin asks Dispatch to accept the delivery attempt, which a session with Dispatch off never
-# does), and, once both sessions have registered, prints the Dispatch URL, the Agents page, the
-# header a browser must send to be that person, both session ids, the Claude Code session's
-# CLAUDE_CONFIG_DIR and transcript path, and the evidence directory. Then it holds: nothing is
-# published, no window runs, nothing is counted and no table is printed, until the run is stopped
-# (Ctrl-C, or SIGTERM to the script), when the teardown every run ends with stops every process
-# and drops the database. It names no window, so it is not given with --disruptions,
-# --expect-lost or --resume-plugins-from.
+# serves Dispatch's web app, the build SESSION_DELIVERY_WEB_DIST names or else one it builds
+# (`bun run build:web` in packages/dispatch), writes both sessions an envoy.json naming this run's
+# own Dispatch and its agent token (a person's Send from the Agents page becomes that person's own
+# turn only after the session's plugin asks Dispatch to accept the delivery attempt, which a
+# session with Dispatch off never does), and, once both sessions have registered, prints the
+# Dispatch URL, the Agents page, the header a browser must send to be that person, both session
+# ids, the Claude Code session's CLAUDE_CONFIG_DIR and transcript path, the Dispatch database
+# name, and the evidence directory.
+# Run the printed `kill -USR1 <pid>` command to restart only Claude Code, with `--resume` under
+# the same session id and with the same transcript. Wait for `Claude Code restart complete:`
+# before reopening its live view. This also works with `--serve --plugins-from <rev>`.
+# The run publishes no test events and runs no windows. Stop it with Ctrl-C or SIGTERM to the
+# script. Teardown stops every process and drops the database. Do not give --serve with
+# --disruptions, --expect-lost or --resume-plugins-from.
+# For a local RUM proof, give --serve all four DISPATCH_RUM_* settings and the loopback
+# DISPATCH_TEST_RUM_INTAKE_ORIGIN capture origin. Only the isolated Dispatch process gets these values.
 #
 # --log-model-requests, which only --serve takes, starts a logging proxy in front of the model
 # gateway ANTHROPIC_BASE_URL names and hands both sessions that proxy as their own
@@ -193,18 +218,53 @@
 #   SESSION_DELIVERY_SETTLE_S     per-window wait for every marker (default 60)
 #   SESSION_DELIVERY_HOLD_S       wait after that for a repeat (default 15)
 #   SESSION_DELIVERY_EVIDENCE_DIR default a fresh directory under TMPDIR; kept and printed
+#   SESSION_DELIVERY_NATSD_BIN    a prebuilt natsd, which its caller builds from this checkout
+#                                 (packages/envoy, ./internal/testnats/cmd/natsd)
+#   SESSION_DELIVERY_DISPATCH_BIN a prebuilt envoy-dispatch, which its caller builds from this
+#                                 checkout (packages/envoy, ./cmd/dispatch)
+#   SESSION_DELIVERY_OIDC_ISSUER_BIN a prebuilt dev-oidc-issuer, which its caller builds from this
+#                                 checkout (packages/envoy, ./cmd/dev-oidc-issuer)
+#   SESSION_DELIVERY_LISTENER_BIN a prebuilt envoy-listener, which its caller builds from the
+#                                 listener tree: the commit --build-from names, else this
+#                                 checkout (packages/envoy, ./cmd/listener)
+#   SESSION_DELIVERY_LEGION_BIN   a prebuilt `legion`, the bridge, which its caller builds from the
+#                                 listener tree: the commit --build-from names, else this
+#                                 checkout (packages/daemon, ./cmd/legion)
+#   SESSION_DELIVERY_WEB_DIST     --serve only: Dispatch's web app already built, which its caller
+#                                 builds from this checkout (`bun run build:web` in
+#                                 packages/dispatch writes packages/dispatch/web/dist)
 #
-# No DISPATCH_*, ENVOY_*, NATS_*, OMP*, PI_*, LEGION_*, CLAUDE_*, PGHOSTADDR, PGSERVICE or
-# PGSERVICEFILE variable of the caller reaches anything the run starts. Every service and session
-# gets PATH, what the script sets, and, for the sessions alone, ANTHROPIC_API_KEY (read from
-# SESSION_DELIVERY_MODEL_KEY_FILE), ANTHROPIC_BASE_URL when the caller sets it, and
-# BUN_INSTALL_CACHE_DIR for bunx when the caller sets it.
+# Each prebuilt input is optional. A part an input names is used where it is, never copied, and
+# the run does not build it; a part with no input is built here from its tree, and go is
+# required only for such a Go part. A relative path is made absolute against the caller's working
+# directory, so a later cd cannot change what it names. Before anything is built, written or
+# started, the run refuses a program that does not exist (a symlink to a missing path counts as
+# missing), is a directory or another file that is not a regular file, has no execute permission
+# or cannot be read; and SESSION_DELIVERY_WEB_DIST without --serve, since no other mode serves a
+# page, or naming a path that does not exist, is not a directory, holds no regular file index.html
+# or holds a file or directory the run cannot read. The script cannot tell which revision built an
+# input, so it takes each one's SHA-256 in that check and logs its absolute path and SHA-256 at the
+# start of `build`, for the caller to compare with the hash its own build recorded. With any input
+# given, the build note, table.txt's first line and the --expect-lost verdict name each part's
+# source: an input by its path and SHA-256, every other part by the tree it is built from. The
+# plugins they name are the ones built from the plugins tree, the commit --build-from or
+# --plugins-from names, else this checkout. Under --resume-plugins-from <rev> the sessions run
+# those plugins only after window a's resume; they start on <rev>'s, which the `upgrade:` note
+# alone names. A program's SHA-256 is `sha256sum` of the file. The web directory's is the SHA-256
+# of the sha256sum lines of its regular files sorted by path, the first field of what this prints:
+#   (cd -- <dir> && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) | sha256sum
+#
+# Except for the local RUM settings above, no DISPATCH_*, ENVOY_*, NATS_*, OMP*, PI_*,
+# LEGION_*, CLAUDE_*, PGHOSTADDR, PGSERVICE or PGSERVICEFILE variable of the caller reaches
+# anything the run starts. Every service and session gets PATH and what the script sets.
+# The sessions alone get ANTHROPIC_API_KEY (read from SESSION_DELIVERY_MODEL_KEY_FILE) and
+# ANTHROPIC_BASE_URL when set. Only bunx gets BUN_INSTALL_CACHE_DIR when set.
 # Everything started is stopped on exit by the pid it was started as; the database is dropped; the
 # evidence directory is kept. Manual only, never CI: it needs a model provider.
 #
 # Exit status: 0 every count as expected and the order held (or, with --expect-lost, every named
 # kind lost under a); 1 a count or the order is wrong, or a step failed (`FAIL <step>: …`); 2
-# refused (an input or tool is missing); 130, 143 on SIGINT, SIGTERM.
+# refused (an input or tool is missing, or an input is wrong); 130, 143 on SIGINT, SIGTERM.
 # shellcheck disable=SC2317,SC2329 # cleanup runs from the EXIT trap, the probes from await and
 # wait_until; SC2329 is the half of SC2317 that shellcheck 0.11 split out
 set -euo pipefail
@@ -212,6 +272,8 @@ set -euo pipefail
 # scripts/e2e/lib/loopback-dsn.sh says why a caller of the loopback guard clears the three.
 for variable in $(compgen -e); do
   case $variable in
+    DISPATCH_RUM_APPLICATION_ID | DISPATCH_RUM_CLIENT_TOKEN | DISPATCH_RUM_SITE | DISPATCH_RUM_ENV | DISPATCH_TEST_RUM_INTAKE_ORIGIN)
+      export -n "$variable" ;;
     DISPATCH_* | ENVOY_* | NATS_* | OMP* | PI_* | LEGION_* | CLAUDE_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE)
       [ "$variable" = LEGION_TEST_PG_DSN ] || unset "$variable" ;;
   esac
@@ -293,6 +355,66 @@ done
   refuse "--log-model-requests logs what the served sessions ask the model; give it with --serve"
 [[ -z "$log_model_requests" || -n "${ANTHROPIC_BASE_URL:-}" ]] ||
   refuse "--log-model-requests needs ANTHROPIC_BASE_URL: the proxy it starts forwards every request there"
+# Test only whether a setting is present, so bash -x sees no RUM values.
+if [[ -n "$serve" && -z "${DISPATCH_TEST_RUM_INTAKE_ORIGIN:+set}" &&
+      -n "${DISPATCH_RUM_APPLICATION_ID:+set}${DISPATCH_RUM_CLIENT_TOKEN:+set}${DISPATCH_RUM_SITE:+set}${DISPATCH_RUM_ENV:+set}" ]]; then
+  refuse "--serve with RUM settings requires DISPATCH_TEST_RUM_INTAKE_ORIGIN to keep telemetry on this machine"
+fi
+
+# The prebuilt parts, checked before anything is built, written or started. Each path is made
+# absolute against the caller's working directory here, so no later cd changes what it names.
+# tree_sha256 DIR: the SHA-256 of the sha256sum lines of DIR's regular files sorted by path, the
+# digest a caller computes with the same command where it built DIR.
+tree_sha256() {
+  local sum
+  sum=$( (cd -- "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) | sha256sum) || return 1
+  printf '%s\n' "${sum%% *}"
+}
+# prebuilt_input VAR NAME program|web: sets VAR to the path the variable NAME holds, made absolute,
+# and VAR_sha256 to that input's SHA-256, or both to nothing when NAME is unset or empty, and
+# refuses a path that is not one or whose SHA-256 it cannot compute. A program is a regular file
+# this user may execute and read (`[ -x ]` alone takes a directory), its SHA-256 the file's; the web
+# app is a directory holding a regular file index.html, its SHA-256 tree_sha256's, which fails on a
+# file or directory in it this user cannot read. `[[ -e ]]` follows a symlink, so one to a missing
+# path is missing.
+prebuilt_input() {
+  local name=$2 kind=$3 path=${!2:-} label digest
+  printf -v "$1" '%s' ''
+  printf -v "${1}_sha256" '%s' ''
+  [[ -n "$path" ]] || return 0
+  label="$name=$path"
+  if [[ "$path" != /* ]]; then
+    path="$PWD/$path"
+    label+=" ($path)"
+  fi
+  [[ -e "$path" || ! -L "$path" ]] || refuse "$label is a symlink to a path that does not exist"
+  [[ -e "$path" ]] || refuse "$label does not exist"
+  if [[ "$kind" == program ]]; then
+    [[ ! -d "$path" ]] || refuse "$label is a directory, not a program"
+    [[ -f "$path" ]] || refuse "$label is not a regular file, so it is not a program"
+    [[ -x "$path" ]] || refuse "$label cannot be run: it has no execute permission"
+    [[ -r "$path" ]] || refuse "$label cannot be read"
+    digest=$(sha256sum <"$path") || refuse "could not compute the SHA-256 of $label"
+    digest=${digest%% *}
+  else
+    [[ -d "$path" ]] || refuse "$label is not a directory"
+    [[ -f "$path/index.html" ]] || refuse "$label holds no regular file index.html: it is no build of Dispatch's web app"
+    digest=$(tree_sha256 "$path") ||
+      refuse "could not compute the SHA-256 of $label: a file or directory in it cannot be read"
+  fi
+  printf -v "$1" '%s' "$path"
+  printf -v "${1}_sha256" '%s' "$digest"
+}
+prebuilt_input prebuilt_natsd SESSION_DELIVERY_NATSD_BIN program
+prebuilt_input prebuilt_dispatch SESSION_DELIVERY_DISPATCH_BIN program
+prebuilt_input prebuilt_oidc_issuer SESSION_DELIVERY_OIDC_ISSUER_BIN program
+prebuilt_input prebuilt_listener SESSION_DELIVERY_LISTENER_BIN program
+prebuilt_input prebuilt_legion SESSION_DELIVERY_LEGION_BIN program
+[[ -z "${SESSION_DELIVERY_WEB_DIST:-}" || -n "$serve" ]] ||
+  refuse "SESSION_DELIVERY_WEB_DIST=$SESSION_DELIVERY_WEB_DIST is Dispatch's web app, and only --serve serves a page; give it with --serve"
+prebuilt_input prebuilt_web SESSION_DELIVERY_WEB_DIST web
+readonly prebuilt_natsd prebuilt_dispatch prebuilt_oidc_issuer prebuilt_listener prebuilt_legion prebuilt_web
+readonly prebuilt_natsd_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha256 prebuilt_listener_sha256 prebuilt_legion_sha256 prebuilt_web_sha256
 
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database; docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md starts one without root."
@@ -304,7 +426,12 @@ done
 # own environment alone. Its contents are never printed; only its being empty is checked.
 anthropic_key=$(<"$model_key_file")
 [ -n "$anthropic_key" ] || refuse "the model key file $model_key_file is empty"
-for tool in go bun jq curl socat setsid psql git tar pgrep mkfifo python3; do
+# go builds each Go part no prebuilt input names, so a run with all five needs none.
+tools=(bun jq curl socat setsid psql git tar mkfifo python3)
+[[ -n "$prebuilt_natsd" && -n "$prebuilt_dispatch" && -n "$prebuilt_oidc_issuer" &&
+   -n "$prebuilt_listener" && -n "$prebuilt_legion" ]] ||
+  tools=(go "${tools[@]}")
+for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || refuse "$tool is required and is not on PATH"
 done
 socat_help=$(socat -h 2>/dev/null || true)
@@ -338,13 +465,18 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 # Neither file reads a variable of this shell. This proof sources no rig: its await_port_file and
 # keep_port, written for the pid map below, are its own, and lib/rig.sh defines both of those
 # names and a start_held that calls its own await_port_file, so sourcing it for those DSN helpers
-# would leave which await_port_file runs to the order of the two files.
+# would leave which await_port_file runs to the order of the two files. lib/dispatch-identity.sh
+# gives the audience and principal of Dispatch's identity (dispatch_identity_audience and
+# dispatch_identity_principal); sourcing it only assigns its variables and defines
+# dispatch_identity_start, which this proof does not call: it starts the token's issuer itself.
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$repo_root/scripts/e2e/lib/loopback-dsn.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/port-file.sh
 . "$repo_root/scripts/e2e/lib/port-file.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$repo_root/scripts/e2e/lib/omp-home.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
+. "$repo_root/scripts/e2e/lib/dispatch-identity.sh"
 [ -f "$repo_root/node_modules/nats/package.json" ] || refuse "$repo_root/node_modules has no nats package: run bun install in the checkout"
 # The database's name is only this shell's pid and random bytes, so the run has it here, and the
 # one read of the DSN runs before the builds, the services and the `create database` further
@@ -360,10 +492,16 @@ work=$(cd -- "$work" && pwd -P)
 readonly work
 events="$work/events.jsonl"
 : >"$events"
+# Dispatch's identity at listener `dispatch` (the header): the token dev-oidc-issuer mints, for
+# lib/dispatch-identity.sh's audience and principal, and the file it keeps the token in, which
+# cleanup removes.
+readonly identity_token_file="$work/dispatch-identity-token"
 
 # ---- processes and teardown -------------------------------------------------------------------
 declare -A pid=()        # service or session label -> pid
 declare -A fd=()         # session label -> the write end of its stdin fifo
+cc_runtime_dir=""
+keeper_socket_dir=""
 # The run has its database's name from the setup step, before it creates it, so the drop in
 # cleanup reads this, which the `create database` sets, and never names a database that is not
 # there.
@@ -408,11 +546,15 @@ cleanup() {
   trap - EXIT
   set +e
   for label in pi cc; do close_fd "$label"; stop_label "$label"; done
-  for label in proxy-pi proxy-cc dispatch proxy-dispatch listener-shared listener-dispatch natsd \
-    model-proxy keep-proxy-pi keep-proxy-cc keep-proxy-dispatch keep-dispatch keep-listener-shared \
-    keep-listener-dispatch; do
+  for label in proxy-pi proxy-cc dispatch proxy-dispatch listener-shared listener-dispatch \
+    dev-oidc-issuer natsd model-proxy keep-proxy-pi keep-proxy-cc keep-proxy-dispatch keep-dispatch \
+    keep-listener-shared keep-listener-dispatch; do
     stop_label "$label"
   done
+  # Dispatch's identity token goes with its issuer: the evidence directory is kept.
+  rm -f "$identity_token_file"
+  [[ -z "$cc_runtime_dir" ]] || rm -rf -- "$cc_runtime_dir"
+  [[ -z "$keeper_socket_dir" ]] || rm -rf -- "$keeper_socket_dir"
   if [[ -n "$database_created" ]]; then
     psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1 ||
       printf '%s: could not drop database %s\n' "$me" "$database" >&2
@@ -423,6 +565,17 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Keep both Unix socket paths short: the Claude Code mod socket uses XDG_RUNTIME_DIR, and the
+# bridge creates its inbox socket under TMPDIR.
+cc_runtime_dir=$(umask 077 && mktemp -d /tmp/envoy-cc.XXXXXXXX) ||
+  fail "could not create a private Claude Code runtime directory in /tmp"
+readonly cc_runtime_dir
+
+# Keep the keepers' Unix socket paths short even when the evidence path is long.
+keeper_socket_dir=$(umask 077 && mktemp -d /tmp/envoy-keep.XXXXXXXX) ||
+  fail "could not create a private keeper socket directory in /tmp"
+readonly keeper_socket_dir
 
 # isolated_exec KEEP NAME=VALUE... -- COMMAND...: replaces this subshell with COMMAND, run with no
 # variable of this shell but PATH, the names KEEP lists and the assignments, which are exported
@@ -482,10 +635,10 @@ await_port_file() {
 }
 # keep_port LABEL VAR: the keeper LABEL (held-port.py keep), which holds one socket listening on
 # 127.0.0.1 for the whole run and hands a copy to each server started with
-# `held-port.py exec --from $work/ports/LABEL.sock`; assigns VAR its port.
+# `held-port.py exec --from $keeper_socket_dir/LABEL.sock`; assigns VAR its port.
 keep_port() {
-  rm -f "$work/ports/$1.port" "$work/ports/$1.sock"
-  (isolated_exec "" -- python3 "$held_port" keep --port-file "$work/ports/$1.port" --socket "$work/ports/$1.sock") \
+  rm -f "$work/ports/$1.port"
+  (isolated_exec "" -- python3 "$held_port" keep --port-file "$work/ports/$1.port" --socket "$keeper_socket_dir/$1.sock") \
     >>"$work/logs/$1.log" 2>&1 &
   pid[$1]=$!
   await_port_file "$1" "$work/ports/$1.port" "$2"
@@ -519,7 +672,20 @@ pick_port() {
 new_uuid() { cat /proc/sys/kernel/random/uuid; }
 
 # ---- builds -----------------------------------------------------------------------------------
+# A part a prebuilt input names is its caller's build: it is not built here, and the run uses it
+# where it is in place of $work/bin/<name> or the web app's build directory. The script cannot tell
+# which revision built it, so before any build command runs each one gets a line with its path and
+# the SHA-256 prebuilt_input computed, for the caller to compare with the hash its own build
+# recorded.
+# note_prebuilt PART NAME PATH SHA256: the line for the part the variable NAME names.
+note_prebuilt() { note "$1 is the caller's build, not built here: $2=$3, sha256 $4"; }
 begin build
+[[ -z "$prebuilt_natsd" ]] || note_prebuilt natsd SESSION_DELIVERY_NATSD_BIN "$prebuilt_natsd" "$prebuilt_natsd_sha256"
+[[ -z "$prebuilt_dispatch" ]] || note_prebuilt envoy-dispatch SESSION_DELIVERY_DISPATCH_BIN "$prebuilt_dispatch" "$prebuilt_dispatch_sha256"
+[[ -z "$prebuilt_oidc_issuer" ]] || note_prebuilt dev-oidc-issuer SESSION_DELIVERY_OIDC_ISSUER_BIN "$prebuilt_oidc_issuer" "$prebuilt_oidc_issuer_sha256"
+[[ -z "$prebuilt_listener" ]] || note_prebuilt envoy-listener SESSION_DELIVERY_LISTENER_BIN "$prebuilt_listener" "$prebuilt_listener_sha256"
+[[ -z "$prebuilt_legion" ]] || note_prebuilt "legion, the bridge," SESSION_DELIVERY_LEGION_BIN "$prebuilt_legion" "$prebuilt_legion_sha256"
+[[ -z "$prebuilt_web" ]] || note_prebuilt "Dispatch's web app" SESSION_DELIVERY_WEB_DIST "$prebuilt_web" "$prebuilt_web_sha256"
 tree=$repo_root
 tree_label="this checkout ($(cd "$repo_root" && git rev-parse --short HEAD 2>/dev/null || echo unknown) plus the working copy)"
 if [[ -n "$build_from" ]]; then
@@ -545,14 +711,64 @@ if [[ -n "$plugins_from" ]]; then
   plugins_label="$rev (git archive into $plugins_tree)"
 fi
 readonly plugins_tree
-note "listener and the bridge from ${tree_label}; pi-envoy and claude-envoy from ${plugins_label}; natsd and Dispatch from this checkout"
-(cd "$repo_root/packages/envoy" &&
-  go build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd &&
-  go build -o "$work/bin/envoy-dispatch" ./cmd/dispatch) >"$work/logs/build-head.log" 2>&1 ||
-  fail "natsd or Dispatch did not build; see $work/logs/build-head.log"
-(cd "$tree/packages/envoy" && go build -o "$work/bin/envoy-listener" ./cmd/listener &&
-  cd "$tree/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion) >"$work/logs/build-tree.log" 2>&1 ||
-  fail "the listener or legion did not build from $tree; see $work/logs/build-tree.log"
+# The build note, table.txt's first line and the --expect-lost verdict describe each part's source.
+# Without a prebuilt input, the listener and bridge are built from the listener tree, while natsd,
+# Dispatch and the identity issuer are built from this checkout.
+# With any input, all three use one text that names every part's source, an input by its path
+# and SHA-256, so none of them calls the caller's build the tree's. The web app is in that text
+# whenever the run serves it (--serve), and such a run writes no table.txt and takes no
+# --expect-lost, so the web app's source reaches the build note only. The plugins in the text are
+# the plugins tree's; under --resume-plugins-from the sessions start on others, which the
+# `upgrade:` note alone names.
+# part_source PATH SHA256 ELSE: one part's source in that text, the caller's build at PATH when a
+# prebuilt input names one, else ELSE.
+part_source() {
+  if [[ -n "$1" ]]; then
+    printf "the caller's build %s (sha256 %s)" "$1" "$2"
+  else
+    printf '%s' "$3"
+  fi
+}
+if [[ -z "$prebuilt_natsd$prebuilt_dispatch$prebuilt_oidc_issuer$prebuilt_listener$prebuilt_legion$prebuilt_web" ]]; then
+  sources_note="listener and the bridge from ${tree_label}; pi-envoy and claude-envoy from ${plugins_label}; natsd, Dispatch and dev-oidc-issuer from this checkout"
+  sources_table="listener and bridge ${tree_label}; plugins ${plugins_label}"
+  sources_control=$tree_label
+else
+  sources_note="natsd: $(part_source "$prebuilt_natsd" "$prebuilt_natsd_sha256" "built from this checkout")"
+  sources_note+="; envoy-dispatch: $(part_source "$prebuilt_dispatch" "$prebuilt_dispatch_sha256" "built from this checkout")"
+  sources_note+="; dev-oidc-issuer: $(part_source "$prebuilt_oidc_issuer" "$prebuilt_oidc_issuer_sha256" "built from this checkout")"
+  sources_note+="; envoy-listener: $(part_source "$prebuilt_listener" "$prebuilt_listener_sha256" "built from $tree_label")"
+  sources_note+="; legion (the bridge): $(part_source "$prebuilt_legion" "$prebuilt_legion_sha256" "built from $tree_label")"
+  [[ -z "$serve" ]] ||
+    sources_note+="; Dispatch's web app: $(part_source "$prebuilt_web" "$prebuilt_web_sha256" "built from this checkout")"
+  sources_note+="; the listener's port handling and the bridge's argv read from $tree_label"
+  sources_note+="; pi-envoy and claude-envoy from $plugins_label"
+  sources_table=$sources_note
+  sources_control=$sources_note
+fi
+readonly sources_note sources_table sources_control
+note "$sources_note"
+# natsd, Dispatch and the identity issuer are this checkout's, the listener and the bridge the
+# listener tree's. Each one's path is its prebuilt input, else $work/bin/<name>, where it is built
+# here, its output in build-head.log or build-tree.log.
+natsd_bin=${prebuilt_natsd:-$work/bin/natsd}
+dispatch_bin=${prebuilt_dispatch:-$work/bin/envoy-dispatch}
+oidc_issuer_bin=${prebuilt_oidc_issuer:-$work/bin/dev-oidc-issuer}
+listener_bin=${prebuilt_listener:-$work/bin/envoy-listener}
+legion_bin=${prebuilt_legion:-$work/bin/legion}
+readonly natsd_bin dispatch_bin oidc_issuer_bin listener_bin legion_bin
+if [[ -z "$prebuilt_natsd" || -z "$prebuilt_dispatch" || -z "$prebuilt_oidc_issuer" ]]; then
+  (cd "$repo_root/packages/envoy" &&
+    { [[ -n "$prebuilt_natsd" ]] || go build -o "$natsd_bin" ./internal/testnats/cmd/natsd; } &&
+    { [[ -n "$prebuilt_dispatch" ]] || go build -o "$dispatch_bin" ./cmd/dispatch; } &&
+    { [[ -n "$prebuilt_oidc_issuer" ]] || go build -o "$oidc_issuer_bin" ./cmd/dev-oidc-issuer; }) >"$work/logs/build-head.log" 2>&1 ||
+    fail "natsd, Dispatch or dev-oidc-issuer did not build; see $work/logs/build-head.log"
+fi
+if [[ -z "$prebuilt_listener" || -z "$prebuilt_legion" ]]; then
+  ({ [[ -n "$prebuilt_listener" ]] || (cd "$tree/packages/envoy" && go build -o "$listener_bin" ./cmd/listener); } &&
+    { [[ -n "$prebuilt_legion" ]] || (cd "$tree/packages/daemon" && go build -o "$legion_bin" ./cmd/legion); }) >"$work/logs/build-tree.log" 2>&1 ||
+    fail "the listener or legion did not build from $tree; see $work/logs/build-tree.log"
+fi
 (cd "$tree" && bun install --frozen-lockfile) >"$work/logs/bun-install.log" 2>&1 ||
   fail "bun install in $tree failed; see $work/logs/bun-install.log"
 if [[ "$plugins_tree" != "$tree" ]]; then
@@ -579,10 +795,13 @@ else
 fi
 [ -r "$claude_plugin/dist/envoy-channel.js" ] || fail "$claude_plugin has no dist/envoy-channel.js"
 # Dispatch's web app, for --serve alone: a run that drives the windows needs no page, and the
-# build takes a minute. It is this checkout's, as Dispatch itself is, and `bun run build:web`
-# writes it to packages/dispatch/web/dist, which DISPATCH_WEB_DIST then names.
+# build takes a minute. It is this checkout's, as Dispatch itself is: the caller's build
+# SESSION_DELIVERY_WEB_DIST names, served where it is, or else `bun run build:web` here, which
+# writes it to packages/dispatch/web/dist. DISPATCH_WEB_DIST then names it.
 web_dist="$work/web-dist"
-if [[ -n "$serve" ]]; then
+if [[ -n "$prebuilt_web" ]]; then
+  web_dist=$prebuilt_web
+elif [[ -n "$serve" ]]; then
   (cd "$repo_root/packages/dispatch" && bun run build:web) >"$work/logs/build-web.log" 2>&1 ||
     fail "Dispatch's web app did not build; see $work/logs/build-web.log"
   web_dist="$repo_root/packages/dispatch/web/dist"
@@ -640,7 +859,7 @@ use_plugins "$pi_plugin" "$claude_plugin"
 printf '#!/bin/sh\nexec bunx --package @anthropic-ai/claude-code@%s claude "$@"\n' "$claude_version" >"$work/bin/claude"
 chmod +x "$work/bin/claude"
 bun_bin=$(command -v bun)
-claude_reported=$("$work/bin/claude" --version 2>"$work/logs/claude-version.log") ||
+claude_reported=$(XDG_RUNTIME_DIR="$cc_runtime_dir" "$work/bin/claude" --version 2>"$work/logs/claude-version.log") ||
   fail "bunx could not run Claude Code $claude_version; see $work/logs/claude-version.log"
 # A listener that takes ENVOY_LISTEN_FD serves on a keeper's socket; an earlier revision's binds the
 # number it is given (PORT), so it gets a picked one.
@@ -654,7 +873,7 @@ note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json"); claude-envoy $(j
 # ---- services ---------------------------------------------------------------------------------
 begin services
 # natsd binds the ports the kernel chooses (-p -1, -m -1) and reports both in its log.
-(isolated_exec "" HOME="$work/nats-home" -- "$work/bin/natsd" -p -1 -m -1 -js -store_dir "$work/nats-store") \
+(isolated_exec "" HOME="$work/nats-home" -- "$natsd_bin" -p -1 -m -1 -js -store_dir "$work/nats-store") \
   >"$work/logs/natsd.log" 2>&1 &
 pid[natsd]=$!
 nats_port="" monitor_port=""
@@ -664,6 +883,20 @@ nats_url="nats://127.0.0.1:${nats_port}"
 nats_monitor="http://127.0.0.1:${monitor_port}"
 nats_ready() { curl -fsS --max-time 2 "${nats_monitor}/healthz" | jq -e '.status == "ok"'; }
 await natsd "$work/logs/natsd.log" 30 nats_ready
+
+# Dispatch's identity at listener `dispatch` (the header): the issuer runs for the whole run, since
+# its key lives in its memory alone, so listener `dispatch`'s restart in window d verifies against
+# it as its first start did. It binds a loopback port of its own and reports its URL.
+(isolated_exec "" -- "$oidc_issuer_bin" --token "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}") \
+  >>"$work/logs/dev-oidc-issuer.log" 2>&1 &
+pid[dev-oidc-issuer]=$!
+await dev-oidc-issuer "$work/logs/dev-oidc-issuer.log" 60 grep -q 'issuer listening url=' "$work/logs/dev-oidc-issuer.log"
+issuer_url=$(sed -n 's/.*issuer listening url=\([^ ]*\).*/\1/p' "$work/logs/dev-oidc-issuer.log" | head -n 1)
+[ -n "$issuer_url" ] || fail "dev-oidc-issuer reported no URL in $work/logs/dev-oidc-issuer.log"
+await dev-oidc-issuer "$work/logs/dev-oidc-issuer.log" 30 test -s "$identity_token_file"
+note "dev-oidc-issuer (pid ${pid[dev-oidc-issuer]}) at ${issuer_url}: Dispatch's token for ${dispatch_identity_principal}, audience ${dispatch_identity_audience}, in ${identity_token_file}"
+# The shared token of listener `dispatch`, for the script's own calls through it (listener_post).
+listener_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 
 # Each listener, Dispatch and each proxy restarts in a window, and the sessions' envoy.json and
 # Dispatch's environment name their ports before they first start: each serves on a keeper's port.
@@ -682,18 +915,29 @@ listener_url() { printf 'http://127.0.0.1:%s' "${listener_port[$1]}"; }
 dispatch_url="http://127.0.0.1:${dispatch_port}"
 
 listener_ready() { curl -fsS --max-time 2 "$(listener_url "$1")/healthz" | jq -e '.status == "healthy"'; }
+# start_listener NAME: listener NAME on its kept port. Listener `dispatch`, the one Dispatch sends
+# through, also names Dispatch's principal, verifies the issuer's tokens and takes the run's shared
+# token (the header), on its first start and on its restart in window d alike; a note then quotes
+# its start line that names whose sends may carry the source dispatch.
 start_listener() {
-  local name=$1
-  local -a serve=("$work/bin/envoy-listener")
+  local name=$1 marks
+  local -a listener_cmd=("$listener_bin") identity=()
   if ((listener_held == 1)); then
-    serve=(python3 "$held_port" exec --from "$work/ports/keep-listener-$name.sock" --fd-env ENVOY_LISTEN_FD -- "${serve[@]}")
+    listener_cmd=(python3 "$held_port" exec --from "$keeper_socket_dir/keep-listener-$name.sock" --fd-env ENVOY_LISTEN_FD -- "${listener_cmd[@]}")
   fi
+  [[ "$name" != dispatch ]] || identity=(ENVOY_API_TOKEN="$listener_token" ENVOY_OIDC_ISSUER="$issuer_url"
+    ENVOY_OIDC_AUDIENCE="$dispatch_identity_audience" ENVOY_DISPATCH_PRINCIPAL="$dispatch_identity_principal")
   (isolated_exec "" HOME="$work/listener-$name-home" PORT="${listener_port[$name]}" ENVOY_LISTEN_HOST=127.0.0.1 \
-    ENVOY_MACHINE_ID="$name" NATS_URLS="$nats_url" -- "${serve[@]}") \
+    ENVOY_MACHINE_ID="$name" NATS_URLS="$nats_url" "${identity[@]}" -- "${listener_cmd[@]}") \
     >>"$work/logs/listener-$name.log" 2>&1 &
   pid[listener-$name]=$!
   await "listener-$name" "$work/logs/listener-$name.log" 90 listener_ready "$name"
   note "listener $name (pid ${pid[listener-$name]}) healthy at $(listener_url "$name")"
+  if [[ "$name" == dispatch ]]; then
+    marks=$(jq -rR 'fromjson? | select((.msg? // "") | startswith("listener role marks: ")) | .msg' \
+      "$work/logs/listener-$name.log" | tail -n 1)
+    note "listener dispatch names Dispatch's principal ${dispatch_identity_principal} (ENVOY_DISPATCH_PRINCIPAL); its start line: ${marks:-none}"
+  fi
 }
 start_listener shared
 start_listener dispatch
@@ -710,7 +954,7 @@ proxy_ready() {
 # one SIGKILL to the group cuts every connection through it and the keeper keeps the port.
 start_proxy() {
   local label=$1 group
-  (isolated_exec "" -- setsid python3 "$held_port" exec --from "$work/ports/keep-$label.sock" --fd-env PROXY_LISTEN_FD -- \
+  (isolated_exec "" -- setsid python3 "$held_port" exec --from "$keeper_socket_dir/keep-$label.sock" --fd-env PROXY_LISTEN_FD -- \
     socat "ACCEPT-FD:3,fork" "TCP:127.0.0.1:${nats_port}") >>"$work/logs/$label.log" 2>&1 &
   pid[$label]=$!
   await "$label" "$work/logs/$label.log" 10 proxy_ready "${proxy_port[$label]}"
@@ -726,20 +970,29 @@ agent_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 signing_key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 mkdir -p "$web_dist"
 dispatch_ready() { curl -fsS --max-time 2 "${dispatch_url}/healthz" | jq -e '.ok and .nats'; }
-# start_dispatch's subshell turns the shell's xtrace off before it expands DATABASE_URL, the
-# connection string run_database_url_env rebuilt, which carries the DSN's password, so a run under
-# `bash -x` traces no part of it into Dispatch's log, where the subshell's stderr goes.
+# The subshell turns xtrace off before it expands the database, signing and RUM settings, so a
+# run under `bash -x` does not trace their values into Dispatch's log.
 start_dispatch() {
-  (set +x; isolated_exec "" HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent \
-    DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$agent_token" DISPATCH_IDENTITY=header:X-Dispatch-User \
-    DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$dispatch_port" \
-    DISPATCH_SERVER_URL="$dispatch_url" DISPATCH_SIGNING_KEY="$signing_key" DISPATCH_WEB_DIST="$web_dist" \
-    ENVOY_URL="$(listener_url dispatch)" NATS_URLS="nats://127.0.0.1:${proxy_port[proxy-dispatch]}" -- \
-    python3 "$held_port" exec --from "$work/ports/keep-dispatch.sock" --fd-env DISPATCH_LISTEN_FD -- "$work/bin/envoy-dispatch") \
+  (
+    set +x
+    rum_env=()
+    if [[ -n "$serve" ]]; then
+      for setting in DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV DISPATCH_TEST_RUM_INTAKE_ORIGIN; do
+        [[ -z "${!setting:-}" ]] || rum_env+=("$setting=${!setting}")
+      done
+    fi
+    isolated_exec "" HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent \
+      DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$agent_token" DISPATCH_IDENTITY=header:X-Dispatch-User \
+      DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$dispatch_port" \
+      DISPATCH_SERVER_URL="$dispatch_url" DISPATCH_SIGNING_KEY="$signing_key" DISPATCH_WEB_DIST="$web_dist" \
+      ENVOY_URL="$(listener_url dispatch)" NATS_URLS="nats://127.0.0.1:${proxy_port[proxy-dispatch]}" "${rum_env[@]}" \
+      ENVOY_ACCOUNT_TOKEN_FILE="$identity_token_file" -- \
+      python3 "$held_port" exec --from "$keeper_socket_dir/keep-dispatch.sock" --fd-env DISPATCH_LISTEN_FD -- "$dispatch_bin"
+  ) \
     >>"$work/logs/dispatch.log" 2>&1 &
   pid[dispatch]=$!
   await dispatch "$work/logs/dispatch.log" 120 dispatch_ready
-  note "Dispatch (pid ${pid[dispatch]}) serving ${dispatch_url}, with NATS"
+  note "Dispatch (pid ${pid[dispatch]}) serving ${dispatch_url}, with NATS; it presents its identity to listener dispatch: ENVOY_ACCOUNT_TOKEN_FILE ${identity_token_file}, a token of $(wc -c <"$identity_token_file") bytes for ${dispatch_identity_principal}"
 }
 start_proxy proxy-dispatch
 start_dispatch
@@ -1000,11 +1253,14 @@ start_cc() {
   launches[cc]=$((launches[cc] + 1))
   open_stdin cc
   local keep="ANTHROPIC_BASE_URL BUN_INSTALL_CACHE_DIR"
-  (cd "${home[cc]}/cwd" && isolated_exec "$keep" HOME="${home[cc]}/home" TMPDIR="${home[cc]}/tmp" CLAUDE_CONFIG_DIR="${home[cc]}/config" "${base_url_env[@]}" \
+  # Restore the session's TMPDIR for Claude Code so its temporary files stay on the issue volume.
+  (cd "${home[cc]}/cwd" && isolated_exec "$keep" HOME="${home[cc]}/home" TMPDIR="$cc_runtime_dir" \
+    XDG_RUNTIME_DIR="$cc_runtime_dir" CLAUDE_CONFIG_DIR="${home[cc]}/config" "${base_url_env[@]}" \
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 CLAUDE_CODE_DISABLE_CRON=1 LEGION_ROLE=implementer \
     LEGION_ISSUE="$followed_issue" ENVOY_HEARTBEAT_MS="$heartbeat_ms" ANTHROPIC_API_KEY="$anthropic_key" -- \
-    setsid "$work/bin/legion" claude-bridge -- "$work/bin/claude" -p --input-format stream-json \
-    --output-format stream-json --verbose "${replay_flag[@]}" --thinking-display summarized \
+    setsid "$legion_bin" claude-bridge -- env TMPDIR="${home[cc]}/tmp" \
+    "$work/bin/claude" -p --input-format stream-json --output-format stream-json \
+    --verbose "${replay_flag[@]}" --thinking-display summarized \
     --permission-mode bypassPermissions \
     --strict-mcp-config --mcp-config "${home[cc]}/config/mcp.json" "${plugin_dirs[@]}" \
     "$flag" "${sid[cc]}" --model "$model" --append-system-prompt "$cc_note") \
@@ -1092,19 +1348,25 @@ note "cc: $(session_view cc); transcript ${transcript[cc]}"
 session_delivery_shown "both sessions registered"
 
 # ---- serve ------------------------------------------------------------------------------------
-# --serve: the whole stack stays up, with the Agents page served, so a browser can open it and a
-# person can work the sessions from it. Nothing of what follows runs: nothing is published, no
-# window runs, nothing is counted and no table is printed. The run holds until it is stopped, and
-# the EXIT trap then stops every process and drops the database, as it does for every other run.
+# cc_instance_id [PREVIOUS]: the client instance ID of the served Claude Code session.
+# SIGKILL leaves the old registration behind. Exclude that instance after resuming.
+cc_instance_id() {
+  curl -fsS --max-time 5 "$(listener_url shared)/v1/registry/${sid[cc]}?view=registration" |
+    jq -er --arg previous "${1:-}" '.client_instance_id | strings | select(length > 0 and . != $previous)'
+}
 if [[ -n "$serve" ]]; then
   begin serve
+  restart_cc_requested=0
+  trap 'restart_cc_requested=1' USR1
   printf 'Dispatch             %s\n' "$dispatch_url"
   printf 'Agents page          %s/agents\n' "$dispatch_url"
   printf 'the browser sends    X-Dispatch-User: %s\n' "$dispatch_person"
   printf '                     on every request, and is that person; nothing else signs it in\n'
   printf '                     (Dispatch runs DISPATCH_IDENTITY=header:X-Dispatch-User with\n'
   printf '                     DISPATCH_IDENTITY_HEADER_TRUSTED=1)\n'
-  printf 'the page is          %s, built from this checkout\n' "$web_dist"
+  page_origin="built from this checkout"
+  [[ -z "$prebuilt_web" ]] || page_origin="the caller's build SESSION_DELIVERY_WEB_DIST names, not built here"
+  printf 'the page is          %s, %s\n' "$web_dist" "$page_origin"
   printf 'Oh My Pi session     %s\n' "${sid[pi]}"
   printf '  transcript         %s\n' "${transcript[pi]}"
   printf 'Claude Code session  %s\n' "${sid[cc]}"
@@ -1112,15 +1374,30 @@ if [[ -n "$serve" ]]; then
   printf '  transcript         %s\n' "${transcript[cc]}"
   printf 'Dispatch issues      %s (followed) and %s (direct messages)\n' "$followed_issue" "$message_issue"
   printf 'both sessions have   Dispatch on, at %s with this run'"'"'s agent token\n' "$dispatch_url"
+  printf 'Dispatch database    %s\n' "$database"
   printf 'evidence             %s\n' "$work"
   if [[ -n "$model_proxy_url" ]]; then
     printf 'model requests       %s, one JSON line per request (header names, model and thinking\n' "$model_proxy_log"
     printf '                     configuration, no header value and no message text); both sessions\n'
     printf '                     reach the gateway through %s\n' "$model_proxy_url"
   fi
+  printf 'restart Claude Code  kill -USR1 %s\n' "$$"
   printf 'stop it with         Ctrl-C, or kill %s: the teardown stops every process and drops the database\n' "$$"
   note "serving; this run publishes nothing and judges nothing until it is stopped"
-  while true; do sleep 1; done
+  while true; do
+    if ((restart_cc_requested)); then
+      previous_cc_instance=$(cc_instance_id) ||
+        fail "could not read the client instance ID for Claude Code session ${sid[cc]}"
+      kill_label cc KILL
+      close_fd cc
+      start_cc resume
+      await cc "$(err_log cc)" 300 cc_instance_id "$previous_cc_instance"
+      # Requests received during the restart are already satisfied by this restart.
+      restart_cc_requested=0
+      note "Claude Code restart complete: session ${sid[cc]} registered again (bridge pid ${pid[cc]})"
+    fi
+    sleep 1
+  done
 fi
 
 # ---- publishing -------------------------------------------------------------------------------
@@ -1137,8 +1414,15 @@ record() {
     '{marker: $marker, disruption: $d, kind: $kind, source: $source, sessions: ($sessions | split(" ")),
       expected: $expected, answer: ($answer | .[0:2000]), at: $at}' >>"$events"
 }
+# listener_post LISTENER PATH BODY: POST BODY to PATH on LISTENER, printing the answer and its
+# status. A call to listener `dispatch` carries the run's shared token, on curl's standard input.
 listener_post() {
-  curl -sS --max-time 20 -X POST -H 'Content-Type: application/json' -d "$3" -w '\n%{http_code}' "$(listener_url "$1")$2" 2>&1 || true
+  local -a post=(curl -sS --max-time 20 -X POST -H 'Content-Type: application/json' -d "$3" -w '\n%{http_code}' "$(listener_url "$1")$2")
+  if [[ "$1" == dispatch ]]; then
+    printf 'Authorization: Bearer %s' "$listener_token" | "${post[@]}" -H @- 2>&1 || true
+  else
+    "${post[@]}" 2>&1 || true
+  fi
 }
 readonly core_publish_js='
 import { connect, StringCodec } from "nats";
@@ -1214,10 +1498,14 @@ publish_dispatch() {
     text=$(text_for "$d" agent "a Dispatch message")
     body=$(jq -nc --arg b "$text" --arg t "session:${sid[$label]}" '{body: $b, target: $t, delivery: "aside"}')
     answer=$(dispatch_agent POST "/api/v1/issues/${message_issue}/messages" "$body" 2>&1 || true)
-    # A message Dispatch reports it could not send was never published: expected 0.
+    # Expected once: Dispatch sends it through listener `dispatch` on its own identity, so one it
+    # records failed, a send the listener refused among them, is a miss. Window d alone, which
+    # SIGKILLs that listener, expects 0 of one Dispatch could not send: an answer that is not 2xx
+    # within dispatch_agent's 20 s (its listener calls wait on the down listener's kept port), or a
+    # delivery it records failed with no envelope. Nothing was published for it.
     expected=1
-    if ! answer_ok "$answer" || answer_body "$answer" |
-      jq -e '(.deliveries // []) | last | . != null and .state == "failed" and .envelope_id == null' >/dev/null 2>&1; then
+    if [[ "$d" == d ]] && { ! answer_ok "$answer" || answer_body "$answer" |
+      jq -e '(.deliveries // []) | last | . != null and .state == "failed" and .envelope_id == null' >/dev/null 2>&1; }; then
       expected=0
     fi
     record "$d" agent dispatch-message "$label" "$expected" "$answer"
@@ -1559,12 +1847,18 @@ if cc_file=$(cc_transcript); then add_transcript cc "$cc_file"; fi
 # ---- the table --------------------------------------------------------------------------------
 begin table
 session_delivery_shown "the windows are over"
+# Dispatch's sends as listener `dispatch` recorded them: its one request line per send (listener
+# send) names the envelope's source and the status it answered, and the source dispatch is taken
+# from Dispatch's principal alone, so a 200 there is a send made on Dispatch's identity.
+dispatch_sends=$(jq -rR 'fromjson? | select(.msg? == "listener send" and .source? == "dispatch") | .status' \
+  "$work/logs/listener-dispatch.log" | sort | uniq -c | awk '{printf "%s%s status %s", (NR > 1 ? ", " : ""), $1, $2}')
+note "listener dispatch's send lines with source dispatch: ${dispatch_sends:-none}"
 tally
 bad=0
 lost_ok=1
 table="$work/table.txt"
 {
-  printf 'build: listener and bridge %s; plugins %s\n' "$tree_label" "$plugins_label"
+  printf 'build: %s\n' "$sources_table"
   printf '%-22s %-6s %-17s %-14s %4s %4s\n' disruption kind event marker pi cc
   while IFS=$'\t' read -r m d kind source sessions expected; do
     row=""
@@ -1706,10 +2000,10 @@ fi
 
 if [[ -n "$expect_lost" ]]; then
   if ((lost_ok == 1)); then
-    printf 'NEGATIVE CONTROL HOLDS: every %s event of window a counted 0 in both sessions (%s)\n' "$expect_lost" "$tree_label"
+    printf 'NEGATIVE CONTROL HOLDS: every %s event of window a counted 0 in both sessions (%s)\n' "$expect_lost" "$sources_control"
     exit 0
   fi
-  printf 'NEGATIVE CONTROL FAILED: an event of a kind in %s reached a session under window a (%s)\n' "$expect_lost" "$tree_label"
+  printf 'NEGATIVE CONTROL FAILED: an event of a kind in %s reached a session under window a (%s)\n' "$expect_lost" "$sources_control"
   exit 1
 fi
 

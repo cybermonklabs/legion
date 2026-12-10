@@ -19,28 +19,32 @@ const (
 	// question and handed it to the person. It keeps the admission slot it took when the daemon
 	// started it, and its architect stays live in its own session, reading and answering the
 	// person's comments; the person's answer puts the root in the waiting line as well, within its
-	// priority, among the issues whose work came back, oldest first, and the pass that reads it delivers the
+	// band of Dispatch's delivery rank, among the issues whose work came back, oldest first, and the pass that reads it delivers the
 	// architect its task, taking no further slot.
 	AwaitingPerson Phase = "awaiting_person"
 	// AwaitingChildren is a parent that held a phase start because a Dispatch child of it is still
 	// open: it keeps none of the cap's slots while it waits (record.PhaseKeepsSlot leaves it out),
 	// shows in_progress in Dispatch (workflow's phaseStatus), and no worker of it is woken for its
 	// work. When no open child is left it comes back as the step its return takes (record's
-	// ReturnStep): the start it held, or for a held testing, reviewing or accepting, or a held step
-	// after the implementer's, the first step of its walk after the implementer's. It stands outside
-	// Order, so no move into or out of it is a move back, and outside RoleFor, since no role works it.
+	// ReturnStep): the start it held, or for a held testing, reviewing, accepting or a custom step
+	// after implementation, the first step after the implementer's. No role works this wait.
 	AwaitingChildren Phase = "awaiting_children"
 	Planning         Phase = "planning"
 	Implementing     Phase = "implementing"
 	Testing          Phase = "testing"
 	Reviewing        Phase = "reviewing"
-	// Step is a step of a role the deployment or the issue's plan defines: none of Legion's own roles works it, and
-	// the role that does is the one the issue's plan names for the step it stands at, so RoleFor
-	// names none.
+	// Step is a role of the deployment or plan. The stored run, not the phase, names that role.
 	Step      Phase = "step"
 	Accepting Phase = "accepting"
 	Retro     Phase = "retro"
 	Merging   Phase = "merging"
+	// Verifying is an issue whose pull request merged and whose close waits: for a check of its
+	// Verification document that Dispatch does not compute as a pass, for its production check,
+	// for a defect, for an open next change, or for an issue beneath it. No role works it,
+	// it holds no admission slot, and it is in the workflow, so a parent's close and a root's close
+	// wait for it. It stands after Merging in All and outside Order: no move back
+	// reaches it or leaves it, since the merged work never returns.
+	Verifying Phase = "verifying"
 	Done      Phase = "done"
 	Held      Phase = "held"
 )
@@ -48,7 +52,7 @@ const (
 // All is every phase, in the transition table's order.
 var All = []Phase{
 	Admitted, AwaitingPerson, AwaitingChildren, Planning, Implementing, Testing, Reviewing, Step, Accepting,
-	Retro, Merging, Done, Held,
+	Retro, Merging, Verifying, Done, Held,
 }
 
 // Order is the line an issue of the default steps walks forward, and the phases a move back is
@@ -60,12 +64,12 @@ var All = []Phase{
 // MovesBack answers false for it.
 //
 // Both internal/config and internal/workflow read this set. The loader takes a hook's move as a
-// pair of MovePairs (all 42 ordered pairs of the seven, the 15 pairs of step, and the self-pair of
-// each of the five phases of stepPhases) that some task's line makes as a move back
-// (plan.CanMoveBack, 49 of them), since it reads the file with no plan, and refuses the other 13,
-// which would never fire. The engine counts the pair of each
-// move back the task's own line reads (Walk.MovesBack), and a pass. It
-// lives here, not in internal/workflow, because internal/config cannot import internal/workflow.
+// pair of MovePairs (all 42 ordered pairs of the seven, the 14 pairs of step with one of them, and
+// step-step) that some task's line makes as a move back (plan.CanMoveBack, 41 of them), since it
+// reads the file with no plan, and refuses the other 16, which would never fire. plan.CanMoveBack's
+// doc says why. The engine counts the pair of each move back the task's own line reads
+// (Walk.MovesBack), and a pass. It lives here, not in internal/workflow, because internal/config
+// cannot import internal/workflow.
 // Measured with
 // `go list`: every test file of package workflow is `package workflow`, and 42 of its 57 test
 // files import internal/config (`go list -f '{{.TestImports}}' ./internal/workflow/` names
@@ -101,35 +105,27 @@ func BackwardPairs() []string {
 
 // MovePairs is every move the daemon counts, each written "<from>-<to>": BackwardPairs first, in
 // their order, then the 21 forward pairs, each phase of Order paired with every phase after it,
-// then the pairs of step: step to each phase of Order, each phase of Order to step, and step-step,
-// and last the self-pair of each phase of stepPhases.
+// then the pairs of step: step to each phase of Order, each phase of Order to step, and step-step.
 // A task in another order than today's moves back by its own order (workflow's Walk.MovesBack),
 // so the move back of one task, testing to reviewing, is a forward pair of Order. A step of a role
 // the deployment defines runs as step wherever it stands in its task, so a move back may leave or
-// reach step, and one from such a step to an earlier one is step-step. A role of Legion's own may
-// also stand at two steps, so a move back from the later to the earlier is that phase's self-pair:
-// in `implementer reviewer implementer`, whose two implementer steps are two agents, and in
-// `implementer:a reviewer implementer:a`, whose two are one agent, a move back from step 3 to step
-// 1 is implementing-implementing. Those six self-pairs are the only pairs of a phase with itself.
-// It is the whole vocabulary the readers of a move share: the engine counts a move
+// reach step, and one from such a step to an earlier one is step-step, the one pair of a phase
+// with itself. It is the whole vocabulary the readers of a move share: the engine counts a move
 // back under its pair, the config loader refuses a hook naming a pair outside it, and the outbox
-// refuses a hook prompt of a move outside it (record.HookPrompt). A pair missing here is not a
-// move the daemon counts but a move that cannot be recorded at all: validateOutboxPayload refuses
-// the hook prompt, which rolls back the whole move, every retry with it. The answer is a fresh
-// slice.
+// refuses a hook prompt of a move outside it (record.HookPrompt). The answer is a fresh slice.
 func MovePairs() []string {
 	return slices.Clone(movePairs)
 }
 
 // IsMovePair says whether from-to is a pair MovePairs holds: two different phases of Order and
-// step, step-step, or the self-pair of a phase of stepPhases.
+// step, or step-step.
 func IsMovePair(from, to Phase) bool {
 	return movePairSet[Pair(from, to)]
 }
 
 // ParsePair reads one "<from>-<to>" pair and answers ok only for a pair MovePairs holds: two
-// different phases of Order and step, step-step, or the self-pair of a phase of stepPhases.
-// Phase words hold "_" and never "-", so the one "-" of a pair in the set splits it.
+// different phases of Order and step, or step-step. Phase words hold "_" and never "-", so the
+// one "-" of a pair in the set splits it.
 func ParsePair(text string) (from, to Phase, ok bool) {
 	if !movePairSet[text] {
 		return "", "", false
@@ -154,16 +150,8 @@ func Pair(from, to Phase) string {
 var backwardPairs = buildBackwardPairs()
 
 // movePairs is built once: backwardPairs, then each phase of Order paired with every phase after
-// it, then step to each phase of Order, each phase of Order to step, step-step, and the self-pair
-// of each phase of stepPhases, 62 pairs.
+// it, then step to each phase of Order, each phase of Order to step, and step-step, 57 pairs.
 var movePairs = buildMovePairs()
-
-// stepPhases is every phase a step of a plan runs as but step itself: the phases of Legion's five
-// step roles (plan.RunsAs), which are Order without retro and merging, the two Legion runs after
-// every line's steps. A role may stand at two steps of one task, so a task's line can hold one of
-// these phases two times and move back from the later to the earlier; retro and merging stand
-// once each, at the end, so neither can.
-var stepPhases = slices.DeleteFunc(slices.Clone(Order), func(p Phase) bool { return p == Retro || p == Merging })
 
 // movePairSet is movePairs keyed for the lookups ParsePair and IsMovePair make.
 var movePairSet = buildMovePairSet()
@@ -179,7 +167,7 @@ func buildBackwardPairs() []string {
 }
 
 func buildMovePairs() []string {
-	pairs := make([]string, 0, len(Order)*(len(Order)-1)+2*len(Order)+1+len(stepPhases))
+	pairs := make([]string, 0, len(Order)*(len(Order)-1)+2*len(Order)+1)
 	pairs = append(pairs, backwardPairs...)
 	for fromIndex, from := range Order {
 		for _, to := range Order[fromIndex+1:] {
@@ -192,11 +180,7 @@ func buildMovePairs() []string {
 	for _, from := range Order {
 		pairs = append(pairs, Pair(from, Step))
 	}
-	pairs = append(pairs, Pair(Step, Step))
-	for _, self := range stepPhases {
-		pairs = append(pairs, Pair(self, self))
-	}
-	return pairs
+	return append(pairs, Pair(Step, Step))
 }
 
 func buildMovePairSet() map[string]bool {
@@ -212,9 +196,11 @@ func buildMovePairSet() map[string]bool {
 // tester's, and the reviewer's, each under the word its role's prompt spells
 // (internal/prompts/roles/*.md), the phase of the record whose newest version the `legion` tool's
 // `handoff_complete` reads and names (packages/pi-shared/src/handoff-record.ts). The writer is the
-// role the workflow starts on the phase (RoleFor, whose tests tie the two). Retro and merging
+// role of Legion's own step that runs as the phase (the planner, the implementer, the tester and
+// the reviewer of the default steps, which plan.RunsAs reads the other way round). Retro and merging
 // write none, and report the commit they stand on; accepting is the architect's sign-off, no
-// handoff at all; and step, whose role the deployment or the issue's plan defines, writes none either.
+// handoff at all; and step, whose role the deployment or the issue's plan defines, writes none
+// either.
 func Handoff(p Phase) (word string, writer claim.Role, ok bool) {
 	switch p {
 	case Planning:
@@ -228,87 +214,4 @@ func Handoff(p Phase) (word string, writer claim.Role, ok bool) {
 	default:
 		return "", "", false
 	}
-}
-
-// RoleFor is the role that works a phase: the one a transition starts, and the one whose handoff
-// record the `legion` tool's `handoff_complete` reads for a phase with a handoff (Handoff, whose
-// writer a test holds to this; packages/pi-shared/src/handoff-record.ts). A phase no role works —
-// awaiting_person, awaiting_children, done, held — has none, and neither has step, whose role is
-// the one the issue's plan names rather than one of the phase's. Admitted and accepting are the
-// architect's, and neither phase starts a worker. On a root both are its own architect's. On a
-// child both are the architect that owns it: its own while that claim holds its role, else the one
-// above. At admitted that is the one above, since the child's own architect has not started yet or
-// a leave suspended or retired it, unless a person set the child back to todo while it ran or was
-// held: that re-entry starts and stops nothing, so a child's own architect that held its role
-// still holds it (workflow's ReenterChild). Every site that starts, resumes or reports a phase's
-// worker skips the architect, so it skips both phases (workflow's start, admit's
-// startMidPhaseMembers, workflow's booted and Stranded).
-//
-// It stands in this package, with the phase vocabulary it reads, rather than in internal/workflow,
-// which starts the roles: the state projection names the role each issue's entry numbers are of
-// (projection.Project), admission starts the mid-phase children of a tree it re-admits on each
-// child's own phase's role, and `legion state` reads the same role back for its line
-// (cmd/legion's entriesBehind). internal/workflow's own tests import internal/projection, so the
-// projection cannot reach a workflow function at all.
-func RoleFor(p Phase) claim.Role {
-	switch p {
-	case Planning:
-		return claim.RolePlanner
-	case Implementing, Retro:
-		return claim.RoleImplementer
-	case Testing:
-		return claim.RoleTester
-	case Reviewing:
-		return claim.RoleReviewer
-	case Admitted, Accepting:
-		return claim.RoleArchitect
-	case Merging:
-		return claim.RoleMerger
-	default:
-		return ""
-	}
-}
-
-// LeftBy is the phase role has left when the issue, standing at at, no longer stands in a phase
-// that role works: RoleFor read the other way round, the one phase each role works, and, for the
-// implementer, which works two, implementing while the issue stands before retro and retro once
-// it stands past it. A role the deployment or the issue's plan defines works step alone, so step is the phase it has
-// left wherever the issue stands. A completion that arrives after the issue moved on without its
-// role is of this phase (Of). The architect works admitted and accepting, signs accepting off and
-// completes nothing, so it leaves no phase here, and neither does a name that is no role.
-func LeftBy(role claim.Role, at Phase) Phase {
-	switch role {
-	case claim.RolePlanner:
-		return Planning
-	case claim.RoleTester:
-		return Testing
-	case claim.RoleReviewer:
-		return Reviewing
-	case claim.RoleMerger:
-		return Merging
-	case claim.RoleImplementer:
-		if MovesBack(at, Retro) {
-			return Retro
-		}
-		return Implementing
-	}
-	if claim.IsDeploymentRole(role) {
-		return Step
-	}
-	return ""
-}
-
-// Of is the phase role's completion is of while the issue stands at at: at when role works it
-// (RoleFor), and otherwise the phase role has left (LeftBy). The workflow records a completion on
-// this phase (workflow's leftItsPhase) and the completion route reads its handoff record against
-// it (api's handoffComplete), so the two read one answer. It is "" for the architect anywhere but
-// admitted and accepting, the two phases it works, since the architect leaves no phase. At
-// admitted that answer is the issue's phase, the one the route read for the architect's
-// completion while RoleFor named no role there, and the workflow refuses an architect's
-// completion before it reads this at all.
-func Of(role claim.Role, at Phase) Phase {
-	if RoleFor(at) == role {
-		return at
-	}
-	return LeftBy(role, at)
 }

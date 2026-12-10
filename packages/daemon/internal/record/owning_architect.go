@@ -16,6 +16,13 @@ func OwningArchitect(project string, tree map[string]Issue, issue Issue, fromPar
 	return claim.NewToken(project, OwningIssue(project, tree, issue, fromParent, runs), claim.RoleArchitect)
 }
 
+// IsArchitectClaim says whether token names an issue's architect, rather than a phase worker.
+// A review run held by such a claim ends by its owner's report, not a review on GitHub.
+func IsArchitectClaim(token claim.Token) bool {
+	_, agent, named := token.Cut()
+	return named && agent == claim.Agent(claim.RoleArchitect)
+}
+
 // OwnerClaim is the claim of the owner of issue's acceptance by rule: the architect of issue
 // itself, whatever architect runs now. The start record of the acceptance names it, and the
 // notice owner-step reaches it and no architect above it (the daemon's noticeArchitect), so a
@@ -33,39 +40,12 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 	return token, nil
 }
 
-// IsOwnerClaim says whether token is the claim of the owner of issue's task (OwnerClaim): the one
-// test of the owner's claim. It is false for an issue whose key or project makes no claim token,
-// which has no owner's claim; OwnerClaim never answers "" without an error, so an empty token is
-// never the owner's.
-func IsOwnerClaim(issue Issue, token claim.Token) bool {
-	owner, err := OwnerClaim(issue)
-	return err == nil && owner == token
-}
-
-// OwnersOpenRetro is the open retro after issue's close (Store.OpenRetroOfIssue) where its agent,
-// the claim the close kept for it, is the owner of issue's task (OwnerClaim), read in tx: nil where
-// issue has no open retro after its close or another claim does it. err is the read's, or
-// OwnerClaim's for an issue whose key or project makes no claim token. It is the one rule of the
-// owner's open retro after the close, which the daemon's ActsAs reads the plan rows of that
-// retro's run by (internal/daemon's ownersRetroSteps).
-func OwnersOpenRetro(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (*RunRetro, error) {
-	open, err := store.OpenRetroOfIssue(ctx, tx, issue.Key)
-	if err != nil || open == nil {
-		return nil, err
-	}
-	owner, err := OwnerClaim(issue)
-	if err != nil || open.Agent != owner {
-		return nil, err
-	}
-	return open, nil
-}
-
 // NoticeStartsAtParent is whether the owner walk for a notice of kind, about role's claim, starts
-// at its issue's parent (OwningIssue's fromParent) rather than at the issue itself. Two notices do.
-// A child's close or status change: it tells of the child's own run starting, leaving, coming back
-// or closing, which is not the child's own architect to judge (a leave suspends that architect and
-// a close as done retires it, in workflow's leave), and the architect above it decides what the
-// rest of the tree does. And a worker-died, a worker-stalled, a provider-errors or a
+// at its issue's parent (OwningIssue's fromParent) rather than at the issue itself.
+// A child's close or status change is for the architect above it to act on: that architect
+// decides what the rest of the tree does. A pr-merged-into-base also starts at the parent,
+// because this merge does not close the issue and the architect above the child can end it.
+// A worker-died, a worker-stalled, a provider-errors or a
 // claim-write-refused about an issue's own architect (role is claim.RoleArchitect): the notice is
 // about that architect, so the architect above it must hear it, and the tree root's own
 // architect, which has none above it, hears its own worker-died and worker-stalled (the walk from
@@ -83,7 +63,7 @@ func OwnersOpenRetro(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (
 func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	aboutItsArchitect := role == claim.RoleArchitect &&
 		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
-	return aboutItsArchitect || kind == "child-closed" || kind == "child-status"
+	return aboutItsArchitect || kind == "child-closed" || kind == "child-status" || kind == PRMergedIntoBaseNotice
 }
 
 // OwningIssue is the key of the issue whose architect owns issue: the nearest issue at or above
@@ -160,6 +140,20 @@ func TreeByKey(members []Issue) map[string]Issue {
 		}
 	}
 	return tree
+}
+
+// ClaimEnded is whether a claim in state will not hold its role again: the daemon does not
+// supervise it (""), or it failed or retired. A child's own architect that failed does start again,
+// at its child's next phase start (workflow's reviveArchitect); a notice for an ended claim waits
+// while a start that brings it work is queued (internal/daemon's architectComing). A suspended
+// claim has not ended: a resume starts its agent again — the operator's resume or deliver whoever
+// suspended it (`legion claims resume`), and the controller's any suspension but the operator's
+// (supervise.Claim.HeldAgainst) — and so does the workflow's
+// next start of its role for a claim the workflow suspended, which for a child's own architect is
+// the child's next first phase start (workflow's StartFirstPhase), or, after its tree's linger,
+// the re-admission's start of a child past admitted (admit's startMidPhaseMembers).
+func ClaimEnded(state supervise.ClaimState) bool {
+	return state == "" || supervise.FailedOrRetired(state)
 }
 
 // ArchitectRuns is the owner walk's runs for a reader in a transaction (ReadOwnerWalk): it reads

@@ -1,0 +1,40 @@
+{
+  // The app: every .ts and .tsx file of web/src but the unit tests and the build checks. It
+  // references no program, so an app file that imports another program's source file is refused
+  // (TS6307).
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "emitDeclarationOnly": true,
+    "rootDir": ".",
+    "outDir": "../.tsbuild/app"
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx"],
+  // tsc matches an exclude pattern against directories too and then leaves out every file under
+  // one, so each name pattern ends in a dot and an extension: `src/**/*.test.*ts` would also
+  // match a directory such as `widget.test.assets/` and drop the app files in it. `__tests__` is
+  // a place rather than a name, so its pattern is the directory itself.
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/**/*.test.tsx",
+    "src/**/*.test.*.ts",
+    "src/**/*.test.*.tsx",
+    "src/**/*.spec.ts",
+    "src/**/*.spec.tsx",
+    "src/**/*.spec.*.ts",
+    "src/**/*.spec.*.tsx",
+    "src/**/*.e2e.ts",
+    "src/**/*.e2e.tsx",
+    "src/**/*.e2e.*.ts",
+    "src/**/*.e2e.*.tsx",
+    "src/**/*.coverage.ts",
+    "src/**/*.coverage.tsx",
+    "src/**/*.coverage.*.ts",
+    "src/**/*.coverage.*.tsx",
+    "src/**/*fixture*.ts",
+    "src/**/*fixture*.tsx",
+    "src/**/*-in-build*.ts",
+    "src/**/*-in-build*.tsx",
+    "src/**/__tests__"
+  ]
+}

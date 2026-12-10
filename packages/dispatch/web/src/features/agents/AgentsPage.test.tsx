@@ -1,5 +1,7 @@
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts";
+import type { AgentConversationRead } from "@legion/contracts";
+import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import {
   focusManager,
   onlineManager,
@@ -11,6 +13,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -20,7 +23,7 @@ import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/lis
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
 import { architectureTree, issueCollaborators } from "../../__tests__/search-fixture";
-import { answerAgentStates } from "../../__tests__/send-answers";
+import { answerAgentMessages, answerAgentStates } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import {
@@ -42,12 +45,10 @@ import type {
   Message,
   MessageDelivery,
   MessageDeliveryMode,
-  MessageRead,
   UserAgentState,
   UserAgentStates,
 } from "../../api/types";
 import { AuthGate } from "../../app";
-import { CONTROL } from "../../components/control-names";
 import type { BroadcastRequest } from "./broadcast-plan";
 import { messageDeliveryFields } from "./delivery-fixture";
 // The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
@@ -60,6 +61,7 @@ import "./BroadcastPage";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { appKeymap } from "../shell/keymap";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
 import { resetWriteStorage } from "../writes/write-storage";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
@@ -262,7 +264,7 @@ function renderAgents({
   initialEntry?: string;
   listedAgents?: Agent[];
   issues?: IssueSummary[];
-  messages?: MessageRead[];
+  messages?: AgentConversationRead[];
   /** The query client the page reads through, a plain one unless the case needs the app's own. */
   queryClient?: QueryClient;
 } = {}) {
@@ -325,17 +327,14 @@ function renderAgents({
       }
   );
   const createMessageDelivery = spyOn(api, "createMessageDelivery").mockResolvedValue({
-    accepted_as: null,
-    accepted_at: null,
+    ...messageDeliveryFields(),
     attempt: 2,
     created_at: recentAttemptAt,
     delivery: "steer",
-    duplicate: false,
     envelope_id: "envelope-2",
     error: null,
     message_id: "message-1",
     reply_id: null,
-    requested_by: null,
     session_id: "planner-session",
     state: "sent",
   });
@@ -590,7 +589,8 @@ test("an agent card sends a plain message in the mode the session takes", async 
       expect(page.createAgentMessage).toHaveBeenCalledWith(
         "reviewer-session",
         { body: "Is the review done?", delivery: "aside" },
-        keyedAttempt
+        keyedAttempt,
+        undefined
       )
     );
 
@@ -723,7 +723,8 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
     const needsYou = await within(planner).findByRole("link", { name: "Needs you 2" });
-    expect(needsYou).toHaveAttribute("href", "/?agent=planner-session&section=needs-you");
+    // The count is for the reader's turn, but the link must let the Inbox show both turns.
+    expect(needsYou).toHaveAttribute("href", "/?agent=planner-session");
     expect(within(planner).queryByText(/^Waiting on agent/)).not.toBeInTheDocument();
     expect(within(planner).queryByText(/^Open asks/)).not.toBeInTheDocument();
 
@@ -734,7 +735,7 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     const builderCard = card(region, "Builder");
     expect(await within(builderCard).findByRole("link", { name: "Needs you 2" })).toHaveAttribute(
       "href",
-      "/?agent=builder-session&section=needs-you"
+      "/?agent=builder-session"
     );
     const waiting = within(builderCard).getByRole("link", { name: "Waiting on agent 2" });
     // The filter cleared, so the list it opens holds the question it counted whoever holds it.
@@ -784,6 +785,25 @@ test("Agents shows the shared empty state when Envoy has no live sessions", asyn
   try {
     const emptyState = await screen.findByRole("region", { name: "Agents empty state" });
     expect(within(emptyState).getByText("No agents are connected.")).toBeTruthy();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// The Agents page draws no ask, so of the selection bar's keys it registers Quote reply alone:
+// Define there would be a row of `?` that never applies.
+test("Agents registers the selection bar's Quote reply and no Define", async () => {
+  const page = renderAgents();
+  try {
+    await waitFor(() =>
+      expect(
+        appKeymap.describe().filter((key) => key.scope === "agents" && key.keys.includes("q"))
+      ).not.toHaveLength(0)
+    );
+    expect(
+      appKeymap.describe().filter((key) => key.scope === "agents" && key.keys.includes("d"))
+    ).toEqual([]);
   } finally {
     page.view.unmount();
     page.restore();
@@ -1429,7 +1449,8 @@ test("Agents sends without an issue through the agent message route", async () =
       expect(page.createAgentMessage).toHaveBeenCalledWith(
         "planner-session",
         { body: "Check the deployment", delivery: "btw" },
-        keyedAttempt
+        keyedAttempt,
+        undefined
       )
     );
   } finally {
@@ -1459,6 +1480,7 @@ const coreIssue: IssueSummary = {
   route: null,
   repo: null,
   resolved_repo: null,
+  due_date: null,
   route_holder: null,
   route_status: null,
   route_status_reason: null,
@@ -2175,7 +2197,13 @@ for (const [name, session, read, headline, retries] of [
     "Sent to Reviewer (Aside)",
     1,
   ],
-] as const satisfies readonly (readonly [string, string, MessageRead, string, number])[]) {
+] as const satisfies readonly (readonly [
+  string,
+  string,
+  AgentConversationRead,
+  string,
+  number,
+])[]) {
   test(`Agents shows ${name} as ${retries === 0 ? "delivered to the conversation" : "sent, awaiting a reply"}`, async () => {
     const user = userEvent.setup();
     // As a current Dispatch answers: a direct message no broadcast sent reads broadcast_id null.
@@ -2208,7 +2236,7 @@ function exchange(
   body: string,
   createdAt: string,
   reply?: { body: string; createdAt: string; unread?: boolean }
-): MessageRead {
+): AgentConversationRead {
   const root = message(body, { created_at: createdAt, id });
   return {
     message: root,
@@ -2720,7 +2748,8 @@ test("a reply to an Aside-only agent after a refused Send goes as an Aside", asy
           delivery: "aside",
           in_reply_to: "message-1",
         },
-        keyedAttempt
+        keyedAttempt,
+        undefined
       )
     );
   } finally {
@@ -2794,7 +2823,8 @@ test("Agents replies to an issue-less exchange through the agent route, threaded
           delivery: "btw",
           in_reply_to: "message-2",
         },
-        keyedAttempt
+        keyedAttempt,
+        undefined
       )
     );
     await waitFor(() =>
@@ -2958,7 +2988,8 @@ test("a reply inherits the mode of the exchange's newest attempt even within one
           delivery: "btw",
           in_reply_to: "message-2",
         },
-        keyedAttempt
+        keyedAttempt,
+        undefined
       )
     );
   } finally {
@@ -3983,8 +4014,8 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
     const notice = within(composer()).getByText(/^Not confirmed:/);
     expect(notice.textContent).toContain("Sending as Aside: Reviewer");
     // Nobody is refused or left out, so the line is context, in the muted tone, not a warning.
-    expect(notice.className).toContain("text-slate-500");
-    expect(notice.className).not.toContain("text-rose-700");
+    expect(notice.className.split(/\s+/)).toContain("text-ink-muted");
+    expect(notice.className.split(/\s+/)).not.toContain("text-danger");
 
     const field = within(composer()).getByRole("textbox", { name: "Broadcast message" });
     await type(user, field, "Status?");
@@ -4297,31 +4328,38 @@ test("a broadcast out or refused when the page reloads is there again after it",
 // was pressed with, and its live view shows it again as its own turn, Sending….
 test("a live-view send out when the page reloads is sent again under its key and shown again", async () => {
   const user = userEvent.setup();
+  const createAgentMessage = api.createAgentMessage.bind(api);
+  const answer = Promise.withResolvers<Message>();
+  answerAgentMessages()
+    .mockReturnValueOnce(Promise.withResolvers<Message>().promise)
+    .mockReturnValueOnce(answer.promise);
+  const send = spyOn(api, "send");
   const before = await renderPlannerLiveView();
-  before.createAgentMessage.mockReturnValueOnce(Promise.withResolvers<Message>().promise);
+  // Let the client report the wire request to the store before the reply hangs.
+  before.createAgentMessage.mockImplementationOnce(createAgentMessage);
   let pressed: (typeof before.createAgentMessage.mock.calls)[number] | undefined;
   try {
     await sendFromLiveView(user, "Status please");
     expect(before.createAgentMessage).toHaveBeenCalledTimes(1);
     pressed = before.createAgentMessage.mock.calls[0];
+    expect(pressed?.[3]).toBe(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE);
   } finally {
     before.view.unmount();
     before.restore();
   }
 
   reloadTab();
-  const answer = Promise.withResolvers<Message>();
+  send.mockClear();
   const after = renderAgents({ initialEntry: "/agents/planner-session/live" });
-  after.createAgentMessage.mockReturnValueOnce(answer.promise);
   try {
     const held = await screen.findByTestId("agent-send-held");
     expect(within(held).getByText("Your message")).toBeTruthy();
     expect(within(held).getByText("Status please")).toBeTruthy();
     expect(within(held).getByRole("status").textContent).toBe("Sending…");
-    expect(after.createAgentMessage.mock.calls).toEqual([
+    const path = `/api/v1/agents/${pressed?.[0]}/messages`;
+    expect(send.mock.calls.filter(([request]) => request.path === path)).toEqual([
       [
-        pressed?.[0],
-        pressed?.[1],
+        { body: pressed?.[1], messageSource: pressed?.[3], method: "POST", path },
         expect.objectContaining({ deadlineMs: KEYED_SEND_ATTEMPT_MS, key: pressed?.[2].key }),
       ],
     ]);
@@ -4508,7 +4546,8 @@ test("the header checkbox follows the filters and its count never hides a select
 // typed text: Clear selection goes with the selection it empties, and its focus goes to the
 // select-all checkbox before it. While no row matches, that checkbox is disabled and the header
 // holds no other control, so the header's own hand-off walks back over the main content: past the
-// disabled checkbox to the Filter button, and never onto the search box, which takes typed text.
+// disabled checkbox to the Filter button, and never onto the search box, which takes typed text. In
+// the control bar's look the Filter button says its count only while a narrowing is on.
 test("Clear selection hands its focus to the select-all checkbox, and never to the search box while no row matches", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
@@ -4541,7 +4580,7 @@ test("Clear selection hands its focus to the select-all checkbox, and never to t
       within(region).queryByRole("button", { name: "Clear selection" })
     ).not.toBeInTheDocument();
     await waitFor(() =>
-      expect(within(region).getByRole("button", { name: "Filter · 0" })).toHaveFocus()
+      expect(within(region).getByRole("button", { name: "Filter" })).toHaveFocus()
     );
     expect(search).not.toHaveFocus();
   } finally {
@@ -5135,13 +5174,6 @@ function deployerAgent(): Agent {
 /** The three filters of the row, by the concept each picks from. */
 const FILTER_LABELS = { group: "Group", machine: "Machine", role: "Role" } as const;
 
-/** The one row the page's controls sit in, by the mark every such row carries. */
-function controlRow(region: HTMLElement): HTMLElement {
-  const row = region.querySelector<HTMLElement>(`[data-control="${CONTROL.controlRow}"]`);
-  if (row === null) throw new Error("the Agents page drew no control row");
-  return row;
-}
-
 /** A narrowing's control, in the panel the row's one trigger opens: that panel is portalled out
  *  of the page, so its controls are found in the document rather than in the row. */
 async function filterTrigger(
@@ -5183,7 +5215,7 @@ test("the machine filter is a searchable multi-select that keeps the rows of eve
         .map((heading) => heading.textContent);
     // No dropdown in the row: its search box, its one filter trigger and its chips are all it
     // draws, and the three filters are buttons over panels inside that trigger's panel.
-    const row = controlRow(region);
+    const row = controlBar("the Agents page", region);
     expect(within(row).queryAllByRole("combobox").length).toBe(0);
 
     const machine = await filterTrigger(user, region, "machine");
@@ -5489,13 +5521,17 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
     await jump(1_000);
     expect(page.createAgentMessage).toHaveBeenCalledTimes(2);
 
-    // Another session's live view holds nothing of Planner's: only its own empty box refuses Send.
+    // Planner can linger while Reviewer is visible, but its pending send is not Reviewer's.
+    const planner = screen.getByRole("region", { name: "Left pane" });
     await backToAgents(user);
     await openLiveView(user, "Reviewer");
-    expect(screen.getByPlaceholderText(/^Message Reviewer/)).toBeTruthy();
-    expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
+    expect(planner).toHaveAttribute("aria-hidden", "true");
+    expect(within(planner).getByTestId("agent-send-held")).toHaveTextContent("Status please");
+    const reviewer = within(screen.getByRole("region", { name: "Left pane" }));
+    expect(reviewer.getByPlaceholderText(/^Message Reviewer/)).toBeInTheDocument();
+    expect(reviewer.queryByTestId("agent-send-held")).not.toBeInTheDocument();
     expect(
-      within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
+      within(reviewer.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
     ).toHaveAttribute("title", "Type a message first.");
     await jump(2_000);
     expect(page.createAgentMessage).toHaveBeenCalledTimes(3);
@@ -5800,7 +5836,7 @@ test("a reply refused before a reload quotes no word of its message until the co
   reloadTab();
   const after = renderAgents();
   // The session's conversation is read only once the row opens, and that read is held.
-  const conversation = Promise.withResolvers<MessageRead[]>();
+  const conversation = Promise.withResolvers<AgentConversationRead[]>();
   after.listAgentMessages.mockReturnValue(conversation.promise);
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -187,6 +186,11 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 				token := string(wakeToken(t, claim.RoleImplementer))
 				return intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: wakeAt, Report: "report-role"}, token
 			}},
+		{name: "a followed-topic wake before the release records the claim", kind: pods.WakeFollowedTopic,
+			fact: func(*testing.T) (intake.ListenerWake, string) {
+				const topic = "notifications.team.review"
+				return intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "session-implementer", Topic: topic, At: wakeAt, Report: "report-followed"}, topic
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWakeRig(t)
@@ -201,6 +205,9 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			var later *intake.RetryLater
 			if !errors.As(err, &later) || later.After != 30*time.Second {
 				t.Fatalf("applying the wake during the release = %v, want a retry after 30s: the wake finds no released claim yet, and dropping it leaves the pod released", err)
+			}
+			if !strings.Contains(later.Error(), "the "+tc.kind+" wake for "+name+" finds") {
+				t.Fatalf("retry = %v, want it to name the %s wake and its detail %q", later, tc.kind, name)
 			}
 			if processedEvent(t, rig.pool, "wake") {
 				t.Fatal("the retried wake is recorded as applied, want it unrecorded so its redelivery applies")
@@ -235,9 +242,9 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		if err := st.ReleaseSuspendedClaim(ctx, project, "LEGION-208", wakeToken(t, claim.RoleImplementer), boundary); err != nil {
 			t.Fatalf("record the claim the release suspended: %v", err)
 		}
-		resume := func(_ context.Context, _ pgx.Tx, token claim.Token, role claim.Role, generation uint64, _ store.DroppedWake) (store.IdleReleaseRow, error) {
+		resume := func(_ claim.Token, role claim.Role, run store.IssueRun, _ store.DroppedWake) (store.IdleReleaseRow, error) {
 			row, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
-				Role: role, Claim: token, Generation: generation}, time.Now())
+				Role: role, Generation: run.StartOf("LEGION-208", role)}, time.Now())
 			if err != nil {
 				return store.IdleReleaseRow{}, err
 			}
@@ -334,9 +341,9 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		if err := applyWake(rig, "wake", fact); !errors.As(err, &later) {
 			t.Fatalf("applying the wake while the release stands = %v, want a retry", err)
 		}
-		resume := func(_ context.Context, _ pgx.Tx, token claim.Token, role claim.Role, generation uint64, _ store.DroppedWake) (store.IdleReleaseRow, error) {
+		resume := func(_ claim.Token, role claim.Role, run store.IssueRun, _ store.DroppedWake) (store.IdleReleaseRow, error) {
 			row, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
-				Role: role, Claim: token, Generation: generation}, time.Now())
+				Role: role, Generation: run.StartOf("LEGION-208", role)}, time.Now())
 			if err != nil {
 				return store.IdleReleaseRow{}, err
 			}
@@ -391,9 +398,9 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		if err := applyWake(rig, "wake", fact); !errors.As(err, &later) {
 			t.Fatalf("applying the wake while the release stands = %v, want a retry", err)
 		}
-		resume := func(_ context.Context, _ pgx.Tx, token claim.Token, role claim.Role, generation uint64, _ store.DroppedWake) (store.IdleReleaseRow, error) {
+		resume := func(_ claim.Token, role claim.Role, run store.IssueRun, _ store.DroppedWake) (store.IdleReleaseRow, error) {
 			row, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
-				Role: role, Claim: token, Generation: generation}, time.Now())
+				Role: role, Generation: run.StartOf("LEGION-208", role)}, time.Now())
 			if err != nil {
 				return store.IdleReleaseRow{}, err
 			}
@@ -471,7 +478,8 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 				return settlementDetail(fact)
 			}},
 			{name: "the backstop", kind: pods.WakeBackstop, take: func(t *testing.T, rig wakeRig) string {
-				rig.apply("backstop", armBackstop(t, rig.pool, wakeToken(t, claim.RoleImplementer), claim.RoleImplementer, wakeAt.Add(-time.Minute)))
+				id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
+				rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: claim.RoleImplementer})
 				return "the backstop armed for LEGION-208's implementer came due"
 			}},
 		} {
@@ -504,16 +512,18 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 				}
 
 				// The release finishes as the outbox's teardown finishes it (releaseIssue): the
-				// release recorded with the claims the mark suspended and their roles, then the mark
-				// cleared, then the row finished.
+				// release recorded with the roles the mark suspended, then the mark cleared, then
+				// the row finished.
 				roles := make([]string, 0, len(decision.Suspended))
 				claims := make([]string, 0, len(decision.Suspended))
-				for _, suspended := range decision.Suspended {
-					roles = append(roles, string(suspended.Role))
-					claims = append(claims, string(suspended.Token))
+				for _, c := range decision.Suspended {
+					if c.Role != "" && !slices.Contains(roles, string(c.Role)) {
+						roles = append(roles, string(c.Role))
+					}
+					claims = append(claims, string(c.Token))
 				}
-				slices.Sort(roles)
 				slices.Sort(claims)
+				slices.Sort(roles)
 				releasedAt := wakeAt.Add(5 * time.Minute)
 				released, _, err := st.RecordPodRelease(ctx, store.PodRelease{Project: project, Issue: "LEGION-208",
 					Generation: wakeIssueGeneration, Roles: roles, Claims: claims, At: releasedAt})

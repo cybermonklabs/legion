@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -69,15 +71,17 @@ const EventsChannel = "dispatch_events"
 // first read after the gap is found held or the horizon moved: one that leaves the horizon where
 // it was sends the next back through the window.
 //
-// first is the fallback's first delay, zero for eventRelayGapMin (a test sets it); timer is the
-// fallback, nil while none is scheduled, and now an immediate re-read; wait the fallback's current
-// delay, zero while no gap is open; safe the horizon the read that scheduled it read through;
-// held whether that read found the gap held; eager whether the next notification reads without
-// the coalescing window. Its one generation's read goroutine alone touches it, and receives the
-// re-read from due.
+// first is the fallback's first delay, zero for eventRelayGapMin (a test sets it); clock is what
+// the fallback is armed on, the relay's (eventStreamRelay.clock), and the real clock where it is
+// nil; timer is the fallback, nil while none is scheduled, and now an immediate re-read; wait the
+// fallback's current delay, zero while no gap is open; safe the horizon the read that scheduled
+// it read through; held whether that read found the gap held; eager whether the next notification
+// reads without the coalescing window. Its one generation's read goroutine alone touches it, and
+// receives the re-read from due.
 type eventGapReread struct {
 	first time.Duration
-	timer *time.Timer
+	clock clock.Clock
+	timer clock.Timer
 	now   bool
 	wait  time.Duration
 	safe  int64
@@ -119,7 +123,7 @@ func (g *eventGapReread) schedule(safe int64, gap events.Gap) {
 		g.wait, g.eager = min(2*g.wait, max(eventRelayGapMax, first)), false
 	}
 	g.held = true
-	g.timer = time.NewTimer(g.wait)
+	g.timer = cmp.Or[clock.Clock](g.clock, clock.Real()).NewTimer(g.wait)
 }
 
 // stop drops the scheduled re-read, if any; a stopped one delivers nothing on due afterwards.
@@ -138,7 +142,7 @@ func (g *eventGapReread) due() <-chan time.Time {
 	case g.now:
 		return gapRereadNow
 	case g.timer != nil:
-		return g.timer.C
+		return g.timer.C()
 	}
 	return nil
 }
@@ -172,16 +176,20 @@ type eventStreamRelay struct {
 	server   *server
 	lifetime context.Context
 
-	// dial, listenIdle, pingTimeout and backoff are the listener's (pglisten.Listener). Nil dial
-	// is the shared pool's Listener, taken when a generation starts rather than when the relay is
-	// built: Register mounts a relay on every server, a storeless one included (the route table's).
-	dial                    func(ctx context.Context) (*pgx.Conn, error)
-	listenIdle, pingTimeout time.Duration
-	backoff                 func(attempt int) time.Duration
+	// dial is the listener's (pglisten.Listener). Nil dial is the shared pool's Listener, taken
+	// when a generation starts rather than when the relay is built: Register mounts a relay on
+	// every server, a storeless one included (the route table's).
+	dial func(ctx context.Context) (*pgx.Conn, error)
 	// coalesce is the window a notification waits before its read; zero is eventRelayCoalesce.
 	// gapFallback is the first delay of a held gap's fallback re-read (eventGapReread.first);
 	// zero is eventRelayGapMin.
 	coalesce, gapFallback time.Duration
+	// clock is what the coalescing window, the retry's wait, the gap's fallback re-read and every
+	// wait of the relay's listener (pglisten.Listener.Clock: its LISTEN, its idle period, its ping,
+	// its close and its redial backoff) run on; nil is the real clock. A test sets a fake it moves,
+	// so a row reads what the relay has armed rather than waiting a span of the relay's out on the
+	// wall clock.
+	clock clock.Clock
 	// aroundPage runs before each page a read takes of the event log (page), and the function it
 	// answers runs once that page's read has returned; nil in production. The read itself is
 	// always the production one: a test counts the pages through the hook, or holds one before
@@ -192,6 +200,10 @@ type eventStreamRelay struct {
 	// reads back and counts the ones under way through it, so it orders a reset of the log
 	// against them by what the relay is doing rather than by a sleep.
 	aroundRead func() (ended func())
+	// afterRead is called by run once a read has returned and its re-read is scheduled, with the
+	// horizon it read through and the gap it left open. Nil in production; tests wait on it for
+	// a read the relay's own goroutine makes and then read the relay's published cursor or timers.
+	afterRead func(safe int64, gap events.Gap)
 
 	// running counts every generation's goroutines. Add runs under mu and only while closed is
 	// false, so no Add can follow the Wait in wait.
@@ -375,13 +387,13 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	if dial == nil {
 		dial = r.server.deps.Store.Pool.Listener
 	}
+	// The listener's waits run on the relay's clock, as run's timers do (one clock, so a test on a
+	// fake moves the relay through a redial as it moves it through a coalescing window).
 	listener := &pglisten.Listener{
 		Owner:       "dispatch",
 		Dial:        dial,
 		Channels:    []string{EventsChannel},
-		ListenIdle:  r.listenIdle,
-		PingTimeout: r.pingTimeout,
-		Backoff:     r.backoff,
+		Clock:       r.clock,
 		OnConnected: g.onConnected,
 		OnNotify:    g.onNotify,
 	}
@@ -443,7 +455,8 @@ func (g *relayGeneration) onConnected() { signal(g.wake) }
 // page the check refuses publishes nothing, and the read's check of the cursor that follows ends
 // the generation.
 func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
-	gaps := eventGapReread{first: r.gapFallback}
+	timers := cmp.Or[clock.Clock](r.clock, clock.Real())
+	gaps := eventGapReread{first: r.gapFallback, clock: timers}
 	defer gaps.stop()
 	for {
 		checkReset := true
@@ -451,7 +464,7 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 		case <-ctx.Done():
 			return
 		case <-g.wake:
-			if !gaps.eager && !waitFor(ctx, r.window()) {
+			if !gaps.eager && timers.Sleep(ctx, r.window()) != nil {
 				return
 			}
 		case <-gaps.due():
@@ -476,7 +489,7 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 		}
 		safe, gap, ok := r.read(ctx, g, checkReset)
 		for !ok {
-			if !waitFor(ctx, eventRelayRetry) {
+			if timers.Sleep(ctx, eventRelayRetry) != nil {
 				if ended != nil {
 					ended()
 				}
@@ -488,6 +501,9 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 			ended()
 		}
 		gaps.schedule(safe, gap)
+		if r.afterRead != nil {
+			r.afterRead(safe, gap)
+		}
 	}
 }
 

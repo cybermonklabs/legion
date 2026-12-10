@@ -29,9 +29,10 @@ import (
 // to running none inside the window (refuseAdvisoryReadsInXidWindow): those reads are queries,
 // back to back, which D6 alone would pass. Each request runs under a marked context
 // (storetest.MarkXid), so only the transactions the request itself ran are judged; the server's
-// background work shares the pool but not the verdict. The server settles documents after an
-// hour, so no settlement races the measured request, except where a route needs settlement to
-// have run first (the block ask). The fixture itself is xid_fixture_test.go's.
+// background work shares the pool but not the verdict. The server settles documents only after
+// xidFixtureSettlesNothing, past any test's deadline, so no settlement races the measured request,
+// except where a route needs settlement to have run first (the block ask). The fixture itself is
+// xid_fixture_test.go's.
 //
 // This file, the route window table's (route_xid_window_test.go and the files of its rows),
 // issue_ask_repair_xid_window_test.go and delivery's xid_window_test.go build without the race
@@ -41,20 +42,22 @@ import (
 // window rows, the API's issue-list bound and the auth service's storm, alone" runs them, judging
 // shape and gaps both.
 //
-// Seeding the fixture is most of what a window test costs: twenty anchored writes on a 40 KB
+// Seeding the fixture is most of what a window test would cost: twenty anchored writes on a 40 KB
 // spec, each of which renders the spec, about fifteen seconds of a race-built run on a two-core
-// pod against well under one for the measured request. So the measurements run as steps on as
-// few fixtures as their requests allow (runXidSteps), each step a subtest that seeds what its
-// own request needs, waits for the database to fall quiet and measures that request alone. A
-// step anchors its writes on a spare cell of its own (takeSpare) and acts on a seed item no
-// other step touches, so it meets the fixture as a fixture of its own would show it, plus the
-// rows the steps before it added beside its own; and the steps of a run are ordered so that no
-// step meets a state that would send its request down another path: the anchored writes before
-// the spec is versioned, the versions before an approval request is open (every version moves an
-// open request, a path of its own on the route window table), and the claim last. A measurement
-// whose request needs what no run can leave it - a spec its approver approved, a request over two
-// documents, a document store that fails a load, an ask a step before it closed - keeps a fixture
-// of its own.
+// pod against well under one for the measured request. So each fixture is seeded once per test
+// binary, into a filled template every fixture of its seeding clones (newXidFixture,
+// storetest.OpenFilled), and the measurements run as steps on as few fixtures as their requests
+// allow (runXidSteps), each step a subtest that seeds what its own request needs, waits for the
+// work that seeding left running to end and measures that request alone. A step anchors its
+// writes on a spare cell of its own (takeSpare) and acts on a seed item no other step touches, so
+// it meets the fixture as a fixture of its own would show it,
+// plus the rows the steps before it added beside its own; and the steps of a run are ordered so
+// that no step meets a state that would send its request down another path: the anchored writes
+// before the spec is versioned, the versions before an approval request is open (every version
+// moves an open request, a path of its own on the route window table), and the claim last. A
+// measurement whose request needs what no run can leave it - a spec its approver approved, a
+// request over two documents, a document store that fails a load, an ask a step before it closed
+// - keeps a fixture of its own.
 
 // xidStep is one measurement of a run of steps on one fixture (runXidSteps): the subtest's name,
 // and the step itself, which seeds what its request needs on the fixture the steps before it
@@ -65,12 +68,13 @@ type xidStep struct {
 }
 
 // runXidSteps runs steps in order on f, each as a subtest. Before each step it waits for the
-// database to fall quiet (awaitQuietDatabase) - and where settled, for every document to settle
-// as well - so the work the steps before it left running, a mention's send or a version's
-// settlement, has finished and the step measures its request alone. A failed step does not stop
-// the run: a window's verdict is read after its request answered, so the fixture holds what that
-// request wrote and each later step still answers for its own window alone; a step whose request
-// was refused fails as a rig problem, which names it.
+// fixture server's background work to end and no other backend to hold an xid
+// (awaitQuietDatabase) - and where settled, for every document to settle as well - so the work
+// the steps before it left running, a mention's send or a version's settlement, has finished and
+// the step measures its request alone. A failed step does not stop the run: a window's verdict is
+// read after its request answered, so the fixture holds what that request wrote and each later
+// step still answers for its own window alone; a step whose request was refused fails as a rig
+// problem, which names it.
 func runXidSteps(t *testing.T, f *xidFixture, settled bool, steps []xidStep) {
 	t.Helper()
 	for _, step := range steps {
@@ -246,7 +250,7 @@ func xidWindowAskCreateAnchored(t *testing.T, f *xidFixture) {
 // the id of the ask settlement opened from it. A block ask's row is opened by settlement, so this
 // fixture settles twenty milliseconds after each write, as the default server does, and waits for
 // every settlement to finish before it answers, so the measured request runs alone. A block ask is
-// the one whose transitions write its block back into the document (SetBlockAttributes,
+// the one whose transitions write its block back into the document (KeepAskBlockInStep,
 // SetAskBlockText); an anchored ask's touch only its row.
 func newBlockAskFixture(t *testing.T) (*xidFixture, string) {
 	t.Helper()
@@ -302,17 +306,13 @@ func xidWindowAskEditBlockText(t *testing.T, f *xidFixture, askID string) {
 // Handing an open ask to another person (PUT /api/v1/asks/{id}/asked-of, putAskAskedOf) is
 // main's route, added by #3429 and brought here by the forward merge. It records
 // `ask.asked_of`, so it falls under A1, and this test is what declares the window it holds:
-// database statements only - the ask's own update, the batch appending the event, the two
-// reads that load the ask it answers with (askReadColumns and the opened event ids attached to
-// it) and the COMMIT ending them. No document render, no anchor walk, no reply planning and no
-// write advice runs among them. Everything the hand-on is decided on comes before the first of
-// them: the person it names, held to having signed in against the shared pool before the
-// transaction opens (allowedLogin); the ask read unlocked; its owner's lock, which is advisory
-// and assigns no transaction id (store.LockOwner, through requireOpenOwner); the ask read for
-// the transition under that lock, which takes no row lock of its own
-// (readAskForTransition); and the person it waited on beside its issue's assignee. The
-// `update asks ... returning asked_of_at` is the first statement that writes, so it is where
-// the window opens.
+// database statements only - the ask's update, the batch appending the event, one read of
+// the ask with its opening event ID (loadAsk), and COMMIT. No document render, no anchor walk,
+// no reply planning, and no write advice runs among them. Before the update, the route checks
+// that the named person signed in (allowedLogin), reads the ask unlocked, and takes the owner's
+// advisory lock, which assigns no transaction ID (store.LockOwner, through requireOpenOwner).
+// It reads the ask for the transition without a row lock (readAskForTransition), and reads
+// the person it waited on beside the issue's assignee. The ask update opens the window.
 func xidWindowAskedOf(t *testing.T, f *xidFixture) {
 	created := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issueKey+"/asks", map[string]any{
 		"question": "Who signs off on the migration section?",
@@ -323,9 +323,9 @@ func xidWindowAskedOf(t *testing.T, f *xidFixture) {
 		t.Fatalf("open the ask to hand on: status=%d body=%s", created.Code, created.Body.String())
 	}
 	ask := decodeBody[model.Ask](t, created)
-	f.measure(t, http.StatusOK, storetest.XidWindowOf(5,
-		"the ask row's own update, the batch appending ask.asked_of, the two reads that load the "+
-			"ask it answers with and the COMMIT ending them"), func(h http.Handler) *httptest.ResponseRecorder {
+	f.measure(t, http.StatusOK, storetest.XidWindowOf(4,
+		"the ask row's update, the batch appending ask.asked_of, one read of the updated ask "+
+			"(loadAsk), and COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
 		return handAskTo(t, h, ask.ID, "bob", "alice")
 	})
 }
@@ -407,7 +407,7 @@ func xidWindowUploadReplace(t *testing.T, f *xidFixture) {
 }
 
 // An upload of the text a person approved carries his approval to the version it writes
-// (docs.CarryRestoredApproval). Everything that carry is decided on - the document's newest
+// (docs.CarryUploadedApproval). Everything that carry is decided on - the document's newest
 // review, the approved version's text, its decision blocks' rows and the open approval request -
 // is read in the route's read phase, and what it writes - the request's answer, when one is open,
 // and the review - is queued with the route's own writes, so the window is that one batch and the

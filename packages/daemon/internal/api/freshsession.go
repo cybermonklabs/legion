@@ -58,10 +58,13 @@ const (
 	// other claim the read decides: a read that could not be made says nothing of a turn, and
 	// the code says one is running (claimUnsettled). A claim stored working that a suspension
 	// is held over takes this code as well: it is stored working, as a claim in a turn is, and
-	// what differs is the sentence (refuseHeldSuspension). The claim stored working that read
-	// finds no process behind takes it at neither door: the fresh session starts such a claim
-	// again, and the compaction names that door in the code of a claim with no session to
-	// compact (freshSession, claimNotRunning, refuseState).
+	// what differs is the sentence (refuseHeldSuspension). So does one that read finds running
+	// and that is no longer working after it, as when the read gave it back from a compaction a
+	// false death dropped: the read found the process running, which is the case the contract
+	// gives this code to, and what differs is the sentence (refuseNoLongerWorking).
+	// The claim stored working that read finds no process behind takes it at neither door: the
+	// fresh session starts such a claim again, and the compaction names that door in the code of
+	// a claim with no session to compact (freshSession, claimNotRunning, refuseState).
 	claimInATurn = "CLAIM_IN_A_TURN"
 	// claimUnsettled: a claim between states has no settled agent for either recovery to act on
 	// — one queued, one with a launch in flight, and one stored working under a launch the wake
@@ -205,7 +208,7 @@ func outcomeOf(started bool) freshOutcome {
 // A phase worker is started through its issue's phase whichever of those two started it, since
 // that is what hands the relaunched role the phase's task (restartWorkedPhase). The new session
 // also puts the claim's run of provider-error turns back to zero
-// (supervise.Machine.forgetSession), so a second notice can come for the same claim.
+// (supervise.forgetStored), so a second notice can come for the same claim.
 //
 // The forget goes before the start, and for a phase worker that means before intake.ApplyFact,
 // because the start the fact queues is an outbox row a lane runs once the fact commits:
@@ -324,11 +327,7 @@ func outcomeOf(started bool) freshOutcome {
 // keeper alone is told when it must (supervise's askedRetry refuses the controller's retry
 // for the same reason), and the controller's own door cannot name it at all, since that door
 // names a claim by an issue and a role of it, or by the token of an agent of that issue, and the
-// controller's claim belongs to no issue (agentDoor). A controller held for OpenAI's
-// cyber-policy refusal is the exception, by the one rule the keeper and the machine read too
-// (supervise.Claim.KeeperRetries): its keeper retries it no more, so the operator's `legion
-// claims retry`, with or without --fresh-session, is how it comes back, in a new session either
-// way (supervise's freshSession), and the machine admits that retry (askedRetry).
+// controller's claim belongs to no issue (agentDoor, claimFreshSession).
 //
 // A claim stored working is in a turn, under a launch the wake pacing parks, being compacted,
 // or over no process at all, and one order tells them apart at both doors
@@ -350,7 +349,7 @@ func outcomeOf(started bool) freshOutcome {
 func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	by supervise.SuspendSource) (status int, notRestarted string, effect freshOutcome, ok bool) {
 	c := m.Claim()
-	if c.KeeperRetries() {
+	if c.Role == claim.RoleController {
 		// The keeper's resume is the rule's, which an operator's suspension holds against (the
 		// daemon's controllerKeeper, supervise.Claim.RuleHolds), so the sentence names the
 		// suspension that keeper does lift: the daemon's own. It is the one place the keeper is
@@ -402,6 +401,15 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 			return 0, "", freshStarted, false
 		}
 		stopped, outcome = true, itsSuspensionTakenOver
+	case heldForItsFailedLaunches(c, view):
+		// A launch held for its claim's failed launches waits launching with no process, and
+		// nothing but a retry a person or the controller asks launches it before its hour ends
+		// (supervise's waitOutLaunchFailures). Its fresh session is that
+		// retry in a new session: there is no agent to stop, and the machine refuses a forget of
+		// a launching claim, so the retry's own ask leaves the session behind, as the retry of a
+		// failed claim in a new session does (RequestAskedRetry.FreshSession, supervise's revive),
+		// and starts the hour of its failed launches over. Every other launching claim is
+		// unsettled, as below.
 	case startsAgain(c.State):
 	default:
 		s.writeFailure(w, r, http.StatusConflict, claimUnsettled, fmt.Sprintf(
@@ -415,7 +423,7 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 	// the retry as well (RequestAskedRetry.FreshSession, intake.RestartPhase.FreshSession), so
 	// the start the workflow raises spawns rather than resumes whatever the claim still records.
 	forgot := ""
-	if session := m.Claim().Session; session != "" {
+	if session := m.Claim().Session; session != "" && !heldForItsFailedLaunches(c, view) {
 		switch err := s.forgetRecordedSession(r, m, token, session, by); {
 		case holdRefusal(err):
 			// A suspension above the caller took the agent over since the read at the request,
@@ -484,17 +492,16 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 	// release suspended, comes back in a new session with nothing to do. A claim that still
 	// owes a task keeps it — the resume sends that one. An architect's phase is restarted only
 	// where it is its issue's owner at a place of its own (ownersOwnPlace: a step it does, its
-	// acceptance among them, or its retro). That restart starts no run. It tells the architect its
-	// step again in one more owner-step, where none of the step's open run is still queued. The
-	// daemon's own delivery of a relaunch's record is no task it owes (supervise.HoldsTask), so a
-	// claim holding that alone is read as owing nothing, and the phase's task takes its place
-	// (supervise's queue). Nor is a task of news of the approved design alone (supervise.HoldsWork):
-	// the phase's task is restarted beside it, and waits behind it until a turn has taken it. Nor is
-	// the task of a production check look whose look no longer holds (owesTask): a tester or
-	// implementer whose issue runs again can come back holding only that task, which its send drops,
-	// so its phase is restarted as for a claim holding nothing. A phase's task that waits for the
-	// issue's admission slot is named, since the claim runs and the work does not reach it until then
-	// (slotWait.runs).
+	// acceptance among them, or its retro); that restart starts no run and tells the architect its
+	// step again. The daemon's own delivery of a relaunch's record is no task it
+	// owes (supervise.HoldsTask), so a claim holding that alone is read as owing nothing, and
+	// the phase's task takes its place (supervise's queue). Nor is a task of news of the approved
+	// design alone (supervise.HoldsWork): the phase's task is restarted beside it, and waits behind
+	// it until a turn has taken it. Nor is the task of a production check look whose look no longer
+	// holds (owesTask): a tester or implementer whose issue runs again can come back holding only
+	// that task, which its send drops, so its phase is restarted as for a claim holding nothing.
+	// A phase's task that waits for the issue's admission slot is named, since the claim runs and
+	// the work does not reach it until then (slotWait.runs).
 	status = http.StatusOK
 	if underWay {
 		status = http.StatusAccepted
@@ -521,6 +528,14 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 	}
 	s.log.Info("api: a fresh session was started for a claim that was suspended", "claim", token, "underWay", underWay)
 	return status, notRestarted, freshStarted, true
+}
+
+// heldForItsFailedLaunches is whether c, as view publishes it, is a launch its machine holds for
+// its failed launches over no process (supervise.WakeLaunchHeld): the one
+// launching claim a fresh session reaches (freshSession).
+func heldForItsFailedLaunches(c supervise.Claim, view supervise.ClaimView) bool {
+	return c.State == supervise.StateLaunching && c.Locator == nil &&
+		view.WakeWaiting != nil && view.WakeWaiting.Kind == supervise.WakeLaunchHeld
 }
 
 // owesTask says whether c's pending task is one c owes, which the fresh session's resume sends and
@@ -594,7 +609,10 @@ func (s *server) refuseInATurn(w http.ResponseWriter, r *http.Request, token cla
 //   - a runtime that would not say is no statement about the process, so neither door acts
 //     and nothing of the claim changes (refuseUnreadableProcess);
 //   - a process that is running is a claim in a turn, in the words every claim stored working
-//     took before this read existed (refuseInATurn);
+//     took before this read existed (refuseInATurn). Where the claim, read after that read, is
+//     no longer working — most often because the read gave it back from the compaction a false
+//     death dropped (supervise.Machine.ReadProcess) — the answer says only that, and the state
+//     the claim is in now (refuseNoLongerWorking);
 //   - a claim whose process a launch the wake pacing parks now replaces was not read, and is
 //     answered as the park is above (supervise.ProcessReplacedByLaunch, refuseParkedRelaunch).
 //     Such a park can be raised between the view this was handed and the machine's lock — the
@@ -634,7 +652,11 @@ func (s *server) refuseWorkingClaim(w http.ResponseWriter, r *http.Request, m *s
 	case supervise.ProcessUnanswered:
 		s.refuseUnreadableProcess(w, r, token, op)
 	case supervise.ProcessRuns:
-		s.refuseInATurn(w, r, token, op)
+		if state := m.View().State; state != supervise.StateWorking {
+			s.refuseNoLongerWorking(w, r, token, op, state)
+		} else {
+			s.refuseInATurn(w, r, token, op)
+		}
 	case supervise.ProcessReplacedByLaunch:
 		s.refuseParkedRelaunch(w, r, token, op)
 	case supervise.ProcessNotRecorded:
@@ -706,6 +728,29 @@ func (s *server) refuseMovedClaim(w http.ResponseWriter, r *http.Request, token 
 	s.writeFailure(w, r, http.StatusConflict, claimUnsettled, fmt.Sprintf(
 		"%s moved while the request was made, and nothing of it changed. %s. %s",
 		token, op.reaches, askAgainLater))
+}
+
+// refuseNoLongerWorking is the refusal of a claim stored working whose process the read at the
+// request found running and which, read after that read, is no longer working
+// (refuseWorkingClaim), which both recoveries give. Most often the read itself moved it: the
+// claim was working for a compaction a gone verdict had dropped with its process, and the read
+// is the running verdict that gives the claim back from it (supervise.Machine.ReadProcess). A
+// held suspension that give-back runs, or another decision of the claim between the read and the
+// view, can move it too, and the door cannot tell those apart, so the sentence names no cause:
+// it says what the door knows — the read found the process running, and the claim is state now.
+//
+// It is not refuseMovedClaim, whose "nothing of it changed" this request's own read can make
+// false. It keeps refuseInATurn's code, which the contract gives a claim stored working whose
+// process the read at the request finds running (packages/contracts/src/legion-claim-recovery.ts):
+// the read found the process running, and only the sentence differs because refuseInATurn's says
+// the claim is stored working, which it is no longer — the give-back may have sent its task, held
+// that send (supervise's sendPending), run a held suspension, or started a stale-plugin relaunch
+// (supervise's afterTurn), or another decision may have moved it. This request does not chase the
+// claim into its new state: the caller reads the state and asks again (askAgainLater).
+func (s *server) refuseNoLongerWorking(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction, state supervise.ClaimState) {
+	s.writeFailure(w, r, http.StatusConflict, claimInATurn, fmt.Sprintf(
+		"%s is no longer stored working: this request's read found its process running, and the claim is %s now. %s. %s",
+		token, state, op.reaches, askAgainLater))
 }
 
 // refuseHeldSuspension is the refusal of a claim a suspension is held over (supervise's
@@ -864,9 +909,10 @@ func storedWorking(state supervise.ClaimState) bool {
 // of the claim changed (refuseMovedClaim), and not read a third time: a request that chased
 // the claim would have no end it could promise. An agent whose claim is no longer stored working
 // when the view is taken again — its turn ended and left it idle, or another request suspended
-// it — is answered the same way rather than read, since every read's answer says the claim "is
-// stored working", which it no longer is; a suspension held over the claim keeps the answer
-// every held agent takes (refuseHeldSuspension). A suspension refused by a landed suspension that
+// it — is answered the same way rather than read, since the shared read is for claims still
+// stored working (its answers assume a working claim, or report that its own running read left it
+// no longer working); a suspension held over the claim keeps the answer every held agent takes
+// (refuseHeldSuspension). A suspension refused by a landed suspension that
 // outranks the caller — the controller's, met by the operator's suspend that landed under the
 // request — is that hold's refusal (refuseHold). Every other refusal is the machine's own answer,
 // in the words operationFailure gives it. It reports false when it answered the caller. by is the

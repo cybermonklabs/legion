@@ -55,9 +55,8 @@ func eachPart(parts embed.FS, dir string, visit func(name string, body []byte) e
 }
 
 // RoleReferences are the task agents and skills the shared role prompts name, each file named
-// `roles/<file>`: the daemon hands these prompts to its workers, the headless part and
-// worker-common.md to a role of the deployment too, so a gate or an image probe resolves what they
-// name beside the plugin's own.
+// `roles/<file>`: the daemon hands these prompts to every worker, so a gate or an image probe
+// resolves what they name beside the plugin's own.
 func RoleReferences() promptrefs.Names {
 	names := promptrefs.New()
 	if err := eachPart(roleParts, "roles", func(name string, body []byte) error {
@@ -73,8 +72,9 @@ func RoleReferences() promptrefs.Names {
 // file there does not already hold them. The caller constructs it during daemon boot, and `legion
 // controller start` for the controller's prompt. The files stay across restarts, since a resumed
 // pane reads its prompt from the snapshot by path. The daemon owns these files; an operator's own
-// text is the deployment `instructions`. A file already holding the current content is left as it
-// is, so an ordinary restart changes nothing, and one an older daemon wrote is rewritten.
+// texts are the deployment `instructions`, for every agent, and `plan_guidance`, for an owner alone.
+// A file already holding the current content is left as it is, so an ordinary restart changes
+// nothing, and one an older daemon wrote is rewritten.
 func New(stateDir string) (*Composer, error) {
 	sharedDir := filepath.Join(stateDir, "prompts", "shared")
 	if err := eachPart(roleParts, "roles", func(name string, body []byte) error {
@@ -151,12 +151,6 @@ var compositions = map[claim.Role]composition{
 		shared: func(bool) []string { return []string{"mechanics/headless.md", "merger.md"} },
 		daemon: func(bool) []string { return []string{"merger.md", "worker-common.md"} },
 	},
-	// The role acceptance, the fresh agent a plan step `acceptance` with no key asks for, has no
-	// core of its own: its own part takes that core's place, before the headless mechanics.
-	claim.RoleAcceptance: {
-		shared: func(bool) []string { return []string{"core/common.md", "acceptance.md", "mechanics/headless.md"} },
-		daemon: func(bool) []string { return []string{"acceptance.md", "worker-common.md"} },
-	},
 }
 
 // architectPart is the architect's own part, of the shared parts and of this daemon's alike: the
@@ -168,16 +162,19 @@ func architectPart(isRoot bool) string {
 	return "architect.md"
 }
 
+const workerCommon = "worker-common.md"
+
 // stepComposition is the composition of one of Legion's step roles: the phase workers' common
 // core, the role's own core, the headless mechanics and the role's own shared part, then this
 // daemon's part of the role and worker-common.md.
 func stepComposition(role claim.Role) composition {
-	name := string(role)
+	name := string(role) + ".md"
+	daemonParts := []string{name, workerCommon}
 	return composition{
 		shared: func(bool) []string {
-			return []string{"core/common.md", filepath.Join("core", name+".md"), "mechanics/headless.md", name + ".md"}
+			return []string{"core/common.md", filepath.Join("core", name), "mechanics/headless.md", name}
 		},
-		daemon: func(bool) []string { return []string{name + ".md", "worker-common.md"} },
+		daemon: func(bool) []string { return daemonParts },
 	}
 }
 
@@ -188,8 +185,9 @@ func ComposedRoles() []claim.Role {
 
 // Compose returns the shared role parts followed by this daemon's parts: the role's own, then the
 // text every owner (architect-common.md, which ComposeSubOwner joins for a sub-owner too) or every
-// phase worker (worker-common.md) shares, the fresh agent of acceptance among the phase workers.
-// The runtime appends addressing and deployment instructions after these paths.
+// phase worker (worker-common.md) shares. An owner's composition is the compositions row of
+// claim.RoleArchitect, the role claim.OwnsPlan names. The runtime appends addressing, an owner's
+// plan guidance and the deployment instructions after these paths.
 func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
@@ -242,14 +240,25 @@ func (c *Composer) parts(shared, daemonParts []string) Parts {
 
 // ComposeStep is the prompt of a step of a role the deployment or the issue's plan defines: the
 // headless mechanics every phase worker is told (shared's mechanics/headless.md), then promptFile,
-// the role's own prompt (`roles.<name>.prompt_file`, or for a role of the plan the daemon's copy of
-// the plan's prompt), then this daemon's part every phase worker ends with
-// (worker-common.md, Legion's own words, the SEPARATE-POD line among them). The runtime appends
-// addressing and deployment instructions after these paths, as it does to Compose's.
+// the daemon's copy of the role's own prompt (`roles.<name>.prompt_file`, or for a role of the plan
+// the plan's prompt), then this daemon's part every phase worker ends with (worker-common.md,
+// Legion's own words, the SEPARATE-POD line among them). The runtime appends addressing and
+// deployment instructions after these paths, as it does to Compose's.
 func (c *Composer) ComposeStep(promptFile string) Parts {
-	return Parts{RolePromptPaths: []string{
-		filepath.Join(c.sharedDir, "mechanics", "headless.md"),
-		promptFile,
-		filepath.Join(c.goDir, "worker-common.md"),
-	}}
+	return c.composeStep(promptFile, []string{workerCommon})
+}
+
+// ComposeStepWithPrompt replaces the built-in step role's job text and keeps its daemon parts.
+// The role is one of the four steps that `role_prompt_files` allows.
+func (c *Composer) ComposeStepWithPrompt(role claim.Role, promptFile string) Parts {
+	return c.composeStep(promptFile, compositions[role].daemon(false))
+}
+
+func (c *Composer) composeStep(promptFile string, daemonParts []string) Parts {
+	paths := make([]string, 0, 2+len(daemonParts))
+	paths = append(paths, filepath.Join(c.sharedDir, "mechanics", "headless.md"), promptFile)
+	for _, part := range daemonParts {
+		paths = append(paths, c.Part(part))
+	}
+	return Parts{RolePromptPaths: paths}
 }

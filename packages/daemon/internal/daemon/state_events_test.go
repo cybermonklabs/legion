@@ -316,10 +316,13 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 		t.Fatalf("the state topic of project legion is %q, want notifications.legion.legion.state", topic)
 	}
 	issue := stateIssue()
+	// Each move stands the issue at its phase on the rows the daemon computes it from
+	// (seedIssueAt), whose one write of the copy queues the move's state row.
 	moveTo := func(at phase.Phase) stateWrite {
 		return func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 			issue.Phase = at
-			return records.PutIssue(ctx, tx, issue)
+			_, err := seedIssueAt(ctx, tx, records, issue, at)
+			return err
 		}
 	}
 	one := func(ids []int64) int64 {
@@ -493,7 +496,8 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 				return err
 			}
 			issue.Phase = phase.Planning
-			return records.PutIssue(ctx, tx, issue)
+			_, err := seedIssueAt(ctx, tx, records, issue, phase.Planning)
+			return err
 		})
 		rows := r.stateRows(t)
 		if len(ids) != 3 || len(rows) != 3 {
@@ -735,9 +739,10 @@ func (r *admissionStateRig) publishedBlocks(t *testing.T) []any {
 	return blocks
 }
 
-// servedBlock is the `admission` GET /legion/v1/state serves now, decoded, without its `p0Bound`:
-// the route reads the P0 bound in force beside the judgement (api.P0BoundStateTx), and no state
-// event carries it (record.AdmissionBlock).
+// servedBlock is the `admission` GET /legion/v1/state serves now, decoded, without its `p0Bound`
+// and its `slots`: the route reads the P0 bound in force beside the judgement
+// (api.P0BoundStateTx), and the slots reading is the full state's alone, for `legion state`, so no
+// state event carries either (record.AdmissionBlock).
 func (r *admissionStateRig) servedBlock(t *testing.T) any {
 	t.Helper()
 	body := r.getState(t)
@@ -752,7 +757,11 @@ func (r *admissionStateRig) servedBlock(t *testing.T) any {
 	if _, served := admission["p0Bound"]; !served {
 		t.Fatalf("the state's admission %s carries no p0Bound, so leaving it out proves nothing", state["admission"])
 	}
+	if _, served := admission["slots"]; !served {
+		t.Fatalf("the state's admission %s carries no slots, so leaving them out proves nothing", state["admission"])
+	}
 	delete(admission, "p0Bound")
+	delete(admission, "slots")
 	block, err := json.Marshal(admission)
 	if err != nil {
 		t.Fatalf("encode the state's admission: %v", err)

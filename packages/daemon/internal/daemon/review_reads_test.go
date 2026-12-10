@@ -133,13 +133,19 @@ func reviewReadRuntime(pool *store.Pool, api string) *workflowRuntime {
 // session on, and the claim each of the reviewer's completions carries.
 const captureReviewClaim claim.Token = "legion-capture-capture-1-reviewer"
 
+// captureClaim is CAPTURE-1's claim of role by captureReviewClaim's rule: the claim the seeded run of
+// the role's step and each later start of it name, so the claim each completion of that step carries.
+func captureClaim(t *testing.T, role claim.Role) claim.Token {
+	t.Helper()
+	return projectTokens(t, "capture")("CAPTURE-1", role)
+}
+
 // seedReviewerSession records the reviewer claim of project's issue with session, under the
 // reviewer role's own token (claim.NewToken of the project's token), the claim the daemon starts
 // the reviewer under where the reviewer's row runs no step of a plan, as each row here does
 // (workflow's reviewersClaim), as a registration records it: the session and its transcript. A
-// claim already recorded
-// takes the session given, as a registration writes it on the claim the outbox made with none; an
-// empty session is that claim before any registration.
+// claim already recorded takes the session given, as a registration writes it on the claim the
+// outbox made with none; an empty session is that claim before any registration.
 func seedReviewerSession(t *testing.T, pool *store.Pool, project, issue, session string) {
 	t.Helper()
 	projectToken, err := claim.ProjectToken(project)
@@ -172,13 +178,13 @@ func completedReviewer(handoff string) record.PhaseRow {
 }
 
 // reviewerDecision is the state of CAPTURE-1's recorded review decision, "" for none, and the
-// implementer's count of returns to implementing.
+// task's count of returns to implementing.
 func reviewerDecision(t *testing.T, pool *store.Pool) (string, int) {
 	t.Helper()
 	var state string
 	var rounds int
 	if err := pool.QueryRow(context.Background(), `select coalesce((select decision->>'state' from phases where issue = 'CAPTURE-1' and role = 'reviewer'), ''),
-		(select rounds from phases where issue = 'CAPTURE-1' and role = 'implementer')`).Scan(&state, &rounds); err != nil {
+		(select rounds from plan_tasks where issue = 'CAPTURE-1' and generation = 1 and task = 'default')`).Scan(&state, &rounds); err != nil {
 		t.Fatalf("read CAPTURE-1's review decision: %v", err)
 	}
 	return state, rounds
@@ -263,8 +269,9 @@ func holdFromReviewing(t *testing.T, pool *store.Pool) {
 		if err != nil {
 			return err
 		}
-		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Reviewing}
-		return records.PutIssue(context.Background(), tx, *issue)
+		issue.Hold = &record.Hold{From: phase.Reviewing}
+		_, err = seedIssueAt(context.Background(), tx, records, *issue, phase.Held)
+		return err
 	}); err != nil {
 		t.Fatalf("hold CAPTURE-1 from reviewing: %v", err)
 	}
@@ -359,9 +366,9 @@ func TestAReviewDecisionDeliveredTwiceActsOnce(t *testing.T) {
 				t.Fatalf("the read in implementing read no reviews")
 			}
 
-			apply("implementer-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2})
-			apply("tester-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2})
-			apply("reviewer-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim", Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2})
+			apply("implementer-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: captureClaim(t, claim.RoleImplementer), Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2})
+			apply("tester-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: captureClaim(t, claim.RoleTester), Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2})
+			apply("reviewer-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: captureReviewClaim, Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2})
 			expect("round 2's completion", phase.Reviewing, "", 1)
 			apply("delivery-11-in-round-2", webhook)
 			readCapture(t, w)
@@ -398,7 +405,7 @@ func TestADecidingReviewOutsideARoundDecidesNoLaterRound(t *testing.T) {
 		t.Run(string(tc.from)+" "+tc.state, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			ctx := context.Background()
-			seedCapture(t, pool, tc.from, tc.status, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim"})
+			seedCapture(t, pool, tc.from, tc.status, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: captureReviewClaim})
 			captureHeadAt(t, pool, captureHead)
 			var reads atomic.Int64
 			w := reviewReadRuntime(pool, reviewsStandIn(t, func() string {
@@ -422,10 +429,10 @@ func TestADecidingReviewOutsideARoundDecidesNoLaterRound(t *testing.T) {
 			readCapture(t, w)
 			expect("the read in "+string(tc.from), tc.from)
 			if tc.from == phase.Implementing {
-				apply("implementer", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "fixed", Commit: "round-1", HandoffRecord: "implement-1", HandoffVersion: 1})
+				apply("implementer", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: captureClaim(t, claim.RoleImplementer), Summary: "fixed", Commit: "round-1", HandoffRecord: "implement-1", HandoffVersion: 1})
 			}
-			apply("tester", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1})
-			apply("reviewer", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim", Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
+			apply("tester", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: captureClaim(t, claim.RoleTester), Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1})
+			apply("reviewer", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: captureReviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
 			readCapture(t, w)
 			expect("the reviewer's completion and the next read", phase.Reviewing)
 			stuck := noticeReasons(t, pool, "review-stuck")
@@ -478,9 +485,9 @@ func TestADecidingReviewBetweenRoundsDecidesNoLaterRound(t *testing.T) {
 			listed = append(listed, legionReview(21, state, captureHead, "2026-10-08T22:40:00Z", captureHead))
 			readCapture(t, w)
 			expect("the read in implementing", phase.Implementing, "changes_requested", 1)
-			apply("implementer-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2})
-			apply("tester-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2})
-			apply("reviewer-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim", Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2})
+			apply("implementer-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: captureClaim(t, claim.RoleImplementer), Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2})
+			apply("tester-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: captureClaim(t, claim.RoleTester), Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2})
+			apply("reviewer-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: captureReviewClaim, Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2})
 			readCapture(t, w)
 			expect("round 2's completion and the next read", phase.Reviewing, "", 1)
 		})
@@ -623,12 +630,12 @@ func TestTheReadSetsAsideAReviewAppReviewFromAnotherSession(t *testing.T) {
 	}
 }
 
-// In this reviewer's first round the reviewer submits the review of its first round before it
-// completes, and its row names no claim, as a row that runs no step of a plan does. The read still
+// In the reviewer's first round its row names no claim: the reviewer submits the review of its
+// first round before it completes, and only a completion writes a row's claim. The read still
 // tells the reviewer's own review from another review-App session's by the session the claims
-// record holds for the claim of the worker on the reviewer's step, here the reviewer role's own
-// token (workflow.Engine.ReviewerSession), so the controller's approval it lists is set aside and
-// kept as refused, and the round stays undecided, as in a later round.
+// record holds for the claim the daemon starts the reviewer under (workflow.Engine.ReviewerSession),
+// so the controller's approval it lists is set aside and kept as refused, and the round stays
+// undecided, as in a later round.
 func TestTheReadSetsAsideAnotherSessionsReviewInTheReviewersFirstRound(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -871,8 +878,8 @@ func TestARateLimitOnTheReviewsReadEndsTheRead(t *testing.T) {
 	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		if err := records.PutIssue(context.Background(), tx, record.Issue{Key: "CAPTURE-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-2", Project: "CAPTURE", Title: "second",
-			Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V"}); err != nil {
+		if _, err := seedIssueAt(context.Background(), tx, records, record.Issue{Key: "CAPTURE-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-2", Project: "CAPTURE", Title: "second",
+			Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V"}, phase.Reviewing); err != nil {
 			return err
 		}
 		return records.PutPullRequest(context.Background(), tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-2",

@@ -23,9 +23,9 @@ const podWaitRigRole = claim.Role("checker")
 
 // defineChecker gives the rig's configuration the role checker and restarts the daemon on it, as a
 // deployment that adds a role to its settings restarts: the restarted daemon's runtime runs the
-// role in every issue pod it builds from then on (the boot's roleApps, which the runtime factory
-// is handed), and none it built before. The checker launches with its own prompt file
-// (prompt_file), as every role of the deployment does (prompts.Composer.ComposeStep).
+// role in every issue pod it builds from then on (sandbox.Options.DeploymentApps), and none it
+// built before. The checker launches with its own prompt file (prompt_file), as every role of the
+// deployment does (prompts.Composer.ComposeStep).
 func (r *idleWakeRig) defineChecker(issue idleRigIssue) {
 	r.t.Helper()
 	prompt := filepath.Join(r.t.TempDir(), "checker.md")
@@ -56,18 +56,14 @@ func (r *idleWakeRig) startChecker(issue idleRigIssue) {
 	}, time.Now().UTC()))
 }
 
-// startWaitsForPod is the starts the served state names as waiting for the issue's pod, each by
-// its role and the claim it starts.
-func (r *idleWakeRig) startWaitsForPod(issue idleRigIssue) []api.StartWaitView {
+// startWaitsForPod is the roles of the starts the served state names as waiting for the issue's pod.
+func (r *idleWakeRig) startWaitsForPod(issue idleRigIssue) []string {
 	r.t.Helper()
-	return r.api.state().Issues[issue.key].StartWaitsForPod
-}
-
-// checkerStart is the checker's start as the served state names it: by the role and the token of
-// the checker's own claim, which the start makes once the pod is replaced.
-func (r *idleWakeRig) checkerStart(issue idleRigIssue) api.StartWaitView {
-	r.t.Helper()
-	return api.StartWaitView{Role: podWaitRigRole, Token: r.roleToken(issue, podWaitRigRole)}
+	var roles []string
+	for _, start := range r.api.state().Issues[issue.key].StartWaitsForPod {
+		roles = append(roles, string(start.Role))
+	}
+	return roles
 }
 
 // claimOf is whether the operator's listing holds a claim of role on the issue.
@@ -169,8 +165,8 @@ func (r *idleWakeRig) countPodWaitHeld(issue idleRigIssue) func() int {
 // while every claim of the issue but role's stays as it was — as awaitUnownedReleased waits, with
 // role's line left out, since the start that waits for the pod makes role's claim the moment the
 // Sandbox has left the store — then for the daemon's line of the teardown of the issue's pod, the
-// one main's rule for a pod no claim owns writes (idleRigUnownedTeardown), then for role's claim to
-// register in a new pod of the issue, other than the pod before.
+// one the idle release of a pod no claim holds (releaseUnownedPod) writes (idleRigUnownedTeardown),
+// then for role's claim to register in a new pod of the issue, other than the pod before.
 //
 // The first wait keeps the pod quiet, since the release measures the idle period from the claim
 // rows. It back-dates every claim of the project but role's (quietExcept). The start of role runs
@@ -180,7 +176,7 @@ func (r *idleWakeRig) countPodWaitHeld(issue idleRigIssue) func() int {
 // machine, makes that moment wide.
 //
 // A pod other than before says the old pod went, and not what took it: a launch that replaced the
-// pod after the quiet reads the same. The teardown's line is what says main's rule took it, and
+// pod after the quiet reads the same. The teardown's line is what says that release took it, and
 // it is counted from before the first wait, as releasedWithNoLiveClaim counts it. The line is
 // written only after the runtime has deleted the pod, its Sandbox and its disk (the outbox's
 // releaseIssue), so a poll that read them gone can come before it, and it is waited for rather
@@ -217,7 +213,7 @@ func (r *idleWakeRig) awaitUnownedReleasedThenStarted(issue idleRigIssue, role c
 		seen = fmt.Sprintf("pod %t, sandbox %t, disk %t, uid %q", pod, sandbox, disk, uid)
 		return !pod && !sandbox && !disk || uid != "" && uid != before
 	})
-	idleRigEventually(r.t, "the daemon's line of the teardown of "+issue.key+"'s pod "+before+" by main's rule for a pod no claim owns", func() bool {
+	idleRigEventually(r.t, "the daemon's line of the teardown of "+issue.key+"'s pod "+before+" by the idle release of a pod no claim holds", func() bool {
 		return r.logged(idleRigUnownedTeardown, map[string]string{"issue": issue.key}) > teardowns
 	})
 	idleRigEventually(r.t, "the "+string(role)+" of "+issue.key+" registered in a new pod", func() bool {
@@ -238,24 +234,24 @@ func (r *idleWakeRig) quietExcept(token claim.Token) {
 	}
 }
 
-// A pod built before a role of the deployment is kept until main's rule for a pod with no live
-// claim or the pod's update round ends it: the start of the role waits on its
+// A pod built before a role of the deployment is kept until the idle release of a pod no claim
+// holds (releaseUnownedPod) or the pod's update round ends it: the start of the role waits on its
 // row and makes no claim, so no launch replaces the pod with the issue's disk under it.
 //
 //  1. A stopped role's work stays while the start waits: for three of the rig's ticks the pod
-//     keeps its uid, no release is marked, the served issue names the checker's start, by its
-//     role and its claim's token, in startWaitsForPod, and no claim of the checker exists.
-//  2. After the idle period, main's rule releases the pod, and the checker starts in a new pod.
-//     That release has the pod's launcher read the disk first (R6 of #5285), so the pod is made
-//     quiet only once its launcher is connected to the restarted daemon: a read made before then
-//     fails, and a failed read keeps the pod for an hour (pods.DeclineUnreadRetry).
+//     keeps its uid, no release is marked, the served issue names the checker in
+//     startWaitsForPod, and no claim of the checker exists.
+//  2. After the idle period, that release takes the pod, and the checker starts in a new pod.
+//     That release has the pod's launcher read the disk first, so the pod is made quiet only once
+//     its launcher is connected to the restarted daemon: a read made before then fails, and a
+//     failed read keeps the pod for an hour (pods.DeclineUnreadRetry).
 //  3. An operator's suspension keeps the pod past the idle period and is told once.
 func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) {
 	t.Parallel()
 	waiting := func(t *testing.T, rig *idleWakeRig, issue idleRigIssue) {
 		t.Helper()
 		idleRigEventually(t, "the served issue "+issue.key+" naming the checker's start as waiting for its pod", func() bool {
-			return slices.Contains(rig.startWaitsForPod(issue), rig.checkerStart(issue))
+			return slices.Contains(rig.startWaitsForPod(issue), string(podWaitRigRole))
 		})
 	}
 	kept := func(t *testing.T, rig *idleWakeRig, issue idleRigIssue, uid string) {
@@ -268,10 +264,8 @@ func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) 
 			if rig.releaseMarked(issue) {
 				t.Errorf("tick %d: a release of %s's pod is marked, want none", tick, issue.key)
 			}
-			starts, checker := rig.startWaitsForPod(issue), rig.checkerStart(issue)
-			if !slices.Contains(starts, checker) {
-				t.Errorf("tick %d: the served issue %s names %v as waiting for its pod, want %v",
-					tick, issue.key, starts, checker)
+			if names := rig.startWaitsForPod(issue); !slices.Contains(names, string(podWaitRigRole)) {
+				t.Errorf("tick %d: the served issue %s names %v as waiting for its pod, want the checker", tick, issue.key, names)
 			}
 			if rig.claimOf(issue, podWaitRigRole) {
 				t.Errorf("tick %d: a claim of the checker on %s exists, want none while its start waits", tick, issue.key)

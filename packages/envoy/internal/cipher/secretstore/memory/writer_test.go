@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// openWriter writes an empty memory secrets file of t's own and opens the memory store's writer
-// over it with opts, as the CLI opens it from the broker's settings.
 func openWriter(t *testing.T, opts memory.Options) (*memory.Writer, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "memory-secrets.json")
@@ -32,9 +30,6 @@ func openWriter(t *testing.T, opts memory.Options) (*memory.Writer, string) {
 	return w.(*memory.Writer), path
 }
 
-// TestTheAppliedHookRunsOnceEachWriteChangedTheFile: a writer opened under Options.Applied runs it
-// once for each write that changed the file, naming its kind, with the file already holding the
-// write; a write the store refuses runs it not at all.
 func TestTheAppliedHookRunsOnceEachWriteChangedTheFile(t *testing.T) {
 	t.Parallel()
 	var applied []string
@@ -81,8 +76,6 @@ func TestTheAppliedHookRunsOnceEachWriteChangedTheFile(t *testing.T) {
 	}
 }
 
-// TestAWriteNeverExposesAPartialFile: a reader of the file beside 50 writes sees only whole files:
-// every read parses, and holds every secret written before it began.
 func TestAWriteNeverExposesAPartialFile(t *testing.T) {
 	w, path := openWriter(t, memory.Options{})
 	ctx := context.Background()
@@ -150,9 +143,6 @@ func TestAWriteNeverExposesAPartialFile(t *testing.T) {
 	}
 }
 
-// TestAHungCallAnswersItsContextsEndAndWritesNothing: a call HangNext names answers nothing until
-// its context ends, then the context's error, and the file holds no write of it; the call after it
-// runs as any other.
 func TestAHungCallAnswersItsContextsEndAndWritesNothing(t *testing.T) {
 	w, _ := openWriter(t, memory.Options{})
 	id := prefix + "deel-api-key"

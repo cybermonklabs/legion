@@ -2,44 +2,115 @@ package record
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// raise counts one start of place on issue, run by agent at at, through RaiseStepStarts, and
-// answers the count that start took.
-func raise(t *testing.T, tx pgx.Tx, issue string, place StepPlace, agent string, at time.Time) int64 {
-	t.Helper()
-	var starts int64
-	if _, err := NewStore().RaiseStepStarts(t.Context(), tx, issue, place, func(count int64) StepRecord {
-		starts = count
-		return StepRecord{ID: fmt.Sprint(count), Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: agent, StartedAt: &at}
-	}); err != nil {
-		t.Fatalf("RaiseStepStarts of %s %+v: %v", issue, place, err)
-	}
-	return starts
+// runStart is the start of a run of place by agent at at, raising no entry, whose record names
+// the run's count of starts as its id.
+func runStart(place StepPlace, agent claim.Token, at time.Time) RunStart {
+	return RunStart{Claim: agent, StartedAt: at, Record: func(ref StepRef) StepRecord {
+		return StepRecord{ID: fmt.Sprint(ref.Starts()), Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), Generation: ref.Generation(), StartedAt: &at}
+	}}
 }
 
-// A start keeps, beside its count, its record's write as the start named it: every identity field
-// and the moment, which is all a start writes (workflow's startStep). It is what the roll forward
-// of a rollback writes that record's end under where an earlier release ended the run (store
-// migration 20261117064152).
+// start begins one run of place on issue, run by agent at at, through StartRun, and answers the
+// run.
+func start(t *testing.T, tx pgx.Tx, issue string, place StepPlace, agent claim.Token, at time.Time) Run {
+	t.Helper()
+	run, err := NewStore().StartRun(t.Context(), tx, runTask(t, tx, issue, 1, place.Task), TaskPlace{Kind: place.Kind, Position: place.Place}, runStart(place, agent, at))
+	if err != nil {
+		t.Fatalf("StartRun of %s %+v: %v", issue, place, err)
+	}
+	return run
+}
+
+// runTask supplies a stored identity for run fixtures that need no steps in their plan.
+func runTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) TaskID {
+	t.Helper()
+	if row, ok := readPlan(t, tx, issue, generation).TaskOf(task); ok {
+		return row.ID
+	}
+	_, err := tx.Exec(t.Context(), `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ($1, $2, 0, 'default', '', '', now()) on conflict do nothing`, issue, int64(generation))
+	must(t, err)
+	_, err = tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+		values ($1, $2, $3, (select max(version) from issue_plans where issue = $1 and generation = $2), $3, 'waiting')`,
+		issue, int64(generation), task)
+	must(t, err)
+	return taskOf(t, tx, issue, generation, task).ID
+}
+
+// end ends the open run ref names through EndRun, and fails unless it was open.
+func end(t *testing.T, tx pgx.Tx, ref StepRef) Run {
+	t.Helper()
+	run, ended, err := NewStore().EndRun(t.Context(), tx, ref)
+	if err != nil || !ended {
+		t.Fatalf("EndRun of %+v = %t, %v; want it ended now", ref, ended, err)
+	}
+	return run
+}
+
+// runsOf is each row of step_starts of issue, `<kind> <place> <starts> <run>`, in the order of
+// task, kind, place and count.
+func runsOf(t *testing.T, tx pgx.Tx, issue string) []string {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), `select kind || ' ' || place || ' ' || starts || ' ' || run from step_starts where issue = $1
+		order by task, kind, place, starts`, issue)
+	if err != nil {
+		t.Fatalf("read the runs of %s: %v", issue, err)
+	}
+	runs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the runs of %s: %v", issue, err)
+	}
+	return runs
+}
+
+// A start keeps, on its run, its record's write as the start named it: every identity field and
+// the moment, which is all a start writes (workflow's startStep). It is what the end of a run no
+// step of its walk holds writes again (workflow's endOffWalk), and what the roll forward of a
+// rollback writes that record's end under where an earlier release ended the run (store migration
+// 20261117064152). The run answers its key, its claim, its moment and its entry.
 func TestAStartKeepsTheIdentityOfItsRecord(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
 	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
+	const tester claim.Token = "legion-legion-legion-1-tester"
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	entry := RunEntry{Entry: 4, Task: "the text sent", Given: "the task composed", From: "implementing", MovedBack: true}
 	inTx(t, st, func(tx pgx.Tx) {
-		write, err := store.RaiseStepStarts(t.Context(), tx, "LEGION-1", testing3, func(starts int64) StepRecord {
-			return StepRecord{ID: fmt.Sprintf("run %d", starts), Task: "default", Step: 3, Kind: "step", Role: "tester", Type: "testing",
-				Agent: "legion-legion-legion-1-tester", Generation: 2, StartedAt: &at}
-		})
+		var write StepRecord
+		run, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 2, "default"), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, RunStart{Claim: tester, StartedAt: at, Entry: entry,
+			Record: func(ref StepRef) StepRecord {
+				write = StepRecord{ID: fmt.Sprintf("run %d", ref.Starts()), Task: "default", Step: 3, Kind: "step", Role: "tester", Type: "testing",
+					Agent: string(tester), Generation: ref.Generation(), StartedAt: &at}
+				return write
+			}})
 		if err != nil || write.ID != "run 1" {
-			t.Fatalf("RaiseStepStarts = %+v, %v; want the write run built for the count 1", write, err)
+			t.Fatalf("StartRun = %+v, %v; want the write Record built for the count 1", run, err)
+		}
+		if !reflect.DeepEqual(run.Kept, write) {
+			t.Fatalf("the kept record = %+v, want the start's write: %+v", run.Kept, write)
+		}
+		ref := run.Ref
+		if ref.Issue() != "LEGION-1" || ref.Generation() != 2 || ref.Task().String() != "default" || ref.Kind() != "step" || ref.Position() != 3 ||
+			ref.Starts() != 1 || ref.Place() != testing3 || ref.Notice() != (NoticeStep{Task: "default", Kind: "step", Place: 3, Starts: 1}) {
+			t.Fatalf("the run's ref = %+v, want LEGION-1's first run of %+v at generation 2", ref, testing3)
+		}
+		if run.Claim != tester || !run.StartedAt.Equal(at) || run.Mark != RunOpen || run.Entry != entry || run.StartTotals != nil ||
+			run.OwnerTold != (OwnerTold{}) || !run.NoticeEndedAt.IsZero() {
+			t.Fatalf("the run = %+v, want the tester's open run of %s with its entry %+v and nothing kept since", run, at, entry)
 		}
 		var kept []byte
 		if err := tx.QueryRow(t.Context(), `select record from step_starts where issue = 'LEGION-1'`).Scan(&kept); err != nil {
@@ -50,39 +121,35 @@ func TestAStartKeepsTheIdentityOfItsRecord(t *testing.T) {
 			t.Fatalf("decode the kept record %s: %v", kept, err)
 		}
 		if !reflect.DeepEqual(got, write) {
-			t.Fatalf("the kept record = %+v, want the start's write: %+v", got, write)
+			t.Fatalf("the stored record = %+v, want the start's write: %+v", got, write)
 		}
 	})
 }
 
-// The count of starts of one step is what carries a step record's id from its start to its end
-// (workflow's StepID): the start raises it and the end reads it unchanged, in a transaction of its
-// own, possibly after a restart. So the count is a row of the store, raised by one per start of
-// that one place, apart from every other place and every other issue, and it keeps the agent and
-// the moment the latest start wrote, which the end writes again.
-func TestTheCountOfStartsOfAStepRisesByOneAndTheEndReadsItUnchanged(t *testing.T) {
+// Each start of a place is a run of its own: the first is the count 1 and the second the count 2,
+// two rows, the first ended before the second opens, and a start of another place, of another kind
+// (a retro and a merge, both at the place 0), of another task and of another issue each count
+// apart. The count rises across generations: a start at a later generation goes on from the
+// place's highest count, so each run of a place keeps an id of its own (workflow's StepID).
+func TestEachStartOfAPlaceIsARunAtTheNextCount(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
-	const tester, implementer, merger = "legion-legion-legion-1-tester", "legion-legion-legion-1-implementer", "legion-legion-legion-1-merger"
+	const tester, implementer, merger claim.Token = "legion-legion-legion-1-tester", "legion-legion-legion-1-implementer", "legion-legion-legion-1-merger"
 	testing3, merge := StepPlace{Task: "default", Kind: "step", Place: 3}, StepPlace{Task: "default", Kind: "merge", Place: 0}
 	first := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
-	later, latest := first.Add(time.Hour), first.Add(2*time.Hour)
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := store.StepStarts(t.Context(), tx, "LEGION-1", testing3)
-		if err != nil || got != (StepStart{}) {
-			t.Fatalf("StepStarts before any start = %+v, %v; want the zero count, no agent and no moment", got, err)
+		one := start(t, tx, "LEGION-1", testing3, tester, first)
+		if one.Ref.Starts() != 1 {
+			t.Fatalf("the first start's run = %+v; want the count 1", one.Ref)
 		}
-		for want := int64(1); want <= 2; want++ {
-			if starts := raise(t, tx, "LEGION-1", testing3, tester, first); starts != want {
-				t.Fatalf("RaiseStepStarts = %d; want %d", starts, want)
-			}
+		end(t, tx, one.Ref)
+		if two := start(t, tx, "LEGION-1", testing3, tester, first.Add(time.Hour)); two.Ref.Starts() != 2 {
+			t.Fatalf("the second start's run = %+v; want the count 2", two.Ref)
 		}
-		// A start of another place, of another kind (a retro and a merge, both at the place 0), of
-		// another task and of another issue each count apart.
 		for _, other := range []struct {
 			issue string
 			place StepPlace
-			agent string
+			agent claim.Token
 		}{
 			{"LEGION-1", StepPlace{Task: "default", Kind: "step", Place: 2}, implementer},
 			{"LEGION-1", StepPlace{Task: "default", Kind: "retro", Place: 0}, implementer},
@@ -90,117 +157,551 @@ func TestTheCountOfStartsOfAStepRisesByOneAndTheEndReadsItUnchanged(t *testing.T
 			{"LEGION-1", StepPlace{Task: "a", Kind: "step", Place: 3}, tester},
 			{"LEGION-2", testing3, "legion-legion-legion-2-tester"},
 		} {
-			if starts := raise(t, tx, other.issue, other.place, other.agent, first); starts != 1 {
-				t.Fatalf("RaiseStepStarts of %s %+v = %d; want its own first start", other.issue, other.place, starts)
+			if run := start(t, tx, other.issue, other.place, other.agent, first); run.Ref.Starts() != 1 {
+				t.Fatalf("StartRun of %s %+v = %+v; want its own first run", other.issue, other.place, run.Ref)
 			}
 		}
-		raise(t, tx, "LEGION-1", testing3, tester, later)
-		// The merge GitHub already made starts no merger (workflow's startAgent), so the next start
-		// of the merge names no agent, and the count keeps the agent and the moment of that latest
-		// start.
-		raise(t, tx, "LEGION-1", merge, "", later)
+		if got, want := runsOf(t, tx, "LEGION-1"), []string{"step 3 1 open", "merge 0 1 open", "retro 0 1 open", "step 2 1 open",
+			"step 3 1 ended", "step 3 2 open"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the runs of LEGION-1 = %q, want each start a run of its own: %q", got, want)
+		}
+		later := runStart(testing3, tester, first.Add(2*time.Hour))
+		latest, ran, err := store.LatestRun(t.Context(), tx, "LEGION-1", testing3)
+		must(t, err)
+		if !ran {
+			t.Fatal("the second run is missing")
+		}
+		end(t, tx, latest.Ref)
+		run, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 2, "default"), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, later)
+		if err != nil || run.Ref.Starts() != 3 || run.Ref.Generation() != 2 {
+			t.Fatalf("a start at the next generation = %+v, %v; want the count 3 at generation 2", run.Ref, err)
+		}
 	})
+}
+
+// Every run names the claim that runs it: a start that names none is refused, and writes nothing.
+// The table's own refusal of a row of no claim is the store's (TestTheStepRunTableRefusesAnEmptyClaim).
+func TestAStartWithNoClaimIsRefused(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := store.StepStarts(t.Context(), tx, "LEGION-1", merge)
-		if err != nil || got != (StepStart{Starts: 2, Agent: "", StartedAt: later, Run: RunOpen}) {
-			t.Fatalf("StepStarts of the merge after its second start = %+v, %v; want 2 starts and the latest start's empty agent at %s, open", got, err, later)
+		_, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 1, "default"), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, runStart(testing3, "", time.Now()))
+		if err == nil || !strings.Contains(err.Error(), "names no claim") {
+			t.Fatalf("StartRun with no claim = %v, want it refused for its claim", err)
 		}
-		got, err = store.StepStarts(t.Context(), tx, "LEGION-1", testing3)
-		if err != nil || got != (StepStart{Starts: 3, Agent: tester, StartedAt: later, Run: RunOpen}) {
-			t.Fatalf("StepStarts after three starts = %+v, %v; want 3 starts and the last start's agent at %s, open", got, err, later)
+		if runs := runsOf(t, tx, "LEGION-1"); len(runs) != 0 {
+			t.Fatalf("the refused start left the runs %q, want none", runs)
 		}
-		ended, closed, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3)
-		if err != nil || !closed || ended != (StepStart{Starts: 3, Agent: tester, StartedAt: later, Run: RunEnded}) {
-			t.Fatalf("EndStepStart of the open third start = %+v, %t, %v; want that start, ended now", ended, closed, err)
+	})
+}
+
+// A place holds one open run at a time: a second start of a place whose run is still open is
+// refused, and so is a boot's open of a run there, so the count never leaves a run with no end. The
+// workflow ends the open run of a place before it starts the place again (settleStart), and the
+// next start after that end opens the next count.
+func TestASecondOpenRunOfAPlaceIsRefused(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
+	const tester claim.Token = "legion-legion-legion-1-tester"
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		first := start(t, tx, "LEGION-1", testing3, tester, at)
+		// The refused insert aborts what it runs in, so it runs in a savepoint of its own.
+		nested, err := tx.Begin(t.Context())
+		if err != nil {
+			t.Fatalf("open a savepoint: %v", err)
 		}
-		raise(t, tx, "LEGION-1", testing3, tester, latest)
-		got, err = store.StepStarts(t.Context(), tx, "LEGION-1", testing3)
-		if err != nil || got != (StepStart{Starts: 4, Agent: tester, StartedAt: latest, Run: RunOpen}) {
-			t.Fatalf("StepStarts after the fourth start = %+v, %v; want 4 starts with its agent and moment, open", got, err)
+		_, err = store.StartRun(t.Context(), nested, first.Ref.Task(), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, runStart(testing3, tester, at.Add(time.Hour)))
+		if rollback := nested.Rollback(t.Context()); rollback != nil {
+			t.Fatalf("roll the savepoint back: %v", rollback)
+		}
+		if err == nil || !strings.Contains(err.Error(), "step_starts_open_run") {
+			t.Fatalf("a second start while the first run is open = %v, want the one open run of a place to refuse it", err)
+		}
+		if got := runsOf(t, tx, "LEGION-1"); !reflect.DeepEqual(got, []string{"step 3 1 open"}) || first.Ref.Starts() != 1 {
+			t.Fatalf("the runs after the refused start = %q, want the first alone, open", got)
+		}
+		if opened, err := store.OpenUncountedStep(t.Context(), tx, first.Ref.Task(), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, runStart(testing3, tester, at)); err != nil || opened {
+			t.Fatalf("the boot's open of the place's open run = %t, %v; want nothing opened", opened, err)
+		}
+		latest, ran, err := store.LatestRun(t.Context(), tx, "LEGION-1", testing3)
+		if err != nil || !ran {
+			t.Fatalf("LatestRun = %t, %v; want the open run", ran, err)
+		}
+		end(t, tx, latest.Ref)
+		if run := start(t, tx, "LEGION-1", testing3, tester, at.Add(time.Hour)); run.Ref.Starts() != 2 {
+			t.Fatalf("the start after the end = %+v; want the count 2", run.Ref)
 		}
 	})
 }
 
 // One run of a step gets one end, decided in the daemon's own store in the transaction that ends
-// it: the first end marks the latest start ended, and every later end of that run finds the mark
-// and writes nothing, until a new start raises the count and clears it. The settle of a fact is
-// the one writer of an end (workflow's settleRuns), and the mark is what holds it to one end of a
-// run, whichever fact asks it to end that run again.
+// it: the first end marks the run ended and answers it, and every later end of that run finds the
+// mark and writes nothing, whatever later run the place holds. The settle of a fact is the one
+// writer of an end (workflow's settleRuns), and the mark is what holds it to one end of a run,
+// whichever fact asks it to end that run again.
 func TestOneRunOfAStepEndsOnce(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
 	merge := StepPlace{Task: "default", Kind: "merge", Place: 0}
+	const merger claim.Token = "legion-legion-legion-1-merger"
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
-		if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", merge); err != nil || ended {
-			t.Fatalf("EndStepStart with no start counted = %t, %v; want no run ended", ended, err)
+		first := start(t, tx, "LEGION-1", merge, merger, at)
+		if ended := end(t, tx, first.Ref); ended.Ref != first.Ref || ended.Mark != RunEnded || ended.Claim != merger || !ended.StartedAt.Equal(at) {
+			t.Fatalf("the first end = %+v; want the first run, its claim and its moment, ended now", ended)
 		}
-		raise(t, tx, "LEGION-1", merge, "legion-legion-legion-1-merger", at)
-		if start, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", merge); err != nil || !ended || start.Starts != 1 {
-			t.Fatalf("the first end = %+v, %t, %v; want the first start, ended now", start, ended, err)
-		}
-		if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", merge); err != nil || ended {
+		if _, ended, err := store.EndRun(t.Context(), tx, first.Ref); err != nil || ended {
 			t.Fatalf("a second end of the same run = %t, %v; want the run already ended", ended, err)
 		}
-		if starts := raise(t, tx, "LEGION-1", merge, "legion-legion-legion-1-merger", at); starts != 2 {
-			t.Fatalf("the next start = %d; want the count 2", starts)
+		next := start(t, tx, "LEGION-1", merge, merger, at)
+		if _, ended, err := store.EndRun(t.Context(), tx, first.Ref); err != nil || ended {
+			t.Fatalf("an end of the first run while the next is open = %t, %v; want nothing ended", ended, err)
 		}
-		if start, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", merge); err != nil || !ended || start.Starts != 2 {
-			t.Fatalf("the end of the next run = %+v, %t, %v; want the second start, ended now", start, ended, err)
+		if got := runsOf(t, tx, "LEGION-1"); !reflect.DeepEqual(got, []string{"merge 0 1 ended", "merge 0 2 open"}) {
+			t.Fatalf("the runs after a late end of the first = %q, want the next run open still", got)
+		}
+		if ended := end(t, tx, next.Ref); ended.Ref.Starts() != 2 {
+			t.Fatalf("the end of the next run = %+v; want the count 2", ended.Ref)
 		}
 	})
 }
 
-// A step that started under the release before has no count. The daemon's boot opens its run
-// (OpenUncountedStep) at the count 0, with the agent its start would have named (the moment unknown
-// where no entry was raised), and keeps the write built at that count as a start keeps its own. A
-// second open writes nothing, the run's end ends it as it ends a counted run, once, and the next
-// start counts 1.
+// The latest run of a place is the run of its highest count, whatever its mark: the zero run and
+// false for a place no start counted, the open run while it runs, and the ended run once it ends,
+// until the next start. The other places and the other issues are none of it.
+func TestTheLatestRunOfAPlaceIsItsHighestCount(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
+	const tester claim.Token = "legion-legion-legion-1-tester"
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	latest := func(tx pgx.Tx) (Run, bool) {
+		t.Helper()
+		run, ran, err := store.LatestRun(t.Context(), tx, "LEGION-1", testing3)
+		if err != nil {
+			t.Fatalf("LatestRun: %v", err)
+		}
+		return run, ran
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		if run, ran := latest(tx); ran || run.Ref != (StepRef{}) {
+			t.Fatalf("LatestRun before any start = %+v, %t; want the zero run and false", run, ran)
+		}
+		start(t, tx, "LEGION-1", StepPlace{Task: "default", Kind: "step", Place: 4}, "legion-legion-legion-1-reviewer", at)
+		start(t, tx, "LEGION-2", testing3, "legion-legion-legion-2-tester", at)
+		first := start(t, tx, "LEGION-1", testing3, tester, at)
+		if run, ran := latest(tx); !ran || run.Ref != first.Ref || run.Mark != RunOpen {
+			t.Fatalf("LatestRun while the first run runs = %+v, %t; want it open", run, ran)
+		}
+		end(t, tx, first.Ref)
+		if run, ran := latest(tx); !ran || run.Ref != first.Ref || run.Mark != RunEnded {
+			t.Fatalf("LatestRun after its end = %+v, %t; want it ended", run, ran)
+		}
+		second := start(t, tx, "LEGION-1", testing3, tester, at.Add(time.Hour))
+		if run, ran := latest(tx); !ran || run.Ref != second.Ref || run.Ref.Starts() != 2 || !run.StartedAt.Equal(at.Add(time.Hour)) {
+			t.Fatalf("LatestRun after the next start = %+v, %t; want the second run", run, ran)
+		}
+	})
+}
+
+// The runs of a few issues are read in one statement each way: the open runs alone (OpenRuns), and
+// the latest run of each place whatever its mark (Runs). An earlier run of a place is in neither.
+func TestTheOpenRunsAndTheLatestRunOfEachPlace(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	testing3, reviewing4 := StepPlace{Task: "default", Kind: "step", Place: 3}, StepPlace{Task: "default", Kind: "step", Place: 4}
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	names := func(runs []Run) []string {
+		var got []string
+		for _, run := range runs {
+			got = append(got, fmt.Sprintf("%s %d %d %s", run.Ref.Issue(), run.Ref.Position(), run.Ref.Starts(), run.Mark))
+		}
+		return got
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		end(t, tx, start(t, tx, "LEGION-1", testing3, "legion-legion-legion-1-tester", at).Ref)
+		start(t, tx, "LEGION-1", testing3, "legion-legion-legion-1-tester", at)
+		end(t, tx, start(t, tx, "LEGION-1", reviewing4, "legion-legion-legion-1-reviewer", at).Ref)
+		start(t, tx, "LEGION-2", testing3, "legion-legion-legion-2-tester", at)
+		start(t, tx, "LEGION-3", testing3, "legion-legion-legion-3-tester", at)
+		open, err := store.OpenRuns(t.Context(), tx, []string{"LEGION-1", "LEGION-2"})
+		if got, want := names(open), []string{"LEGION-1 3 2 open", "LEGION-2 3 1 open"}; err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("OpenRuns = %q, %v; want %q", got, err, want)
+		}
+		latest, err := store.Runs(t.Context(), tx, []string{"LEGION-1", "LEGION-2"})
+		if got, want := names(latest), []string{"LEGION-1 3 2 open", "LEGION-1 4 1 ended", "LEGION-2 3 1 open"}; err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("Runs = %q, %v; want %q", got, err, want)
+		}
+		if none, err := store.OpenRuns(t.Context(), tx, nil); err != nil || none != nil {
+			t.Fatalf("OpenRuns of no issues = %v, %v; want nothing read", none, err)
+		}
+	})
+}
+
+// A request that names a claim by its issue and its role names the role's open run: the merger's
+// merge, the implementer's retro, the issue's own architect's acceptance of the key owner, and the
+// plan step's role elsewhere, which the run answers as its Role. A role that works no open run
+// names none, and a role that works two, of two tasks, is refused with both named, so the caller
+// names the run another way.
+func TestTheOpenRunOfARole(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	ofRole := func(tx pgx.Tx, role claim.Role) (Run, bool, error) {
+		t.Helper()
+		return store.OpenRunOfRole(t.Context(), tx, "LEGION-1", role)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		if _, err := tx.Exec(t.Context(), `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ('LEGION-1', 1, 1, 'owner', 'doc', 'giver', now());
+			insert into plan_tasks (issue, generation, task, plan_version, block_text, state) values
+				('LEGION-1', 1, 'a', 1, 'a', 'running'), ('LEGION-1', 1, 'b', 1, 'b', 'running');
+			insert into plan_steps (issue, generation, task, position, role, type, agent_key) values
+				('LEGION-1', 1, 'a', 1, 'implementer', 'implementation', ''), ('LEGION-1', 1, 'a', 2, 'acceptance', 'review', 'owner'),
+				('LEGION-1', 1, 'b', 1, 'implementer', 'implementation', ''), ('LEGION-1', 1, 'b', 2, 'reviewer', 'review', '')`); err != nil {
+			t.Fatalf("give LEGION-1 a plan of two tasks: %v", err)
+		}
+		if _, ran, err := ofRole(tx, claim.RoleImplementer); err != nil || ran {
+			t.Fatalf("the implementer's open run before any start = %t, %v; want none", ran, err)
+		}
+		implementing := start(t, tx, "LEGION-1", StepPlace{Task: "a", Kind: "step", Place: 1}, "legion-legion-legion-1-implementer", at)
+		accepting := start(t, tx, "LEGION-1", StepPlace{Task: "a", Kind: "step", Place: 2}, "legion-legion-legion-1-architect", at)
+		merging := start(t, tx, "LEGION-1", StepPlace{Task: "b", Kind: "merge", Place: 0}, "legion-legion-legion-1-merger", at)
+		for _, tc := range []struct {
+			role claim.Role
+			want StepRef
+		}{
+			{claim.RoleImplementer, implementing.Ref},
+			{claim.RoleArchitect, accepting.Ref},
+			{claim.RoleMerger, merging.Ref},
+		} {
+			if run, ran, err := ofRole(tx, tc.role); err != nil || !ran || run.Ref != tc.want || run.Role != tc.role {
+				t.Fatalf("the %s's open run = %+v of %q, %t, %v; want %+v of %[1]s", tc.role, run.Ref, run.Role, ran, err, tc.want)
+			}
+		}
+		if _, ran, err := ofRole(tx, claim.RoleReviewer); err != nil || ran {
+			t.Fatalf("the reviewer's open run = %t, %v; want none, since its step has not started", ran, err)
+		}
+		start(t, tx, "LEGION-1", StepPlace{Task: "b", Kind: "step", Place: 1}, "legion-legion-legion-1-implementer", at)
+		_, _, err := ofRole(tx, claim.RoleImplementer)
+		if err == nil || !strings.Contains(err.Error(), "two open runs") || !strings.Contains(err.Error(), "LEGION-1 a/step/1") ||
+			!strings.Contains(err.Error(), "LEGION-1 b/step/1") {
+			t.Fatalf("the implementer's open run while it works two = %v, want it refused, naming both", err)
+		}
+	})
+}
+
+// A role's last run is selected within the requested generation before another generation's run
+// at the same place can hide it. An open run wins over a later ended run; after it ends, the
+// latest start of that role wins, not another role's later start or a newer generation's open run.
+// Removing LastRunOfRole's generation predicate is the negative control.
+func TestTheLastRunOfARoleIsScopedToItsGeneration(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	const own, numbered claim.Token = "legion-legion-legion-1-tester", "legion-legion-legion-1-tester-2"
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, generation := range []uint64{1, 2} {
+			runTask(t, tx, "LEGION-1", generation, "a")
+			_, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type, agent_key) values
+				('LEGION-1', $1, 'a', 1, 'tester', 'testing', ''),
+				('LEGION-1', $1, 'a', 2, 'tester', 'testing', ''),
+				('LEGION-1', $1, 'a', 3, 'reviewer', 'review', '')`, int64(generation))
+			must(t, err)
+		}
+		begin := func(generation uint64, position int, token claim.Token, when time.Time) Run {
+			t.Helper()
+			place := StepPlace{Task: "a", Kind: PlaceStep, Place: position}
+			run, err := records.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, "a"),
+				TaskPlace{Kind: PlaceStep, Position: position}, runStart(place, token, when))
+			must(t, err)
+			return run
+		}
+		requireRun := func(want Run) {
+			t.Helper()
+			got, found, err := records.LastRunOfRole(t.Context(), tx, "LEGION-1", want.Ref.Generation(), want.Ref.Task().String(), want.Role)
+			if err != nil || !found || got.Ref != want.Ref || got.Claim != want.Claim || got.Role != want.Role || got.Mark != want.Mark {
+				t.Fatalf("LastRunOfRole(%d, %s) = %+v, %t, %v; want %+v", want.Ref.Generation(), want.Role, got, found, err, want)
+			}
+		}
+		if got, found, err := records.LastRunOfRole(t.Context(), tx, "LEGION-1", 1, "", claim.RoleTester); err != nil || found {
+			t.Fatalf("the tester's last run before a start = %+v, %t, %v; want none", got, found, err)
+		}
+		open := begin(1, 1, own, at)
+		latest := end(t, tx, begin(1, 2, numbered, at.Add(time.Hour)).Ref)
+		end(t, tx, begin(1, 3, own, at.Add(2*time.Hour)).Ref)
+		requireRun(open)
+		end(t, tx, open.Ref)
+		requireRun(latest)
+		newer := begin(2, 2, own, at.Add(3*time.Hour))
+		requireRun(latest)
+		requireRun(newer)
+		if got, found, err := records.LastRunOfRole(t.Context(), tx, "LEGION-1", 1, "", claim.RoleTester); err != nil || !found || got.Ref != latest.Ref {
+			t.Fatalf("taskless discovery of the tester's last run = %+v, %t, %v; want its only task's run %+v", got, found, err, latest.Ref)
+		}
+		otherTask := runTask(t, tx, "LEGION-1", 1, "b")
+		_, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type, agent_key)
+			values ('LEGION-1', 1, 'b', 1, 'tester', 'testing', '')`)
+		must(t, err)
+		otherPlace := StepPlace{Task: "b", Kind: PlaceStep, Place: 1}
+		other, err := records.StartRun(t.Context(), tx, otherTask, TaskPlace{Kind: PlaceStep, Position: 1},
+			runStart(otherPlace, own, at.Add(4*time.Hour)))
+		must(t, err)
+		requireRun(latest)
+		requireRun(other)
+		_, _, err = records.LastRunOfRole(t.Context(), tx, "LEGION-1", 1, "", claim.RoleTester)
+		if err == nil || !strings.Contains(err.Error(), "two tasks") || !strings.Contains(err.Error(), "a/step/2") || !strings.Contains(err.Error(), "b/step/1") {
+			t.Fatalf("taskless discovery across two tester tasks = %v; want a refusal naming both runs", err)
+		}
+		for _, missing := range []struct {
+			issue      string
+			generation uint64
+			role       claim.Role
+		}{{"LEGION-1", 3, claim.RoleTester}, {"LEGION-1", 1, claim.RoleImplementer}, {"LEGION-2", 1, claim.RoleTester}} {
+			if got, found, err := records.LastRunOfRole(t.Context(), tx, missing.issue, missing.generation, "", missing.role); err != nil || found {
+				t.Fatalf("LastRunOfRole(%s, %d, %s) = %+v, %t, %v; want none", missing.issue, missing.generation, missing.role, got, found, err)
+			}
+		}
+	})
+}
+
+// A fact a claim reports names the claim and not its run, so its task is read from the run of that
+// claim: its open run, which a later start of the claim elsewhere does not hide once that one has
+// ended; and once none is open, its latest run at the issue's generation, the one whose start came
+// last, since a late report is of the run that ended. A generation the claim ran nothing at, and a
+// claim that ran nothing, name no run. A run of a step no plan step names is worked by no role.
+func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	early, late := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC), time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
+	const keyed claim.Token = "legion-legion-legion-1-k"
+	ofClaim := func(tx pgx.Tx, generation uint64, token claim.Token) (Run, bool) {
+		t.Helper()
+		run, ran, err := store.RunOfClaim(t.Context(), tx, "LEGION-1", generation, token)
+		if err != nil {
+			t.Fatalf("RunOfClaim of %s at %d: %v", token, generation, err)
+		}
+		return run, ran
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		if _, ran := ofClaim(tx, 1, keyed); ran {
+			t.Fatal("the run of a claim that started nothing is named, want none")
+		}
+		first := start(t, tx, "LEGION-1", StepPlace{Task: "a", Kind: "step", Place: 1}, keyed, early)
+		if run, ran := ofClaim(tx, 1, keyed); !ran || run.Ref != first.Ref || run.Role != "" {
+			t.Fatalf("the run of %s while it runs one = %+v of %q, %t; want its open run %+v, worked by no role since no plan step names it", keyed, run.Ref, run.Role, ran, first.Ref)
+		}
+		end(t, tx, start(t, tx, "LEGION-1", StepPlace{Task: "b", Kind: "step", Place: 1}, keyed, late).Ref)
+		if run, ran := ofClaim(tx, 1, keyed); !ran || run.Ref != first.Ref {
+			t.Fatalf("the run of %s beside a later run that ended = %+v, %t; want its open run %+v", keyed, run.Ref, ran, first.Ref)
+		}
+		end(t, tx, first.Ref)
+		later, ran := ofClaim(tx, 1, keyed)
+		if !ran || later.Ref.Task().String() != "b" || later.Mark != RunEnded {
+			t.Fatalf("the run of %s once none is open = %+v, %t; want its latest run at generation 1, b's, ended", keyed, later.Ref, ran)
+		}
+		if run, ran := ofClaim(tx, 2, keyed); ran {
+			t.Fatalf("the run of %s at generation 2 = %+v, want none: its runs are of generation 1 and ended", keyed, run.Ref)
+		}
+		if run, ran := ofClaim(tx, 1, "legion-legion-legion-1-tester"); ran {
+			t.Fatalf("the run of a claim that ran nothing = %+v, want none", run.Ref)
+		}
+	})
+}
+
+// A claim's run is a run that stores that claim (Run.Claim), never a run of a step whose plan step
+// names the claim's agent: a keyed agent of another role runs that step on the step's role's own
+// claim (PlaceAgents). Under LEGION-1's plan `implementer:a tester:a reviewer`, key a's agent is
+// named implementer, and the tester step it is named on runs on the tester's own claim. The
+// implementer's run of step 1 raised entry 1 and ended; the tester's run of step 2 raised the
+// tester's entry 1 and runs. The implementer's claim reads its own ended run, at entry 1 too, and
+// its completion is of implementing; the tester's claim reads the tester's run. The fault it
+// catches is a read that also takes a run whose plan step names the claim's agent (its control:
+// RunOfClaim's and RunOfEntry's `claim = $2` widened to a run whose plan step at its place names
+// the token's agent), under which the implementer's claim reads the tester's open run, of
+// testing, and its entry 1 the tester's later one.
+func TestAClaimsRunIsARunThatStoresTheClaim(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	const implementer, tester claim.Token = "legion-legion-legion-1-implementer", "legion-legion-legion-1-tester"
+	early, late := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC), time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
+	first, second := StepPlace{Task: "a", Kind: PlaceStep, Place: 1}, StepPlace{Task: "a", Kind: PlaceStep, Place: 2}
+	inTx(t, st, func(tx pgx.Tx) {
+		steps := NameAgents(nil, nil, nil, []PlanStep{
+			{Issue: "LEGION-1", Generation: 1, Task: "a", Position: 1, Role: "implementer", AgentKey: "a", Type: BuiltinDeployment.Roles["implementer"].Type},
+			{Issue: "LEGION-1", Generation: 1, Task: "a", Position: 2, Role: "tester", AgentKey: "a", Type: BuiltinDeployment.Roles["tester"].Type},
+			{Issue: "LEGION-1", Generation: 1, Task: "a", Position: 3, Role: "reviewer", Type: BuiltinDeployment.Roles["reviewer"].Type},
+		})
+		if steps[1].AgentName() != claim.Agent(claim.RoleImplementer) {
+			t.Fatalf("UNKNOWN: key a's tester step names the agent %q, want implementer, so the case cannot tell the two reads apart", steps[1].AgentName())
+		}
+		v := PlanVersion{Issue: "LEGION-1", Generation: 1, Version: 1, ArtifactID: "doc", Source: PlanSourceOwner,
+			GivenBy: "legion-legion-legion-1-architect", GivenAt: early}
+		task := PlanTask{Issue: "LEGION-1", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning,
+			Place: TaskPlace{Kind: PlaceStep, Position: 2}}
+		must(t, store.PutPlan(t.Context(), tx, v, []PlanTask{task}, steps))
+		begin := func(place StepPlace, token claim.Token, at time.Time) Run {
+			t.Helper()
+			start := runStart(place, token, at)
+			start.Entry = RunEntry{Entry: 1}
+			run, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 1, place.Task), TaskPlace{Kind: place.Kind, Position: place.Place}, start)
+			must(t, err)
+			return run
+		}
+		ran := begin(first, implementer, early)
+		end(t, tx, ran.Ref)
+		runs := begin(second, tester, late)
+		if run, found, err := store.RunOfClaim(t.Context(), tx, "LEGION-1", 1, implementer); err != nil || !found || run.Ref != ran.Ref || run.Role != claim.RoleImplementer {
+			t.Fatalf("the run of the implementer's claim = %+v of %q, %t, %v; want its own ended run of step 1 %+v, not the tester's run its key's name is on", run.Ref, run.Role, found, err, ran.Ref)
+		}
+		if run, found, err := store.RunOfEntry(t.Context(), tx, "LEGION-1", 1, implementer, 1); err != nil || !found || run.Ref != ran.Ref {
+			t.Fatalf("the run of the implementer's entry 1 = %+v, %t, %v; want its own run of step 1 %+v", run.Ref, found, err, ran.Ref)
+		}
+		if p, found, err := store.RunPhase(t.Context(), tx, "LEGION-1", 1, implementer); err != nil || !found || p != phase.Implementing {
+			t.Fatalf("the phase of the implementer's completion = %q, %t, %v; want implementing, the phase of its own run", p, found, err)
+		}
+		if run, found, err := store.RunOfClaim(t.Context(), tx, "LEGION-1", 1, tester); err != nil || !found || run.Ref != runs.Ref || run.Role != claim.RoleTester {
+			t.Fatalf("the run of the tester's claim = %+v of %q, %t, %v; want the tester's open run of step 2 %+v", run.Ref, run.Role, found, err, runs.Ref)
+		}
+	})
+}
+
+// A run keeps the role its step ran as, which its start wrote from the plan rows in force then
+// (StartRun), whatever a later version of the plan does to its place: version 1 of LEGION-1's plan
+// puts the tester at step 2 of task a, whose start opens the tester's run; version 2 puts the
+// reviewer at that place and the tester after it, and version 3 takes the place off the task's
+// line. Through each version the run reads the tester as its role (Run.Role), it is the open run
+// of the tester's role and of no reviewer's (OpenRunOfRole), the tester's completion is of testing
+// (RunPhase), the step stands at testing and not at reviewing (StepStands), and the issue's step
+// role is the tester (pods.StepRoleSQL); and once the run has ended, a late completion of it is
+// still of testing.
+//
+// The fault it catches is a reader of the role of a run that takes the plan rows in force rather
+// than the run's own role (its control: internal/pods/pods.go's RunRoleSQL body
+// "return row + `.role`" read as
+// "return `step_run_role(` + row + `.issue, ` + row + `.generation, ` + row + `.task, ` + row + `.kind, ` + row + `.place)`",
+// under which the run reads the reviewer once version 2 is in force).
+func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	const tester claim.Token = "legion-legion-legion-1-tester"
+	testing2 := StepPlace{Task: "a", Kind: PlaceStep, Place: 2}
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	// give writes version of LEGION-1's plan at generation 1: its one task a, running at step 2,
+	// with a step of each of roles in order.
+	give := func(tx pgx.Tx, version int, roles ...string) {
+		t.Helper()
+		v := PlanVersion{Issue: "LEGION-1", Generation: 1, Version: version, ArtifactID: "doc", Source: PlanSourceOwner,
+			GivenBy: "legion-legion-legion-1-architect", GivenAt: at}
+		task := PlanTask{Issue: "LEGION-1", Generation: 1, Task: "a", PlanVersion: version, BlockText: "Build the widget.", State: TaskRunning,
+			Place: TaskPlace{Kind: PlaceStep, Position: 2}}
+		steps := make([]PlanStep, len(roles))
+		for i, role := range roles {
+			steps[i] = PlanStep{Issue: "LEGION-1", Generation: 1, Task: "a", Position: i + 1, Role: role, Type: BuiltinDeployment.Roles[role].Type}
+		}
+		must(t, store.PutPlan(t.Context(), tx, v, []PlanTask{task}, steps))
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		give(tx, 1, "implementer", "tester", "reviewer")
+		run := start(t, tx, "LEGION-1", testing2, tester, at)
+		reads := func(when string, open bool) {
+			t.Helper()
+			latest, ran, err := store.LatestRun(t.Context(), tx, "LEGION-1", testing2)
+			if err != nil || !ran || latest.Ref != run.Ref || latest.Role != claim.RoleTester {
+				t.Fatalf("the run of task a's step 2 %s = %+v of %q, %t, %v; want the tester's run %+v, of the tester", when, latest.Ref, latest.Role, ran, err, run.Ref)
+			}
+			if p, ran, err := store.RunPhase(t.Context(), tx, "LEGION-1", 1, tester); err != nil || !ran || p != phase.Testing {
+				t.Fatalf("the phase of the tester's completion %s = %q, %t, %v; want testing, the phase its run ran as", when, p, ran, err)
+			}
+			if !open {
+				return
+			}
+			for p, want := range map[phase.Phase]bool{phase.Testing: true, phase.Reviewing: false} {
+				if stands, err := store.StepStands(t.Context(), tx, "LEGION-1", 1, tester, p); err != nil || stands != want {
+					t.Fatalf("whether the tester's step stands at %s %s = %t, %v; want %t", p, when, stands, err, want)
+				}
+			}
+			for role, want := range map[claim.Role]bool{claim.RoleTester: true, claim.RoleReviewer: false} {
+				if got, ran, err := store.OpenRunOfRole(t.Context(), tx, "LEGION-1", role); err != nil || ran != want || ran && got.Ref != run.Ref {
+					t.Fatalf("the %s's open run %s = %+v, %t, %v; want the tester's run: %t", role, when, got.Ref, ran, err, want)
+				}
+			}
+			var role string
+			if err := tx.QueryRow(t.Context(), `select `+pods.StepRoleSQL("$1::text", "$2::bigint"), "LEGION-1", int64(1)).Scan(&role); err != nil ||
+				role != string(claim.RoleTester) {
+				t.Fatalf("the step role of LEGION-1 %s = %q, %v; want the tester, its open run's", when, role, err)
+			}
+		}
+		reads("at its start", true)
+		if run.Role != claim.RoleTester {
+			t.Fatalf("the start answered the run of %q, want the tester's, the role of its place in version 1", run.Role)
+		}
+		give(tx, 2, "implementer", "reviewer", "tester")
+		reads("once version 2 puts the reviewer at its place", true)
+		give(tx, 3, "implementer")
+		reads("once version 3 takes its place off the task's line", true)
+		end(t, tx, run.Ref)
+		reads("once it ended", false)
+	})
+}
+
+// A step that started under the release before has no run. The daemon's boot opens its run
+// (OpenUncountedStep) at the count 0, with the claim its start would have named (the moment
+// unknown where no entry was raised), and keeps the write built at that count as a start keeps
+// its own. A second open writes nothing, the run's end ends it as it ends a counted run, once, and
+// the next start counts 1. A boot's open that names no claim is refused.
 func TestTheBootOpensAStepNoStartCountedAtTheCount0(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
 	accepting := StepPlace{Task: "default", Kind: "step", Place: 5}
-	const architect = "legion-legion-legion-1-architect"
+	const architect claim.Token = "legion-legion-legion-1-architect"
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
 	open := func(tx pgx.Tx) bool {
 		t.Helper()
-		opened, err := store.OpenUncountedStep(t.Context(), tx, "LEGION-1", accepting, func(starts int64) StepRecord {
-			return StepRecord{ID: fmt.Sprintf("run %d", starts), Task: "default", Step: 5, Kind: "step", Role: "architect", Agent: architect, Generation: 1}
-		})
+		opened, err := store.OpenUncountedStep(t.Context(), tx, runTask(t, tx, "LEGION-1", 1, "default"), TaskPlace{Kind: accepting.Kind, Position: accepting.Place}, RunStart{Claim: architect,
+			Record: func(ref StepRef) StepRecord {
+				return StepRecord{ID: fmt.Sprintf("run %d", ref.Starts()), Task: "default", Step: 5, Kind: "step", Role: "acceptance",
+					Agent: string(architect), Generation: 1}
+			}})
 		if err != nil {
 			t.Fatalf("OpenUncountedStep: %v", err)
 		}
 		return opened
 	}
 	inTx(t, st, func(tx pgx.Tx) {
+		if _, err := store.OpenUncountedStep(t.Context(), tx, runTask(t, tx, "LEGION-1", 1, "default"), TaskPlace{Kind: accepting.Kind, Position: accepting.Place}, runStart(accepting, "", at)); err == nil {
+			t.Fatal("the boot's open of a run with no claim was taken, want it refused")
+		}
 		if !open(tx) {
 			t.Fatal("the boot's first open of the uncounted step wrote nothing, want its run opened")
 		}
-		if got, err := store.StepStarts(t.Context(), tx, "LEGION-1", accepting); err != nil || got != (StepStart{Agent: architect, Run: RunOpen}) {
-			t.Fatalf("StepStarts after the open = %+v, %v; want the count 0, the agent, no moment, open", got, err)
+		run, ran, err := store.LatestRun(t.Context(), tx, "LEGION-1", accepting)
+		if err != nil || !ran || run.Ref.Starts() != 0 || run.Claim != architect || !run.StartedAt.IsZero() || run.Mark != RunOpen || run.Kept.ID != "run 0" {
+			t.Fatalf("LatestRun after the open = %+v, %t, %v; want the count 0, the claim, no moment, open", run, ran, err)
 		}
 		if open(tx) {
 			t.Fatal("a second open of the same run wrote it again, want nothing")
 		}
-		if start, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", accepting); err != nil || !ended || start.Starts != 0 {
-			t.Fatalf("the end of the opened run = %+v, %t, %v; want the count 0, ended now", start, ended, err)
-		}
-		if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", accepting); err != nil || ended {
+		end(t, tx, run.Ref)
+		if _, ended, err := store.EndRun(t.Context(), tx, run.Ref); err != nil || ended {
 			t.Fatalf("a second end of that run = %t, %v; want none", ended, err)
 		}
-		if starts := raise(t, tx, "LEGION-1", accepting, architect, at); starts != 1 {
-			t.Fatalf("the next start = %d; want the count 1", starts)
+		if next := start(t, tx, "LEGION-1", accepting, architect, at); next.Ref.Starts() != 1 {
+			t.Fatalf("the next start = %+v; want the count 1", next.Ref)
 		}
 	})
 }
 
-// A re-admission clears a generation's facts (ClearGeneration, ClearTreeGeneration), and the count
-// is none of them: the generation is part of a record's id already, and a count that started again
+// A re-admission clears a generation's facts (ClearGeneration, ClearTreeGeneration), and the runs
+// are none of them: the generation is part of a record's id already, and a count that started again
 // would give a later run of the same generation and place the id of an earlier one. So each clear
-// leaves every row whole — the count, the agent, the moment and the run — of the issue it clears,
+// leaves every run whole — the count, the claim, the moment and the mark — of the issue it clears,
 // of each member of the tree it clears, and of an issue of another tree; the tree's clear reaches
 // its root and its child, which the clear's own facts show it did.
-func TestAClearedGenerationKeepsTheCountOfStarts(t *testing.T) {
+func TestAClearedGenerationKeepsTheRuns(t *testing.T) {
 	for _, clear := range []string{"the issue's", "the tree's"} {
 		t.Run(clear, func(t *testing.T) {
 			st := migratedStore(t)
@@ -219,13 +720,12 @@ func TestAClearedGenerationKeepsTheCountOfStarts(t *testing.T) {
 						t.Fatalf("record the tester's row of %s: %v", issue.key, err)
 					}
 				}
-				// Rows that differ in every field: the root's open at its third start, the child's
-				// ended at its fifth, and the other tree's issue's uncounted at its second.
-				want := map[string]StepStart{}
+				// Runs that differ in every field: the root's third open, the child's fifth ended,
+				// and the other tree's issue's second uncounted.
 				for _, seed := range []struct {
 					key   string
 					count int
-					agent string
+					agent claim.Token
 					at    time.Time
 					run   StepRun
 				}{
@@ -233,108 +733,344 @@ func TestAClearedGenerationKeepsTheCountOfStarts(t *testing.T) {
 					{"LEGION-2", 5, "legion-legion-legion-2-tester", at.Add(time.Hour), RunEnded},
 					{"LEGION-3", 2, "legion-legion-legion-3-tester", at.Add(2 * time.Hour), RunUncounted},
 				} {
-					for range seed.count {
-						raise(t, tx, seed.key, testing3, seed.agent, seed.at)
-					}
-					if seed.run == RunEnded {
-						if _, ended, err := store.EndStepStart(t.Context(), tx, seed.key, testing3); err != nil || !ended {
-							t.Fatalf("end the run of %s = %t, %v", seed.key, ended, err)
+					for i := range seed.count {
+						run := start(t, tx, seed.key, testing3, seed.agent, seed.at)
+						if i < seed.count-1 || seed.run == RunEnded {
+							end(t, tx, run.Ref)
 						}
 					}
 					if seed.run == RunUncounted {
-						if _, err := tx.Exec(t.Context(), `update step_starts set run = 'uncounted' where issue = $1`, seed.key); err != nil {
+						if _, err := tx.Exec(t.Context(), `update step_starts set run = 'uncounted' where issue = $1 and run = 'open'`, seed.key); err != nil {
 							t.Fatalf("mark %s uncounted: %v", seed.key, err)
 						}
 					}
-					want[seed.key] = StepStart{Starts: int64(seed.count), Agent: seed.agent, StartedAt: seed.at, Run: seed.run}
 				}
-				// The clear is required to be handed a forget (KeptForget), which runs here over no
-				// decision and no queued request: no issue keeps or queues one.
+				runs := func() []string {
+					t.Helper()
+					var all []string
+					for _, key := range []string{"LEGION-1", "LEGION-2", "LEGION-3"} {
+						all = append(all, runsOf(t, tx, key)...)
+					}
+					return all
+				}
+				before := runs()
 				cleared := []string{"LEGION-1"}
 				if clear == "the issue's" {
 					if _, err := store.ClearGeneration(t.Context(), tx, Issue{Key: "LEGION-1", Tree: "LEGION-1"}, forgetNothing); err != nil {
 						t.Fatalf("ClearGeneration: %v", err)
 					}
 				} else {
-					if _, err := store.ClearTreeGeneration(t.Context(), tx, "LEGION-1", forgetNothing); err != nil {
+					if _, err := store.ClearTreeGeneration(t.Context(), tx, "LEGION-1", 0, forgetNothing); err != nil {
 						t.Fatalf("ClearTreeGeneration: %v", err)
 					}
 					cleared = append(cleared, "LEGION-2")
 				}
-				var reached []string
 				rows, err := tx.Query(t.Context(), `select issue from phases where role = 'tester' and handoff_commit = '' order by issue`)
 				if err != nil {
 					t.Fatalf("read which issues the clear reached: %v", err)
 				}
-				for rows.Next() {
-					var key string
-					if err := rows.Scan(&key); err != nil {
-						t.Fatalf("scan: %v", err)
-					}
-					reached = append(reached, key)
+				reached, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatalf("read which issues the clear reached: %v", err)
 				}
-				rows.Close()
 				if !reflect.DeepEqual(reached, cleared) {
-					t.Fatalf("%s clear reached %v (their handoff commits emptied), want %v: a clear that reaches no issue proves nothing of the count", clear, reached, cleared)
+					t.Fatalf("%s clear reached %v (their handoff commits emptied), want %v: a clear that reaches no issue proves nothing of the runs", clear, reached, cleared)
 				}
-				for key, start := range want {
-					if got, err := store.StepStarts(t.Context(), tx, key, testing3); err != nil || got != start {
-						t.Errorf("StepStarts of %s after %s clear = %+v, %v; want the row unchanged, %+v", key, clear, got, err, start)
-					}
+				if after := runs(); !reflect.DeepEqual(after, before) || len(before) != 10 {
+					t.Fatalf("the runs after %s clear = %q, want the ten as they stood: %q", clear, after, before)
 				}
 			})
 		})
 	}
 }
 
-// The roll forward of a rollback marks each place of an issue the earlier release moved uncounted
-// (store migration 20261117064152), the place's run open or ended at the rollback. Its row counted
-// a run that is over, so the daemon's boot opens the run now there at the count after the row's
-// (OpenUncountedStep), and the row's run keeps its id. The end ends that run at that count, a
-// second end writes nothing, and the next start counts on.
+// The roll forward of a rollback marks the latest run of each place of an issue the earlier
+// release moved uncounted (store migration 20261117064152), the run open or ended at the rollback.
+// It counted a run that is over, so the daemon's boot marks it ended and opens the run now there
+// at the count after it (OpenUncountedStep), and the run it counted keeps its id. The end ends
+// that run at that count, a second end writes nothing, and the next start counts on.
 func TestTheBootOpensAnUncountedPlaceAtTheNextCount(t *testing.T) {
 	for _, before := range []StepRun{RunOpen, RunEnded} {
 		t.Run(string(before), func(t *testing.T) {
 			st := migratedStore(t)
 			store := NewStore()
 			testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
-			const tester = "legion-legion-legion-1-tester"
+			const tester claim.Token = "legion-legion-legion-1-tester"
 			counted, later := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC), time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
 			inTx(t, st, func(tx pgx.Tx) {
-				for range 2 {
-					raise(t, tx, "LEGION-1", testing3, tester, counted)
-				}
+				end(t, tx, start(t, tx, "LEGION-1", testing3, tester, counted).Ref)
+				second := start(t, tx, "LEGION-1", testing3, tester, counted)
 				if before == RunEnded {
-					if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3); err != nil || !ended {
-						t.Fatalf("EndStepStart of the second start = %t, %v; want it ended now", ended, err)
-					}
+					end(t, tx, second.Ref)
 				}
-				if _, err := tx.Exec(t.Context(), `update step_starts set run = 'uncounted' where issue = 'LEGION-1'`); err != nil {
-					t.Fatalf("mark the place uncounted as the roll forward does: %v", err)
+				if _, err := tx.Exec(t.Context(), `update step_starts set run = 'uncounted' where issue = 'LEGION-1' and starts = 2`); err != nil {
+					t.Fatalf("mark the place's latest run uncounted as the roll forward does: %v", err)
 				}
-				if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3); err != nil || ended {
-					t.Fatalf("EndStepStart of the uncounted place before the boot = %t, %v; want no run ended", ended, err)
+				if _, ended, err := store.EndRun(t.Context(), tx, second.Ref); err != nil || ended {
+					t.Fatalf("EndRun of the uncounted run before the boot = %t, %v; want no run ended", ended, err)
 				}
-				opened, err := store.OpenUncountedStep(t.Context(), tx, "LEGION-1", testing3, func(starts int64) StepRecord {
-					return StepRecord{ID: fmt.Sprintf("run %d", starts), Task: "default", Step: 3, Kind: "step", Role: "tester", Agent: tester, Generation: 1, StartedAt: &later}
-				})
+				opened, err := store.OpenUncountedStep(t.Context(), tx, second.Ref.Task(), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, runStart(testing3, tester, later))
 				if err != nil || !opened {
 					t.Fatalf("OpenUncountedStep of the uncounted place = %t, %v; want its run opened", opened, err)
 				}
-				if got, err := store.StepStarts(t.Context(), tx, "LEGION-1", testing3); err != nil ||
-					got != (StepStart{Starts: 3, Agent: tester, StartedAt: later, Run: RunOpen}) {
-					t.Fatalf("StepStarts after the open = %+v, %v; want the third count, its start, open", got, err)
+				if got := runsOf(t, tx, "LEGION-1"); !reflect.DeepEqual(got, []string{"step 3 1 ended", "step 3 2 ended", "step 3 3 open"}) {
+					t.Fatalf("the runs after the open = %q, want the uncounted run ended and the third open", got)
 				}
-				if start, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3); err != nil || !ended || start.Starts != 3 {
-					t.Fatalf("the end of the opened run = %+v, %t, %v; want the count 3, ended now", start, ended, err)
+				run, ran, err := store.LatestRun(t.Context(), tx, "LEGION-1", testing3)
+				if err != nil || !ran || run.Ref.Starts() != 3 || run.Claim != tester || !run.StartedAt.Equal(later) || run.Mark != RunOpen {
+					t.Fatalf("LatestRun after the open = %+v, %t, %v; want the third count, its start, open", run, ran, err)
 				}
-				if _, ended, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3); err != nil || ended {
+				end(t, tx, run.Ref)
+				if _, ended, err := store.EndRun(t.Context(), tx, run.Ref); err != nil || ended {
 					t.Fatalf("a second end of that run = %t, %v; want none", ended, err)
 				}
-				if starts := raise(t, tx, "LEGION-1", testing3, tester, later); starts != 4 {
-					t.Fatalf("the next start = %d; want the count 4", starts)
+				if next := start(t, tx, "LEGION-1", testing3, tester, later); next.Ref.Starts() != 4 {
+					t.Fatalf("the next start = %+v; want the count 4", next.Ref)
 				}
 			})
 		})
 	}
+}
+
+// A run names the plan in force at its generation, the branch of its task and the pull request of
+// that branch: a start reads each where it inserts the run, the task's branch, else the issue's,
+// and a write of a pull request names it on each open run of its branch at the issue's generation,
+// and on no ended run, no run of another branch and no run of another generation.
+func TestARunNamesItsPlanItsBranchAndItsPullRequest(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	put := func(tx pgx.Tx, branch string, number int) {
+		t.Helper()
+		if err := store.PutPullRequest(t.Context(), tx, PullRequest{Issue: "LEGION-1", Repo: "sjawhar/legion", Number: number, Branch: branch,
+			HeadSHA: "head", State: PullRequestOpen, MergeState: MergeStateClean, Failing: []string{}}); err != nil {
+			t.Fatalf("put the pull request on %s: %v", branch, err)
+		}
+	}
+	pullRequest := func(tx pgx.Tx, ref StepRef) *RunPullRequest {
+		t.Helper()
+		run, ran, err := store.LatestRun(t.Context(), tx, ref.Issue(), ref.Place())
+		if err != nil || !ran {
+			t.Fatalf("LatestRun of %+v = %t, %v", ref, ran, err)
+		}
+		return run.PullRequest
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		if _, err := tx.Exec(t.Context(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('LEGION-1', 'LEGION-1', 'LEGION', 'a plan', 'implementing', 2, 'in_progress', 'A', 1);
+			insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
+				('LEGION-1', 2, 1, 'owner', 'doc', 'giver', now()), ('LEGION-1', 2, 3, 'owner', 'doc', 'giver', now());
+			insert into plan_tasks (issue, generation, task, plan_version, block_text, state, branch) values
+				('LEGION-1', 2, 'a', 3, 'a', 'running', 'legion/LEGION-1.a'), ('LEGION-1', 2, 'b', 3, 'b', 'running', '')`); err != nil {
+			t.Fatalf("give LEGION-1 a plan: %v", err)
+		}
+		at2 := runStart(StepPlace{}, "legion-legion-legion-1-implementer", at)
+		ofA, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 2, "a"), TaskPlace{Kind: PlaceStep, Position: 1}, at2)
+		if err != nil {
+			t.Fatalf("start task a: %v", err)
+		}
+		if ofA.PlanArtifact != "doc" || ofA.PlanVersion != 3 || ofA.Branch != "legion/LEGION-1.a" || ofA.PullRequest != nil {
+			t.Fatalf("the run of task a = %+v; want version 3 of doc, the task's branch and no pull request", ofA)
+		}
+		ofB, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 2, "b"), TaskPlace{Kind: PlaceStep, Position: 1}, at2)
+		if err != nil || ofB.Branch != "legion/LEGION-1" {
+			t.Fatalf("the run of task b = %+v, %v; want the issue's branch", ofB, err)
+		}
+		ended, err := store.StartRun(t.Context(), tx, ofA.Ref.Task(), TaskPlace{Kind: PlaceStep, Position: 2}, at2)
+		if err != nil {
+			t.Fatalf("start task a's second step: %v", err)
+		}
+		end(t, tx, ended.Ref)
+		if _, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 1, "a"), TaskPlace{Kind: PlaceStep, Position: 3}, at2); err != nil {
+			t.Fatalf("start a run of generation 1: %v", err)
+		}
+		put(tx, "legion/LEGION-1.a", 7)
+		if got := pullRequest(tx, ofA.Ref); got == nil || *got != (RunPullRequest{Repo: "sjawhar/legion", Number: 7}) {
+			t.Fatalf("task a's open run names %+v, want #7", got)
+		}
+		for _, other := range []StepRef{ofB.Ref, ended.Ref} {
+			if got := pullRequest(tx, other); got != nil {
+				t.Fatalf("%+v names %+v, want no pull request: it is of another branch, or ended", other, got)
+			}
+		}
+		var generation1 *int
+		if err := tx.QueryRow(t.Context(), `select pr_number from step_starts where issue = 'LEGION-1' and generation = 1`).Scan(&generation1); err != nil || generation1 != nil {
+			t.Fatalf("the run of generation 1 names #%v, %v; want none", generation1, err)
+		}
+		later, err := store.StartRun(t.Context(), tx, ofA.Ref.Task(), TaskPlace{Kind: PlaceStep, Position: 4}, at2)
+		if err != nil || later.PullRequest == nil || later.PullRequest.Number != 7 {
+			t.Fatalf("a start on the branch of a stored pull request = %+v, %v; want #7", later, err)
+		}
+	})
+}
+
+// everyRun is each row of step_starts with every column a write of a run can change, in the key's
+// order.
+func everyRun(t *testing.T, tx pgx.Tx) []string {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), `select to_jsonb(step_starts)::text
+		from step_starts order by issue, generation, task, kind, place, starts`)
+	if err != nil {
+		t.Fatalf("read every run: %v", err)
+	}
+	runs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read every run: %v", err)
+	}
+	return runs
+}
+
+// zeroControlPlace and zeroControlClaim are the place and the claim of the control run the
+// zero-identity tests start: an open run and its stored task, which every refusal leaves unchanged.
+var zeroControlPlace = StepPlace{Task: "default", Kind: "step", Place: 3}
+
+const zeroControlClaim claim.Token = "legion-legion-legion-1-tester"
+
+// zeroIdentityControl starts the control run of the zero-identity tests at at and answers it, with
+// a check that fails t, naming the call, where any run or the plan changed since.
+func zeroIdentityControl(t *testing.T, tx pgx.Tx, at time.Time) (Run, func(name string)) {
+	t.Helper()
+	open := start(t, tx, "LEGION-1", zeroControlPlace, zeroControlClaim, at)
+	before := everyRun(t, tx)
+	planned := readPlan(t, tx, "LEGION-1", 1)
+	return open, func(name string) {
+		t.Helper()
+		if after := everyRun(t, tx); !reflect.DeepEqual(after, before) {
+			t.Fatalf("%s changed runs:\n%s\nwant:\n%s", name, strings.Join(after, "\n"), strings.Join(before, "\n"))
+		}
+		if after := readPlan(t, tx, "LEGION-1", 1); !reflect.DeepEqual(after, planned) {
+			t.Fatalf("%s changed the plan: %+v, want %+v", name, after, planned)
+		}
+	}
+}
+
+// Every typed task operation refuses a TaskID no store read supplied, before SQL.
+// The control is an open run and its stored task, which remain unchanged after every refusal.
+// Removing an operation's zero-identity guard must fail its case, even for a read.
+func TestAZeroTaskIDIsRefused(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		open, unchanged := zeroIdentityControl(t, tx, at)
+		place := TaskPlace{Kind: zeroControlPlace.Kind, Position: zeroControlPlace.Place}
+		for _, op := range []struct {
+			name string
+			call func(pgx.Tx) error
+		}{
+			{"StartRun", func(tx pgx.Tx) error {
+				_, err := store.StartRun(t.Context(), tx, TaskID{}, place, runStart(zeroControlPlace, zeroControlClaim, at))
+				return err
+			}},
+			{"OpenUncountedStep", func(tx pgx.Tx) error {
+				_, err := store.OpenUncountedStep(t.Context(), tx, TaskID{}, place, runStart(zeroControlPlace, zeroControlClaim, at))
+				return err
+			}},
+			{"MoveTask", func(tx pgx.Tx) error {
+				return store.MoveTask(t.Context(), tx, TaskID{}, place, TaskRunning)
+			}},
+			{"StopTask", func(tx pgx.Tx) error {
+				return store.StopTask(t.Context(), tx, TaskID{}, "stopped")
+			}},
+			{"HoldTask", func(tx pgx.Tx) error {
+				return store.HoldTask(t.Context(), tx, TaskID{}, HoldEscalated)
+			}},
+			{"ReleaseTask", func(tx pgx.Tx) error {
+				return store.ReleaseTask(t.Context(), tx, TaskID{})
+			}},
+			{"MarkSignedOff", func(tx pgx.Tx) error {
+				return store.MarkSignedOff(t.Context(), tx, TaskID{}, place)
+			}},
+			{"TakeSignOff", func(tx pgx.Tx) error {
+				_, err := store.TakeSignOff(t.Context(), tx, TaskID{}, place)
+				return err
+			}},
+			{"PullRequestOfTask", func(tx pgx.Tx) error {
+				_, err := store.PullRequestOfTask(t.Context(), tx, TaskID{})
+				return err
+			}},
+			{"PullRequestRowOfTask", func(tx pgx.Tx) error {
+				_, err := store.PullRequestRowOfTask(t.Context(), tx, TaskID{})
+				return err
+			}},
+		} {
+			if err := op.call(tx); !errors.Is(err, errNoTask) {
+				t.Fatalf("%s of the zero TaskID = %v, want it refused", op.name, err)
+			}
+			unchanged(op.name)
+			// Attempted SQL on a nil transaction panics. Probe it after the diagnostic refusal
+			// and unchanged-row checks, so a regressed guard fails by operation first.
+			if err := op.call(nil); !errors.Is(err, errNoTask) {
+				t.Fatalf("%s of the zero TaskID = %v, want the identity refused before SQL", op.name, err)
+			}
+		}
+		if _, ended, err := store.EndRun(t.Context(), tx, open.Ref); err != nil || !ended {
+			t.Fatalf("EndRun of the open run = %t, %v; want it ended: the refusals are of the identities alone", ended, err)
+		}
+	})
+}
+
+// Every typed run operation refuses a StepRef no store read supplied, the zero StepRef and one of
+// the zero TaskID, before SQL. The control is an open run and its stored task, which remain
+// unchanged after every refusal. Removing an operation's zero-reference guard must fail its case,
+// even for a read.
+func TestAZeroStepRefIsRefused(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		open, unchanged := zeroIdentityControl(t, tx, at)
+		noTask := open.Ref
+		noTask.task = TaskID{}
+		for _, ref := range []StepRef{{}, noTask} {
+			for _, op := range []struct {
+				name string
+				call func(pgx.Tx) error
+			}{
+				{"Run", func(tx pgx.Tx) error {
+					_, _, err := store.Run(t.Context(), tx, ref)
+					return err
+				}},
+				{"EndRun", func(tx pgx.Tx) error {
+					_, _, err := store.EndRun(t.Context(), tx, ref)
+					return err
+				}},
+				{"KeepStartTotals", func(tx pgx.Tx) error {
+					return store.KeepStartTotals(t.Context(), tx, ref, StartTotals{})
+				}},
+				{"GiveRunTask", func(tx pgx.Tx) error {
+					return store.GiveRunTask(t.Context(), tx, ref, "given task")
+				}},
+				{"PullRequestOfRun", func(tx pgx.Tx) error {
+					_, err := store.PullRequestOfRun(t.Context(), tx, ref)
+					return err
+				}},
+				{"PullRequestRowOfRun", func(tx pgx.Tx) error {
+					_, err := store.PullRequestRowOfRun(t.Context(), tx, ref)
+					return err
+				}},
+				{"MarkOwnerStepTold", func(tx pgx.Tx) error {
+					return store.MarkOwnerStepTold(t.Context(), tx, ref, OwnerTold{Launch: 1, Session: "owner-session"})
+				}},
+				{"MarkOwnerStepEnded", func(tx pgx.Tx) error {
+					return store.MarkOwnerStepEnded(t.Context(), tx, ref, at)
+				}},
+				{"ForgetOwnerStepTold", func(tx pgx.Tx) error {
+					return store.ForgetOwnerStepTold(t.Context(), tx, ref)
+				}},
+			} {
+				if err := op.call(tx); !errors.Is(err, errNoRun) {
+					t.Fatalf("%s of %+v = %v, want it refused", op.name, ref, err)
+				}
+				unchanged(op.name)
+				// SQL on nil panics; the real-transaction probe above gives a diagnostic first.
+				if err := op.call(nil); !errors.Is(err, errNoRun) {
+					t.Fatalf("%s of %+v = %v, want the reference refused before SQL", op.name, ref, err)
+				}
+			}
+		}
+		if _, ended, err := store.EndRun(t.Context(), tx, open.Ref); err != nil || !ended {
+			t.Fatalf("EndRun of the open run = %t, %v; want it ended: the refusals are of the references alone", ended, err)
+		}
+	})
 }

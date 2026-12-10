@@ -2,12 +2,8 @@ package record
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"slices"
-	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -51,9 +47,9 @@ func IssuesWritten(ctx context.Context) []string {
 // admission reads, which is what a fact runs the admission pass for (admit's Admission.Apply).
 // That record is an issue's own rows — its issues row in any column, its phase rows, its slot,
 // its pull request, its hand-over fence, and what a clear of its generation empties — the copy of
-// what Dispatch says of an issue and of its claim, a root's asks, a design gate, and a plan's
-// rows. Every writer of those rows in this package keeps the mark when its statement matches a
-// row (noteRowsWritten), whatever else it keeps: a statement that matches no row, one a row's own
+// what Dispatch says of an issue and of its claim, a root's asks, a design gate, a plan's
+// rows, and the delivery rank state. Every writer of those rows keeps the mark when its
+// statement matches a row (noteRowsWritten). A statement that matches no row, one a row's own
 // fence refuses among them, keeps nothing. A statement that matches a row and sets a value the
 // row already holds keeps the mark all the same, which costs a pass and decides nothing new. The
 // writers of an issue's repository columns that run outside any fact (the one-time backfill and
@@ -94,62 +90,4 @@ func noteIssueWrite(ctx context.Context, key string) {
 	}
 	writes.seen[key] = true
 	writes.order = append(writes.order, key)
-}
-
-// IssueStepRun is one place of an issue the store holds a row of starts for: the place, the
-// latest start's count, agent, moment and run, the generation that start's kept write names, and
-// that write (Kept), the record's identity, which the end of a run no step of its walk holds
-// writes again (workflow's endOffWalk). Each writer of a row keeps the write with the count in its
-// own transaction (RaiseStepStarts, OpenUncountedStep), so a committed row names one; the 0 that a
-// row with none reads as is the read's default alone. NoticeEndedAt is the moment the last
-// owner-step of the run ended, told or not (MarkOwnerStepEnded), zero where none has: the owner's
-// silence runs from the latest of its last step, the run's start and that moment
-// (workflow.OwnerSilentSince).
-type IssueStepRun struct {
-	Issue string
-	Place StepPlace
-	StepStart
-	Generation    uint64
-	Kept          StepRecord
-	NoticeEndedAt time.Time
-}
-
-// StepRuns is every row of starts of each of issues, by issue and place, in one read of the
-// table's key: what the end of a step's run reads of the runs of the issues one fact touched
-// (workflow's settleRuns). No issues read nothing.
-func (s *Postgres) StepRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]IssueStepRun, error) {
-	if len(issues) == 0 {
-		return nil, nil
-	}
-	rows, err := tx.Query(ctx, `select issue, task, kind, place, starts, agent, started_at, run,
-		coalesce((record->>'generation')::bigint, 0), record, owner_notice_ended_at from step_starts where issue = any($1) order by issue, kind, place`, issues)
-	if err != nil {
-		return nil, fmt.Errorf("read the runs of %v: %w", issues, err)
-	}
-	defer rows.Close()
-	var runs []IssueStepRun
-	for rows.Next() {
-		var run IssueStepRun
-		var at, ended *time.Time
-		var kept []byte
-		if err := rows.Scan(&run.Issue, &run.Place.Task, &run.Place.Kind, &run.Place.Place, &run.Starts, &run.Agent, &at, &run.Run, &run.Generation, &kept, &ended); err != nil {
-			return nil, fmt.Errorf("read the runs of %v: %w", issues, err)
-		}
-		if at != nil {
-			run.StartedAt = at.UTC()
-		}
-		if ended != nil {
-			run.NoticeEndedAt = ended.UTC()
-		}
-		if kept != nil {
-			if err := json.Unmarshal(kept, &run.Kept); err != nil {
-				return nil, fmt.Errorf("read the kept start of %s %s/%s/%d: %w", run.Issue, run.Place.Task, run.Place.Kind, run.Place.Place, err)
-			}
-		}
-		runs = append(runs, run)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the runs of %v: %w", issues, err)
-	}
-	return runs, nil
 }

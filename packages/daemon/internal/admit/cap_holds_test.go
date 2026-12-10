@@ -15,14 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// What the cap can and cannot hold back, now that an issue holds its row from the moment the
-// daemon starts it while it stands in a phase that keeps one (record.KeepsSlot), except while it
-// waits on another issue there (releaseSlotsForWaits). Accepting, retro and merging hold none (in
-// the default steps, the phases after the review), and a step after accepting whose phase keeps a
-// slot waits for one again. An issue that holds a row starts its next phase whatever
-// admission_cap says, because its promotion takes no second row (admit's slotFor); an issue that
-// holds none takes one when the daemon starts it, and waits in the line while the project is at
-// its cap.
+// What the cap can and cannot hold back: an issue keeps the row it took at its start while
+// the slot rule lets it, except for waits that give the row back (releaseSlotsForWaits).
+// In accepting, retro and merging, an issue keeps its row only with a live binding
+// (record.SlotRule.KeepsSlotAt). An issue that holds a row starts its next phase whatever
+// admission_cap says, because its promotion takes no second row (admit's slotFor). An issue
+// that needs a slot and holds none takes one when the daemon starts it, and waits in the line
+// while the project is at its cap.
 
 // capMember records key under root in stands, with the Dispatch status a member in that phase
 // shows. It writes no row: what each case here is about is whether the issue holds one.
@@ -53,7 +52,7 @@ func oweMemberStart(t *testing.T, pool *pgxpool.Pool, root, key string, stands p
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), key, record.SuperviseRequest{Op: "start",
-			Tree: root, Role: phase.RoleFor(stands), Generation: 1, Phase: stands, Task: "Continue " + key + ".",
+			Tree: root, Role: record.TodaysRole(stands), Generation: 1, Phase: stands, Task: "Continue " + key + ".",
 			Entry: 1}, fixedNow); err != nil {
 			t.Fatalf("owe %s a start: %v", key, err)
 		}
@@ -83,6 +82,7 @@ func closeTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, 
 // opening of its design gate starts its own first phase on that row. The cap is full and holds
 // nothing back: the promotion writes no row at all.
 func TestAnOpenedGateStartsTheFirstPhaseWithNoNewRow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
@@ -102,6 +102,7 @@ func TestAnOpenedGateStartsTheFirstPhaseWithNoNewRow(t *testing.T) {
 // phase's start is delivered with no row free: the row the issue already holds is what releases
 // that start (record.SuperviseRequest.NeedsSlot), so the line is never asked for one.
 func TestAFinishedPhaseStartsTheNextOneWithNoNewRow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	seedSlotted(t, pool, "LEGION-100", "A")
@@ -134,6 +135,7 @@ func TestAFinishedPhaseStartsTheNextOneWithNoNewRow(t *testing.T) {
 // accepting, where an issue holds none (record.KeepsSlot), so the row that frees is that
 // second tree's and no other.
 func TestAReleasedChildWaitsForAFreeRow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
@@ -167,6 +169,7 @@ func TestAReleasedChildWaitsForAFreeRow(t *testing.T) {
 // accepting gives the row back, and a step after accepting whose phase keeps a slot waits for one
 // again.
 func TestAnIssueThatHoldsNoRowWaitsOnceAfterTheChange(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	seedSlotted(t, pool, "LEGION-100", "A")
@@ -199,7 +202,7 @@ func TestAnIssueThatHoldsNoRowWaitsOnceAfterTheChange(t *testing.T) {
 	assertRowHolders(t, pool, "LEGION-100", "LEGION-101")
 
 	// From then on it keeps that row in each phase that keeps one, as reviewing does
-	// (record.PhaseKeepsSlot).
+	// (record.SlotRule.PhaseKeepsSlot).
 	back := issue(t, pool, "LEGION-101")
 	back.Phase, back.Status, back.DispatchStatus = phase.Reviewing, "needs_review", "needs_review"
 	putIssue(t, pool, back)
@@ -213,23 +216,17 @@ func TestAnIssueThatHoldsNoRowWaitsOnceAfterTheChange(t *testing.T) {
 // which is what ends the phase, so nothing of that phase ever waits on a person. The pass that
 // sends a role the work its phase entry names therefore sends its merger that work, where before
 // this release it passed over a merger whose own READY a closed design gate held (admit's
-// resumeSlottedWorkers, record.AtWork). The merger runs on no row: merging keeps none, so the
-// repair reaches it holding none (record.KeepsSlot).
+// resumeSlottedWorkers, record.AtWork). This merging issue has no live binding, so the repair
+// reaches it without a slot (record.KeepsSlot).
 func TestAMergingIssueStartsItsMerger(t *testing.T) {
+	t.Parallel()
 	const root, key = "LEGION-820", "LEGION-821"
 	pool := migratedPool(t)
 	seedTreeAndMember(t, pool, root, key, phase.Merging, 1, false)
 	// A merger whose session the daemon suspended holds no task it still works, and whose claim
-	// was queued no task of the entry its phases row names, which is the difference this pass
-	// closes.
+	// was queued no task of the entry its run stands on, which is the difference this pass closes.
 	token := putWorkerClaim(t, pool, root, key, claim.RoleMerger, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: key,
-			Role: claim.RoleMerger, Claim: token, Entry: seededEntry, EntryTask: seededEntryTask(key),
-			EntryRaisedAt: fixedNow}); err != nil {
-			t.Fatalf("record the merger's phases row of %s: %v", key, err)
-		}
-	})
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleMerger, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 
 	tick(t, pool, quiet(t, 1), "tick")
 
@@ -247,6 +244,7 @@ func TestAMergingIssueStartsItsMerger(t *testing.T) {
 // and it takes the next row that frees. The cap is one row, the second tree holds it, and the
 // root above both members stands in accepting holding none.
 func TestAnIssueSentBackFromItsMergeStandsAtTheFrontOfTheLine(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
@@ -282,12 +280,16 @@ func TestAnIssueSentBackFromItsMergeStandsAtTheFrontOfTheLine(t *testing.T) {
 // hold took it out of owes nothing by the time the line is judged, so the line offers it no row
 // and no worker of it starts — even with a row free.
 func TestAHeldIssueOwesNoStartSoTheLineOffersItNoRow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 	seedSlotted(t, pool, "LEGION-100", "A")
 	// The member stands in held, where the hold put it; the start its implementer was owed names
 	// the phase it stood in before, which the fence repair ends.
-	capMember(t, pool, "LEGION-100", "LEGION-101", phase.Held, "in_progress", "A1")
+	capMember(t, pool, "LEGION-100", "LEGION-101", phase.Implementing, "in_progress", "A1")
+	held := issue(t, pool, "LEGION-101")
+	held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Implementing}
+	putIssue(t, pool, held)
 	oweMemberStart(t, pool, "LEGION-100", "LEGION-101", phase.Implementing)
 	if owed := owedStarts(t, pool, "LEGION-101"); len(owed) != 1 {
 		t.Fatalf("the starts LEGION-101 owes before the pass = %#v, want the one its fixture wrote", owed)

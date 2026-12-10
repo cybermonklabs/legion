@@ -31,9 +31,13 @@ func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
 		doneMember = "LEGION-921"
 	)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, chainIssue(root, root, doneMember, phase.Admitted, "in_progress")))
-		must(t, records.PutIssue(ctx, tx, chainIssue(otherRoot, otherRoot, "", phase.Merging, "needs_review")))
-		must(t, records.PutIssue(ctx, tx, chainIssue(doneMember, otherRoot, otherRoot, phase.Done, "done")))
+		for _, issue := range []Issue{
+			chainIssue(root, root, doneMember, phase.Admitted, "in_progress"),
+			chainIssue(otherRoot, otherRoot, "", phase.Merging, "needs_review"),
+			chainIssue(doneMember, otherRoot, otherRoot, phase.Done, "done"),
+		} {
+			seedAt(t, tx, issue, issue.Phase)
+		}
 		approved := 1
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
 		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {

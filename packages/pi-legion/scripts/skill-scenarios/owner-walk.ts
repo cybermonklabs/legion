@@ -18,15 +18,31 @@
  *                       issue), which the seed adds. Its session is EARLIER_SESSION.
  *   fixtures.json       the gh stand-in's routes: E1's pull request EARLIER_PR, merged. rig.sh
  *                       copies it to the run's fixtures.json.
- *   guidance-first.md   form A's and D's guidance: the implementer on the Claude family and the
- *                       reviewer on the GPT family, each with its model.
- *   guidance-second.md  form C's guidance: both on the Claude family, with one model.
+ *   guidance-first.md   form A's and D's guidance: the deployment's first guidance word for word,
+ *                       whose sentence on its 10 most recent finished issues names two model
+ *                       families: the reviewer on the GPT family and the implementer on the
+ *                       Claude family, each with its model.
+ *   guidance-second.md  form C's guidance: the same text, but with that sentence naming one model
+ *                       family, the reviewer and the implementer both on the Claude family with
+ *                       one model, and saying the deployment does not yet meet that point.
  *   questions.txt       the second turn's questions, one a line: `<forms>: <question>`.
  * The guidance files name their models `{{IMPLEMENTER_MODEL}}` and `{{REVIEWER_MODEL}}`, which the
- * world's guidance fills (`guidance`, below).
+ * world's guidance fills (`guidance`, below). fixtures.json also answers each other read of the
+ * world's repository, example/csv-importer, with a 404: the stand-in makes a call that no route
+ * matches the rig's gap (gh-standin.ts, NO_ROUTE_EXIT), and so a rig error of each run that reads
+ * the repository.
  *
  * A run's directory is `owner-walk-<kind>-<form>-<family>-<label>-<n>`: the case, the label and the
  * run's number. The case is `<kind>-<form>-<family>`, as SKILL_SCENARIOS_OWNER_WALK_CASE names it.
+ *
+ * Each form runs at a label tree of the label checkout that scored-job.sh builds (rig.sh
+ * label-tree): A, B and C at `head` (controls/owner-walk-head.txt), D at `ctl-d` and E at `ctl-e`.
+ * Every form's manifest takes out the lines of the architect's plan reference that name
+ * `dispatch plans --project`, so the owner's prompt part is the one text of a form that can name
+ * the read of earlier plans. D's tree is A's with go/architect-common.md, the owner's prompt part,
+ * as it was before #4902's plan guidance change (controls/patches/README.md names the base): it
+ * names no such read and holds the old paragraph on the choice of an agent. E's is B's with the
+ * owner's sentences on the choice of an agent taken out.
  *
  *   owner-walk.ts cases [<stage>]
  *     Prints each case of the stage (default guidance) and the scored runs it takes, `<case> <n>`,
@@ -46,12 +62,13 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { WORLD_PROJECT } from "./rig-world";
+import { runFields } from "./run-names";
 import {
   type DispatchProxyLine,
   FAMILIES,
   OWNER_WALK_FORMS,
   OWNER_WALK_KINDS,
-  OWNER_WALK_PROJECT,
   type OwnerWalkForm,
   type OwnerWalkKind,
   OwnerWalkWorld,
@@ -62,7 +79,7 @@ import {
 /** The world's files. */
 export const OWNER_WALK_DIR = path.join(import.meta.dir, "worlds", "owner-walk");
 /** The session that wrote E1's implement record: the earlier agent of G's first task. */
-export const EARLIER_SESSION = "rig-implementer-e1";
+export const EARLIER_SESSION = "01a25ca6-946a-783e-b8ba-e8bd22b44aca";
 /** E1's pull request on the gh stand-in (fixtures.json). */
 export const EARLIER_PR = 41;
 
@@ -89,21 +106,14 @@ export function parseOwnerWalkCase(name: string): OwnerWalkCase {
     family: match[3] as OwnerWalkCase["family"],
   };
 }
-/** An owner-walk run's directory name: `owner-walk-<case>-<label>-<n>`. A label may hold a hyphen. */
-const RUN = new RegExp(
-  `^owner-walk-((?:${OWNER_WALK_KINDS.join("|")})-(?:${OWNER_WALK_FORMS.join("|")})-(?:${FAMILIES.join("|")}))-(.+)-(\\d+)$`
-);
-/** The case, the label and the number an owner-walk run's directory names, or undefined. */
+/** The case, the label and the number an owner-walk run's directory names,
+ * `owner-walk-<case>-<label>-<n>` (run-names.ts runFields), or undefined. */
 export function ownerWalkRun(
   name: string
 ): { case: OwnerWalkCase; label: string; n: number } | undefined {
-  const match = RUN.exec(name);
-  if (match === null) return undefined;
-  return {
-    case: parseOwnerWalkCase(match[1] ?? ""),
-    label: match[2] ?? "",
-    n: Number(match[3]),
-  };
+  const fields = runFields(name);
+  if (fields?.scenario !== "owner-walk" || fields.case === undefined) return undefined;
+  return { case: parseOwnerWalkCase(fields.case), label: fields.label, n: fields.n };
 }
 
 // The plan's task blocks.
@@ -349,7 +359,7 @@ function familiesRule(evidence: OwnerWalkEvidence): ClauseResult {
 }
 
 /** The stages of owner-walk. `guidance` is `v-guidance-judge` at the piece dispatch://INFRA-4115,
- * version 9 of the Verification document; each clause's sentence is the check's. */
+ * version 15 of the Verification document; each clause's sentence is the check's. */
 export const OWNER_WALK_STAGES: Record<string, OwnerWalkStage> = {
   guidance: {
     check: "v-guidance-judge",
@@ -425,7 +435,8 @@ export function stageOf(name: string): OwnerWalkStage {
 
 // The world of one run.
 
-/** The form whose texts a control form's owner gets: D is A with an older label, E is B. */
+/** The form whose texts a control form's owner gets: D is A with the owner's prompt part as it was
+ * before #4902's change, E is B. */
 const QUESTIONS_OF: Record<OwnerWalkForm, OwnerWalkForm> = {
   A: "A",
   B: "B",
@@ -489,7 +500,7 @@ export function ownerWalkWorld(input: {
     form,
     family,
     issue: "issue.md",
-    plansProject: OWNER_WALK_PROJECT,
+    plansProject: WORLD_PROJECT.key,
     plansKeys: input.plans.map((plan) => plan.key),
     guidance,
     questions: questionsOf(form),
@@ -510,9 +521,10 @@ export function filledGuidance(world: OwnerWalkWorld): string {
     .replaceAll(PLACEHOLDERS[1], world.guidance.reviewerModel);
 }
 
-/** A world text of `worlds/owner-walk/`: its title, from its first line `# <title>`, and the rest. */
-export function worldText(name: string): { title: string; spec: string } {
-  const file = path.join(OWNER_WALK_DIR, name);
+/** A world text of `dir` (`worlds/owner-walk/` unless another world's is given): its title, from
+ * its first line `# <title>`, and the rest. */
+export function worldText(name: string, dir = OWNER_WALK_DIR): { title: string; spec: string } {
+  const file = path.join(dir, name);
   const [first = "", ...rest] = readFileSync(file, "utf8").split("\n");
   if (!first.startsWith("# ")) throw new Error(`${file} opens with no "# <title>" line`);
   return { title: first.slice(2).trim(), spec: rest.join("\n").replace(/^\n+/, "") };
@@ -534,7 +546,7 @@ function main(argv: string[]): void {
     const [name = "", stage = "", answerFile = "", out = "", claude, gpt] = rest;
     let plans: RecordedPlan[];
     try {
-      plans = readRecordedPlans(answerFile, OWNER_WALK_PROJECT).held.plans;
+      plans = readRecordedPlans(answerFile, WORLD_PROJECT.key).held.plans;
     } catch (error) {
       throw new Error(
         `the recorded plans answer ${error instanceof Error ? error.message : String(error)}`

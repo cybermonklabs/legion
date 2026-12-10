@@ -33,11 +33,9 @@ const (
 )
 
 // askRunner is an outbox runner as hook_prompt_test.go's unit case builds one — a project, a
-// record, a publisher and a log — with the claim supervisor the executor reads the round from. A
-// row that names no claim reads the claim of its role's worker from the issue's phases rows, which
-// the record holds none of, so it is the role's own claim. Each role in rounds gets a claim on
-// LEGION-208 in the round given, "" for no round; a role not in rounds has no claim this daemon
-// supervises.
+// publisher and a log — with the claim supervisor the executor reads the round from. Each role in
+// rounds gets a claim on LEGION-208 in the round given, "" for no round; a role not in rounds has
+// no claim this daemon supervises.
 func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]string) (*outbox, *syncBuffer) {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -192,11 +190,11 @@ type wakeCountingTrees struct {
 	takes int
 }
 
-func (w *wakeCountingTrees) TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, generation uint64, at time.Time, mark int64) (store.DeliveryWake, error) {
+func (w *wakeCountingTrees) TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, role claim.Role, generation uint64, at time.Time, mark int64) (store.DeliveryWake, error) {
 	w.mu.Lock()
 	w.takes++
 	w.mu.Unlock()
-	return w.outboxTrees.TakeDeliveryWake(ctx, project, issue, token, generation, at, mark)
+	return w.outboxTrees.TakeDeliveryWake(ctx, project, issue, token, role, generation, at, mark)
 }
 
 func (w *wakeCountingTrees) taken() int {

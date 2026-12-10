@@ -13,31 +13,46 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// askedAt is LEGION-208 at step 2 of words, the steps of task a, standing in at, walked there from
+// its gate (the owner's report of step 1 where step 1 is `implementer:owner`, else the fresh
+// implementer's readiness), with the merge forward of its pull request #42 asked in at of the claim
+// the run of step 1 was started under (record.MergeForward.Agent), and not landed: the owner's
+// claim where step 1 is the owner's, the fresh implementer's otherwise. The ask is written onto the
+// record as the release that asked it left it, so the step's start, told before it, is the step
+// the ask holds.
+func askedAt(t *testing.T, at phase.Phase, words ...string) (*pgxpool.Pool, *Engine, record.Issue) {
+	t.Helper()
+	pool, engine, root := walkedToStepTwo(t, at, nil, words...)
+	pr := recordedPR(t, pool, root.Key)
+	pr.MergeForward = &record.MergeForward{Head: pr.HeadSHA, Base: "main", Phase: at, Agent: stepRunOf(t, pool, root.Key, 1).Claim,
+		Why: record.ConflictCheckNotGreen, AskedAt: stepClock}
+	seedPR(t, pool, pr)
+	return pool, engine, issueOf(t, pool, engine, root.Key)
+}
+
 // The end of a merge forward asked of the owner tells the owner's step that waited for it again
 // where the pull request ends the ask and the issue stays at that step: its close unmerged, and
 // its merge, which moves no issue that does not stand in merging. On `implementer:owner
-// reviewer:owner` at step 2, with the ask open, the owner was told to end the step by no
-// complete_step until the daemon tells it again (record.OwnersStepWaits). Each end drops the
-// owner-step of step 2's run still queued and queues one in its place, whose task says that the
-// merge forward ended without landing, the state the pull request is in, and the head the step
-// goes on at, and the issue stands at step 2 as it stood. A merge at a head the merge forward's push
-// moved the pull request to, whose synchronize the daemon never read, tells the step to go on at
-// that head, the merged code, and names it as the landed head. So does that merge of an ask of the
-// implementer's own claim, a fresh agent's, on `implementer reviewer:owner`, as that agent's
-// landing tells the owner's step again (landsNow).
+// reviewer:owner` at step 2, with the ask open, every end of the step by the owner waits until the
+// daemon tells it again (ownerStepWaitRefusal). Each end drops the owner-step of step 2's run still
+// queued and queues one in its place, whose task says that the merge forward ended without landing,
+// the state the pull request is in, and the head the step goes on at, and the issue stands at step
+// 2 as it stood. A merge at a head the merge forward's push moved the pull request to, whose
+// synchronize the daemon never read, tells the step the merge landed at that head, the merged code,
+// and to review it and name it (landingOf). So does that merge of an ask of the implementer's own
+// claim, a fresh agent's, on `implementer reviewer:owner`: the landed head is the owner's step's to
+// review whoever pushed the merge.
 //
-// The controls: the merge at a moved head told to go on at the head the ask waited at fails the
-// two rows of that merge; landsNow reading the record's landing alone tells nothing at the merge of
-// the fresh agent's ask, which fails the last row on the start's owner-step; an end by the merge
-// that tells nothing (tellWaitingStepAgain answering at once for a merged pull request) leaves the
-// owner-step of the step's start as the last one, which names no end of the ask.
+// The controls: the merge at a moved head told as an end without landing fails the two rows of
+// that merge; an end by the merge that tells nothing leaves the owner-step of the step's start as
+// the last one, which names no end of the ask.
 func TestAMergeForwardThatEndsWithItsPullRequestTellsTheOwnersWaitingStepAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		end   intake.Fact
 		state record.PullRequestState
-		// at is the head the step is told to go on at, the head the ask waited at where "".
+		// at is the head the step is told the merge landed at, "" for an end without landing.
 		at string
 		// fresh says the ask is of the implementer's own claim, on `implementer reviewer:owner`,
 		// and not the owner's.
@@ -57,9 +72,13 @@ func TestAMergeForwardThatEndsWithItsPullRequestTellsTheOwnersWaitingStepAgain(t
 			if tc.fresh {
 				steps[0] = "implementer"
 			}
-			pool, engine, issue := askedAtReview(t, phase.Reviewing, steps...)
+			pool, engine, issue := askedAt(t, phase.Reviewing, steps...)
+			owner, err := record.OwnerClaim(issue)
+			if err != nil {
+				t.Fatal(err)
+			}
 			pr := recordedPR(t, pool, issue.Key)
-			if owners := record.OwnersMergeForward(issue, &pr); !pr.MergeForwardOpen() || owners == tc.fresh {
+			if owners := record.OwnerActsForMerge(issue, &pr, owner); !pr.MergeForwardOpen() || owners == tc.fresh {
 				t.Fatalf("%s holds the ask %+v, the owner's: %t, want an open ask, the owner's: %t: this case proves nothing", issue.Key, pr.MergeForward, owners, !tc.fresh)
 			}
 			asked := *pr.MergeForward
@@ -81,12 +100,15 @@ func TestAMergeForwardThatEndsWithItsPullRequestTellsTheOwnersWaitingStepAgain(t
 				t.Fatalf("the owner-step told again = %+v, want the reviewer's step at reviewing", again)
 			}
 			wants := []string{
-				"the merge of " + asked.Base + " forward onto head " + asked.Head + " of pull request sjawhar/legion#42 ended without landing",
+				"The forward merge of " + asked.Base + " onto " + asked.Head + " ended without landing",
 				"pull request #42 is " + string(tc.state),
-				"it goes on now at head " + asked.Head,
+				"Your step goes on at " + asked.Head,
 			}
 			if tc.at != "" {
-				wants = []string{"it goes on now at head " + tc.at, "name head " + tc.at + " as the commit you read"}
+				wants = []string{"the new head is " + tc.at, "Your step waited for this merge. Review the new head and name that commit when you report."}
+				if strings.Contains(again.Reason, "ended without landing") {
+					t.Fatalf("the owner-step told again reads %q, want the landing at %s, not an end without landing", again.Reason, tc.at)
+				}
 			}
 			for _, want := range wants {
 				if !strings.Contains(again.Reason, want) {
@@ -100,7 +122,7 @@ func TestAMergeForwardThatEndsWithItsPullRequestTellsTheOwnersWaitingStepAgain(t
 // A merge forward asked of the owner that ends with the merge of its pull request at X, the head
 // the merge's push moved it to, whose synchronize the daemon never read, tells the owner's step
 // that waited to go on at X (landingOf), and the step's end is judged at X, as after a landing a
-// synchronize read (waitedLanding, mergedForwardRefusal). After that merge:
+// synchronize read (reviewedCommit, mergedForwardRefusal). After that merge:
 //
 //   - On `implementer:owner acceptance:owner`, the owner's sign_off naming X, on the contract that
 //     added `commit`, is taken, and the acceptance's row records X as its reviewed commit and as
@@ -112,22 +134,21 @@ func TestAMergeForwardThatEndsWithItsPullRequestTellsTheOwnersWaitingStepAgain(t
 //     and leaves the reviewer's row as it stood.
 //
 // No row ends the step by request_backward_move: the move of an issue whose pull request merged is
-// refused BACKWARD_REFUSED in every phase (backward), before its commit is judged.
+// refused BACKWARD_REFUSED in every phase (backward), after its commit is judged.
 //
-// The controls: waitedLanding reading the record's landing alone fails both sign_off rows, since
-// the first then records the implementer's commit and the second is taken, recording it too; and
-// mergedForwardRefusal reading the record's landing alone takes the complete_step, which fails its
-// row.
+// The controls: reviewedCommit reading the record's landing alone takes the second sign_off,
+// recording the implementer's commit; and mergedForwardRefusal reading the record's landing alone
+// takes the complete_step, which fails its row.
 func TestAnOwnersStepThatWaitedIsJudgedAtTheHeadItsPullRequestMergedAt(t *testing.T) {
 	t.Parallel()
-	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
-	// mergedAt is askedAtReview's issue, standing at step 2 in at, once its pull request merged at
+	owner := architectOf(t)
+	// mergedAt is askedAt's issue, standing at step 2 in at, once its pull request merged at
 	// commitX, a head other than the one the ask waited at, with no landing read; and that ask.
 	mergedAt := func(t *testing.T, at phase.Phase, words ...string) (*pgxpool.Pool, *Engine, record.Issue, record.MergeForward) {
 		t.Helper()
-		pool, engine, issue := askedAtReview(t, at, words...)
+		pool, engine, issue := askedAt(t, at, words...)
 		pr := recordedPR(t, pool, issue.Key)
-		if !record.OwnersMergeForward(issue, &pr) || pr.HeadSHA == commitX {
+		if !record.OwnerActsForMerge(issue, &pr, owner) || pr.HeadSHA == commitX {
 			t.Fatalf("%s at %s holds the ask %+v, want an open ask of its owner off %s: this case proves nothing", issue.Key, pr.HeadSHA, pr.MergeForward, commitX)
 		}
 		asked := *pr.MergeForward

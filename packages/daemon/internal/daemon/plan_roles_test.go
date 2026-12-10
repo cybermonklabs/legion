@@ -2,11 +2,11 @@
 // plan's model and a step record of the role's type. An issue that ran before a plan could define a
 // role goes on.
 //
-// The file holds four tests. Three boot the whole daemon over the rig of the deployment's roles
-// (newDeploymentRolesRig, deployment_roles_test.go): the real store, the real outbox and the real
-// Dispatch of this package's tests, each role's agent over the worker stream, the owner's plan
-// given with register_plan. GitHub's REST API and the panes are stood in for, each pane answering
-// with the model its launch's spec named. Each sets the rig's settings its own way:
+// The file holds four tests. Three boot the whole daemon over the rig of an owner's plan
+// (newPlanRolesRig over newOwnerStepsRig, owner_steps_rig_test.go): the real store, the real outbox
+// and the real Dispatch of this package's tests, each role's agent over the worker stream, the
+// owner's plan given with register_plan. GitHub's REST API and the panes are stood in for, each pane
+// answering with the model its launch's spec named. Each sets the rig's settings its own way:
 // TestARoleThePlanDefinesRunsWithItsPromptAndModel defines no role and lists the model
 // prober-model; TestARoleOfTheDeploymentListsItsModel defines the deployment's roles of
 // deploymentRoles, whose checker names checker-model, and lists no `models`; and
@@ -15,17 +15,18 @@
 // boots it over the rig of an earlier release's store (newEarlierReleaseRig,
 // deployment_roles_test.go), stopped below the migration of the roles a plan defines.
 //
-// Dispatch's block schema is at version 12 in this release: its manifest reads plan_role from
-// version 12 and creates it only from version 13 (pmdoc/schema/blocks.json), so the release ships
+// Dispatch's block schema is at version 15 in this release: its manifest reads plan_role from
+// version 13 and creates it only from version 16 (pmdoc/schema/blocks.json), so the release ships
 // the daemon's read of the roles a stored plan defines, and Dispatch refuses a write that adds a
 // role block. Each test that writes one first has that write refused (planRoleRefused: 400
-// INVALID_MARKDOWN saying planRoleRefusal), then writes creatable_since 12 on the plan_role node of
-// Dispatch's store and waits until Dispatch serves plan_role as creatable
-// (makePlanRoleCreatable), and runs its own assertions on that store. This models a store whose
-// manifest creates plan_role at version 12, not a real version-13 build. The refusal's control, run
-// by hand: creatable_since 12 on plan_role in migration
-// 20261129160000_graph_supertags_plan_role.up.sql, the node the server installs its schema from;
-// the upload is then taken 201 and planRoleRefused fails naming that answer.
+// INVALID_MARKDOWN saying planRoleRefusal), then writes creatable_since at the version Dispatch
+// serves, 15, on the plan_role node of Dispatch's store and waits until Dispatch serves plan_role
+// as creatable (makePlanRoleCreatable), and runs its own assertions on that store. This models a
+// store whose manifest creates plan_role at its own version, not a real build that creates it. The
+// refusal's control, run by hand: creatable_since 15 on plan_role in migration
+// 20261201193844_graph_supertags_version_15.up.sql, in place of the 16 it writes on the node the
+// server installs its schema from; the upload is then taken 201 and planRoleRefused fails naming
+// that answer.
 package daemon
 
 import (
@@ -36,6 +37,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +63,39 @@ const (
 // found by its name rather than its number, as deploymentRolesMigration is.
 const planRolesMigration = "_plan_roles.up.sql"
 
+// planRolesRig is the walk's rig of an owner's plan (ownerStepsRig) under settings of the test's
+// own: the roles of the deployment and the listed models it is booted with.
+type planRolesRig struct {
+	*ownerStepsRig
+}
+
+// newPlanRolesRig is the rig of an owner's plan over issues issues (newOwnerStepsRig), with the
+// settings of proof defining roles; each issue stands at admitted with no design gate and no pull
+// request until its owner gives its plan and its gate opens.
+func newPlanRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, roles []config.Role, issues int) *planRolesRig {
+	t.Helper()
+	proof.cfg.Roles = roles
+	return &planRolesRig{ownerStepsRig: newOwnerStepsRig(t, proof, dispatch, issues, config.Project{})}
+}
+
+// restartWith stops and boots the daemon on the same store, Dispatch and ports with roles.
+// The step-record rig models panes as outliving the daemon; live claims reconnect below.
+// Every other claimant is forgotten because its issue is done.
+func (r *planRolesRig) restartWith(roles []config.Role, live ...string) {
+	r.t.Helper()
+	r.d.stop()
+	rebindHeldPorts(r.t, &r.cfg)
+	r.cfg.Roles = roles
+	r.boot()
+	for token, c := range r.claims {
+		if !slices.Contains(live, c.issue) {
+			delete(r.claims, token)
+			continue
+		}
+		c.reconnect()
+	}
+}
+
 // planWithProber is the text of a plan.md whose task a names `implementer prober`
 // (deploymentPlanOf), after a role block of prober of the type testing on model, or with no role
 // block where block is false.
@@ -73,21 +108,17 @@ func planWithProber(model string, block bool) string {
 }
 
 // planRoleRefusal is what this build's Dispatch says of a write that adds a plan_role block to a
-// document that holds none. Its manifest reads plan_role from block schema version 12 and creates
-// it only from version 13 (pmdoc/schema/blocks.json), so the write is refused
+// document that holds none. Its manifest reads plan_role from block schema version 13 and creates
+// it only from version 16 (pmdoc/schema/blocks.json), so the write is refused
 // (pmdoc.refuseUncreatable), and an upload route answers that refusal 400 INVALID_MARKDOWN
 // (docs.uploadedInput).
 const planRoleRefusal = `this Dispatch build reads typed block "plan_role" but cannot write it yet`
-
-// planRoleCreatableAt is the version from which the store's manifest creates plan_role once
-// makePlanRoleCreatable has written it: this build's own version, 12, where blocks.json says 13.
-const planRoleCreatableAt = 12
 
 // planRoleRefused is a person uploading markdown, which adds a plan_role block, as the document
 // name onto the walk's issue through Dispatch's route (POST /api/v1/issues/{key}/artifacts), as
 // document uploads one, and Dispatch refusing it at this build: 400 INVALID_MARKDOWN saying
 // planRoleRefusal. It answers what Dispatch answered.
-func (r *deploymentRolesRig) planRoleRefused(name, markdown string) string {
+func (r *planRolesRig) planRoleRefused(name, markdown string) string {
 	t := r.t
 	t.Helper()
 	encoded, err := json.Marshal(map[string]string{"name": name, "content": markdown})
@@ -118,34 +149,41 @@ func (r *deploymentRolesRig) planRoleRefused(name, markdown string) string {
 	return string(answer)
 }
 
-// makePlanRoleCreatable writes creatable_since planRoleCreatableAt on the plan_role supertag node
-// of Dispatch's own store, the node the server builds its block schema from
-// (pmdoc/schemanodes.Read), and waits until GET /api/v1/schema/blocks serves plan_role as a type
-// this build creates. The write fires the store's trigger on the channel dispatch_block_schema
-// (migration 20261109051232), on which the server's installer reads the nodes again
-// (schemanodes.Installer) and installs them at version 12 (pmdoc.Install), where a creatable_since
-// of 12 is one this build creates; no restart and no interval is waited for.
-func (r *deploymentRolesRig) makePlanRoleCreatable() {
+// makePlanRoleCreatable writes, on the plan_role supertag node of Dispatch's own store, the node the
+// server builds its block schema from (pmdoc/schemanodes.Read), creatable_since at the version of
+// schema Dispatch serves (GET /api/v1/schema/blocks), its embedded manifest's own version, and
+// waits until Dispatch serves plan_role as a type this build creates. The write
+// fires the store's trigger on the channel dispatch_block_schema (migration 20261109051232), on
+// which the server's installer reads the nodes again (schemanodes.Installer) and installs them at
+// that version (pmdoc.Install), where a creatable_since of that version is one this build creates;
+// no restart and no interval is waited for. It answers the version it wrote. The version is read
+// from Dispatch, since the daemon's module cannot import Dispatch's manifest.
+func (r *planRolesRig) makePlanRoleCreatable() int {
 	t := r.t
 	t.Helper()
+	var installed servedBlockSchema
+	if err := r.personRead("/api/v1/schema/blocks", &installed); err != nil {
+		t.Fatalf("read Dispatch's served block schema: %v", err)
+	}
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, r.dispatch.database)
 	if err != nil {
 		t.Fatalf("connect to Dispatch's database: %v", err)
 	}
 	defer conn.Close(ctx)
-	// This models a store whose manifest creates plan_role at version 12, not a real version-13 build.
+	// This models a store whose manifest creates plan_role at its own version, not a real build that creates it.
 	tag, err := conn.Exec(ctx, `update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', to_jsonb($1::int))
-		where kind = 'supertag' and id = 'plan_role'`, planRoleCreatableAt)
+		where kind = 'supertag' and id = 'plan_role'`, installed.Version)
 	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("write creatable_since %d on Dispatch's plan_role supertag node: %d rows, %v", planRoleCreatableAt, tag.RowsAffected(), err)
+		t.Fatalf("write creatable_since %d on Dispatch's plan_role supertag node: %d rows, %v", installed.Version, tag.RowsAffected(), err)
 	}
-	waitRead(r.stepRecordsRig, "plan_role created from version "+fmt.Sprint(planRoleCreatableAt), "Dispatch's served block schema",
+	waitRead(r.stepRecordsRig, "plan_role created from version "+fmt.Sprint(installed.Version), "Dispatch's served block schema",
 		50*time.Millisecond, func() (servedBlockSchema, error) {
 			var served servedBlockSchema
 			err := r.personRead("/api/v1/schema/blocks", &served)
 			return served, err
 		}, servedBlockSchema.planRoleCreatable)
+	return installed.Version
 }
 
 // servedBlockSchema is what GET /api/v1/schema/blocks answers of the schema Dispatch installed:
@@ -177,8 +215,10 @@ func (served servedBlockSchema) planRoleCreatable() error {
 // The deployment lists prober-model; the owner's plan defines prober (type testing,
 // that model, a prompt) and task a with `implementer prober`. The prober starts after the
 // implementer's step passed, with the plan's prompt between Legion's parts and the plan's model; its
-// task holds the task block's text and the implementer's report; the read of the issue's steps
-// names step 2 prober, type testing, model prober-model, the model that answered. A plan that gives
+// task holds the task block's text and the implementer's report; it completes with the verdict
+// pass and its commit, as a step of a role outside Legion's six does, and the read of the issue's
+// steps names step 2 prober, type testing, model prober-model, the model that answered, ended
+// passed. A plan that gives
 // prober another model is refused, naming the model and the list.
 //
 // Control (the check's own): the plan without its role block is refused, naming prober, so no plan
@@ -187,13 +227,11 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Models = []string{planProberModel}
-	r := newDeploymentRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), nil,
-		[]string{"Prober probes the change", "Other model is refused", "No role block brings planner"})
+	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), nil, 3)
 	runs, otherModel, noBlock := r.issues[0].key, r.issues[1].key, r.issues[2].key
 
 	r.on(runs)
 	r.planRoleRefused("plan.md", planWithProber(planProberModel, true))
-	// This models a store whose manifest creates plan_role at version 12, not a real version-13 build.
 	r.makePlanRoleCreatable()
 	if status, body := r.registerPlan(r.document("plan.md", planWithProber(planProberModel, true)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's plan with the role block prober = %d %s, want 200", runs, status, body)
@@ -215,18 +253,15 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 		t.Fatalf("register_plan of prober on other-model = %d %s, want 409 PLAN_REFUSED saying %q", status, body, want)
 	}
 
-	t.Run("control: the plan without its role block", func(t *testing.T) {
-		r.on(noBlock)
-		status, body := r.registerPlan(r.document("plan.md", planWithProber("", false)), 1)
-		want := "step 2 of task a names the role prober, which neither the deployment nor the plan defines."
-		if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, want) {
-			t.Fatalf("register_plan of `implementer prober` with no role block = %d %s, want 409 PLAN_REFUSED saying %q", status, body, want)
-		}
-		err := r.walkImplementerProber()
-		if want := noBlock + "'s gate opened and its first step is planning"; err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("the walk's assertion on %s, whose plan was refused, says %v; want it to say %q", noBlock, err, want)
-		}
-	})
+	r.on(noBlock)
+	status, body = r.registerPlan(r.document("plan.md", planWithProber("", false)), 1)
+	want = "step 2 of task a names the role prober, which neither the deployment nor the plan defines."
+	if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, want) {
+		t.Fatalf("register_plan of `implementer prober` with no role block = %d %s, want 409 PLAN_REFUSED saying %q", status, body, want)
+	}
+	if err := r.walkImplementerProber(); err == nil || !strings.Contains(err.Error(), noBlock+"'s gate opened and its first step is planning") {
+		t.Fatalf("the walk's assertion on %s, whose plan was refused, says %v; want it to say %q", noBlock, err, noBlock+"'s gate opened and its first step is planning")
+	}
 }
 
 // A deployment that lists no `models` and whose role checker names checker-model lists that one
@@ -237,8 +272,7 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 // TestSettingsOfServesTheListedModels).
 func TestARoleOfTheDeploymentListsItsModel(t *testing.T) {
 	t.Parallel()
-	r := newDeploymentRolesRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), deploymentRoles(t),
-		[]string{"Critic on the role's model", "Critic on another model"})
+	r := newPlanRolesRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), deploymentRoles(t), 2)
 	listed, other := r.issues[0].key, r.issues[1].key
 	critic := func(model string) string {
 		return ":::plan_role{#critic type=\"testing\" model=\"" + model + "\"}\n# Critic\n\nCriticise the change.\n:::\n\n" +
@@ -247,7 +281,6 @@ func TestARoleOfTheDeploymentListsItsModel(t *testing.T) {
 
 	r.on(listed)
 	r.planRoleRefused("plan.md", critic(deploymentCheckerModel))
-	// This models a store whose manifest creates plan_role at version 12, not a real version-13 build.
 	r.makePlanRoleCreatable()
 	addressing := lastLaunch(t, r.rt, r.token(claim.RoleArchitect)).Prompt.Addressing
 	if want := ModelsFragment([]string{deploymentCheckerModel}); !strings.Contains(addressing, want) {
@@ -274,29 +307,25 @@ func TestARoleOfTheDeploymentListsItsModel(t *testing.T) {
 // role, takes the deployment's prober: its prompt, its model and the implement App, and a spawn
 // spec that says it is no role of a plan. The boot logs one line naming prober and A, and not B.
 //
-// The control is the order this replaces, run by hand: the deployment's role read before the
-// plan's for every issue (specs.rolePromptPaths, appauth.AppRoleFor). A's prober then launches on
-// the deployment's model, and the check of A's launch fails.
+// The control is the deployment's role read before the plan's for every issue, run by hand
+// (specs.rolePromptPaths, appauth.AppRoleFor). A's prober then launches on the deployment's model,
+// and the check of A's launch fails.
 func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *testing.T) {
 	t.Parallel()
 	const deploymentProberModel = "deployment-prober-model"
 	const deploymentProberPrompt = "You are the deployment's prober: probe the deployed service and report pass or fail."
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Models = []string{planProberModel}
-	r := newDeploymentRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), nil,
-		[]string{"Plan's prober keeps its definition", "Deployment's prober serves another issue"})
+	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), nil, 2)
 	kept, other := r.issues[0].key, r.issues[1].key
 
 	r.on(kept)
 	r.planRoleRefused("plan.md", planWithProber(planProberModel, true))
-	// This models a store whose manifest creates plan_role at version 12, not a real version-13 build.
 	r.makePlanRoleCreatable()
 	if status, body := r.registerPlan(r.document("plan.md", planWithProber(planProberModel, true)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's plan with the role block prober = %d %s, want 200", kept, status, body)
 	}
-	if first := r.openGate(); first != phase.Implementing {
-		t.Fatalf("%s's gate opened at %s, want implementing, the first step of its plan", kept, first)
-	}
+	r.openGate(phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
 	implementer.take()
 
@@ -310,6 +339,9 @@ func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *t
 		kept, other)
 	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	implementer.ownTurn()
+	// The implementer's completion is the first moment GitHub lists the issue's pull request
+	// (ownerStepsRig.runStep).
+	r.github.open("legion/"+r.key, r.number)
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Step)
 	if err := r.proberLaunched(planProberModel, planProberPrompt, "legion-review[bot]", true); err != nil {
 		t.Fatalf("%s, whose plan in force defines prober: %v", kept, err)
@@ -317,20 +349,13 @@ func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *t
 
 	r.on(other)
 	r.givePlan("implementer", string(planProber))
-	if first := r.openGate(); first != phase.Implementing {
-		t.Fatalf("%s's gate opened at %s, want implementing, the first step of its plan", other, first)
-	}
-	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Step)
+	r.openGate(phase.Implementing)
+	r.runStep("implementer", answerPass, phase.Step)
 	if err := r.proberLaunched(deploymentProberModel, deploymentProberPrompt, "legion-implement[bot]", false); err != nil {
 		t.Fatalf("%s, whose plan defines no role: %v", other, err)
 	}
 
-	var lines []string
-	for line := range strings.Lines(logs.String()) {
-		if strings.Contains(line, "has the name of a role the plan in force") {
-			lines = append(lines, line)
-		}
-	}
+	lines := textLines(logs.String(), "has the name of a role the plan in force")
 	if len(lines) != 1 || !strings.Contains(lines[0], "role=prober") || !strings.Contains(lines[0], kept) || strings.Contains(lines[0], other) {
 		t.Fatalf("the boot logged %q, want one line naming the role prober and %s alone", lines, kept)
 	}
@@ -340,7 +365,7 @@ func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *t
 // prompt in its launch prompt, commits as bot, the bot of the App it acts as, and says whether it
 // is the role the issue's plan defines (planRole). The error names the first of them that does
 // not hold.
-func (r *deploymentRolesRig) proberLaunched(model, prompt, bot string, planRole bool) error {
+func (r *planRolesRig) proberLaunched(model, prompt, bot string, planRole bool) error {
 	r.t.Helper()
 	spec := lastLaunch(r.t, r.rt, r.worker(planProber).token)
 	if spec.PlanRole != planRole {
@@ -365,7 +390,7 @@ func (r *deploymentRolesRig) proberLaunched(model, prompt, bot string, planRole 
 // An issue that ran before a plan could define a role goes on under this release. The store holds
 // every migration below plan_roles, applied by hand (storeBelow), and the record of one issue
 // whose owner's plan `implementer tester reviewer` stands at step 2, the implementer's step done
-// and the tester's claim a launch the earlier daemon began (seedIssueAtTesting). This release's
+// and the tester's claim a launch the earlier daemon began (seedEarlierReleaseIssue). This release's
 // migrations then run on it, plan_roles among them, as a deploy runs them, and the whole daemon
 // boots on it. The tester's pass moves task a to step 3, the reviewer starts with the task of step 3
 // of 3, and plan_roles holds no row of the issue: the plan of the release before stays a plan that
@@ -400,14 +425,16 @@ func TestAnIssueThatRanBeforePlanRolesGoesOn(t *testing.T) {
 // walkImplementerProber is the walk of `implementer prober` on the walk's issue: its gate opens at
 // implementing, the implementer works its step, the prober launches with the plan's model and a
 // prompt that holds the plan's prompt and Legion's worker part, its task names the issue, the
-// task's text and the implementer's report, and its pass runs the retro and the merge to done. The
-// error names the first thing that does not hold.
-func (r *deploymentRolesRig) walkImplementerProber() error {
+// task's text and the implementer's report, and its completion, the verdict pass with its commit,
+// as every role outside Legion's six reports its step, moves the issue to merging with the retro
+// beside the merge (lastStepInto), and the retro and the merge then run to done. The error names
+// the first thing that does not hold.
+func (r *planRolesRig) walkImplementerProber() error {
 	r.t.Helper()
-	if first := r.openGate(); first != phase.Implementing {
+	if first := r.firstStep(); first != phase.Implementing {
 		return fmt.Errorf("%s's gate opened and its first step is %s, want implementing, the first step of its plan", r.key, first)
 	}
-	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Step)
+	r.runStep("implementer", answerPass, phase.Step)
 	prober := r.worker(planProber)
 	spec := lastLaunch(r.t, r.rt, prober.token)
 	if spec.Model != planProberModel {
@@ -429,7 +456,7 @@ func (r *deploymentRolesRig) walkImplementerProber() error {
 			return fmt.Errorf("the prober's task lacks %q:\n%s", want, task)
 		}
 	}
-	r.finish(prober, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, phase.Retro)
+	r.finish(prober, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, r.lastStepInto())
 	r.retro()
 	r.merge()
 	return nil

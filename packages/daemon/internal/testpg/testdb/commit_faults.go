@@ -316,16 +316,16 @@ func negotiates(message []byte) bool {
 // link is one client's connection through the proxy, and the server connection dialled for it.
 type link struct {
 	client, server net.Conn
-	ended          chan struct{} // closed once end has closed both connections
+	ended          chan struct{}
 	endOnce        sync.Once
 
 	// statements and sent are read and written by relay alone.
-	statements map[string]string // the SQL of each prepared statement, by the name its Parse gave it
-	sent       []string          // the SQL the transaction has sent since its last BEGIN
+	statements map[string]string
+	sent       []string
 
 	mu        sync.Mutex
-	heldUntil time.Time // the server's bytes to the client wait until then
-	onReply   func()    // when set, the server's answer is read and dropped, and onReply runs
+	heldUntil time.Time
+	onReply   func()
 }
 
 // read notes the SQL a typed message of the client sends, and says whether the message is a

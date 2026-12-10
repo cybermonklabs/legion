@@ -9,9 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A workspace read uses the named claim's connection, not a claim derived from its current role.
-// The keyed agent runs the tester's step in the claim it started as implementer; no tester token
-// has a process or a connection.
+// A workspace read uses the named claim's connection, not a claim derived from a role. The keyed
+// agent, launched as the implementer it started as, is recorded holding the tester's role whose
+// step it works, and no tester token has a process or a connection, so a read of the tester's own
+// token, the one the tester's role names, would find no process to ask.
 func TestAKeyedClaimsWorkspaceReadUsesItsOwnConnection(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -19,13 +20,13 @@ func TestAKeyedClaimsWorkspaceReadUsesItsOwnConnection(t *testing.T) {
 	conn := fake.NewConn()
 	conn.SetWorkspaceWork(runtime.WorkspaceWork{Head: "abc", Count: 1})
 	g.conns.Register(keyed, conn)
-	loc := g.spawn(testSpec(t, keyed, claim.RoleTester, testTree))
+	loc := g.spawn(testSpec(t, keyed, claim.RoleImplementer, testTree))
 	g.store.mu.Lock()
 	g.store.claims = append(g.store.claims, supervise.Claim{Token: keyed, Project: "legion", Tree: testTree, Issue: testTree,
 		Role: claim.RoleTester, Locator: &loc})
 	g.store.mu.Unlock()
 
-	work, err := g.r.WorkspaceWork(g.ctx, testTree, keyed)
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, keyed, nil)
 	if err != nil {
 		t.Fatalf("read the workspace of the claim that runs: %v", err)
 	}

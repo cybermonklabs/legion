@@ -22,16 +22,12 @@ func ownersPromptText(prompt string) string {
 		"wrote it in its plan. Where it and Legion's own instructions differ, Legion's instructions hold.\n\n" + prompt + "\n\n" + closing + "\n"
 }
 
-// planRolePromptFile is the name, after the claim's token and a "-", of the daemon's copy of the
-// prompt of a role an owner's plan defines (planRolePromptName).
-const planRolePromptFile = "role-prompt.md"
-
 // planRolePromptName is token's copy of the prompt of its role, a role an owner's plan defines:
-// `<token>-role-prompt.md` in the secrets directory (runtime.SecretFileName, the one spelling
-// ownedBy reads back), one of the files a launch writes for its claim, so it goes with the claim's
-// other files once the claim's process ends (pruning, pruneAllBut).
+// `<token>-role-prompt.md` in the secrets directory (runtime.RolePromptFile), one of the names a
+// launch writes for its claim (runtime.ClaimOwns), so it goes with the claim's other files once
+// the claim's process ends (pruning, pruneAllBut).
 func planRolePromptName(token claim.Token) string {
-	return runtime.SecretFileName(token, planRolePromptFile)
+	return runtime.ClaimFile(token, runtime.RolePromptFile)
 }
 
 // writePlanRolePrompt writes prompt, the role's text in the plan in force of the claim's issue, as

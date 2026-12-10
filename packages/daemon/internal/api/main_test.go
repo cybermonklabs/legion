@@ -10,27 +10,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// guardKeep is what this package's guard keeps beyond fixtureenv's own test inputs: the operator's
-// inputs to the gated proofs, each naming a repository or a binary or switching a reading on, and
-// none of them a credential. LEGION_REAL_GITHUB gates the real-GitHub proof, and LEGION_GH_PATH
-// names the real gh where a pane's or a pod's own `gh` is the `legion gh` wrapper in front of it.
-// Kept, the operator commands of scripts/e2e/README.md still run under the guard.
-// LEGION_OWED_TIMING gates the owed route's timed reading on a large tree
-// (TestClaimOwedTimingOnAChainOf1024Issues), which a person runs to read the time the suite does
-// not hold. LEGION_TEST_PG_DSN and the four LEGION_E2E_*_APP_* inputs the App lib reads need no
-// entry: fixtureenv's own testInput keeps every LEGION_TEST_ and LEGION_E2E name by prefix.
-var guardKeep = []string{realGitHubProofEnabled, "LEGION_GH_PATH", owedTimingEnabled}
+// guardKeep is what this package's guard keeps beyond fixtureenv's own test inputs:
+// LEGION_OWED_TIMING, which enables TestClaimOwedTimingOnAChainOf1024Issues.
+var guardKeep = []string{owedTimingEnabled}
 
 // guardedAtStart is what TestMain's own Guard kept, read before any test of this package ran.
 // TestTheGuardTestMainRanKeptTheGatedProofsInputs reads it rather than the live state, which a
 // test that runs a Guard of its own would answer for.
 var guardedAtStart []string
 
-// TestMain takes out of the process every variable that could lead this package's real git and gh
-// — the credential proof's `git clone` of a real repository through gh's own credential helper,
-// and the gh it runs over the rendered files — to a repository, remote or credential not the
-// test's own (fixtureenv.MustGuard), keeping guardKeep, the gated proofs' own inputs. Nothing in
-// this package re-executes the test binary, so there is no helper-child branch before the guard.
+// TestMain strips environment variables that could send test commands to an unintended
+// repository or remote, or give them a credential (fixtureenv.MustGuard).
 // It then drops the migrated template testStore clones its databases from (testpg.Main), which
 // wraps the run: the guard decides the environment the tests and the template's migration both
 // run in.
@@ -60,56 +50,38 @@ func withRouteCensus(code int) int {
 	return code
 }
 
-// TestTheGuardTestMainRanKeptTheGatedProofsInputs holds this package's entry point to the three
-// names its gated proofs read, from what that Guard recorded rather than from a Guard of its own.
-// Without it, a TestMain that called fixtureenv.Guard() with no names would leave every test of
-// this package green — TestTheGuardKeepsTheGatedProofsInputs below runs its own Guard with
-// guardKeep, so it answers for the list rather than for the entry point — and the loss would show
-// only as an operator's gated proof skipping, with nothing red (dispatch://INFRA-917 R1).
+// TestTheGuardTestMainRanKeptTheGatedProofsInputs checks what TestMain's guard kept. A guard
+// called with no names would silently skip the owed timing test.
 func TestTheGuardTestMainRanKeptTheGatedProofsInputs(t *testing.T) {
-	want := []string{"LEGION_GH_PATH", "LEGION_OWED_TIMING", "LEGION_REAL_GITHUB"}
-	kept := slices.Sorted(slices.Values(guardedAtStart))
-	if !slices.Equal(kept, want) {
-		t.Errorf("TestMain's guard kept %q, want the gated proofs' inputs %q", kept, want)
+	want := []string{"LEGION_OWED_TIMING"}
+	if !slices.Equal(guardedAtStart, want) {
+		t.Errorf("TestMain's guard kept %q, want %q", guardedAtStart, want)
 	}
 }
 
-// TestTheGuardKeepsTheGatedProofsInputs holds guardKeep to the inputs the gated proofs read: with
-// each of the three set to a value of this test's, and a pod's own GIT_DIR, GIT_CONFIG_COUNT and
-// GH_TOKEN planted beside them, a Guard of guardKeep leaves all three as the test set them and
-// takes the pod's three out. The three are written out here rather than read from guardKeep, so that
-// dropping a name from guardKeep fails this test naming it. Guard writes the package state
-// the rest of the run reads (RequireGuarded reads what the last Guard kept), so the cleanup runs
-// the package's own Guard again, as internal/fixtureenv's own guard test does.
+// TestTheGuardKeepsTheGatedProofsInputs checks that guardKeep preserves the owed timing input
+// but drops a pod's Git and GitHub settings. Guard changes the package state read by
+// RequireGuarded, so cleanup runs the package's own Guard again.
 func TestTheGuardKeepsTheGatedProofsInputs(t *testing.T) {
 	t.Cleanup(func() {
 		if err := fixtureenv.Guard(guardKeep...); err != nil {
 			t.Error(err)
 		}
 	})
-	inputs := map[string]string{
-		"LEGION_REAL_GITHUB": "1",
-		"LEGION_GH_PATH":     "/usr/local/bin/gh",
-		"LEGION_OWED_TIMING": "1",
-	}
 	pod := map[string]string{
 		"GIT_DIR":          "/legion/repos/acme/widgets/.git",
 		"GIT_CONFIG_COUNT": "1",
 		"GH_TOKEN":         "a pod's token",
 	}
-	for name, value := range inputs {
-		t.Setenv(name, value)
-	}
+	t.Setenv("LEGION_OWED_TIMING", "1")
 	for name, value := range pod {
 		t.Setenv(name, value)
 	}
 	if err := fixtureenv.Guard(guardKeep...); err != nil {
 		t.Fatal(err)
 	}
-	for name, value := range inputs {
-		if got := os.Getenv(name); got != value {
-			t.Errorf("%s=%q after Guard, want the gated proofs' input %q kept", name, got, value)
-		}
+	if got := os.Getenv("LEGION_OWED_TIMING"); got != "1" {
+		t.Errorf("LEGION_OWED_TIMING=%q after Guard, want %q", got, "1")
 	}
 	for name := range pod {
 		if got, set := os.LookupEnv(name); set {

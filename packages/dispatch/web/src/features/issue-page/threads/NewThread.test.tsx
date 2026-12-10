@@ -10,6 +10,7 @@ import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixt
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { relativeTimeLabel } from "../../refs/relative-time";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
@@ -159,7 +160,10 @@ describe("New thread (R10, R11, R15)", () => {
       await openNewThread(user);
       const stopped = option(STOPPED_ROLE);
       expect(stopped).toHaveAccessibleName(`${REVIEWER_TOKEN} reviewer · not running, not told`);
-      const filter = inPanel().getByRole("textbox", { name: THREADS_WORDS.chooser_filter });
+      const filter = inPanel().getByRole("combobox", { name: THREADS_WORDS.chooser_filter });
+      const chooser = inPanel().getByRole("listbox", { name: THREADS_WORDS.chooser });
+      expect(chooser.id).not.toBe("");
+      expect(filter).toHaveAttribute("aria-controls", chooser.id);
       expect(filter).toHaveAttribute("placeholder", THREADS_WORDS.chooser_filter);
       await user.type(filter, "running");
       expect(partiesOffered(), "the filter kept a party whose words do not hold it").toEqual([
@@ -171,6 +175,49 @@ describe("New thread (R10, R11, R15)", () => {
         PLANNER_ROLE,
         PLANNER_SESSION,
       ]);
+    } finally {
+      at.done();
+    }
+  });
+
+  test("Tab from the filter reaches a matching party and Enter chooses it", async () => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      const filter = inPanel().getByRole("combobox", { name: THREADS_WORDS.chooser_filter });
+      await user.type(filter, "not running");
+      await user.tab();
+      expect(option(STOPPED_ROLE)).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(option(STOPPED_ROLE)).toHaveAttribute("aria-selected", "true");
+    } finally {
+      at.done();
+    }
+  });
+
+  // A live party's last activity is the relative `<Timestamp>` the `@` picker draws after its
+  // folder, never lost from the line once the folder alone is its detail. The issue page carries
+  // no `title` (`NoTooltips`), so the exact time is the `<time>`'s `datetime`.
+  test("the chooser shows a live party's last activity after its folder as a relative timestamp", async () => {
+    const at = drawWithParties();
+    const seen = new Date(Date.now() - 5 * 60_000);
+    at.agents.mockResolvedValue([plannerAgent({ last_seen: seen.getTime() })]);
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      for (const target of [PLANNER_ROLE, PLANNER_SESSION]) {
+        const shown = option(target)?.querySelector("time");
+        expect(shown?.getAttribute("datetime"), `${target} shows no last activity`).toBe(
+          seen.toISOString()
+        );
+        expect(shown?.textContent).toBe(relativeTimeLabel(seen, Date.now()));
+        expect(shown, "the issue page carries a title").not.toHaveAttribute("title");
+        expect(option(target)?.textContent).toContain(
+          `/workspaces/planner · ${relativeTimeLabel(seen, Date.now())}`
+        );
+      }
+      expect(option(STOPPED_ROLE)?.querySelector("time"), "a stopped role shows a time").toBeNull();
     } finally {
       at.done();
     }

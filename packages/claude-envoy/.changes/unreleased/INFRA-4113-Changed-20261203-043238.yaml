@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `legion` tool's `request_backward_move` operation accepts an optional `task` parameter naming the task of the issue's plan the move is of (daemon API contract entry `20261130093045`, `owner-acts-task`), omitting it when absent and refusing a blank value before posting to the daemon; the plugin speaks the daemon API contract that includes that entry.
+  The completion reports the phase the daemon names for the claim's run (`completionPhase`, contract entry `20261207105549_completion-phase`).
+  A late completion uses that reported phase instead of inferring a phase from the role and the issue.
+time: 2026-12-03T04:32:38Z
+custom:
+    Issue: INFRA-4113

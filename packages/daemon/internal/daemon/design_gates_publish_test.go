@@ -87,14 +87,20 @@ func (d *gatePublishDispatch) taken() []gatePublished {
 func (d *gatePublishDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *gatePublishDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
-	return dispatch.Issue{Key: key}, nil
+func (d *gatePublishDispatch) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
 }
-func (d *gatePublishDispatch) SetStatus(context.Context, string, string) (dispatch.Issue, error) {
-	return dispatch.Issue{}, nil
+func (d *gatePublishDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	return dispatch.Issue{Key: key}, nil
 }
 func (d *gatePublishDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
+}
+func (d *gatePublishDispatch) SetAcceptanceStatus(context.Context, dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return dispatch.Issue{}, nil
+}
+func (d *gatePublishDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 func (d *gatePublishDispatch) ReleaseClaim(context.Context, string) error { return nil }
 func (d *gatePublishDispatch) HandOver(context.Context, dispatch.Issue, string) error {
@@ -186,9 +192,9 @@ func (r *gatePublishRig) seedRoot(key string, at phase.Phase, rank string) {
 		r.t.Fatalf("the project token of %s: %v", gatePublishProject, err)
 	}
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: key, Tree: key, Phase: at, Generation: 1,
-			Status: "in_progress", DispatchStatus: "in_progress", Rank: rank, HandedOver: true, LastDispatchSeq: 1}); err != nil {
+			Status: "in_progress", DispatchStatus: "in_progress", Rank: rank, HandedOver: true, LastDispatchSeq: 1}, at); err != nil {
 			return err
 		}
 		slots, err := r.records.Slots(ctx, tx)
@@ -208,9 +214,10 @@ func (r *gatePublishRig) seedRoot(key string, at phase.Phase, rank string) {
 func (r *gatePublishRig) seedMember(key, tree, parent string, at phase.Phase, status, rank string, seq int64) {
 	r.t.Helper()
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutIssue(ctx, tx, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
+		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: key, Tree: tree, Parent: record.ParentOf(parent),
-			Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: rank, HandedOver: true, LastDispatchSeq: seq})
+			Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: rank, HandedOver: true, LastDispatchSeq: seq}, at)
+		return err
 	})
 }
 
@@ -381,10 +388,11 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 	const old, child, oldCriteria, oldSpec = "LEGION-200", "LEGION-201", "artifact-old-criteria", "artifact-old-spec"
 	until := r.clock().Add(time.Hour)
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutIssue(ctx, tx, record.Issue{Key: old, Repo: "acme/widgets", DefaultBranch: "main",
+		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: old, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: old, Tree: old, Phase: phase.Done,
 			Generation: 1, Status: "done", DispatchStatus: "done", Rank: "B", HandedOver: true, LingerUntil: &until,
-			LastDispatchSeq: 1})
+			LastDispatchSeq: 1}, phase.Done)
+		return err
 	})
 	carried := []record.DesignGateDocument{
 		{Step: record.DesignStepCriteria, ArtifactID: oldCriteria, Holds: new(true)},
@@ -522,10 +530,11 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 		r := newGatePublishRig(t, 3, gatePublishSteps)
 		until := r.clock().Add(time.Hour)
 		r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main",
+			_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: root, Tree: root, Phase: phase.Done,
 				Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true,
-				LingerUntil: &until, LastDispatchSeq: 1})
+				LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+			return err
 		})
 		r.seedGates(root, criteria, spec)
 		r.seedMember(member, root, root, phase.Done, "done", "B", 1)

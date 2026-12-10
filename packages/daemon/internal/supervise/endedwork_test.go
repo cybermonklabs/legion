@@ -167,8 +167,8 @@ func TestARelaunchRecordsADeath(t *testing.T) {
 
 	h.wantState(StateLaunching)
 	h.wantCalls("Resume", 1)
-	cause := endDied(deathCause(observation))
-	h.wantEnded(EndedWork{At: at, Cause: cause, Generation: died, Turn: true, TaskTurn: true,
+	cause := endDied(observation)
+	h.wantEnded(EndedWork{At: at, Cause: cause, Died: true, Generation: died, Turn: true, TaskTurn: true,
 		Background: true, Kinds: []string{"subagent"}, Reported: true})
 	h.wantEndedLine(cause)
 }
@@ -186,7 +186,7 @@ func TestARelaunchRecordsADisplacement(t *testing.T) {
 
 	h.wantState(StateLaunching)
 	h.wantCalls("Resume", 1)
-	h.wantEnded(EndedWork{At: at, Cause: endDisplaced, Generation: displaced, Turn: true, TaskTurn: true,
+	h.wantEnded(EndedWork{At: at, Cause: endDisplaced, Displaced: true, Generation: displaced, Turn: true, TaskTurn: true,
 		Background: true, Kinds: []string{"claude-background-task"}, Reported: true})
 	h.wantEndedLine(endDisplaced)
 }
@@ -348,6 +348,7 @@ func TestARelaunchRecordsASuspension(t *testing.T) {
 func TestARelaunchRecordsADeathASuspensionLandsOver(t *testing.T) {
 	for _, tc := range []struct {
 		name string
+		died bool
 		gone func(h *harness) runtime.Observation
 	}{
 		{name: "the recovery's read is the first to find the process gone", gone: func(h *harness) runtime.Observation {
@@ -357,7 +358,7 @@ func TestARelaunchRecordsADeathASuspensionLandsOver(t *testing.T) {
 			}
 			return runtime.Observation{Kind: runtime.Gone}
 		}},
-		{name: "the death the sweep judged could not take its task back", gone: func(h *harness) runtime.Observation {
+		{name: "the death the sweep judged could not take its task back", died: true, gone: func(h *harness) runtime.Observation {
 			observation := runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}
 			h.store.fail("PutDelivery", errBoom)
 			if err := h.handle(RuntimeObservation{Observation: observation}); err == nil {
@@ -377,8 +378,8 @@ func TestARelaunchRecordsADeathASuspensionLandsOver(t *testing.T) {
 			h.must(RequestSuspend{Claim: h.token, Reason: "a fresh session was asked for", By: SuspendedByOperator, NeverHold: true})
 
 			h.wantState(StateSuspended)
-			cause := endDied(deathCause(observation))
-			h.wantEnded(EndedWork{At: at, Cause: cause, Generation: dead, Turn: true, TaskTurn: true,
+			cause := endDied(observation)
+			h.wantEnded(EndedWork{At: at, Cause: cause, Died: tc.died, Generation: dead, Turn: true, TaskTurn: true,
 				Background: true, Kinds: []string{"subagent"}, Reported: true})
 			h.wantEndedLine(cause)
 		})
@@ -433,7 +434,7 @@ func TestARelaunchRecordsAndDoesNotWait(t *testing.T) {
 
 		h.wantCalls("Resume", 1)
 		h.wantState(StateLaunching)
-		h.wantEnded(EndedWork{At: at, Cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone})), Generation: died,
+		h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true, Generation: died,
 			Turn: true, TaskTurn: true})
 	})
 }
@@ -465,7 +466,7 @@ func TestARelaunchRecordsNoReportOfAnEarlierLaunch(t *testing.T) {
 
 	h.observe(runtime.Gone)
 
-	h.wantEnded(EndedWork{At: at, Cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone})), Generation: second, Turn: true, TaskTurn: true})
+	h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true, Generation: second, Turn: true, TaskTurn: true})
 }
 
 // Unknown is not silence: a process that ran a turn and left no report of its launch — a Claude
@@ -480,8 +481,8 @@ func TestARelaunchRecordsAProcessWithNoReportAsUnknown(t *testing.T) {
 
 	h.observe(runtime.Gone)
 
-	cause := endDied(deathCause(runtime.Observation{Kind: runtime.Gone}))
-	h.wantEnded(EndedWork{At: at, Cause: cause, Generation: died})
+	cause := endDied(runtime.Observation{Kind: runtime.Gone})
+	h.wantEnded(EndedWork{At: at, Cause: cause, Died: true, Generation: died})
 	h.wantEndedLine(cause)
 }
 
@@ -536,7 +537,7 @@ func TestARelaunchRecordsAReportOlderThanTheCutTurnAsNoReport(t *testing.T) {
 			h.observe(runtime.Gone)
 
 			h.wantState(StateLaunching)
-			h.wantEnded(EndedWork{At: at, Cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone})),
+			h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true,
 				Generation: died, Turn: true, TaskTurn: true, Background: len(row.kinds) > 0, Kinds: row.kinds,
 				Reported: row.reported})
 			p := h.pending()
@@ -605,7 +606,7 @@ func TestARelaunchRecordsTheWorkAnOlderReportSawOfAProcessThatDiesIdle(t *testin
 
 			h.observe(runtime.Gone)
 
-			h.wantEnded(EndedWork{At: at, Cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone})),
+			h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true,
 				Generation: died, Background: len(row.kinds) > 0, Kinds: row.kinds, Reported: row.reported})
 			ended := h.claim().EndedWork
 			sentence := RelaunchSentence(ended)
@@ -673,7 +674,7 @@ func TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport(t *testing.T
 			h.observe(runtime.Gone)
 
 			h.wantState(StateLaunching)
-			h.wantEnded(EndedWork{At: at, Cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone})),
+			h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true,
 				Generation: died, Turn: true, Background: len(row.kinds) > 0, Kinds: row.kinds, Reported: row.reported})
 			p := h.pending()
 			if p.Interrupted || !p.ConfirmedAt.IsZero() {
@@ -725,7 +726,7 @@ func TestARelaunchRecordsAReportOlderThanATurnTheAgentSaysItIsInAsNoReport(t *te
 			t.Run(through.name+": "+row.name, func(t *testing.T) {
 				h := newBareHarness(t)
 				holds := true
-				h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
+				h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
 				if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 					t.Fatal(err)
 				}
@@ -768,7 +769,7 @@ func TestARelaunchRecordsAReportOlderThanATurnTheAgentSaysItIsInAsNoReport(t *te
 				h.observe(runtime.Gone)
 
 				h.wantState(StateLaunching)
-				h.wantEnded(EndedWork{At: at, Cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone})),
+				h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true,
 					Generation: died, Turn: true, TaskTurn: !through.drops, Reported: !row.before})
 				sentence := RelaunchSentence(h.claim().EndedWork)
 				if !through.drops {
@@ -886,13 +887,15 @@ func (h *harness) wantRelaunchTold(says string) string {
 // left, the record would tell it that the turn it was in was interrupted.
 func TestARelaunchRecordsNoTurnForAProcessLostDuringACompaction(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		lose  func(h *harness)
-		cause string
+		name      string
+		lose      func(h *harness)
+		cause     string
+		died      bool
+		displaced bool
 	}{
 		{name: "a death", lose: func(h *harness) { h.observe(runtime.Gone) },
-			cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone}))},
-		{name: "a displacement", lose: func(h *harness) { h.observeDisplaced(runtime.Gone) }, cause: endDisplaced},
+			cause: endDied(runtime.Observation{Kind: runtime.Gone}), died: true},
+		{name: "a displacement", lose: func(h *harness) { h.observeDisplaced(runtime.Gone) }, cause: endDisplaced, displaced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, release, compacted := compactingIdle(t)
@@ -901,7 +904,7 @@ func TestARelaunchRecordsNoTurnForAProcessLostDuringACompaction(t *testing.T) {
 			tc.lose(h)
 
 			h.wantState(StateLaunching)
-			h.wantEnded(EndedWork{At: at, Cause: tc.cause, Generation: lost,
+			h.wantEnded(EndedWork{At: at, Cause: tc.cause, Died: tc.died, Displaced: tc.displaced, Generation: lost,
 				Background: true, Kinds: []string{"subagent"}, Reported: true})
 			h.wantEndedLine(tc.cause)
 			release()
@@ -924,8 +927,8 @@ func TestARelaunchRecordsTheTurnStartedUnderACompaction(t *testing.T) {
 	h.observe(runtime.Gone)
 
 	h.wantState(StateLaunching)
-	cause := endDied(deathCause(runtime.Observation{Kind: runtime.Gone}))
-	h.wantEnded(EndedWork{At: at, Cause: cause, Generation: died, Turn: true,
+	cause := endDied(runtime.Observation{Kind: runtime.Gone})
+	h.wantEnded(EndedWork{At: at, Cause: cause, Died: true, Generation: died, Turn: true,
 		Background: true, Kinds: []string{"subagent"}, Reported: true})
 	h.wantEndedLine(cause)
 	release()
@@ -1042,6 +1045,103 @@ func TestARelaunchRecordsNoTurnAtAParkedWakesTurnAfterACompactionLostItsProcess(
 	h.wantNoEnded()
 }
 
+// A real death of a process that a false death during a compaction had been taken for records
+// whether a turn ran when it died, and the relaunched process is told so: a death in a turn that
+// started after the false death is recorded as a death that cut that turn off, and the relaunch
+// says the turn was interrupted; a death before any turn is recorded as one that cut none, and the
+// relaunch says it was in none. The claim is idle, its process's own report names a subagent, and
+// its session is being compacted when the process is reported gone: the gone verdict drops the
+// compaction with the process and keeps it on the machine (judge, compactionLostProcess,
+// Machine.lostCompaction), so the false death records no turn. The pacing parks its relaunch,
+// whose turn the lifecycle recheck refuses, so the claim stands working over the process, and a
+// read then finds the process running, which ends the death and, where no turn has cleared the
+// dropped compaction, puts it back in flight, since it is still held (ReadProcess,
+// returnDroppedCompaction). In every row the compaction is held running until after the real death
+// has relaunched the claim, so no end of it moves the claim first; its end then finds no
+// compaction of the claim's and answers ErrCompactProcessGone (ownsCompaction).
+//
+// What the real death records of the working the claim stands in is endState's to read, and a
+// compaction with no turn started under it, in flight or dropped, reads that working as the idle
+// the compaction took the claim from. A turn that starts over the claim clears the dropped one
+// (turnStartedWhileBusy, as turnStarted and turnEnded clear it at a turn's start over a ready or
+// idle claim and at a turn's end), and a turn that starts under the one in flight is marked on it
+// (turnStartedWhileBusy, compacting.inTurn), so the death in that turn is recorded as one that
+// cut it off (endState). The first row's turn starts between the false death and the read, while
+// the dropped compaction stands, so only that start's clear keeps the turn from being read as the
+// idle, and the read finds no compaction to put back. The second row's starts after the read put
+// the compaction back in flight, so the turn is marked on it, and the real death drops it again
+// with that mark. With no turn started, the read puts the compaction back and the real death
+// drops it again with no turn under it, so the third row's death is recorded as no turn.
+//
+// The negative controls: without the three clears and without the give-back, the first and second
+// rows fail, the death recorded as one that cut no turn; with the clears of Machine.lostCompaction
+// taken out of turnStarted, turnStartedWhileBusy and turnEnded, the first row fails; and with a
+// plain clear of Machine.lostCompaction in reportedProcess's running branch in place of those
+// three clears, the third row fails, the death recorded as one that cut a turn though no turn ran.
+func TestARealDeathAfterAFalseDeathDuringACompactionRecordsWhetherATurnRan(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// turn starts a turn over the claim before the real death, and before starts it before
+		// the running read rather than after it.
+		turn, before bool
+		says         string
+	}{
+		{name: "a turn started before the running read", turn: true, before: true, says: saysTurnCut},
+		{name: "a turn started after the running read", turn: true, says: saysTurnCut},
+		{name: "no turn", says: saysNoTurn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := pacedHarness(t, wakeRate)
+			h.reach(StateIdle)
+			h.reportActivity("subagent")
+			release, compacted := h.compactHeld()
+			kept := h.locator()
+			store := &unansweredCheckLaunchStore{memStore: h.store}
+			h.m.deps.Store = store
+
+			h.observe(runtime.Gone)
+			waiting := h.wantWaitingWake(WakeLaunch)
+			if e := h.claim().EndedWork; !e.Died || e.Turn || e.Generation != h.generation() {
+				t.Fatalf("premise: the false death recorded %+v, want a death of launch %d that cut off no turn", e, h.generation())
+			}
+			store.failing = true
+			h.advance(waiting.At.Sub(h.clock.Now()))
+			store.failing = false
+			if view := h.m.View(); view.State != StateWorking || view.Locator == nil || *view.Locator != kept || view.WakeWaiting != nil {
+				t.Fatalf("premise: after the refused relaunch the claim is %s over %+v naming wake %+v, want it working over %+v naming none",
+					view.State, view.Locator, view.WakeWaiting, kept)
+			}
+			if tc.turn && tc.before {
+				h.must(StreamTurnStart{Claim: h.token})
+			}
+			readRunning(t, h)
+			if c := h.claim(); c.State != StateWorking || c.Locator == nil || *c.Locator != kept || c.ProcessGone {
+				t.Fatalf("premise: after the read the claim is %s over %+v with ProcessGone %v, want it working over the process the read found running, %+v",
+					c.State, c.Locator, c.ProcessGone, kept)
+			}
+			if tc.turn && !tc.before {
+				h.must(StreamTurnStart{Claim: h.token})
+			}
+
+			died := h.generation()
+			h.observe(runtime.Gone)
+			h.advanceToTurn(h.m)
+
+			h.wantState(StateLaunching)
+			for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
+				if e := c.EndedWork; !e.Died || e.Generation != died || e.Turn != tc.turn {
+					t.Errorf("%s records the real death as %+v, want the death of launch %d with Turn %t", whose, e, died, tc.turn)
+				}
+			}
+			h.wantRelaunchTold(tc.says)
+			release()
+			if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+				t.Errorf("the compaction held through the real death answered %v, want ErrCompactProcessGone", err)
+			}
+		})
+	}
+}
+
 // A suspension held for a turn runs at that turn's end (turnEnded), and its stop cuts off no turn:
 // the turn is over, so the record reads the claim as the idle that end gives it
 // (suspendHeldAtEnd, endState), and the task that turn confirmed is no task cut off in its turn.
@@ -1129,12 +1229,14 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 		{name: "its report says nothing runs", saysNot: []string{"stopped with that process"}},
 	} {
 		for _, tc := range []struct {
-			name  string
-			end   func(h *harness)
-			cause string
+			name      string
+			end       func(h *harness)
+			cause     string
+			died      bool
+			displaced bool
 		}{
 			{name: "a death", end: func(h *harness) { h.observe(runtime.Gone) },
-				cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone}))},
+				cause: endDied(runtime.Observation{Kind: runtime.Gone}), died: true},
 			{name: "a repoint", end: func(h *harness) { h.observe(runtime.StaleAddress) }, cause: endRepointed},
 			{name: "a stale-plugin relaunch", end: func(h *harness) {
 				// The harness's register() walk records h.deps's contract, so the relaunched
@@ -1142,7 +1244,7 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 				h.deps.PluginContract, h.m.deps.PluginContract = 25, 25
 				h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 			}, cause: endStalePlugin},
-			{name: "a displacement", end: func(h *harness) { h.observeDisplaced(runtime.Gone) }, cause: endDisplaced},
+			{name: "a displacement", end: func(h *harness) { h.observeDisplaced(runtime.Gone) }, cause: endDisplaced, displaced: true},
 		} {
 			t.Run(tc.name+": "+report.name, func(t *testing.T) {
 				h, task := idleWithItsResultToCome(t, report.kinds...)
@@ -1154,7 +1256,7 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 				if p := h.pending(); !p.Interrupted || !p.ConfirmedAt.IsZero() {
 					t.Fatalf("the task after the let-go is %+v, want it taken back", p)
 				}
-				h.wantEnded(EndedWork{At: at, Cause: tc.cause, Generation: cutOff, TaskTurn: true,
+				h.wantEnded(EndedWork{At: at, Cause: tc.cause, Died: tc.died, Displaced: tc.displaced, Generation: cutOff, TaskTurn: true,
 					Background: len(report.kinds) > 0, Kinds: report.kinds, Reported: true})
 				sent := len(h.prompts())
 				h.relaunched()

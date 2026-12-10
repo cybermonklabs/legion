@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 
 import { BODY, newQueryClient, REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { jump, realClock } from "../../../__tests__/fake-clock";
+import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import {
   dwellOn,
   type IntersectionControl,
@@ -15,17 +16,14 @@ import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
+import { calloutSuccessBg, pageHairBorder, pagePaneBg, pagePaperBg } from "../../../theme/classes";
 import {
   borderDefault,
-  calloutSuccessBg,
   inputClasses,
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaneBg,
-  pagePaperBg,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
@@ -459,6 +457,38 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
+  // A reader typing Chinese, Japanese or Korean drops a candidate with Escape: that Escape is the
+  // input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the
+  // composition's end, as Safari sends it (WebKit bug 165004). In the box at the record's foot it
+  // leaves the caret there; a plain Escape after it takes the caret out, and the record stays
+  // (R12).
+  test("an input method's Escape in the box at the foot leaves the caret there, and a plain Escape takes it out", async () => {
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const root = FIRST_MESSAGE?.message;
+    const drawn = drawThreads(threadsAt(root?.id));
+    try {
+      await waitFor(() => expect(box("foot")).toBeDefined());
+      const field = replyField("foot");
+      await user.click(field);
+      expect(
+        pressAsInputMethod(field, "Escape", {
+          beforePlain: () =>
+            expect(field, "an input method's Escape took the caret out of the box").toHaveFocus(),
+        })
+      ).toEqual({ composing: true, plain: false, safari: true });
+      expect(field, "a plain Escape kept the caret in the box").not.toHaveFocus();
+      expect(opened(), "a plain Escape closed the record").toHaveAttribute(
+        "data-thread-record",
+        root?.id ?? ""
+      );
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+
   test("a comment whose author login differs from the viewer's only in case carries Edit", async () => {
     const window = stubWindow(1440);
     answerThreads({
@@ -673,23 +703,32 @@ describe("the new page's palette (R9, root R42)", () => {
     }
   });
 
-  test("an open question opened in its record draws Decline to answer in the new page's palette", async () => {
+  // The record's ask body offers Decline to answer from its split button's menu, which has no
+  // button of its own on the record; the dialog it opens draws in the page's
+  // palette.
+  test("an open question opened in its record draws Decline to answer's dialog in the new page's palette", async () => {
     const window = stubWindow(1440);
     answerThreads();
+    const user = userEvent.setup();
     const drawn = drawThreads(threadsAt(OPEN_ASK?.id));
     try {
-      const decline = await waitFor(() =>
+      const more = await waitFor(() =>
         within(entry(OPEN_ASK?.id ?? "") as HTMLElement).getByRole("button", {
-          name: ASK_DECLINE_WORDS.decline,
+          name: "More actions",
         })
       );
-      // Decline to answer is the page's line rule and its muted words, where `main`'s palette
-      // draws the surface's border (`DeclineControl`'s `TONES`).
-      expect(decline, "Decline to answer is not the new page's").toHaveClass(
-        pageLineBorder,
-        pageMutedText
+      await user.click(more);
+      await user.click(
+        await within(document.body).findByRole("menuitem", { name: ASK_DECLINE_WORDS.decline })
       );
-      expect(decline, "Decline to answer draws main's border").not.toHaveClass(borderDefault);
+      const dialog = await within(document.body).findByRole("dialog", {
+        name: ASK_DECLINE_WORDS.decline,
+      });
+      const cancel = within(dialog).getByRole("button", { name: ASK_DECLINE_WORDS.cancel });
+      // Cancel is the page's line rule and its muted words, where `main`'s palette draws its
+      // secondary button (`DeclineControl`'s `TONES`).
+      expect(cancel, "Cancel is not the new page's").toHaveClass(pageLineBorder, pageMutedText);
+      expect(cancel, "Cancel draws main's border").not.toHaveClass(borderDefault);
     } finally {
       drawn.done();
       window.restore();

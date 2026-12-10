@@ -1,8 +1,5 @@
 package tmux
 
-//ci:builds packages/daemon ./cmd/legion standins go build .../daemon/cmd/legion
-//ci:reads packages/daemon/cmd/legion/testdata/gh-help/** TestRealTmuxPaneResolvesThisDaemonsLegionCLI
-
 // The real-tmux tests. Each test gets a private tmux server of its own (its own socket name under
 // its own TMUX_TMPDIR), the real `legion worker-shim` built from cmd/legion, the stand-in OMP built
 // from testdata, an httptest daemon serving the two claim routes the stand-in calls, and a
@@ -35,6 +32,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testcheckout"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -99,7 +98,11 @@ func standins(t *testing.T) (legion, omp string) {
 			if name == "legion" {
 				args = append(args, "-ldflags", leakguardtest.NoCurlLinked)
 			}
-			if out, err := exec.Command("go", append(args, source)...).CombinedOutput(); err != nil {
+			build := exec.Command("go", append(args, source)...)
+			if build.Dir, standinErr = testcheckout.Find(); standinErr != nil {
+				return
+			}
+			if out, err := build.CombinedOutput(); err != nil {
 				standinErr = fmt.Errorf("build %s: %v\n%s", source, err, out)
 				return
 			}
@@ -448,15 +451,19 @@ func (c *stubConn) Shutdown(context.Context) error {
 
 func (c *stubConn) Sequence() uint64 { return c.seq }
 
-func (c *stubConn) AdoptWorkingCopy(context.Context, runtime.GitIdentity, time.Duration) error {
+func (c *stubConn) AdoptWorkingCopy(context.Context, runtime.GitIdentity, string, time.Duration) error {
 	return errors.New("the stream stub does not adopt working copies")
+}
+
+func (c *stubConn) StartAtBranch(context.Context, runtime.StartAt, time.Duration) (runtime.StartedAt, error) {
+	return runtime.StartedAt{}, errors.New("the stream stub starts no working copy")
 }
 
 func (c *stubConn) Compact(context.Context, string, time.Duration) error {
 	return errors.New("the stream stub does not compact sessions")
 }
 
-func (c *stubConn) WorkspaceWork(context.Context, string, time.Duration) (runtime.WorkspaceWork, error) {
+func (c *stubConn) WorkspaceWork(context.Context, string, time.Duration, []string) (runtime.WorkspaceWork, error) {
 	return runtime.WorkspaceWork{}, errors.New("the stream stub reads no workspace")
 }
 
@@ -580,10 +587,11 @@ func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 		Conns:                r.stream,
 		Environ:              r.environ,
 		Executable:           func() (string, error) { return r.legion, nil },
-		GitHubCredential:     appauth.CredentialOf(staticCredential),
+		GitHubBundles:        appauth.BundlesOf(staticCredential),
 		ControllerCredential: staticControllerCredential,
 		GH:                   fakeGH,
 		ClaimRepository:      acmeWidgets,
+		ClaimRole:            claimNamedRole,
 	}
 	for _, f := range adjust {
 		f(&opts)
@@ -632,9 +640,8 @@ func (r *rig) mustTmux(args ...string) string {
 // distinguishable from the daemon's, and an Envoy secret.
 func (r *rig) spec(tree, issue string, role claim.Role) runtime.SpawnSpec {
 	r.t.Helper()
-	// The token is the role's own agent's (claim.NewToken), as the daemon mints it for an agent with
-	// no key that holds its role's name (a second agent of one role holds `<role>-2`, a token of its
-	// own); runtime.ValidateSpawnSpec holds every spec to the token of an agent of its issue.
+	// The token is the one the claim's coordinates derive, as the daemon mints it and as
+	// runtime.ValidateSpawnSpec holds every spec to.
 	derived, err := claim.NewToken(r.project, issue, role)
 	if err != nil {
 		r.t.Fatalf("claim token for %s/%s: %v", issue, role, err)
@@ -876,7 +883,7 @@ func procEnviron(t *testing.T, pid int) map[string]string {
 }
 
 // descendant is the first process under root, walking children breadth first, whose argv[0] is
-// named name — how the Stage 2 proof finds a pane's OMP.
+// named name.
 func descendant(t *testing.T, root int, name string) int {
 	t.Helper()
 	found := 0
@@ -1358,7 +1365,7 @@ func TestRealTmuxSplitsIntoTheIssueWindow(t *testing.T) {
 		bundle.Dirs[bundle.Default] = ghconfig.Render(token, written.App, staticCredentialExpiry)
 		return bundle, err
 	}
-	withMinting := func(o *Options) { o.GitHubCredential = appauth.CredentialOf(minting) }
+	withMinting := func(o *Options) { o.GitHubBundles = appauth.BundlesOf(minting) }
 	r := newRig(t, withMinting)
 	ctx := testwait.Context(t)
 
@@ -1698,6 +1705,61 @@ func TestRealTmuxReconcileOrphans(t *testing.T) {
 	}
 	if obs := awaitSweepReport(t, "the restarted daemon's sweep to report", observations); obs.Kind != runtime.Alive || obs.Locator.Incarnation != live.Incarnation {
 		t.Errorf("the restarted daemon's sweep reported %+v, want the known pane alive", obs)
+	}
+}
+
+func TestRealTmuxRestartProvesTheAdoptedPanesActualCredentialDirectory(t *testing.T) {
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	spec := r.spec("LEGION-49", "LEGION-49", claim.RoleArchitect)
+	loc, err := r.rt.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.daemon.awaitReady(t, spec.BootToken)
+	root := runtime.GHConfigDir(r.stateDir, spec.Claim)
+	actual := procEnviron(t, panePid(t, loc))["GH_CONFIG_DIR"]
+	if actual != ghconfig.Dir(root, "acme") {
+		t.Fatalf("the live pane reads GH_CONFIG_DIR %q, want its launch directory", actual)
+	}
+	restarted := r.newRuntime(func(o *Options) {
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			bundle, err := staticCredential(ctx, issue, role, repo)
+			bundle.Default = "sjawhar"
+			bundle.Pairs = []ghrepo.Rename{ghrepo.MustRename("acme/widgets", "sjawhar/widgets")}
+			bundle.Dirs["acme"] = ghconfig.Render("ghs_actual_directory_current", string(legionApp(role)), staticCredentialExpiry)
+			bundle.Dirs["sjawhar"] = ghconfig.Render("ghs_new_default_current", string(legionApp(role)), staticCredentialExpiry)
+			return bundle, err
+		})
+	})
+	if err := restarted.ReconcileOrphans(ctx, []runtime.Known{{Claim: loc.Claim, Locator: &loc}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	entry, watched := restarted.trackedClaim(spec.Claim)
+	if !watched || entry.issue != "" || entry.ghDefault != "" {
+		t.Fatalf("the restarted runtime did not adopt a locator-only pane: %+v, %t", entry, watched)
+	}
+	if obs := probe(t, restarted, loc); obs.Kind != runtime.Alive {
+		t.Fatalf("the adopted pane is not its recorded process: %+v", obs)
+	}
+	other := ghconfig.Dir(root, "sjawhar")
+	if _, err := ghconfig.Write(other, ghconfig.Render("ghs_new_default_current", string(legionApp(spec.Role)), staticCredentialExpiry)); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.SlotHoldsCredential(ctx, spec.Claim, spec.Role); !errors.Is(err, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("the new default proved a pane reading another directory: %v", err)
+	}
+	if err := restarted.WriteSlotCredential(ctx, spec.Claim); err != nil {
+		t.Fatal(err)
+	}
+	if got := readHostsToken(t, actual); got != "ghs_actual_directory_current" {
+		t.Fatalf("the live pane's actual directory holds %q", got)
+	}
+	if _, err := ghconfig.Write(other, ghconfig.Render("ghs_wrong_directory", string(legionApp(spec.Role)), staticCredentialExpiry)); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.SlotHoldsCredential(ctx, spec.Claim, spec.Role); err != nil {
+		t.Fatalf("the adopted pane's actual directory did not prove its credential: %v", err)
 	}
 }
 
@@ -2045,7 +2107,7 @@ func TestRealTmuxOMPGetsTheConfiguredDispatchURLAndTokenFile(t *testing.T) {
 // A Go pane's bash tool must run this daemon's `legion`, not whichever `legion` the operator's PATH
 // holds (a TypeScript CLI has no `handoff complete`): the launcher directory leads the pane's PATH.
 // Its gh is the launcher directory's too, the `legion gh` wrapper, which runs the real gh the pane
-// is told (LEGION_GH_PATH) with GH_CONFIG_DIR at the gh directory of the owner a command names:
+// is told (LEGION_GH_PATH). The relay's hosts.yml links to the owner directory a command names:
 // sjawhar's for `gh api repos/sjawhar/…`, the issue owner's default for a command naming none.
 func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	ctx := testwait.Context(t)
@@ -2054,7 +2116,7 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	// real gh's help of that command, gh's own for none, saved beside the wrapper's own tests; the
 	// shared public leak check's own read of a repository's visibility — the one call `legion gh`
 	// hands gh unchecked, and the read the guard makes for every write that names a destination —
-	// with a visibility; and every other run with the GH_CONFIG_DIR it was given. It tells that
+	// with a visibility; and every other run with the routed credential directory. It tells that
 	// read by its argv, `api --hostname github.com repos/<slug> [--include] --jq .visibility`, as
 	// the real gh would have to: `legion gh` runs gh from an allowlist of its caller's environment,
 	// which holds no Legion variable naming the read. It reports `public` because that is the
@@ -2070,7 +2132,7 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 		"  path=$(printf '%s ' \"$@\" | sed -e 's/--help $//' -e 's/ $//' -e 's/ /_/g')\n" +
 		"  exec cat '" + help + "'/\"${path:-gh}\".txt\nfi\n" +
 		"case \" $* \" in\n\\ api\\ --hostname\\ github.com\\ *\\ --jq\\ .visibility\\ )\n  echo public\n  exit 0;;\nesac\n" +
-		"printf 'real gh %s\\n' \"$GH_CONFIG_DIR\"\n"
+		"printf 'real gh %s\\n' \"$LEGION_GH_ROUTED_DIR\"\n"
 	if err := os.WriteFile(realGH, []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}

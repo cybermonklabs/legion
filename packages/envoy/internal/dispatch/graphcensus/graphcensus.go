@@ -6,6 +6,12 @@
 // pgmigrate.CensusTableLimit - and what the block-index reconciliation still owes; and the
 // backfill, which writes the nodes and tuples of the rows written before the store existed.
 //
+// The server runs parts of it too, in docs' loops. The block-index tick
+// (docs/block_index_roll.go) calls EventsOweObjectPass on every tick, over the events it moves its
+// cursor past, to read whether those events owe the object pass, and runs that pass with
+// WriteOwedObjectNodes, OrphanedDocumentNodes and StateOrphanedGone. The decisions step
+// (docs/decision_step.go) runs BackfillAsks, at boot and on its ticks, while AsksOwed answers true.
+//
 // A node is a thing Dispatch holds and a tuple is one fact stated about it
 // (store/migrations/20261109013400_graph_store.up.sql); every table Dispatch reads today stays
 // where it is and becomes the projection of those two

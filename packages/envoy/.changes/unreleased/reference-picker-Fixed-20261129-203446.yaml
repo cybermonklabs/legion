@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The reference picker shows issues on `#`, agents, roles and people on `@`, and graph nodes on `[[`.
+  Queries accept spaces, exact matches come first, and the highlighted row stays visible.
+  In issue search, compact keys and bare numbers, including one digit, find the matching issue.
+  The picker shows keyword results first. Search runs only the requested kinds and refuses excess
+  meaning searches with `503 SEARCH_BUSY` and `Retry-After`.
+time: 2026-11-29T20:34:46Z

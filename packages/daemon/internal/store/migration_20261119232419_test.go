@@ -48,9 +48,9 @@ func TestEveryBackstopRowTheUpgradeFindsReadsArmedAtItsDueTimeAndALaterInsertRea
 		t.Fatalf("writing armed_at before the migration = %v, want the column to be unknown", err)
 	}
 
-	// Through this migration alone: a later one (20261128145835) has every row name the claim it
-	// wakes, which no row of the release before names.
-	migrateThrough(t, store, backstopArmedAtVersion)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through the backstop's arm time: %v", err)
+	}
 
 	armedAt := func(role string) time.Time {
 		t.Helper()

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -43,19 +44,22 @@ type handoffRig struct {
 }
 
 // newHandoffRig builds a handoffRig. liveWindow is how long a registration counts as live, so a
-// test can put a session that is unresponsive but not gone.
+// test can put a session that is unresponsive but not gone. Its interest and session registries
+// and its Legion agent registry store take the time left to the shared give-up (untilGiveUp), and
+// so do the JetStream requests and the start's hang guard of its bus client (answeredRequests,
+// startGuardAtGiveUp), which keeps its own clock.
 func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
-	options := []session.SessionRegistryOption{session.WithSessionReplicas(1)}
+	options := []session.SessionRegistryOption{session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t))}
 	if liveWindow > 0 {
 		options = append(options, session.WithSessionLiveWindow(liveWindow), session.WithSessionGoneHorizon(time.Hour))
 	}
@@ -63,12 +67,10 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := sessions.WaitForCacheReady(ctx); err != nil {
+	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
-	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -155,6 +157,7 @@ func decodeHandoff(t *testing.T, data []byte) wireHandoff {
 // project token, a body without answering or with an updated_at that is not RFC 3339 UTC, a body
 // that is not JSON and a method other than PUT are refused and write nothing.
 func TestLegionProjectRouteStoresTheAnsweringRecord(t *testing.T) {
+	t.Parallel()
 	rig := newHandoffRig(t, 0)
 	body := rig.want(t, http.StatusOK, http.MethodPut, "/v1/legion/projects/infra",
 		`{"answering":true,"updated_at":"2026-10-26T04:00:00Z"}`)
@@ -190,6 +193,7 @@ func TestLegionProjectRouteStoresTheAnsweringRecord(t *testing.T) {
 // repeated under one idempotency key - collapse on their MsgId, so the stream stores one, and the
 // second is answered duplicate.
 func TestHandOffToLegionHandsAStoppedAgentToItsDaemon(t *testing.T) {
+	t.Parallel()
 	rig := newHandoffRig(t, 0)
 	rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
 	rig.register(t, handoffArchitect, "INFRA-204", "architect", "2026-10-26T03:00:00Z")
@@ -243,21 +247,26 @@ func TestHandOffToLegionHandsAStoppedAgentToItsDaemon(t *testing.T) {
 // under one key to a finished Legion role, are each one hand-off on the stream, and the repeat is
 // answered 200 with duplicate set, from the hand-off the stream holds (answerHandedOff), as a
 // repeat of a message the stream stored for a session is answered from its stored copy
-// (TestSendHandler_ReportsAJetStreamDuplicate). The send is Dispatch's and names no Envoy-Reads
-// header: the hand-off it repeats names no session, so it is whole only to its own request, and
-// the repeat is answered the envelope it minted (requestSender.answer). The role publish is the
-// same session's both times, so its repeat is answered the first hand-off's envelope
+// (TestSendHandler_ReportsAJetStreamDuplicate). The send is Dispatch's, from its own verified
+// principal, and names no Envoy-Reads header: the hand-off it repeats names no session, so it is
+// whole only to its own request, and the repeat is answered the envelope it minted
+// (requestSender.answer). The role publish is the same session's both times, so its repeat is
+// answered the first hand-off's envelope
 // (TestARepeatOfAHandOffIsAnsweredWithTheHandOffTheStreamHolds holds each answer to its rule). The
 // controls are the first of each and a send under another key, which are hand-offs of their own
 // and answer no duplicate.
 func TestARepeatedHandOffIsAnsweredDuplicate(t *testing.T) {
+	t.Parallel()
 	rig := newHandoffRig(t, 0)
+	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
 	rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
 	rig.beat(t, true, time.Now())
 	send := func(key string) listenerwire.SendResponse {
 		t.Helper()
-		recorder := rig.do(t, http.MethodPost, "/v1/messages/send",
-			fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":"can you answer this?","idempotency_key":%q}`, handoffAgent, key))
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages/send",
+			strings.NewReader(fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":"can you answer this?","idempotency_key":%q}`, handoffAgent, key)))
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal)))
 		var answer listenerwire.SendResponse
 		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &answer) != nil || answer.Recipient != handoffAgent {
 			t.Fatalf("a send to the stopped agent %s under %s = %d %s, want 200 handed off to it", handoffAgent, key, recorder.Code, recorder.Body.String())
@@ -278,7 +287,7 @@ func TestARepeatedHandOffIsAnsweredDuplicate(t *testing.T) {
 		t.Fatalf("a send under another key answered %+v, want no duplicate", other)
 	}
 
-	d, client := keptRoleDeps(t)
+	d, client := answeredKeptRoleDeps(t)
 	withFinishedHandoff(t, d)
 	publish := func() listenerwire.PublishResponse {
 		t.Helper()
@@ -329,6 +338,7 @@ type handedRepeatAnswer struct {
 //   - control: the first hand-off answers no duplicate, and the stream holds that one hand-off
 //     after all four requests.
 func TestARepeatOfAHandOffIsAnsweredWithTheHandOffTheStreamHolds(t *testing.T) {
+	t.Parallel()
 	const asker, bystander = "ses-asker", "ses-bystander"
 	const asked, otherAsked = "can you answer this?", "and what about mine?"
 	answerOf := func(t *testing.T, what string, recorder *httptest.ResponseRecorder, recipient string) handedRepeatAnswer {
@@ -386,7 +396,7 @@ func TestARepeatOfAHandOffIsAnsweredWithTheHandOffTheStreamHolds(t *testing.T) {
 		})
 	})
 	t.Run("role publish", func(t *testing.T) {
-		d, client := keptRoleDeps(t)
+		d, client := answeredKeptRoleDeps(t)
 		withFinishedHandoff(t, d)
 		requireRepeatsAnswered(t, func(sender, message string, keyTaken bool) handedRepeatAnswer {
 			t.Helper()
@@ -412,6 +422,7 @@ func TestARepeatOfAHandOffIsAnsweredWithTheHandOffTheStreamHolds(t *testing.T) {
 // to it. A project that stated answering: false, and one that stated nothing at all, keep the
 // refusal they had before hand-off.
 func TestHandOffToLegionKeysOnTheLastStatedAnsweringFlag(t *testing.T) {
+	t.Parallel()
 	rig := newHandoffRig(t, 0)
 	rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
 
@@ -464,6 +475,7 @@ func TestHandOffToLegionKeysOnTheLastStatedAnsweringFlag(t *testing.T) {
 // (TestHandOffToLegionHandsAStoppedAgentToItsDaemon), and so is one whose newest entry is an agent
 // the daemon released when its pod was idle (TestReleasedRolesPublishIsHandedToItsDaemonAndRaisesNoWake).
 func TestHandOffToLegionLeavesTheseAsTheyWere(t *testing.T) {
+	t.Parallel()
 	rig := newHandoffRig(t, time.Nanosecond)
 	rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
 	rig.beat(t, true, time.Now())
@@ -565,6 +577,7 @@ func TestHandOffToLegionLeavesTheseAsTheyWere(t *testing.T) {
 //   - control: the same raw write with legion_project infra is handed off on infra's subject, and
 //     logs no such line.
 func TestHandOffToLegionHandsARoleOnlyToItsTokensOwnProject(t *testing.T) {
+	t.Parallel()
 	const stray = "ses-stray"
 	rig := newHandoffRig(t, 0)
 	rig.beat(t, true, time.Now())
@@ -658,14 +671,20 @@ func TestHandOffToLegionHandsARoleOnlyToItsTokensOwnProject(t *testing.T) {
 // record (decideNoRecordAgentMessage) offers the hand-off, which takes nothing, and then reports
 // the agent wake (`listener agent wake reported`), with no delivery exception and no failed
 // delivery. Every session that is not a Legion agent's is in this shape, which is why the hand-off
-// is offered and not assumed: what it does not take keeps the answer it has without it.
+// is offered and not assumed: what it does not take keeps the answer it has without it. The
+// hand-off's read contexts and its window (legionHandoff.clock,
+// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks held to the give-up
+// (heldToTheGiveUp), and the registry store opens with handoffRegistryOptions: its listings' scan
+// idle bound on such a clock too, and the time left to the shared give-up as the JetStream MaxWait
+// of the bucket's open and of each get and put it makes. The handler runs on the test goroutine,
+// so a hand-off read the server never answers ends at the give-up, where the row fails by name.
 func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWithoutTheHandoff(t *testing.T) {
-	harness := newListenerDeliveryHarness(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
+	t.Parallel()
+	harness := unplaceableHarness(t)
+	ctx := testwait.Context(t)
 	const sessionID = "ses-not-a-legion-agent"
 
-	agents, err := legionagents.Open(t.Context(), harness.client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -681,7 +700,9 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 	cfg.handoff = &legionHandoff{
 		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
+		clock: heldToTheGiveUp(t),
 	}
+	cfg.handoffGiveUpClock = heldToTheGiveUp(t)
 	wakes := subscribeWakes(t, harness.client.Conn)
 	handler := durableTestHandler(t, cfg)
 
@@ -703,21 +724,103 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 
 	handler(&nats.Msg{Data: marshalListenerEnvelope(t, item)})
 
-	if exception, err := probe.NextMsg(500 * time.Millisecond); err == nil {
-		t.Fatalf("the message raised the delivery exception %s, want none: a message on an agent subject raises no exception", exception.Data)
-	}
+	// The handler ran on this goroutine, so it has returned: an exception it published went out on
+	// harness.client before the marker requireNoException publishes there.
+	requireNoException(t, unplaceableDeliveryRun{harness: harness, item: item, exceptions: probe})
 	if records := deliveryRecords(t, harness.logs.String(), "listener agent wake reported"); len(records) != 1 || records[0].SessionID != sessionID || records[0].EventID != item.EventID {
 		t.Fatalf("%d lines report the wake, want one naming %s and event %s:\n%s", len(records), sessionID, item.EventID, harness.logs.String())
 	}
 	if got := counterValue(t, metricsBody(t, harness), deliveredSeries("failed")); got != -1 {
 		t.Fatalf("%s = %d, want no series at all: a session with no record is woken, never failed, whatever its interest row names:\n%s", deliveredSeries("failed"), got, harness.logs.String())
 	}
-	if woken := agentWakesFor(t, wakes, sessionID, 5*time.Second, 500*time.Millisecond); woken != 1 {
-		t.Fatalf("%d agent wakes were reported for %s, want the one its decision reported:\n%s", woken, sessionID, harness.logs.String())
-	}
+	// The decision stores its one wake report inline on harness.client (storeAgentWake), before the
+	// handler returns, so that report is read first; a reporter over that client, which holds
+	// nothing in flight, carries the marker, and a second report of the session would come before it.
+	awaitWake(t, wakes, wakeKindAgent, sessionID)
+	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, sessionID)
 	if count, data := handoffs(t, harness.client, sessionID); count != 0 {
 		t.Fatalf("the stream holds %d hand-offs for %s, want none: the registry names no such agent; the last: %s", count, sessionID, data)
 	}
+}
+
+// handoffRegistryOptions are the Legion agent registry store's options for t's hand-off rows: a
+// listing's scan idle bound (legionagents.ReadTimeout) on a clock held to the give-up
+// (heldToTheGiveUp), so a scan whose watch never delivers ends at the shared give-up, where the row
+// fails by name, and the time left to the shared give-up (untilGiveUp) as the JetStream MaxWait of
+// the bucket's open (legionagents.WithOpenWait) and of each get and put the store makes
+// (legionagents.WithReadWait), where production's are 10 s and ReadTimeout.
+func handoffRegistryOptions(t testing.TB) []legionagents.Option {
+	return []legionagents.Option{legionagents.WithScanClock(heldToTheGiveUp(t)), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t))}
+}
+
+// untilGiveUp is the time left to the shared give-up (testwait.GiveUpAt(t)), read on the clock the
+// waits read (testwait.Now) when it is called: the request wait of a client a row needs answered,
+// so a request the server answers late is not ended early, and one it never answers ends no sooner
+// than the give-up and fails by name. Under -timeout 0, where there is no give-up, it is a span no
+// wait reaches (1<<60 ns, about 36 years).
+func untilGiveUp(t testing.TB) time.Duration {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return time.Duration(1 << 60)
+	}
+	return end.Sub(testwait.Now())
+}
+
+// answeredRequests is bus.WithRequestWait(untilGiveUp(t)): the request wait of a bus client
+// (bus.WithRequestWait's doc names each wait it bounds) whose answers a row needs, the time left
+// to the shared give-up in place of the bus's own waits, which a loaded runner can pass, read once
+// as the client connects. A request the server answers late is
+// not ended early, and one it never answers ends no sooner than the give-up, where the row's own
+// wait fails naming what it waited for. A helper that connects a client puts it before its
+// caller's options, so a caller's own wait still wins: the options apply in order, each over the
+// ones before it.
+func answeredRequests(t testing.TB) bus.ConnectOption {
+	return bus.WithRequestWait(untilGiveUp(t))
+}
+
+// startGuardAtGiveUp is bus.WithStartHangGuard(untilGiveUp(t)): the start's hang guard of a bus
+// client a row needs answered, the time left to the shared give-up in place of the bus's 36 s
+// (startHangGuard), a margin a loaded runner can pass. The guard bounds each step of a start that
+// waits on the cluster: the client's ensure of the stream, the open of each bucket on its
+// connection (bus.EnsureKeyValue) and each step of its keeper's passes. It runs on the client's
+// own clock, which the client keeps, so a start whose server never answers ends at the give-up with
+// the guard's error naming the request that drew no answer, and every other timer of the client
+// runs as the row set it. The span is read once, as the client connects, so a step armed later on
+// a clock that runs by itself can run past the give-up by that much, where the test binary's
+// -timeout still ends it; on a clock held to the give-up (heldToTheGiveUp, heldClient's), the
+// give-up's move ends it there.
+func startGuardAtGiveUp(t testing.TB) bus.ConnectOption {
+	return bus.WithStartHangGuard(untilGiveUp(t))
+}
+
+// answeredSessionStores is setupSessionsTest with nothing seeded, for a row of this issue's files:
+// its interest and session registries take the time left to the shared give-up (untilGiveUp), and
+// the bus client they are opened on (setupPublishTestClient) takes it as its JetStream request
+// wait and as its start's hang guard (startGuardAtGiveUp), which the two buckets' opens arm.
+func answeredSessionStores(t *testing.T) (*store.Registry, *session.SessionRegistry) {
+	t.Helper()
+	client := setupPublishTestClient(t, startGuardAtGiveUp(t))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open the interest registry: %v", err)
+	}
+	waitForRegistry(t, registry)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	waitForSessions(t, sessions)
+	return registry, sessions
+}
+
+// answeredKeptRoleDeps is keptRoleDeps for a row of this issue's files: its routes' bus client
+// (setupPublishTestClient) and the one its stores are opened on (answeredSessionStores) each take
+// the time left to the shared give-up as their start's hang guard (startGuardAtGiveUp).
+func answeredKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
+	t.Helper()
+	client := setupPublishTestClient(t, startGuardAtGiveUp(t))
+	registry, sessions := answeredSessionStores(t)
+	return withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), client
 }
 
 // subscribeWakes subscribes to the wake topic the Legion daemons read, before anything that
@@ -729,7 +832,7 @@ func subscribeWakes(t *testing.T, conn *nats.Conn) *nats.Subscription {
 		t.Fatalf("subscribe to %s: %v", bus.LegionWakeTopic, err)
 	}
 	t.Cleanup(func() { _ = wakes.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wake subscription: %v", err)
 	}
 	return wakes
@@ -739,6 +842,7 @@ func subscribeWakes(t *testing.T, conn *nats.Conn) *nats.Subscription {
 // agents.<session> and nothing else, so a listener's durable acknowledges a hand-off unread and
 // treats no other retained message as one.
 func TestIsLegionHandoffSubjectNamesTheHandOffSubjectAlone(t *testing.T) {
+	t.Parallel()
 	for subject, want := range map[string]bool{
 		"notifications.legion.infra.agents.ses-impl":             true,
 		listenerwire.LegionHandoffSubject("infra", handoffAgent): true,

@@ -1,0 +1,62 @@
+kind: Changed
+body: |-
+  The daemon's store keeps one row of `step_starts` for each run of a step, keyed by the issue, its
+  generation, the task, the step and the count of starts that began the run, where it kept one row
+  for each place with the count of its latest start. Each run names the full claim that runs it,
+  never an empty one, the phase entry its start raised, the version of the plan in force, its
+  branch, and the pull request of that branch once a write of it lands. A merge that GitHub made
+  before any merger started starts no run. The migration `20261207052831_step_runs` keeps every
+  step record's id and every queued owner-step notice naming the same run, names the claim of the
+  role that works the step on each run an earlier release started with none, and gives each issue
+  whose current generation has runs and no plan rows a plan of one task, `default`, of today's
+  steps. An issue an earlier release held with no phase for its hold stays held from no known
+  phase (`plan_tasks.hold_origin_unknown`), so its slot and every reader of where it stands keep the
+  rule of `held`, and its copy keeps the hold's reason; an issue held from `admitted` stays held
+  from `admitted`. A retry or a todo that ends a hold at no act, of either origin, leaves its task
+  waiting for its first step, which admission starts, where it left it running at no act. Every
+  daemon of one database moves past it together: its way back, in
+  `docs/rollbacks/20261207052831_step_runs.md`, folds the table back to one row for each place,
+  and gives each issue held with no phase for its hold back a hold with no plan rows, which the
+  roll forward plans again.
+  The migration takes each current-generation run's entry from its step's phases row, or the
+  role's row of no step until that step has its own row, as the earlier release did. This keeps
+  an upgraded worker's entry and late report attached to the run that started it.
+  Held notices and journal entries name the task for every plan, including the default plan
+  given to a legacy issue. Their labels no longer depend on the number of tasks in the plan.
+  A claim's reports resolve only runs that store that claim, not runs whose current plan names the
+  same logical agent. Production-check starts, retirement, close and look-id repair use the
+  checking run's claim at the check's recorded task and generation, including an ended numbered
+  agent's run after the merge.
+  Entry and silence repairs judge pending deliveries, queued starts and finished merges at the
+  selected task's phase, not the issue's aggregate phase. A worker waiting on its own task is
+  neither resent work nor reported silent because another task stands at an earlier phase.
+  Startup reads a handed-off task through its latest stored run at its current generation and
+  place, including an ended run while the task waits in implementing. It reads that step's own
+  completion and that run's branch, for one-task, upgraded-default and multi-task plans alike.
+  An older completion with no recorded time remains a handoff: its stored zero timestamp means
+  unknown, not an earlier dated report.
+  Task holds, agent waits and the issue's children wait suppress the read through their own
+  state; the copied issue phase or hold and another task's pull request do not.
+  Work-back hooks and CI settlement notices retain a selected task step's prior worker after
+  its run ends, including a numbered claim allocated by a legal plan revision. A step that has
+  not run uses its planned start claim; active-worker lookups still require an open run.
+  Admission and the slot-wait backstop use the same task/run fence for queued starts, including
+  the stored run's actual claim and the task's hold, while keeping each queued row's lease and
+  position in the admission line.
+  The claim-qualified record route (`GET /legion/v1/issues/<key>/record?claim=<token>`) serves
+  `completionPhase`, the phase of that claim's current or latest run in the issue's generation.
+  The completion pane reads that field instead of deriving a phase from the role and the issue.
+  Contract entry `20261207105549_completion-phase` adds the field and omits it for older clients.
+  A parent released from its child hold regains its review-bound slot from the released task's
+  standing, not the stale held copy.
+  Owner sign-offs are kept in `step_sign_offs`, separate from step runs. Their first move into
+  merging consumes them once, and a new acceptance start clears them. The step-run migration
+  moves main's existing markers and restores them on rollback before the older sign-off cleanup.
+  On rollback, it marks the same merging task that the workflow selects.
+  The older sign-off backfill then reads that task.
+  An unmarked legacy count-0 row with no agent or record remains a run because its origin is
+  ambiguous. Only placeholders explicitly marked by this release's way back are removed at the
+  next upgrade.
+time: 2026-12-07T09:00:00Z
+custom:
+  Issue: pr7811

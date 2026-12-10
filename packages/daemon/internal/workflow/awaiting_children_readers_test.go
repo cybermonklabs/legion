@@ -23,9 +23,9 @@ func TestASettlementOnAWaitingParentWakesNoRoleAndTellsNone(t *testing.T) {
 	waited := wakeAt.Add(-time.Hour)
 	held := record.ChildrenWait{Start: phase.Implementing, Task: "Continue root. Issue: LEGION-208. Phase: implementing.", Since: waited,
 		Reason: "the admission pass stopped the implementer's implementing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}
-	seedIssue(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.AwaitingChildren, Generation: wakeIssueGeneration,
-		Status: "in_progress", Rank: "U", LastDispatchSeq: 1, ChildrenWait: &held, ChildrenWaitedAt: &waited})
+		Status: "in_progress", Rank: "U", LastDispatchSeq: 1, ChildrenWait: &held, ChildrenWaitedAt: &waited}, phase.AwaitingChildren)
 
 	rig.apply("settled", settlement("head1", "build"))
 
@@ -74,11 +74,11 @@ func TestAWaitingParentThatLeavesTheWorkflowTakesItsHeldStartWithIt(t *testing.T
 		cwSeedParent(t, pool, root, phase.Implementing, 41)
 		waited := cwAt.Add(-time.Hour)
 		parent := root
-		seedIssue(t, pool, record.Issue{Key: cwParent, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
+		seedAt(t, pool, record.Issue{Key: cwParent, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
 			Parent: &parent, Project: "LEGION", Title: "parent", Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", Rank: "V",
 			LastDispatchSeq: 1, ChildrenWait: &record.ChildrenWait{Start: phase.Testing, Task: "Continue parent. Issue: LEGION-208. Phase: testing.",
 				Reason: "the implementer completed implementing, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)", Since: waited},
-			ChildrenWaitedAt: &waited})
+			ChildrenWaitedAt: &waited}, phase.AwaitingChildren)
 
 		applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("closed",
 			intake.DispatchIssue{Key: cwParent, Seq: 2, Type: "issue.closed", Status: "done", Title: "parent", Parent: root, Rank: "V"})

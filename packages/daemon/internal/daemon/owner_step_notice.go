@@ -14,46 +14,50 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ownerStepStaleLine is the line of an owner-step that finished undelivered (deliverNotice): the
-// run of the owner's step or retro it tells no longer runs.
-const ownerStepStaleLine = "outbox owner-step finished undelivered: the owner's step or retro it tells no longer runs"
+// ownerStepStaleLine is the line of an owner-step that finished undelivered (deliverNotice).
+const ownerStepStaleLine = "outbox owner-step finished undelivered: its step no longer runs"
 
-// ownerStepRuns says whether the run an owner-step names still runs, the run of an owner's step,
-// of any role, or of the owner's retro: the issue stands unheld, and the place's latest run is open
-// at the count of starts the notice names. A run that ended, one a later start replaced, and a hold
-// of the issue make the notice stale.
-func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.NoticeStep) (bool, error) {
+// ownerStepRuns reads the run step names (record.Store.RunOfNotice), which an open owner retro can
+// hold at an earlier generation than the issue's, and says whether that run is open and the issue
+// stands unheld; deliverNotice reads that run's task text (withTextInForce). An ended run or a held
+// issue makes the notice stale.
+func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.NoticeStep) (record.Run, bool, error) {
+	var run record.Run
 	var runs bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := r.records.Issue(ctx, tx, issue)
 		if err != nil || stored == nil || stored.Hold != nil {
 			return err
 		}
-		start, err := r.records.StepStarts(ctx, tx, issue, step.StepPlace())
-		runs = err == nil && start.Run == record.RunOpen && start.Starts == step.Starts
+		var ran bool
+		run, ran, err = r.records.RunOfNotice(ctx, tx, issue, step)
+		runs = err == nil && ran && run.Mark == record.RunOpen
 		return err
 	})
 	if err != nil {
-		return false, fmt.Errorf("read whether the run of %s's owner-step still runs: %w", issue, err)
+		return record.Run{}, false, fmt.Errorf("read whether the run of %s's owner-step still runs: %w", issue, err)
 	}
-	return runs, nil
+	return run, runs, nil
 }
 
 // ownerStepTold records on the run step names whom its owner-step reached
 // (record.Store.MarkOwnerStepTold), in a transaction of its own before the row is finished, by the
 // one rule of told (ownerToldMark). A published row is deleted, so this is what the owner's
-// catch-up at a later ready reads to tell the owner's step or retro only to a session that was not
-// given it (workflow's claimReady): between the publish and the row's deletion the row itself is
-// still queued, which that ready reads as the step or retro being told already. A mark that names
-// nobody records nothing. It writes no end of the notice: the row's finish writes that
-// (finishOwnerStep).
+// catch-up at a later ready reads to tell the acceptance only to a session that was not given it
+// (workflow's claimReady): between the publish and the row's deletion the row itself is still
+// queued, which that ready reads as the acceptance being told already. A mark that names nobody
+// records nothing. It writes no end of the notice: the row's finish writes that (finishOwnerStep).
 func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.NoticeStep, told supervise.Claim, recipient string) error {
 	mark, ok := ownerToldMark(told, recipient)
 	if !ok {
 		return nil
 	}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.MarkOwnerStepTold(ctx, tx, issue, step, mark)
+		run, ok, err := r.records.RunOfNotice(ctx, tx, issue, step)
+		if err != nil || !ok {
+			return err
+		}
+		return r.records.MarkOwnerStepTold(ctx, tx, run.Ref, mark)
 	}); err != nil {
 		return fmt.Errorf("record whom the owner-step of %s reached: %w", issue, err)
 	}
@@ -110,7 +114,11 @@ func (r *outbox) finishOwnerStep(ctx context.Context, tx pgx.Tx, row record.Outb
 		}
 		return err
 	}
-	return r.records.MarkOwnerStepEnded(ctx, tx, row.Issue, step, r.now())
+	run, ok, err := r.records.RunOfNotice(ctx, tx, row.Issue, step)
+	if err != nil || !ok {
+		return err
+	}
+	return r.records.MarkOwnerStepEnded(ctx, tx, run.Ref, r.now())
 }
 
 // ownerToldMark is the one rule of whom an owner-step reached (record.OwnerTold): recipient, the
@@ -121,10 +129,10 @@ func (r *outbox) finishOwnerStep(ctx context.Context, tx pgx.Tx, row record.Outb
 // before names the session it left, whose launch is not the fresh session's. So the fresh session
 // is recorded, by its session alone, and its ready tells it nothing more. A listener that names
 // no recipient leaves told alone, launch and session, so the same relaunch then tells the fresh
-// session the owner's step or retro once more: a repeat, never a step left untold. The catch-up
+// session the acceptance once more: a repeat, never an acceptance left untold. The catch-up
 // decides a mark that names a session by that session alone, and only a mark with no session, a
 // claim that recorded none, by its launch (workflow's toldThisSession). ok is false for a mark that
-// names nobody, which records nothing, so the owner's next ready tells the step or retro again.
+// names nobody, which records nothing, so the owner's next ready tells the acceptance again.
 func ownerToldMark(told supervise.Claim, recipient string) (record.OwnerTold, bool) {
 	mark := record.OwnerTold{Launch: told.Generation, Session: told.Session}
 	if recipient != "" && !told.HoldsSession(recipient) {

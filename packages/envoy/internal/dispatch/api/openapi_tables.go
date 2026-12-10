@@ -9,6 +9,7 @@ import (
 	"reflect"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
 // schemaNames overrides the schema name a Go type is declared under. It exists so a Go type whose
@@ -58,6 +60,10 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(replyRead{}):                "MessageReplyResult",
 	reflect.TypeOf(checkResultInput{}):         "RecordCheckResultInput",
 	reflect.TypeOf(relatedRequest{}):           "RelatedCheckInput",
+	// A person's definition is the route's whole answer, so it takes the plain name; the meaning of
+	// each selection the component answers is a part of it, named apart from it.
+	reflect.TypeOf(definitionRead{}):      "Definition",
+	reflect.TypeOf(reviewer.Definition{}): "DefinitionMeaning",
 
 	// The shaped reads: the body a route answers a caller who sent `Dispatch-Trees: 1`, which
 	// is the stored row with the display tree of every text it shows beside that text. Their Go
@@ -155,9 +161,10 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(legion.RoleClaim{}): "LegionRoleClaim",
 }
 
-// rawFieldKeyOf names one field of one Go type: the owner by its reflect.Type rather than by an
-// unqualified name, so two packages cannot collide and a renamed type fails to compile here
-// rather than at the emit. schemaNames in this file is keyed the same way.
+// rawFieldKeyOf names one field of one Go type: the struct that declares the field, by its
+// reflect.Type rather than by an unqualified name, so two packages cannot collide and a renamed
+// type fails to compile here rather than at the emit. schemaNames in this file is keyed the same
+// way.
 type rawFieldKeyOf struct {
 	Owner reflect.Type
 	Field string
@@ -176,20 +183,30 @@ type rawField struct {
 	Nullable bool
 }
 
-// rawFieldSchemas names the Go type a json.RawMessage field carries, for the fields whose three
-// states (absent, null, a value) are why the handler holds the bytes unparsed.
+// rawFieldSchemas describes fields that hold raw JSON so a handler can distinguish
+// absence, null, and a value, or decide whether to parse the field: the pre-mortem conversion's
+// prevented_by is read entry by entry.
 //
-// A field named here is left out of its object's `required` by its json tag alone: absent is one
-// of the three states the handler reads, so a document that required every such field would deny
-// a write the server takes. The one whose handler does refuse an absent field, answerAskInput's
-// expected_edited_at, says so with `required:"true"`, the tag jsonschema-go reads, as every other
-// request field does. An entry whose key names no field of any emitted type fails the emit, so
-// the table cannot rot.
+// A field that always refuses absence, such as answerAskInput's expected_edited_at and
+// premortemConvertInput's prevented_by, uses `required:"true"`, the tag jsonschema-go reads.
+// An entry whose key names no field that a struct of any emitted object declares fails the emit.
+//
+// A row is keyed by the struct that declares the field, and serves every object that embeds that
+// struct (openAPIObjectFields): patchIssueV2Input reads updateIssueInput's rows, and
+// answerAskStateInput reads answerAskInput's.
 var rawFieldSchemas = map[rawFieldKeyOf]rawField{
+	// acceptDeliveryInput reads the pair for the request log only. An invalid pair is ignored.
+	{reflect.TypeOf(acceptDeliveryInput{}), "envoy_stored_at"}: rawField{Fragment: openAPITimestamp},
+	{reflect.TypeOf(acceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: map[string]any{
+		"type": "number", "minimum": 0, "maximum": maxPluginReceiptToAcceptMS,
+		"description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
+	}},
 	// parseAnswerPrecondition (ask_transitions.go): absent is no precondition, null the
 	// precondition that the value is unset, a string the value it must hold.
 	{reflect.TypeOf(answerAskInput{}), "expected_answer_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(answerAskInput{}), "expected_edited_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
+	// planAskMark (v2_me.go): null un-snoozes the ask, a string is the time it is snoozed until.
+	{reflect.TypeOf(askMarkV2Input{}), "snoozed_until"}: rawField{Fragment: openAPITimestamp, Nullable: true},
 	// parseIssueAssignee (issue_assignee.go) reads create and update alike: a string names a
 	// person who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise); null clears the assignee on
 	// an update, and on a create names nobody, so the create's chain fills it in (defaultAssignee).
@@ -212,6 +229,17 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(updateIssueInput{}), "repo"}:                  rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(projectDefaultRepositoryInput{}), "repo"}:     rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(patchProjectV2Input{}), "default_repository"}: rawField{Fragment: openAPIRepository, Nullable: true},
+	// parseIssueDueDate (issue_due_date.go): null clears the due date, a string is a calendar day
+	// "YYYY-MM-DD" from 0001-01-01 to 9999-12-31.
+	{reflect.TypeOf(createIssueInput{}), "due_date"}: rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(updateIssueInput{}), "due_date"}: rawField{Fragment: openAPIDay, Nullable: true},
+	// putProjectController (project_controller.go): a null session clears the binding.
+	// A valid session string from the project's proven daemon publishes it.
+	// The handler parses revision only for that daemon. An authorized manual clear by
+	// another caller ignores even a malformed revision. The schema leaves revision
+	// optional because only the daemon must supply it.
+	{reflect.TypeOf(projectControllerInput{}), "session"}:  rawField{Fragment: map[string]any{"type": "string", "minLength": 1}, Nullable: true},
+	{reflect.TypeOf(projectControllerInput{}), "revision"}: rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},
 	// An upload refuses `primary` whenever it carries one, JSON or multipart (artifacts.go):
 	// primary is fixed at issue creation. The field is described so a client reading the document
 	// knows what the bytes would have to be, never because one may send them.
@@ -228,13 +256,10 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
 			"key is the Idempotency-Key header and never a body member",
 	}},
-	// The waiting_on of GET /api/v1/issues/{key}/legion and of the legion member GET
-	// /api/v2/issues/{key} answers with include=legion (legion_issue.go): null is an issue that waits
-	// on nothing, and an object is the daemon's own as the intake stored it, which the answer
-	// sends unparsed so that a field a later daemon adds reaches the page. The fragment names the
-	// fields the daemon writes today and leaves the object open, so the generated type has them.
-	// The answer always carries the field, which its `required:"true"` says.
-	{reflect.TypeOf(legionIssueState{}), "waiting_on"}: rawField{Fragment: openAPILegionWaitingOn, Nullable: true},
+	// decodePremortemEntries (premortem_convert.go) reads prevented_by entry by entry, so an entry
+	// of the wrong shape or type is refused naming its position rather than failing the whole body
+	// as INVALID_JSON; the bytes are the list of entries, and an absent list is refused.
+	{reflect.TypeOf(premortemConvertInput{}), "prevented_by"}: rawField{GoType: []PremortemEntry{}},
 	// expectedValues (priorities.go): absent or null is no precondition on the attribute, a string
 	// the value the edit began from, and a list the values the write may go over.
 	{reflect.TypeOf(patchPriorityExpected{}), "title"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
@@ -281,6 +306,12 @@ var (
 		"type":        "string",
 		"description": `a GitHub repository as "owner/name"`,
 	}
+	openAPIDay = map[string]any{
+		"type":        "string",
+		"format":      "date",
+		"pattern":     "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+		"description": `a calendar day as "YYYY-MM-DD" (0001-01-01 to 9999-12-31)`,
+	}
 	openAPIExpectedValues = map[string]any{
 		"anyOf": []any{
 			map[string]any{"type": "string"},
@@ -288,50 +319,10 @@ var (
 		},
 		"description": "the value the edit began from, or a list of the values the write may go over",
 	}
-	// The daemon's api.WaitingOnView (packages/daemon/internal/api/state.go), what a root in
-	// awaiting_person waits on from a person: kind is `ask`, with the ask's id, or `gate`, with the
-	// spec version of a document no person reviewed; since is when the wait began; answeredAt and
-	// answeredBy come once the wait was answered. The daemon writes kind on every wait and each
-	// other field only where it has a value, and the object is open: a field a later daemon adds
-	// is sent as stored.
-	openAPILegionWaitingOn = map[string]any{
-		"type": "object",
-		"description": "what the issue waits on from a person - a question of its tree still with a " +
-			"person (an ask), or a document version no person has reviewed (a gate) - with when the wait " +
-			"began and, once it was answered, when and how",
-		"properties": map[string]any{
-			"kind": map[string]any{
-				"type":        "string",
-				"description": "the kind of wait: ask, gate, or a kind a later daemon names",
-			},
-			"ask": map[string]any{
-				"type":        "string",
-				"description": "for an ask, the id of the oldest question of the issue's tree still with a person",
-			},
-			"gateVersion": map[string]any{
-				"type":        "integer",
-				"description": "for a gate, the spec version no person has reviewed",
-			},
-			"artifactId": map[string]any{
-				"type":        "string",
-				"description": "for a gate, the id of the document whose version no person has reviewed",
-			},
-			"since":      openAPITimestamp,
-			"answeredAt": openAPITimestamp,
-			"answeredBy": map[string]any{
-				"type":        "string",
-				"description": "how the wait was answered, once it was, and not always by a person",
-			},
-		},
-		"required":             []string{"kind"},
-		"additionalProperties": true,
-	}
 )
 
-// openAPIMultipartSchema is the multipart/form-data body the three upload routes take beside
-// their JSON one: the fields multipartArtifactUpload reads (artifacts.go, around the
-// content-type switch). `primary` and `content` are refused in a multipart body, so neither is
-// here; the file is the one part an upload cannot leave out.
+// openAPIMultipartSchema is shared by the v1 and v2 upload routes. The file is the only
+// required part. Multipart uploads refuse primary and content, so neither is here.
 var openAPIMultipartSchema = map[string]any{
 	"type": "object",
 	"properties": map[string]any{
@@ -355,6 +346,11 @@ var openAPIMultipartSchema = map[string]any{
 			"type": "string",
 			"description": "the base this upload replaces as one JSON object, as the JSON body's " +
 				"`precondition` field",
+		},
+		contracts.DispatchUploadSourceField: map[string]any{
+			"type": "string",
+			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
+				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
 		},
 	},
 	"required": []any{"file"},

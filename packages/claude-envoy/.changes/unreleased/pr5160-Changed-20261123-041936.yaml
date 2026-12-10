@@ -1,7 +1,8 @@
 kind: Changed
 body: |-
-  The `legion` tool's description says that a role the issue's plan defines reports a `verdict`
-  of pass or fail on its completion, as the tester and a role of the deployment do.
+  The `legion` tool's description says that the tester and a step of a role of the deployment or
+  of the issue's plan report a `verdict` of pass or fail on a phase completion, and that a fail of
+  any of them may name `return_to`, where it said that the verdict comes from the tester alone.
 time: 2026-11-23T04:19:36Z
 custom:
     Issue: pr5160

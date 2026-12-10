@@ -46,7 +46,6 @@ const (
 	bodyFromCut     = "cut"
 )
 
-// The kinds of item the keyword table holds, the values of search_text_versions.kind.
 const (
 	kindIssue   = "issue"
 	kindComment = "comment"
@@ -102,6 +101,7 @@ var unchangingTypes = map[string]string{
 	"issue.released":                            "an issue's claim is its state, not its text",
 	"issue.deployed":                            "an issue's deploy is its state, not its text",
 	"issue.pull_request_attribution_changed":    "an issue's pull request is its state, not its text",
+	"issue.pull_request_closed":                 "an issue's pull request is its state, not its text",
 	"issue.role_holders_changed":                "an issue's role holders are its state, not its text",
 	"child.added":                               "a child issue is its parent's state, not its text",
 	"child.removed":                             "a child issue is its parent's state, not its text",
@@ -112,12 +112,15 @@ var unchangingTypes = map[string]string{
 	"artifact.human_edited":                     "it changes no issue's title or primary document version",
 	"artifact.approved":                         "it changes no issue's title or primary document version",
 	"artifact.changes_requested":                "it changes no issue's title or primary document version",
+	"document.retired":                          "a retirement writes no version of the document, so it changes no issue's title or primary document version",
 	"ask.resolved":                              "it leaves the ask's question, options and answer alone",
 	"ask.handed_back":                           "it leaves the ask's question, options and answer alone: a reword before a hand-back is its own ask.edited",
 	"ask.asked_of":                              "it leaves the ask's question, options and answer alone",
 	"ask.anchor_refreshed":                      "it leaves the ask's question, options and answer alone",
 	"ask.follower_added":                        "it leaves the ask's question, options and answer alone",
 	"ask.follower_removed":                      "it leaves the ask's question, options and answer alone",
+	"ask.rewriting":                             "it leaves the ask's question, options and answer alone: an applied rewrite is its own ask.edited",
+	"ask.rewrite_failed":                        "it leaves the ask's question, options and answer alone",
 	"thread.follower_added":                     "it leaves the thread's comments alone",
 	"thread.follower_removed":                   "it leaves the thread's comments alone",
 	"comment.resolved":                          "the comment's body does not change",
@@ -128,6 +131,7 @@ var unchangingTypes = map[string]string{
 	"suggestion.rejected":                       "the comment's body does not change",
 	"message.delivery":                          "a message's delivery carries no text",
 	"message.accepted":                          "a message's acceptance carries no text",
+	"message.withdrawn":                         "a message's withdrawal carries no text",
 	"role.undelivered":                          "a role's delivery carries no text",
 	"block.repaired":                            "the document's own version carries the change",
 	"block.invalid":                             "the document's own version carries the change",
@@ -137,9 +141,11 @@ var unchangingTypes = map[string]string{
 	"project.created":                           "a project is not an issue, comment, message or ask",
 	"project.updated":                           "a project is not an issue, comment, message or ask",
 	"project.access_changed":                    "a project's access is not an issue, comment, message or ask",
+	"project.controller_changed":                "a project's controller binding changes no searchable text",
 	"settings.architecture_source.updated":      "a setting is not an issue, comment, message or ask",
 	"settings.project_default_assignee.updated": "a setting is not an issue, comment, message or ask",
 	"settings.repo_project.updated":             "a setting is not an issue, comment, message or ask",
+	"settings.spec_source.updated":              "a setting is not an issue, comment, message or ask",
 	"architecture.synced":                       "an architecture sync is not an issue, comment, message or ask",
 	"architecture.sync_failed":                  "an architecture sync is not an issue, comment, message or ask",
 	"user_state.updated":                        "a person's state is not an issue, comment, message or ask",
@@ -174,8 +180,6 @@ type artifactVersionPayload struct {
 	} `json:"version"`
 }
 
-// postPayload is what the rules read of a comment.* or message.* event's payload, and whether
-// the event cut the body (model.EventBody).
 type postPayload struct {
 	ID            *string `json:"id"`
 	IssueKey      *string `json:"issue_key"`
@@ -191,7 +195,6 @@ type askPayload struct {
 	Question *string `json:"question"`
 }
 
-// decodePayload decodes e's payload into payload.
 func decodePayload(e event, payload any) error {
 	if err := json.Unmarshal(e.Payload, payload); err != nil {
 		return fmt.Errorf("%w: %v", errUnreadablePayload, err)
@@ -199,7 +202,6 @@ func decodePayload(e event, payload any) error {
 	return nil
 }
 
-// missing is the error of a payload that lacks field.
 func missing(field string) error {
 	return fmt.Errorf("%w: it has no %s", errUnreadablePayload, field)
 }
@@ -223,8 +225,6 @@ func isUUID(id string) bool {
 	return len(id) == 36 && uuid.Validate(id) == nil
 }
 
-// newVersion is the version e starts of item (kind, id) of issueKey, with the columns every row
-// takes from its event. Its project is the event's, which a version of any kind needs.
 func newVersion(e event, kind, id string, issueKey *string) (version, error) {
 	if e.Project == "" {
 		return version{}, fmt.Errorf("%w: the event names no project", errUnreadablePayload)
@@ -241,7 +241,6 @@ func newVersion(e event, kind, id string, issueKey *string) (version, error) {
 	}, nil
 }
 
-// issueKeyOf is the key of the issue an issue.* event is of: the payload's, else the event's.
 func issueKeyOf(e event, p issuePayload) (string, error) {
 	switch {
 	case p.Key != nil && *p.Key != "":
@@ -297,10 +296,6 @@ func issueCreated(e event, _ latestVersion) (version, bool, error) {
 	return v, true, nil
 }
 
-// issueRetitled starts a version at an issue.updated or an issue.closed whose title differs from
-// the title of the issue's latest version, carrying that version's primary document version
-// forward; an issue with no version yet takes the payload's primary document
-// (primaryDocumentOf), and no version of it.
 func issueRetitled(e event, latest latestVersion) (version, bool, error) {
 	var p issuePayload
 	if err := decodePayload(e, &p); err != nil {
@@ -454,12 +449,6 @@ func decodePost(e event, kind string) (postPayload, *string, bool, error) {
 	return p, issueKey, kind != kindMessage || issueKey != nil, nil
 }
 
-// askVersion is the rule of ask.opened, ask.edited and ask.answered: the version holds the ask's
-// body as readEventsQuery made it in SQL (event.AskBody), its question, a space and
-// ask_search_suffix of its options and answer, and starts only when that body differs from the
-// ask's latest version's. An event read with no body while its payload holds a question is a bug
-// of the fill's read, not a payload the rules cannot read, and is answered with an error that
-// says so.
 func askVersion(e event, latest latestVersion) (version, bool, error) {
 	var p askPayload
 	if err := decodePayload(e, &p); err != nil {
@@ -489,14 +478,8 @@ func askVersion(e event, latest latestVersion) (version, bool, error) {
 	return v, true, nil
 }
 
-// item names one item of the keyword table, the key its versions share: its kind and its id.
 type item struct{ kind, id string }
 
-// decided is what decideVersions made of a batch of events: the versions they start, in event id
-// order, each with its body whole where a source holds it; Cut, how many of them hold a post's
-// body cut short because no source held it whole (bodyFromCut), the count the fill's progress
-// line reads; and Bytes, what the events decided count against the batch's bound (batchBytes),
-// which bounds the batch's statements (statementTimeout).
 type decided struct {
 	Versions []version
 	Cut      int
@@ -634,7 +617,6 @@ func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *
 	return d.out, read, unreadable
 }
 
-// eventError names the event err was met at.
 func eventError(e event, err error) error {
 	return fmt.Errorf("decide the keyword version of event %d (%s): %w", e.ID, e.Type, err)
 }
@@ -662,8 +644,6 @@ type decider struct {
 	warnings []warning
 }
 
-// warning is a line the decider logs at WARN of an event once the event is in the batch
-// (decider.flush).
 type warning struct {
 	message string
 	args    []any
@@ -689,9 +669,6 @@ func (d *decider) latest(kind, id string) *version {
 	return d.stored[item{kind, id}]
 }
 
-// start runs e through the rule of its type with the batch's latest versions (latest), and
-// completes the version it starts from the item's rows (complete): the version, and whether e
-// starts one.
 func (d *decider) start(ctx context.Context, e event) (version, bool, error) {
 	apply, ok := d.rules.rules[e.Type]
 	if !ok {
@@ -709,14 +686,6 @@ func (d *decider) start(ctx context.Context, e event) (version, bool, error) {
 	return v, true, nil
 }
 
-// complete gives the version v that e starts what the event does not hold, from the item's rows
-// (decideVersions), and answers whether v is still a version: false for an artifact.version the
-// rows show is not of the issue's primary document, and for an edit whose whole body is its
-// latest version's. It holds a warning (warn) of a post's version it keeps with its event's cut
-// text, where no source holds the whole body (wholeBody), and of an issue.created version whose
-// primary document's version 1 was not made at the event's created_at, by the create's own
-// transaction, or is not there at all, which the version holds all the same. An edit whose
-// whole body is its latest version's starts no version and is warned of nothing.
 func (d *decider) complete(ctx context.Context, e event, v *version) (bool, error) {
 	prior := d.latest(v.Kind, v.ID)
 	switch v.Kind {
@@ -758,11 +727,6 @@ func (d *decider) complete(ctx context.Context, e event, v *version) (bool, erro
 	return true, nil
 }
 
-// size is what e counts against the batch's bound, as batchBytes states it: the bytes
-// readEventsQuery counted of it (event.PayloadBytes and event.RowBodyBytes) and, where e starts
-// the version v, what v's vector reads that those do not hold. A version that names a document
-// version no statement measured is a bug of the fill, answered with an error that says so rather
-// than counted as nothing.
 func (d *decider) size(e event, v version, starts bool) (int64, error) {
 	size := e.PayloadBytes + e.RowBodyBytes
 	if !starts {
@@ -782,8 +746,6 @@ func (d *decider) size(e event, v version, starts bool) (int64, error) {
 	return size, nil
 }
 
-// keep adds v, which is in the batch, to the versions decided, as its item's latest version for
-// the events after v's. A version that keeps its event's cut text counts in Cut.
 func (d *decider) keep(v version) {
 	if v.BodyFrom == bodyFromCut {
 		d.out.Cut++
@@ -820,7 +782,6 @@ func (d *decider) warn(message string, args ...any) {
 	d.warnings = append(d.warnings, warning{message: message, args: args})
 }
 
-// flush logs the warnings held of the event just decided, which is in the batch.
 func (d *decider) flush() {
 	for _, w := range d.warnings {
 		d.logger.Warn(w.message, w.args...)
@@ -828,8 +789,6 @@ func (d *decider) flush() {
 	d.warnings = d.warnings[:0]
 }
 
-// seedIssue completes v, which e starts of an issue that has no version yet, from the issue's
-// rows (decideVersions), and answers whether it is still a version.
 func (d *decider) seedIssue(ctx context.Context, e event, v *version) (bool, error) {
 	rows, found, err := readIssueRows(ctx, d.tx, v.ID, e.CreatedAt)
 	if err != nil {
@@ -863,9 +822,6 @@ func (d *decider) seedIssue(ctx context.Context, e event, v *version) (bool, err
 	return true, nil
 }
 
-// issueRows is what an issue's rows say of it at a time: its present title, its primary
-// document, the latest version of that document made at or before the time, and the bytes of
-// that version's markdown, which a row that names it reads into its vector.
 type issueRows struct {
 	title       string
 	primary     *string
@@ -873,7 +829,6 @@ type issueRows struct {
 	specBytes   int64
 }
 
-// issueRowsQuery reads issueRows of issue $1 at time $2.
 const issueRowsQuery = `
 	select i.title, a.id::text, s.number, coalesce(s.bytes, 0)
 	  from public.issues i
@@ -885,8 +840,6 @@ const issueRowsQuery = `
 	         limit 1) s on true
 	 where i.key = $1`
 
-// readIssueRows reads issueRows of issue key at time at; found is false when no issue has the
-// key.
 func readIssueRows(ctx context.Context, tx pgx.Tx, key string, at time.Time) (issueRows, bool, error) {
 	var rows issueRows
 	err := tx.QueryRow(ctx, issueRowsQuery, key, at).Scan(&rows.title, &rows.primary, &rows.specVersion, &rows.specBytes)
@@ -899,8 +852,6 @@ func readIssueRows(ctx context.Context, tx pgx.Tx, key string, at time.Time) (is
 	return rows, true, nil
 }
 
-// specVersion names a version of an issue's primary document as the rules carry it: the
-// document's id as the version names it, and the version's number.
 type specVersion struct {
 	artifact string
 	number   int32
@@ -967,10 +918,6 @@ func readSpecVersions(ctx context.Context, tx pgx.Tx, specs []specVersion) (map[
 	return texts, nil
 }
 
-// latestVersionsQuery reads, for each item ($1 its kinds and $2 its ids), its latest row in the
-// keyword table: the one with the greatest event_seq, read backwards through the primary key
-// (kind, id, event_seq), one probe for each item. It reads the columns the rules compare and carry
-// forward alone.
 const latestVersionsQuery = `
 	select l.kind, l.id, l.body, l.body_from, l.spec_artifact_id::text, l.spec_version
 	  from unnest($1::text[], $2::text[]) as k (kind, id)
@@ -981,9 +928,6 @@ const latestVersionsQuery = `
 	         order by v.event_seq desc
 	         limit 1) l`
 
-// latestVersions reads the latest row in the keyword table of each of items, in tx: an item with
-// no row is not in the map. A version read from the table holds its kind, its id, its body as its
-// Body, its BodyFrom and its primary document version, and none of its other columns.
 func latestVersions(ctx context.Context, tx pgx.Tx, items []item) (map[item]*version, error) {
 	latest := make(map[item]*version, len(items))
 	if len(items) == 0 {
