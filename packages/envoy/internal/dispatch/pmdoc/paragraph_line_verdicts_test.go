@@ -40,13 +40,8 @@ func readParagraphLineVerdictsFixture(t *testing.T) paragraphLineVerdictsFixture
 	return fixture
 }
 
-// The rows put a directive-like line on a paragraph's later line inside a quote, a list item in a
-// quote, nested quotes, a task item in a quote and a task item in a list in a quote, the checkbox
-// on its own line and on the text's line, less than four columns past the containers' prefixes
-// and four or more: a text directive (`:0{x}`), a leaf directive (`::x`), a typed opening
-// (`:::requirement{#r}`), `:x` with no brace, `:::` alone and plain text, with a few more shapes
-// beside them (a lazy line, a tab, a no-break space, an escaped colon, an ordered item, a
-// footnote, a typed block). The browser editor's strict reader is held to the same rows
+// Each row holds a markdown of paragraph lines, and its case names the shape of that markdown. The
+// browser editor's strict reader is held to the same rows
 // (packages/proof-editor/tests/paragraph-line-verdicts.test.ts).
 //
 // A reader's verdict on a row is taken (null) when it reads the whole markdown, else the line it

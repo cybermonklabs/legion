@@ -8,13 +8,7 @@ import { serverBlockSchema } from "./block-schema-fixture";
  * (TestParagraphLineVerdictsAreGos and TestParagraphLineNamesAreGos in
  * packages/envoy/internal/dispatch/pmdoc/paragraph_line_verdicts_test.go). It holds two measures
  * of Go's reader: the table, rows, holds the verdict measured on each row's markdown, and the list,
- * namedLines, holds the line a refusal names. The rows put a directive-like line on a paragraph's
- * later line inside a quote, a list item in a quote, nested quotes, a task item in a quote and a
- * task item in a list in a quote, the checkbox on its own line and on the text's line, less than
- * four columns past the containers' prefixes and four or more: a text directive (`:0{x}`), a leaf
- * directive (`::x`), a typed opening (`:::requirement{#r}`), `:x` with no brace, `:::` alone and
- * plain text, with a few more shapes beside them (a lazy line, a tab, a no-break space, an escaped
- * colon, an ordered item, a footnote, a typed block, `:::` then spaces or a tab).
+ * namedLines, holds the line a refusal names. Each row's case names the shape of its markdown.
  *
  * A reader's verdict on a row is taken (null) when it reads the whole markdown, else the line it
  * refuses: the smallest k for which it refuses the markdown's first k lines, the text up to and
@@ -23,11 +17,10 @@ import { serverBlockSchema } from "./block-schema-fixture";
  *
  * The strict reader names a line in its refusal of a directive-like line, a message that starts
  * `line <n>:` (`rejectUnsupportedDirectiveSyntax` in ../src/block-schema.ts), and namedLines holds
- * the n it must name. Go's test measures that line with Go's reader alone: the smallest k for which
- * Go still refuses the markdown with a backslash before the first colon of each line after line k.
- * The two measures differ where a line is refused only once another line follows it, as `:::` then
- * spaces or a tab four columns past a paragraph's prefixes is: the table's verdict is the line that
- * follows, and the named line is the `:::` line.
+ * the n it must name, which Go's test measures with Go's reader alone (TestParagraphLineNamesAreGos
+ * says how). The two measures differ where a line is refused only once another line follows it,
+ * as `:::` then spaces or a tab four columns past a paragraph's prefixes is: the table's verdict is
+ * the line that follows, and the named line is the `:::` line.
  */
 interface Fixture {
   readonly rows: readonly {
