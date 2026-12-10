@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func init() { newLoadWorkload = buildLoadWorkload }
@@ -531,13 +532,36 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	}, nil
 }
 
+// natsURL is the client URL of server with user's credentials.
+func (w *loadWorkload) natsURL(server WorkloadServer, user string) string {
+	address := url.URL{Scheme: "nats", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(server.ClientPort)), User: url.UserPassword(user, w.secret)}
+	return address.String()
+}
+
 func (w *loadWorkload) natsURLs(user string) string {
-	var urls []string
+	urls := make([]string, 0, len(w.opts.Servers))
 	for _, server := range w.opts.Servers {
-		address := url.URL{Scheme: "nats", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(server.ClientPort)), User: url.UserPassword(user, w.secret)}
-		urls = append(urls, address.String())
+		urls = append(urls, w.natsURL(server, user))
 	}
 	return strings.Join(urls, ",")
+}
+
+// applyAuth makes next the cluster's authorization: it writes next's files and reloads every
+// server, which keeps each connection and applies next's grants to it.
+func (w *loadWorkload) applyAuth(ctx context.Context, next AuthClusterSpec) error {
+	if err := WriteAuthDir(filepath.Join(w.oc.WorkDir, "nats", "auth"), next); err != nil {
+		return err
+	}
+	w.auth = next
+	if w.opts.ReloadAuth != nil {
+		return w.opts.ReloadAuth(ctx, next)
+	}
+	for _, server := range w.opts.Servers {
+		if _, err := w.node(ctx, server.Name, "reload"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *loadWorkload) startBroker() (*http.Server, net.Listener, error) {
@@ -1518,21 +1542,9 @@ func (w *loadWorkload) seedDispatch(ctx context.Context) error {
 func (w *loadWorkload) webhook(ctx context.Context, client *listenerclient.Client, hook ProfileWebhook) error {
 	at := time.Now().UTC()
 	w.tracker.RecordWebhookDelivery(at, hook.Route, hook.Event)
-	id := fmt.Sprintf("load-%d", w.readID.Add(1))
-	payload := map[string]any{
-		"action": "completed", "ref": "refs/heads/main", "after": strings.Repeat("a", 40),
-		"repository":   map[string]any{"name": "load", "full_name": "example/load", "owner": map[string]string{"login": "example"}},
-		"sender":       map[string]string{"login": "load-person", "type": "User"},
-		"pull_request": map[string]any{"number": 1, "title": "Load workload", "html_url": "https://example.invalid/pull/1"},
-		"number":       1, "comment": map[string]any{"id": w.readID.Load(), "body": "Load workload", "html_url": "https://example.invalid/comment/1"},
-		"workflow_run": map[string]any{"id": w.readID.Load(), "name": "load", "status": "completed", "conclusion": "success", "head_branch": "main", "head_sha": strings.Repeat("a", 40)},
-		"check_run":    map[string]any{"id": w.readID.Load(), "name": "load", "status": "completed", "conclusion": "success", "head_sha": strings.Repeat("a", 40)},
-	}
-	if hook.Route == "slack" {
-		payload = map[string]any{"type": "event_callback", "event_id": id,
-			"event": map[string]any{"type": "message", "channel": "load", "user": "load-person", "text": "Load workload", "ts": strconv.FormatInt(at.Unix(), 10) + ".000001"}}
-	}
-	raw, err := json.Marshal(payload)
+	seq := w.readID.Add(1)
+	id := fmt.Sprintf("load-%d", seq)
+	raw, err := webhookPayload(hook, id, seq, at)
 	if err != nil {
 		return err
 	}
@@ -1540,20 +1552,7 @@ func (w *loadWorkload) webhook(ctx context.Context, client *listenerclient.Clien
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	mac := hmac.New(sha256.New, []byte(w.webhookSecret))
-	if hook.Route == "slack" {
-		timestamp := strconv.FormatInt(at.Unix(), 10)
-		_, _ = mac.Write([]byte("v0:" + timestamp + ":"))
-		_, _ = mac.Write(raw)
-		req.Header.Set("X-Slack-Request-Timestamp", timestamp)
-		req.Header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
-	} else {
-		_, _ = mac.Write(raw)
-		req.Header.Set("X-GitHub-Delivery", id)
-		req.Header.Set("X-GitHub-Event", hook.Event)
-		req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	}
+	req.Header = w.webhookHeader(hook, id, raw, at)
 	response, err := w.opts.HTTP.Do(req)
 	if err != nil {
 		return err
@@ -1567,6 +1566,46 @@ func (w *loadWorkload) webhook(ctx context.Context, client *listenerclient.Clien
 		return fmt.Errorf("webhook %s/%s: HTTP %d", hook.Route, hook.Event, response.StatusCode)
 	}
 	return nil
+}
+
+// webhookPayload is the body of the delivery id of hook made at at: a GitHub event's, or a Slack
+// event callback's. seq numbers the delivery's comment, run and check.
+func webhookPayload(hook ProfileWebhook, id string, seq uint64, at time.Time) ([]byte, error) {
+	payload := map[string]any{
+		"action": "completed", "ref": "refs/heads/main", "after": strings.Repeat("a", 40),
+		"repository":   map[string]any{"name": "load", "full_name": "example/load", "owner": map[string]string{"login": "example"}},
+		"sender":       map[string]string{"login": "load-person", "type": "User"},
+		"pull_request": map[string]any{"number": 1, "title": "Load workload", "html_url": "https://example.invalid/pull/1"},
+		"number":       1, "comment": map[string]any{"id": seq, "body": "Load workload", "html_url": "https://example.invalid/comment/1"},
+		"workflow_run": map[string]any{"id": seq, "name": "load", "status": "completed", "conclusion": "success", "head_branch": "main", "head_sha": strings.Repeat("a", 40)},
+		"check_run":    map[string]any{"id": seq, "name": "load", "status": "completed", "conclusion": "success", "head_sha": strings.Repeat("a", 40)},
+	}
+	if hook.Route == "slack" {
+		payload = map[string]any{"type": "event_callback", "event_id": id,
+			"event": map[string]any{"type": "message", "channel": "load", "user": "load-person", "text": "Load workload", "ts": strconv.FormatInt(at.Unix(), 10) + ".000001"}}
+	}
+	return json.Marshal(payload)
+}
+
+// webhookHeader is the header of the delivery id of hook whose body is raw, signed at at with the
+// run's own secret as GitHub or Slack signs a delivery.
+func (w *loadWorkload) webhookHeader(hook ProfileWebhook, id string, raw []byte, at time.Time) http.Header {
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	mac := hmac.New(sha256.New, []byte(w.webhookSecret))
+	if hook.Route == "slack" {
+		timestamp := strconv.FormatInt(at.Unix(), 10)
+		_, _ = mac.Write([]byte("v0:" + timestamp + ":"))
+		_, _ = mac.Write(raw)
+		header.Set("X-Slack-Request-Timestamp", timestamp)
+		header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
+		return header
+	}
+	_, _ = mac.Write(raw)
+	header.Set("X-GitHub-Delivery", id)
+	header.Set("X-GitHub-Event", hook.Event)
+	header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	return header
 }
 
 func (w *loadWorkload) kvSequences(ctx context.Context) (map[string]uint64, error) {
@@ -1644,20 +1683,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		if err != nil {
 			return nil, err
 		}
-		if err := WriteAuthDir(filepath.Join(w.oc.WorkDir, "nats", "auth"), next); err != nil {
-			return nil, err
-		}
-		w.auth = next
-		if w.opts.ReloadAuth != nil {
-			err = w.opts.ReloadAuth(ctx, next)
-		} else {
-			for _, server := range w.opts.Servers {
-				if _, err = w.node(ctx, server.Name, "reload"); err != nil {
-					break
-				}
-			}
-		}
-		if err != nil {
+		if err := w.applyAuth(ctx, next); err != nil {
 			return nil, err
 		}
 		return []EventEvidence{{Kind: "credential_revoked", At: time.Now().UTC(), Detail: id}}, nil
@@ -2348,11 +2374,8 @@ func stepHasDrive(events []ScheduledEvent) bool {
 }
 
 // driveHooks are the hooks of a step's drives over the run's own programs, sessions and NATS.
-// No harness act yet makes held_first_delivery_mention, takeover_stalled_handback,
-// role_lane_refused_revoked, two_failed_requests, resend_in_process or
-// webhook_replay_in_process: their hooks stay nil, which fails those drives (DriveHooks).
 func (w *loadWorkload) driveHooks(e *EventContext, sessions *workloadSessions, schedule Schedule, bindRole func(context.Context, string, string) error) *DriveHooks {
-	hooks := &DriveHooks{Knobs: w.oc.Run.Run.Knobs, Interest: w.interestHooks()}
+	hooks := &DriveHooks{Knobs: w.oc.Run.Run.Knobs, Interest: w.interestHooks(), Handback: w.handbackHooks(e), RoleLane: w.roleLaneHooks()}
 	for _, build := range w.oc.Run.Builds {
 		if build.Program == "listener" {
 			hooks.Build = cmp.Or(build.Digest, build.Commit)
@@ -2388,6 +2411,16 @@ func (w *loadWorkload) driveHooks(e *EventContext, sessions *workloadSessions, s
 	}
 	hooks.RoleHolderKill = func(ctx context.Context) (RoleHolderKillReads, error) {
 		return w.roleHolderKill(ctx, e, sessions, bindRole)
+	}
+	hooks.HeldMention = func(ctx context.Context) (HeldMentionReads, error) {
+		return w.heldMention(ctx, e, sessions)
+	}
+	hooks.TwoFailedRequests = w.twoFailedRequests
+	hooks.ResendInProcess = func(ctx context.Context) ([]DriveAnswer, error) {
+		return w.resendInProcess(ctx, e)
+	}
+	hooks.WebhookReplayInProcess = func(ctx context.Context) ([]DriveAnswer, error) {
+		return w.webhookReplayInProcess(ctx, e)
 	}
 	hooks.RoleCopies = func(ctx context.Context, eventID string) (RoleCopies, error) {
 		return w.roleCopies(ctx, e, sessions, hooks.Role, eventID)
@@ -2692,4 +2725,861 @@ func (s *workloadSessions) otherSession(except string) string {
 	}
 	slices.Sort(ids)
 	return ids[0]
+}
+
+// The waits and names of the drives that hold a request in process or fail one.
+const (
+	// driveMinBound is the least bound a drive's own wait takes where the run's settle bound is
+	// shorter.
+	driveMinBound = 30 * time.Second
+	// driveRequestWait bounds one NATS request or monitor read a drive makes.
+	driveRequestWait = 2 * time.Second
+	// driveInProcessPause is how long after a first request its resend or replay goes out: long
+	// enough for the first to be proposed at the frozen stream's leader (streamFreeze).
+	driveInProcessPause = 500 * time.Millisecond
+	// driveFreezeHold is how long the resends and the replay wait in process before the freeze
+	// ends. It ends well inside the listener's publish bound (5 s), so each first publish is
+	// stored rather than failed.
+	driveFreezeHold = 2 * time.Second
+	// driveExceptionPause is how long the listener's durable is paused before it delivers the
+	// message whose delivery exception webhook_replay_in_process makes while the stream is frozen.
+	driveExceptionPause = 2 * time.Second
+	// driveRegistryWait is how long a drive's registration is given to reach the listener's
+	// registry before a message for it is stored.
+	driveRegistryWait = time.Second
+	// driveHeldMentionHold is how long held_first_delivery_mention holds the first delivery: past
+	// the minute Dispatch's WARN names (held_for).
+	driveHeldMentionHold = 75 * time.Second
+	// driveHandbackAckWait is the ack wait of takeover_stalled_handback's durable, after which the
+	// server gives the held message to the standby that asks for it.
+	driveHandbackAckWait = 3 * time.Second
+	// driveHandbackFiller is the size of the publish the hold's client writes before its -NAK:
+	// past what the stalled proxy reads and its window holds, so the -NAK and the bytes before it
+	// stay in the client's own kernel send queue.
+	driveHandbackFiller = 256 << 10
+	// driveRequestUser is two_failed_requests' NATS user, whose grant publishes only under
+	// driveUnansweredAPI.
+	driveRequestUser = "harness-drive"
+	// driveUnansweredAPI is a JetStream API prefix no server serves: the harness's own
+	// subscription takes each request under it and answers none.
+	driveUnansweredAPI = "$JS.envoyload.drive.API"
+	// driveUnreadableMode is a payload whose targeted delivery mode the listener cannot read, so
+	// its fan-out refuses the message to every session that follows its topic and publishes a
+	// delivery exception for it.
+	driveUnreadableMode = `{"delivery":{"mode":"envoyload-drive"}}`
+)
+
+// driveBound is the bound a drive's own wait takes: the run's settle bound, at least driveMinBound.
+func driveBound(e *EventContext) time.Duration {
+	return max(e.bound(), driveMinBound)
+}
+
+// driveListener is the first live listener the sessions can be assigned to, the one whose log the
+// drives read (driveLogChild), with its client.
+func (w *loadWorkload) driveListener() (ReplicaProcess, *listenerclient.Client, error) {
+	replicas := w.liveReplicas()
+	if len(replicas) == 0 {
+		return ReplicaProcess{}, nil, errors.New("no live listener")
+	}
+	client := w.clients[replicas[0].InstanceID]
+	if client == nil {
+		return replicas[0], nil, fmt.Errorf("no client of listener %s", replicas[0].InstanceID)
+	}
+	return replicas[0], client, nil
+}
+
+// generationOf is the program and generation whose instance id is instanceID.
+func (w *loadWorkload) generationOf(instanceID string) (RunProgram, RunGeneration, bool) {
+	for _, program := range w.oc.Run.Run.Programs {
+		for _, generation := range program.Generations {
+			if generation.InstanceID == instanceID {
+				return program, generation, true
+			}
+		}
+	}
+	return RunProgram{}, RunGeneration{}, false
+}
+
+// onAgentSubject reports whether subject is session's own agent subject, in either spelling.
+func onAgentSubject(subject, session string) bool {
+	return subject == contracts.LegacyAgentSubject(session) || strings.HasPrefix(subject, "notifications.agent.") && strings.HasSuffix(subject, "."+session)
+}
+
+// driveRequest makes one HTTP request of a drive and answers it as the drive reads it: its status,
+// Retry-After, and the code and error its JSON body names; a request no answer came to is
+// unanswered. header is copied onto the request, whose Content-Type is JSON unless header names
+// one.
+func (w *loadWorkload) driveRequest(ctx context.Context, request, method, address string, header http.Header, body []byte) DriveAnswer {
+	answer := DriveAnswer{Request: request, At: time.Now().UTC()}
+	if u, err := url.Parse(address); err == nil {
+		answer.Subject = u.Path
+	}
+	req, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(body))
+	if err != nil {
+		answer.Error = err.Error()
+		return answer
+	}
+	for name, values := range header {
+		req.Header[name] = slices.Clone(values)
+	}
+	if req.Header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	response, err := w.opts.HTTP.Do(req)
+	answer.At = time.Now().UTC()
+	if err != nil {
+		answer.Error, answer.Unanswered = err.Error(), true
+		return answer
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	answer.Status, answer.RetryAfter = response.StatusCode, response.Header.Get("Retry-After")
+	if err != nil {
+		answer.Error = err.Error()
+		return answer
+	}
+	var fields struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(raw, &fields) == nil {
+		answer.Code, answer.Error = fields.Code, fields.Error
+	}
+	return answer
+}
+
+// driveAsync makes request in a goroutine of its own and hands its answer over once it has one.
+func driveAsync(request func() DriveAnswer) <-chan DriveAnswer {
+	answer := make(chan DriveAnswer, 1)
+	go func() { answer <- request() }()
+	return answer
+}
+
+// monitorRead reads path of server's monitor.
+func (w *loadWorkload) monitorRead(ctx context.Context, server WorkloadServer, path string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(server.MonitorPort))+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := w.opts.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err == nil && response.StatusCode != http.StatusOK {
+		err = fmt.Errorf("GET %s of %s: HTTP %d", path, server.Name, response.StatusCode)
+	}
+	return raw, err
+}
+
+// connectionServer is the server that holds replica's own connection, the one named for its
+// generation (programConnectionName), as each server's /connz lists it.
+func (w *loadWorkload) connectionServer(ctx context.Context, replica ReplicaProcess) (WorkloadServer, error) {
+	program, generation, ok := w.generationOf(replica.InstanceID)
+	if !ok {
+		return WorkloadServer{}, fmt.Errorf("listener %s is no generation of the run", replica.InstanceID)
+	}
+	name := programConnectionName(program, generation)
+	for _, server := range w.opts.Servers {
+		readCtx, cancel := context.WithTimeout(ctx, driveRequestWait)
+		raw, err := w.monitorRead(readCtx, server, "/connz?limit=4096")
+		cancel()
+		if err != nil {
+			return WorkloadServer{}, fmt.Errorf("read the connections of %s: %w", server.Name, err)
+		}
+		var connz struct {
+			Connections []struct {
+				Name string `json:"name"`
+			} `json:"connections"`
+		}
+		if err := json.Unmarshal(raw, &connz); err != nil {
+			return WorkloadServer{}, fmt.Errorf("read the connections of %s: %w", server.Name, err)
+		}
+		for _, connection := range connz.Connections {
+			if connection.Name == name {
+				return server, nil
+			}
+		}
+	}
+	return WorkloadServer{}, fmt.Errorf("no server holds the connection %q", name)
+}
+
+// moveLeader asks the leader cluster reads of what to step down with server preferred
+// (stepdown, request), and asks again while another server leads, until server leads or bound has
+// passed.
+func (w *loadWorkload) moveLeader(ctx context.Context, bound time.Duration, what, stepdown string, request []byte, server string, cluster func(context.Context) (*nats.ClusterInfo, error)) error {
+	deadline := time.Now().Add(bound)
+	for {
+		readCtx, cancel := context.WithTimeout(ctx, driveRequestWait)
+		info, err := cluster(readCtx)
+		cancel()
+		leader := ""
+		if info != nil {
+			leader = info.Leader
+		}
+		if err == nil && leader == server {
+			return nil
+		}
+		if err == nil && leader != "" {
+			askCtx, cancel := context.WithTimeout(ctx, driveRequestWait)
+			_, err = w.conn.RequestWithContext(askCtx, stepdown, request)
+			cancel()
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("%s is led by %q, not %s, after %s (last error: %v)", what, leader, server, bound, err)
+		}
+		if err := workloadSleep(ctx, 250*time.Millisecond); err != nil {
+			return err
+		}
+	}
+}
+
+// streamFreeze holds the notification stream's writes in process: the stream, and each consumer
+// freezeStream names, is led from the server the drive's listener is connected to, and every other
+// server is stopped (SIGSTOP), so the leader proposes each write and no quorum takes it until
+// release continues them. While it holds, nothing the drive asks may need a stopped server: it asks
+// only the listener, whose connection is on the leader's server, and sleeps on the plain clock.
+type streamFreeze struct {
+	w       *loadWorkload
+	bound   time.Duration
+	stopped []string
+	once    sync.Once
+	err     error
+}
+
+// freezeStream moves the leader of the notification stream, and of each of consumers, to the
+// server replica's own connection is on (connectionServer), runs before while every server still
+// runs, and then stops every other server.
+func (w *loadWorkload) freezeStream(ctx context.Context, e *EventContext, replica ReplicaProcess, consumers []string, before func(context.Context) error) (*streamFreeze, error) {
+	bound := driveBound(e)
+	server, err := w.connectionServer(ctx, replica)
+	if err != nil {
+		return nil, err
+	}
+	preferred := workloadRaw(map[string]any{"placement": map[string]string{"preferred": server.Name}})
+	if err := w.moveLeader(ctx, bound, "stream "+bus.Stream, "$JS.API.STREAM.LEADER.STEPDOWN."+bus.Stream, preferred, server.Name,
+		func(ctx context.Context) (*nats.ClusterInfo, error) {
+			info, err := w.legacy.StreamInfo(bus.Stream, nats.Context(ctx))
+			if err != nil {
+				return nil, err
+			}
+			return info.Cluster, nil
+		}); err != nil {
+		return nil, err
+	}
+	for _, consumer := range consumers {
+		if err := w.moveLeader(ctx, bound, "consumer "+consumer, "$JS.API.CONSUMER.LEADER.STEPDOWN."+bus.Stream+"."+consumer, preferred, server.Name,
+			func(ctx context.Context) (*nats.ClusterInfo, error) {
+				info, err := w.legacy.ConsumerInfo(bus.Stream, consumer, nats.Context(ctx))
+				if err != nil {
+					return nil, err
+				}
+				return info.Cluster, nil
+			}); err != nil {
+			return nil, err
+		}
+	}
+	if before != nil {
+		if err := before(ctx); err != nil {
+			return nil, err
+		}
+	}
+	freeze := &streamFreeze{w: w, bound: bound}
+	for _, other := range w.opts.Servers {
+		if other.Name == server.Name {
+			continue
+		}
+		// A stop whose answer is lost may still have stopped the server: release continues it
+		// either way.
+		freeze.stopped = append(freeze.stopped, other.Name)
+		if _, err := w.node(ctx, other.Name, "stop"); err != nil {
+			return nil, errors.Join(fmt.Errorf("stop %s: %w", other.Name, err), freeze.release(ctx))
+		}
+	}
+	return freeze, nil
+}
+
+// release continues every server the freeze stopped and waits until the stream accepts a write
+// again, once however often it is called, on a context of its own: a drive that ends early still
+// leaves the cluster running.
+func (f *streamFreeze) release(ctx context.Context) error {
+	f.once.Do(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), f.bound)
+		defer cancel()
+		for _, name := range f.stopped {
+			if _, err := f.w.node(ctx, name, "continue"); err != nil {
+				f.err = errors.Join(f.err, fmt.Errorf("continue %s: %w", name, err))
+			}
+		}
+		if f.err == nil {
+			f.err = workloadNodes{f.w}.WaitStreamAccepts(ctx)
+		}
+	})
+	return f.err
+}
+
+// heldMention is held_first_delivery_mention's act. A running session that holds no role stops
+// reading its frames (AnswerPolicy.Absent), so the first delivery Dispatch makes to it of an
+// issue's event is held: a comment of a new issue that mentions it. Dispatch then stores a second
+// comment of the same issue that mentions it, whose send waits behind that held delivery. After
+// driveHeldMentionHold the session reads its frames again, and the reads are each copy it received,
+// within the settle bound, of the first message stored on its agent subject since the drive began
+// (the held delivery) and of each later one (the stored mention).
+func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, sessions *workloadSessions) (reads HeldMentionReads, err error) {
+	reads = HeldMentionReads{HeldDelivery: []DriveMessage{}, StoredMention: []DriveMessage{}}
+	if w.questionURL == "" {
+		return reads, errors.New("the run serves no Dispatch")
+	}
+	_, holder := sessions.drivenRole()
+	target := sessions.otherSession(holder)
+	if target == "" {
+		return reads, errors.New("no running session reads its frames")
+	}
+	u, err := url.Parse(w.questionURL)
+	if err != nil {
+		return reads, err
+	}
+	base := u.Scheme + "://" + u.Host
+	raw, _, err := w.call(ctx, http.MethodPost, base+"/api/v1/issues", map[string]any{
+		"project": "LOAD", "title": "held_first_delivery_mention " + target, "force": true,
+		"spec": "# held_first_delivery_mention\n\nThe first delivery of this issue's event to " + target + " is held.\n",
+	})
+	if err != nil {
+		return reads, fmt.Errorf("create the issue: %w", err)
+	}
+	var issue struct {
+		Key      string `json:"key"`
+		IssueKey string `json:"issue_key"`
+	}
+	if err := json.Unmarshal(raw, &issue); err != nil {
+		return reads, fmt.Errorf("read the created issue: %w", err)
+	}
+	key := cmp.Or(issue.Key, issue.IssueKey)
+	if key == "" {
+		return reads, fmt.Errorf("the created issue names no key: %.200s", raw)
+	}
+	before, err := w.drainStream(ctx)
+	if err != nil {
+		return reads, err
+	}
+	policy := sessions.specs[target].Policy
+	if err := sessions.SetAnswerPolicy(target, AnswerPolicy{Absent: true}); err != nil {
+		return reads, err
+	}
+	released := false
+	defer func() {
+		if !released {
+			err = errors.Join(err, sessions.SetAnswerPolicy(target, policy))
+		}
+	}()
+	comments := base + "/api/v1/issues/" + url.PathEscape(key) + "/comments"
+	for _, which := range []string{"held delivery", "stored mention"} {
+		if _, _, err := w.call(ctx, http.MethodPost, comments, map[string]any{"body": fmt.Sprintf("@%s held_first_delivery_mention: the %s", target, which)}); err != nil {
+			return reads, fmt.Errorf("comment the %s on %s: %w", which, key, err)
+		}
+	}
+	if err := e.sleep(ctx, driveHeldMentionHold); err != nil {
+		return reads, err
+	}
+	released = true
+	if err := sessions.SetAnswerPolicy(target, policy); err != nil {
+		return reads, err
+	}
+	since := func(message StoredMessage) bool {
+		return message.StreamSeq > before && message.EventID != "" && onAgentSubject(message.Subject, target)
+	}
+	deadline := time.Now().Add(e.bound())
+	for {
+		if _, err := w.drainStream(ctx); err != nil {
+			return reads, err
+		}
+		first, firstSeq := "", uint64(0)
+		for _, message := range w.tracker.Stored() {
+			if since(message) && (first == "" || message.StreamSeq < firstSeq) {
+				first, firstSeq = message.EventID, message.StreamSeq
+			}
+		}
+		reads.HeldDelivery, reads.StoredMention = []DriveMessage{}, []DriveMessage{}
+		for _, received := range w.receivedCopies(sessions, target, since) {
+			if received.EventID == first {
+				reads.HeldDelivery = append(reads.HeldDelivery, received)
+			} else {
+				reads.StoredMention = append(reads.StoredMention, received)
+			}
+		}
+		if len(reads.HeldDelivery) > 0 && len(reads.StoredMention) > 0 || !time.Now().Before(deadline) {
+			return reads, nil
+		}
+		if err := e.sleep(ctx, 100*time.Millisecond); err != nil {
+			return reads, err
+		}
+	}
+}
+
+// handbackHooks are takeover_stalled_handback's steps on a durable of its own on the notification
+// stream, filtered to a subject of its own. Hold creates the durable, stores one message on its
+// subject, and has the hold's client, connected through the drive's proxy, fetch it. HandBack has
+// that client write a publish of driveHandbackFiller bytes and then the -NAK of the held message,
+// from a goroutine, since behind the stalled proxy the write does not end. TakeOver has a standby
+// connected straight to NATS fetch the message once the durable's ack wait has passed, and
+// acknowledge it. Reads are the deliveries the hold's client and the standby took, and each -NAK
+// of the message that reached the server, which a subscription on the durable's ack subjects
+// reads; Reads then closes the hold's client and deletes the durable. NATSURL is the first server's
+// as the harness's admin user: the proxy relays to one server.
+func (w *loadWorkload) handbackHooks(e *EventContext) HandbackDriveHooks {
+	var (
+		mu       sync.Mutex
+		eventID  string
+		durable  string
+		hold     *nats.Conn
+		held     jetstream.Msg
+		naks     *nats.Subscription
+		received HandbackReads
+	)
+	record := func(nak bool, receiver string) {
+		mu.Lock()
+		defer mu.Unlock()
+		message := DriveMessage{EventID: eventID, Receiver: receiver, At: time.Now().UTC()}
+		if nak {
+			received.NAKs = append(received.NAKs, message)
+		} else {
+			received.Deliveries = append(received.Deliveries, message)
+		}
+	}
+	finish := func(ctx context.Context) error {
+		var err error
+		if naks != nil {
+			err = errors.Join(w.conn.FlushTimeout(5*time.Second), naks.Unsubscribe())
+			naks = nil
+		}
+		if hold != nil {
+			// Behind a stalled proxy the close's flush waits until the drive closes the proxy.
+			go hold.Close()
+			hold, held = nil, nil
+		}
+		if durable != "" {
+			err = errors.Join(err, w.js.DeleteConsumer(ctx, bus.Stream, durable))
+			durable = ""
+		}
+		return err
+	}
+	hooks := HandbackDriveHooks{
+		Hold: func(ctx context.Context, proxy HandbackProxy) error {
+			if err := finish(ctx); err != nil {
+				return err
+			}
+			n := w.readID.Add(1)
+			eventID = fmt.Sprintf("load-drive-handback-%d", n)
+			durable = eventID
+			name := durable
+			subject := "notifications.load.drive.handback." + strconv.FormatUint(n, 10)
+			mu.Lock()
+			received = HandbackReads{Deliveries: []DriveMessage{}, NAKs: []DriveMessage{}}
+			mu.Unlock()
+			if _, err := w.js.CreateOrUpdateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
+				Durable: name, FilterSubject: subject, AckPolicy: jetstream.AckExplicitPolicy,
+				AckWait: driveHandbackAckWait, DeliverPolicy: jetstream.DeliverAllPolicy,
+			}); err != nil {
+				return fmt.Errorf("create durable %s: %w", name, err)
+			}
+			var err error
+			naks, err = w.conn.Subscribe("$JS.ACK."+bus.Stream+"."+name+".>", func(m *nats.Msg) {
+				if bytes.HasPrefix(m.Data, []byte("-NAK")) {
+					record(true, name)
+				}
+			})
+			if err != nil {
+				return err
+			}
+			if err := w.conn.FlushTimeout(5 * time.Second); err != nil {
+				return err
+			}
+			envelope := listenerwire.Envelope{EventID: eventID, TraceID: eventID, Source: "agent", SourceEventID: eventID,
+				Topic: subject, DedupeKey: eventID, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "takeover_stalled_handback"}
+			if _, err := w.js.Publish(ctx, subject, workloadRaw(envelope)); err != nil {
+				return fmt.Errorf("store the held message: %w", err)
+			}
+			hold, err = nats.Connect(proxy.URL(), nats.Name("harness-drive handback hold"), nats.Timeout(5*time.Second), nats.NoReconnect())
+			if err != nil {
+				return fmt.Errorf("connect through the proxy: %w", err)
+			}
+			js, err := jetstream.New(hold)
+			if err != nil {
+				return err
+			}
+			consumer, err := js.Consumer(ctx, bus.Stream, name)
+			if err != nil {
+				return err
+			}
+			batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(5*time.Second))
+			if err != nil {
+				return fmt.Errorf("fetch the held message through the proxy: %w", err)
+			}
+			for m := range batch.Messages() {
+				held = m
+			}
+			if held == nil {
+				return fmt.Errorf("the hold's client fetched no delivery of %s: %v", subject, batch.Error())
+			}
+			record(false, "hold")
+			return nil
+		},
+		HandBack: func(context.Context) error {
+			if hold == nil || held == nil {
+				return errors.New("the hold's client holds no delivery")
+			}
+			conn, message := hold, held
+			// The goroutine's writes end only when the drive closes the stalled proxy, so their
+			// errors answer nobody: the reads say whether the -NAK reached the server.
+			go func() {
+				_ = conn.Publish("notifications.load.drive.handback.filler", bytes.Repeat([]byte("x"), driveHandbackFiller))
+				_ = message.Nak()
+				_ = conn.Flush()
+			}()
+			return nil
+		},
+		TakeOver: func(ctx context.Context) error {
+			if durable == "" {
+				return errors.New("no durable holds a message to take over")
+			}
+			standby, err := nats.Connect(w.natsURLs(HarnessAdminUser), nats.Name("harness-drive handback standby"), nats.Timeout(5*time.Second))
+			if err != nil {
+				return err
+			}
+			defer standby.Close()
+			js, err := jetstream.New(standby)
+			if err != nil {
+				return err
+			}
+			consumer, err := js.Consumer(ctx, bus.Stream, durable)
+			if err != nil {
+				return err
+			}
+			bound := driveBound(e)
+			deadline := time.Now().Add(bound)
+			for {
+				batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(2*driveHandbackAckWait))
+				if err != nil {
+					return err
+				}
+				for m := range batch.Messages() {
+					record(false, "standby")
+					return m.Ack()
+				}
+				if !time.Now().Before(deadline) {
+					return fmt.Errorf("the standby took no delivery of the held message within %s: %v", bound, batch.Error())
+				}
+			}
+		},
+		Reads: func(ctx context.Context) (HandbackReads, error) {
+			err := finish(ctx)
+			mu.Lock()
+			defer mu.Unlock()
+			return HandbackReads{Deliveries: slices.Clone(received.Deliveries), NAKs: slices.Clone(received.NAKs)}, err
+		},
+	}
+	if len(w.opts.Servers) > 0 {
+		hooks.NATSURL = w.natsURL(w.opts.Servers[0], HarnessAdminUser)
+	}
+	return hooks
+}
+
+// roleLaneHooks are role_lane_refused_revoked's steps on the grant of the NATS user of the first
+// live listener, whose log the drive reads; none restarts the listener. Refuse reloads that grant
+// without either role-lane subscription (the shared queue group's and the machine's), so the
+// server revokes the lane's subscription and refuses each one its self-health probe sends again.
+// Revoke reloads it with the role subjects also denied outright. Restore reloads the grant as it
+// was before Refuse, so the probe's next subscription is accepted.
+func (w *loadWorkload) roleLaneHooks() RoleLaneDriveHooks {
+	var user string
+	var granted AuthUserSpec
+	change := func(ctx context.Context, edit func(*AuthUserSpec) error) error {
+		if user == "" {
+			return errors.New("the role lane was not refused")
+		}
+		next := w.auth.clone()
+		i := slices.IndexFunc(next.Users, func(u AuthUserSpec) bool { return u.Name == user })
+		if i < 0 {
+			return fmt.Errorf("the authorization has no user %s", user)
+		}
+		if err := edit(&next.Users[i]); err != nil {
+			return err
+		}
+		return w.applyAuth(ctx, next)
+	}
+	return RoleLaneDriveHooks{
+		Refuse: func(ctx context.Context) error {
+			replica, _, err := w.driveListener()
+			if err != nil {
+				return err
+			}
+			_, generation, ok := w.generationOf(replica.InstanceID)
+			if !ok {
+				return fmt.Errorf("listener %s is no generation of the run", replica.InstanceID)
+			}
+			found, ok := w.auth.clone().User(generation.NATSUser)
+			if !ok {
+				return fmt.Errorf("the authorization has no user %s", generation.NATSUser)
+			}
+			user, granted = found.Name, found
+			return change(ctx, func(u *AuthUserSpec) error {
+				kept := slices.DeleteFunc(u.Permissions.Subscribe, func(subject string) bool { return strings.HasPrefix(subject, contracts.RoleTopicPrefix) })
+				if len(kept) == len(granted.Permissions.Subscribe) {
+					return fmt.Errorf("user %s holds no role-lane subscription to refuse", user)
+				}
+				u.Permissions.Subscribe = kept
+				return nil
+			})
+		},
+		Revoke: func(ctx context.Context) error {
+			return change(ctx, func(u *AuthUserSpec) error {
+				if deny := contracts.RoleTopicPrefix + ">"; !slices.Contains(u.Permissions.SubscribeDeny, deny) {
+					u.Permissions.SubscribeDeny = append(u.Permissions.SubscribeDeny, deny)
+				}
+				return nil
+			})
+		},
+		Restore: func(ctx context.Context) error {
+			return change(ctx, func(u *AuthUserSpec) error {
+				u.Permissions = granted.Permissions
+				return nil
+			})
+		},
+	}
+}
+
+// twoFailedRequests is two_failed_requests' act on one NATS connection of a user of its own
+// (driveRequestUser), added by a reload the first time: a key read of the interest store, which
+// the user's grant refuses, and a consumer create under driveUnansweredAPI, which the harness's own
+// subscription takes and never answers, sent at once and each waited on for driveRequestWait. A
+// request is refused where the server's permissions violation names its subject, and unanswered
+// where its wait ran out with none.
+func (w *loadWorkload) twoFailedRequests(ctx context.Context) (answers []DriveAnswer, err error) {
+	if _, ok := w.auth.User(driveRequestUser); !ok {
+		next := w.auth.clone()
+		next.Users = append(next.Users, AuthUserSpec{
+			Name: driveRequestUser, Password: w.secret, Account: AccountENVOY, Program: ProgramHarness, InboxPrefix: defaultInboxPrefix,
+			Permissions: natsgrant.Permissions{Publish: []string{driveUnansweredAPI + ".>"}, Subscribe: []string{authInboxes}},
+		})
+		if err := w.applyAuth(ctx, next); err != nil {
+			return nil, fmt.Errorf("add user %s: %w", driveRequestUser, err)
+		}
+	}
+	silent, err := w.conn.Subscribe(driveUnansweredAPI+".>", func(*nats.Msg) {})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, silent.Unsubscribe()) }()
+	if err := w.conn.FlushTimeout(5 * time.Second); err != nil {
+		return nil, err
+	}
+	var mu sync.Mutex
+	var refusals []string
+	var conn *nats.Conn
+	deadline := time.Now().Add(5 * driveRequestWait)
+	for {
+		conn, err = nats.Connect(w.conn.ConnectedUrl(), nats.UserInfo(driveRequestUser, w.secret), nats.Name("harness-drive two_failed_requests"),
+			nats.Timeout(driveRequestWait), nats.NoReconnect(), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+				mu.Lock()
+				refusals = append(refusals, err.Error())
+				mu.Unlock()
+			}))
+		if err == nil {
+			break
+		}
+		// The reload that added the user reaches each server on its own: a server it has not
+		// reached yet refuses the connect.
+		if !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("connect as %s: %w", driveRequestUser, err)
+		}
+		if err := workloadSleep(ctx, 100*time.Millisecond); err != nil {
+			return nil, err
+		}
+	}
+	defer conn.Close()
+	requests := []struct {
+		request, subject string
+		data             []byte
+	}{
+		{"key_read", "$JS.API.DIRECT.GET.KV_" + bus.InterestBucket + ".$KV." + bus.InterestBucket + "." + driveInterestSession, nil},
+		{"consumer_create", driveUnansweredAPI + ".CONSUMER.CREATE." + bus.Stream + ".load-drive-two-failed",
+			workloadRaw(map[string]any{"stream_name": bus.Stream, "config": map[string]any{"durable_name": "load-drive-two-failed", "ack_policy": "explicit"}})},
+	}
+	answers = make([]DriveAnswer, len(requests))
+	errs := make([]error, len(requests))
+	var wg sync.WaitGroup
+	for i, r := range requests {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			requestCtx, cancel := context.WithTimeout(ctx, driveRequestWait)
+			defer cancel()
+			answers[i] = DriveAnswer{Request: r.request, Subject: r.subject, At: time.Now().UTC()}
+			_, errs[i] = conn.RequestWithContext(requestCtx, r.subject, r.data)
+		}()
+	}
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	for i := range answers {
+		for _, refusal := range refusals {
+			if strings.Contains(refusal, `"`+answers[i].Subject+`"`) {
+				answers[i].Error = refusal
+			}
+		}
+		if answers[i].Error == "" && errs[i] != nil {
+			answers[i].Error = errs[i].Error()
+			answers[i].Unanswered = errors.Is(errs[i], context.DeadlineExceeded) || errors.Is(errs[i], nats.ErrTimeout)
+		}
+	}
+	return answers, nil
+}
+
+// resendInProcess is resend_in_process' act. With the notification stream frozen (freezeStream),
+// the first live listener takes a team publish and a captured publish, each under an idempotency
+// key of its own, and driveInProcessPause later the same two again, while each first publish is
+// proposed and not stored. driveFreezeHold later the freeze ends, so each first publish is stored
+// and each resend is answered; the answers are the resends'.
+func (w *loadWorkload) resendInProcess(ctx context.Context, e *EventContext) ([]DriveAnswer, error) {
+	replica, client, err := w.driveListener()
+	if err != nil {
+		return nil, err
+	}
+	n := w.readID.Add(1)
+	publishes := []struct{ request, topic string }{
+		{"team_publish", fmt.Sprintf("notifications.team.load-drive-resend-%d", n)},
+		{"captured_publish", fmt.Sprintf("notifications.load.drive.resend.%d", n)},
+	}
+	bodies := make([][]byte, len(publishes))
+	for i, publish := range publishes {
+		bodies[i], err = json.Marshal(listenerwire.PublishRequest{
+			MessageBody: listenerwire.MessageBody{Source: "agent", Message: "resend_in_process " + publish.request, IdempotencyKey: fmt.Sprintf("load-drive-resend-%d-%d", n, i)},
+			Topic:       publish.topic,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	freeze, err := w.freezeStream(ctx, e, replica, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	address := client.URL + "/v1/messages/publish"
+	send := func(i int, request string) <-chan DriveAnswer {
+		return driveAsync(func() DriveAnswer {
+			answer := w.driveRequest(ctx, request, http.MethodPost, address, nil, bodies[i])
+			answer.Subject = publishes[i].topic
+			return answer
+		})
+	}
+	firsts := make([]<-chan DriveAnswer, len(publishes))
+	for i, publish := range publishes {
+		firsts[i] = send(i, publish.request)
+	}
+	var resends []<-chan DriveAnswer
+	pauseErr := workloadSleep(ctx, driveInProcessPause)
+	if pauseErr == nil {
+		for i, publish := range publishes {
+			resends = append(resends, send(i, publish.request+"_resend"))
+		}
+		pauseErr = workloadSleep(ctx, driveFreezeHold)
+	}
+	err = errors.Join(pauseErr, freeze.release(ctx))
+	for _, first := range firsts {
+		<-first
+	}
+	answers := make([]DriveAnswer, 0, len(resends))
+	for _, resend := range resends {
+		answers = append(answers, <-resend)
+	}
+	return answers, err
+}
+
+// webhookReplayInProcess is webhook_replay_in_process' act. It registers a session of its own on
+// the first live listener, following a team topic, and pauses the listener's durable for
+// driveExceptionPause, then stores a message on that topic whose delivery mode the listener cannot
+// read (driveUnreadableMode) and freezes the notification stream (freezeStream), so the durable
+// delivers the message while the stream is frozen and the delivery exception the fan-out publishes
+// for it is in process. Meanwhile it sends a GitHub delivery signed with the run's own secret, and
+// driveInProcessPause later the same delivery again, while the first one's publish is in process.
+// driveFreezeHold later the freeze ends. The answers are the delivery's, its replay's, and the
+// store of the message whose exception was made in process.
+func (w *loadWorkload) webhookReplayInProcess(ctx context.Context, e *EventContext) (answers []DriveAnswer, err error) {
+	replica, client, err := w.driveListener()
+	if err != nil {
+		return nil, err
+	}
+	n := w.readID.Add(1)
+	topic := fmt.Sprintf("notifications.team.load-drive-exception-%d", n)
+	session := fmt.Sprintf("load-drive-exception-%d", n)
+	if _, err := client.Subscribe(ctx, listenerwire.SubscribeRequest{
+		SessionID: session, Dir: "/work/" + session, Title: "load " + session,
+		Topics: []string{topic}, SelfSubscribed: true, Capabilities: []string{},
+	}); err != nil {
+		return nil, fmt.Errorf("register %s on %s: %w", session, topic, err)
+	}
+	defer func() {
+		_, unsubscribeErr := client.Unsubscribe(context.WithoutCancel(ctx), listenerwire.UnsubscribeRequest{SessionID: session})
+		err = errors.Join(err, unsubscribeErr)
+	}()
+	if err := e.sleep(ctx, driveRegistryWait); err != nil {
+		return nil, err
+	}
+	durable := bus.ListenerDurable(replica.MachineID)
+	exception := DriveAnswer{Request: "delivery_exception", Subject: topic}
+	freeze, err := w.freezeStream(ctx, e, replica, []string{durable}, func(ctx context.Context) error {
+		pauseCtx, cancel := context.WithTimeout(ctx, driveRequestWait)
+		defer cancel()
+		until := time.Now().Add(driveExceptionPause).UTC().Format(time.RFC3339Nano)
+		reply, err := w.conn.RequestWithContext(pauseCtx, "$JS.API.CONSUMER.PAUSE."+bus.Stream+"."+durable, workloadRaw(map[string]string{"pause_until": until}))
+		if err != nil {
+			return fmt.Errorf("pause %s: %w", durable, err)
+		}
+		var paused struct {
+			Error *struct {
+				Description string `json:"description"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(reply.Data, &paused) == nil && paused.Error != nil {
+			return fmt.Errorf("pause %s: %s", durable, paused.Error.Description)
+		}
+		id := fmt.Sprintf("load-drive-exception-%d", n)
+		envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id, Topic: topic, DedupeKey: id,
+			IssuedAt: time.Now().UnixMilli(), PayloadSummary: "webhook_replay_in_process delivery exception", Payload: driveUnreadableMode}
+		exception.At = time.Now().UTC()
+		if _, err := w.js.Publish(ctx, topic, workloadRaw(envelope)); err != nil {
+			return fmt.Errorf("store the message whose delivery exception is made in process: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	hook := ProfileWebhook{Route: "github", Event: "workflow_run"}
+	at := time.Now().UTC()
+	seq := w.readID.Add(1)
+	id := fmt.Sprintf("load-drive-%d", seq)
+	raw, err := webhookPayload(hook, id, seq, at)
+	if err != nil {
+		return nil, errors.Join(err, freeze.release(ctx))
+	}
+	header := w.webhookHeader(hook, id, raw, at)
+	address := client.URL + "/webhook/" + hook.Route
+	first := driveAsync(func() DriveAnswer {
+		return w.driveRequest(ctx, "webhook_delivery", http.MethodPost, address, header, raw)
+	})
+	var replay *DriveAnswer
+	pauseErr := workloadSleep(ctx, driveInProcessPause)
+	if pauseErr == nil {
+		answer := w.driveRequest(ctx, "webhook_replay", http.MethodPost, address, header, raw)
+		replay = &answer
+		pauseErr = workloadSleep(ctx, driveFreezeHold)
+	}
+	err = errors.Join(pauseErr, freeze.release(ctx))
+	answers = []DriveAnswer{<-first}
+	if replay != nil {
+		answers = append(answers, *replay)
+	}
+	return append(answers, exception), err
 }

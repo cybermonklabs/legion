@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -782,4 +783,50 @@ func TestLoadWorkloadGivesEachDriveItsHooks(t *testing.T) {
 			t.Errorf("the kept lane's last message is not the drive's frame: %.200s", kept.Data)
 		}
 	})
+}
+
+// The hooks a step builds over the run's own programs, sessions and NATS supply every step each of
+// the ten drives of the catalogue takes, so no drive fails as one the run supplies nothing for
+// (DriveHooks), and the hand-back's proxy relays to one server as the harness's admin user.
+func TestLoadWorkloadDriveHooksSupplyEveryDrive(t *testing.T) {
+	t.Parallel()
+	w := &loadWorkload{
+		oc:      &ObserverContext{Run: &EffectiveRun{}},
+		opts:    WorkloadRuntimeOptions{Servers: []WorkloadServer{{Name: "nats-0", ClientPort: 14220}, {Name: "nats-1", ClientPort: 14221}}},
+		secret:  "drive-hooks-test",
+		clients: map[string]*listenerclient.Client{}, children: map[string]*ProcessSpool{},
+	}
+	sessions := &workloadSessions{work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
+	hooks := w.driveHooks(&EventContext{}, sessions, Schedule{}, func(context.Context, string, string) error { return nil })
+	interest, handback, lane := hooks.Interest, hooks.Handback, hooks.RoleLane
+	supplied := map[string]bool{
+		"interest_registration":       interest.Register != nil && interest.Heartbeat != nil && interest.Deregister != nil && interest.Keys != nil,
+		"held_first_delivery_mention": hooks.HeldMention != nil,
+		"role_holder_kill":            hooks.RoleHolderKill != nil,
+		"takeover_stalled_handback":   handback.NATSURL != "" && handback.Hold != nil && handback.HandBack != nil && handback.TakeOver != nil && handback.Reads != nil,
+		"role_lane_refused_revoked":   lane.Refuse != nil && lane.Revoke != nil && lane.Restore != nil,
+		"two_failed_requests":         hooks.TwoFailedRequests != nil,
+		"resend_in_process":           hooks.ResendInProcess != nil,
+		"webhook_replay_in_process":   hooks.WebhookReplayInProcess != nil,
+		"undecodable_role_envelope":   hooks.Publish != nil && hooks.RoleCopies != nil,
+		"unreadable_role_frame_kept":  hooks.Publish != nil,
+	}
+	for name := range driveSteps {
+		if !supplied[name] {
+			t.Errorf("the run's hooks do not supply every step of drive %s", name)
+		}
+	}
+	if len(supplied) != len(driveSteps) {
+		t.Errorf("the test names %d drives, the catalogue %d", len(supplied), len(driveSteps))
+	}
+	if hooks.Log == nil {
+		t.Error("the run's hooks read no program's log")
+	}
+	through, err := url.Parse(handback.NATSURL)
+	if err != nil {
+		t.Fatalf("the hand-back's NATS URL does not parse: %v", err)
+	}
+	if through.Scheme != "nats" || through.Host != "127.0.0.1:14220" || through.User.Username() != HarnessAdminUser {
+		t.Errorf("the hand-back's NATS URL reaches %s://%s as %q, want nats://127.0.0.1:14220 as %s", through.Scheme, through.Host, through.User.Username(), HarnessAdminUser)
+	}
 }
