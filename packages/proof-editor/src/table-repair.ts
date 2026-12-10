@@ -60,9 +60,9 @@ function changedTables(
 /** Yjs does not export the class of the items on an UndoManager's stacks. */
 type StackItem = Y.UndoManager["undoStack"][number];
 
-/** The item pushed by the Undo or Redo during which a peer repair was queued, and the function
- *  that stops folding writes into that item. */
-type UndoStep = { item?: StackItem; release: () => void };
+/** An Undo or Redo during which a peer repair was queued. `release` is set once UndoManager pushes
+ *  the step's item, and stops folding writes into that item. */
+type UndoStep = { release?: () => void };
 
 /**
  * Folds into `stackItem` each Yjs transaction the editor's sync view writes with
@@ -117,7 +117,7 @@ export const tableRepairPlugin = $prose(() => {
   let queued = false;
   let undoStep: UndoStep | undefined;
   const endUndoStep = () => {
-    undoStep?.release();
+    undoStep?.release?.();
     undoStep = undefined;
   };
   const flush = () => {
@@ -129,8 +129,10 @@ export const tableRepairPlugin = $prose(() => {
       // The remote dispatch has left the y-prosemirror mutex. This update gives its sync view a
       // chance to write the already-repaired document back to Yjs, where no other dispatch since
       // has written it. After an Undo or Redo, the repair's write folds into the item that step
-      // pushed, whichever dispatch makes it (`foldIntoStackItem`), so it adds no separate history
-      // event and leaves the Redo stack as it is. The step ends with this write.
+      // pushed when a dispatch that changes no document of its own writes it with
+      // `addToHistory: false`, as this flush and a code highlighter's redraw do
+      // (`foldIntoStackItem`), so it adds no separate history event and leaves the Redo stack as
+      // it is.
       view.dispatch(view.state.tr.setMeta(repairKey, false).setMeta("addToHistory", false));
       endUndoStep();
     });
@@ -147,7 +149,7 @@ export const tableRepairPlugin = $prose(() => {
         // writes the change. A change dispatched inside the Undo's or Redo's own redraw, such as
         // the id Milkdown's heading-id plugin gives a heading whose words it changed, comes
         // before that push, so it keeps the step for the item the push gives it.
-        if (tr.docChanged && !tr.getMeta("appendedTransaction") && undoStep?.item) {
+        if (tr.docChanged && !tr.getMeta("appendedTransaction") && undoStep?.release) {
           endUndoStep();
         }
         return tr.getMeta(repairKey) ?? pending;
@@ -213,16 +215,18 @@ export const tableRepairPlugin = $prose(() => {
           // run this repair, run before UndoManager pushes it. The fold is armed there, not
           // around this plugin's own write: the sync view writes the whole document on every
           // view update, so the first dispatch after the Undo or Redo writes the repair, whoever
-          // makes it, such as a code highlighter's redraw. Yjs calls the afterTransaction
+          // makes it. That write folds into the item when the dispatch changes no document of
+          // its own and says `addToHistory: false`, as a code highlighter's redraw does; a
+          // document change that no plugin appended ends the step first, in state.apply, and
+          // its write carries the repair outside the item. Yjs calls the afterTransaction
           // listeners it had when it began to call them, so the fold, added while the Undo's or
           // Redo's own transaction calls them, does not take that transaction, which UndoManager
           // captured itself.
-          const step: UndoStep = { release: () => {} };
+          const step: UndoStep = {};
           undoStep = step;
           manager.once("stack-item-added", ({ stackItem, origin }) => {
             // A step that ended before the push arms no fold, which nothing would release.
             if (origin !== manager || undoStep !== step) return;
-            step.item = stackItem;
             step.release = foldIntoStackItem(manager, stackItem);
           });
         }

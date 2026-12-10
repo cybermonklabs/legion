@@ -44,7 +44,8 @@
  *
  * Two more paused rows put a code block with a language in place of the heading, in an editor
  * whose code highlighter answers during the Undo's redraw: always, or for a text it has drawn
- * before. The highlighter's redraw then dispatches a change of its own before the deferred write.
+ * before. The highlighter's redraw then dispatches a transaction that changes no document before
+ * the deferred write.
  */
 
 import { expect, setSystemTime, test } from "bun:test";
@@ -646,8 +647,9 @@ function cachingHighlighter(): CodeHighlighter {
       draw(hit);
       return () => {};
     }
-    // A real timer, not a fake clock: the row is about where a host's late answer falls among
-    // the editor's microtasks, which only the event loop's own order shows.
+    // A real timer, not a fake clock: it fills the cache when the document loads, and
+    // `waitForTheLoad` lets it fire in the event loop's own order (`endOfTask`), which a fake
+    // clock would not drive.
     const timer = setTimeout(() => {
       const tokens = firstLetterRed(text);
       cache.set(key, tokens);
@@ -661,10 +663,10 @@ function cachingHighlighter(): CodeHighlighter {
  * Loads `above` over the first of `PASTED_TABLES`, types `above.typed` at the end of its text and
  * pastes into the table in one shared Undo step, then undoes and redoes that step with a pause
  * between. Where `highlightCode` answers during the Undo's view update, its redraw dispatches a
- * change of its own a microtask after the Undo and before the table repair's deferred write
- * (`src/table-repair.ts`), which no other row has. `waitForTheLoad` lets the highlighter's timers
- * answer the load before the reader types, so that a highlighter with a cache holds the code the
- * Undo gives back.
+ * transaction that changes no document a microtask after the Undo and before the table repair's
+ * deferred write (`src/table-repair.ts`), which no other row has. `waitForTheLoad` lets the
+ * highlighter's timers answer the load before the reader types, so that a highlighter with a cache
+ * holds the code the Undo gives back.
  */
 async function typeAboveTheTableAndPaste(
   above: Above,
