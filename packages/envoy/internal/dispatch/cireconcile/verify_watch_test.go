@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -314,9 +315,7 @@ func TestAfterTheCIBucketIsCreatedAgainTheVerifyListingIsTheNewBuckets(t *testin
 	stale := h.waitListed(old, h.mustPutVerifyRequest(h.ciBucket(), old, 1))
 
 	js := h.bus.JS()
-	if err := js.DeleteKeyValue(bus.CIStateBucket); err != nil {
-		t.Fatalf("delete the CI bucket: %v", err)
-	}
+	bustest.RemoveBucket(t, js, bus.CIStateBucket)
 	// The config the listener's store makes the bucket with (startListener).
 	testnats.RecreateKeyValue(t, js, &nats.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: nats.FileStorage, TTL: time.Hour})
 	fresh := verifyHead(2)
