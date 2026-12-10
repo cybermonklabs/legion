@@ -114,30 +114,55 @@ class Source:
         return result
 
     def calls(self, job):
-        """Each unit/configuration of this concrete runner, without a second unit/matrix model."""
-        variants = self.variants(job.plan, job.name)
+        """Each unit/configuration of this concrete runner, without a second unit/matrix model.
+
+        Only a unit run with a bazel-test step uploads a BEP artifact, so only such a run needs the
+        job's concrete matrix identity: a job with none gives no call and evaluates no name."""
+        variants = None
         found = []
-        has_runner = False
+        matched = False
         for unit, entry in self.units.get(job.suite, {}).items():
             for run in entry['runs']:
-                if run['workflow'] != job.plan.workflow or run['job'] != job.plan.job_id:
+                if run['workflow'] != job.plan.workflow or run['job'] != job.plan.job_id or not run['steps']:
                     continue
-                has_runner = True
+                if variants is None:
+                    variants = self.variants(job.plan, job.name)
                 matching = [row for row in variants
                             if all(str(row.get(key)) == str(value) for key, value in run['matrix'].items())]
+                matched = matched or bool(matching)
                 for row in matching:
-                    leg = row.get('leg')
-                    if leg is None:
-                        if entry['legs'] != 1:
-                            raise ValueError(f'{job.name}: unresolved leg for unit {unit}')
-                        leg = entry['legs']
                     for step in run['steps']:
-                        call = {'unit': unit, 'leg': int(leg), 'entry': entry, 'run': run, **step}
+                        call = {**step, 'unit': unit, 'leg': self.leg(job, unit, entry, row, step),
+                                'entry': entry, 'run': run}
                         if call not in found:
                             found.append(call)
-        if has_runner and not found:
+        if variants is not None and not matched:
             raise ValueError(f'{job.name}: no concrete matrix identity matches the pinned workflow name')
         return found
+
+    def leg(self, job, unit, entry, row, step):
+        """The leg a call's BEP artifact names: its step's leg, as the units verb evaluated it.
+
+        A leg the verb kept as written, since it reads a runtime-selected axis or input, is
+        evaluated under the matrix row the job's name matched, which holds no input. A step with no
+        leg, or a units verb that records none, takes the row's leg axis, or 1 for a unit of one leg."""
+        given = step.get('leg')
+        if given is None:
+            leg = row.get('leg')
+            if leg is None:
+                if entry['legs'] != 1:
+                    raise ValueError(f'{job.name}: unresolved leg for unit {unit}')
+                return 1
+            return int(leg)
+        if '${{' in str(given):
+            try:
+                given = self.router.text_of(self.router.interpolate(given, self.router.Evaluator({'matrix': row})))
+            except self.router.Refused as error:
+                raise ValueError(f'{job.name}: unresolved leg for unit {unit}: {error}') from error
+        try:
+            return int(given)
+        except ValueError:
+            raise ValueError(f'{job.name}: leg {given!r} of unit {unit} is no leg number') from None
 
     def native(self, job, users, api):
         """The remaining go_legs calls, decoded by go_legs' own placement functions."""

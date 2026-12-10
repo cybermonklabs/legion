@@ -982,10 +982,10 @@ check "a unit's legs and patterns are the answer's" \
   "$(is "$(jq -c '.["daemon-go"].legs | [.legs, .patterns]' <<<"$units_out")" '[3,["//packages/daemon/...","-//packages/daemon/internal/lookpath/..."]]')"
 check "  with the sub-job that writes it: its workflow, job id, runs-on and setup-bazel" \
   "$(is "$(jq -c '.["daemon-go"].legs.runs | map([.workflow, .job, .runs_on, .setup_bazel, .restore_cache])' <<<"$units_out")" '[[".github/workflows/ci-job-daemon-go.yaml","daemon-go-legs","ubuntu-24.04",true,true]]')"
-check "  and the bazel-test step that runs it, its flags as words, and not the one that only lists the leg's targets (list-only)" \
-  "$(is "$(jq -c '.["daemon-go"].legs.runs[0].steps' <<<"$units_out")" '[{"command":"test","flags":["--config=race","--test_timeout=60"]}]')"
+check "  and the bazel-test step that runs it, its flags as words, a null leg where it gives no leg:, and not the one that only lists the leg's targets (list-only)" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs[0].steps' <<<"$units_out")" '[{"command":"test","flags":["--config=race","--test_timeout=60"],"leg":null}]')"
 check "a second unit of the sub-job gets its own step, a build" \
-  "$(is "$(jq -c '.["daemon-go"].services.runs[0].steps' <<<"$units_out")" '[{"command":"build","flags":[]}]')"
+  "$(is "$(jq -c '.["daemon-go"].services.runs[0].steps' <<<"$units_out")" '[{"command":"build","flags":[],"leg":null}]')"
 check "an inline job of ci.yaml that sets no Bazel up says so, and runs its unit with no step" \
   "$(is "$(jq -c '.["text-checks"]["text-checks"].runs | map([.workflow, .setup_bazel, .restore_cache, .steps])' <<<"$units_out")" '[[".github/workflows/ci.yaml",false,false,[]]]')"
 # setup-bazel with restore-cache: 'false' reports setup_bazel=true and restore_cache=false.
@@ -1082,6 +1082,44 @@ check "each raw restore flag is kept per call, including the repository-only res
   "$(is "$(jq -c '.["daemon-go"].legs.runs[0].setup_bazel_calls' <<<"$matrix_units")" '[{"job":"daemon-go","restore_cache":true,"restore_disk_cache":false},{"job":"","restore_cache":false,"restore_disk_cache":true}]')"
 check "the concrete matrix and build configuration are kept on both runs" \
   "$(is "$(jq -c '.["daemon-go"].legs.runs | map([.matrix.runner,.steps[0].flags])' <<<"$matrix_units")" '[["ubuntu-24.04",["--config=race"]],["ubuntu-24.04-arm",["--config=race"]]]')"
+check "a leg that reads the runtime-selected leg axis stays as written" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs | map(.steps[0].leg)' <<<"$matrix_units")" '["${{ matrix.leg }}","${{ matrix.leg }}"]')"
+
+cat > "$matrix_root/.github/workflows/ci-job-daemon-go.yaml" <<'YAML'
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        type: string
+        default: '{}'
+      job:
+        type: string
+jobs:
+  daemon-go-legs:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        shard: [1, 2]
+    env:
+      BAZEL_UNIT: daemon-go/legs[2]
+      BAZEL_TARGETS: //packages/daemon/...
+    steps:
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: legs
+          leg: ${{ matrix.shard }}
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: legs
+          leg: ${{ fromJSON(inputs.ci-ok-changes).outputs.leg }}
+YAML
+matrix_units=$(cd "$matrix_root" && "$select_script" units)
+check "a leg that reads a resolved matrix axis is that runner's value, as the action receives it" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs | map([.matrix.shard, .steps[0].leg])' <<<"$matrix_units")" '[[1,"1"],[2,"2"]]')"
+check "a leg that reads a runtime input stays as written on every runner" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs | map(.steps[1].leg)' <<<"$matrix_units")" '["${{ fromJSON(inputs.ci-ok-changes).outputs.leg }}","${{ fromJSON(inputs.ci-ok-changes).outputs.leg }}"]')"
 
 cat > "$matrix_root/.github/workflows/ci-job-daemon-go.yaml" <<'YAML'
 on: workflow_call

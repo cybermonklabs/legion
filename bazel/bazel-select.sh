@@ -113,19 +113,23 @@
 #       `{"<job>": {"<unit>": {"legs": n, "patterns": [...], "runs": [...]}}}`, where each run is
 #       a sub-job that writes the unit, with its workflow, its job id, its `runs-on`, whether it
 #       sets Bazel up (.github/actions/setup-bazel), and each .github/actions/bazel-test step of
-#       it that runs the unit, with its command and its flags as words (a step with `list-only`
-#       only reads the leg's targets, and is not one). It is the one reader of
+#       it that runs the unit, with its command, its flags as words and its leg (a step with
+#       `list-only` only reads the leg's targets, and is not one). It is the one reader of
 #       the units for the other readers too, each of which runs this verb:
 #       .github/scripts/ci-bazel-jobs.test.sh holds the jobs to them,
 #       .github/scripts/go_name_lists.py holds the race units' packages to a plain run of their
 #       plain-only tests, bazel/coverage-list.py --from-graph reads the tag sets and race flag
-#       each unit's steps give its targets, and bazel/cache-fill.sh builds each job's units where
-#       they run.
+#       each unit's steps give its targets, bazel/cache-fill.sh builds each job's units where
+#       they run, and .github/scripts/database_cost_bazel.py names each leg's BEP artifact by
+#       its step's leg.
 #       Finite matrices produce one run per concrete runner shape, using ci_router_outputs'
 #       expression evaluator. A bazel-test call's changes and leg select work at runtime, not
 #       its runner/cache/configuration shape. Runtime-selected axes used only there stay in
 #       unresolved_matrix; an unknown runner, cache key or configuration fails the inventory
 #       instead of dropping a cache user.
+#       A step's leg is its `leg:` input evaluated under the run's concrete matrix, as the
+#       action receives it; null where the step gives no `leg:`, and kept as written where it
+#       reads a runtime-selected axis or input, which only the runner knows.
 #       Each run also reports its concrete matrix and setup_bazel_calls: each call's evaluated
 #       job, raw restore_cache and raw restore_disk_cache flags. The run-level restore_cache
 #       retains the cache fill's existing meaning (any call with restore-cache enabled).
@@ -424,7 +428,7 @@ def read_units(runs=None):
 
 def run_of(path, sub_id, sub, unit, owner, context, unresolved):
     """One concrete runner/cache/configuration shape of a sub-job's unit."""
-    from ci_router_outputs import Evaluator, Refused, Unknown, input_enabled, interpolate
+    from ci_router_outputs import Evaluator, Refused, Unknown, input_enabled, interpolate, text_of
 
     def value(text, strict=True):
         try:
@@ -463,8 +467,16 @@ def run_of(path, sub_id, sub, unit, owner, context, unresolved):
             flags = value(flags, strict=strict)
             if BARE_FLAG_EXPRESSION.search(flags):
                 raise Failed(f"{path} job {sub_id}: flags still contain an unresolved expression: {flags!r}")
+            leg = (step.get("with") or {}).get("leg")
+            if leg is not None:
+                # The leg picks this runner's share of the unit, not its shape: a leg that reads a
+                # runtime-selected axis or input stays as written, as unresolved_matrix keeps the axis.
+                try:
+                    leg = text_of(interpolate(leg, Evaluator(context)))
+                except Refused:
+                    leg = str(leg)
             runs_unit.append({"command": value(given["command"] or RUN_SHAPE_FIELDS["bazel-test"]["command"]),
-                              "flags": flags.split()})
+                              "flags": flags.split(), "leg": leg})
     matrix = context["matrix"]
     concrete = {key: value for key, value in matrix.items() if not isinstance(value, Unknown)} if isinstance(matrix, dict) else {}
     return {"workflow": str(path), "job": sub_id, "runs_on": value(sub.get("runs-on", "")),

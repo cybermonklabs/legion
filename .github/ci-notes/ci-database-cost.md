@@ -195,7 +195,7 @@ A K10 source missing that field, or an incomplete extraction of a K10 snapshot, 
 
 What the run was to execute comes from records that no terminal test event decides:
 
-- `bazel/bazel-select.sh units`, run in that source: each unit, its legs, its patterns and each concrete runner that runs it, with the command and flags of its `bazel-test` steps.
+- `bazel/bazel-select.sh units`, run in that source: each unit, its legs, its patterns and each concrete runner that runs it, with the command, flags and leg of its `bazel-test` steps.
 
 - The run's `bazel-reached` artifact: each leg's selection, either its labels or `whole` and the unit's patterns, which must equal the source's.
 
@@ -204,9 +204,14 @@ What the run was to execute comes from records that no terminal test event decid
 - For `envoy-go-legs` and `envoy-go-race-docs-legs`, which still run `go test`, `.github/go-legs.yaml` read with the placement functions of `go_legs.py`.
 
 `collect` downloads `bazel-reached` and each leg artifact that the source's units and the run's concrete jobs name.
+A job whose calls the source refuses keeps that refusal in `collected.json`'s `bazel-refused`, by job id, and `collect` goes on with the other jobs; `report` reads the same refusal as that job's lack.
 The reader writes no unit, matrix or pattern model of its own: the selector's `units` verb, `bazel/bazel_patterns.py`, the Go mode and BEP readers of `bazel/coverage-list.py` and the matrix and expression readers of `ci_router_outputs.py` give them.
 The reader matches concrete job names by evaluating the pinned workflow's name expression over the selector's canonical matrix records and unit leg bounds.
+It evaluates a job's name only where a unit run of that job has a `bazel-test` step: a job with none, such as one whose unit is a step gate, uploads no leg artifact and gives no call.
 A dynamic share name that cannot be matched is a named gap, never an empty call list.
+A call's leg is its step's `leg:` as the units verb evaluated it under the run's concrete matrix; a `leg:` that reads a runtime-selected axis is evaluated under the matrix row the job's name matched.
+A step with no `leg:`, and every step where the source's units verb records no leg, takes that row's `leg` axis, or 1 for a unit of one leg.
+A leg that none of these resolves is a named gap of that job.
 A target's package is the import path of its package directory under the nearest `go.mod`, the nested `packages/envoy/infra` module included.
 A leg whose saved expansion names no target is an empty leg, and a unit whose command is `build` is build-only.
 Both are complete records, and each differs from a leg with no selection, no expansion or no `bep.json`, which reads `not read: <reason>`.

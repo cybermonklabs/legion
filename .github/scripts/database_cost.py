@@ -6195,11 +6195,21 @@ def collect_command(args: argparse.Namespace) -> int:
     if repo.bazel:
         source = repo.bazel_source()
         record["bazel-reached"] = download(args.run, "bazel-reached", into / "bazel-reached")
-        # Names use the same unit and concrete runner model as report.
-        names = {f"bazel-bep-{job.suite}-{call['unit']}-{call['leg']}"
-                 for raw in jobs if raw.get("conclusion") != "skipped"
-                 for job in [Job(raw, JobPlan(repo, str(raw.get("name"))))]
-                 for call in source.calls(job)}
+        # Names use the same unit and concrete runner model as report. A job whose calls the source
+        # refuses keeps that refusal here and the other jobs' legs are still collected: report
+        # reads the same refusal as that job's lack.
+        names, refused = set(), {}
+        for raw in jobs:
+            if raw.get("conclusion") == "skipped":
+                continue
+            job = Job(raw, JobPlan(repo, str(raw.get("name"))))
+            try:
+                calls = source.calls(job)
+            except ValueError as error:
+                refused[str(raw.get("id"))] = str(error)
+                continue
+            names.update(f"bazel-bep-{job.suite}-{call['unit']}-{call['leg']}" for call in calls)
+        record["bazel-refused"] = refused
         record["bazel"] = {name: download(args.run, name, into / name) for name in sorted(names)}
     if not any(str(raw.get("name")) == CHANGES_JOB for raw in jobs):
         record["changes"] = f"none: the attempt has no job named {CHANGES_JOB}"
