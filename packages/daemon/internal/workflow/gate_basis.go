@@ -885,13 +885,15 @@ type basisVerdict struct {
 // the ancestor's acceptance, read only where the verdict asks it.
 //
 //   - A version of the document newer than the basis version ends the wait, unless a person's
-//     approval of the basis version stands for it (approvesVersion, below).
-//   - With the basis version the latest, its latest review decides. A person's approval of it opens
-//     the step at that review's place in the ancestor's event log, on an ancestor that still meets
-//     R1's first condition as the store and the read show it, and ends the wait on one that has
-//     left it. An approval by an actor Dispatch names and who is no person ends the wait. A changes
-//     request on it ends the wait, whoever made it. An approval that names nobody, which only a
-//     Dispatch that records no reviewer gives, decides nothing: the ancestor's leaving R1's first
+//     approval of the basis version stands for it (approvesVersion, below), or the read is
+//     Dispatch's carry of a person's approval that it carried onto the basis version
+//     (dispatch.CarryOpens), which opens the step as that approval would.
+//   - With the basis version the latest, its latest review decides. A person's approval of it
+//     (dispatch.Approval.ByPerson) opens the step at that review's place in the ancestor's event
+//     log, on an ancestor that still meets R1's first condition as the store and the read show
+//     it, and ends the wait on one that has left it. A changes request on it ends the wait,
+//     whoever made it. An approval that is no person's — a session's, an App's, Dispatch's own, a
+//     plan review, or one that names nobody — decides nothing: the ancestor's leaving R1's first
 //     condition ends the wait, and nothing else changes anything.
 //   - With no such review, the request no longer open, closed or replaced by another
 //     (RequestClosed), ends the wait. The seed read the request's close from Dispatch by its id
@@ -906,9 +908,10 @@ type basisVerdict struct {
 // In hash mode (a read whose approval carries digest_owed, dispatch://INFRA-6065 R5), the basis
 // version is approved where Dispatch reports the approval of that version standing
 // (dispatch.Approval.Stands), whatever the latest version: such an approval of the basis version
-// decides as above, and a newer version ends the wait only where none stands. A read that shows
-// the digest owed decides nothing, the ancestor's leave included: Dispatch's verdict on that
-// version is still to come, and its artifact.digest is a cue that reads again (pendingBasisCue).
+// decides as above, and a newer version ends the wait unless the standing approval is a person's
+// or Dispatch's carry of one. A read that shows the digest owed decides nothing, the ancestor's
+// leave included: Dispatch's verdict on that version is still to come, and its artifact.digest is
+// a cue that reads again (pendingBasisCue).
 // A read of a Dispatch that sends no digest_owed keeps the rules above exactly.
 //
 // So an event delivered late or replayed changes nothing that Dispatch no longer shows: an approval
@@ -927,14 +930,12 @@ func judgeBasisRead(gate record.DesignGate, read intake.BasisRead, accepted func
 	}
 	ends := func(act, actor string) basisVerdict { return basisVerdict{kind: basisEnds, text: act, actor: actor} }
 	approved := approvesVersion(approval, basis.Version)
-	approvedByPerson := approved && approval.By.Person()
+	approvedByPerson := approved && approval.ByPerson()
+	carried, _ := dispatch.CarryOpens(approval, read.Reviews, basis.Version)
 	changes, _ := approval.ChangesRequestedLatest()
 	switch {
-	case approval.LatestVersion > basis.Version && !approved:
+	case approval.LatestVersion > basis.Version && !approvedByPerson && !carried:
 		return ends(newerVersionAct(approval.LatestVersion, document, basis.Version), ""), nil
-	case approved && approval.By != (dispatch.Actor{}) && !approval.By.Person():
-		return ends(fmt.Sprintf("%s approved version %d of %s, and %s is no person.", approval.By.Name(), basis.Version, document, approval.By.Name()),
-			approval.By.Name()), nil
 	case changes == basis.Version:
 		reason := ""
 		if approval.Reason != nil {
@@ -963,10 +964,13 @@ func judgeBasisRead(gate record.DesignGate, read intake.BasisRead, accepted func
 		return ends(sentence, closer), nil
 	case act != "":
 		return ends(act, ""), nil
-	case approvedByPerson:
+	case approvedByPerson || carried:
 		return basisVerdict{kind: basisOpens, approval: record.EventMark{Seq: approval.Seq, At: approval.At}, approver: approval.By.Name()}, nil
-	case approved:
+	case approved && approval.By == (dispatch.Actor{}):
 		return basisVerdict{text: "an approval of the ancestor's version that names nobody opens and ends no step waiting on it"}, nil
+	case approved:
+		return basisVerdict{text: fmt.Sprintf("an approval of the ancestor's version by %s that Dispatch does not record as a person's (of kind %s) opens and ends no step waiting on it",
+			approval.By.Name(), dispatch.ReviewKindNamed(approval.Kind))}, nil
 	}
 	return basisVerdict{text: "Dispatch shows the ancestor's request still open on its version, so the step waiting on it neither opens nor ends"}, nil
 }
