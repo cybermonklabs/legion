@@ -19,8 +19,9 @@ const agentMessageKindVersion = 20261203093000
 const agentMessageKindRelease = "the release that adds the outbox kind agent_message"
 
 // 20261203093000 inserts agent_message into outbox_kinds, so the table admits every kind of the
-// outbox lanes but those a later migration inserts (20261204085751's cap_prompt), and the foreign
-// key outbox_kind_fkey holds outbox.kind to it.
+// outbox lanes but those a later migration inserts (20261204085751's cap_prompt, and
+// pullRequestsByRepositoryKinds, the two reads 20261204192929 inserts), and the foreign key
+// outbox_kind_fkey holds outbox.kind to it.
 // The negative controls are an agent_message row before the migration and a retired kind after it;
 // the foreign key refuses both (SQLSTATE 23503).
 func TestMigrationOutboxKindAgentMessage(t *testing.T) {
@@ -42,10 +43,13 @@ func TestMigrationOutboxKindAgentMessage(t *testing.T) {
 		t.Errorf("outbox_kinds after the migration holds %v, want %v: the table before it with agent_message added", got, want)
 	}
 	// The lanes' kinds through outbox_kinds (laneKindsThroughOutboxKinds) and agent_message: a kind
-	// a migration above this one inserts (20261204085751's cap_prompt) is not in the table yet.
+	// a migration above this one inserts (20261204085751's cap_prompt, and 20261204192929's
+	// pullRequestsByRepositoryKinds) is not in the table yet.
 	lanes := []string{string(record.OutboxKindAgentMessage)}
 	for _, kind := range laneKindsThroughOutboxKinds() {
-		lanes = append(lanes, string(kind))
+		if !slices.Contains(pullRequestsByRepositoryKinds, kind) {
+			lanes = append(lanes, string(kind))
+		}
 	}
 	if got, wantLanes := rowsAsText(t, store, `select kind from outbox_kinds order by kind collate "C"`), slices.Compact(slices.Sorted(slices.Values(lanes))); !slices.Equal(got, wantLanes) {
 		t.Errorf("outbox_kinds after the migration holds %v, want the lane and close-wait kinds, %v", got, wantLanes)
@@ -58,11 +62,14 @@ func TestMigrationOutboxKindAgentMessage(t *testing.T) {
 	}
 }
 
-// A rollback past 20261126164240_run_retros starts with the cap prompt's way back, which removes
-// queued cap_prompt rows and deletes cap_prompt from outbox_kinds, as a rollback undoes the newest
-// migration first, then runs the agent-message way back, which removes queued agent_message rows
-// and deletes agent_message from outbox_kinds, before the outbox kinds' way back puts back
-// outbox_kind_check from the remaining rows. The merged-into-issue-base, branch
+// A rollback past 20261126164240_run_retros starts with the ways back of
+// 20261206031656_next_change_follows_repo and 20261204192929_pull_requests_by_repository_and_number,
+// newest first, the second of which removes the queued rows of its two kinds, deletes them from
+// outbox_kinds and keys pull_requests by the issue and the branch again. The cap prompt's way back
+// runs next, which removes queued cap_prompt rows and deletes cap_prompt from outbox_kinds, as a
+// rollback undoes the newest migration first, then the agent-message way back, which removes queued
+// agent_message rows and deletes agent_message from outbox_kinds, before the outbox kinds' way back
+// puts back outbox_kind_check from the remaining rows. The merged-into-issue-base, branch
 // refusals, pull-requests-by-task, task copies, merged-new-work and done-by-checks ways back run
 // next, then the controller publication cleanup removes the queued publication, its partial unique
 // index and its version row. The merge-holds and run-retros ways back can then restore their older
@@ -75,7 +82,7 @@ func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *
 	ctx := context.Background()
 	store := migratedStore(t)
 	seeded := rowsAsText(t, store, `select kind from outbox_kinds order by kind`)
-	for _, kind := range []string{"agent_message", "cap_prompt", "task_branch", "retro_bound", "project_controller_publish", "close_read", "close_wait_publish", "merge_read"} {
+	for _, kind := range []string{"agent_message", "cap_prompt", "pull_request_link_read", "pull_request_branch_read", "task_branch", "retro_bound", "project_controller_publish", "close_read", "close_wait_publish", "merge_read"} {
 		if !slices.Contains(seeded, kind) {
 			t.Fatalf("outbox_kinds holds %v, want %s among them", seeded, kind)
 		}
@@ -92,6 +99,8 @@ func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *
 			t.Fatalf("%s: %v", block, err)
 		}
 	}
+	exec(wayBackOf(t, nextChangeFollowsRepoVersion, nextChangeFollowsRepoRelease))
+	exec(wayBackOf(t, pullRequestsByRepositoryVersion, pullRequestsByRepositoryRelease))
 	exec(wayBackOf(t, capPromptVersion, capPromptRelease))
 	wayBack := wayBackOf(t, agentMessageKindVersion, agentMessageKindRelease)
 	exec(wayBack)
@@ -140,12 +149,13 @@ commit;`)
 		runRetrosVersion, dropMergeHoldsVersion, projectControllerPublishVersion,
 		doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies,
 		pullRequestsByTaskVersion, branchRefusalsVersion, mergedIntoIssueBaseVersion,
-		migrations.OutboxKinds, agentMessageKindVersion, capPromptVersion,
+		migrations.OutboxKinds, agentMessageKindVersion, capPromptVersion, pullRequestsByRepositoryVersion,
+		nextChangeFollowsRepoVersion,
 	}
 	if applied != len(reapplied) {
 		t.Errorf("the roll forward applied %d migrations, want %d: %v", applied, len(reapplied), reapplied)
 	}
-	removed := []string{"agent_message", "cap_prompt", "task_branch", "retro_bound", "project_controller_publish", "close_read", "close_wait_publish", "merge_read"}
+	removed := []string{"agent_message", "cap_prompt", "pull_request_link_read", "pull_request_branch_read", "task_branch", "retro_bound", "project_controller_publish", "close_read", "close_wait_publish", "merge_read"}
 	kept := rowsAsText(t, store, `select kind from outbox`)
 	slices.Sort(kept)
 	want := slices.DeleteFunc(slices.Clone(seeded), func(kind string) bool {
