@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `dispatch-command` builds its map from each command to its spec at the first lookup, not when
+  the module loads, so loading it reads none of the Dispatch spec table.
+time: 2026-12-10T05:11:46Z
+custom:
+    Issue: INFRA-8725

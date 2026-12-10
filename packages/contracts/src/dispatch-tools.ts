@@ -37,6 +37,7 @@ import {
   uploadTypeFrom,
 } from "./dispatch-tools-constants";
 import { goBlankPattern, goTrimSpace } from "./go-blank";
+import { lazySchema } from "./lazy-schema";
 import { LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST } from "./legion-roles";
 import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "./tool-schema";
 
@@ -1360,7 +1361,35 @@ function reasoningVisibility<E extends SchemaNode<E>>(z: SchemaApi<E>, what: str
 const POINTER_FROM_RULE =
   "from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.";
 
-export const dispatchToolSpecs = [
+/** A spec `E` with each key `DispatchToolSpec` does not declare typed `never`, at its top and in
+ *  its `validation`: the check `satisfies` makes of an object literal's keys, which a table
+ *  inferred through `specTable` would otherwise skip. */
+type DeclaredKeysOnly<E> = {
+  readonly [K in keyof E]: K extends "validation"
+    ? {
+        readonly [V in keyof E[K]]: V extends keyof NonNullable<DispatchToolSpec["validation"]>
+          ? E[K][V]
+          : never;
+      }
+    : K extends keyof DispatchToolSpec
+      ? E[K]
+      : never;
+};
+
+/** The table `build` answers, its literal types kept as `as const` keeps them and each spec held
+ *  to `DispatchToolSpec`'s keys, built at its first use as a lazy schema is (`lazySchema`): no
+ *  role's start reads the table, so a session builds it at its first Dispatch command, refusal or
+ *  review, and the start-path tests that hold every lazy schema off a start hold it off too. The
+ *  call is marked `@__PURE__`, so a bundle that never reads the table (pi-legion's, which takes
+ *  only this module's constants) leaves it out whole. */
+function specTable<const T extends readonly DispatchToolSpec[]>(
+  build: () => T & { readonly [I in keyof T]: DeclaredKeysOnly<T[I]> }
+): T {
+  return lazySchema("dispatchToolSpecs", build);
+}
+
+/** Every Dispatch tool's spec. */
+export const dispatchToolSpecs = /* @__PURE__ */ specTable(() => [
   {
     name: "dispatch_issue",
     example: { project: "DSP", title: "Native workspace" },
@@ -4220,4 +4249,4 @@ export const dispatchToolSpecs = [
     }),
     strict: true,
   },
-] as const satisfies readonly DispatchToolSpec[];
+]);

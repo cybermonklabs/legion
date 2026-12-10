@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The plugin's bundle no longer carries the Dispatch spec table, which it never reads.
+time: 2026-12-10T05:11:46Z
+custom:
+    Issue: INFRA-8725

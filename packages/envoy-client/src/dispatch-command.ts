@@ -211,13 +211,18 @@ export function flagName(field: string): string {
   return field.replaceAll("_", "-");
 }
 
-const toolsByCommand = new Map(
-  dispatchToolSpecs.map((spec) => [commandName(spec.name), spec.name])
-);
+/** Each command's spec name, built at the first lookup rather than at load: the spec table is built
+ * at its first read (`dispatchToolSpecs`), which no session's start makes, and a bundle that never
+ * looks a command up (pi-legion's) carries no copy of the table at all. */
+let toolsByCommand: ReadonlyMap<string, string> | undefined;
+function commandTools(): ReadonlyMap<string, string> {
+  toolsByCommand ??= new Map(dispatchToolSpecs.map((spec) => [commandName(spec.name), spec.name]));
+  return toolsByCommand;
+}
 
 /** The spec name a command runs, or undefined for a command no spec defines. */
 export function toolForCommand(command: string): string | undefined {
-  return toolsByCommand.get(command);
+  return commandTools().get(command);
 }
 
 /** Every flag spelling the command accepts, `--help` and `--dry-run` included. */
@@ -496,7 +501,7 @@ export function parseCommand(
   const tool = toolForCommand(command);
   if (tool === undefined) {
     const commands = [
-      ...toolsByCommand.keys(),
+      ...commandTools().keys(),
       ...COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name),
     ].join(", ");
     return {

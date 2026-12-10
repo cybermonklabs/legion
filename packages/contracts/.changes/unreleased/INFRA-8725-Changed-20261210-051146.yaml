@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatchToolSpecs` is built at its first read, as a lazy schema is (`lazySchema`), rather than
+  when `dispatch-tools` loads, and a bundle that never reads it, while it takes the module's
+  constants, leaves the table out. Each spec is still held to `DispatchToolSpec`'s keys.
+time: 2026-12-10T05:11:46Z
+custom:
+    Issue: INFRA-8725
