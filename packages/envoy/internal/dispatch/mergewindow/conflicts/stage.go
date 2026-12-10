@@ -2,6 +2,7 @@ package conflicts
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -44,6 +45,23 @@ type DeleteRefsRequest struct {
 	Repo  string   `json:"repo"`
 	Token string   `json:"token"`
 	Refs  []string `json:"refs"`
+}
+
+// StaleStackError refuses an upper member whose head does not contain its lower layer's head.
+// Repeating a build of the same heads cannot resolve this refusal.
+type StaleStackError struct {
+	Number int
+}
+
+func (e *StaleStackError) Error() string {
+	return fmt.Sprintf("%s pull request #%d does not contain its lower layer's head", StackNotUpToDatePrefix, e.Number)
+}
+
+const staleStackCode = "stale_stack"
+
+type stagingRefusal struct {
+	Code   string `json:"code"`
+	Number int    `json:"number"`
 }
 
 var stagingRefRule = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
@@ -113,6 +131,13 @@ func (h *handler) stage(w http.ResponseWriter, request *http.Request) {
 	}
 	answer, err := repo.stage(request.Context(), req)
 	if err != nil {
+		var stale *StaleStackError
+		if errors.As(err, &stale) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			respond(w, stagingRefusal{Code: staleStackCode, Number: stale.Number})
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -150,7 +175,7 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 				return StageAnswer{}, err
 			}
 			if !ancestor {
-				return StageAnswer{}, errStackNotUpToDate
+				return StageAnswer{}, &StaleStackError{Number: member.Number}
 			}
 			options = []string{"--merge-base=" + member.Below}
 		}
