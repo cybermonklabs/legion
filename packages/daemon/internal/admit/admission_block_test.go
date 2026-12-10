@@ -7,14 +7,19 @@ import (
 	"log/slog"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // blockRun is the run id the state events of these tests carry.
@@ -264,14 +269,19 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 // A fact that writes no record judges no admission block, though the state events are on: a push
 // to a branch no issue records runs no pass (the pass rule, Apply), and the block rule (Apply)
 // judges no block for it either, so the push reads none of the project's live records and queues
-// no state_admission row. A root waits in the line with a slot free and no pass has written the
-// first block, so a judgement would read the project and queue that first block; the tick after
-// the push, which judges the block whatever it wrote, queues the block its promotion leaves. So a
-// push, most of what GitHub sends, pays no read of the whole project under the lock every fact
+// no state_admission row. A claim is no such record (record.RecordsWritten), though a judgement
+// reads a claim's recorded role (record's judgedTables): the Envoy listener's report of a message
+// published to a working claim's role topic marks that claim for the message in the fact's own
+// transaction (workflow's listenerWake, claims.message_mark_at) and writes nothing else, so it
+// reads none of the project's live records and queues no state_admission row either. A root waits
+// in the line with a slot free and no pass has written the first block, so a judgement would read
+// the project and queue that first block; the tick after both facts, which judges the block
+// whatever it wrote, queues the block its promotion leaves. So a push, most of what GitHub sends,
+// and a message to a working agent pay no read of the whole project under the lock every fact
 // takes.
 func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	t.Parallel()
-	const root, unrecorded = "LEGION-101", "LEGION-102"
+	const root, unrecorded, worker = "LEGION-101", "LEGION-102", "LEGION-103"
 	pool := migratedPool(t)
 	// The pass's reads are counted (passCounted) over a store with the state events on
 	// (publishingStore), as a daemon with a workflow runs it.
@@ -288,6 +298,34 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	events := admissionEvents(t, pool)
 	if len(events) != 0 {
 		t.Errorf("the push queued %d admission events, want none: a fact that writes no record judges no block", len(events))
+	}
+
+	// The report is applied by an engine that holds the daemon's pod tables (workflow.Config.Pods,
+	// the store's PodRecordsOf), as the daemon's engine does, built otherwise as passCounted builds
+	// the admission's engine: an engine with no pod tables applies no listener report at all.
+	token := putWorkerClaim(t, pool, worker, worker, claim.RoleImplementer, 1, supervise.StateWorking, "")
+	pods, err := claimStore(t, pool).PodRecordsOf(testProject)
+	if err != nil {
+		t.Fatalf("the pod records of %s: %v", testProject, err)
+	}
+	listener := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }, Pods: pods},
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	applyAsTheDaemon(t, pool, admission, "wake", "role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole,
+		Role: string(token), At: fixedNow, Report: "role-message"}, listener)
+
+	var marked *time.Time
+	if err := pool.QueryRow(context.Background(), `select message_mark_at from claims where token = $1`, string(token)).Scan(&marked); err != nil {
+		t.Fatalf("read the message mark of %s: %v", token, err)
+	}
+	if marked == nil || !marked.Equal(fixedNow) {
+		t.Fatalf("the claim %s holds the message mark %v after the listener's report, want %s: the report marks the claim it names", token, marked, fixedNow)
+	}
+	if reads.live != 0 {
+		t.Errorf("the report read the project's live records %d times, want 0: a fact that writes only a claim judges no block", reads.live)
+	}
+	if after := admissionEvents(t, pool); len(after) != len(events) {
+		t.Errorf("the report queued %d admission events, want none: a fact that writes only a claim judges no block", len(after)-len(events))
 	}
 
 	tick(t, pool, admission, "tick")

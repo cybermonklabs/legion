@@ -85,12 +85,14 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // lifecycles, the design gates, the outbox rows of the starts owed (OwedStarts), the Dispatch
 // mirror with its claims (DispatchIssuesOf, DispatchChildren), the plan rows each issue's
 // record reads its running steps from (issueColumns' last column, pods.RunningColumn,
-// Issue.Running), the step-run rows the record of an issue at step, or held from step, computes
-// its step role from (observedStepRoleColumn, pods.StepRoleSQL, Issue.ObservedStepRole), and the
-// delivery rank state the line is ordered by (RankState).
+// Issue.Running), the daemon's claims, whose recorded role says whether each such step is of its
+// agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
+// step-run rows the record of an issue at step, or held from step, computes its step role from
+// (observedStepRoleColumn, pods.StepRoleSQL, Issue.ObservedStepRole), and the delivery rank state
+// the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
-	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "step_starts", "admission_rank"}
+	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own

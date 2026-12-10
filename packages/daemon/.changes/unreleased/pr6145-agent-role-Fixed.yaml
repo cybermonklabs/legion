@@ -4,6 +4,7 @@ body: |-
   Before a claim exists, new naming and role selection use task ID byte order, then step position.
   A retained name cannot select another role's canonical claim or GitHub App.
   Starts, design news, busy checks and pod slots use the same ownership rule.
+  An admission pass judges its line again after its transaction writes a claim, since that claim's recorded role is part of what it judged.
   Under the interim cross-role rule, a key whose first task is a review belongs to the reviewer.
   Its implementation step uses the canonical implementer and can wait for another implementation task.
   An explicit task selector on an issue without a registered plan now reports that no plan is registered.
