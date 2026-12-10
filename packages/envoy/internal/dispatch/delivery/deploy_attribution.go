@@ -430,7 +430,7 @@ func scanShippedPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, err
 
 // ReadDeployedRepositories is every repository that has a deploy, in lower case: a pull request of
 // one of them is tracked whether or not it is the deploy repository's (ComputeDeployedStatus).
-func ReadDeployedRepositories(ctx context.Context, q Querier) (map[string]bool, error) {
+func ReadDeployedRepositories(ctx context.Context, q store.Queryer) (map[string]bool, error) {
 	rows, err := q.Query(ctx, `select distinct repo from deploys`)
 	if err != nil {
 		return nil, err

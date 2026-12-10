@@ -35,7 +35,7 @@ var SweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
 // wrote the node leaves the node standing behind no row, which is all this read can find. No
 // writer of this build commits a node before its row: each writes it in the transaction that
 // writes its row.
-func OrphanedDocumentNodes(ctx context.Context, q graphstore.Queryer, limit int) ([]string, error) {
+func OrphanedDocumentNodes(ctx context.Context, q store.Queryer, limit int) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		select n.id from graph_nodes n
 		where n.kind = '`+graphstore.KindArtifact+`' and `+orphanedDocumentNode("n")+`
@@ -121,7 +121,7 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 		} else if stands {
 			return fmt.Errorf("%w: a row stands at %s", ErrNotOrphaned, ref)
 		}
-		node, _, err := graphstore.ReadNode(ctx, tx, graphstore.KindArtifact, ref)
+		node, _, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindArtifact, ref)
 		if err != nil {
 			return err
 		}
@@ -178,7 +178,7 @@ func readStaleLenses(ctx context.Context, tx pgx.Tx) (lenses []graphstore.Node, 
 	defer rows.Close()
 	for rows.Next() {
 		var issue string
-		lens, err := graphstore.ScanNode(rows, &issue)
+		lens, err := graphstore.ScanNode[graphstore.LensAttributes](rows, &issue)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read the stale lenses: %w", err)
 		}

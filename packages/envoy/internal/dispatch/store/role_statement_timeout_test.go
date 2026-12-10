@@ -22,7 +22,7 @@ import (
 
 // roleStatementTimeoutVersion is the migration that gives the role it runs as a default
 // statement_timeout of RoleStatementTimeout in the database it runs in.
-const roleStatementTimeoutVersion = 20261208112525
+const roleStatementTimeoutVersion = 20261210092044
 
 // roleSettingsQuery reads what pg_db_role_setting holds for the session's own role in the
 // session's own database: the settings `alter role … in database … set` gives, and no setting of

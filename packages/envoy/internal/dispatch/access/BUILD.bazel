@@ -29,6 +29,7 @@ go_test(
     timeout = "long",  # keep
     srcs = [
         "access_test.go",
+        "check_constraints_test.go",
         "clause_answers_test.go",
         "credential_covers_test.go",
         "document_clause_test.go",

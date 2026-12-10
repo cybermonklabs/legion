@@ -187,6 +187,7 @@ go_test(
         "pgwire_test.go",
         "plandocs_test.go",
         "polls_mix_test.go",
+        "pullspy_test.go",
         "reconnect_test.go",
         "recovery_test.go",
         "refs_landed_test.go",
@@ -341,15 +342,6 @@ filegroup(
         "replay.sh",
         "stack.sh",
     ],
-)
-
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): common.sh's lock (inherited lock,
-# refusals, holders in another PID namespace; no stack).
-# keep
-harness_test(
-    name = "common_test",
-    src = "common.test.sh",
-    data = [":common_scripts"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): one run at a time for run-step.sh

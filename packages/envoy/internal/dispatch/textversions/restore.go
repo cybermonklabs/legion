@@ -17,22 +17,22 @@ import (
 // keyword-versions-restore runs): it writes each issue version the pass narrowed whole again and
 // deletes every mark, so a build before processes.KeywordSpecVectors, which reads each row's stored
 // search as its whole vector and knows no mark, reads every version as it reads it today. It works
-// in batches bounded as the pass's are (sweepRows, sweepBytes, sweepBoundsQuery, statementTimeout),
-// each one READ COMMITTED transaction of its own that locks the fill's cursor row as a batch of the
-// pass does, over the rows search_text_versions_spec marks 'version' in its primary key's order
-// from a keyset cursor, and rests after each as long as it ran, as the pass does. Each batch
-// writes a row whole again and deletes its mark in one statement (restoreQuery), so no snapshot
-// sees a narrowed row without its mark. A mark whose token is not the cursor row's names a row of
-// a table a reset has since emptied (lockedCursor): the batch deletes it and writes no row. A row
-// whose spec vector is gone or whose parts reach the size guard (specVectorBoundSQL) keeps its
-// narrowed vector and its mark, and is counted; once the
+// in batches bounded as the pass's are (filler.maxSweepRows, filler.maxSweepBytes,
+// sweepBoundsQuery, statementTimeout), each one READ COMMITTED transaction of its own that locks
+// the fill's cursor row as a batch of the pass does, over the rows search_text_versions_spec marks
+// 'version' in its primary key's order from a keyset cursor, and rests after each as long as it
+// ran, as the pass does. Each batch writes a row whole again and deletes its mark in one statement
+// (restoreQuery), so no snapshot sees a narrowed row without its mark. A mark whose token is not
+// the cursor row's names a row of a table a reset has since emptied (lockedCursor): the batch
+// deletes it and writes no row. A row whose spec vector is gone or whose parts reach the size
+// guard (specVectorBoundSQL) keeps its narrowed vector and its mark, and is counted; once the
 // batches have read the last mark, the restore deletes every 'row' mark.
 const (
 	// restoreFromQuery reads a batch's keys: the rows search_text_versions_spec marks 'version'
 	// after the key ($1, $2) in its primary key's order, at most $3 of them, each with the bytes of
-	// its vectors (sweepBytes), its own stored search and its spec version's artifact_versions.search,
-	// as pg_column_size gives them of the stored values, which reads no TOAST value; 0 for a mark
-	// whose row is gone.
+	// its vectors (filler.maxSweepBytes), its own stored search and its spec version's
+	// artifact_versions.search, as pg_column_size gives them of the stored values, which reads no
+	// TOAST value; 0 for a mark whose row is gone.
 	restoreFromQuery = `
 	select s.id, s.event_seq,
 	       coalesce(pg_column_size(v.search), 0)
@@ -138,7 +138,13 @@ type SpecVectorRestore struct {
 // and unmarked or narrowed and marked, so it can be run again at any time, and a run over a table
 // with no mark writes nothing.
 func RestoreSpecVectors(ctx context.Context, db *store.Store) (SpecVectorRestore, error) {
-	f := newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin)
+	return newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin).restoreSpecVectors(ctx)
+}
+
+// restoreSpecVectors is the restore RestoreSpecVectors runs, over f's pool, in batches within f's
+// bounds (maxSweepRows, maxSweepBytes) with f's rest after each: newFiller's bounds and rest are
+// production's, and a test lowers the bounds so that a few rows take several batches.
+func (f *filler) restoreSpecVectors(ctx context.Context) (SpecVectorRestore, error) {
 	var restore SpecVectorRestore
 	var after sweepKey
 	for {
@@ -186,11 +192,11 @@ type restoreResult struct {
 
 // restoreBatch writes one batch of the restore: it reads at most maxSweepRows marks 'version'
 // after the key after, in the primary key's order (restoreFromQuery), and takes of them the rows
-// within the bounds of a batch of the pass (filler.batchFull), of which only sweepBytes can cut a
-// read of maxSweepRows marks, the first whatever its bytes, so a row whose vectors pass the bound
+// within the bounds of a batch of the pass (filler.batchFull), of which only maxSweepBytes can cut
+// a read of maxSweepRows marks, the first whatever its bytes, so a row whose vectors pass the bound
 // alone is a batch alone; bounds its statement by their bytes (statementTimeout); and writes them
 // whole again and deletes their marks (restoreQuery). It stops reading at the first mark past
-// sweepBytes. Its next is the last key it took; it is done where it read fewer marks than
+// maxSweepBytes. Its next is the last key it took; it is done where it read fewer marks than
 // maxSweepRows and took every one.
 func (f *filler) restoreBatch(ctx context.Context, after sweepKey) (restoreResult, error) {
 	started := f.clock.Now()
@@ -263,7 +269,8 @@ func (f *filler) restoreTx(ctx context.Context, write func(pgx.Tx) error) error 
 	if err != nil {
 		return fmt.Errorf("keyword spec vector restore: begin a batch: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	// On the batch's context, as a fill batch rolls back (filler.batch).
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, sweepBoundsQuery, statementTimeout(0)); err != nil {
 		return fmt.Errorf("keyword spec vector restore: bound the batch: %w", err)
 	}

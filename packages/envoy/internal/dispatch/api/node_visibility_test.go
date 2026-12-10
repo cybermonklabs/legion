@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -154,10 +155,13 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 		t.Errorf("the author reads %d block link, want the two the chain holds", count)
 	}
 
-	// 2. Search, with an embedder configured, so the meaning body runs and its window of the
-	// private block is a candidate. The document matches for both people, because its own body
-	// holds the phrase; for the second person no result is either private node and none names
-	// the private block as the block it matched, and the author finds both.
+	// 2. Search, with an embedder configured, so the meaning body runs. The document matches for
+	// both people, because its own body holds the phrase; for the second person no result is
+	// either private node and none names the private block as the block it matched, and the
+	// author finds her private comment. The present's meaning body reads no document window
+	// (searchMeaningUnindexedKinds), so a document hit of the present names no block at all; the
+	// same search at a past time reads the document's windows, and that is where the private
+	// block is a block a hit can name (step 2b).
 	searchTarget := "/api/v1/search?q=" + url.QueryEscape(privateNodePhrase)
 	searches := map[string]model.SearchResponse{}
 	for _, who := range []string{"bob", "alice"} {
@@ -189,10 +193,10 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 				result.Kind, result.ID, block, result.Href)
 		}
 	}
-	if !slices.ContainsFunc(searches["alice"].Results, func(result model.SearchResult) bool {
-		return result.Kind == "document" && result.ID == held.specID && namesPrivateBlock(result, held)
+	if slices.ContainsFunc(searches["alice"].Results, func(result model.SearchResult) bool {
+		return result.Kind == "document" && result.BlockID != nil
 	}) {
-		t.Errorf("the author's search names no hit of the document at the private block: %+v", searches["alice"].Results)
+		t.Errorf("the author's search names a document block, which the present's meaning body never reads: %+v", searches["alice"].Results)
 	}
 	if !slices.ContainsFunc(searches["alice"].Results, func(result model.SearchResult) bool {
 		return result.Kind == "comment" && result.ID == held.privateComment
@@ -202,6 +206,53 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	if never := searchCount(t, absent, searchTarget, "bob"); searches["bob"].Total != never {
 		t.Errorf("the second person's search counts %d matches, and %d where the private nodes were never written",
 			searches["bob"].Total, never)
+	}
+
+	// 2b. The same search at a past time, a cut after every window was embedded: its document arm
+	// reads the document's window, which covers the private block (searchAsOfMeaningBody), so the
+	// author's hit of the document names the private block as the block it matched, the block
+	// whose text holds the phrase. The second person's hit of the document names a block of that
+	// window too, and never the private one: the page's test of each covered block
+	// (searchPageAndTailReading's visible block) leaves it out for them alone. The second person's
+	// search at the cut is recorded as every read of theirs is, so each statement it issues is held
+	// to binding the registry's predicate (requirePredicatesInSQL).
+	cut := databaseCut(t, held.database)
+	fillTextVersionsPast(t, held.database, cut)
+	pastTarget := withAsOf(t, "/api/v1/search/results?q="+url.QueryEscape(privateNodePhrase), cut)
+	past := map[string]*model.SearchResult{}
+	for _, who := range []string{"bob", "alice"} {
+		var response *httptest.ResponseRecorder
+		if who == "bob" {
+			response = asReader("search at the cut", pastTarget)
+		} else {
+			response = dispatchRequest(t, held.handler, http.MethodGet, pastTarget, nil, who)
+		}
+		if response.Code != http.StatusOK {
+			t.Fatalf("search at the cut as %s: status=%d body=%s", who, response.Code, response.Body.String())
+		}
+		found := decodeBody[model.SearchResponse](t, response)
+		if found.Degraded != "" {
+			t.Fatalf("search at the cut as %s answered degraded %q: the meaning body did not run", who, found.Degraded)
+		}
+		for index, result := range found.Results {
+			if result.Kind == "document" && result.ID == held.specID {
+				past[who] = &found.Results[index]
+			}
+			if who == "bob" && (result.ID == held.private || result.ID == held.privateComment || namesPrivateBlock(result, held)) {
+				t.Errorf("search at the cut as the second person answers a private node: the %s hit %s, block %q, links %s",
+					result.Kind, result.ID, *cmp.Or(result.BlockID, new("none")), result.Href)
+			}
+		}
+		if past[who] == nil {
+			t.Fatalf("search at the cut as %s names no hit of the document, and the document's own body holds the phrase: %+v", who, found.Results)
+		}
+	}
+	if !namesPrivateBlock(*past["alice"], held) {
+		t.Errorf("the author's search at the cut names block %q of the document, want the private block %q, which holds the phrase",
+			*cmp.Or(past["alice"].BlockID, new("none")), privateBlockID)
+	}
+	if past["bob"].BlockID == nil {
+		t.Errorf("the second person's search at the cut names no block of the document, so its meaning arm never reached the window that covers the private block")
 	}
 
 	// 3. The tuples of each public neighbour, in both directions, through the route a
@@ -590,7 +641,10 @@ var storeTableRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:graph_nodes|gr
 //   - every visibility rule a statement states is one the registry rendered
 //     (refs.VisibilityMarker opens each of them), so no read carries a copy of the rule; the
 //     column a loader selects to answer a node's stored state and visibility reads
-//     `visibility` too and tests nothing, and refs.StoredNodeMarker opens each such read.
+//     `visibility` too and tests nothing, and refs.StoredNodeMarker opens each such read; and a
+//     column a statement projects under its own name (`p.visibility as visibility`, the project's
+//     own visibility as the projects shadow of a search at a cut selects it, asof's
+//     projectsShadow) tests nothing either.
 func requirePredicatesInSQL(t *testing.T, reads []recordedRead) {
 	t.Helper()
 	if len(reads) == 0 {
@@ -611,7 +665,9 @@ func requirePredicatesInSQL(t *testing.T, reads []recordedRead) {
 				t.Errorf("%s reads the store's tables in a statement that binds no predicate of the registry's:\n%s",
 					read.name, statement.SQL)
 			}
-			if rules := strings.Count(statement.SQL, ".visibility") - strings.Count(statement.SQL, refs.StoredNodeMarker); markers != rules {
+			rules := strings.Count(statement.SQL, ".visibility") - strings.Count(statement.SQL, refs.StoredNodeMarker) -
+				strings.Count(statement.SQL, ".visibility as visibility")
+			if markers != rules {
 				t.Errorf("%s states %d visibility rule and the registry rendered %d of them:\n%s",
 					read.name, rules, markers, statement.SQL)
 			}
@@ -842,8 +898,8 @@ func dispatchReferences(t *testing.T, handler http.Handler, reference, login str
 // person reads of the one has to be what they read of the other.
 //
 // The server runs with an embedder configured, and the document's blocks are windowed and
-// embedded, the private block's window among them, so a search runs its meaning body over a
-// window that covers the private block.
+// embedded, the private block's window among them, as the document's writer leaves them; the
+// present's meaning body reads no document window (searchMeaningUnindexedKinds).
 func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 	t.Helper()
 	ctx := context.Background()

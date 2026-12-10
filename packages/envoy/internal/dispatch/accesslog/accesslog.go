@@ -117,6 +117,8 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
+	// route is the registered pattern, shared by access and handler-error lines.
+	route string
 	// mu guards optional request facts and the caller, which other goroutines can note or read.
 	mu     sync.Mutex
 	caller callerFacts
@@ -391,12 +393,13 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	start := clk.Now()
 	rec := &recorder{
 		ResponseWriter: w,
+		route:          route,
 		caller:         callerFacts{kind: KindAnonymous},
 		request:        r.Context(),
 		browserTiming:  wantsBrowserTiming(r, route),
 	}
 	completed := false
-	defer func() { rec.write(route, r, address(r), clk.Now().Sub(start), !completed, shares) }()
+	defer func() { rec.write(r, address(r), clk.Now().Sub(start), !completed, shares) }()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
 	if rec.browserTiming && rec.status == 0 {
 		// net/http will write an implicit 200 for a handler that returned without an answer.
@@ -505,6 +508,16 @@ func Caller(ctx context.Context) (kind, id string) {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	return rec.caller.kind, rec.caller.id
+}
+
+// RouteOf returns the request's registered route pattern, never its path or path values.
+// A context with no recorder, or one Detached masks, returns an empty string.
+func RouteOf(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	return rec.route
 }
 
 // MarkedClosedByClient reports whether ctx's request was marked closed by its client
@@ -807,7 +820,7 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 // write writes the request's line, the one place a line is written, and charges the line's db_ms
 // to the request's caller on shares (Shares), once, before the line goes out: a reader that has
 // seen the line finds its charge on the counter.
-func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool, shares *Shares) {
+func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, aborted bool, shares *Shares) {
 	rec.mu.Lock()
 	caller := rec.caller
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
@@ -844,7 +857,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	lineKind, lineID, lineCredential := caller.lineFields()
 	attrs := []any{
 		"method", Clip(r.Method),
-		"route", route,
+		"route", rec.route,
 		"path", Clip(r.URL.EscapedPath()),
 		"caller_kind", lineKind,
 		"caller", Clip(lineID),
@@ -884,7 +897,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if word := cut.word(); word != "" {
 		attrs = append(attrs, "cut", word)
 	}
-	if build := pageBuild(route, r); build != "" {
+	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, "web_build", Clip(build))
 	}
 	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {

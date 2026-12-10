@@ -748,6 +748,19 @@ func (s *server) priorityMembersFieldsFilled(ctx context.Context) bool {
 		"dispatch: read whether the priority_members fields fill is finished; the priorities read takes the fields from issues until a read answers")
 }
 
+// priorityMembersOrderFilled answers whether a page of one priority's issue list may read its order
+// from priority_members (priorityPageSource): whether the fill of the rank and the creation time
+// that table stores has recorded itself done (store.PriorityMembersOrderFillDone). It reads and
+// keeps the fill's record as priorityMembersFilled reads and keeps its own (fillRecordRead.done),
+// so a process turns to the page's statement within a second of the fill's finish, and a read of
+// the record that fails answers false, since the listing's text answers right before the fill and
+// after it. priorityPageSource asks it only where priorityMembersFilled and
+// priorityMembersFieldsFilled answered true, so never at a cut.
+func (s *server) priorityMembersOrderFilled(ctx context.Context) bool {
+	return s.priorityMembersOrder.done(ctx, s.clock(), s.deps.Store.PriorityMembersOrderFillDone,
+		"dispatch: read whether the priority_members order fill is finished; a priority's page sends the listing's text until a read answers")
+}
+
 // readPriorities answers the whole body of GET /api/v1/priorities: the priorities in rank order,
 // the work under each, and the two faults, narrowed to `projects` where it is narrowed at all; and
 // how many live priorities there are, which a summary's empty list does not say and GET

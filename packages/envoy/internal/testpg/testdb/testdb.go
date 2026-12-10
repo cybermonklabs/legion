@@ -240,7 +240,7 @@ func WithoutJIT(name string) string {
 
 // WithRoleStatementTimeout is the statement that gives the role of the login that runs it a
 // default statement_timeout of d, in whole milliseconds, for every session of that role on the
-// database name from then on: Dispatch's migration 20261208112525_role_statement_timeout gives the
+// database name from then on: Dispatch's migration 20261210092044_role_statement_timeout gives the
 // server's role its default in its own database the same way (store.RoleStatementTimeout). It
 // names the role current_user, so the connection that runs it signs in as the login the test's own
 // sessions use, as an admin connection to the same server does. A copy of a database keeps none of

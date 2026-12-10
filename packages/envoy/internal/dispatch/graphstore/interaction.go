@@ -94,17 +94,23 @@ type Interaction struct {
 // run appends none.
 func InteractionFacts(run Interaction) ([]Node, []Tuple) {
 	authors, authored, _ := AuthorFacts(KindInteraction, run.ID, run.Author, run.At, NoEvent)
+	attributes := InteractionAttributes{
+		Words: run.Words, EndsAt: run.EndsAt.UTC().Format(time.RFC3339Nano), Source: SourceGoingRequests,
+	}
 	node := Node{
 		Kind: KindInteraction, ID: run.ID, Supertag: KindInteraction,
 		Visibility: VisibilityAuthor, State: StateLive, Project: run.Project,
-		Attributes: map[string]any{
-			AttributeWords: run.Words, AttributeEndsAt: run.EndsAt.UTC().Format(time.RFC3339Nano),
-			AttributeSource: SourceGoingRequests,
-		},
-		MadeAt: run.At, MadeBy: run.Author, SourceEvent: NoEvent,
+		Attributes: attributes,
+		MadeAt:     run.At, MadeBy: run.Author, SourceEvent: NoEvent,
 	}
-	return append([]Node{node}, authors...),
-		append(AttributeTuples(node, AttributeWords, AttributeEndsAt, AttributeSource), authored...)
+	// Each value its row carries, as a tuple of the node (AttributeTuples), in the order the
+	// interaction type declares them.
+	stated := []Tuple{
+		valueTupleOf(node, AttributeWords, attributes.Words),
+		valueTupleOf(node, AttributeEndsAt, attributes.EndsAt),
+		valueTupleOf(node, AttributeSource, attributes.Source),
+	}
+	return append([]Node{node}, authors...), append(stated, authored...)
 }
 
 // FrameWriter is who every frame value tuple is stated by: the server answering the run - the
@@ -320,7 +326,7 @@ func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
 	if err != nil {
 		return RunWritten{}, fmt.Errorf("read run %s: %w", id, err)
 	}
-	_, stored, err := ReadNode(ctx, tx, KindInteraction, run.ID)
+	_, stored, err := ReadNode[InteractionAttributes](ctx, tx, KindInteraction, run.ID)
 	if err != nil {
 		return RunWritten{}, err
 	}
