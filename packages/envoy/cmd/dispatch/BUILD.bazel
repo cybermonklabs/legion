@@ -416,6 +416,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
+        "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modeltest",

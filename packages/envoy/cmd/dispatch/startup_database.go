@@ -116,12 +116,10 @@ func (startup *startupState) openDatabase() {
 	if appCfg == nil || appCfg.PEM == "" {
 		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
 	}
-	var mergeableReadSince time.Time
-	if len(mergeWindow) > 0 {
-		if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&mergeableReadSince); err != nil {
-			slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
-			os.Exit(1)
-		}
+	mergeableReadSince, err := mergeBotReadSince(ctx, database.Pool, mergeWindow, boot.MergeBotModes)
+	if err != nil {
+		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
+		os.Exit(1)
 	}
 	attributor := delivery.NewAttributor(renames).WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
 		WithMergeableReadSince(mergeableReadSince)

@@ -1,15 +1,19 @@
 package main
 
 import (
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -79,6 +83,73 @@ func TestMergeBotLoopStartsOnlyForConfiguredPrintRepos(t *testing.T) {
 			startMergeBotLoop(&mergebot.Bot{Modes: row.modes}, row.repos, func() { starts++ })
 			if starts != row.starts {
 				t.Fatalf("loop launched %d times, want %d", starts, row.starts)
+			}
+		})
+	}
+}
+
+type mergeableBootTransport struct {
+	graphQL atomic.Int32
+}
+
+func (r *mergeableBootTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path == "/graphql" {
+		r.graphQL.Add(1)
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func TestMergeBotBootBarrierIsScopedToPrint(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		modes mergebot.Modes
+		print bool
+	}{
+		{"default off", nil, false},
+		{"every repository off", mergebot.Modes{mergewindowtest.Repo: mergebot.ModeOff, "o/other": mergebot.ModeOff}, false},
+		{"one repository print", mergebot.Modes{mergewindowtest.Repo: mergebot.ModePrint, "o/other": mergebot.ModeOff}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			h := mergewindowtest.NewHarness(t, database)
+			head := h.Commit(h.Origin.SHA("main"), "approved head", map[string]string{"p.txt": "p\n"})
+			h.Issue("ACME-1", "ACME", 2, "M")
+			h.Open(1, "ACME-1", head, "b1", "main")
+			h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
+			h.Approve(1, head)
+			h.Settle(1, head)
+			h.Reconcile()
+			repos := []string{mergewindowtest.Repo, "o/other"}
+			since, err := mergeBotReadSince(t.Context(), database.Pool, repos, row.modes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attributor := delivery.NewAttributor(refs.Renames{}).WithMergeWindow(repos).WithMergeableReadSince(since)
+			before, err := attributor.LoadWindowSnapshot(t.Context(), database.Pool, mergewindowtest.Repo, h.Clock.Now())
+			if err != nil || len(before.PullRequests) != 1 {
+				t.Fatalf("before refresh: snapshot=%+v error=%v", before, err)
+			}
+			transport := &mergeableBootTransport{}
+			client := h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}))
+			reconcile := delivery.NewWindowReconcile(database.Pool, client, h.CI, repos, nil).WithMergeableReadSince(since)
+			if err := reconcile.Refresh(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			after, err := attributor.LoadWindowSnapshot(t.Context(), database.Pool, mergewindowtest.Repo, h.Clock.Now())
+			if err != nil || len(after.PullRequests) != 1 {
+				t.Fatalf("after refresh: snapshot=%+v error=%v", after, err)
+			}
+			reads := transport.graphQL.Load()
+			wantBefore, wantReads := mergewindow.MergeableYes, int32(0)
+			if row.print {
+				wantBefore, wantReads = mergewindow.MergeableUnknown, 1
+			}
+			if before.PullRequests[0].Mergeable != wantBefore || after.PullRequests[0].Mergeable != mergewindow.MergeableYes ||
+				reads != wantReads || since.IsZero() == row.print {
+				t.Fatalf("print=%t: before=%q after=%q mergeability queries=%d barrier=%v; want before=%q after=MERGEABLE queries=%d",
+					row.print, before.PullRequests[0].Mergeable, after.PullRequests[0].Mergeable, reads, since, wantBefore, wantReads)
 			}
 		})
 	}

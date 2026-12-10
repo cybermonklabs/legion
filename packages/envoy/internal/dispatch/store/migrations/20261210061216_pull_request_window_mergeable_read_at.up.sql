@@ -1,13 +1,15 @@
 -- 20261210061216_pull_request_window_mergeable_read_at.up.sql — provenance for a mergeability read.
+-- replaces: 20261210061216_pull_request_window_mergeable_read_at.up.sql sha256:522e4da9564fad206188ba6f4937c37720b4792d38f1dad608d5636e72592ce7
 --
 -- A head/base-branch pair alone is not safe across mixed binaries. An older writer does not
 -- clear the affirmative pair on UNKNOWN. Unrelated facts writes advance updated_at, so that
 -- row-wide time does not prove a mergeability read. Only writeWindowMergeableRead writes this
 -- nullable column, with the query's own database-clock start, in the pair's write statement.
 --
--- A print process captures its start from the database clock once at boot. Its snapshot loader
--- accepts MERGEABLE only when mergeable_read_at is at or after that start. No prior timestamp or
--- absent timestamp establishes readiness. The window's conflict policy is unchanged.
+-- The barrier runs only while a configured repository is in print mode. That process captures
+-- its start from the database clock once at boot and accepts MERGEABLE only at or after that
+-- start. With every repository off, snapshots remain unchanged and no targeted freshness read
+-- runs. Normal mergeability reads keep stamping this column in every mode.
 --
 -- With this barrier enabled, the existing reconcile reads at most 20 oldest stale current-head
 -- candidates before its other work in each pass or refresh. New reads stamp the candidates, so

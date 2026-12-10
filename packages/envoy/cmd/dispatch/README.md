@@ -859,7 +859,7 @@ The composition root supplies its Postgres `mergebotstore`, its read-only `merge
 The evaluator's `OnEvaluation` hook keeps the evaluated snapshot before check publication; `OnPass` supplies liveness on unchanged passes, and `WantsJudgement` limits optional recording metadata to enabled bot repositories.
 The bot's own loop performs the GitHub reads outside the evaluator's passes.
 Its candidate readiness requires an affirmative mergeability answer at the current pull-request head and base branch, not merely the window's queued readiness.
-When the merge window is configured, boot reads the database clock once before starting its loops.
+Only when a configured repository is in print mode, boot reads the database clock once before starting its loops.
 Failure to read that clock stops boot.
 The process's evaluator snapshot accepts an affirmative pair only if `mergeable_read_at` is at or after that process start.
 Only the new mergeability reader writes that column, with its query's own database-clock start in the same statement as the pair.
@@ -869,6 +869,8 @@ Before unbounded list/review work, each reconcile pass or refresh reads at most 
 For C stable stale candidates, the bound is `ceil(C/20)` successful lease passes, at boot and every five minutes, each with a four-minute deadline.
 Pending batches use the existing two-second wake gap to finish sooner; no new worker or timer is added.
 This bound assumes GitHub/database availability and no event fencing the selected read; a failed or fenced read remains unknown.
+With every repository off, no barrier clock is read, the window's MERGEABLE answer stays unchanged, and no targeted stale-mergeability reads run.
+Normal mergeability reads still stamp their dedicated time in every mode.
 The off-first binary rollout and separate later print-mode activation remain required.
 `GET /api/v2/merge-bot/groups` reads the day's recorded groups, exposing an issue's rank only to a caller who can see its project.
 `GET /api/v2/merge-bot/shadow` reads the print-only comparison: actual required-workflow runs, their recorded membership and causes, recorded bot proposals, and the reasons the day cannot stand.
