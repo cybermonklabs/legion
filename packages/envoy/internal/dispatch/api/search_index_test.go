@@ -48,7 +48,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	}
 	vector := embed.Literal(queryVector())
 	arguments := searchMeaningQueryArguments(
-		searchParameters{text: "cached meaning", project: "CACHE", limit: 5}, queryVector(), (&fakeEmbedder{}).Identity())
+		searchParameters{text: "cached meaning", project: "CACHE", limit: 5, viewer: everyProjectViewer}, queryVector(), (&fakeEmbedder{}).Identity())
 	literals := make([]string, len(arguments))
 	for index, argument := range arguments {
 		literals[index] = searchSplitLiteral(t, argument, vector)
@@ -178,7 +178,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	}
 	t.Logf("analyzed planner fixture: %s", fixture)
 	parameters := searchParameters{text: "unmatchedlexeme", project: "CACHE", limit: 5,
-		kinds: searchNoKind &^ (1 << searchMessageKind)}
+		kinds: searchNoKind &^ (1 << searchMessageKind), viewer: everyProjectViewer}
 	statement := parameters.kinds.statements().meaningScoped
 	settings := []string{
 		"set local hnsw.ef_search = 400",
@@ -196,13 +196,29 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 			t.Fatal("the fixture's materialized-parameter control already walks the kind index")
 		}
 	}
+	// Compare the same statement with its access tests made true. This is the
+	// pre-access-filter baseline, not a verbatim statement from main.
+	withoutAccess := strings.ReplaceAll(statement, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
+	baseline := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, withoutAccess, settings, arguments...)
 	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, settings, arguments...)
-	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 && node.Rows > 0 {
-			return
+	for _, candidate := range []struct {
+		name string
+		plan json.RawMessage
+	}{{"without access tests", baseline}, {"with access tests", plan}} {
+		nodes := explaintest.Nodes(t, candidate.plan)
+		found := false
+		for _, node := range nodes {
+			if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 && node.Rows > 0 {
+				t.Logf("%s: %s loops=%.0f rows=%.0f shared_hits=%.0f shared_reads=%.0f filter=%s",
+					candidate.name, node.Index, node.Loops, node.Rows, node.SharedHitBlocks, node.SharedReadBlocks, node.Filter)
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("%s: the large project's message arm never walked embeddings_cosine_message_block:\n%s", candidate.name, candidate.plan)
 		}
 	}
-	t.Fatalf("the large project's message arm never walked embeddings_cosine_message_block:\n%s", plan)
 }
 
 // TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan proves each meaning candidate CTE's own

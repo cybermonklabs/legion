@@ -2416,6 +2416,9 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	if !origin.Valid() {
 		return model.SearchResponse{}, errSearchWithoutOrigin
 	}
+	if err := requireSearchViewer(parameters.viewer); err != nil {
+		return model.SearchResponse{}, err
+	}
 	trace := searchTraceOf(ctx)
 	if trace == nil {
 		trace = newSearchTrace()
@@ -2821,6 +2824,9 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 // (searchEndedAt). A failed fallback keeps the original timeout.
 // Rollback releases the connection even when the caller has left.
 func (s *server) runKeywordSearch(ctx context.Context, parameters searchParameters, bound time.Duration) (model.SearchResponse, error) {
+	if err := requireSearchViewer(parameters.viewer); err != nil {
+		return model.SearchResponse{}, err
+	}
 	started := time.Now()
 	tx, err := s.beginKeywordScan(ctx, bound)
 	if err != nil {
@@ -2874,6 +2880,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // returns a statement cancellation to its caller, which can serve marked keyword results for a
 // statement timeout and otherwise leaves the error unchanged.
 func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
+	if err := requireSearchViewer(parameters.viewer); err != nil {
+		return model.SearchResponse{}, err
+	}
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
 	tx, err := s.beginMeaningScan(ctx)

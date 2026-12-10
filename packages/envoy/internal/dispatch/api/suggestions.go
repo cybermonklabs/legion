@@ -309,7 +309,8 @@ type relatedInput struct {
 	// viewer is what the check's caller - the writer, or the related route's reader - may read
 	// now (access.Resolve over the request's credential): every statement of the check holds its
 	// rows to the projects it sees (searchReadable, relatedOtherProjectsSQL), so a check offers
-	// nobody an item of a project they may not read. Its zero value sees no project.
+	// nobody an item of a project they may not read. A check refuses its unresolved zero value
+	// before it reads any project (requireSearchViewer).
 	viewer model.Viewer
 	// resolveViewer, where it is set, reads viewer under the check's own allowance, as the first
 	// read of the check (runRelatedCheck), in place of the viewer above: a write's check resolves
@@ -448,6 +449,9 @@ func (s *server) runRelatedCheck(
 			return notMade(relatedReasonSearchFailed, relatedSearchFailedMissing)
 		}
 		input.viewer = viewer
+	}
+	if err := requireSearchViewer(input.viewer); err != nil {
+		return searchFailed(err)
 	}
 
 	if record.project == "" {
@@ -853,6 +857,9 @@ func (s *server) relatedSearch(
 	ctx context.Context, q queryer, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
 	excluded []string, meaning ...any,
 ) (model.SearchResponse, error) {
+	if err := requireSearchViewer(viewer); err != nil {
+		return model.SearchResponse{}, err
+	}
 	snippetTerm := ""
 	if len(picked.Terms) > 0 {
 		snippetTerm = cmp.Or(picked.Terms[0].Surface, picked.Terms[0].Lexeme)

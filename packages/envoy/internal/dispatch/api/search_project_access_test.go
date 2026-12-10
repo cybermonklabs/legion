@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -418,6 +420,65 @@ func TestAnswererUsesCurrentProjectAccessBetweenSearches(t *testing.T) {
 		}
 	}
 	f.served.detached.wait()
+}
+
+// TestSearchRefusesAnUnresolvedViewer holds the statement entry points to an explicit error
+// before they read the database. A resolved restricted reader who sees no projects is valid:
+// empty permissions must not be confused with a viewer that was never resolved.
+func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
+	t.Parallel()
+	f := seedProjectAccess(t, true)
+	ctx := context.Background()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=quillwortage", nil)
+	parameters := searchParameters{text: projectAccessWord, limit: searchDefaultLimit}
+	// A server without dependencies makes any database access fail; these entry points
+	// must reject the missing viewer before reaching one.
+	empty := &server{}
+	tests := []struct {
+		name string
+		run  func() error
+	}{
+		{"search", func() error {
+			_, err := empty.runSearch(ctx, searchorigin.ForAnswerRun(request), parameters)
+			return err
+		}},
+		{"keyword", func() error {
+			_, err := empty.runKeywordSearch(ctx, parameters, searchStatementBound)
+			return err
+		}},
+		{"meaning", func() error {
+			_, err := empty.runMeaningSearch(ctx, parameters, queryVector())
+			return err
+		}},
+		{"related", func() error {
+			_, err := empty.relatedSearch(ctx, nil, relatedKeywordStatement, "OPEN",
+				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, nil)
+			return err
+		}},
+		{"other projects", func() error {
+			_, err := empty.relatedOtherProjects(ctx, queryVector(), "OPEN", f.served.deps.Embedder.Identity(), model.Viewer{})
+			return err
+		}},
+	}
+	for _, test := range tests {
+		if err := test.run(); !errors.Is(err, errSearchWithoutViewer) {
+			t.Errorf("%s with no viewer: got %v, want the unresolved-viewer error", test.name, err)
+		}
+	}
+	check, _ := f.served.runRelatedCheck(ctx, relatedInput{project: "OPEN", text: projectAccessWord}, time.Now())
+	if check.Outcome != relatedNotMade || check.Missing != relatedSearchFailedMissing {
+		t.Errorf("related check with no viewer: got %+v, want not made because search failed", check)
+	}
+	seedExec(t, f.database, "a restricted member with no project", `insert into people (email, member_kind) values ('nobody@example.com', 'restricted')`)
+	viewer, err := access.Resolve(ctx, f.database.Pool, model.BrowserActor("nobody@example.com"))
+	if err != nil || len(viewer.Sees) != 0 || !viewer.Restricted {
+		t.Fatalf("resolve the restricted reader with no projects: viewer=%+v error=%v", viewer, err)
+	}
+	parameters.viewer = viewer
+	found, err := f.served.runKeywordSearch(ctx, parameters, searchStatementBound)
+	if err != nil || found.Total != 0 {
+		t.Errorf("resolved reader of no projects: answer=%+v error=%v", found, err)
+	}
 }
 
 // TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead: search, past-time search, the

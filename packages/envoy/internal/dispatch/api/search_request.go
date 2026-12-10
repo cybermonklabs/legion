@@ -56,8 +56,9 @@ import (
 // caller may read now (access.Resolve over the request's credential, which who no longer
 // carries): every statement binds it after who (access.VisibilityArgument), as q's viewer, and
 // every arm holds its rows to the projects it sees before any candidate limit, count or rank
-// (searchReadable). A search at a cut reads it as it stands now too. Its zero value sees no
-// project, so a search whose caller set none finds no item of any project.
+// (searchReadable). A search at a cut reads it as it stands now too. Its zero value is not a
+// resolved viewer, so each search entry point refuses it (requireSearchViewer) rather than silently
+// returning no project results.
 //
 // reading is text read as the words a person wrote and the operators around them
 // (readSearchQuery), taken once by whoever builds the parameters and handed to every reader of

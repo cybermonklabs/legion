@@ -118,6 +118,9 @@ select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.
 func (s *server) relatedOtherProjects(
 	ctx context.Context, vector []float32, project, identity string, viewer model.Viewer,
 ) ([]model.SearchResult, error) {
+	if err := requireSearchViewer(viewer); err != nil {
+		return nil, err
+	}
 	// The cross-project read takes its own related slot within ctx, which ends at the grace.
 	slot := relatedMeaningSlot{slots: s.meaningSearchSlots()}
 	defer slot.release()

@@ -621,6 +621,10 @@ func searchSplitLiteral(t *testing.T, value any, vector string) string {
 			return searchSplitVectorVariable
 		}
 		return store.QuoteLiteral(v)
+	case []byte:
+		// Project visibility is JSON bytes. EXECUTE infers jsonb from the statement's
+		// parameter, so quote the JSON as text rather than as PostgreSQL bytea.
+		return store.QuoteLiteral(string(v))
 	case int:
 		return strconv.Itoa(v)
 	case float64:

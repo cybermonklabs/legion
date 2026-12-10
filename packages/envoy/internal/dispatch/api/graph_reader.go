@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -8,6 +9,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+var errSearchWithoutViewer = errors.New("search: caller's viewer was not resolved")
+
+// requireSearchViewer rejects the zero or inconsistent viewer before a search reads the database.
+// Resolve sets Open to the inverse of Restricted, even for a reader who sees no projects, and the
+// server's own viewer has the same invariant. The zero value has neither flag and is not a viewer
+// resolved from a caller; accepting it silently turns every project result into an empty answer.
+func requireSearchViewer(viewer model.Viewer) error {
+	if viewer.Open == viewer.Restricted {
+		return errSearchWithoutViewer
+	}
+	return nil
+}
 
 // actingReader is the credential a read of the graph answers for: the person at the browser,
 // the session a broker-issued token proved, or the person a personal token belongs to, as the
