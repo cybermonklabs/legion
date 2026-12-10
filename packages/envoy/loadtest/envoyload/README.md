@@ -860,9 +860,14 @@ An absent load section `replay`, `evaluator` or `audit` is written as explicit `
 Each child generation keeps its last successful resource sample if it ends during a `/proc` read; a process that later reuses its PID is not charged to that generation.
 A read or parse error from a live child still fails the step.
 During a harness-planted NATS outage, the node keeps reading container memory without inventing a live process or CPU sample.
-The server keeps its last real CPU measurement until restart; subsequent samples add the last observed CPU ticks of retired generations to the current generation's ticks, identified by PID and process start time.
+The resource summary keeps its last real CPU measurement until restart.
+After restart, it adds each retired generation's last observed CPU ticks to the current generation's ticks.
+PID and process start time identify each generation.
 A decrease in the same live generation, an unexpected death, or a live process or cgroup read failure still fails the run.
 If the step's sampler fails, the failure record puts the labeled sampler cause before the schedule's cancellation error.
+Consumer reads wait for authorization reloads to finish because NATS temporarily removes the account's JetStream API import.
+For a native node, the harness observes completion through `/varz`'s `config_load_time`, not the acknowledgement of SIGHUP.
+The read-start time includes that wait, and failed reads still fail the step without retries.
 
 ### Event parts
 

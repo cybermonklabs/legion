@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"os/exec"
@@ -28,6 +29,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
@@ -668,6 +670,7 @@ type workloadTestRun struct {
 	rig       *workloadTestRig
 	effective *EffectiveRun
 	options   WorkloadRuntimeOptions
+	server    *natsserver.Server
 	// meta, where set, is the record's run in place of testRecorder's.
 	meta *RunMeta
 }
@@ -738,6 +741,7 @@ func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEve
 			if err != nil {
 				return err
 			}
+			r.server = server
 			go server.Start()
 			t.Cleanup(server.Shutdown)
 			if !server.ReadyForConnections(5 * time.Second) {
@@ -1487,6 +1491,172 @@ func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 	// The test schedule lasts one second; the settle and the step's reads come after its end.
 	if window := phase.EndedAt.Sub(phase.StartedAt); window < time.Second || window > 1500*time.Millisecond {
 		t.Errorf("the window lasts %v, want the schedule's 1s", window)
+	}
+}
+
+// NATS removes the account's implicit JetStream API import while reloading static authorization.
+// Hold the real reload at the revoked connection's synchronous close log, before the import is restored:
+// envoy-node's signal acknowledgement must not let applyAuth return or the sampler request then.
+func TestAnAuthorizationReloadWaitsForNATSCompletionBeforeSampling(t *testing.T) {
+	t.Parallel()
+	for _, failMonitor := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed_monitor=%t", failMonitor), func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			var serving sync.WaitGroup
+			defer serving.Wait()
+			defer cancel()
+			run := newWorkloadTestRun(ctx, t, nil)
+			w := &loadWorkload{
+				oc: &ObserverContext{Run: run.effective, WorkDir: t.TempDir(),
+					Recorder: startedRecorder(t, run.store, "load-auth-reload", "pod-1", time.Now().UTC(), ExecutorLoad)},
+				opts: run.options, secret: authTestPassword, tracker: NewOfferedTracker(),
+			}
+			_, err := w.prepareCluster(ctx)
+			if w.conn != nil {
+				t.Cleanup(w.conn.Close)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			const user = "session-load-session-00000000"
+			revoked, err := nats.Connect(run.server.ClientURL(), nats.UserInfo(user, w.secret), nats.NoReconnect())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(revoked.Close)
+			clientID, err := revoked.GetClientID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			gate := &workloadReloadLog{ctx: ctx, clientMarker: fmt.Sprintf(" - cid:%d - ", clientID),
+				entered: make(chan struct{}), release: make(chan struct{})}
+			run.server.SetLoggerV2(gate, true, false, false)
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(gate.release) }) }
+			defer release()
+			reloaded := make(chan error, 1)
+			node := &workloadTestNode{dir: t.TempDir(), answer: func(command string) nodeAnswer {
+				if command != "reload" {
+					return nodeAnswer{Command: command, Error: "unexpected node command"}
+				}
+				serving.Go(func() { reloaded <- run.server.Reload() })
+				select {
+				case <-gate.entered:
+					// The signal is acknowledged while NATS is still inside its reload.
+					return nodeAnswer{Command: command}
+				case <-ctx.Done():
+					return nodeAnswer{Command: command, Error: ctx.Err().Error()}
+				}
+			}}
+			w.opts.Servers[0].ControlDir = node.dir
+			w.opts.ReloadAuth, w.opts.HTTP = nil, http.DefaultClient
+			serving.Go(func() { node.serve(ctx, nil) })
+			applyCtx, stopApply := context.WithCancel(ctx)
+			defer stopApply()
+			observed := make(chan struct{})
+			var observeOnce sync.Once
+			duringReload := func() bool {
+				select {
+				case <-gate.entered:
+					return true
+				default:
+					return false
+				}
+			}
+			applyCtx = httptrace.WithClientTrace(applyCtx, &httptrace.ClientTrace{
+				GotConn: func(httptrace.GotConnInfo) {
+					if failMonitor && duringReload() {
+						stopApply()
+					}
+				},
+				GotFirstResponseByte: func() {
+					if duringReload() {
+						observeOnce.Do(func() { close(observed) })
+					}
+				},
+			})
+			next, err := RevokeUser(w.auth, user)
+			if err != nil {
+				t.Fatal(err)
+			}
+			applied := make(chan error, 1)
+			serving.Go(func() { applied <- w.applyAuth(applyCtx, next) })
+			testwait.Receive(t, "NATS to reach the authorization reload's missing-import boundary", gate.entered)
+			if _, err := w.conn.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+bus.Stream, nil); !errors.Is(err, nats.ErrNoResponders) {
+				t.Fatalf("the held reload's JetStream API answered %v, want no responders", err)
+			}
+			if failMonitor {
+				err := testwait.Receive(t, "the reload's monitor read to fail", applied)
+				var readErr *url.Error
+				if !errors.Is(err, context.Canceled) || !errors.As(err, &readErr) {
+					t.Fatalf("applyAuth returned %v, want the canceled HTTP monitor read", err)
+				}
+				return
+			}
+			select {
+			case err := <-applied:
+				t.Fatalf("applyAuth returned before NATS completed its reload: %v", err)
+			case <-observed:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			type sampleResult struct {
+				start time.Time
+				err   error
+			}
+			sampling := make(chan struct{})
+			sampled := make(chan sampleResult, 1)
+			previous := time.Now()
+			serving.Go(func() {
+				close(sampling)
+				start, err := w.sampleConsumers(ctx, previous)
+				sampled <- sampleResult{start, err}
+			})
+			testwait.Receive(t, "the consumer sample to start during the held reload", sampling)
+			release()
+			if err := testwait.Receive(t, "NATS to complete its reload", reloaded); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "applyAuth to observe the completed reload", applied); err != nil {
+				t.Fatal(err)
+			}
+			sample := testwait.Receive(t, "the consumer sample after the completed reload", sampled)
+			loadedAt, err := w.serverConfigLoadTime(ctx, w.opts.Servers[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sample.err != nil || sample.start.Before(loadedAt) || w.consumerReads.Reads != 1 || w.consumerReads.Missed != 0 {
+				t.Fatalf("sample start=%v error=%v reads=%+v; want one successful read after reload completion %v",
+					sample.start, sample.err, w.consumerReads, loadedAt)
+			}
+			if w.consumerReads.MaxGapS == nil || *w.consumerReads.MaxGapS < loadedAt.Sub(previous).Seconds() {
+				t.Fatalf("consumer-read gap=%v omits the wait for reload completion %v after %v",
+					w.consumerReads.MaxGapS, loadedAt, previous)
+			}
+		})
+	}
+}
+
+// workloadReloadLog holds a real static-authorization reload after its service imports have been
+// removed but before reloadAuthorization restores JetStream. Only the one revoked user is held.
+type workloadReloadLog struct {
+	authServerLog
+	ctx              context.Context
+	clientMarker     string
+	entered, release chan struct{}
+	once             sync.Once
+}
+
+func (l *workloadReloadLog) Debugf(format string, args ...any) {
+	l.authServerLog.Debugf(format, args...)
+	line := fmt.Sprintf(format, args...)
+	if strings.Contains(line, l.clientMarker) && strings.HasSuffix(line, " - Client connection closed: Client Closed") {
+		l.once.Do(func() { close(l.entered) })
+		select {
+		case <-l.release:
+		case <-l.ctx.Done():
+		}
 	}
 }
 

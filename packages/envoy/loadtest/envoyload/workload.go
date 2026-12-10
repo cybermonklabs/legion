@@ -55,6 +55,7 @@ type WorkloadServer struct {
 // WorkloadRuntimeOptions replaces process and network boundaries, not the load
 // executor or its recorder. Options belong to a context, so parallel attempts do
 // not change one another's factories. Nil hooks use the external Job runtime.
+// ReloadAuth must wait for every server to finish reloading, not only acknowledge its signal.
 type WorkloadRuntimeOptions struct {
 	Servers        []WorkloadServer
 	Fetch          DigestFetcher
@@ -156,6 +157,9 @@ type loadWorkload struct {
 	// signals call from two goroutines, and guards children and resources, which it reads, against
 	// startProgram's writes on the schedule's goroutine.
 	sampleMu sync.Mutex
+	// authReloadMu keeps consumer API reads outside authorization reloads, which temporarily
+	// remove the account's JetStream API service import.
+	authReloadMu sync.Mutex
 }
 
 type workloadAnswer struct {
@@ -581,9 +585,11 @@ func (w *loadWorkload) natsURLs(user string) string {
 	return strings.Join(urls, ",")
 }
 
-// applyAuth makes next the cluster's authorization: it writes next's files and reloads every
-// server, which keeps each connection and applies next's grants to it.
+// applyAuth makes next the cluster's authorization: it writes next's files and waits for every
+// server to finish reloading before another consumer sample can use its JetStream API import.
 func (w *loadWorkload) applyAuth(ctx context.Context, next AuthClusterSpec) error {
+	w.authReloadMu.Lock()
+	defer w.authReloadMu.Unlock()
 	if err := WriteAuthDir(filepath.Join(w.oc.WorkDir, "nats", "auth"), next); err != nil {
 		return err
 	}
@@ -592,11 +598,48 @@ func (w *loadWorkload) applyAuth(ctx context.Context, next AuthClusterSpec) erro
 		return w.opts.ReloadAuth(ctx, next)
 	}
 	for _, server := range w.opts.Servers {
+		before, err := w.serverConfigLoadTime(ctx, server)
+		if err != nil {
+			return err
+		}
 		if _, err := w.node(ctx, server.Name, "reload"); err != nil {
 			return err
 		}
+		// envoy-node acknowledges SIGHUP, not completion. NATS advances config_load_time only
+		// after restoring the account's implicit JetStream API import.
+		for {
+			after, err := w.serverConfigLoadTime(ctx, server)
+			if err != nil {
+				return err
+			}
+			if after.After(before) {
+				break
+			}
+			if err := workloadSleep(ctx, 20*time.Millisecond); err != nil {
+				return fmt.Errorf("load cluster: wait for %s authorization reload: %w", server.Name, err)
+			}
+		}
 	}
 	return nil
+}
+
+// serverConfigLoadTime reads the completion time of server's last configuration load from NATS,
+// not from the step's replaceable measurement reads.
+func (w *loadWorkload) serverConfigLoadTime(ctx context.Context, server WorkloadServer) (time.Time, error) {
+	raw, err := w.monitorRead(ctx, server, "/varz")
+	if err != nil {
+		return time.Time{}, fmt.Errorf("load cluster: read %s configuration load time: %w", server.Name, err)
+	}
+	var config struct {
+		LoadedAt time.Time `json:"config_load_time"`
+	}
+	if err := json.Unmarshal(raw, &config); err != nil {
+		return time.Time{}, fmt.Errorf("load cluster: read %s configuration load time: %w", server.Name, err)
+	}
+	if config.LoadedAt.IsZero() {
+		return time.Time{}, fmt.Errorf("load cluster: %s has no configuration load time", server.Name)
+	}
+	return config.LoadedAt, nil
 }
 
 func (w *loadWorkload) startBroker() (*http.Server, net.Listener, error) {
@@ -1191,6 +1234,7 @@ func (w *loadWorkload) processSnapshot() []R3Process {
 // for a read off that cadence: the time between the two starts can raise consumer_reads'
 // max_gap_s. It answers the start of its own read.
 func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) (time.Time, error) {
+	w.authReloadMu.Lock()
 	start := time.Now()
 	if !previous.IsZero() {
 		if gap := start.Sub(previous).Seconds(); w.consumerReads.MaxGapS == nil || gap > *w.consumerReads.MaxGapS {
@@ -1206,6 +1250,7 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 		}
 		err = lister.Err()
 	}
+	w.authReloadMu.Unlock()
 	at := time.Now().UTC()
 	w.consumerReads.Reads++
 	if err != nil {
