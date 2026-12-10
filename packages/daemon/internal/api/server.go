@@ -352,6 +352,16 @@ type Options struct {
 	// file gives none: the bound in force while no value set while the daemon runs stands, which
 	// the P0 bound routes answer beside the bound they leave in force (p0_bound.go).
 	P0BoundConfigured *int
+	// PodReleases is the store's record of a person's confirmation that the workspace of an issue
+	// pod no path can read may go (store.Store), which the two confirmation routes record through,
+	// in a transaction on Pool that also reads the issue's records (pod_release.go). Nil, or no
+	// Pool, answers both routes 503 POD_RELEASE_UNAVAILABLE.
+	PodReleases PodReleaseConfirmer
+	// IssuePods is the runtime's read of which pod an issue's Sandbox holds now
+	// (runtime.IssuePodReader), which the confirmation routes hold the requested pod to before
+	// anything is recorded: a confirmation is for the issue's pod as it stands. Nil is a runtime that
+	// runs no issue pods, which refuses every confirmation POD_UID_MISMATCH.
+	IssuePods runtime.IssuePodReader
 }
 
 // TreeLifecycles is the store's durable tree barrier (store.Store) as the operator routes use it:
@@ -487,6 +497,9 @@ type server struct {
 	pause PauseService
 	// p0BoundConfigured is Options.P0BoundConfigured.
 	p0BoundConfigured *int
+	// podReleases and issuePods are Options.PodReleases and Options.IssuePods.
+	podReleases PodReleaseConfirmer
+	issuePods   runtime.IssuePodReader
 	// readiness is Options.Ready: the daemon's readiness latch, which /readyz answers from. nil is
 	// a server that is ready, since a caller that sets no latch is serving already.
 	readiness func() bool
@@ -584,6 +597,8 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		issueLocks:          cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:               opts.Pause,
 		p0BoundConfigured:   opts.P0BoundConfigured,
+		podReleases:         opts.PodReleases,
+		issuePods:           opts.IssuePods,
 		readiness:           opts.Ready,
 		log:                 opts.Log,
 		stopping:            opts.Stopping,
@@ -708,6 +723,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/project/resume", s.projectResume},
 		{"POST /legion/v1/project/p0-bound", s.projectP0Bound},
 		{"POST /legion/v1/project/p0-bound/clear", s.projectP0BoundClear},
+		{"POST /legion/v1/issues/pod-release-confirmation", s.issuePodReleaseConfirmation},
+		{"GET /legion/v1/issues/pod-release-records", s.podReleaseRecords},
 
 		{"POST /legion/v1/operator/claims", s.operator(s.spawn)},
 		{"GET /legion/v1/operator/claims", s.operator(s.list)},
@@ -726,6 +743,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/project/resume", s.operator(s.operatorProjectResume)},
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
+		{"POST /legion/v1/operator/issues/pod-release-confirmation", s.operator(s.operatorIssuePodReleaseConfirmation)},
+		{"GET /legion/v1/operator/issues/pod-release-records", s.operator(s.podReleaseRecords)},
 
 		// The catch-all answers every unrouted request, including a known path asked for with the
 		// wrong method: "no route" is the whole story the plugin, the operator's CLI, or a proof

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Issue rows keep their text container when the server's formatted reading arrives later.
+  Large content updates continue to draw in small batches.
+time: 2026-12-09T07:10:00Z
+custom:
+    Issue: pr8366

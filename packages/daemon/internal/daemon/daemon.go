@@ -4093,6 +4093,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
 	}
+	// The runtime's read of which pod an issue's Sandbox holds now, which the confirmation of an
+	// issue pod's release holds the requested pod to (api.Options.IssuePods). A runtime that runs no
+	// issue pods leaves it the nil interface, and the API refuses every such confirmation.
+	var issuePods runtime.IssuePodReader
+	if reader, ok := s.runtime.(runtime.IssuePodReader); ok {
+		issuePods = reader
+	}
 	// The readiness latch the API's /readyz answers from. It is built here, unset: by the time
 	// this runs the runtime is built and the launcher acceptor installed, and what is left of the
 	// boot is the server goroutine below.
@@ -4158,6 +4165,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		IssueLocks:              issueLocks,
 		Pause:                   pauses,
 		P0BoundConfigured:       cfg.AdmissionP0Bound,
+		PodReleases:             st,
+		IssuePods:               issuePods,
 	})
 
 	group, serving := errgroup.WithContext(ctx)
@@ -4946,6 +4955,20 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			state.Issues[key] = view
 		}
 	}
+	// The records of each issue's pods that no path could read, read from their two tables in the
+	// same snapshot, two statements for the whole project: each observation with the record of its
+	// notices and each person's confirmation, which the idle rule and the update round write and
+	// nothing deletes. They are keyed on the claim token's spelling of the project, as pod_holds is.
+	releases, err := store.WorkspaceReleaseRecordsOfProjectTx(ctx, tx, s.projectToken)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	for key, records := range releases {
+		if view, shown := state.Issues[key]; shown {
+			view.PodReleaseRecords = new(api.PodReleaseRecordsViewOf(records))
+			state.Issues[key] = view
+		}
+	}
 	var noInstall func(context.Context, supervise.Claim) (bool, error)
 	if s.noPluginInstall != nil {
 		noInstall = func(ctx context.Context, c supervise.Claim) (bool, error) { return s.noPluginInstall(ctx, tx, c) }
@@ -5077,6 +5100,15 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	}
 	if hold, standing := holds[key]; standing {
 		view.PodHold = api.PodHoldViewOf(hold)
+	}
+	// The records of key's pods that no path could read, from their two tables in the same
+	// snapshot, as State reads the project's: an issue with none carries none.
+	releases, err := store.WorkspaceReleaseRecordsTx(ctx, tx, s.projectToken, key)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	if len(releases.Observations) > 0 || len(releases.Confirmations) > 0 {
+		view.PodReleaseRecords = new(api.PodReleaseRecordsViewOf(releases))
 	}
 	state.Issues[key] = view
 	placing, err := s.placingClaims(ctx, tx, caller)
