@@ -118,6 +118,37 @@ grep -F "$m" "$CAPTURE/c-same-decisions/head/daemon.log" | grep -m1 -F '"time":"
 grep -F "$m" "$CAPTURE/c-same-decisions/head/daemon.log" | grep -m1 -F '"time":"2026-12-10T12:25:51.369703925Z"'
 ```
 
+## rank-lines.jsonl
+
+Six `delivery rank: a read (temporary)` lines, which the rig's temporary rank patch (`scripts/e2e/admission-pass-load-rank-reader.patch`, sha256 `d8d4eb6317665ae5609ecdb203fcde7598bcc77ecbb44448fee1edbf78d3876c`) writes, from the measured `c-same-decisions` run of the Job `admission-pass-load-nv9p6` (run `infra-8673/same-f92b4e7a/x-1.5s-y-0.158s`, head `f92b4e7a0c3a10c67e81bf7379590ee4108eba4c` on `7f4344079fbe63ed629b87dde13298bd10efb511`, base `b989e76d937d51eca866286031f578c1ac000505`).
+The first three are from the head arm's `c-same-decisions/head/daemon.log` (object `c-same-decisions-head.tgz`): an answered read admission did not take (ask 5, failures 1, backoff 826 ms), its taken retry (ask 8), and a taken read (ask 14).
+The last three are from the base arm's `c-same-decisions/base/daemon.log` (object `c-same-decisions-base.tgz`): an answered read admission did not take (ask 5, failures 1, backoff 790 ms), an unread read interrupted on stop (ask 32, failures 1, backoff 885 ms), and a taken read after the restart (ask 4).
+No line was synthesized.
+
+```sh
+m='"msg":"delivery rank: a read (temporary)"'
+grep -F "$m" "$CAPTURE/c-same-decisions/head/daemon.log" | grep -m1 -F '"time":"2026-12-10T17:46:26.272658496Z"'
+grep -F "$m" "$CAPTURE/c-same-decisions/head/daemon.log" | grep -m1 -F '"time":"2026-12-10T17:46:31.265586731Z"'
+grep -F "$m" "$CAPTURE/c-same-decisions/head/daemon.log" | grep -m1 -F '"time":"2026-12-10T17:47:12.742339981Z"'
+grep -F "$m" "$CAPTURE/c-same-decisions/base/daemon.log" | grep -m1 -F '"time":"2026-12-10T17:32:44.482139884Z"'
+grep -F "$m" "$CAPTURE/c-same-decisions/base/daemon.log" | grep -m1 -F '"time":"2026-12-10T17:35:30.51243681Z"'
+grep -F "$m" "$CAPTURE/c-same-decisions/base/daemon.log" | grep -m1 -F '"time":"2026-12-10T17:36:40.265404213Z"'
+```
+
+## base-stage-lines.jsonl
+
+Three `intake: fact stage timing` lines for applied `intake.DispatchIssue` facts from the base arm's `c-keeps-up` load window in the measured Job `admission-pass-load-zskmb` (head `7f4344079fbe63ed629b87dde13298bd10efb511`, base `b989e76d937d51eca866286031f578c1ac000505`, X = 1.5 s, Y = 0.158 s, object `c-keeps-up-base.tgz`, lines 1, 34 and 68 of its 68 applied Dispatch stage lines).
+The head removes the #7901 stage sample; the rig reads these lines only on the base arm so each `RESULT` names the base's median `handler` at X.
+No line was synthesized.
+
+```sh
+grep -F '"msg":"intake: fact stage timing"' "$CAPTURE/c-keeps-up/base/daemon.log" \
+  | grep -F '"consumer":"legion-go-ACME-dispatch"' \
+  | grep -F '"fact":"intake.DispatchIssue"' \
+  | grep -F '"outcome":"applied"' \
+  | sed -n '1p;34p;68p'
+```
+
 ## pg-stat-statements.csv and pg-stat-statements-base.csv
 
 The head CSV was captured at 2026-12-09T22:14:04Z; the base CSV at 22:09:53Z.

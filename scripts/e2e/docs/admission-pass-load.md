@@ -14,9 +14,9 @@ It runs as a Job on the build farm, never on a shared host: a check's run takes 
 
 ## What it runs
 
-For each arm the script archives the arm's commit (`git archive <commit> | tar -x`), applies the rig's sleeps patch to it (below), and the turn patch to the arms it names, builds its `legion` (`go build ./cmd/legion`) and reads its daemon API contract (`scripts/daemon-contract.sh`).
+For each arm the script archives the arm's commit (`git archive <commit> | tar -x`), applies the rig's sleeps patch to it (below), and the turn and rank patches to the arms each names, builds its `legion` (`go build ./cmd/legion`) and reads its daemon API contract (`scripts/daemon-contract.sh`).
 It builds the driver, the daemon package's `-tags e2e` test binary, and the OMP stand-in (`internal/runtime/tmux/testdata/omp-standin.go`) from the head once, so both arms are seeded and driven by the same code.
-It refuses an arm whose tree the sleeps patch, the turn patch, or the base's instrumentation patch, does not apply to, with a `FAIL` line.
+It refuses an arm whose tree the sleeps patch, the turn patch, the rank patch, or the base's instrumentation patch, does not apply to, with a `FAIL` line.
 A run whose two trees' migrations differ prints `VERDICT not-run` before any build and exits 0, since one seed serves both arms.
 
 Each run of an arm starts its own PostgreSQL 18 with `initdb`, loaded with `shared_preload_libraries=pg_stat_statements`, and its own `nats-server -js` at `scripts/e2e/lib/live-daemon-proof.sh`'s pin.
@@ -74,7 +74,7 @@ The rig models what production's reads cost at INFRA's size, by caller, not what
 - The daemon's pool holds 32 connections on both arms, as INFRA's deployment builds its DSN with `pool_max_conns=32`, where pgxpool's default is the machine's CPU count.
 
 The sleeps and the delay are a departure from the Verification document, which names none of them; it changes no check's pass rule.
-Each arm's `ARM` line names the sleeps patch's sha256 and the turn patch's, or `none`, and every `RESULT` line and report names the model it was read under: the delay, Y, X, the sleeps patch, the arm's turn patch and the base's commit.
+Each arm's `ARM` line names the sleeps patch's sha256 and the turn and rank patches', or `none`, and every `RESULT` line and report names the model it was read under: the delay, Y, X, the sleeps patch, the arm's turn and rank patches, the base's commit and the base arm's median `handler` stage for record-writing Dispatch facts at X (read from the base arm's stage lines in `c-keeps-up`'s load window, `c-coalesce`'s series window, and `c-same-decisions`' steps).
 The calibration that chose X, and the criteria read from intake's stage sample, ran from the measurement commit `e4c19f783a022392e5bebf7b51a6f0cbaec45cd5` with the same rig parts this commit carries (the 3,600 s wake, Y and X), whose daemon still wrote that sample, kept by its id and named in its results.
 Every later run takes the chosen X as `LOAD_PASS_READ_SLEEP`, with Y as `LOAD_LIVE_ISSUES_SLEEP`.
 
@@ -84,6 +84,14 @@ Every later run takes the chosen X as `LOAD_PASS_READ_SLEEP`, with Y as `LOAD_LI
 Each fact that held its pool's fact turn longer than 5 s (50 ms in a smoke, so its short run writes the line too; `LEGION_RIG_TURN_HOLD_LONG`) logs `intake: a fact held the fact turn (temporary)` once it hands the turn on, with the fact's type, its source and event id, how long it held the turn, its wait for the fact lock, each handler's time, named by the handler's Go type, and its settle's time.
 Each report counts those lines and keeps the ten longest, and the judge prints them as `TURNS` lines.
 The arm's `ARM` line and every result name the patch's sha256, or `none` for an arm that ran without it.
+
+## The rank patch
+
+`scripts/e2e/admission-pass-load-rank-reader.patch` is a temporary rig-only patch, never in the default build or the daemon's sources, applied after the turn patch the same way to the arms `LOAD_RANK_PATCH_ARMS` names (`base head` by default; `head` or `none`); it applies cleanly to `b989e76d` and `7f434407`.
+For each ask the rank reader takes (`readDeliveryRank`), once the read's fact applied, it logs `delivery rank: a read (temporary)` with the ask's id and project, when the ask committed (`asked`; admission keeps that time for the line alone), when the reader took it (`took`), the fetch's duration (`fetch_ms`), whether Dispatch answered (`answered`) or why the read is unread (`unread`), whether admission took the answer (`taken`), and the reader's failures after it and the retry backoff it kept (`failures`, `backoff_ms`).
+Each report keeps every such line, and the judge prints them as `RANKS` lines: how many reads each run took and how each ended, and the time from each ask's commit to the apply of the first taken read at or after it, its median, its longest, and the five longest.
+Where a `c-same-decisions` step's dumps differ, the head's result names, at each arm's dump, the last read applied before it and the next read after it: the ask's commit, the take, the apply and the outcome.
+A smoke requires one such line of each arm that ran with the patch.
 
 ## The modes
 
@@ -152,6 +160,8 @@ Its report keeps the refresher's read, lock-wait and lock-held medians where the
 
 - `LOAD_TURN_PATCH` and `LOAD_TURN_PATCH_ARMS`: the turn patch and the arms it applies to (above).
 
+- `LOAD_RANK_PATCH` and `LOAD_RANK_PATCH_ARMS`: the rank patch and the arms it applies to (above).
+
 - `LOAD_ARMS`: the arms a smoke runs, `base head` when unset, or `base` or `head`.
 
 - `LOAD_DELAY_MS`: the round-trip delay, 1 when unset, as every run of the model has it.
@@ -185,17 +195,19 @@ A suspended Job waits for a worker; it is queued, not stuck.
 
 The log is the evidence, never the Job's phase.
 
-- `ARM <arm> commit=<sha> sleep-patch=<sha256> turn-patch=<sha256|none> [patch=<sha256|none>] instrumented=yes|no`: each arm's tree.
+- `ARM <arm> commit=<sha> sleep-patch=<sha256> turn-patch=<sha256|none> rank-patch=<sha256|none> [patch=<sha256|none>] instrumented=yes|no`: each arm's tree.
 
 - `MARK <time> <what>`: each build, each run's PostgreSQL and JetStream, and each run's exit.
 
 - `== <step>` and `ok <step> (<s>s)`: each step of a driver's run, with what it drove or read on the lines between.
 
-- `RESULT <check> <arm> pass|fail|not-run <reason>; model: delay <n>ms, Y <y>s, X <x>s (sleep patch <sha256>), turn patch <sha256|none>, base <commit prefix>`: the check's rule at that arm, and the base commit it was compared with.
+- `RESULT <check> <arm> pass|fail|not-run <reason>; model: delay <n>ms, Y <y>s, X <x>s (sleep patch <sha256>), turn patch <sha256|none>, rank patch <sha256|none>, base <commit prefix> median handler <s>s (<n> facts)`: the check's rule at that arm, the base commit it was compared with, and the base's median `handler` at X.
   For `c-coalesce` and `c-keeps-up` the base arm is the negative control, which must fail; a base that passes makes the check `not-run`, as a base that keeps up at the chosen X does `c-keeps-up`.
-  `c-same-decisions` compares the head's dump after each step with the base's.
+  `c-same-decisions` compares the head's dump after each step with the base's; a step whose dumps differ is followed by the rank reads around each arm's dump (above).
 
 - `TURNS <check> <arm> <n> fact(s) held the turn over <s>s (turn patch <sha256|none>)`, then `TURNS <check> <arm> #<k> <fact> <source>/<event id> at <time> held <s>s (lock <s>s, <handler> <s>s, …, settle <s>s)` for the ten longest: each run's facts that held the fact turn long.
+
+- `RANKS <check> <arm> <n> read(s): <n> taken, <n> answers not taken, <n> unread; ask to its taken read: median <s>s, longest <s>s (rank patch <sha256|none>)`, then `RANKS <check> <arm> #<k> <s>s: ask <id> asked <time>, taken <time>, fetched in <s>s, applied <time>, <outcome>; taken by <the taken read>` for the five longest waits.
 
 - `VERDICT pass|fail|not-run`: every result read together.
   A run that printed no verdict printed a `FAIL` line naming the step it could not take, and exited 1.

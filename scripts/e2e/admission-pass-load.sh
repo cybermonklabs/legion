@@ -48,6 +48,11 @@
 #                      default, applied after the sleeps to the arms LOAD_TURN_PATCH_ARMS names
 #                      (`base head`, the default, `head`, or `none`); its sha256, or none, is
 #                      printed on each ARM line
+#   LOAD_RANK_PATCH    the temporary rig-only patch that logs each ask the rank reader takes,
+#                      scripts/e2e/admission-pass-load-rank-reader.patch of this checkout by
+#                      default, applied after the turn patch to the arms LOAD_RANK_PATCH_ARMS names
+#                      (`base head`, the default, `head`, or `none`); its sha256, or none, is
+#                      printed on each ARM line
 #   LOAD_ARMS          the arms a smoke runs (`base head`, the default, `base` or `head`)
 #   LOAD_SCALE         the seed's share of INFRA's size (1; 0.05 for a smoke)
 #   LOAD_WINDOW        a Go duration replacing each mode's own load window
@@ -88,6 +93,12 @@ turn_arms=${LOAD_TURN_PATCH_ARMS:-base head}
 case "$turn_arms" in
   'base head' | head | none) ;;
   *) echo "LOAD_TURN_PATCH_ARMS is '$turn_arms', want 'base head', head or none" >&2; exit 2 ;;
+esac
+rank_patch=${LOAD_RANK_PATCH:-$here/admission-pass-load-rank-reader.patch}
+rank_arms=${LOAD_RANK_PATCH_ARMS:-base head}
+case "$rank_arms" in
+  'base head' | head | none) ;;
+  *) echo "LOAD_RANK_PATCH_ARMS is '$rank_arms', want 'base head', head or none" >&2; exit 2 ;;
 esac
 if [ "$mode" = smoke ] && [ -z "${LOAD_SCALE:-}" ]; then
   scale=0.05
@@ -175,22 +186,34 @@ fi
 turn_of() {
   if [ "$turn_hash" != none ] && [[ " $turn_arms " == *" $1 "* ]]; then echo "$turn_hash"; else echo none; fi
 }
+rank_hash=none
+if [ "$rank_arms" != none ]; then
+  [ -f "$rank_patch" ] || fail "prerequisites: LOAD_RANK_PATCH names no file: $rank_patch"
+  rank_patch=$(cd "$(dirname "$rank_patch")" && pwd)/$(basename "$rank_patch")
+  rank_hash=$(sha256sum "$rank_patch" | awk '{print $1}')
+fi
+# rank_of is the rank patch's sha256 an arm runs with, none where it runs without one.
+rank_of() {
+  if [ "$rank_hash" != none ] && [[ " $rank_arms " == *" $1 "* ]]; then echo "$rank_hash"; else echo none; fi
+}
 tree_of "$head" "$work/head"
 patch_tree "$sleep_patch" "$work/head" "the read sleeps patch"
 [ "$(turn_of head)" = none ] || patch_tree "$turn_patch" "$work/head" "the turn patch"
-echo "ARM head commit=$head sleep-patch=$sleep_hash turn-patch=$(turn_of head) instrumented=$(instrumented "$work/head")"
+[ "$(rank_of head)" = none ] || patch_tree "$rank_patch" "$work/head" "the rank patch"
+echo "ARM head commit=$head sleep-patch=$sleep_hash turn-patch=$(turn_of head) rank-patch=$(rank_of head) instrumented=$(instrumented "$work/head")"
 if [ -z "$base_reports" ]; then
   base=$(git -C "$source_dir" rev-parse "$LOAD_BASE^{commit}")
   tree_of "$base" "$work/base"
   patch_tree "$sleep_patch" "$work/base" "the read sleeps patch"
   [ "$(turn_of base)" = none ] || patch_tree "$turn_patch" "$work/base" "the turn patch"
+  [ "$(rank_of base)" = none ] || patch_tree "$rank_patch" "$work/base" "the rank patch"
   patch_hash=none
   if [ -n "${LOAD_BASE_PATCH:-}" ]; then
     [ -f "$LOAD_BASE_PATCH" ] || fail "prerequisites: LOAD_BASE_PATCH names no file: $LOAD_BASE_PATCH"
     patch_hash=$(sha256sum "$LOAD_BASE_PATCH" | awk '{print $1}')
     patch_tree "$(cd "$(dirname "$LOAD_BASE_PATCH")" && pwd)/$(basename "$LOAD_BASE_PATCH")" "$work/base" "the instrumentation patch"
   fi
-  echo "ARM base commit=$base sleep-patch=$sleep_hash turn-patch=$(turn_of base) patch=$patch_hash instrumented=$(instrumented "$work/base")"
+  echo "ARM base commit=$base sleep-patch=$sleep_hash turn-patch=$(turn_of base) rank-patch=$(rank_of base) patch=$patch_hash instrumented=$(instrumented "$work/base")"
   # Both arms run on one schema: the seed is written with the head's writers into a database the
   # head's migrations made, and the base daemon migrates it at its boot.
   migrations=packages/daemon/internal/store/migrations
@@ -280,7 +303,8 @@ run_arm() {
       ADMISSION_LOAD_LEGION="$work/bin/legion-$arm" ADMISSION_LOAD_ARM="$arm" ADMISSION_LOAD_STANDIN="$work/bin/omp-standin" \
       ADMISSION_LOAD_CONTRACT="$(cat "$work/bin/contract-$arm")" ADMISSION_LOAD_OUT="$dir" ADMISSION_LOAD_DELAY_MS="$delay" \
       ADMISSION_LOAD_LIVE_ISSUES_SLEEP="$live_issues_y" ADMISSION_LOAD_PASS_READ_SLEEP="$pass_read_x" ADMISSION_LOAD_SLEEP_PATCH="$sleep_hash" \
-      ADMISSION_LOAD_TURN_PATCH="$(turn_of "$arm")" ADMISSION_LOAD_TURN_HOLD_LONG="$turn_long" ADMISSION_LOAD_COMMIT="$commit" \
+      ADMISSION_LOAD_TURN_PATCH="$(turn_of "$arm")" ADMISSION_LOAD_TURN_HOLD_LONG="$turn_long" ADMISSION_LOAD_RANK_PATCH="$(rank_of "$arm")" \
+      ADMISSION_LOAD_COMMIT="$commit" \
       ADMISSION_LOAD_SCALE="$scale" ADMISSION_LOAD_WINDOW="${LOAD_WINDOW:-}" ADMISSION_LOAD_NATS_PID="$nats_pid" TMPDIR="$work/tmp-$arm" \
       bash -c 'mkdir -p "$TMPDIR" && exec "$0" -test.count=1 -test.timeout=3h -test.v -test.run "^$1\$"' "$work/bin/driver.test" "$test_name") \
     2>&1 | tee "$dir/proof.log" || status=$?
@@ -303,7 +327,7 @@ run_arm() {
 judge() {
   (cd "$work/head/packages/daemon/internal/daemon" &&
     ADMISSION_LOAD_REPORTS="$1" ADMISSION_LOAD_CHECKS="${checks[*]}" "$work/bin/driver.test" -test.count=1 -test.run '^TestAdmissionPassLoadJudge$') |
-    grep -E '^(RESULT|VERDICT|TURNS|FAIL|---)' | tee -a "$out/judge.log" || true
+    grep -E '^(RESULT|VERDICT|TURNS|RANKS|FAIL|---)' | tee -a "$out/judge.log" || true
 }
 
 test_of() {

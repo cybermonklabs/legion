@@ -66,9 +66,9 @@ const loadSettle = 30 * time.Second
 
 // loadRun is what every mode's report starts with: the arm, its binary, the rig's model of
 // production's pass (the round-trip delay, Y inside each live records read, X inside each pass's
-// read, and the sha256 of the patch that adds both and of the turn patch the arm ran with, none
-// for none), the seed, the boots, launches, rank fallbacks and controller ticks of the run, with
-// the rates its publishers reached over its load window.
+// read, and the sha256 of the patch that adds both and of the turn and rank patches the arm ran
+// with, none for none), the seed, the boots, launches, rank fallbacks and controller ticks of the
+// run, with the rates its publishers reached over its load window.
 type loadRun struct {
 	Arm             string            `json:"arm"`
 	Legion          string            `json:"legion"`
@@ -78,6 +78,7 @@ type loadRun struct {
 	PassReadSleep   float64           `json:"passReadSleepSeconds"`
 	SleepPatch      string            `json:"sleepPatch"`
 	TurnPatch       string            `json:"turnPatch"`
+	RankPatch       string            `json:"rankPatch"`
 	Scale           float64           `json:"scale"`
 	Shape           map[string]int    `json:"shape"`
 	Boots           int               `json:"boots"`
@@ -89,6 +90,11 @@ type loadRun struct {
 	SchemaVersion   []int64           `json:"schemaVersions"`
 	LiveReads       loadStatementSum  `json:"liveReads"`
 	RefreshLines    int               `json:"refreshLines"`
+	// StageFacts and MedianHandler are the applied Dispatch issue stage lines of the check's load
+	// window (the base arm's #7901 stage sample; 0 on the head, which removed it) and their median
+	// handler stage in seconds.
+	StageFacts    int     `json:"stageFacts"`
+	MedianHandler float64 `json:"medianHandlerSeconds"`
 	// BootFree is the free slots the state route showed at the first boot's settle, which the
 	// seed's free must equal (freeAtBoot).
 	BootFree int `json:"bootFree"`
@@ -99,6 +105,8 @@ type loadRun struct {
 	TurnHoldLong     float64        `json:"turnHoldLongSeconds"`
 	TurnHolds        int            `json:"turnHolds"`
 	LongestTurnHolds []loadTurnHold `json:"longestTurnHolds"`
+	// RankReads is every line of the rank patch: each ask the rank reader took, in the log's order.
+	RankReads []loadRankRead `json:"rankReads"`
 }
 
 // loadTick is one controller tick the daemon applied: its processed event
@@ -123,7 +131,7 @@ func newRun(t *testing.T, shape func(scale float64) loadShape) (*loadRig, *loadR
 	r := startLoadRig(t, in, s)
 	run := &loadRun{Arm: in.arm, Legion: in.legion, Commit: in.commit, DelayMs: in.delay.Milliseconds(),
 		LiveIssuesSleep: in.liveIssuesSleep.Seconds(), PassReadSleep: in.passReadSleep.Seconds(), SleepPatch: in.sleepPatch, TurnPatch: in.turnPatch,
-		Scale: in.scale, Started: time.Now(),
+		RankPatch: in.rankPatch, Scale: in.scale, Started: time.Now(),
 		Shape: map[string]int{"live": s.live, "line": s.line, "holders": s.holders, "p0Holders": s.p0Holders, "cap": s.cap, "free": s.free,
 			"completions": s.completions, "reviewers": s.reviewers}}
 	r.resetStatements()
@@ -262,10 +270,15 @@ func (r *loadRig) finish(run *loadRun) {
 	log := r.readLog()
 	run.Ended, run.Boots, run.Launched, run.RankFallbacks = time.Now(), r.boots, r.launched(), log.RankFallbacks
 	run.RefreshLines = len(log.Refreshes)
+	if run.StageFacts == 0 {
+		handlers := dispatchStageHandlers(log.Stages, loadConsumers[0], loadDispatchFact, time.Time{}, time.Time{})
+		run.StageFacts, run.MedianHandler = len(handlers), medianDuration(handlers)
+	}
 	calls, total := r.liveIssueCalls()
 	run.LiveReads = loadStatementSum{Calls: calls, TotalMs: float64(total) / float64(time.Millisecond)}
 	run.Ticks = r.ticks()
 	run.TurnHoldLong, run.TurnHolds, run.LongestTurnHolds = r.in.turnHoldLong.Seconds(), len(log.TurnHolds), longestTurnHolds(log.TurnHolds, 10)
+	run.RankReads = log.RankReads
 	rows, err := r.pool.Query(r.t.Context(), "select version::bigint from schema_version order by version")
 	if err != nil {
 		r.t.Fatalf("read schema_version: %v", err)
@@ -721,7 +734,11 @@ func TestAdmissionPassLoadCoalesce(t *testing.T) {
 		run.Rates = r.rates(window)[:1]
 		time.Sleep(loadSettle)
 	})
-	report.Passes = r.readLog().Passes
+	log := r.readLog()
+	report.Passes = log.Passes
+	if handlers := dispatchStageHandlers(log.Stages, loadConsumers[0], loadDispatchFact, report.SeriesStart, report.SeriesEnd); len(handlers) > 0 {
+		run.StageFacts, run.MedianHandler = len(handlers), medianDuration(handlers)
+	}
 	r.finish(run)
 	report.loadRun = *run
 	r.writeReport("c-coalesce", report)
@@ -739,12 +756,14 @@ type loadDump struct {
 	Notices   []string        `json:"notices"`
 }
 
-// loadStepReport is one step of c-same-decisions.
+// loadStepReport is one step of c-same-decisions: its name, when it began, when its dump began
+// to be read, the dump, and what the step drove.
 type loadStepReport struct {
-	Name  string    `json:"name"`
-	Began time.Time `json:"began"`
-	Dump  loadDump  `json:"dump"`
-	Note  string    `json:"note,omitempty"`
+	Name   string    `json:"name"`
+	Began  time.Time `json:"began"`
+	Dumped time.Time `json:"dumped"`
+	Dump   loadDump  `json:"dump"`
+	Note   string    `json:"note,omitempty"`
 }
 
 // loadSameDecisionsReport is what c-same-decisions read of one arm.
@@ -770,9 +789,10 @@ type loadRestartReading struct {
 }
 
 // TestAdmissionPassLoadSameDecisions drives c-same-decisions' steps one at a time, each settled
-// for 15 s and dumped: roots up to and above the cap, a P0 root at the bound, a catch-up hold and
-// its release, a slot released, a queued root moved under a live tree and back 200 ms later, the
-// planted failure of a pass, and a stop while a pass is owed, booted again with nothing published.
+// for loadSettle and dumped: roots up to and above the cap, a P0 root at the bound, a catch-up
+// hold and its release, a slot released, a queued root moved under a live tree and back 200 ms
+// later, the planted failure of a pass, and a stop while a pass is owed, booted again with nothing
+// published.
 func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 	// Not parallel: it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 2) })
@@ -783,7 +803,8 @@ func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 			sent := r.notices.acceptedCount()
 			note := drive()
 			time.Sleep(loadSettle)
-			report.Steps = append(report.Steps, loadStepReport{Name: name, Began: began, Dump: r.dump(sent), Note: note})
+			dumped := time.Now()
+			report.Steps = append(report.Steps, loadStepReport{Name: name, Began: began, Dumped: dumped, Dump: r.dump(sent), Note: note})
 		})
 	}
 	root := func(p0 bool) string {
@@ -1074,16 +1095,21 @@ func TestAdmissionPassLoadKeepsUp(t *testing.T) {
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 0) })
 	mix := loadMixOf(t)
 	report := loadKeepsUpReport{}
+	var loadEnded time.Time
 	r.step("load", func() {
 		window := cmp.Or(r.in.window, 30*time.Minute)
 		report.Window = window.Seconds()
 		r.resetRates()
 		report.LoadStarted = time.Now()
 		report.Completions = r.load(window, mix, r.completionRoots(), time.Minute, func() { report.Readings = append(report.Readings, r.readConsumers()) })
+		loadEnded = time.Now()
 		report.Readings = append(report.Readings, r.readConsumers())
 		run.Rates = r.rates(window)
 	})
 	log := r.readLog()
+	if handlers := dispatchStageHandlers(log.Stages, loadConsumers[0], loadDispatchFact, report.LoadStarted, loadEnded); len(handlers) > 0 {
+		run.StageFacts, run.MedianHandler = len(handlers), medianDuration(handlers)
+	}
 	report.Refreshes = len(log.Refreshes)
 	report.RefreshMedians = map[string]float64{
 		"lock_wait": medianOf(log.Refreshes, func(f loadRefresh) time.Duration { return f.LockWait }),
@@ -1159,6 +1185,11 @@ func TestAdmissionPassLoadJudge(t *testing.T) {
 	results = append(results, judgeCoalesce(t, dir)...)
 	results = append(results, judgeSameDecisions(t, dir)...)
 	results = append(results, judgeKeepsUp(t, dir)...)
+	keepsUpBase, haveKeepsUpBase := readReport[loadRun](t, dir, "base", "c-keeps-up")
+	var keepsUpRef *loadRun
+	if haveKeepsUpBase && keepsUpBase.StageFacts > 0 {
+		keepsUpRef = &keepsUpBase
+	}
 	for _, check := range strings.Fields(os.Getenv("ADMISSION_LOAD_CHECKS")) {
 		base, haveBase := readReport[loadRun](t, dir, "base", check)
 		head, haveHead := readReport[loadRun](t, dir, "head", check)
@@ -1196,9 +1227,9 @@ func TestAdmissionPassLoadJudge(t *testing.T) {
 			switch {
 			case results[n].check != check:
 			case results[n].arm == "base" && haveBase:
-				results[n].reason += "; " + modelOf(base, baseRun)
+				results[n].reason += "; " + modelOf(base, baseRun, keepsUpRef)
 			case results[n].arm == "head" && haveHead:
-				results[n].reason += "; " + modelOf(head, baseRun)
+				results[n].reason += "; " + modelOf(head, baseRun, keepsUpRef)
 			}
 		}
 	}
@@ -1220,6 +1251,7 @@ func TestAdmissionPassLoadJudge(t *testing.T) {
 		for _, arm := range []string{"base", "head"} {
 			if run, ok := readReport[loadRun](t, dir, arm, check); ok {
 				printTurns(check+" "+arm, run)
+				printRanks(check+" "+arm, run)
 			}
 		}
 	}
@@ -1232,6 +1264,36 @@ func printTurns(what string, run loadRun) {
 	fmt.Printf("TURNS %s %d fact(s) held the turn over %gs (turn patch %s)\n", what, run.TurnHolds, run.TurnHoldLong, run.TurnPatch)
 	for n, hold := range run.LongestTurnHolds {
 		fmt.Printf("TURNS %s #%d %s\n", what, n+1, hold)
+	}
+}
+
+// printRanks prints a RANKS line naming how many asks the rank reader of run took and how each
+// read ended, with the median and longest time from an ask's commit to the apply of the first
+// taken read at or after it (askGaps), and one line for each of the five that waited longest.
+func printRanks(what string, run loadRun) {
+	taken, answered := 0, 0
+	for _, r := range run.RankReads {
+		switch {
+		case r.Taken:
+			taken++
+		case r.Answered:
+			answered++
+		}
+	}
+	gaps := askGaps(run.RankReads)
+	waits := ""
+	if len(gaps) > 0 {
+		sorted := make([]time.Duration, len(gaps))
+		for n, g := range gaps {
+			sorted[n] = g.Gap()
+		}
+		slices.Sort(sorted)
+		waits = fmt.Sprintf("; ask to its taken read: median %.3fs, longest %.3fs", sorted[len(sorted)/2].Seconds(), sorted[len(sorted)-1].Seconds())
+	}
+	fmt.Printf("RANKS %s %d read(s): %d taken, %d answers not taken, %d unread%s (rank patch %s)\n", what, len(run.RankReads), taken, answered,
+		len(run.RankReads)-taken-answered, waits, run.RankPatch)
+	for n, g := range longestAskGaps(gaps, 5) {
+		fmt.Printf("RANKS %s #%d %.3fs: %s; taken by %s\n", what, n+1, g.Gap().Seconds(), g.Read, g.Taken)
 	}
 }
 
@@ -1285,6 +1347,7 @@ func judgeSmoke(t *testing.T, dir string) []loadResult {
 		need(report.Failure.Ended > 0, "a backend ended by the planted failure")
 		need(report.Failure.Applied, "the failed event applied in the end")
 		need(report.TurnPatch == "none" || report.TurnHolds > 0, "a turn holder line")
+		need(report.RankPatch == "none" || len(report.RankReads) > 0, "a rank read line")
 		if arm == "head" {
 			need(report.OwedPasses > 0, "an owed pass")
 			for _, l := range report.Listed {
@@ -1326,14 +1389,23 @@ func sumValues(counts map[string]int) int {
 
 // modelOf names the rig's model of production's pass that run was read under: its round-trip
 // delay, Y inside each live records read, X inside each pass's read and the patch that adds both,
-// the turn patch the run ran with, and the base's commit, from base's report where there is one.
-func modelOf(run loadRun, base *loadRun) string {
+// the turn and rank patches the run ran with, and the base's commit and median handler stage for
+// record-writing Dispatch facts at X, from base's own report where it has stage lines, else from
+// c-keeps-up's base report where present.
+func modelOf(run loadRun, base, keepsUpBase *loadRun) string {
 	compared := "no base report"
 	if base != nil {
-		compared = fmt.Sprintf("base %.12s", base.Commit)
+		switch {
+		case base.StageFacts > 0:
+			compared = fmt.Sprintf("base %.12s median handler %.3fs (%d facts)", base.Commit, base.MedianHandler, base.StageFacts)
+		case keepsUpBase != nil && keepsUpBase.StageFacts > 0:
+			compared = fmt.Sprintf("base %.12s median handler %.3fs (c-keeps-up: %d facts)", base.Commit, keepsUpBase.MedianHandler, keepsUpBase.StageFacts)
+		default:
+			compared = fmt.Sprintf("base %.12s median handler none (0 stage facts)", base.Commit)
+		}
 	}
-	return fmt.Sprintf("model: delay %dms, Y %gs, X %gs (sleep patch %s), turn patch %s, %s", run.DelayMs, run.LiveIssuesSleep, run.PassReadSleep,
-		run.SleepPatch, run.TurnPatch, compared)
+	return fmt.Sprintf("model: delay %dms, Y %gs, X %gs (sleep patch %s), turn patch %s, rank patch %s, %s", run.DelayMs, run.LiveIssuesSleep,
+		run.PassReadSleep, run.SleepPatch, run.TurnPatch, run.RankPatch, compared)
 }
 
 // judgeCoalesce applies c-coalesce's pass rule to the head, and its negative control to the base.
@@ -1495,7 +1567,10 @@ func judgeSameDecisions(t *testing.T, dir string) []loadResult {
 			continue
 		}
 		if diff := dumpDiff(base.Steps[n].Dump, step.Dump); diff != "" {
-			failed = append(failed, step.Name+": "+diff)
+			// The rank reads around each arm's dump: the ask, the read and its outcome.
+			failed = append(failed, fmt.Sprintf("%s: %s; at the head's dump (%s) %s; at the base's dump (%s) %s", step.Name, diff,
+				step.Dumped.UTC().Format(time.RFC3339Nano), rankReadingAt(head.RankReads, step.Dumped),
+				base.Steps[n].Dumped.UTC().Format(time.RFC3339Nano), rankReadingAt(base.RankReads, base.Steps[n].Dumped)))
 		}
 	}
 	switch {
@@ -1565,7 +1640,7 @@ func dumpDiff(base, head loadDump) string {
 		}
 	}
 	if string(base.Admission) != string(head.Admission) {
-		return fmt.Sprintf("admission %s at the base, %s at the head", base.Admission, head.Admission)
+		return admissionDiff(base.Admission, head.Admission)
 	}
 	if !slices.Equal(base.Notices, head.Notices) {
 		return fmt.Sprintf("notices %v at the base, %v at the head", base.Notices, head.Notices)

@@ -96,6 +96,10 @@ const (
 	// duration: 5 s, and 50 ms in a smoke, which the driver hands the daemon as
 	// loadTurnHoldLongDaemonEnv.
 	loadTurnHoldLongEnv = "ADMISSION_LOAD_TURN_HOLD_LONG"
+	// loadRankPatchEnv is the sha256 of the temporary rig-only patch that logs each ask the rank
+	// reader takes, as the script applied it to this arm's tree after the turn patch
+	// (LOAD_RANK_PATCH), or none where this arm runs without it.
+	loadRankPatchEnv = "ADMISSION_LOAD_RANK_PATCH"
 	// loadCommitEnv is the commit the arm's tree was archived from, which every result names.
 	loadCommitEnv = "ADMISSION_LOAD_COMMIT"
 	// loadScaleEnv is the seed's size as a share of INFRA's (1 for 3,600 live issues).
@@ -148,7 +152,7 @@ type loadInputs struct {
 	// liveIssuesSleep is Y and passReadSleep X (loadLiveIssuesSleepEnv, loadPassReadSleepEnv), and
 	// turnHoldLong the turn line's threshold (loadTurnHoldLongEnv).
 	liveIssuesSleep, passReadSleep, turnHoldLong time.Duration
-	sleepPatch, turnPatch, commit                string
+	sleepPatch, turnPatch, rankPatch, commit     string
 	scale                                        float64
 	window                                       time.Duration
 	natsURL                                      string
@@ -169,8 +173,8 @@ func loadInputsOf(t *testing.T) loadInputs {
 		name string
 		into *string
 	}{{loadLegionEnv, &in.legion}, {loadArmEnv, &in.arm}, {loadStandinEnv, &in.standin}, {loadContractEnv, &in.contract},
-		{loadOutEnv, &in.out}, {loadSleepPatchEnv, &in.sleepPatch}, {loadTurnPatchEnv, &in.turnPatch}, {loadCommitEnv, &in.commit},
-		{"LEGION_TEST_PG_DSN", &in.adminDSN}} {
+		{loadOutEnv, &in.out}, {loadSleepPatchEnv, &in.sleepPatch}, {loadTurnPatchEnv, &in.turnPatch}, {loadRankPatchEnv, &in.rankPatch},
+		{loadCommitEnv, &in.commit}, {"LEGION_TEST_PG_DSN", &in.adminDSN}} {
 		if *required.into = os.Getenv(required.name); *required.into == "" {
 			t.Fatalf("%s is required", required.name)
 		}

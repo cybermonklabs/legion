@@ -43,6 +43,9 @@ const (
 	// loadListenerOldMsg is the idle release's refusal for an old listener report (wake.go's
 	// listenerLive).
 	loadListenerOldMsg = "idle release: the Envoy listener's newest report is too old to release a pod on; a released pod would not be woken by a role or agent message"
+	// loadStageMsg is the #7901 stage sample's line on the base arm (main still writes it; the
+	// head removed it and writes none), read so every RESULT names the base's median handler at X.
+	loadStageMsg = "intake: fact stage timing"
 	// loadRefreshMsg is the line of each timed read of the live records, which only a tree with
 	// temporary instrumentation writes (a base through LOAD_BASE_PATCH); a head without it writes
 	// none, and its run reads no refresh.
@@ -50,6 +53,9 @@ const (
 	// loadTurnHolderMsg is the line of each fact that held the fact turn long, which the rig's
 	// temporary turn patch adds (scripts/e2e/admission-pass-load-turn-holder.patch).
 	loadTurnHolderMsg = "intake: a fact held the fact turn (temporary)"
+	// loadRankReadMsg is the line of each ask the rank reader took, which the rig's temporary rank
+	// patch adds (scripts/e2e/admission-pass-load-rank-reader.patch).
+	loadRankReadMsg = "delivery rank: a read (temporary)"
 	// loadConfirmFailedMsg is the workflow runtime's line for a task confirmation whose apply failed
 	// (workflow.go's taskConfirmed), which it drops for the next tick to decide.
 	loadConfirmFailedMsg = "apply the confirmation of a task"
@@ -263,6 +269,58 @@ func (l loadLine) refresh() (loadRefresh, error) {
 	return r, err
 }
 
+// loadStage is one sampled fact line from the base arm's #7901 stage sample (loadStageMsg): its
+// consumer, fact, outcome and stage durations.
+type loadStage struct {
+	At       time.Time
+	Consumer string
+	Fact     string
+	Outcome  string
+	Handler  time.Duration
+	LockWait time.Duration
+	TurnWait time.Duration
+	Total    time.Duration
+}
+
+func (l loadLine) stage() (loadStage, error) {
+	s := loadStage{At: l.Time}
+	err := l.fields(map[string]any{"consumer": &s.Consumer, "fact": &s.Fact, "outcome": &s.Outcome,
+		"handler": &s.Handler, "lock_wait": &s.LockWait, "turn_wait": &s.TurnWait, "total": &s.Total})
+	return s, err
+}
+
+// dispatchStageHandlers is the handler durations of applied Dispatch issue stage lines in stages,
+// within [from, to] where either bound is non-zero.
+func dispatchStageHandlers(stages []loadStage, consumer, fact string, from, to time.Time) []time.Duration {
+	var found []time.Duration
+	for _, s := range stages {
+		if s.Consumer != consumer || s.Fact != fact || s.Outcome != "applied" {
+			continue
+		}
+		if !from.IsZero() && s.At.Before(from) {
+			continue
+		}
+		if !to.IsZero() && s.At.After(to) {
+			continue
+		}
+		found = append(found, s.Handler)
+	}
+	return found
+}
+
+// medianDuration is the median of values in seconds, 0 for none.
+func medianDuration(values []time.Duration) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	sorted := slices.Clone(values)
+	slices.Sort(sorted)
+	if len(sorted)%2 == 1 {
+		return sorted[len(sorted)/2].Seconds()
+	}
+	return (sorted[len(sorted)/2-1].Seconds() + sorted[len(sorted)/2].Seconds()) / 2
+}
+
 // loadTurnHold is one fact that held the fact turn long (loadTurnHolderMsg): the fact's type, its
 // source and event id, how long it held the turn, its wait for the fact lock, each handler's
 // time, named by the handler's Go type, and its settle's time.
@@ -344,6 +402,191 @@ func confirmationsSettled(unconfirmed []string, failures []loadConfirmFailure, b
 		}
 	}
 	return true
+}
+
+// loadRankRead is one ask the rank reader took (loadRankReadMsg), written once the read's fact
+// applied: the ask's id, when the ask committed, when the reader took it, the fetch's duration,
+// whether Dispatch answered or why the read is unread, whether admission took the answer, and the
+// reader's failures and the backoff it kept after it.
+type loadRankRead struct {
+	At       time.Time     `json:"at"`
+	Ask      uint64        `json:"ask"`
+	Asked    time.Time     `json:"asked"`
+	Took     time.Time     `json:"took"`
+	Fetch    time.Duration `json:"fetch"`
+	Answered bool          `json:"answered"`
+	Unread   string        `json:"unread,omitempty"`
+	Taken    bool          `json:"taken"`
+	Failures int           `json:"failures"`
+	Backoff  time.Duration `json:"backoff"`
+}
+
+func (l loadLine) rankRead() (loadRankRead, error) {
+	r := loadRankRead{At: l.Time}
+	var fetchMs, backoffMs int64
+	err := l.fields(map[string]any{"ask": &r.Ask, "asked": &r.Asked, "took": &r.Took, "fetch_ms": &fetchMs, "answered": &r.Answered,
+		"unread": &r.Unread, "taken": &r.Taken, "failures": &r.Failures, "backoff_ms": &backoffMs})
+	r.Fetch, r.Backoff = time.Duration(fetchMs)*time.Millisecond, time.Duration(backoffMs)*time.Millisecond
+	return r, err
+}
+
+// outcome is the read's outcome: the answer admission took, an answer it did not take, or the
+// reason the read is unread, with the reader's failures and backoff where it was not taken.
+func (r loadRankRead) outcome() string {
+	switch {
+	case r.Taken:
+		return "answer taken"
+	case r.Answered:
+		return fmt.Sprintf("answer not taken (failures %d, backoff %.3fs)", r.Failures, r.Backoff.Seconds())
+	}
+	return fmt.Sprintf("unread: %s (failures %d, backoff %.3fs)", r.Unread, r.Failures, r.Backoff.Seconds())
+}
+
+// String names the read: its ask, the ask's commit, the take, the fetch, the apply and the outcome.
+func (r loadRankRead) String() string {
+	return fmt.Sprintf("ask %d asked %s, taken %s, fetched in %.3fs, applied %s, %s", r.Ask, r.Asked.UTC().Format(time.RFC3339Nano),
+		r.Took.UTC().Format(time.RFC3339Nano), r.Fetch.Seconds(), r.At.UTC().Format(time.RFC3339Nano), r.outcome())
+}
+
+// rankReadingAt names the rank reads of reads, in the log's order, around at (a step's dump): the
+// last one applied at or before it, and the next one applied after it, with how long after.
+func rankReadingAt(reads []loadRankRead, at time.Time) string {
+	last, next := "none", "none"
+	for _, r := range reads {
+		if !r.At.After(at) {
+			last = r.String()
+			continue
+		}
+		next = fmt.Sprintf("%s, %.3fs after it", r, r.At.Sub(at).Seconds())
+		break
+	}
+	return fmt.Sprintf("the last read before it: %s; the next read: %s", last, next)
+}
+
+// loadAskGap is one read's ask and the first read at or after it, in the log's order, whose
+// answer admission took: the wait for a rank the ask asked for.
+type loadAskGap struct {
+	Read  loadRankRead `json:"read"`
+	Taken loadRankRead `json:"taken"`
+}
+
+// Gap is the time from the ask's commit to the apply of the taken read.
+func (g loadAskGap) Gap() time.Duration { return g.Taken.At.Sub(g.Read.Asked) }
+
+// askGaps is each read of reads with the first taken read at or after it; a read that no taken
+// read follows has none.
+func askGaps(reads []loadRankRead) []loadAskGap {
+	var gaps []loadAskGap
+	taken := -1
+	for n := len(reads) - 1; n >= 0; n-- {
+		if reads[n].Taken {
+			taken = n
+		}
+		if taken >= 0 {
+			gaps = append(gaps, loadAskGap{Read: reads[n], Taken: reads[taken]})
+		}
+	}
+	slices.Reverse(gaps)
+	return gaps
+}
+
+// longestAskGaps is the n gaps of gaps that waited longest, longest first.
+func longestAskGaps(gaps []loadAskGap, n int) []loadAskGap {
+	sorted := slices.Clone(gaps)
+	slices.SortStableFunc(sorted, func(a, b loadAskGap) int { return cmp.Compare(b.Gap(), a.Gap()) })
+	return sorted[:min(n, len(sorted))]
+}
+
+// admissionDiff names up to three differing paths between two admission dumps on one line, never
+// containing a newline so a RESULT line stays whole through line-based readers. Both inputs are
+// already known to differ (dumpDiff).
+func admissionDiff(base, head json.RawMessage) string {
+	var b, h any
+	if json.Unmarshal(base, &b) != nil || json.Unmarshal(head, &h) != nil {
+		return fmt.Sprintf("admission %s at the base, %s at the head", compactJSON(base), compactJSON(head))
+	}
+	var diffs []string
+	collectJSONDiffs("admission", b, h, &diffs, 3)
+	if len(diffs) == 0 {
+		return fmt.Sprintf("admission %s at the base, %s at the head", compactJSON(base), compactJSON(head))
+	}
+	return strings.Join(diffs, ", ")
+}
+
+func compactJSON(raw json.RawMessage) string {
+	var buf bytes.Buffer
+	if json.Compact(&buf, raw) != nil {
+		return strings.ReplaceAll(string(raw), "\n", " ")
+	}
+	return buf.String()
+}
+
+func compactValue(v any) string {
+	encoded, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprint(v)
+	}
+	return string(encoded)
+}
+
+func collectJSONDiffs(path string, base, head any, out *[]string, limit int) {
+	if len(*out) >= limit {
+		return
+	}
+	bm, bok := base.(map[string]any)
+	hm, hok := head.(map[string]any)
+	if bok && hok {
+		seen := map[string]bool{}
+		var keys []string
+		for k := range bm {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+		for k := range hm {
+			if !seen[k] {
+				keys = append(keys, k)
+			}
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			if len(*out) >= limit {
+				return
+			}
+			bv, hasB := bm[k]
+			hv, hasH := hm[k]
+			switch {
+			case !hasB:
+				*out = append(*out, fmt.Sprintf("%s.%s: absent at the base, %s at the head", path, k, compactValue(hv)))
+			case !hasH:
+				*out = append(*out, fmt.Sprintf("%s.%s: %s at the base, absent at the head", path, k, compactValue(bv)))
+			default:
+				collectJSONDiffs(path+"."+k, bv, hv, out, limit)
+			}
+		}
+		return
+	}
+	bs, bsok := base.([]any)
+	hs, hsok := head.([]any)
+	if bsok && hsok {
+		for n := range max(len(bs), len(hs)) {
+			if len(*out) >= limit {
+				return
+			}
+			switch {
+			case n >= len(bs):
+				*out = append(*out, fmt.Sprintf("%s[%d]: absent at the base, %s at the head", path, n, compactValue(hs[n])))
+			case n >= len(hs):
+				*out = append(*out, fmt.Sprintf("%s[%d]: %s at the base, absent at the head", path, n, compactValue(bs[n])))
+			default:
+				collectJSONDiffs(fmt.Sprintf("%s[%d]", path, n), bs[n], hs[n], out, limit)
+			}
+		}
+		return
+	}
+	cb, ch := compactValue(base), compactValue(head)
+	if cb != ch {
+		*out = append(*out, fmt.Sprintf("%s: %s at the base, %s at the head", path, cb, ch))
+	}
 }
 
 // loadListed is one listed fact the rig drove: its fact, when it was driven, the processed event
@@ -445,8 +688,10 @@ type loadLog struct {
 	Completions   []loadCompletion
 	Behind        []loadBehind
 	ListenerOld   []loadListenerOld
+	Stages        []loadStage
 	Refreshes     []loadRefresh
 	TurnHolds     []loadTurnHold
+	RankReads     []loadRankRead
 	ConfirmFails  []loadConfirmFailure
 	Waits         []loadWaits
 	OpenedRuns    []loadOpenedRuns
@@ -486,6 +731,11 @@ func (g *loadLog) add(line loadLine) error {
 		if o, err = line.listenerOld(); err == nil {
 			g.ListenerOld = append(g.ListenerOld, o)
 		}
+	case loadStageMsg:
+		var s loadStage
+		if s, err = line.stage(); err == nil {
+			g.Stages = append(g.Stages, s)
+		}
 	case loadRefreshMsg:
 		var r loadRefresh
 		if r, err = line.refresh(); err == nil {
@@ -495,6 +745,11 @@ func (g *loadLog) add(line loadLine) error {
 		var h loadTurnHold
 		if h, err = line.turnHold(); err == nil {
 			g.TurnHolds = append(g.TurnHolds, h)
+		}
+	case loadRankReadMsg:
+		var r loadRankRead
+		if r, err = line.rankRead(); err == nil {
+			g.RankReads = append(g.RankReads, r)
 		}
 	case loadConfirmFailedMsg:
 		var f loadConfirmFailure
@@ -699,7 +954,7 @@ func readEveryLine(t *testing.T, name string) loadLog {
 		}
 	}
 	read := len(log.Passes) + len(log.OwedFailures) + len(log.Completions) + len(log.Behind) + len(log.ListenerOld) +
-		len(log.Refreshes) + len(log.TurnHolds) + len(log.ConfirmFails) + len(log.Waits) + len(log.OpenedRuns) + len(log.Repairs)
+		len(log.Stages) + len(log.Refreshes) + len(log.TurnHolds) + len(log.RankReads) + len(log.ConfirmFails) + len(log.Waits) + len(log.OpenedRuns) + len(log.Repairs)
 	if log.Other != 0 || log.RankFallbacks != 0 || read != lines {
 		t.Fatalf("%s: read %d of its %d lines (%d of another kind, %d rank fallbacks)", name, read, lines, log.Other, log.RankFallbacks)
 	}
@@ -724,8 +979,9 @@ func noticeOf(p listenerPublish, project string) string {
 }
 
 // The rig's readers read each line its fixtures hold, every field each check reads, from a
-// production daemon's log, the head arm's log of the rig's smoke, a base daemon's boot, both arms'
-// turn-holder lines of a smoke, a measured head's failed task confirmations, and the state route's
+// production daemon's log, the head arm's log of the rig's smoke, a base daemon's boot and stage
+// sample, both arms' turn-holder lines of a smoke, both arms' rank read lines of a measured
+// c-same-decisions run, a measured head's failed task confirmations, and the state route's
 // consumers, and the event mix the Dispatch publisher draws by.
 func TestTheLoadRigReadsEveryLineItsFixturesHold(t *testing.T) {
 	t.Parallel()
@@ -831,6 +1087,53 @@ func TestTheLoadRigReadsEveryLineItsFixturesHold(t *testing.T) {
 			t.Errorf("the ten longest of five holds = %d, want all five", len(all))
 		}
 	})
+	t.Run("rank-lines.jsonl", func(t *testing.T) {
+		t.Parallel()
+		log := readEveryLine(t, "rank-lines.jsonl")
+		if len(log.RankReads) != 6 {
+			t.Fatalf("rank reads = %+v, want the fixture's six", log.RankReads)
+		}
+		head := log.RankReads[:3]
+		base := log.RankReads[3:]
+		for _, r := range log.RankReads {
+			if r.Ask == 0 || r.At.IsZero() || r.Asked.IsZero() || r.Took.IsZero() || r.Took.Before(r.Asked) || r.At.Before(r.Took) || r.Fetch <= 0 {
+				t.Errorf("rank read = %+v, want an ask id, ordered asked/took/applied times and a positive fetch duration", r)
+			}
+		}
+		if head[0].Taken || !head[0].Answered || head[0].Failures != 1 || head[0].Backoff != 826*time.Millisecond {
+			t.Errorf("head ask 5 = %+v, want answered not taken, failures 1, backoff 826ms", head[0])
+		}
+		if !head[1].Taken || !head[1].Answered || head[1].Failures != 1 || head[1].Backoff != 0 {
+			t.Errorf("head ask 8 = %+v, want taken, failures 1, backoff 0", head[1])
+		}
+		if !head[2].Taken || head[2].Failures != 0 || head[2].Backoff != 0 {
+			t.Errorf("head ask 14 = %+v, want taken, failures 0, backoff 0", head[2])
+		}
+		if base[1].Answered || base[1].Taken || !strings.Contains(base[1].Unread, "terminated signal received") || base[1].Backoff != 885*time.Millisecond {
+			t.Errorf("base ask 32 = %+v, want unread terminated signal, backoff 885ms", base[1])
+		}
+		if got := head[0].outcome(); got != "answer not taken (failures 1, backoff 0.826s)" {
+			t.Errorf("head[0].outcome() = %q", got)
+		}
+		if got := head[2].outcome(); got != "answer taken" {
+			t.Errorf("head[2].outcome() = %q", got)
+		}
+		if got := base[1].outcome(); !strings.HasPrefix(got, "unread: Dispatch did not answer the read:") || !strings.HasSuffix(got, "(failures 1, backoff 0.885s)") {
+			t.Errorf("base[1].outcome() = %q", got)
+		}
+		gaps := askGaps(head)
+		if len(gaps) != 3 || gaps[0].Read.Ask != 5 || gaps[0].Taken.Ask != 8 || gaps[0].Gap().Round(time.Millisecond) != 11883*time.Millisecond {
+			t.Errorf("head ask gaps = %+v, want ask 5 taken by ask 8 after 11.883s", gaps)
+		}
+		longest := longestAskGaps(gaps, 2)
+		if len(longest) != 2 || longest[0].Read.Ask != 5 || longest[1].Read.Ask != 8 {
+			t.Errorf("longest head ask gaps = %+v, want ask 5 then ask 8", longest)
+		}
+		reading := rankReadingAt(head, head[1].At.Add(10*time.Second))
+		if !strings.Contains(reading, "the last read before it: ask 8 ") || !strings.Contains(reading, "the next read: ask 14 ") || !strings.Contains(reading, "after it") {
+			t.Errorf("rankReadingAt = %q, want ask 8 before and ask 14 after", reading)
+		}
+	})
 	t.Run("confirm-lines.jsonl", func(t *testing.T) {
 		t.Parallel()
 		log := readEveryLine(t, "confirm-lines.jsonl")
@@ -842,6 +1145,21 @@ func TestTheLoadRigReadsEveryLineItsFixturesHold(t *testing.T) {
 			if f.Claim != claim || f.At.IsZero() || !strings.HasSuffix(f.Error, "context deadline exceeded") {
 				t.Errorf("confirmation failure %d = %+v, want %s's, at its time, failed on its context's deadline", n, f, claim)
 			}
+		}
+	})
+	t.Run("base-stage-lines.jsonl", func(t *testing.T) {
+		t.Parallel()
+		log := readEveryLine(t, "base-stage-lines.jsonl")
+		if len(log.Stages) != 3 {
+			t.Fatalf("stage lines = %+v, want the fixture's three", log.Stages)
+		}
+		all := dispatchStageHandlers(log.Stages, "legion-go-ACME-dispatch", "intake.DispatchIssue", time.Time{}, time.Time{})
+		if len(all) != 3 || medianDuration(all) != float64(2031785089)/float64(time.Second) {
+			t.Errorf("all handlers = %v, median = %.6f, want 3 lines with median 2.031785s", all, medianDuration(all))
+		}
+		win := dispatchStageHandlers(log.Stages, "legion-go-ACME-dispatch", "intake.DispatchIssue", log.Stages[0].At.Add(time.Second), log.Stages[2].At.Add(-time.Second))
+		if len(win) != 1 || medianDuration(win) != float64(2020243927)/float64(time.Second) {
+			t.Errorf("windowed handlers = %v, median = %.6f, want the middle line 2.020244s", win, medianDuration(win))
 		}
 	})
 	t.Run("state-consumers.json", func(t *testing.T) {
@@ -1008,5 +1326,21 @@ func TestTheLoadRigComparesOnlyControllerNotices(t *testing.T) {
 				t.Errorf("noticeOf = %q, want %q", got, row.want)
 			}
 		})
+	}
+}
+
+// admissionDiff reports differing fields of two pretty-printed admission dumps on one line, with
+// no newline so RESULT stays intact through line-based grep.
+func TestTheLoadRigFormatsAdmissionDiffsOnOneLine(t *testing.T) {
+	t.Parallel()
+	base := json.RawMessage("{\n  \"rank\": {\n    \"order\": [\"ACME-383\"],\n    \"unread\": null\n  }\n}")
+	head := json.RawMessage("{\n  \"rank\": {\n    \"order\": [\"ACME-255\"],\n    \"unread\": {\"reason\": \"does not match\"}\n  }\n}")
+	got := admissionDiff(base, head)
+	if strings.Contains(got, "\n") {
+		t.Fatalf("admissionDiff contains a newline: %q", got)
+	}
+	if !strings.Contains(got, `admission.rank.order[0]: "ACME-383" at the base, "ACME-255" at the head`) ||
+		!strings.Contains(got, `admission.rank.unread: null at the base, {"reason":"does not match"} at the head`) {
+		t.Errorf("admissionDiff = %q, want both differing paths", got)
 	}
 }
