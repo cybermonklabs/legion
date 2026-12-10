@@ -97,12 +97,14 @@ export interface ReferenceTaken {
 }
 
 /** Which tree of which answer a reference route takes one atom out of: every `field` member of
- *  an object whose `id` is `id` (or of any object, with no `id`), in answers whose path `url`
- *  matches; `atom` names the one atom of that tree to take out. */
+ *  an object whose `id` is `id` (or of any object, with no `id`) that `holds` takes (every one,
+ *  with no `holds`), in answers whose path `url` matches; `atom` names the one atom of that tree
+ *  to take out. */
 export interface ReferenceTarget {
   readonly url: RegExp;
   readonly field: string;
   readonly id?: string;
+  readonly holds?: (tree: DocumentJSON) => boolean;
   readonly atom: (tree: DocumentJSON) => TreePath;
 }
 
@@ -155,7 +157,8 @@ export async function serveReference(
         if (
           (target.id === undefined || object.id === target.id) &&
           tree !== null &&
-          typeof tree === "object"
+          typeof tree === "object" &&
+          (target.holds === undefined || target.holds(tree as DocumentJSON))
         ) {
           const atom = target.atom(tree as DocumentJSON);
           object[target.field] = withoutCommentAt(tree as DocumentJSON, atom);

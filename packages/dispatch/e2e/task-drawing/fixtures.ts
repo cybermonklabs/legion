@@ -92,6 +92,33 @@ export function secondItemFixture(): DrawingFixture {
   return corpus("task-form-second-item");
 }
 
+/** The corpus file of a checked task form over a code block: four lines, so the Referenced by
+ *  list clamps it (`CLAMP_LINES`). */
+export function codeFormFixture(): DrawingFixture {
+  return corpus("task-form-checked-code");
+}
+
+/** The corpus file whose checked task has words after its comment, which keeps pinned main's
+ *  drawing: a cut of it right after the comment must keep the comment too, since the text it
+ *  was cut from decides it. */
+export function wordsAfterFixture(): DrawingFixture {
+  return corpus("inline-drawing-after-checked");
+}
+
+/** The corpus file of a paragraph and then the words-after task, whose first 240 runes, the head
+ *  of an item's own text a read of the reference graph cuts (`excerptRunes`, `refs/heads.go`),
+ *  end right after the task's comment. */
+export function itemHeadCutFixture(): DrawingFixture {
+  return corpus("inline-drawing-after-checked-at-the-item-head-cut");
+}
+
+/** The corpus file of a paragraph of 279 characters and then the words-after task, whose start
+ *  as an ask hit draws an answer (`ANSWER_PREVIEW_CHARS`, 280 characters of text, of
+ *  `AskHitStatus.tsx`) keeps the task's comment and leaves out the words after it. */
+export function answerHeadCutFixture(): DrawingFixture {
+  return corpus("inline-drawing-after-checked-at-the-answer-head-cut");
+}
+
 const originDirectory = new URL(
   "../../../envoy/internal/dispatch/api/testdata/search_task_origins/",
   import.meta.url

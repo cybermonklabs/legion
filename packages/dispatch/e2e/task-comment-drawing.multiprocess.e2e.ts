@@ -51,6 +51,24 @@ import {
   serveReference,
 } from "./task-drawing/builds";
 import {
+  answerHead,
+  answerPreview,
+  answerTreeOf,
+  commentParts,
+  documentParts,
+  drawnExcerpts,
+  expectDrawnUnderEmptyCut,
+  expectExcerptTree,
+  foundExcerpts,
+  type GraphReadOf,
+  loggedEvents,
+  openedExcerpt,
+  pickerParts,
+  referencedByPanel,
+  seedKeptExcerpts,
+  seedReferencedExcerpts,
+} from "./task-drawing/excerpts";
+import {
   type DrawingFixture,
   formFixtures,
   negativeFixtures,
@@ -110,6 +128,7 @@ import {
   RowEvidence,
   settledEditor,
   shownText,
+  type WatchedAnswers,
   watchAnswers,
 } from "./task-drawing/surfaces";
 import { blockIdsOf, comparable, htmlOccurrences } from "./task-drawing/trees";
@@ -968,6 +987,305 @@ test("task drawing/transition move-or-untask: Backspace joins the form's paragra
     evidence.add({ moved, start });
   } finally {
     await pair.close();
+  }
+  await evidence.attach();
+});
+
+/** The reference a graph excerpt's drawing on the head is held to: B's answer of each graph read,
+ *  cloned, with the one comment the shared predicate takes taken out of each excerpt tree that
+ *  holds one. A tree the body mode read holds no comment, and passes untouched. */
+const EXCERPT_REFERENCE: ReferenceTarget = {
+  atom: formAtom,
+  field: "text_tree",
+  holds: (tree) => htmlOccurrences(tree).some((occurrence) => occurrence.qualifies),
+  url: /^\/api\/v1\/references$/,
+};
+
+/** A page of `context` at `path`, held to the build `build` serves, every JSON answer it reads
+ *  watched from before it loads. */
+async function watchedPageAt(
+  context: BrowserContext,
+  build: DispatchProcess,
+  path: string
+): Promise<{ readonly page: Page; readonly answers: WatchedAnswers }> {
+  const page = await context.newPage();
+  const answers = watchAnswers(page, (read) => read.startsWith("/api/v1/"));
+  await page.goto(path);
+  await expectPageBuild(page, build);
+  return { answers, page };
+}
+
+// SLOW(>=2s): the referenced excerpts seeded, and the target's Referenced by list read on three
+// contexts, each clamped excerpt opened on the head and on the reference.
+test("task drawing/referenced-by against pinned main: each Referenced by excerpt draws as pinned main draws its reference tree, where pinned main draws the comment of the original", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(300_000);
+  const seeded = await seedReferencedExcerpts();
+  const read: GraphReadOf = { kind: null, of: `/${seeded.target.slug}` };
+  const evidence = new RowEvidence(testInfo, "task drawing/referenced-by (pinned)");
+  const builds = await openBuilds(browser, [EXCERPT_REFERENCE], REFERENCED_WORDS);
+  try {
+    const head = await watchedPageAt(builds.head, "a", seeded.target.path);
+    const pinned = await watchedPageAt(builds.pinned, "b", seeded.target.path);
+    const reference = await watchedPageAt(builds.reference, "b", seeded.target.path);
+    const carried: Carried[] = [];
+    const clamped: Carried[] = [];
+    let hidden = 0;
+    for (const excerpt of [...seeded.citing.excerpts, seeded.comment, seeded.ask]) {
+      const drawn = await drawnExcerpts(referencedByPanel(head.page), excerpt, "the head");
+      const main = await drawnExcerpts(referencedByPanel(pinned.page), excerpt, "pinned main");
+      const referred = await drawnExcerpts(
+        referencedByPanel(reference.page),
+        excerpt,
+        "the reference"
+      );
+      expect(
+        [main.length, referred.length],
+        `${excerpt.name}: pinned main and the reference list its rows`
+      ).toEqual([drawn.length, drawn.length]);
+      for (const [index, mine] of drawn.entries()) {
+        const theirs = main[index];
+        const ours = referred[index];
+        const entry: Record<string, unknown> = {
+          excerpt: excerpt.name,
+          head: mine.text,
+          presentation: mine.presentation,
+        };
+        if (excerpt.source === "comment block") {
+          expect(mine.text, `${excerpt.name}: the body mode draws as pinned main`).toBe(
+            theirs.text
+          );
+          entry.pinned = theirs.text;
+        } else {
+          const failures = expectPinnedShowsComment(theirs.text, excerpt.fixture, excerpt.name);
+          expect(
+            mine.text,
+            `${excerpt.name}: the head draws what pinned main draws of the reference`
+          ).toBe(ours.text);
+          entry.pinned = { failures, shown: theirs.text };
+          entry.reference = ours.text;
+        }
+        let whole = mine;
+        let wholeReference = ours;
+        if (mine.presentation === "clamped") {
+          whole = await openedExcerpt(mine, `${excerpt.name} on the head`);
+          wholeReference = await openedExcerpt(ours, `${excerpt.name} of the reference`);
+          expect(
+            whole.text,
+            `${excerpt.name}, opened: the head draws what pinned main draws of the reference`
+          ).toBe(wholeReference.text);
+          entry.opened = { head: whole.text, reference: wholeReference.text };
+        }
+        await expectBoxAndBlock(whole.root, excerpt.form);
+        await expectBoxAndBlock(wholeReference.root, excerpt.form);
+        evidence.add(entry);
+      }
+      const found = await foundExcerpts(head.answers, excerpt, read);
+      for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
+      for (const each of await foundExcerpts(pinned.answers, excerpt, read)) {
+        expectExcerptTree(each.tree, excerpt, "pinned main", `${excerpt.name} on pinned main`);
+      }
+      if (excerpt.source !== "comment block") hidden += 1;
+      carried.push({ label: excerpt.name, tree: found[0].tree });
+      if (excerpt.clamped) clamped.push({ label: excerpt.name, tree: found[0].tree });
+      evidence.add({
+        excerpt: excerpt.name,
+        log: loggedEvents(excerpt, found),
+        tree: found[0].tree,
+      });
+    }
+    expect(
+      builds.taken.filter(({ path }) => path === "/api/v1/references").length,
+      "the reference answers took the comment out of each excerpt that hides it"
+    ).toBeGreaterThanOrEqual(hidden);
+    evidence.add({
+      input: {
+        paintBlock: await expectDrawnUnderEmptyCut(head.page, "paintBlock", head.answers, carried),
+        paintInlineMarkdown: await expectDrawnUnderEmptyCut(
+          head.page,
+          "paintInlineMarkdown",
+          head.answers,
+          clamped
+        ),
+      },
+      references: builds.taken,
+    });
+  } finally {
+    await closeBuilds(builds);
+  }
+  await evidence.attach();
+});
+
+// SLOW(>=2s): the referenced excerpts seeded, and the `[[` picker opened on each holder's parts on
+// three contexts.
+test("task drawing/picker-block against pinned main: each block row of the [[ picker projects what pinned main projects of the reference cut, where pinned main projects the comment of the original", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(300_000);
+  const seeded = await seedReferencedExcerpts();
+  const evidence = new RowEvidence(testInfo, "task drawing/picker-block (pinned)");
+  const builds = await openBuilds(browser, [EXCERPT_REFERENCE], REFERENCED_WORDS);
+  try {
+    const path = `/issues/${seeded.host}/conversation`;
+    const head = await watchedPageAt(builds.head, "a", path);
+    const pinned = await watchedPageAt(builds.pinned, "b", path);
+    const reference = await watchedPageAt(builds.reference, "b", path);
+    const carried: Carried[] = [];
+    let hidden = 0;
+    for (const holder of [documentParts(seeded.citing), commentParts(seeded.comment)]) {
+      const drawn = await pickerParts(head.page, holder, "the head");
+      const main = await pickerParts(pinned.page, holder, "pinned main");
+      const referred = await pickerParts(reference.page, holder, "the reference");
+      for (const [index, { excerpt, label }] of drawn.entries()) {
+        const theirs = main[index].label;
+        const ours = referred[index].label;
+        if (excerpt.source === "comment block") {
+          expect(label, `${excerpt.name}: the body mode projects as pinned main`).toBe(theirs);
+        } else {
+          expect(
+            commentsShown(theirs),
+            `${excerpt.name}: pinned main projects the comment of the original cut`
+          ).toBeGreaterThan(0);
+          expect(
+            label,
+            `${excerpt.name}: the head projects what pinned main projects of the reference`
+          ).toBe(ours);
+          hidden += 1;
+        }
+        const found = await foundExcerpts(head.answers, excerpt, holder.read);
+        for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
+        for (const each of await foundExcerpts(pinned.answers, excerpt, holder.read)) {
+          expectExcerptTree(each.tree, excerpt, "pinned main", `${excerpt.name} on pinned main`);
+        }
+        carried.push({ label: excerpt.name, tree: found[0].tree });
+        evidence.add({
+          excerpt: excerpt.name,
+          head: label,
+          log: loggedEvents(excerpt, found),
+          pinned: theirs,
+          reference: ours,
+        });
+      }
+    }
+    expect(
+      builds.taken.filter(({ path: taken }) => taken === "/api/v1/references").length,
+      "the reference answers took the comment out of each cut that hides it"
+    ).toBeGreaterThanOrEqual(hidden);
+    evidence.add({
+      input: {
+        plainLines: await expectDrawnUnderEmptyCut(head.page, "plainLines", head.answers, carried),
+      },
+      references: builds.taken,
+    });
+  } finally {
+    await closeBuilds(builds);
+  }
+  await evidence.attach();
+});
+
+// SLOW(>=2s): the kept excerpts seeded, and the target's Referenced by list, the picker's block
+// rows and the palette's ask hit each read on both builds.
+test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answer's start cut right after a comment with words after it, or whose source text is gone or unproven, draws the comment as pinned main draws it", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(300_000);
+  const seeded = await seedKeptExcerpts();
+  const read: GraphReadOf = { kind: null, of: `/${seeded.target.slug}` };
+  const evidence = new RowEvidence(testInfo, "task drawing/excerpt-kept (pinned)");
+  const headContext = await buildContext(browser, "a");
+  await probeContext(headContext, REFERENCED_WORDS);
+  const mainContext = await buildContext(browser, "b");
+  try {
+    const listed = await watchedPageAt(headContext, "a", seeded.target.path);
+    const listedMain = await watchedPageAt(mainContext, "b", seeded.target.path);
+    const listedTrees: Carried[] = [];
+    for (const excerpt of [...seeded.citing.excerpts, seeded.ask]) {
+      const drawn = await drawnExcerpts(referencedByPanel(listed.page), excerpt, "the head");
+      const main = await drawnExcerpts(referencedByPanel(listedMain.page), excerpt, "pinned main");
+      expect(
+        drawn.map(({ text }) => text),
+        `${excerpt.name}: the head draws the comment as pinned main does`
+      ).toEqual(main.map(({ text }) => text));
+      for (const { text } of drawn) {
+        expect(commentsShown(text), `${excerpt.name}: the comment draws`).toBeGreaterThan(0);
+      }
+      const found = await foundExcerpts(listed.answers, excerpt, read);
+      for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
+      for (const each of await foundExcerpts(listedMain.answers, excerpt, read)) {
+        expectExcerptTree(each.tree, excerpt, "pinned main", `${excerpt.name} on pinned main`);
+      }
+      listedTrees.push({ label: excerpt.name, tree: found[0].tree });
+      evidence.add({
+        excerpt: excerpt.name,
+        head: drawn.map(({ text }) => text),
+        log: loggedEvents(excerpt, found),
+        pinned: main.map(({ text }) => text),
+      });
+    }
+
+    const path = `/issues/${seeded.host}/conversation`;
+    const picked = await watchedPageAt(headContext, "a", path);
+    const pickedMain = await watchedPageAt(mainContext, "b", path);
+    const holder = documentParts(seeded.citing);
+    const drawnParts = await pickerParts(picked.page, holder, "the head");
+    const mainParts = await pickerParts(pickedMain.page, holder, "pinned main");
+    expect(
+      drawnParts.map(({ label }) => label),
+      "the head projects each cut's comment as pinned main does"
+    ).toEqual(mainParts.map(({ label }) => label));
+    const pickedTrees: Carried[] = [];
+    for (const { excerpt, label } of drawnParts) {
+      expect(
+        commentsShown(label),
+        `${excerpt.name}: the label projects the comment`
+      ).toBeGreaterThan(0);
+      const found = await foundExcerpts(picked.answers, excerpt, holder.read);
+      for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
+      pickedTrees.push({ label: excerpt.name, tree: found[0].tree });
+      evidence.add({ excerpt: excerpt.name, head: label, log: loggedEvents(excerpt, found) });
+    }
+
+    const searched = await headContext.newPage();
+    const searchedAnswers = watchAnswers(searched, (answer) => answer.startsWith("/api/v1/"));
+    const preview = await answerPreview(searched, seeded.answered.id);
+    await expectPageBuild(searched, "a");
+    const searchedMain = await mainContext.newPage();
+    const previewMain = await answerPreview(searchedMain, seeded.answered.id);
+    await expectPageBuild(searchedMain, "b");
+    const shown = await shownText(preview, "the answer's start on the head");
+    const shownMain = await shownText(previewMain, "the answer's start on pinned main");
+    expect(shown, "the head draws the answer's start as pinned main does").toBe(shownMain);
+    expect(commentsShown(shown), "the answer's start draws the comment").toBe(1);
+    const start = answerHead(
+      answerTreeOf(await searchHit(searchedAnswers, "ask", seeded.answered.id))
+    );
+    evidence.add({
+      answer: { head: shown, pinned: shownMain },
+      input: {
+        paintBlock: await expectDrawnUnderEmptyCut(
+          listed.page,
+          "paintBlock",
+          listed.answers,
+          listedTrees
+        ),
+        paintInlineMarkdown: await expectDrawnUnderEmptyCut(
+          searched,
+          "paintInlineMarkdown",
+          searchedAnswers,
+          [{ label: "the answer's start", tree: start }]
+        ),
+        plainLines: await expectDrawnUnderEmptyCut(
+          picked.page,
+          "plainLines",
+          picked.answers,
+          pickedTrees
+        ),
+      },
+    });
+  } finally {
+    await headContext.close();
+    await mainContext.close();
   }
   await evidence.attach();
 });

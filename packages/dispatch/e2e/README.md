@@ -542,8 +542,17 @@ Keep that exit status and every corresponding loss record; any missing record or
 `e2e/task-comment-drawing.e2e.ts` and `e2e/task-comment-drawing.multiprocess.e2e.ts` drive each production surface that draws a stored text's tree with the task form's comment, `<!-- -->` alone in the first paragraph of a checked or unchecked task.
 The surfaces are the live editor, a closed issue's current document, a stored version from its tree and from its Markdown, and an ask's card question in one piece and in slices.
 They also include the Inbox short row with its title and control name, the palette's document and ask hits, a reference's hover card and the `[[` picker's ask row.
+They also include the graph excerpts a read of the reference graph answers (`GET /api/v1/references`): a project document's Referenced by list, each long excerpt clamped and then opened, and the `[[` picker's block rows.
+Those excerpts are document blocks' stored cuts, which the authenticated `_test/block-cut` hook writes on Dispatch A's own port, a comment block's stored cut, and an ask's question head, which the read cuts.
+The `excerpt-kept` rows also read an ask hit's answer start in the palette.
 The controls are the bodies whose display read drops comments, a preview holding its source while a parse is owed or because its drawing failed, and the source outputs no drawing touches.
 Each row is named `task drawing/<row>` and attaches its evidence as JSON (`RowEvidence`, `e2e/task-drawing/surfaces.ts`), a failing row too.
+
+No row reads the server's log, which a run of one stack writes to the run's own stderr.
+Each graph excerpt row's evidence names instead, for each excerpt of each read and with the read's start, the `log/slog` lines the server owes (`loggedEvents`, `e2e/task-drawing/excerpts.ts`).
+One is `dispatch: a graph excerpt's cut holds the task form's empty comment`, with `node_kind`, `node`, `comments` and `hidden`.
+The other, for an excerpt that keeps the comment with no whole text to decide it, is `dispatch: a graph excerpt keeps the task form's empty comment with no whole text to decide it`, with `cause` (`gone source` or `no proven whole text`), `node_kind`, `node` and `comments`.
+An excerpt read in the body mode, a comment's block, owes neither.
 
 The helpers are `e2e/task-drawing/`:
 
@@ -554,6 +563,8 @@ The helpers are `e2e/task-drawing/`:
 - `paint-probes.ts`: the tree each drawing function was handed in the built page.
   It finds `paintInlineMarkdown`, `paintBlock`, `replaceBlockInSlices`, `buildBlockInSlices` and `plainLines` through the build's hidden source maps (`web/dist/source-maps/`) and serves each chunk with one statement at each function's start that reads its arguments and changes none.
   A function the maps do not place fails the row, and so does a chunk served with bytes other than the dist's, which is served unprobed.
+
+- `excerpts.ts`: the graph excerpt seeds, the Referenced by list's and the picker's reads, each excerpt's tree checks, and the log lines each read owes.
 
 - `mounts.ts`, `surfaces.ts`, `trees.ts`, `rows.ts`: the mounts, the reads of a page, the JSON tree checks and the checks the two files share.
 
@@ -569,6 +580,7 @@ bunx playwright test --config=e2e/playwright.config.ts --project=iphone --worker
 
 The multiprocess file holds the head to pinned main, f6e969538d9747d457ad3cf40e39593b7e7e07c6, which never moves with main.
 Pinned main drawing the original tree must fail the head's marker-absence assertion, and a compact surface's words must equal pinned main's drawing of a clone of its own answer with exactly one identified comment atom removed (`serveReference`).
+A graph excerpt the head keeps the comment of, and the answer start that keeps it, must show the words pinned main shows of its own answer.
 Each keyboard transition must give the same tree and selection after every key on both builds.
 It runs only where Dispatch B is that build, and skips every row naming the B it found otherwise:
 

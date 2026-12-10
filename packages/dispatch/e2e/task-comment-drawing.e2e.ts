@@ -8,9 +8,11 @@
  * real stack: the live editor, the current document read-only, a stored version drawn from its
  * tree and from its Markdown, an ask's card question as a block body, in one piece and in slices,
  * the Inbox's short row and its title and control name, the search palette's document and ask
- * hits, a reference's hover card, the reference picker's ask row, the bodies whose display read
- * already drops comments, a preview that holds its source while a parse is owed or because its
- * drawing failed, and the source outputs no drawing may touch.
+ * hits, a reference's hover card, the reference picker's ask row, the graph excerpts of a
+ * Referenced by list and of the picker's block rows and an ask hit's answer start
+ * (`e2e/task-drawing/excerpts.ts`), the bodies whose display read already drops comments, a
+ * preview that holds its source while a parse is owed or because its drawing failed, and the
+ * source outputs no drawing may touch.
  *
  * The forms are the four corpus files of the plan's "Fixtures": checked and unchecked, before a
  * heading and before a quote. The negative shapes are those of "Drawing predicate cases", each of
@@ -52,6 +54,25 @@ import { countParses, readParseCounts, rewrittenParseCallSites } from "./parse-c
 import { searchPath } from "./search";
 import { settledValue } from "./settled";
 import { serveWithoutDisplayTrees } from "./strip-trees";
+import {
+  answerHead,
+  answerPreview,
+  answerTreeOf,
+  commentParts,
+  documentParts,
+  drawnExcerpts,
+  expectDrawnUnderEmptyCut,
+  expectExcerptTree,
+  expectNoCommentWords,
+  foundExcerpts,
+  type GraphReadOf,
+  loggedEvents,
+  openedExcerpt,
+  pickerParts,
+  referencedByPanel,
+  seedKeptExcerpts,
+  seedReferencedExcerpts,
+} from "./task-drawing/excerpts";
 import {
   documentSource,
   formFixtures,
@@ -1047,6 +1068,236 @@ test("task drawing/source-bytes: the command line, the version diff and the raw 
   // After every drawing, the stored texts are what they were.
   expect((await storedVersion(written.artifactId, 1)).markdown).toBe(first.markdown);
   expect((await latestText(written.artifactId)).markdown).toBe(current.markdown);
+  await evidence.attach();
+});
+
+// SLOW(>=2s): a target document, a citing document whose five blocks the test hook cuts, a
+// comment and an ask written, and the target's Referenced by list read, each clamped excerpt
+// opened.
+test("task drawing/referenced-by: each Referenced by excerpt cut from a document block, a comment block or an ask's head draws the form's box, state and block with its comment hidden, clamped and opened", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(180_000);
+  const seeded = await seedReferencedExcerpts();
+  const read: GraphReadOf = { kind: null, of: `/${seeded.target.slug}` };
+  const evidence = new RowEvidence(testInfo, "task drawing/referenced-by");
+  const alice = await probedContext(browser, REFERENCED_WORDS);
+  try {
+    const page = await alice.newPage();
+    const answers = watchAnswers(page, (path) => path.startsWith("/api/v1/"));
+    await page.goto(seeded.target.path);
+    const panel = referencedByPanel(page);
+    const carried: Carried[] = [];
+    const clamped: Carried[] = [];
+    for (const excerpt of [...seeded.citing.excerpts, seeded.comment, seeded.ask]) {
+      for (const drawn of await drawnExcerpts(panel, excerpt, "the head")) {
+        const drawings =
+          drawn.presentation === "clamped"
+            ? [drawn, await openedExcerpt(drawn, excerpt.name)]
+            : [drawn];
+        for (const each of drawings) {
+          const what = `${excerpt.name}, ${each.presentation}`;
+          expect(markerAbsence(each.text, excerpt.form), what).toEqual([]);
+          expectNoCommentWords(each.projected, what);
+          if (each.presentation === "full") await expectBoxAndBlock(each.root, excerpt.form);
+          evidence.add({
+            excerpt: excerpt.name,
+            mount: "the target document's Referenced by, ReferencedBy's Excerpt",
+            presentation: each.presentation,
+            projected: each.projected,
+            render: each.render,
+            shown: each.text,
+            source: excerpt.source,
+          });
+        }
+      }
+      const found = await foundExcerpts(answers, excerpt, read);
+      for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
+      carried.push({ label: excerpt.name, tree: found[0].tree });
+      if (excerpt.clamped) clamped.push({ label: excerpt.name, tree: found[0].tree });
+      evidence.add({
+        excerpt: excerpt.name,
+        input: { mode: "graph excerpt text_tree, empty cut", text: found[0].text },
+        log: loggedEvents(excerpt, found),
+        tree: found[0].tree,
+      });
+    }
+    evidence.add({
+      input: {
+        paintBlock: await expectDrawnUnderEmptyCut(page, "paintBlock", answers, carried),
+        paintInlineMarkdown: await expectDrawnUnderEmptyCut(
+          page,
+          "paintInlineMarkdown",
+          answers,
+          clamped
+        ),
+      },
+    });
+  } finally {
+    await alice.close();
+  }
+  await evidence.attach();
+});
+
+// SLOW(>=2s): the referenced excerpts seeded, and the `[[` picker opened twice in the host's
+// Comment box, each time on a holder's parts.
+test("task drawing/picker-block: the [[ picker's block rows project each document block's and comment block's stored cut with the form's comment left out", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(180_000);
+  const seeded = await seedReferencedExcerpts();
+  const evidence = new RowEvidence(testInfo, "task drawing/picker-block");
+  const alice = await probedContext(browser, REFERENCED_WORDS);
+  try {
+    const page = await alice.newPage();
+    const answers = watchAnswers(page, (path) => path.startsWith("/api/v1/"));
+    await page.goto(`/issues/${seeded.host}/conversation`);
+    const carried: Carried[] = [];
+    for (const holder of [documentParts(seeded.citing), commentParts(seeded.comment)]) {
+      for (const { excerpt, label, row } of await pickerParts(page, holder, "the head")) {
+        expect(markerAbsence(label, excerpt.form), `${excerpt.name}'s label`).toEqual([]);
+        expect(markerAbsence(row, excerpt.form), `${excerpt.name}'s row`).toEqual([]);
+        const found = await foundExcerpts(answers, excerpt, holder.read);
+        for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
+        carried.push({ label: excerpt.name, tree: found[0].tree });
+        evidence.add({
+          excerpt: excerpt.name,
+          input: { mode: "graph excerpt text_tree (part_of), empty cut", text: found[0].text },
+          log: loggedEvents(excerpt, found),
+          mount: "[[ reference picker block row, RefRowLabel through PlainText",
+          projected: { label, row },
+          source: excerpt.source,
+          tree: found[0].tree,
+        });
+      }
+    }
+    evidence.add({
+      input: { plainLines: await expectDrawnUnderEmptyCut(page, "plainLines", answers, carried) },
+    });
+  } finally {
+    await alice.close();
+  }
+  await evidence.attach();
+});
+
+// SLOW(>=2s): a target document, a citing document whose three blocks the test hook cuts, two asks
+// written and one answered, and the target's Referenced by list, the picker's block rows and the
+// palette's ask hit each read on a page of its own.
+test("task drawing/excerpt-kept: a graph excerpt or an answer's start cut right after a comment with words after it, or whose source text is gone or unproven, keeps the comment's node and draws it", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(240_000);
+  const seeded = await seedKeptExcerpts();
+  const evidence = new RowEvidence(testInfo, "task drawing/excerpt-kept");
+  const alice = await probedContext(browser, REFERENCED_WORDS);
+  try {
+    const listed = await alice.newPage();
+    const listedAnswers = watchAnswers(listed, (path) => path.startsWith("/api/v1/"));
+    await listed.goto(seeded.target.path);
+    const read: GraphReadOf = { kind: null, of: `/${seeded.target.slug}` };
+    const listedTrees: Carried[] = [];
+    for (const excerpt of [...seeded.citing.excerpts, seeded.ask]) {
+      const drawings = await drawnExcerpts(referencedByPanel(listed), excerpt, "the head");
+      const found = await foundExcerpts(listedAnswers, excerpt, read);
+      for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
+      for (const drawn of drawings) {
+        expect(
+          commentsShown(drawn.text),
+          `${excerpt.name}: the comment draws as its tree holds it`
+        ).toBe(exactComments(found[0].tree));
+        await expectBoxAndBlock(drawn.root, excerpt.form);
+        evidence.add({
+          excerpt: excerpt.name,
+          mount: "the target document's Referenced by, ReferencedBy's Excerpt",
+          presentation: drawn.presentation,
+          render: drawn.render,
+          shown: drawn.text,
+          source: excerpt.source,
+        });
+      }
+      listedTrees.push({ label: excerpt.name, tree: found[0].tree });
+      evidence.add({
+        excerpt: excerpt.name,
+        log: loggedEvents(excerpt, found),
+        tree: found[0].tree,
+      });
+    }
+    evidence.add({
+      input: {
+        paintBlock: await expectDrawnUnderEmptyCut(
+          listed,
+          "paintBlock",
+          listedAnswers,
+          listedTrees
+        ),
+      },
+    });
+
+    const picked = await alice.newPage();
+    const pickedAnswers = watchAnswers(picked, (path) => path.startsWith("/api/v1/"));
+    await picked.goto(`/issues/${seeded.host}/conversation`);
+    const holder = documentParts(seeded.citing);
+    const pickedTrees: Carried[] = [];
+    for (const { excerpt, label } of await pickerParts(picked, holder, "the head")) {
+      const found = await foundExcerpts(pickedAnswers, excerpt, holder.read);
+      for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
+      expect(commentsShown(label), `${excerpt.name}: the label projects the comment`).toBe(
+        exactComments(found[0].tree)
+      );
+      pickedTrees.push({ label: excerpt.name, tree: found[0].tree });
+      evidence.add({
+        excerpt: excerpt.name,
+        log: loggedEvents(excerpt, found),
+        mount: "[[ reference picker block row, RefRowLabel through PlainText",
+        projected: label,
+      });
+    }
+    evidence.add({
+      input: {
+        plainLines: await expectDrawnUnderEmptyCut(
+          picked,
+          "plainLines",
+          pickedAnswers,
+          pickedTrees
+        ),
+      },
+    });
+
+    const searched = await alice.newPage();
+    const searchedAnswers = watchAnswers(searched, (path) => path.startsWith("/api/v1/"));
+    const preview = await answerPreview(searched, seeded.answered.id);
+    const shown = await shownText(preview, "the answer's start");
+    const whole = answerTreeOf(await searchHit(searchedAnswers, "ask", seeded.answered.id));
+    expect(
+      htmlOccurrences(whole).map(({ qualifies, value }) => ({ qualifies, value })),
+      "the answer's tree keeps the comment, which the words after it leave no form's"
+    ).toEqual([{ qualifies: false, value: COMMENT }]);
+    const head = answerHead(whole);
+    // Read alone, the start holds the comment as all its task's first paragraph holds: only the
+    // whole tree's reading keeps it shown.
+    expect(
+      htmlOccurrences(head).map(({ qualifies, value }) => ({ qualifies, value })),
+      "the start keeps the comment alone in its task's first paragraph"
+    ).toEqual([{ qualifies: true, value: COMMENT }]);
+    expect(commentsShown(shown), "the answer's start draws the comment").toBe(1);
+    evidence.add({
+      input: {
+        head,
+        paintInlineMarkdown: await expectDrawnUnderEmptyCut(
+          searched,
+          "paintInlineMarkdown",
+          searchedAnswers,
+          [{ label: "the answer's start", tree: head }]
+        ),
+        whole,
+      },
+      mount: "search palette ask hit, AskHitStatus MarkdownPreview of the answer's start",
+      render: await renderMode(preview),
+      shown,
+    });
+  } finally {
+    await alice.close();
+  }
   await evidence.attach();
 });
 

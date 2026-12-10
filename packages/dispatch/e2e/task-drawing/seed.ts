@@ -116,18 +116,30 @@ export async function storeVersion(
   markdown: string,
   yjs?: string
 ): Promise<number> {
-  const ports = harnessPorts();
-  const port = harnessProcessCount === 1 ? ports.dispatch.port : ports.dispatchA.port;
-  const body = JSON.stringify(
+  const path = `/api/v1/artifacts/${artifactId}/_test/stored-version`;
+  const answer = await postHookOnA(
+    path,
     yjs === undefined ? { markdown } : { markdown, yjs_update_v1_b64: yjs }
   );
-  const path = `/api/v1/artifacts/${artifactId}/_test/stored-version`;
+  const stored = JSON.parse(answer) as { version?: { number?: unknown } };
+  const number = stored.version?.number;
+  if (typeof number !== "number") throw new Error(`POST ${path} answered no version: ${answer}`);
+  return number;
+}
+
+/** POSTs `body` as JSON, authenticated as the suite's agent, to the test hook at `path` on
+ *  Dispatch A's own port with the dashboard's `Host` (the head of this file), and answers the
+ *  text of its 200 answer; any other status throws, naming the path and the answer. */
+export async function postHookOnA(path: string, body: object): Promise<string> {
+  const ports = harnessPorts();
+  const port = harnessProcessCount === 1 ? ports.dispatch.port : ports.dispatchA.port;
+  const sent = JSON.stringify(body);
   const { promise, reject, resolve } = Promise.withResolvers<{ status: number; text: string }>();
   const call = request(
     {
       headers: {
         Authorization: `Bearer ${e2eAgentToken}`,
-        "Content-Length": Buffer.byteLength(body),
+        "Content-Length": Buffer.byteLength(sent),
         "Content-Type": "application/json",
         Host: new URL(baseUrl).host,
       },
@@ -149,16 +161,12 @@ export async function storeVersion(
   );
   call.on("timeout", () => call.destroy(new Error(`POST ${path} timed out`)));
   call.on("error", reject);
-  call.end(body);
+  call.end(sent);
   const answer = await promise;
   if (answer.status !== 200) {
     throw new Error(`POST ${path} answered ${answer.status}: ${answer.text}`);
   }
-  const stored = JSON.parse(answer.text) as { version?: { number?: unknown } };
-  const number = stored.version?.number;
-  if (typeof number !== "number")
-    throw new Error(`POST ${path} answered no version: ${answer.text}`);
-  return number;
+  return answer.text;
 }
 
 /** The whole state, in base64, of a Yjs document whose `prosemirror` fragment holds `tree`, each

@@ -213,11 +213,17 @@ export function formOf(fixture: DrawingFixture): FormInput {
   return formInputOf(fixture.tree, fixture.name);
 }
 
-/** The JSON answers a page read, each with its path, in arrival order (`watchAnswers`). A body
+/** The JSON answers a page read, each with its path, its query and when its request started
+ *  (milliseconds since the epoch, `Request.timing`), in arrival order (`watchAnswers`). A body
  *  is read once its request has finished, so a reader waits on `settled` first; `dispose` stops
  *  the watch, as a row moves on to its next fixture. */
 export interface WatchedAnswers {
-  readonly answers: { readonly path: string; readonly body: unknown }[];
+  readonly answers: {
+    readonly path: string;
+    readonly query: string;
+    readonly startedAt: number;
+    readonly body: unknown;
+  }[];
   settled(): Promise<void>;
   dispose(): void;
 }
@@ -228,16 +234,18 @@ export interface WatchedAnswers {
  *  page drew from, and reading it at `response` would leave `settled` waiting until the page
  *  closes, which only the row's own teardown, after `settled`, does. */
 export function watchAnswers(page: Page, wanted: (path: string) => boolean): WatchedAnswers {
-  const answers: { path: string; body: unknown }[] = [];
+  const answers: { path: string; query: string; startedAt: number; body: unknown }[] = [];
   const reading = new Set<Promise<void>>();
   const listener = (request: Request): void => {
-    const path = new URL(request.url()).pathname;
+    const url = new URL(request.url());
+    const path = url.pathname;
     if (!wanted(path) || request.method() !== "GET") return;
+    const startedAt = request.timing().startTime;
     const read = request
       .response()
       .then((response) => response?.json())
       .then((body: unknown) => {
-        if (body !== undefined) answers.push({ body, path });
+        if (body !== undefined) answers.push({ body, path, query: url.search, startedAt });
       })
       .catch(() => undefined)
       .finally(() => reading.delete(read));
