@@ -2,6 +2,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { changedSince, noteTransactions } from "./changed-document-range";
+import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "./fold-anchor";
 import { RECORD_MARK_TYPES } from "./record-mark-retype";
 
 type Placement = { pos: number; top: number };
@@ -64,17 +65,30 @@ function groupAt(
     const mark = descendant.getAttribute("data-id");
     if (mark && !markElements.has(mark)) markElements.set(mark, descendant);
   }
+  // A block or a mark a fold hides takes its fold's place, the top of the outermost hidden block
+  // that holds it (`foldAnchor`), and each fold's box is read once: reading the box of what the
+  // fold hides would make the browser lay out the hidden content, and would place it over the
+  // visible blocks below the fold.
+  const foldTops = new Map<Element, number>();
+  const topOf = (element: Element): number => {
+    if (element === block) return 0;
+    const anchor = foldAnchor(element);
+    if (!anchor.hasAttribute(OUTLINE_HIDDEN_ATTR)) {
+      return element.getBoundingClientRect().top - origin - top;
+    }
+    let foldTop = foldTops.get(anchor);
+    if (foldTop === undefined) {
+      foldTop = anchor === block ? 0 : anchor.getBoundingClientRect().top - origin - top;
+      foldTops.set(anchor, foldTop);
+    }
+    return foldTop;
+  };
   const measure = (descendant: ProseMirrorNode, pos: number) => {
     visit?.();
     const id = descendant.attrs.blockId;
     if (typeof id === "string" && !blocks.has(id)) {
       const element = blockElements.get(id);
-      if (element) {
-        blocks.set(id, {
-          pos,
-          top: element === block ? 0 : element.getBoundingClientRect().top - origin - top,
-        });
-      }
+      if (element) blocks.set(id, { pos, top: topOf(element) });
     }
     if (!descendant.isText) return;
     for (const mark of descendant.marks) {
@@ -82,7 +96,7 @@ function groupAt(
       if (typeof id !== "string" || !RECORD_MARK_TYPES.has(mark.type.name) || marks.has(id))
         continue;
       const element = markElements.get(id);
-      if (element) marks.set(id, { pos, top: element.getBoundingClientRect().top - origin - top });
+      if (element) marks.set(id, { pos, top: topOf(element) });
     }
   };
   measure(node, 0);

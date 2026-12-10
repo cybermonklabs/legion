@@ -139,7 +139,10 @@ interface LiveDocumentBodyProps {
   cancelEditorFocus(): void;
   definePlace: DefinitionPlace | undefined;
   documentRef: string;
-  focusInEditor(focus: () => void, refocus?: () => void): void;
+  /** Focuses a target in the live editor now and again while the drawing settles
+   *  (`ProofDocument`'s `focusInEditor`): `focus` is told whether to open the folds that hide
+   *  its target and answers whether it found it. */
+  focusInEditor(focus: (reveal: boolean) => boolean | undefined): void;
   /** The host's freshness for decision and card identity reads (`ProofDocumentProps.freshness`). */
   freshness?: EventFreshness;
   highlightTerm: string;
@@ -165,9 +168,10 @@ interface LiveDocumentBodyProps {
     readonly requirements: readonly RequirementCoverage[] | undefined;
   };
   servedAsk(blockId: string): ServedAsk | undefined;
-  /** Uses Yjs history for Undo and Redo in this live editor (`ProofDocumentProps.sharedUndo`). */
-  sharedUndo: boolean;
   textSource: TextSource | undefined;
+  /** Which history the editor's Undo and Redo take the reader's edits back from
+   *  (`ProofDocumentProps.undo`). */
+  undo: NonNullable<EditorOptions["undo"]>;
 }
 
 export function LiveDocumentBody({
@@ -194,8 +198,8 @@ export function LiveDocumentBody({
   pastVersion,
   requirementCoverage,
   servedAsk,
-  sharedUndo,
   textSource,
+  undo,
 }: LiveDocumentBodyProps): ReactNode {
   const article = useRef<HTMLElement>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -318,11 +322,11 @@ export function LiveDocumentBody({
         // The requirement blocks' slots, which the Spec panel's live spec draws the coverage marks
         // in. Every other document passes none.
         requirementSlots: hasRequirementSlots ? { onHostsChange: setRequirementHosts } : undefined,
-        undo: sharedUndo ? "shared" : "local",
+        undo,
         documentRef,
       };
     },
-    [artifactId, definable, documentRef, frameSize, hasRequirementSlots, queryClient, sharedUndo]
+    [artifactId, definable, documentRef, frameSize, hasRequirementSlots, queryClient, undo]
   );
 
   // Bind the drawn editor for as long as it is this article's editor. The library installs the
@@ -338,10 +342,10 @@ export function LiveDocumentBody({
       artifactId,
       focusBlock: (blockId) => {
         requestAnimationFrame(() => {
-          if (bound) focusInEditor(() => handle.focusBlock(blockId));
+          if (bound) focusInEditor((reveal) => handle.focusBlock(blockId, { reveal }));
         });
       },
-      focusMark: (markId) => focusInEditor(() => handle.focusMark(markId)),
+      focusMark: (markId) => focusInEditor((reveal) => handle.focusMark(markId, { reveal })),
       removeMark: (markId) => handle.removeMark(markId),
       // The composer keeps the placement it opened over. The editor reads an absent one as null.
       remarkMark: (markId, kind, quote, placement) =>
@@ -558,7 +562,9 @@ export function LiveDocumentBody({
         <BlockReferenceRail
           items={referenceItems}
           onFilterBlock={(blockId) => marginRef.current.filterToBlock(blockId)}
-          onFocusBlock={(blockId) => focusInEditor(() => editorRef.current?.focusBlock(blockId))}
+          onFocusBlock={(blockId) =>
+            focusInEditor((reveal) => editorRef.current?.focusBlock(blockId, { reveal }))
+          }
         />
       </article>
     </>

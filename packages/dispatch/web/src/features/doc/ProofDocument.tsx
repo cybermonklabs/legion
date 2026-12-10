@@ -28,7 +28,7 @@ import {
   liveTextQueryOptions,
   ownerAsksQueryOptions,
 } from "./document-queries";
-import type { EditorHandle } from "./editor";
+import type { EditorHandle, EditorOptions } from "./editor";
 import type { Highlight } from "./highlight";
 import { LiveDocumentBody, type LiveDocumentStatus } from "./LiveDocumentBody";
 import { NameVersionDialog } from "./NameVersionDialog";
@@ -110,12 +110,14 @@ export interface ProofDocumentProps {
   requirementCoverage?: {
     readonly requirements: readonly RequirementCoverage[] | undefined;
   };
-  /** Uses Yjs history for Undo and Redo in this live editor. */
-  sharedUndo?: boolean;
   /** Labels for a saved version's typed blocks (`VersionViewProps.typedBlockNames`).
    *  Without this prop, the schema's tokens are drawn. A live editor takes its labels through
    *  its runtime (`nameTypedBlocks`). */
   typedBlockNames?: TypedBlockNames;
+  /** Which history the editor's Undo and Redo take the reader's edits back from
+   *  (`@legion/proof-editor`'s `undo`): `shared` (default), this reader's changes to the room's
+   *  document, or `local`, the editor's own history. Fixed for the life of a mount. */
+  undo?: EditorOptions["undo"];
   user: AuthenticatedUser;
   version?: number;
 }
@@ -136,9 +138,9 @@ export function ProofDocument({
   onToolbarChange,
   onVersionChange,
   requirementCoverage,
-  sharedUndo = false,
   showDiff,
   typedBlockNames,
+  undo = "shared",
   user,
   version,
 }: ProofDocumentProps): ReactNode {
@@ -349,17 +351,23 @@ export function ProofDocument({
     disposeRefocusRef.current = undefined;
   }, []);
   // Every focus in the live editor - a block link, the margin's mark and block focus, a reader's
-  // click to a block - runs `focus` now, and `refocus` again in the frame after each move of the
-  // drawing around its target, until the reader moves on or the limit passes
-  // (`refocusWhenSettled`): the page's mermaid diagrams, and this editor's own blocks, whose
-  // hosted cards and pictures draw after it opened and push a target below them down. The
-  // editor's drawn root is what grows, so it is what is watched. One watch runs at a time: a
-  // newer focus drops an older one's, and so does the editor unbinding.
+  // click to a block - runs `focus` now, and again in the frame after each move of the drawing
+  // around its target, until the reader moves on or the limit passes (`refocusWhenSettled`): the
+  // page's mermaid diagrams, and this editor's own blocks, whose hosted cards and pictures draw
+  // after it opened and push a target below them down. The editor's drawn root is what grows, so
+  // it is what is watched. One watch runs at a time: a newer focus drops an older one's, and so
+  // does the editor unbinding. `focus` answers whether it found its target, and is told whether
+  // to open the folds that hide it: every run does until one has found it, since the reader asked
+  // to go there and has not seen it yet, and no run after that does, so a fold the reader closes
+  // over the target again stays closed, in a document where that click moves neither the focus
+  // nor the selection and so ends no watch.
   const focusInEditor = useCallback(
-    (focus: () => void, refocus: () => void = focus) => {
+    (focus: (reveal: boolean) => boolean | undefined) => {
       cancelEditorFocus();
-      focus();
-      disposeRefocusRef.current = refocusWhenSettled(refocus, editorRef.current?.view.dom);
+      let found = focus(true) === true;
+      disposeRefocusRef.current = refocusWhenSettled(() => {
+        if (focus(!found)) found = true;
+      }, editorRef.current?.view.dom);
     },
     [cancelEditorFocus]
   );
@@ -383,14 +391,18 @@ export function ProofDocument({
       // The hash the address holds: the one the reader followed until a short id resolves, the
       // whole block's from then on.
       let linkHash = blockLink;
-      const focusLinked = () => {
+      focusInEditor((reveal) => {
+        // The hash names this block at the first run; a re-run lands only while it still does.
+        if (window.location.hash !== linkHash) {
+          return false;
+        }
         // An id written short names the one block of this document it starts; a whole id is
         // the block's own, with nothing to resolve and no read to make.
         const whole = isIdPrefix(linkedBlockId)
           ? wholeBlockId(handle.view.dom, linkedBlockId)
           : linkedBlockId;
         if (whole === undefined) {
-          return;
+          return false;
         }
         if (whole !== linkedBlockId) {
           // The address carries the whole id from here on, so one copied off the page names
@@ -400,12 +412,9 @@ export function ProofDocument({
           followedHashRef.current = linkHash;
           window.history.replaceState(null, "", linkHash);
         }
-        handle.focusBlock(whole);
+        const landed = handle.focusBlock(whole, { reveal });
         onBlockLandedRef.current?.(handle, whole);
-      };
-      // The re-run lands only while the hash still names this block.
-      focusInEditor(focusLinked, () => {
-        if (window.location.hash === linkHash) focusLinked();
+        return landed;
       });
     },
     [focusInEditor]
@@ -542,7 +551,9 @@ export function ProofDocument({
       <OpenDecisionsBar
         decisions={openBlockAsks}
         hidden={version !== undefined}
-        onFocusBlock={(blockId) => focusInEditor(() => editorRef.current?.focusBlock(blockId))}
+        onFocusBlock={(blockId) =>
+          focusInEditor((reveal) => editorRef.current?.focusBlock(blockId, { reveal }))
+        }
         source={textSource}
       />
       {specMarks.changed === undefined ? null : (
@@ -582,8 +593,8 @@ export function ProofDocument({
           pastVersion={version !== undefined}
           requirementCoverage={requirementCoverage}
           servedAsk={servedAsk}
-          sharedUndo={sharedUndo}
           textSource={textSource}
+          undo={undo}
         />
       ) : null}
       {version === undefined ? null : (

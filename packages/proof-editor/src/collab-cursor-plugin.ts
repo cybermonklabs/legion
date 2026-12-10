@@ -6,6 +6,7 @@ import {
 } from "proof-sdk-upstream/src/editor/plugins/collab-cursors";
 import { yCursorPlugin, yCursorPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
+import { foldAnchor } from "./fold-anchor";
 import { canReadTheCaret, readThePage } from "./progressive-build";
 
 /** The class `lib.css` hangs a peer's caret label with back from the caret, toward the line's
@@ -115,6 +116,7 @@ function peerDecorationsAwayFromCaret(state: EditorState): DecorationSet | undef
  * label, and after the editor or a label's box resizes: every read first, in one layout the
  * frame needs anyway, then every class write. An editor no peer's caret is in reads nothing.
  * prosemirror-view ignores what changes inside a widget, so the class is no edit.
+ * A caret inside a hidden block has no visible label, so it reads no box.
  */
 function labelPlacement(
   view: EditorView,
@@ -166,7 +168,7 @@ function labelFit(
   editorWindow: Window
 ): { box: Element | null; inward: boolean } {
   const caret = label.parentElement;
-  if (caret === null) return { box: null, inward: false };
+  if (caret === null || foldAnchor(caret) !== caret) return { box: null, inward: false };
   const { box, end, start } = unscrolledBox(caret, editorWindow);
   const bar = caret.getBoundingClientRect();
   const at = bar.left + bar.width / 2;

@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { Schema } from "@milkdown/kit/prose/model";
 import { EditorState } from "@milkdown/kit/prose/state";
 import { createPlacementReader } from "../src/editor-placements";
+import { OUTLINE_HIDDEN_ATTR } from "../src/fold-anchor";
 import { withDomWindow } from "./dom-window";
 
 const schema = new Schema({
@@ -240,5 +241,80 @@ test("placements use the first run of a repeated record mark", async () => {
       ["comment", { pos: 5, top: 40 }],
       ["ask", { pos: 17, top: 72 }],
     ]);
+  });
+});
+
+// happy-dom lays nothing out, so each box is the one stated, every top a different one.
+test("a block or a mark inside a fold takes its hidden block's top, reading that box once and not its own", async () => {
+  await withDomWindow((window) => {
+    const listSchema = new Schema({
+      nodes: {
+        doc: { content: "block+" },
+        paragraph: { attrs: { blockId: { default: null } }, content: "text*", group: "block" },
+        bulletList: { attrs: { blockId: { default: null } }, content: "listItem+", group: "block" },
+        listItem: { attrs: { blockId: { default: null } }, content: "paragraph" },
+        text: {},
+      },
+      marks: { proofComment: { attrs: { id: {} } } },
+    });
+    const folded = listSchema.marks.proofComment.create({ id: "folded" });
+    const doc = listSchema.node("doc", null, [
+      listSchema.node("paragraph", { blockId: "visible" }, listSchema.text("Shown")),
+      listSchema.node("bulletList", { blockId: "hidden" }, [
+        listSchema.node(
+          "listItem",
+          { blockId: "inside" },
+          listSchema.node("paragraph", null, listSchema.text("Folded", [folded]))
+        ),
+        listSchema.node(
+          "listItem",
+          { blockId: "also-inside" },
+          listSchema.node("paragraph", null, listSchema.text("Folded too"))
+        ),
+      ]),
+    ]);
+    const element = (tag: string) => window.document.createElement(tag) as unknown as HTMLElement;
+    const root = element("div");
+    root.getBoundingClientRect = () => ({ top: 100, height: 200, width: 240 }) as DOMRect;
+    const visible = element("p");
+    visible.setAttribute("data-block-id", "visible");
+    visible.getBoundingClientRect = () => ({ top: 140 }) as DOMRect;
+    const hidden = element("ul");
+    hidden.setAttribute("data-block-id", "hidden");
+    hidden.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+    hidden.setAttribute("hidden", "until-found");
+    const hiddenBox = mock(() => ({ top: 172 }) as DOMRect);
+    hidden.getBoundingClientRect = hiddenBox;
+    const inside = element("li");
+    inside.setAttribute("data-block-id", "inside");
+    const insideBox = mock(() => ({ top: 900 }) as DOMRect);
+    inside.getBoundingClientRect = insideBox;
+    const mark = element("span");
+    mark.setAttribute("data-id", "folded");
+    const markBox = mock(() => ({ top: 910 }) as DOMRect);
+    mark.getBoundingClientRect = markBox;
+    inside.append(mark);
+    const alsoInside = element("li");
+    alsoInside.setAttribute("data-block-id", "also-inside");
+    const alsoInsideBox = mock(() => ({ top: 932 }) as DOMRect);
+    alsoInside.getBoundingClientRect = alsoInsideBox;
+    hidden.append(inside, alsoInside);
+    root.append(visible, hidden);
+
+    const placements = createPlacementReader().read(
+      { dom: root, nodeDOM: () => null, state: EditorState.create({ doc }) },
+      root
+    );
+    expect([...placements.blocks].map(([id, { top }]) => [id, top])).toEqual([
+      ["visible", 40],
+      ["hidden", 72],
+      ["inside", 72],
+      ["also-inside", 72],
+    ]);
+    expect(placements.marks.get("folded")?.top).toBe(72);
+    expect(insideBox).not.toHaveBeenCalled();
+    expect(alsoInsideBox).not.toHaveBeenCalled();
+    expect(markBox).not.toHaveBeenCalled();
+    expect(hiddenBox).toHaveBeenCalledTimes(1);
   });
 });

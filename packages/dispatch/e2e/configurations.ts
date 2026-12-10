@@ -12,7 +12,7 @@
  * from a listing's JSON, so every function is callable from a plain Bun test.
  */
 
-import { valuesTakenAt } from "./playwright-argv";
+import { optionThatEnds, readsAsAnOption, valuesTakenAt } from "./playwright-argv";
 
 /** A row of `playwright test --list --reporter=json`: one test of one project. */
 export type ListedRow = {
@@ -279,16 +279,18 @@ export function tagged(tag: string): RegExp {
  *  (`e2e/playwright-argv.ts`), because a token that reads like a flag of this run may be some
  *  option's value: `--output --project=stub` hands Playwright `--project=stub` as the output
  *  directory and names no project at all, and a reader that took it for one answered "the
- *  stubbed layer alone" for a run holding real-stack rows, which then met no stack
- *  (dispatch://INFRA-1410). A bare `--` ends the options, so no token after it is a project,
- *  whatever it is spelled like: `e2e/playwright-argv.ts`'s own measurements show a command
- *  line that holds one (`-- --ui --list` ran its rows, the `--ui` naming no mode). */
+ *  stubbed layer alone" for a run holding real-stack rows, which then met no stack. A bare `--`
+ *  ends the options, so no token after it is a project, whatever it is spelled like:
+ *  `e2e/playwright-argv.ts`'s own measurements show a command
+ *  line that holds one (`-- --ui --list` ran its rows, the `--ui` naming no mode). A cluster of
+ *  short options is read as the token it ends in (`optionThatEnds`), so `-x-project=stub` names
+ *  `stub`, and `-x-` ends the options as `--` does. */
 export function projectsOnCommandLine(argv: readonly string[]): string[] {
   const named: string[] = [];
   for (let index = 0; index < argv.length; index += 1) {
-    const word = argv[index] ?? "";
+    const word = optionThatEnds(argv[index] ?? "");
     if (word === "--") break;
-    if (word.startsWith("--project=")) {
+    if (word?.startsWith("--project=")) {
       named.push(word.slice("--project=".length).toLowerCase());
       continue;
     }
@@ -330,6 +332,7 @@ export const clockSpecNames: readonly string[] = [
   "heavy-bodies",
   "inbox-dismissed-timing",
   "nested-directive",
+  "priority-page-lab",
 ];
 
 /** The files the wall-clock projects select, which is `chromium-alone`'s `testMatch` in
@@ -424,28 +427,32 @@ export function busRunOf(projects: readonly string[]): boolean {
  *  the tools that import this module carry an argv of their own, so none of them can meet the
  *  refusal. The scan ends at the first `--` no option took as its value; a `--` an option DID
  *  take is that option's value, and Playwright reads what follows it as ordinary tokens, so the
- *  scan does too.
+ *  scan does too. The `--` a cluster of short options such as `-x-` ends in ends the scan as
+ *  well, but it is no `--` token, which is what the post-dash drop below counts from, so this
+ *  reader reads each filter after it that Playwright keeps.
  *
  *  How far each option's value reaches is not asked here: `valuesTakenAt`
  *  (`e2e/playwright-argv.ts`) answers how many tokens the option at an index takes, and that
  *  module is this tree's one reader of Playwright's option table and holds the measurements for
  *  every class. The scan steps over what it says an option takes, so a dash token an option did
- *  not take is read as the option or flag it is. Every other token beginning with `-` is a flag
- *  or a spelling that carries its own value, and is passed over. What is left is a positional
- *  filter, which Playwright matches as a regular expression against absolute file paths; this
- *  reader answers such a filter only where its text holds the whole name of a wall-clock file
- *  (`clockSpecNames`) or of the cost file (`largeDocumentCostName`), as `<file>:<line>` does,
- *  which is the rule the refusal is written for. A PARTIAL name is left alone: measured at this
- *  head, `bunx playwright test --config e2e/playwright.config.ts --list nested` is not refused
- *  here and exits 1 with Playwright's own "No tests found. Make sure that arguments are regular
+ *  not take is read as the option or flag it is. Every other token that reads as an option
+ *  (`readsAsAnOption`: two or more characters beginning with `-`, a negative number aside) is a
+ *  flag or a spelling that carries its own value, and is passed over.
+ *  What is left is a positional filter, which Playwright matches as a regular expression against
+ *  absolute file paths; this reader answers such a filter only where its text holds the whole
+ *  name of a wall-clock file (`clockSpecNames`) or of the cost file (`largeDocumentCostName`), as
+ *  `<file>:<line>` does, which is the rule the refusal is written for. A PARTIAL name is left
+ *  alone: measured at this head,
+ *  `bunx playwright test --config e2e/playwright.config.ts --list nested` is not refused here
+ *  and exits 1 with Playwright's own "No tests found. Make sure that arguments are regular
  *  expressions matching test files." above "Total: 0 tests in 0 files". That filter does select
  *  a wall-clock file - `nested-directive.e2e.ts` - and this reader says nothing about it.
  *
  *  A user-interface command line answers `undefined`: any `--ui` token and any spelling
- *  beginning `--ui-`, read INSIDE the scan below and before the `valuesTakenAt` step, so that a
- *  `--ui` an option swallowed is no carve-out and a `--ui` behind the `--` is none either. A
- *  wall-clock file the scan has already found is held rather than answered until the scan ends,
- *  so a `--ui` written after the file yields all the same.
+ *  beginning `--ui-`, read INSIDE the scan below (`commandLineTokens`) and before the
+ *  `valuesTakenAt` step, so that a `--ui` an option swallowed is no carve-out and a `--ui` behind
+ *  the `--` is none either. The answer is read only once the scan has ended, so a `--ui` written
+ *  after a wall-clock file yields all the same.
  *
  *  Playwright has two listing paths and they read `default: false` differently. A plain command
  *  line leaves the flag unset - `runAllTestsWithConfig` calls
@@ -521,34 +528,156 @@ export function clockFileOnCommandLine(argv: readonly string[]): string | undefi
   const command = argv.indexOf("test");
   if (command === -1) return undefined;
   if (projectsOnCommandLine(argv).length > 0) return undefined;
-  let file: string | undefined;
-  for (let index = command + 1; index < argv.length; index += 1) {
-    const word = argv[index] ?? "";
+  // The scan reads the whole line before this answers, so a `--ui` written after a wall-clock
+  // or cost file the line names still wins. A lone `-` is a positional to the scan, and holds no
+  // name.
+  const tokens = commandLineTokens(argv, command + 1);
+  if (tokens.userInterface) return undefined;
+  const namesARefusedFile = (word: string) =>
+    clockSpecNames.some((name) => word.includes(name)) || word.includes(largeDocumentCostName);
+  const named = tokens.beforeSeparator.find(namesARefusedFile);
+  if (named !== undefined || tokens.afterSeparator.length === 0) return named;
+  // Keep the refusal for every filter before the separator, even one the post-dash drop takes.
+  // Filters after the separator matter too where a cluster such as `-x-` ends in `--` without
+  // adding a `--` token for Playwright's drop to count from.
+  return keptFilters(argv, tokens).find(namesARefusedFile);
+}
+
+/** What `commandLineTokens` reads of a `playwright test` command line. */
+interface CommandLineTokens {
+  readonly beforeSeparator: readonly string[];
+  readonly afterSeparator: readonly string[];
+  readonly userInterface: boolean;
+}
+
+/** The tokens of a `playwright test` command line from `argv[from]` on, as Playwright's parser
+ *  reads them (`filesOnCommandLine` below says where): the positional filters before the first
+ *  `--` that no option took, every token after that `--`, and whether the scan met a
+ *  user-interface spelling. A cluster of short options is read as the token it ends in
+ *  (`optionThatEnds`), so `-x-` is that `--`, `-x-ui` a user-interface spelling and `-x3` the
+ *  filter `-3`. An option's values, as many as `valuesTakenAt` counts, are stepped over, and
+ *  every other token that reads as an option (`readsAsAnOption`) is a flag or a self-contained
+ *  `--name=value` or `-g<value>`. A negative number reads as none, so it is a filter. */
+function commandLineTokens(argv: readonly string[], from: number): CommandLineTokens {
+  const beforeSeparator: string[] = [];
+  let afterSeparator: readonly string[] = [];
+  let userInterface = false;
+  for (let index = from; index < argv.length; index += 1) {
+    const word = optionThatEnds(argv[index] ?? "");
     // The separator, read INSIDE the scan for the reason `projectsOnCommandLine` reads it there:
     // a `--` the loop reaches is one no option took, because the `valuesTakenAt` step below has
     // already stepped over every option's value. A `--` found flat over the whole argv is not
     // that one: `--grep -- <file>` hands Playwright the `--` as `--grep`'s value and goes on
     // parsing what follows, so a scan that stopped at that `--` would read neither the file
-    // after it nor a `--ui` written past it.
-    if (word === "--") break;
-    // The user-interface carve-out above, read here rather than over the whole argv: a token an
-    // option swallowed is that option's value and no mode, and the scan has already stopped at
-    // the `--` above. It is read before the `valuesTakenAt` step because `--ui-host` and
-    // `--ui-port` take a value of their own and are user-interface spellings all the same.
-    if (word === "--ui" || word.startsWith("--ui-")) return undefined;
+    // after it nor a `--ui` written past it. Commander reads every token after it as a
+    // positional, after the `--` that a cluster such as `-x-` ends in as well.
+    if (word === "--") {
+      afterSeparator = argv.slice(index + 1);
+      break;
+    }
+    // The user-interface carve-out of `clockFileOnCommandLine`, read here rather than over the
+    // whole argv: a token an option swallowed is that option's value and no mode, and the scan
+    // has already stopped at the `--` above. It is read before the `valuesTakenAt` step because
+    // `--ui-host` and `--ui-port` take a value of their own and are user-interface spellings all
+    // the same.
+    if (word === "--ui" || word?.startsWith("--ui-")) userInterface = true;
     const values = valuesTakenAt(argv, index);
     if (values > 0) {
       index += values;
       continue;
     }
-    if (word.startsWith("-")) continue;
-    // The first such filter is held rather than answered, so that a `--ui` after it still wins.
-    if (
-      file === undefined &&
-      (clockSpecNames.some((name) => word.includes(name)) || word.includes(largeDocumentCostName))
-    ) {
-      file = word;
-    }
+    if (word !== undefined && !readsAsAnOption(word)) beforeSeparator.push(word);
   }
-  return file;
+  return { afterSeparator, beforeSeparator, userInterface };
+}
+
+/** What `filesOnCommandLine` answers of a `playwright test` command line. */
+export interface FileSelection {
+  /** A user-interface session: the UI lists every project and every file of the config, so a
+   *  person can run any of them, whatever the line names. */
+  readonly userInterface: boolean;
+  /** Whether the line's positional filters keep the spec file at the absolute path `path`. A
+   *  line that keeps no filter keeps every file. */
+  readonly keeps: (path: string) => boolean;
+}
+
+/** The spec files a `playwright test` command line keeps, read as Playwright's runner reads its
+ *  positional filters, or `undefined` for an argv that is no such command line.
+ *  `e2e/harness-real-broker.ts` asks it whether a run can reach `e2e/broker-approval.e2e.ts`, and
+ *  writes the answer into the environment that every later process of the run inherits.
+ *
+ *  A `playwright test` command line is one whose word after the executable and the script is
+ *  `test`: Playwright's parser reads its command there (`[node, playwright/cli.js, "test", ...]`).
+ *  `clockFileOnCommandLine` above takes the word wherever it stands, since its answer only refuses
+ *  the config this process loads. This answer outlives the process, so a `test` token at any
+ *  other place of another program's argv does not count as a run's selection. A Playwright worker
+ *  (`[node, .../workerProcessEntry.js]`) and each listener the harness starts carry no such word.
+ *
+ *  The tokens after the word are read as Playwright's parser, commander, reads them
+ *  (`parseOptions`, playwright-core/lib/utilsBundle.js:55070 at playwright 1.64.1), as
+ *  `commandLineTokens` says: a cluster of short options is the token it ends in, an option takes
+ *  the values `valuesTakenAt` (`e2e/playwright-argv.ts`) says it takes, and any other token that
+ *  reads as an option is a flag or a self-contained `--name=value` or `-g<value>`.
+ *  Every other token is a positional filter, a negative number such as `-3` included, and every
+ *  token after a `--` that no option took is one too. Playwright then keeps
+ *  `args.slice(0, args.length - postDashCount)` of those filters, where `postDashCount` counts
+ *  the tokens after the FIRST `--` token of its argv, whether or not an option took that `--` as
+ *  its value (playwright/lib/program.js:51-53). The `--` a cluster such as `-x-` ends in is no
+ *  such token. This reader keeps the same slice, a negative end included (`keptFilters`);
+ *  `clockFileOnCommandLine` says what that drop does to `--output -- <file>` and to `--grep --
+ *  <file>`.
+ *
+ *  Each kept filter is read as `createFiltersFromArguments` reads it
+ *  (playwright/lib/common/index.js:2100-2104). A `:line` or `:line:column` suffix is dropped
+ *  (`parseLocationArg`, :301). The rest is a regular expression: `/source/flags` with flags of
+ *  `g` and `i` alone, or else the text itself under `gi` (`forceRegExp`, :353). Playwright tests
+ *  it against each file's absolute path. Playwright's own `new RegExp` throws on a filter that is
+ *  no valid expression when its load task reads the files (playwright/lib/runner/index.js:6674),
+ *  and that run ends there; this reader keeps every file for such a filter rather than throw
+ *  while a module of the harness loads.
+ *
+ *  A `--ui` or `--ui-*` token the scan reaches is a user-interface session, read in the one scan
+ *  `clockFileOnCommandLine` reads too (`commandLineTokens`): a `--ui` that an option took as its
+ *  value, or one after the `--`, is none. Nothing here reads `--project`, `--grep`, `--test-list`,
+ *  `--last-failed` or `--only-changed`. Each of them only narrows the files the filters keep, so a
+ *  file this keeps may still run no row. */
+export function filesOnCommandLine(argv: readonly string[]): FileSelection | undefined {
+  if (argv[2] !== "test") return undefined;
+  const tokens = commandLineTokens(argv, 3);
+  const filters = keptFilters(argv, tokens).map(fileFilter);
+  return {
+    keeps: (path) => filters.length === 0 || filters.some((filter) => filter(path)),
+    userInterface: tokens.userInterface,
+  };
+}
+
+/** The positional filters Playwright keeps of the tokens `commandLineTokens` read from `argv`, as
+ *  `filesOnCommandLine` says: all of them but as many as `argv` holds after its first `--`
+ *  token. */
+function keptFilters(
+  argv: readonly string[],
+  { afterSeparator, beforeSeparator }: CommandLineTokens
+): readonly string[] {
+  const positionals = [...beforeSeparator, ...afterSeparator];
+  const dash = argv.indexOf("--");
+  const afterDash = dash === -1 ? 0 : argv.length - 1 - dash;
+  return positionals.slice(0, positionals.length - afterDash);
+}
+
+/** One positional filter of a `playwright test` command line, as a test of a file's absolute
+ *  path, read as `filesOnCommandLine` says Playwright reads it. */
+function fileFilter(filter: string): (path: string) => boolean {
+  const file = /^(.*?):(\d+):?(\d+)?$/.exec(filter)?.[1] ?? filter;
+  const literal = /^\/(.*)\/([gi]*)$/.exec(file);
+  try {
+    const pattern = literal ? new RegExp(literal[1], literal[2]) : new RegExp(file, "gi");
+    return (path) => {
+      // The `g` flag makes `test` start where its last match ended, so each test starts at 0, as
+      // Playwright's own matcher does.
+      pattern.lastIndex = 0;
+      return pattern.test(path);
+    };
+  } catch {
+    return () => true;
+  }
 }

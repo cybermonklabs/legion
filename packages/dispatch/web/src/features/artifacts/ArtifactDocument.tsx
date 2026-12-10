@@ -194,9 +194,9 @@ export function ArtifactDocument({
         isClosed={isClosed}
         onToolbarChange={onToolbarChange}
         owner={owner}
-        sharedUndo
         showDiff={showDiff}
         typedBlockNames={typedBlockNames}
+        undo="shared"
         key={artifact.id}
         onVersionChange={onVersionChange}
         requirementCoverage={requirementCoverage}

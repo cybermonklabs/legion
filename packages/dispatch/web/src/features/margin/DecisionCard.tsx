@@ -1,3 +1,4 @@
+import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { memo, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
@@ -175,6 +176,13 @@ function decisionElementFor(item: DecisionMarginItem): HTMLElement | null {
   );
 }
 
+/** The element whose box places a decision's card: its block, or the outermost block of the fold
+ *  that hides it (`foldAnchor`), so that no read lays out what the fold hides. */
+function decisionAnchorFor(item: DecisionMarginItem): HTMLElement | null {
+  const block = decisionElementFor(item);
+  return block === null ? null : (foldAnchor(block) as HTMLElement);
+}
+
 /**
  * The decision cards, each beside the spec block it shaped: placed at that block's height in the
  * document, below the card before it where two would overlap, as the anchored comments are
@@ -207,15 +215,15 @@ export function DecisionList({
 }): ReactNode {
   const drawn = useMemo(() => decisions.map((item) => item.decision), [decisions]);
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(drawn);
-  // A card wants its block's height in the document; one whose block has no placement yet
-  // stacks below the card before it.
+  // A card wants its block's height in the document; one whose block a fold hides wants its
+  // fold's place, and one whose block has no placement yet stacks below the card before it.
   const placementOf = (item: DecisionMarginItem) =>
     reportedPlacement(blockPlacements, item.blockId);
   const { cardRef, height, region, topOf } = useCardStack(
     decisions,
     decisionKey,
     placementOf,
-    decisionElementFor
+    decisionAnchorFor
   );
   const select = useRef(onSelect);
   useLayoutEffect(() => {

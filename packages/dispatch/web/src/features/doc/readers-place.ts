@@ -21,6 +21,8 @@
  * (`features/refs/useRenderedMarkdown.tsx`): it is one keeper and one name.
  */
 
+import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
+
 import { BLOCK_ID_ATTRIBUTE, drawnBlockId } from "./block-id";
 import {
   knowThePagesOwnScroll,
@@ -72,14 +74,17 @@ function firstBlockOnScreen(drawn: HTMLElement, edge: number): number | undefine
   let found: number | undefined;
   while (low <= high) {
     const middle = (low + high) >> 1;
-    if (blocks[middle].getBoundingClientRect().bottom > edge) {
+    if (foldAnchor(blocks[middle]).getBoundingClientRect().bottom > edge) {
       found = middle;
       high = middle - 1;
     } else {
       low = middle + 1;
     }
   }
-  return found;
+  // A block folded since the last reading cannot be the reader's new place. Its anchor can
+  // be measured above, but nothing inside it can, and the next visible block now holds them.
+  while (found !== undefined && blocks[found]?.closest(`[${OUTLINE_HIDDEN_ATTR}]`)) found++;
+  return found !== undefined && found < blocks.length ? found : undefined;
 }
 
 function readersBlock(drawn: HTMLElement | null): ReadersBlock | undefined {
@@ -125,7 +130,7 @@ export function whereTheReaderIs(scroller: HTMLElement | null): number {
 
 /** How far down whatever carries `within` the reader is. */
 function scrollOffset(within: HTMLElement): number {
-  return whereTheReaderIs(whatScrolls(within));
+  return whereTheReaderIs(whatScrolls(foldAnchor(within) as HTMLElement));
 }
 
 /** Where the page's own place-keeping last left each box it scrolled, and where it last left
@@ -438,6 +443,7 @@ function contentUnder(element: HTMLElement, foot: number): Element | null {
     node = node.parentElement
   ) {
     for (let next = node.nextElementSibling; next !== null; next = next.nextElementSibling) {
+      if (next.closest(`[${OUTLINE_HIDDEN_ATTR}]`)) continue;
       const { position } = getComputedStyle(next);
       if (position === "absolute" || position === "fixed" || position === "sticky") continue;
       const box = next.getBoundingClientRect();
@@ -467,7 +473,7 @@ function contentUnder(element: HTMLElement, foot: number): Element | null {
  * page by the whole document's height.
  */
 function theirPlace(drawn: HTMLElement): TheirPlace | undefined {
-  if (drawn.getClientRects().length === 0) {
+  if (drawn.closest(`[${OUTLINE_HIDDEN_ATTR}]`) || drawn.getClientRects().length === 0) {
     return undefined;
   }
   const where = readersBlock(drawn);
@@ -585,6 +591,9 @@ export function keepTheReadersPlace(drawn: HTMLElement): () => void {
     if (
       kept === undefined ||
       !drawn.contains(kept.block) ||
+      drawn.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null ||
+      kept.block.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null ||
+      (kept.under !== null && kept.under.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null) ||
       (kept.under !== null && !kept.under.isConnected) ||
       offset !== left ||
       kept.block.getClientRects().length === 0
@@ -611,7 +620,13 @@ export function keepTheReadersPlace(drawn: HTMLElement): () => void {
   // answered by doing nothing: that is how the page kept a panel's 64 px for 844 ms.
   const scrolled = () => {
     const kept = place;
-    if (kept === undefined || !drawn.contains(kept.block) || kept.edge === "bottom") {
+    if (
+      kept === undefined ||
+      !drawn.contains(kept.block) ||
+      drawn.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null ||
+      kept.block.closest(`[${OUTLINE_HIDDEN_ATTR}]`) !== null ||
+      kept.edge === "bottom"
+    ) {
       // A run held by its own bottom edge is held because the reader is past it, and a scroll
       // may have taken them off it or onto it: where they are now is taken afresh.
       take();
@@ -654,7 +669,7 @@ export function keepTheReadersPlace(drawn: HTMLElement): () => void {
   const sizes = new ResizeObserver(check);
   sizes.observe(drawn);
   sizes.observe(document.body);
-  const scroller = whatScrolls(drawn);
+  const scroller = whatScrolls(foldAnchor(drawn) as HTMLElement);
   if (scroller !== null) {
     sizes.observe(scroller);
   }
