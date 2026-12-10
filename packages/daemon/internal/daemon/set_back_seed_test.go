@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -440,6 +441,81 @@ func TestASetBackFinishedUnderAPersonsMoveAwayQueuesNoSeed(t *testing.T) {
 			if ended := noticesOfKind(t, w.rig.pool, basisSeedRoot, "basis-ended"); len(ended) != 0 {
 				t.Fatalf("basis-ended notices = %#v, want none", ended)
 			}
+		})
+	}
+}
+
+// A set-back that writes nothing, and cannot read what the events after the write it undoes say,
+// finishes as every other row finishes, through settle's finish, and queues no seed, rather than
+// failing on every attempt while it holds the issue's later status rows (the outbox's
+// finishUnwrittenReading and finishUnwritten); the wait stands. In each case the ancestor's log
+// holds a person's move to an accepted status, which a read that succeeds would seed on, as in
+// TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds: a set-back with no sequence, which an
+// earlier release queued, finds the ancestor at the person's done and reads no events; the read
+// that follows Dispatch's refusal of the write over the person's done (ISSUE_CHANGED) fails; and
+// after the person's retro the events hold an edit of the person's whose changed list does not
+// decode (intake.NewestStatusChangeTo's error).
+func TestASetBackWithoutReadableEventsFinishesAndQueuesNoSeed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// arrange shapes the world before the set-back runs, and afters is each sequence its reads
+		// of the ancestor's events ask after.
+		arrange func(w *setBackWorld)
+		afters  func(m walkMoves) []int64
+	}{
+		{name: "a set-back with no sequence", arrange: func(w *setBackWorld) {
+			w.showThrough(w.moves.personsDone)
+			id := w.setBackRow()
+			if err := store.Transact(context.Background(), w.rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := w.rig.records.DropOutboxRows(ctx, tx, []int64{id}); err != nil {
+					return err
+				}
+				row, err := record.NewOutboxRow(basisSeedAncestor, record.ReassertStatusWrite("in_progress", "retro", 0), time.Now())
+				if err != nil {
+					return err
+				}
+				return w.rig.records.Enqueue(ctx, tx, row)
+			}); err != nil {
+				w.t.Fatalf("queue the set-back of %s with no sequence in place of row %d: %v", basisSeedAncestor, id, err)
+			}
+		}, afters: func(walkMoves) []int64 { return nil }},
+		{name: "a read of the events that fails", arrange: func(w *setBackWorld) {
+			w.showThrough(w.moves.sessionRetro)
+			done := w.moves.personsDone
+			w.rig.runner.dispatch = &movedOnWrite{basisDispatch: w.rig.client, moved: func() { w.showThrough(done) }}
+			w.rig.client.eventsErr = errors.New("Dispatch's event log is not served")
+		}, afters: func(m walkMoves) []int64 { return []int64{m.sessionRetro.seq} }},
+		{name: "an event that does not decode", arrange: func(w *setBackWorld) {
+			w.showThrough(w.moves.personsRetro)
+			edit := w.moves.personsRetro.seq + 1
+			w.rig.client.eventLog = append(w.rig.client.eventLog, issueEvent(basisSeedAncestor, edit, "issue.updated", w.moves.personsRetro.actor,
+				map[string]any{"key": basisSeedAncestor, "status": "retro", "changed": "title", "last_seq": edit}))
+			ancestor := w.rig.client.issues[basisSeedAncestor]
+			ancestor.LastSeq = edit
+			w.rig.client.issues[basisSeedAncestor] = ancestor
+		}, afters: func(m walkMoves) []int64 { return []int64{m.sessionRetro.seq} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newSetBackWorld(t)
+			tc.arrange(w)
+
+			w.drain(basisSeedAncestor, record.OutboxKindDispatchStatus)
+
+			if id := w.setBackRow(); id != 0 {
+				t.Fatalf("the set-back of %s is still queued as row %d, want it finished rather than retried: %s", basisSeedAncestor, id, w.logs.String())
+			}
+			if want := tc.afters(w.moves); !slices.Equal(w.rig.client.afters, want) {
+				t.Fatalf("the set-back read the events of %s after %v, want after %v", basisSeedAncestor, w.rig.client.afters, want)
+			}
+			if got := w.queuedSeeds(); got != 0 {
+				t.Fatalf("pending-basis seeds of %s after the set-back = %d, want none", basisSeedRoot, got)
+			}
+			if lines := w.seededLines(); len(lines) != 0 {
+				t.Fatalf("the set-back logged %v, want no line of seeds", lines)
+			}
+			w.waits("the set-back's finish")
 		})
 	}
 }

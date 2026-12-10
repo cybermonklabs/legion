@@ -607,9 +607,9 @@ func stepsPhrase(steps []record.DesignStep) string {
 // closed, on the ancestor's open approval request opens or ends that wait on Dispatch's state as
 // Dispatch shows it now, which the step's pending-basis seed reads and the workflow judges by one
 // verdict (pendingBasisRead, judgeBasisRead): each event that can change that state
-// (pendingBasisCue) queues the seed. Other ends happen at an event itself, in its own
-// transaction, and queue no seed: an event no session made, of the ancestor's issue, while the
-// copy of Dispatch shows the ancestor in retro (endPendingOnLeave); a parent's move to awaiting its
+// (pendingBasisCue) queues the seed. Other ends happen in the transaction of the act that makes
+// them, and queue no seed: an event no session made, of the ancestor's issue, while the copy of
+// Dispatch shows the ancestor in retro (endPendingOnLeave); a parent's move to awaiting its
 // children over an accepting status, which ends the waits on it before its write
 // (awaiting_children.go's endsAcceptedBases); the daemon's own move of the ancestor into retro or
 // merging (endPendingOn); and a newer version or review of the root's own document

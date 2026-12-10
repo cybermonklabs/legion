@@ -1820,12 +1820,13 @@ func (r *outbox) finishUnwrittenReading(ctx context.Context, row record.OutboxRo
 // finishes the row as every other row finishes, through settle's finish: a session's change gets a
 // set-back of its own when its event arrives, and a session's retro alone accepts nothing. So do
 // events of which one does not decode (intake.NewestStatusChangeTo's error), which is logged: the
-// row would otherwise fail on every attempt, holding the issue's later status rows, until Dispatch
-// served another page. A lease that no longer holds the row (record.ErrOutboxLeaseLost) means the
-// row is gone, dropped by the change's own event (workflow's retireSupersededSetBacks) or by
-// another path, and that event or path has done what the wait needs, so nothing is queued. The
-// status repair reads the queued seeds after the pending status writes, so it sees one of the two
-// rows whichever side of this commit it reads (workflow's correctStatuses, rule 8).
+// row would otherwise fail on every attempt, holding the issue's later status rows. A lease that no
+// longer holds the row (record.ErrOutboxLeaseLost) means the row is gone, dropped by the change's
+// own event (workflow's retireSupersededSetBacks) or by another path that has done what the wait
+// needs, or that another lane claimed it after this lease lapsed and finishes it itself, so this
+// run queues nothing. The status repair reads the queued seeds after the pending status writes, so
+// it sees one of the two rows whichever side of this commit it reads (workflow's correctStatuses,
+// rule 8).
 func (r *outbox) finishUnwritten(ctx context.Context, row record.OutboxRow, events []json.RawMessage) error {
 	change, err := intake.NewestStatusChangeTo(events)
 	if err != nil {
@@ -6021,10 +6022,11 @@ func basisReview(review dispatch.Review, approval dispatch.Approval) intake.Basi
 // the read reaches the root's step alone and not the ancestor's own gate. It is the one read that
 // opens such a wait, and it ends one on what Dispatch shows; an event no session made, of the
 // ancestor's issue, while the copy of Dispatch shows it in retro (workflow's endPendingOnLeave),
-// and a parent's move to awaiting_children (workflow's endsAcceptedBases), end one at the event
-// instead and queue no seed. The registration queues it, the boot queues it for every such step,
-// every other event that is a cue for the step queues it (workflow's pendingBasisCue), and so does
-// a set-back that finishes without writing under a person's move to an accepted status
+// and a parent's move to awaiting_children (workflow's endsAcceptedBases), end one in the
+// transaction of the act that makes them and queue no seed. The registration queues it, the boot
+// queues it for every such step, every other event that is a cue for the step queues it
+// (workflow's pendingBasisCue), and so does a set-back that finishes without writing under a
+// person's move to an accepted status
 // (finishUnwritten), whose event may never reach the daemon. The workflow judges it by its one
 // verdict (workflow's judgeBasisRead): the person's approval of the version, as the document's
 // latest review of its latest version, opens the step on an ancestor that still meets R1's first
