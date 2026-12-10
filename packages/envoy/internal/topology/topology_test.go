@@ -548,6 +548,33 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 	})
 }
 
+// A drift of a field the table leaves at its default, through which a revision can leave the
+// stream unacknowledged or reach Dispatch without its body, is a difference Check names, alone and
+// with no write: per-message TTLs on the revisions stream, which let a publisher's Nats-TTL header
+// expire a revision no reader has acknowledged; no publish acknowledgement, so a publisher sees
+// neither the stored sequence nor a full stream's refusal; an inactive threshold on Dispatch's
+// durable, past which nats-server deletes the durable and the interest stream drops every revision
+// it held; and headers only on the durable, which delivers each revision without its body.
+func TestCheckNamesADriftThroughWhichARevisionLeavesUnacknowledged(t *testing.T) {
+	t.Parallel()
+	const (
+		revisions = topology.CIRevisionsStream
+		durable   = topology.DispatchCIRevisionsDurable
+	)
+	rows := []checkRow{
+		{"per-message TTLs", updated(revisions, func(c *nats.StreamConfig) { c.AllowMsgTTL = true }), revisions, "", "allow_msg_ttl", true},
+		{"no publish acknowledgement", updated(revisions, func(c *nats.StreamConfig) { c.NoAck = true }), revisions, "", "no_ack", true},
+		{"inactive threshold", durableUpdated(func(c *nats.ConsumerConfig) { c.InactiveThreshold = time.Hour }), revisions, durable, "inactive_threshold", true},
+		{"headers only", durableUpdated(func(c *nats.ConsumerConfig) { c.HeadersOnly = true }), revisions, durable, "headers_only", true},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			runCheckRow(t, row, []topology.Store{revisionsRow(t)})
+		})
+	}
+}
+
 // runCheckRow applies stores to a hub of its own, makes row's change, and requires Check of stores
 // to name row's difference alone and send no write.
 func runCheckRow(t *testing.T, row checkRow, stores []topology.Store) {
