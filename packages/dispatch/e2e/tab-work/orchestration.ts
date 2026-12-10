@@ -174,7 +174,7 @@ export async function boundedTabCall<T>(
   loseHung: (
     what: string,
     settle?: Omit<SettleAtBound, "probes">
-  ) => Promise<number | TabProbeResult>,
+  ) => Promise<TabProbeResult>,
   settle?: SettleCall
 ): Promise<T> {
   const startedAtMs = performance.now();
@@ -186,14 +186,10 @@ export async function boundedTabCall<T>(
         ? undefined
         : { ...settle, boundMs: ms, waitedMs: performance.now() - startedAtMs, what };
     const probed = await loseHung(what, atBound);
-    const closed = typeof probed === "number" ? probed : probed.closed;
-    if (closed === 0) {
+    if (probed.closed === 0) {
       const never = `${what}: no answer in ${ms / 1000} s, and every tab the context holds open answered a probe in ${HANG_PROBE_MS / 1000} s`;
       if (atBound !== undefined) {
-        const judged = judgeSettle({
-          ...atBound,
-          probes: typeof probed === "number" ? [] : probed.probes,
-        });
+        const judged = judgeSettle({ ...atBound, probes: probed.probes });
         if (judged.busy) throw new BusySettleError(judged.settle, judged.why);
         throw new Error(`${never}; ${judged.why}`);
       }
