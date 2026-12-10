@@ -1,6 +1,8 @@
 // This file implements KV bucket stream creation, nats.go's CreateKeyValue made one request at a
-// time, beside EnsureKeyValue. EnsureKeyValue opens copied buckets and creates a missing bucket
-// only when it is not copied or the connection belongs to a test fixture.
+// time (createBucketStream), for every open that creates a missing bucket (openKeyValue):
+// EnsureKeyValue's, of a bucket no listener copies or on a connection a test fixture marked as its
+// own (CreateCopiedBucketsOn), and the operator's, of a bucket a listener copies, through
+// `envoy-infra buckets` (CreateCopiedBucket, CreateMissingCopiedBucket).
 
 package bus
 

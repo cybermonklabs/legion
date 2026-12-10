@@ -225,9 +225,9 @@ type Watcher struct {
 	// and a probe that finds a read in flight, wait on it rather than send a read of their own
 	// (confirmation, probe). End waits on it too, within its context after it waits for its stops.
 	// attemptedAt is when the latest of those reads ended, whatever it found, on now: the gate sends
-	// no read of its own within the probe interval after it. unreadSince is
-	// when the first of an unbroken run of reads that got no answer was sent, zero once one answers
-	// or a watch installs (unread).
+	// no read of its own within the probe interval after it. unreadSince is when the first of an
+	// unbroken run of reads that got no answer was sent, zero once one answers or a watch installs
+	// (unread).
 	confirming  int
 	confirmDone chan struct{}
 	attemptedAt time.Time

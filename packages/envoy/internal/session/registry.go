@@ -557,9 +557,11 @@ func (r *SessionRegistry) unlockAndNotify() {
 	r.notifyChanged(changed...)
 }
 
-// OpenSessionRegistry opens the existing session bucket on conn, raises its copies to the
-// registry's (bus.EnsureKeyValue) within ctx, and starts its cache. A missing bucket is
-// bus.ErrBucketMissing.
+// OpenSessionRegistry opens the session bucket on conn, raises its copies to the registry's
+// (bus.EnsureKeyValue) within ctx, and starts its cache. The session bucket is one a listener
+// copies, so a missing one is bus.ErrBucketMissing, except on a connection a test fixture marked
+// as its own (bus.CreateCopiedBucketsOn), where the open creates it with the registry's
+// configuration.
 func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...SessionRegistryOption) (*SessionRegistry, error) {
 	opts := sessionRegistryOpts{replicas: 1, ttl: BucketMaxAge, liveWindow: LiveWindow, goneHorizon: GoneHorizon, lastSeenRetention: LastSeenMemory, requestWait: sessionBucketRequestWait, now: time.Now}
 	for _, o := range options {
@@ -569,9 +571,6 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 	if err != nil {
 		return nil, err
 	}
-	// The session bucket is one a listener copies, which bus.EnsureKeyValue creates only through a
-	// test fixture's connection (bus.CreateCopiedBucketsOn), and otherwise answers
-	// bus.ErrBucketMissing.
 	kv, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{
 		Bucket:   bus.SessionBucket,
 		TTL:      opts.ttl,
