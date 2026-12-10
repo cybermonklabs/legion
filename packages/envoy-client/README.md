@@ -1601,8 +1601,9 @@ lapses, until one ordinary trade renews it (the token files, below).
 Under a read-only token, a write prints Dispatch's refusal (`READ_ONLY_TOKEN: …`) and exits 1.
 `dispatch whoami` says that the credential may only read, and names its cut where it has one.
 Under a cut, each of the seven read commands reads Dispatch as of the cut, and the cut replaces
-any `--as-of` the call gives (Reads at a past time, below). Any other read of a route that holds
-no past answer prints Dispatch's refusal (`AS_OF_TOKEN_NOT_SERVED: …`) and exits 1.
+any `--as-of` the call gives (Reads at a past time, below). The caller-introspection routes,
+currently `GET /api/v2/openapi`, answer with no cut. Any other read of a route that holds no past
+answer prints Dispatch's refusal (`AS_OF_TOKEN_NOT_SERVED: …`) and exits 1.
 `dispatch issues` is not one of the seven: it reads no whoami first and sends no `as_of`.
 `GET /api/v1/issues` answers a token that carries a cut as of that cut, so under such a token
 `dispatch issues` lists the issues as they stood at the cut, with no `Left out at` line. A line of
