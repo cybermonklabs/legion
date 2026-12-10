@@ -299,9 +299,11 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 // lockAndPin takes the broker's migration lock in tx, a transaction-level advisory lock every
 // broker boot takes, so concurrent boots serialize instead of racing on the version table, and
 // then pins tx (locking.Pin): lock_timeout at locking's Timeout (pgmigrate.LockTimeout in
-// production), the text settings, and session_authorization, role and search_path at the values
-// that RESET gives them, so every later statement of tx is bounded by that Timeout and resolves
-// broker_schema_migrations under those values, whatever session the pooled connection brings.
+// production), statement_timeout at pgmigrate.MigrationStatementTimeout, the text settings, and
+// session_authorization, role and search_path at the values that RESET gives them, so every later
+// statement of tx waits for a lock at most that Timeout, runs at most MigrationStatementTimeout,
+// and resolves broker_schema_migrations under those values, whatever session the pooled
+// connection brings.
 // Exec pins the transaction again after each migration's statements, so each later insert runs
 // pinned too. The pin comes after the advisory lock and not before it, because lock_timeout bounds
 // the wait for an advisory lock too: a pin before the lock would make a second broker process that
