@@ -136,10 +136,45 @@ var anchorReadParameters = []string{"text", "text[]"}
 func TestAnchorReadsSearchTheirTablesAnchorIndex(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	seedAnchorReadPlanRows(t, database)
 	for number, read := range anchorReads() {
 		t.Run(read.name, func(t *testing.T) {
 			requireAnchorReadIndexes(t, database, fmt.Sprintf("anchor_read_%d", number), read.query, read.targets)
 		})
+	}
+}
+
+// seedAnchorReadPlanRows gives the plan assertions production-sized, analyzed tables.
+// On empty tables, reading a whole partial index can look as cheap as a primary-key
+// probe. All asks stay open so asks_open is populated too; each anchor names a
+// document other than the one the generic plans bind.
+func seedAnchorReadPlanRows(t *testing.T, database *store.Store) {
+	t.Helper()
+	const rows = 2000
+	ctx := context.Background()
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('PLAN', 'Anchor read plans', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+			values ('PLAN-1', 'PLAN', 1, 'Anchor read plans', '{"kind":"user","id":"alice"}', 'U')`,
+		fmt.Sprintf(`insert into asks (issue_key, author, question, anchor, state)
+			select 'PLAN-1', '{"kind":"user","id":"alice"}', 'Question ' || n,
+				jsonb_build_object(
+					'artifact_id', '00000000-0000-4000-b000-' || lpad(n::text, 12, '0'),
+					'mark_id', 'mark-ask-' || n, 'version', 1, 'quote', 'First'),
+				'open'
+			from generate_series(1, %d) n`, rows),
+		fmt.Sprintf(`insert into comments (issue_key, author, body, anchor, resolved)
+			select 'PLAN-1', '{"kind":"user","id":"alice"}', 'Remark ' || n,
+				jsonb_build_object(
+					'artifact_id', '00000000-0000-4000-b000-' || lpad(n::text, 12, '0'),
+					'mark_id', 'mark-comment-' || n, 'version', 1, 'quote', 'First'),
+				false
+			from generate_series(1, %d) n`, rows),
+		`analyze projects, issues, asks, comments`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed anchor read plans: %v", err)
+		}
 	}
 }
 

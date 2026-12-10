@@ -108,6 +108,7 @@ func TestRecordedMarkRefsSkipsAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 func TestRecordedMarkRefsReadsThroughTheAnchorIndexes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	seedAnchorReadPlanRows(t, database)
 	for _, target := range anchorTargets {
 		t.Run(target.table, func(t *testing.T) {
 			requireAnchorReadIndexes(t, database, "recorded_marks_"+target.table, recordedMarksQuery(target), []anchorTarget{target})
