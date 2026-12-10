@@ -360,12 +360,10 @@ const basisReason = "The checks serve the ancestor's requirement; both fresh rev
 // ancestor creates an issue of the rig's project with fields, under title, and writes the
 // requirement blocks ids into its primary document as its next version, which it answers with the
 // issue: a primary document that marks requirements, as requirementsMarkdown's does. A session
-// creates it, unless fields name a parent: Dispatch refuses a session that is no architect a create
-// under a parent Legion runs (403 DOCUMENT_WRITER_NOT_ARCHITECT), so the person files that one, as
-// createBlockersIssue files a child. The blocks come by an edit rather than the create's spec
-// because Dispatch refuses a create whose text its near-copy gate reads as an open issue's (409
-// POSSIBLE_DUPLICATE), and the blocks every ancestor of a proof that makes many of them marks read
-// so; an edit is no create.
+// creates it, unless fields name a parent: the person files that one, as createBlockersIssue files
+// a child. The blocks come by an edit rather than the create's spec because Dispatch refuses a
+// create whose text its near-copy gate reads as an open issue's (409 POSSIBLE_DUPLICATE), and the
+// blocks every ancestor of a proof that makes many of them marks read so; an edit is no create.
 func (r *personHandoverRig) ancestor(title string, fields map[string]any, ids ...string) (scratchIssue, int) {
 	r.t.Helper()
 	identity := asSession
@@ -962,8 +960,7 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 		r.openedOnBasis(run.root, run.parent, 1, run.basisVersion)
 		r.dispatchRowsDone(run.root.Key)
 		if opt.member != "" {
-			// The person files the member: Dispatch refuses a session that is no architect a create
-			// under a parent Legion runs (403 DOCUMENT_WRITER_NOT_ARCHITECT).
+			// The person files the member, as createBlockersIssue files a child.
 			run.member = r.create(asPerson, opt.member, map[string]any{"labels": []string{"legion"}, "parent": run.root.Key})
 			r.setStatus(run.member.Key, "todo")
 			// The member is an open Dispatch child of the root, whose own phases have started, so

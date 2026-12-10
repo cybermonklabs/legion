@@ -382,9 +382,8 @@ func buildCopyLockGraph() (*lockGraph, error) {
 }
 
 // newLockGraph builds the call graph over the packages modules type-checked from source, as the
-// copy-lock guard (buildCopyLockGraph) and the spec-writer guard's planted module
-// (plantedSpecWriterGraph) both read it: the module's concrete types, the candidates for an
-// interface method call; every function, method and function literal (addFile); and the
+// copy-lock guard (buildCopyLockGraph) reads it: the module's concrete types, the candidates for
+// an interface method call; every function, method and function literal (addFile); and the
 // functions each variable and struct field stores (addStored). It reads no lock: what each
 // function takes is the copy-lock guard's own pass over the graph.
 func newLockGraph(root string, modules *moduleImporter, constants map[string]string) *lockGraph {
@@ -705,8 +704,8 @@ func (g *lockGraph) callees(call *ast.CallExpr) []*lockFunction {
 
 // calleesAndPassed is what call runs as callees resolves it, and every function call is passed,
 // whatever call does with it: a function handed to a Go method or to an AfterFunc of
-// afterFuncPackages too, which callees leaves out as another goroutine's. The keyed-write guard (keyedWriteGuard.callees) and
-// the spec-writer guard (specWriterWalk.step) follow a call this way.
+// afterFuncPackages too, which callees leaves out as another goroutine's. The keyed-write guard
+// (keyedWriteGuard.callees) follows a call this way.
 func (g *lockGraph) calleesAndPassed(call *ast.CallExpr) []*lockFunction {
 	callees := g.callees(call)
 	for _, argument := range call.Args {

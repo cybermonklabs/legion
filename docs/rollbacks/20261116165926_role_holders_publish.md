@@ -48,8 +48,8 @@ Where that row holds a pending task confirmed with no recorded result of its pro
 The daemon tells the issue's architect and the project's controller of the refusal once, in a `claim-write-refused` notice.
 
 **Who can write the set.**
-The route takes a write that names the actor `legion-daemon:<project>`, and with Dispatch's `DISPATCH_LEGION_STATUS_SCOPE` on only one from the daemon's own broker token.
-With that setting off, Dispatch takes the actor from a credential that acts for no person, which names it in the body: the deployment's shared token, or a pod's service-account token.
+The route takes a write that names the actor `legion-daemon:<project>`.
+Dispatch takes the actor from a credential that acts for no person, which names it in the body: the deployment's shared token, or a pod's service-account token.
 It also takes it from the daemon's own broker token, which holds `legion-status` and proves that session.
 It refuses a credential that acts for a person, whatever session it names: a sign-in, a person's own agent token whatever its scopes, or a broker token that holds `person` (`403 ROLE_HOLDER_FORBIDDEN`), and a broker token that proves the daemon's session and holds no `legion-status`.
 So every pane that holds the shared token can still name that actor.
@@ -70,5 +70,4 @@ delete from outbox where kind = 'role_holders_publish';
 While no Dispatch release reads `issue_role_holders` to record a result, the rollback costs nothing.
 After such a release is live, an earlier daemon publishes nothing, and each new or relaunched session records its results with no role.
 So roll Dispatch back first, to the release before that one, and then roll back the daemon.
-With `DISPATCH_LEGION_STATUS_SCOPE` on, Dispatch also reads the set to let an architect's status write through (R26), and an earlier daemon leaves each stored set as it stands, so turn that setting off before such a rollback.
 The kind check keeps the name after the rollback, and the rollback needs no statement for it: an earlier release never writes the kind, so the check refuses nothing that release writes.

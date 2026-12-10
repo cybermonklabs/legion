@@ -1,5 +1,6 @@
 import {
   type Artifact,
+  type Comment,
   type CreateCommentInput,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   type MessageDelivery,
@@ -156,16 +157,86 @@ function messageIssueKey(message: { readonly issue_key: string | null }): string
   return message.issue_key;
 }
 
-/** `dispatch resolve-comment`: close a comment thread on an issue or a document. */
-export async function resolveCommentCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, input } = context;
+/**
+ * The write `write` makes of the comment the call's `comment` argument names, resolved as every
+ * comment argument is (`resolveCommentArgument`), with the label and the details of the comment's
+ * owner. A Dispatch `404 NOT_FOUND` of the write names the comment (`refuseMissingPost`).
+ */
+async function writeOnComment<T extends Pick<Comment, "id" | "issue_key" | "artifact_id">>(
+  context: CommandContext,
+  write: (id: string) => Promise<T>
+): Promise<{
+  readonly comment: T;
+  readonly label: string;
+  readonly details: Record<string, unknown>;
+}> {
+  const { args, client, input } = context;
   const reference = stringArg(args, "comment");
   const { id, document } = await resolveCommentArgument(input.tool, reference, client);
-  const comment = await client.resolveComment(id, actor).catch((error: unknown) => {
+  const comment = await write(id).catch((error: unknown) => {
     throw refuseMissingPost(error, { kind: "comment", id });
   });
-  const { label, details } = await commentOwnerResult(client, comment, document);
+  return { comment, ...(await commentOwnerResult(client, comment, document)) };
+}
+
+/** `dispatch resolve-comment`: close a comment thread on an issue or a document. */
+export async function resolveCommentCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { client, actor } = context;
+  const { comment, label, details } = await writeOnComment(context, (id) =>
+    client.resolveComment(id, actor)
+  );
   return { text: `Resolved comment ${comment.id} on ${label}.`, details };
+}
+
+/** `dispatch reopen-comment`: open a resolved comment thread again. */
+export async function reopenCommentCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { client, actor } = context;
+  const { comment, label, details } = await writeOnComment(context, (id) =>
+    client.reopenComment(id, actor)
+  );
+  return { text: `Reopened comment ${comment.id} on ${label}.`, details };
+}
+
+/** What an accept says of the live document after its answer's `lost`: nothing where the live
+ *  document holds the accepted text, or where an answer names no `lost`; otherwise that the
+ *  caller should read the document again. `null` is a check that reached no verdict, as an
+ *  edit's `lost_ops` reads it (`docEditCommand`). */
+function acceptedTextLine(lost: boolean | null | undefined): string {
+  if (lost === true) {
+    return " A change made at the same time has already taken the accepted text out of the live document: read it again.";
+  }
+  if (lost === null) {
+    return " Dispatch could not confirm that the live document still holds the accepted text, because the document is being reloaded or holds a tree too deep to read: read it again.";
+  }
+  return "";
+}
+
+/** `dispatch accept-suggestion`: write a suggestion's replacement into its document. */
+export async function acceptSuggestionCommand(
+  context: CommandContext
+): Promise<DispatchToolResult> {
+  const { client, actor } = context;
+  const { comment, label, details } = await writeOnComment(context, (id) =>
+    client.acceptSuggestion(id, actor)
+  );
+  return {
+    text: `Accepted suggestion ${comment.id} on ${label}: its replacement is in the document, as a new version, and its thread is resolved.${acceptedTextLine(comment.lost)}`,
+    details,
+  };
+}
+
+/** `dispatch reject-suggestion`: take a suggestion out of its document. */
+export async function rejectSuggestionCommand(
+  context: CommandContext
+): Promise<DispatchToolResult> {
+  const { client, actor } = context;
+  const { comment, label, details } = await writeOnComment(context, (id) =>
+    client.rejectSuggestion(id, actor)
+  );
+  return {
+    text: `Rejected suggestion ${comment.id} on ${label}: it is out of the document, and its thread is resolved.`,
+    details,
+  };
 }
 
 /**

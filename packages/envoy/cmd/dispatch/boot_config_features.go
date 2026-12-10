@@ -158,15 +158,6 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 			return bootConfig{}, errors.New(dispatchcipher.TokenFileSetting + " is required when DISPATCH_AGENT_SECRETS_URL is set: Dispatch calls the broker with its own projected Kubernetes ServiceAccount token")
 		}
 	}
-	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
-	// leave a deployment that meant to refuse these writes taking them.
-	switch value := env.get("DISPATCH_LEGION_STATUS_SCOPE"); value {
-	case "", "off":
-	case "on":
-		boot.LegionStatusScope = true
-	default:
-		return bootConfig{}, fmt.Errorf("DISPATCH_LEGION_STATUS_SCOPE=%q (expected on, off or unset)", value)
-	}
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
 	if err != nil {
 		return bootConfig{}, err

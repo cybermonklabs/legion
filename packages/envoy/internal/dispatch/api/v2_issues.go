@@ -1136,13 +1136,11 @@ func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueSubscribersV2 answers GET /api/v2/issues/{key}/subscribers: one page of the sessions GET
-// /api/v1/issues/{key}/subscribers lists (subscribersOf), the issue held to exist first.
+// /api/v1/issues/{key}/subscribers lists (subscribersOf), the issue held first to exist and to be of
+// a project the caller sees (requireSeenIssue).
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
-		return
-	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.requireSeenIssue(w, r, key) {
 		return
 	}
 	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBase(key))
@@ -1153,16 +1151,27 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 }
 
 // unsubscribeIssueSessionV2 answers DELETE /api/v2/issues/{key}/subscribers/{session_id}: the
-// unsubscribe DELETE /api/v1/issues/{key}/subscribers/{session_id} makes (unsubscribeSession), the
-// issue held to exist first; the {session_id} keeps the answer /api/v1 gives it
-// (dispatch://INFRA-4071/spec R7).
+// removal DELETE /api/v1/issues/{key}/subscribers/{session_id} makes (unsubscribeSession), the
+// issue held first to exist for a caller that removes as a person (removesAsPerson,
+// requireIssueV2), and to exist and be of a project the caller sees for every other caller
+// (requireSeenIssue), by the writer subscriptionRemover resolves from the body the decoder read, a
+// body the request may leave out. The caller is resolved once, for each step.
 func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	r = s.withResolvedCaller(r)
+	key := r.PathValue("key")
+	person, ok := s.removesAsPerson(w, r)
 	if !ok {
 		return
 	}
-	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	held := s.requireSeenIssue
+	if person {
+		held = s.requireIssueV2
+	}
+	if !held(w, r, key) {
+		return
+	}
+	actor, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
+	if !ok {
 		return
 	}
 	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBase(key))

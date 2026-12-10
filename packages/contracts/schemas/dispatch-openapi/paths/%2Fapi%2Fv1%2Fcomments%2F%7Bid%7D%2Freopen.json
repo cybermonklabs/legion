@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Reopen a resolved comment thread.",
+    "description": "Reopen a resolved comment thread. The reopen records the writer: a session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing.",
     "operationId": "postApiV1CommentsByIdReopen",
     "parameters": [
       {
@@ -20,6 +20,15 @@
         }
       }
     ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/ActorInput"
+          }
+        }
+      }
+    },
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
@@ -43,9 +52,6 @@
       }
     },
     "x-auth": "any",
-    "x-oauth-scopes": [
-      "person"
-    ],
     "x-write-scope": "project"
   }
 }

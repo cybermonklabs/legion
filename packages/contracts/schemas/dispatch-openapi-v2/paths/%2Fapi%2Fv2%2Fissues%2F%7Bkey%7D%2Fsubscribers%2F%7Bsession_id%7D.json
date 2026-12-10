@@ -1,6 +1,6 @@
 {
   "delete": {
-    "description": "Unsubscribe a session from an issue's topics (the person scope): the topics scoped to this issue alone are removed from the session's Envoy interests, and subscription.remove_requested and then subscription.removed are appended on the issue. 204. 409 NOT_REMOVABLE where only a broader topic matches, 404 SUBSCRIBER_NOT_FOUND for a session that is not subscribed, 502 ENVOY_UNSUBSCRIBE_FAILED, 503 ENVOY_UNAVAILABLE, 404 ISSUE_NOT_FOUND.",
+    "description": "Unsubscribe a session from an issue's topics: a session removes its own subscription with no scope, a bearer that proves no session naming itself in actor, and removing another session's needs the person scope, 403 OAUTH_SCOPE_REQUIRED. The topics scoped to this issue alone are removed from the session's Envoy interests, and subscription.remove_requested and then subscription.removed are appended on the issue. 204. 409 NOT_REMOVABLE where only a broader topic matches, 404 SUBSCRIBER_NOT_FOUND for a session that is not subscribed, 502 ENVOY_UNSUBSCRIBE_FAILED, 503 ENVOY_UNAVAILABLE, 404 ISSUE_NOT_FOUND for an issue that does not exist or, to a caller that removes without the person scope, is of a project the caller does not see, answered before any refusal the handler makes and before the Envoy listener is asked. A person at a browser and a credential holding the person scope remove a subscription whatever projects their credential lists.",
     "operationId": "deleteApiV2IssuesByKeySubscribersBySessionId",
     "parameters": [
       {
@@ -28,6 +28,15 @@
         }
       }
     ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/ActorInput"
+          }
+        }
+      }
+    },
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
@@ -61,10 +70,8 @@
       }
     },
     "x-auth": "any",
-    "x-oauth-scopes": [
-      "person"
-    ],
     "x-refusal-codes": {
+      "ACTOR_KIND": 400,
       "ACTOR_SESSION_MISMATCH": 403,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
@@ -80,9 +87,11 @@
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
       "ISSUE_NOT_FOUND": 404,
+      "JSON_CONTENT_TYPE": 415,
       "KEY_COMMITTED": 409,
       "KEY_INVALID": 400,
       "KEY_IN_FLIGHT": 409,

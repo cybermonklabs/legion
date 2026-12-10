@@ -255,7 +255,8 @@ func TestDeleteCommentFailsEachPendingMentionAttempt(t *testing.T) {
 }
 
 // The refusals are in one order on this write: the author first, then the post already deleted,
-// since a delete is final. A session deletes its own comment, and no other session's.
+// since a delete is final. A session deletes its own comment, and no other session's; each refusal
+// of a writer that is not the author names the author and that writer.
 func TestDeleteCommentIsAuthorOnlyAndFinal(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -265,15 +266,13 @@ func TestDeleteCommentIsAuthorOnlyAndFinal(t *testing.T) {
 	}, "")
 
 	person := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+agents.ID, nil, "alice")
-	if person.Code != http.StatusForbidden || !strings.Contains(person.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("a person deletes a session's comment: status=%d body=%s, want 403 NOT_AUTHOR", person.Code, person.Body.String())
-	}
+	requireNotAuthor(t, "a person deletes a session's comment", person, "comment", "delete",
+		"session session-0123456789abcdef", "person alice")
 	other := sessionRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+agents.ID, map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
-	if other.Code != http.StatusForbidden || !strings.Contains(other.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("another session deletes it: status=%d body=%s, want 403 NOT_AUTHOR", other.Code, other.Body.String())
-	}
+	requireNotAuthor(t, "another session deletes it", other, "comment", "delete",
+		"session session-0123456789abcdef", "session session-fedcba9876543210")
 	if stored := readThreadComment(t, handler, agents.ID); stored.Body != "the session's own comment" {
 		t.Fatalf("the comment after the refused deletes = %q, want it untouched", stored.Body)
 	}

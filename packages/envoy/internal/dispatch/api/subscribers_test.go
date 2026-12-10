@@ -3,13 +3,17 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -299,27 +303,125 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	}
 }
 
-// The subscriber list needs the person scope: the deployment's shared token holds none and is
-// turned away, and a person's own token reads the list their browser reads.
-func TestListIssueSubscribersRejectsACredentialWithoutThePersonScope(t *testing.T) {
+// A subscriber list belongs to its issue's or its document's project, so every credential that
+// sees the project reads it, on both versions, as the person's browser reads it: the deployment's
+// shared token, which holds no scope, and a personal token holding none. A private project's issue
+// and document are another matter: the person who owns the project reads their lists, and a
+// credential that does not see the project - the shared token, which lists no project, and the
+// person's own token listing none - is answered 404 ISSUE_NOT_FOUND or ARTIFACT_NOT_FOUND, as for
+// an issue or a document that does not exist, with the listener never asked. So is an issue's
+// document of that project: its owner is told 400 ARTIFACT_LINKED naming the issue, and a
+// credential that does not see the project 404 ARTIFACT_NOT_FOUND, which names nothing.
+func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	key := createTestIssue(t, newSubscribersHandler(t, database, ""), "TEST", "Issue")
-	envoyURL, _ := newFakeListener(t, nil, nil)
+	bootstrap := newSubscribersHandler(t, database, "")
+	key := createTestIssue(t, bootstrap, "TEST", "Issue")
+	hiddenKey := createTestIssue(t, bootstrap, "HIDE", "Hidden issue")
+	hiddenDocument := createProjectDocument(t, bootstrap, "HIDE", "Hidden notes", "# Hidden notes\n")
+	hiddenIssueDocument := uploadDocument(t, bootstrap, "/api/v1/issues/"+hiddenKey, "notes.md", "# Notes\n").Artifact.ID
+	seedExec(t, database, "the second project made private", `
+		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
+	`)
+	envoyURL, listener := newFakeListener(t, map[string][]string{
+		"planner": {
+			issueSubscriberBase(key) + ".>", issueSubscriberBase(hiddenKey) + ".>",
+			documentSubscriberBase(hiddenDocument.Project, hiddenDocument.Slug) + ".>",
+		},
+	}, nil)
 	handler := newSubscribersHandler(t, database, envoyURL)
-
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil)
-	request.Header.Set("Authorization", "Bearer agent-token")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
-		t.Fatalf("the shared token: status=%d body=%s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
+	sessionsOf := func(t *testing.T, response *httptest.ResponseRecorder, v2 bool) []string {
+		t.Helper()
+		rows := []subscriber(nil)
+		if v2 {
+			rows = decodeBody[page[subscriber]](t, response).Items
+		} else {
+			rows = decodeBody[[]subscriber](t, response)
+		}
+		sessions := make([]string, 0, len(rows))
+		for _, row := range rows {
+			sessions = append(sessions, row.SessionID)
+		}
+		return sessions
 	}
-	own := agentRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil,
-		personalTokenHolding(t, database, model.ScopePerson))
-	if own.Code != http.StatusOK {
-		t.Fatalf("a person's own token: status=%d body=%s", own.Code, own.Body.String())
+	scopeless := personalTokenHolding(t, database)
+
+	for _, version := range []string{"v1", "v2"} {
+		target := "/api/" + version + "/issues/" + key + "/subscribers"
+		v2 := version == "v2"
+		browser := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if browser.Code != http.StatusOK || !slices.Equal(sessionsOf(t, browser, v2), []string{"planner"}) {
+			t.Fatalf("the browser reads %s: status=%d body=%s, want 200 listing planner", target, browser.Code, browser.Body.String())
+		}
+		for name, token := range map[string]string{"the shared token": "agent-token", "a personal token holding no scope": scopeless} {
+			read := agentRequest(t, handler, http.MethodGet, target, nil, token)
+			if read.Code != http.StatusOK || read.Body.String() != browser.Body.String() {
+				t.Fatalf("%s reads %s: status=%d body=%s, want 200 with the browser's answer %s",
+					name, target, read.Code, read.Body.String(), browser.Body.String())
+			}
+		}
+	}
+
+	listReads := 0
+	listener.mu.Lock()
+	listener.refuseList = func(http.ResponseWriter, string) bool {
+		listReads++
+		return false
+	}
+	listener.mu.Unlock()
+	readsSoFar := func() int {
+		listener.mu.Lock()
+		defer listener.mu.Unlock()
+		return listReads
+	}
+	for _, hidden := range []struct {
+		target, missing string
+		code            apicode.Code
+	}{
+		{"/api/v1/issues/" + hiddenKey + "/subscribers", "/api/v1/issues/NOPE-1/subscribers", apicode.IssueNotFound},
+		{"/api/v2/issues/" + hiddenKey + "/subscribers", "/api/v2/issues/NOPE-1/subscribers", apicode.IssueNotFound},
+		{"/api/v1/artifacts/" + hiddenDocument.ID + "/subscribers", "/api/v1/artifacts/" + uuid.NewString() + "/subscribers", apicode.ArtifactNotFound},
+		{"/api/v2/artifacts/" + hiddenDocument.ID + "/subscribers", "/api/v2/artifacts/" + uuid.NewString() + "/subscribers", apicode.ArtifactNotFound},
+	} {
+		owner := dispatchRequest(t, handler, http.MethodGet, hidden.target, nil, "alice")
+		if owner.Code != http.StatusOK || !slices.Equal(sessionsOf(t, owner, strings.HasPrefix(hidden.target, "/api/v2/")), []string{"planner"}) {
+			t.Fatalf("the private project's owner reads %s: status=%d body=%s, want 200 listing planner",
+				hidden.target, owner.Code, owner.Body.String())
+		}
+		code := hidden.code.Name()
+		missing := agentRequest(t, handler, http.MethodGet, hidden.missing, nil, "agent-token")
+		if got, _ := refusalOf(t, missing); missing.Code != http.StatusNotFound || got != code {
+			t.Fatalf("the shared token reads %s: status=%d body=%s, want 404 %s", hidden.missing, missing.Code, missing.Body.String(), code)
+		}
+		for name, token := range map[string]string{"the shared token": "agent-token", "a personal token listing no project": scopeless} {
+			before := readsSoFar()
+			refused := agentRequest(t, handler, http.MethodGet, hidden.target, nil, token)
+			if got, _ := refusalOf(t, refused); refused.Code != http.StatusNotFound || got != code {
+				t.Fatalf("%s reads %s: status=%d body=%s, want 404 %s, the answer of an object that does not exist",
+					name, hidden.target, refused.Code, refused.Body.String(), code)
+			}
+			if asked := readsSoFar() - before; asked != 0 {
+				t.Fatalf("%s reads %s: the listener was asked %d times, want none before the refusal", name, hidden.target, asked)
+			}
+		}
+	}
+
+	for _, target := range []string{
+		"/api/v1/artifacts/" + hiddenIssueDocument + "/subscribers",
+		"/api/v2/artifacts/" + hiddenIssueDocument + "/subscribers",
+	} {
+		owner := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if code, _ := refusalOf(t, owner); owner.Code != http.StatusBadRequest || code != apicode.ArtifactLinked.Name() {
+			t.Fatalf("the private project's owner reads %s: status=%d body=%s, want 400 ARTIFACT_LINKED", target, owner.Code, owner.Body.String())
+		}
+		for name, token := range map[string]string{"the shared token": "agent-token", "a personal token listing no project": scopeless} {
+			refused := agentRequest(t, handler, http.MethodGet, target, nil, token)
+			if code, _ := refusalOf(t, refused); refused.Code != http.StatusNotFound || code != apicode.ArtifactNotFound.Name() ||
+				strings.Contains(refused.Body.String(), hiddenKey) {
+				t.Fatalf("%s reads %s: status=%d body=%s, want 404 ARTIFACT_NOT_FOUND naming no issue",
+					name, target, refused.Code, refused.Body.String())
+			}
+		}
 	}
 }
 
@@ -626,23 +728,181 @@ func TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession(t *testing.T)
 	}
 }
 
-// Unsubscribing a session needs the person scope, which the deployment's shared token, holding
-// none, does not.
-func TestUnsubscribeIssueSessionRejectsACredentialWithoutThePersonScope(t *testing.T) {
+// A session removes its own subscription with no scope: the deployment's shared token, which
+// holds none, naming the session in actor, removes it on both versions, and the removal is recorded
+// as that session. Removing another session's subscription is the person's act: the same token
+// naming a session other than the path's is refused 403 OAUTH_SCOPE_REQUIRED naming the person
+// scope, with nothing removed, a bearer that names no session is told so (400 ACTOR_KIND), and a
+// personal token holding the person scope, sending no body, removes it as its person. An issue of
+// a private project the shared token does not see answers it 404 ISSUE_NOT_FOUND before anything
+// else, whichever session it names and whichever it removes, with nothing removed, while the
+// project's owner removes a subscription there as before, and so does a personal token holding the
+// person scope that lists no project, on both versions, each removal reaching the listener.
+func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
 	key := createTestIssue(t, bootstrap, "TEST", "Issue")
-	envoyURL, _ := newFakeListener(t, map[string][]string{}, nil)
+	hiddenKey := createTestIssue(t, bootstrap, "HIDE", "Hidden issue")
+	seedExec(t, database, "the second project made private", `
+		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
+	`)
+	topic := issueSubscriberBase(key) + ".>"
+	hiddenTopic := issueSubscriberBase(hiddenKey) + ".>"
+	envoyURL, listener := newFakeListener(t, map[string][]string{
+		"planner": {topic, hiddenTopic}, "watcher": {topic, hiddenTopic}, "reviewer": {topic}, "scribe": {hiddenTopic},
+	}, nil)
 	handler := newSubscribersHandler(t, database, envoyURL)
+	naming := func(session string) map[string]any {
+		return map[string]any{"actor": map[string]any{"kind": "session", "id": session}}
+	}
+	removed := func(t *testing.T, session string) bool {
+		t.Helper()
+		return slices.ContainsFunc(listener.unsubscribeCalls(), func(call unsubscribeCall) bool {
+			return call.sessionID == session && slices.Equal(call.topics, []string{topic})
+		})
+	}
+	removedBy := func(t *testing.T, session string) model.Actor {
+		t.Helper()
+		events := carryEvents(t, handler, key)
+		for index := len(events) - 1; index >= 0; index-- {
+			if events[index].Type != "subscription.removed" {
+				continue
+			}
+			removal := decodePayload[struct {
+				SessionID string      `json:"session_id"`
+				By        model.Actor `json:"by"`
+			}](t, events[index])
+			if removal.SessionID == session {
+				return removal.By
+			}
+		}
+		t.Fatalf("no subscription.removed of %s among the issue's events: %+v", session, events)
+		return model.Actor{}
+	}
 
-	request := httptest.NewRequest(http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil)
-	request.Header.Set("Authorization", "Bearer agent-token")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
+	for _, own := range []struct{ version, session, other string }{
+		{"v1", "planner", "watcher"},
+		{"v2", "watcher", "reviewer"},
+	} {
+		base := "/api/" + own.version + "/issues/" + key + "/subscribers/"
+		refused := agentRequest(t, handler, http.MethodDelete, base+own.other, naming(own.session), "agent-token")
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.Name() ||
+			refused.Header().Get("WWW-Authenticate") != insufficientScopeChallenge(model.ScopePerson) {
+			t.Fatalf("%s removing %s's subscription on %s: status=%d challenge=%q body=%s, want 403 OAUTH_SCOPE_REQUIRED naming the person scope",
+				own.session, own.other, own.version, refused.Code, refused.Header().Get("WWW-Authenticate"), refused.Body.String())
+		}
+		if removed(t, own.other) {
+			t.Fatalf("the refused removal of %s's subscription on %s reached the listener", own.other, own.version)
+		}
 
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
-		t.Fatalf("the shared token: status=%d body=%s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
+		taken := agentRequest(t, handler, http.MethodDelete, base+own.session, naming(own.session), "agent-token")
+		if taken.Code != http.StatusNoContent {
+			t.Fatalf("%s removing its own subscription on %s: status=%d body=%s, want 204", own.session, own.version, taken.Code, taken.Body.String())
+		}
+		if !removed(t, own.session) {
+			t.Fatalf("%s's removal of its own subscription on %s reached no listener unsubscribe: %#v", own.session, own.version, listener.unsubscribeCalls())
+		}
+		if by := removedBy(t, own.session); by.Kind != "session" || by.ID != own.session {
+			t.Fatalf("%s's removal of its own subscription on %s is recorded as %#v, want the session", own.session, own.version, by)
+		}
+	}
+
+	for _, version := range []string{"v1", "v2"} {
+		for _, removal := range []struct{ named, path string }{{"planner", "planner"}, {"planner", "watcher"}} {
+			target := "/api/" + version + "/issues/" + hiddenKey + "/subscribers/" + removal.path
+			hidden := agentRequest(t, handler, http.MethodDelete, target, naming(removal.named), "agent-token")
+			if code, _ := refusalOf(t, hidden); hidden.Code != http.StatusNotFound || code != apicode.IssueNotFound.Name() {
+				t.Fatalf("the shared token naming %s at %s: status=%d body=%s, want 404 ISSUE_NOT_FOUND",
+					removal.named, target, hidden.Code, hidden.Body.String())
+			}
+		}
+	}
+	hiddenRemovals := func() int {
+		return len(slices.DeleteFunc(listener.unsubscribeCalls(), func(call unsubscribeCall) bool {
+			return !slices.Contains(call.topics, hiddenTopic)
+		}))
+	}
+	if calls := hiddenRemovals(); calls != 0 {
+		t.Fatalf("the refused removals at %s reached the listener %d times, want none", hiddenKey, calls)
+	}
+	owner := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+hiddenKey+"/subscribers/watcher", nil, "alice")
+	if owner.Code != http.StatusNoContent || hiddenRemovals() != 1 {
+		t.Fatalf("the private project's owner removing watcher's subscription to %s: status=%d body=%s, want 204 and one removal",
+			hiddenKey, owner.Code, owner.Body.String())
+	}
+
+	unnamed := agentRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/reviewer", nil, "agent-token")
+	if code, _ := refusalOf(t, unnamed); unnamed.Code != http.StatusBadRequest || code != apicode.ActorKind.Name() {
+		t.Fatalf("the shared token naming no session: status=%d body=%s, want 400 ACTOR_KIND", unnamed.Code, unnamed.Body.String())
+	}
+	personToken := personalTokenHolding(t, database, model.ScopePerson)
+	person := agentRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/reviewer", nil, personToken)
+	if person.Code != http.StatusNoContent || !removed(t, "reviewer") {
+		t.Fatalf("a personal token holding the person scope removing reviewer's subscription: status=%d body=%s, want 204",
+			person.Code, person.Body.String())
+	}
+	if by := removedBy(t, "reviewer"); by.Kind != "user" || by.ID != "alice" {
+		t.Fatalf("the person's removal of reviewer's subscription is recorded as %#v, want alice", by)
+	}
+
+	for _, removal := range []struct{ version, session string }{{"v1", "planner"}, {"v2", "scribe"}} {
+		target := "/api/" + removal.version + "/issues/" + hiddenKey + "/subscribers/" + removal.session
+		taken := agentRequest(t, handler, http.MethodDelete, target, map[string]any{}, personToken)
+		if taken.Code != http.StatusNoContent {
+			t.Fatalf("a personal token holding the person scope and listing no project at %s: status=%d body=%s, want 204",
+				target, taken.Code, taken.Body.String())
+		}
+		if !slices.ContainsFunc(listener.unsubscribeCalls(), func(call unsubscribeCall) bool {
+			return call.sessionID == removal.session && slices.Equal(call.topics, []string{hiddenTopic})
+		}) {
+			t.Fatalf("the person's removal at %s reached no listener unsubscribe of %s: %#v",
+				target, removal.session, listener.unsubscribeCalls())
+		}
+	}
+}
+
+// A /api/v2 subscriber DELETE reads its optional body once, in the /api/v2 decoder: a session's own
+// broker token removing that session's subscription with an empty JSON body of no stated length,
+// as a client that streams its body sends it (chunked), is answered 204, on an issue and on a
+// project document, and each removal reaches the listener.
+func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
+	t.Parallel()
+	envoyURL, listener := newFakeListener(t, nil, nil)
+	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: envoyURL})
+	fixture := seedProject(t, rig, brokerTestProject, "Chunked removals")
+	read := rig.asPerson(t, http.MethodGet, "/api/v1/artifacts/"+fixture.document, nil)
+	if read.Code != http.StatusOK {
+		t.Fatalf("read the project document %s: status=%d body=%s", fixture.document, read.Code, read.Body.String())
+	}
+	document := decodeBody[model.Artifact](t, read)
+	issueTopic := issueSubscriberBase(fixture.issue) + ".>"
+	documentTopic := documentSubscriberBase(document.Project, document.Slug) + ".>"
+	listener.mu.Lock()
+	listener.interests[brokerTestSession] = []string{issueTopic, documentTopic}
+	listener.mu.Unlock()
+	caller := newBrokerCaller(t)
+	const token = "a-session-token"
+	rig.broker.Says(token, liveNamedToken(caller.jkt))
+
+	for _, removal := range []struct{ path, topic string }{
+		{"/api/v2/issues/" + fixture.issue + "/subscribers/" + brokerTestSession, issueTopic},
+		{"/api/v2/artifacts/" + fixture.document + "/subscribers/" + brokerTestSession, documentTopic},
+	} {
+		request := caller.presenting(t, http.MethodDelete, removal.path, token, nil)
+		request.Body = io.NopCloser(strings.NewReader(""))
+		request.ContentLength = -1
+		request.TransferEncoding = []string{"chunked"}
+		request.Header.Set("Content-Type", "application/json")
+		if removed := rig.serve(request); removed.Code != http.StatusNoContent {
+			t.Fatalf("DELETE %s by its session with an empty chunked body: status=%d body=%s, want 204",
+				removal.path, removed.Code, removed.Body.String())
+		}
+		if !slices.ContainsFunc(listener.unsubscribeCalls(), func(call unsubscribeCall) bool {
+			return call.sessionID == brokerTestSession && slices.Equal(call.topics, []string{removal.topic})
+		}) {
+			t.Fatalf("DELETE %s reached no listener unsubscribe of %s: %#v", removal.path, removal.topic, listener.unsubscribeCalls())
+		}
 	}
 }
 

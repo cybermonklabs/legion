@@ -93,12 +93,9 @@ const knownSessionIDMax = text.MaxTargetBytes
 // the id. A page asks once for every such reference it holds (knownSessionsStatement reads them
 // in one statement), naming each in `id`, 1 to contracts.KnownSessionsMax times.
 //
-// It answers only what its caller could already learn, so it admits exactly the callers GET
-// /api/v1/agents/{session_id}/messages admits: the `person` scope its declaration names
-// (OAuthScopes), and actingPerson, which that read opens with too. That read already tells such a
-// caller whether a session has a conversation, one id per request. So `session` means here what it means on
-// every route, the session the request acts for, and a credential that proved a session is
-// refused one naming another (403 ACTOR_SESSION_MISMATCH).
+// The record of a session belongs to no project, so every authenticated caller reads it, as every
+// caller reads the people list (listUsers). The route takes no `session` parameter, so one a
+// request sends is read by nothing.
 //
 // `id` is held to its rule before anything is read, each refusal 400 INVALID_QUERY naming it: no
 // `id` at all, more than contracts.KnownSessionsMax of them (counted as sent, duplicates
@@ -107,7 +104,7 @@ const knownSessionIDMax = text.MaxTargetBytes
 // is read by nothing, so it changes no answer (no_reach_test.go,
 // TestTheStoreAddsNoReachAndNoReadChangesShape).
 func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
+	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	sessions, err := s.knownSessionsOf(r.Context(), r.URL.Query()["id"])
@@ -119,7 +116,7 @@ func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 // knownSessionsOf is the work GET /api/v1/agents/known and GET /api/v2/known-sessions
-// (listKnownSessionsV2) both do once each has read its caller as the acting person: asked held to
+// (listKnownSessionsV2) both do once each has authenticated its caller: asked held to
 // the rule listKnownSessions describes, a refusal 400 INVALID_QUERY naming id, and then the
 // sessions of asked Dispatch holds any record of, in the order asked, each once, [] for none.
 func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSession, error) {
@@ -175,10 +172,9 @@ type knownSessionsV2Query struct {
 }
 
 // listKnownSessionsV2 answers GET /api/v2/known-sessions: the sessions GET /api/v1/agents/known
-// answers (knownSessionsOf), to the callers it admits (actingPerson behind the row's person
-// scope), as one page of the list envelope.
+// answers (knownSessionsOf), to every authenticated caller, as one page of the list envelope.
 func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
+	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	query := v2Query[knownSessionsV2Query](r)

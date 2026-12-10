@@ -170,10 +170,6 @@ type issueWriteCallStep struct {
 	// call's last step (issueWriteResult.closed), so that no fence of the call reads the events of
 	// the sweep. Only the named issue's own step sets it.
 	sweepsLater bool
-	// options is the options of the status change that the step is a step of, which writeIssue
-	// puts on the step's one-step plan. So the step's own check of R26 and R24 reads the options
-	// that the planning check read (planStatusChangeUnderLocks). A step of R25's fix carries none.
-	options statusChangeOptions
 }
 
 // issueWriteFence is the fence of a status change that sent expected_sequence: the sequence it
@@ -389,14 +385,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		if err := s.refuseP0BeforeSettlement(ctx, call.writer, key, p0); err != nil {
 			return issueWriteResult{}, err
 		}
-	}
-	// A close is checked once here too, on the pool and with no lock held, for who may close an
-	// issue Legion runs (judgeSpecWriter), so that a close the check refuses does not settle the
-	// issue's documents first. It only spares that settlement: the check under the owner locks
-	// below decides, after the write's other refusals, and answers the refusal. A step skips it:
-	// the status change's plan ran the check on each of its steps under its locks
-	// (planStatusChangeUnderLocks), and R25's fix closes no issue.
-	if closes && (call.step != nil || !s.spareSettlementOfARefusedClose(ctx, call.writer, key)) {
 		// Before the transaction, which settlement's own would queue behind on the issue's owner
 		// lock.
 		s.settleIssueBeforeClose(call.outliving, key)
@@ -603,9 +591,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
 	}
-	// labels_add merges into the labels the issue holds under its owner lock. The merge is made
-	// here, so the rule's plan below holds the labels the write leaves, and a merge past the cap
-	// is refused where the row's columns are set, below, so the refusals keep their order.
+	// labels_add merges into the labels the issue holds under its owner lock. The labels the write
+	// leaves feed the row's update and the advice read below; a merge past the cap is refused where
+	// the row's columns are set, below, so the refusals keep their order.
 	var labelsMerged error
 	if input.LabelsAdd != nil {
 		labels, labelsMerged = mergeIssueLabels(before.Labels, labelsAdd, ownRepoLabel(before.Labels, before.ExternalLinks))
@@ -630,19 +618,19 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if input.Status != nil {
 		statusAfter = &status
 	}
-	// The status guard judges every write, including a same-status write or a label edit.
-	// It runs before the parent-status rule, even when that rule is off.
-	plan := issueWritePlanOfPatch(before, statusAfter, parentProvided, parent, labelsAfter)
-	plan.unjudged = !s.deps.ParentStatusRule.On()
-	if step != nil {
-		plan.options = step.options
-	}
-	conflict, err := s.refuseIssueWritePlan(ctx, tx, call.writer, plan)
-	if err != nil {
-		return issueWriteResult{}, err
-	}
-	if conflict != nil {
-		return issueWriteResult{}, conflict
+	// The parent-status rule, while it is on, judges the plan of every write of the status or the
+	// parent (parentStatusConflictOf); with it off, the PATCH judges no plan. Every writer refuses
+	// the conflict only while the rule is on, but for a dry run of a status change, and the PATCH
+	// asks for it only then. So the rule alone judges a close with include_children, whoever
+	// writes it.
+	if s.deps.ParentStatusRule.On() {
+		conflict, err := parentStatusConflictOf(ctx, tx, issueWritePlanOfPatch(before, statusAfter, parentProvided, parent), callerProject)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if conflict != nil {
+			return issueWriteResult{}, conflict
+		}
 	}
 	if input.RefuseOpenForeignChildren {
 		// An open child of another project refuses the acceptance with 409 FOREIGN_CHILD_OPEN,
@@ -650,14 +638,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project, callerProject); err != nil {
 			return issueWriteResult{}, err
 		}
-	}
-	// The check of who writes an issue Legion runs (spec_writer.go): a move under a parent, a
-	// close, a reopen, and a write of the labels or the parent that takes the issue out of
-	// Legion. It runs here, under the owner locks and after the write's other refusals, and
-	// before the close's and the reopen's document work and the row update, so a refused write
-	// writes none of its fields.
-	if err := refuseSpecWriterOfIssueWrite(ctx, tx, call.writer.specWriter(), plan.steps[0]); err != nil {
-		return issueWriteResult{}, err
 	}
 	// The `advances` revision rule is decided here, beside the other refusals of this handler
 	// and before the first row is written: a refused write leaves the issue exactly as it was.

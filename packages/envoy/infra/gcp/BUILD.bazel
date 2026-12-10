@@ -109,7 +109,6 @@ go_test(
         "dispatch_existing_cluster_test.go",
         "dispatch_existing_database_test.go",
         "dispatch_frontdoor_test.go",
-        "dispatch_legion_status_scope_test.go",
         "dispatch_merge_group_cancel_test.go",
         "dispatch_merge_window_test.go",
         "dispatch_network_test.go",

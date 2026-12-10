@@ -213,7 +213,7 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 // holding person alone writes.
 func TestAConsentedTokenSetsP0OnlyWhereItsPersonTickedIt(t *testing.T) {
 	t.Parallel()
-	rig := newLegionStatusRig(t, false)
+	rig := newLegionStatusRig(t)
 	for _, token := range []struct {
 		name, scope string
 		p0          p0Verdict

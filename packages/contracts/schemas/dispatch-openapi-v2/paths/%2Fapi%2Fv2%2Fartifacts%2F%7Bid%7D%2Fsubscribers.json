@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The sessions subscribed to a project document's topics (the person scope), newest heartbeat first, removable false where only a broader topic matches, which via names. limit 1 to 200 (default 50) and offset. An issue's document is 400 ARTIFACT_LINKED, a conversation's file 400 ARTIFACT_AGENT_OWNED; 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING when the listener cannot answer; 404 ARTIFACT_NOT_FOUND.",
+    "description": "The sessions subscribed to a project document's topics, newest heartbeat first, for every authenticated caller that sees the document's project, removable false where only a broader topic matches, which via names. limit 1 to 200 (default 50) and offset. An issue's document is 400 ARTIFACT_LINKED, a conversation's file 400 ARTIFACT_AGENT_OWNED; 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING when the listener cannot answer; 404 ARTIFACT_NOT_FOUND for a document that does not exist or is of a project the caller does not see.",
     "operationId": "getApiV2ArtifactsByIdSubscribers",
     "parameters": [
       {
@@ -87,11 +87,7 @@
       "max_limit": 200,
       "min_limit": 1
     },
-    "x-oauth-scopes": [
-      "person"
-    ],
     "x-refusal-codes": {
-      "ACTOR_SESSION_MISMATCH": 403,
       "APPROVE_ONLY_TOKEN": 403,
       "ARTIFACT_AGENT_OWNED": 400,
       "ARTIFACT_LINKED": 400,
@@ -114,7 +110,6 @@
       "INVALID_UTF8": 400,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
-      "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "QUERY_KEY_UNKNOWN": 400,

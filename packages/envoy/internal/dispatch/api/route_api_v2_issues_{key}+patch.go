@@ -46,32 +46,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and "+
 			"the progress of a keyed attempt. A dry run returns the plan without writing. "+
 			"A refusal of the status change carries the changes that committed before it, but one "+
-			"answered before the options are read carries no changed. Closing with include_children "+
-			"requires a browser sign-in. On an issue Legion runs, a close, a reopen and a labels or parent write that "+
-			"takes the issue out of Legion (unlink_children among them) are 403 DOCUMENT_WRITER_NOT_ARCHITECT from a "+
-			"session that is no person, no architect of the issue or of an issue above it, and not the session of the "+
-			"project's Legion daemon. A move under a parent, after which Legion runs the issue, is 403 "+
-			"DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person and no architect of the new parent or of "+
-			"an issue above it; a move under a parent of another project is judged as a root of the issue's own "+
-			"project, which this check does not judge. When Legion runs the issue, or an issue under it, before the "+
-			"move, the move is 403 DOCUMENT_WRITER_NOT_ARCHITECT too, wherever the new parent is, from a session that "+
-			"is no person and no architect of each such issue or of an issue above it where it stands. Neither check "+
-			"of a move passes the session of the project's Legion daemon. These checks hold only once a "+
-			"role-holder publication has marked the issue's project, and while the project's proven_sessions is on "+
-			"it also refuses an architect's or the daemon's session on a credential that does not prove it. With "+
-			"DISPATCH_LEGION_STATUS_SCOPE on, "+
-			"writes of a Legion issue (one that carries the legion label in any case, or is under an issue of its own "+
-			"project that does) need a credential that holds the person scope or legion-status: a "+
-			"status write (the status the issue holds included) where the issue is a Legion issue before the call or "+
-			"after it, the removal of its legion label, and a move after which it is no longer a Legion issue. A "+
-			"credential that holds neither is 403 LEGION_STATUS_SCOPE_REQUIRED, with an insufficient_scope challenge "+
-			"naming legion-status, decided before PARENT_STATUS_CONFLICT and before the write's first field or event "+
-			"(in the status-change form, before its first step), though in the plain form a refused close can still "+
-			"have settled the issue's documents. The "+
-			"exception is the owning architect's status write: a broker-issued token whose session the Legion "+
-			"daemon's own token published as the architect of an issue above, of the issue's own project, before the "+
-			"call and after it, writes done, backlog, icebox or triage, with neither unlink_children nor "+
-			"include_parent and not done with include_children. When the request's credential names one project, "+
+			"answered before the options are read carries no changed. A close with include_children is taken "+
+			"from every credential that may write the project, and the parent-status rule judges it. "+
+			"When the request's credential names one project, "+
 			"the status-change form leaves out each issue of a private project that the credential does not name, "+
 			"and each issue that it reaches only through such an issue (a descendant below it, or an ancestor above "+
 			"it): it does not move or unlink those issues, and neither its answer nor its dry run names them, and "+
@@ -139,14 +116,11 @@ var _ = declareRow(func(s *server) routeRow {
 			issueStatusInvalidRefusal,
 			parentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
-			apicode.Refusal{Condition: apicode.StatusCascadeNeedsBrowser, Code: apicode.BrowserSignInRequired},
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			rankInvalidRefusal,
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
-			specWriterNotArchitectRefusal,
-			apicode.Refusal{Condition: apicode.LegionStatusWriteWithoutScope, Code: apicode.LegionStatusScopeRequired},
 		)...),
 	}
 })

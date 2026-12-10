@@ -31,13 +31,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"related items (outcome found, none or not_made with the reason in missing), how it searched, the three items "+
 			"most like the new issue with each ask item's answer state, words to search with by hand (search_query), and "+
 			"under force the near copies forced past (title_matches). A blocked_by that would make the new issue wait on "+
-			"itself through its parent is 409 ISSUE_CYCLE. When Legion runs the new issue, because it or an issue of its "+
-			"own project above it carries the label legion, and once a role-holder publication has marked the project, "+
-			"a create under a parent by a session that is no person and no architect of the parent or of an issue "+
-			"above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT, and so, while the project's proven_sessions is on, is one "+
-			"by such an architect on a credential that does not prove its session. A create under a "+
-			"parent of another project is judged as a root of the new issue's own project, which this check does not "+
-			"judge. A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential. "+
+			"itself through its parent is 409 ISSUE_CYCLE. A priority of 0 needs the p0 scope or the project's "+
+			"registered controller on its own broker credential. "+
 			"A create that names priority 0 without either authority is 403 OAUTH_SCOPE_REQUIRED naming p0, under "+
 			"a WWW-Authenticate challenge for p0, and writes nothing. A person at a browser holds p0, a personal token "+
 			"holds it only where its maker gave it, a Dispatch sign-in's token only where its person ticked it, and a "+
@@ -83,7 +78,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.ExternalOfAnotherProject, Code: apicode.ExternalProjectMismatch},
 			apicode.Refusal{Condition: apicode.TitleNearCopy, Code: apicode.PossibleDuplicate},
 			apicode.Refusal{Condition: apicode.IssueProjectOutOfReach, Code: apicode.NotFound},
-			specWriterNotArchitectRefusal,
 		)...),
 	}
 })

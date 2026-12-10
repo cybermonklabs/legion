@@ -519,7 +519,8 @@ func (tour *routeTour) editedMessage(t *testing.T, issue tourIssue) string {
 // written at one time are paged across one at a time, neither lost nor repeated; a deleted post's
 // corrections answer deleted_at set and every body empty; an id no post has is the post's own 404;
 // and the edit and the delete of either post refuse a caller that is not its author 403
-// NOT_AUTHOR, a deleted post's edit 409 POST_DELETED.
+// NOT_AUTHOR, naming the author Dispatch records and the caller, a deleted post's edit 409
+// POST_DELETED.
 func TestV2PostCorrections(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -584,9 +585,14 @@ func TestV2PostCorrections(t *testing.T) {
 			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"after": {at(time.Now().Add(-time.Hour), 1)}}, nil, alice),
 				http.StatusBadRequest, apicode.PositionInvalid, "after", "edited_at,id")
 
+			// alice's post, as bob: each refusal names her as the author and him as the writer.
+			names := []string{
+				"only the " + post.kind + " author may ", "Dispatch records person alice as its author",
+				"this request writes as person bob",
+			}
 			refused(t, send(t, http.MethodPatch, post.pattern, id, nil, map[string]any{"body": "Bob's words."}, bob),
-				http.StatusForbidden, apicode.NotAuthor)
-			refused(t, send(t, http.MethodDelete, post.pattern, id, nil, nil, bob), http.StatusForbidden, apicode.NotAuthor)
+				http.StatusForbidden, apicode.NotAuthor, names...)
+			refused(t, send(t, http.MethodDelete, post.pattern, id, nil, nil, bob), http.StatusForbidden, apicode.NotAuthor, names...)
 			for _, body := range []string{"The first correction.", "The second correction."} {
 				if edited := send(t, http.MethodPatch, post.pattern, id, nil, map[string]any{"body": body}, alice); edited.Code != http.StatusOK {
 					t.Fatalf("PATCH /api/v2%s by its author: %d %s", post.pattern, edited.Code, edited.Body.String())

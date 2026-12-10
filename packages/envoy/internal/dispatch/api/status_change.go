@@ -413,8 +413,8 @@ func (read statusChangeRead) leftOut(hidden func(key string) bool) map[string]bo
 // plan each step whose issue is in a private project that the credential does not name, and each
 // step whose issue the cascade reaches only through such an issue: a descendant below it, or an
 // ancestor above it (statusChangeRead.leftOut). Then it checks the whole plan
-// (refuseIssueWritePlan). A plan whose issues moved between the two reads, so that it needs a lock
-// the transaction does not hold, starts over with what the second read found, as
+// (parentStatusConflictOf). A plan whose issues moved between the two reads, so that it needs a
+// lock the transaction does not hold, starts over with what the second read found, as
 // lockPatchOwnersAndParent does, and a plan that moves at every attempt is 409 PARENT_CONTENDED
 // with nothing applied. The transaction rolls back before the first step, and each step takes its
 // own locks in its own transaction.
@@ -542,7 +542,7 @@ func (s *server) planStatusChangeUnderLocks(
 			return !access.CredentialCovers(credential, row.project, row.private)
 		})
 	}
-	writes := issueWritePlan{steps: make([]issueWriteStep, 0, len(steps)), options: change.statusChangeOptions}
+	writes := issueWritePlan{steps: make([]issueWriteStep, 0, len(steps))}
 	planned := steps[:0]
 	for _, step := range steps {
 		if leftOut[step.key] {
@@ -554,19 +554,9 @@ func (s *server) planStatusChangeUnderLocks(
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
 	steps = planned
-	conflict, err := s.refuseIssueWritePlan(ctx, tx, writer, writes)
+	conflict, err := parentStatusConflictOf(ctx, tx, writes, writer.callerProject)
 	if err != nil {
 		return statusChangePlan{}, nil, err
-	}
-	// The check of who writes an issue Legion runs (spec_writer.go), for every step of the plan
-	// under the plan's locks and before any step writes, so a call whose later step the check
-	// refuses writes no earlier step either. Each step's writeIssue checks again under its own
-	// locks.
-	specWriter := writer.specWriter()
-	for _, step := range writes.steps {
-		if err := refuseSpecWriterOfIssueWrite(ctx, tx, specWriter, step); err != nil {
-			return statusChangePlan{}, nil, err
-		}
 	}
 	return statusChangePlan{named: named, steps: steps, conflict: conflict}, nil, nil
 }
@@ -859,7 +849,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 		outliving:   run.outliving,
 		adviceRoute: run.adviceRoute,
 		step: &issueWriteCallStep{
-			named: run.key, fence: fence, claim: claim, sweepsLater: step.key == run.key, options: run.change.statusChangeOptions,
+			named: run.key, fence: fence, claim: claim, sweepsLater: step.key == run.key,
 		},
 	}
 	if step.reparent {

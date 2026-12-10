@@ -123,6 +123,9 @@
         // acceptance/ci-check.sh.
         "acceptance/socket-scope.ts",
         "fake-github.ts",
+        // acceptance/writer-refusals.sh.
+        "acceptance/writer-refusals-broker.ts",
+        "acceptance/writer-refusals-dpop-pem.ts",
         // visual-run.sh.
         "harness-up.ts",
         "visual-seed.ts",

@@ -196,7 +196,7 @@ func TestUnassignedConflictIsRefusedForAnExistingExternalIssue(t *testing.T) {
 	}
 }
 
-func TestAgentCanReadPeopleDirectoryButNotUsers(t *testing.T) {
+func TestAgentReadsThePeopleDirectory(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	response := agentRequest(t, handler, http.MethodGet, "/api/v1/people", nil, "agent-token")
@@ -241,10 +241,6 @@ func TestAgentCanReadPeopleDirectoryButNotUsers(t *testing.T) {
 	}
 	if len(found) != 2 {
 		t.Fatalf("people with shared first name = %#v", people)
-	}
-	users := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil, "agent-token")
-	if users.Code != http.StatusForbidden {
-		t.Fatalf("users: %d %s", users.Code, users.Body.String())
 	}
 	anonymous := dispatchRequest(t, handler, http.MethodGet, "/api/v1/people", nil, "")
 	if anonymous.Code != http.StatusUnauthorized {

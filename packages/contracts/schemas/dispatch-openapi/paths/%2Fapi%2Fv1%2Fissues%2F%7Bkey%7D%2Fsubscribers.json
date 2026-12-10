@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Sessions subscribed to an issue's topics. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "description": "Sessions subscribed to an issue's topics, for every authenticated caller that sees the issue's project; an issue that does not exist, or is of a project the caller does not see, is 404 ISSUE_NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
     "operationId": "getApiV1IssuesByKeySubscribers",
     "parameters": [
       {
@@ -45,9 +45,6 @@
         }
       }
     },
-    "x-auth": "any",
-    "x-oauth-scopes": [
-      "person"
-    ]
+    "x-auth": "any"
   }
 }

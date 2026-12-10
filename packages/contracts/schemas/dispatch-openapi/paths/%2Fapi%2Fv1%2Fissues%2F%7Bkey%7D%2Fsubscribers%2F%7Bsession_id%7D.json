@@ -1,6 +1,6 @@
 {
   "delete": {
-    "description": "Unsubscribe a session from an issue.",
+    "description": "Unsubscribe a session from an issue: a session removes its own subscription with no scope, a bearer that proves no session naming itself in actor, and removing another session's needs the person scope (403 OAUTH_SCOPE_REQUIRED). To a caller that removes without the person scope, an issue that does not exist, or is of a project the caller does not see, is 404 ISSUE_NOT_FOUND, answered before any refusal the handler makes and before the Envoy listener is asked. A person at a browser and a credential holding the person scope remove a subscription whatever projects their credential lists.",
     "operationId": "deleteApiV1IssuesByKeySubscribersBySessionId",
     "parameters": [
       {
@@ -28,6 +28,15 @@
         }
       }
     ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/ActorInput"
+          }
+        }
+      }
+    },
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
@@ -44,9 +53,6 @@
       }
     },
     "x-auth": "any",
-    "x-oauth-scopes": [
-      "person"
-    ],
     "x-write-scope": "project"
   }
 }

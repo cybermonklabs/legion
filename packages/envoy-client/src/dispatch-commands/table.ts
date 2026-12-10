@@ -12,6 +12,7 @@ import type {
   SessionContext,
 } from "./context";
 import {
+  acceptSuggestionCommand,
   commentCommand,
   deleteCommentCommand,
   deleteMessageCommand,
@@ -19,6 +20,8 @@ import {
   editMessageCommand,
   followCommand,
   messageCommand,
+  rejectSuggestionCommand,
+  reopenCommentCommand,
   resolveCommentCommand,
   sendToAgentCommand,
   suggestCommand,
@@ -29,6 +32,7 @@ import { deployCommand, deploysCommand } from "./deploy";
 import {
   artifactCommand,
   artifactDryRun,
+  artifactRenameCommand,
   docEditCommand,
   docReadCommand,
   planApproveCommand,
@@ -190,7 +194,10 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_open_asks: readingOnSession(openAsksCommand),
   dispatch_comment: acting(commentCommand),
   dispatch_suggest: acting(suggestCommand),
+  dispatch_accept_suggestion: acting(acceptSuggestionCommand),
+  dispatch_reject_suggestion: acting(rejectSuggestionCommand),
   dispatch_resolve_comment: acting(resolveCommentCommand),
+  dispatch_reopen_comment: acting(reopenCommentCommand),
   dispatch_edit_comment: acting(editCommentCommand),
   dispatch_delete_comment: acting(deleteCommentCommand),
   dispatch_edit_message: acting(editMessageCommand),
@@ -215,6 +222,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
     documentFields: ["content"],
     documentPathField: "path",
   },
+  dispatch_artifact_rename: acting(artifactRenameCommand),
   dispatch_handoff_write: acting(handoffWriteCommand),
   dispatch_handoff_read: acting(handoffReadCommand),
   dispatch_steps: acting(stepsCommand),

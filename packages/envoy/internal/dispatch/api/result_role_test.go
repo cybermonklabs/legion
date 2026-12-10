@@ -359,9 +359,9 @@ func TestHoldRoleKeepsTheOtherRolesOfTheIssue(t *testing.T) {
 }
 
 // On a project whose proven-sessions setting is on, a result takes a session's role only from a
-// credential that proves that session, as the other reads of a held role take it
-// (refuseNewChildP0WithoutScope, judgeSpecWriter). The shared token, which proves no session, names
-// the tester's session: the record and its dry run take no role, and the answer says why. The
+// credential that proves that session, as the P0 check of a new child takes an architect's
+// (refuseNewChildP0WithoutScope). The shared token, which proves no session, names the tester's
+// session: the record and its dry run take no role, and the answer says why. The
 // tester's own broker token records as tester. Control: before the setting is on, the same
 // shared-token call records as tester, which is the gap the airlock closes.
 func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession(t *testing.T) {

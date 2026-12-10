@@ -670,9 +670,7 @@ func (r *personHandoverRig) reviews(artifactID string) []scratchReview {
 
 // editDocument applies ops to artifactID as the person through Dispatch's edits route, which
 // versions the document in the route's own transaction, and answers the version it wrote. Each
-// document it edits is the spec of a labelled root. Once the daemon's role-holder publications
-// have marked the project, Dispatch refuses such a write from a session that is no architect of
-// the root (403 DOCUMENT_WRITER_NOT_ARCHITECT), and no architect holds these parked roots.
+// document it edits is the spec of a labelled root, which the person writes.
 func (r *personHandoverRig) editDocument(artifactID string, ops ...map[string]string) int {
 	r.t.Helper()
 	return r.editAs(artifactID, asPerson, ops...)
@@ -761,10 +759,8 @@ func (r *personHandoverRig) approvalRequest(artifactID string, request map[strin
 
 // writeDocument writes content as key's document name, as the person uploads one: a new document,
 // or the next version of the document of that name, whose role Dispatch reads from the name
-// (verification.md). It answers the document's id. The person writes it because,
-// once the daemon's role-holder publications have marked the project, Dispatch refuses an upload of
-// an issue's spec or Verification document from a session that is no architect of its tree (403
-// DOCUMENT_WRITER_NOT_ARCHITECT), as editDocument says. An upload that replaces a
+// (verification.md). It answers the document's id. The person writes it, as the
+// person writes each document of these proofs (editDocument). An upload that replaces a
 // document key already holds names the token of the version it replaces, as Dispatch's upload
 // route requires (PRECONDITION_REQUIRED otherwise), and a first upload names none
 // (documentToken). Dispatch refuses a check whose `serves` names a block its block index does not
@@ -1047,8 +1043,7 @@ func (r *personHandoverRig) answerBlock(askID, selected string) {
 // addReading writes reading inside the answered ask block blockID of key's document
 // artifactID, after the block's own content, as the person's upload of the whole document - the
 // write that places a reading after a block's options - and answers the version it wrote. The
-// person writes it, as editDocument does, since Dispatch refuses a spec write of a labelled root
-// from a session that is no architect of it. The upload replaces the version it read, so it names
+// person writes it, as editDocument does. The upload replaces the version it read, so it names
 // that version's token, as every replacement does.
 func (r *personHandoverRig) addReading(key, artifactID, blockID, reading string) int {
 	r.t.Helper()
@@ -1554,9 +1549,8 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	r.applied(r.newestEvent(unlabelled.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version }))
 	r.notQueued(unlabelled.Key, "backlog", 0)
 
-	// 5. A parked labelled child. The person files it: Dispatch refuses a session that is no
-	// architect a create of an issue Legion runs under a parent (403 DOCUMENT_WRITER_NOT_ARCHITECT),
-	// and a person's label hands over a root alone (intake's LabelledTriageRoot).
+	// 5. A parked labelled child. The person files it: a person's label hands over a root alone
+	// (intake's LabelledTriageRoot).
 	child := r.create(asPerson, "Subtask beneath undelegated work", map[string]any{"labels": []string{"legion"}, "parent": unlabelled.Key})
 	r.setStatus(child.Key, "backlog")
 	review = r.approve(child.PrimaryArtifactID)

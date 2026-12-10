@@ -109,9 +109,10 @@ type listUsersResponse struct {
 	Users []dispatchUser `json:"users"`
 }
 
-// listUsers returns everyone who has signed in, sorted by email: the assignee picker's options.
+// listUsers returns everyone who has signed in, sorted by email: the assignee picker's options. The
+// list belongs to no project, so every authenticated caller reads it.
 func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
+	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	users, err := s.signedInUsers(r.Context())

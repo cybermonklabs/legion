@@ -432,9 +432,9 @@ type usersV2Query struct {
 }
 
 // listUsersV2 answers GET /api/v2/users: one page of the people GET /api/v1/users lists whole
-// (signedInUsers).
+// (signedInUsers), to every authenticated caller, as /api/v1 answers it.
 func (s *server) listUsersV2(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
+	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	users, err := s.signedInUsers(r.Context())
