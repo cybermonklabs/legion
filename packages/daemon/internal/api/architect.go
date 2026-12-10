@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -483,12 +484,24 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 	case intake.DispatchArtifactChangesRequested:
 		fact.ChangesRequestedVersion, fact.ChangesReason, fact.ChangesRequestedMark = read.Version, read.Reason, read.Mark
 	}
+	// Dispatch's review list of the document, read at most once for the call, and only by what
+	// needs it: what this read found of the person's review of a version below the latest
+	// (olderReview) and the basis check (registrationBasis) both take its one answer.
+	reviews := sync.OnceValues(func() ([]dispatch.Review, error) { return s.dispatch.Reviews(r.Context(), artifactID) })
+	// The person's review of an older version travels with every version-mode registration,
+	// with a basis or with none. Hash-mode reads already carry Dispatch's approval and verdict
+	// through ReadApproval and registeredVerdict.
+	if len(s.steps) > 0 && approval.DigestOwed == nil {
+		if fact.OlderApproval, fact.OlderChanges, ok = s.olderReview(w, r, artifactID, approval, reviews); !ok {
+			return
+		}
+	}
 	// A basis is checked against everything Dispatch shows of it and of the root, and recorded with
 	// the registration, or the call is refused and records nothing. Every registration of the spec
 	// step records the view fact (R4): on a basis, the ancestor it rests on, which the basis check
 	// read the root as a view on; otherwise whatever viewFact reads.
 	if req.basisNamed() {
-		if fact.Basis, ok = s.registrationBasis(w, r, grant, req, step, root, artifactID, approval); !ok {
+		if fact.Basis, ok = s.registrationBasis(w, r, grant, req, step, root, artifactID, approval, reviews); !ok {
 			return
 		}
 	}
@@ -540,6 +553,44 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 		s.gateRead(r.Context(), req.Issue)
 	}
 	s.applyFact(w, r, id, fact, GateRegisterResponse{})
+}
+
+// olderReview is what the approval read shows of a person's newest review of a version below
+// the document's latest: an approval the step keeps, or the mark of a changes request that
+// answers an approval the step holds. It carries at most one, and neither for any other review.
+// A late event below the registered version changes nothing (workflow's artifactIgnored), so
+// the registration's read is that review's only carrier then, with a basis or with none.
+//
+// Dispatch shows stale only for an older approval and changes_requested for a changes request.
+// Awaiting hides which kind of review it names, so the call's one review-list read settles it:
+// only the newest review, by a person and of the same version, may be carried. A review made
+// between the reads names the latest version or the open request's, not that older version.
+// A failed list read refuses the call and records nothing.
+func (s *server) olderReview(w http.ResponseWriter, r *http.Request, document string, approval dispatch.Approval,
+	reviews func() ([]dispatch.Review, error)) (*record.PersonApproval, *record.EventMark, bool) {
+	if approval.Version == nil || *approval.Version >= approval.LatestVersion || !approval.By.Person() {
+		return nil, nil, true
+	}
+	version, mark := *approval.Version, record.EventMark{Seq: approval.Seq, At: approval.At}
+	state := approval.State
+	if state == "awaiting" {
+		list, err := reviews()
+		if err != nil {
+			s.refuseFailedRead(w, r, &readFailure{what: "the reviews of " + document, err: err})
+			return nil, nil, false
+		}
+		state = ""
+		if len(list) > 0 && list[0].Version == version && list[0].Actor.Person() {
+			state = list[0].State
+		}
+	}
+	switch state {
+	case "stale", "approved":
+		return &record.PersonApproval{Version: version, Mark: mark}, nil, true
+	case "changes_requested":
+		return nil, &mark, true
+	}
+	return nil, nil, true
 }
 
 // stepBasisMoves is how many times the basis of step of issue has moved in its generation, as
