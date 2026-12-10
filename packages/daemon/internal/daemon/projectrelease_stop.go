@@ -224,23 +224,31 @@ func pendingWords(pending map[claim.Token]string) string {
 }
 
 // writeClaims writes each stop-set claim's line from the claim's own record as the store holds it
-// now: how it ended is its suspension's source when it is suspended, and its state otherwise, and
-// only a claim held `project_release` that the boot does not leave stopped (bootLeaves) is one the
-// next boot starts. A claim the store holds no record of is api.ReleasedClaimUnrecorded. pending,
-// and the run's detail, are why a claim was not stored suspended in time. A read of the store that
-// fails, of the claims or of the boot's rule, is made again, retry later, up to
-// projectReleaseTries reads in all (tryBounded), since one that failed would leave every line's
-// end unwritten for the whole release; a store that cannot be read at any of them leaves each
-// line's end unwritten, saying so, rather than naming one the release did not read. A line's
-// detail is kept as the store keeps a far side's error text (storetext.FarSideError): it carries
-// a machine's refusal of the stop, the store's answer to a read of the claim, or the read of the
-// claims that failed here, whose text is cut once for every line.
+// now, read with one read of every claim of the stop set's issues (IssuesClaims), the issue ""
+// among them where the stop set holds the controller's claim: how it ended is its suspension's
+// source when it is suspended, and its state otherwise, and only a claim held `project_release`
+// that the boot does not leave stopped (bootLeaves) is one the next boot starts. A claim the store
+// holds no record of is api.ReleasedClaimUnrecorded. pending, and the run's detail, are why a claim
+// was not stored suspended in time. A read of the store that fails, of the claims or of the boot's
+// rule, is made again, retry later, up to projectReleaseTries reads in all (tryBounded), since one
+// that failed would leave every line's end unwritten for the whole release; a store that cannot be
+// read at any of them leaves each line's end unwritten, saying so, rather than naming one the
+// release did not read. A line's detail is kept as the store keeps a far side's error text
+// (storetext.FarSideError): it carries a machine's refusal of the stop, the store's answer to a
+// read of the claim, or the read of the claims that failed here, whose text is cut once for every
+// line.
 func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pending map[claim.Token]string) {
+	issues := make([]string, 0, len(run.stop))
+	for _, c := range run.stop {
+		if !slices.Contains(issues, c.Issue) {
+			issues = append(issues, c.Issue)
+		}
+	}
 	var claims []supervise.Claim
 	var leaves map[claim.Token]bool
 	err := r.tryBounded(ctx, r.retry, "project release: read the claims, or which of them the next boot starts, at its end; reading them again", func() error {
 		var err error
-		if claims, err = r.store.Claims(ctx); err != nil || r.bootLeaves == nil {
+		if claims, err = r.store.IssuesClaims(ctx, r.project, issues); err != nil || r.bootLeaves == nil {
 			return err
 		}
 		leaves, err = r.bootLeaves(ctx, run.stop)

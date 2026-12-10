@@ -119,7 +119,7 @@ type projectReleaseStore interface {
 	ReadProjectRelease(ctx context.Context, project string) (store.ProjectRelease, bool, error)
 	ProjectReleaseStopSet(ctx context.Context, project string) ([]store.ProjectReleaseClaim, error)
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
-	Claims(ctx context.Context) ([]supervise.Claim, error)
+	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)
 	IssueClaims(ctx context.Context, project, issue string) ([]record.IssueClaim, error)
 	ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error)
 	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]supervise.Hold, error)

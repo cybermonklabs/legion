@@ -436,7 +436,7 @@ func TestPauseRoutes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("record the release: %v", err)
 		}
-		before, err := h.store.Claims(h.ctx)
+		before, err := h.store.EveryClaimOfProject(h.ctx, testProject)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -453,7 +453,7 @@ func TestPauseRoutes(t *testing.T) {
 				t.Fatalf("POST %s refused %+v, want it to name release %d and nothing beside its sentence", door.target, refused, release.ID)
 			}
 		}
-		after, err := h.store.Claims(h.ctx)
+		after, err := h.store.EveryClaimOfProject(h.ctx, testProject)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -118,7 +118,7 @@ func (s *releaseRecord) ReadClaim(_ context.Context, token claim.Token) (supervi
 	return c, ok, nil
 }
 
-func (s *releaseRecord) Claims(context.Context) ([]supervise.Claim, error) {
+func (s *releaseRecord) IssuesClaims(_ context.Context, _ string, issues []string) ([]supervise.Claim, error) {
 	s.mu.Lock()
 	s.reads++
 	refused := s.reads <= s.claimsFails
@@ -133,7 +133,9 @@ func (s *releaseRecord) Claims(context.Context) ([]supervise.Claim, error) {
 	defer s.claims.mu.Unlock()
 	claims := make([]supervise.Claim, 0, len(s.claims.claims))
 	for _, c := range s.claims.claims {
-		claims = append(claims, c)
+		if slices.Contains(issues, c.Issue) {
+			claims = append(claims, c)
+		}
 	}
 	return claims, nil
 }

@@ -175,7 +175,7 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 			}
 
 			// The next process: its supervisor restores the stored claims, and its boot applies.
-			stored, err := r.st.Claims(r.ctx)
+			stored, err := r.st.EveryClaimOfProject(r.ctx, "legion")
 			if err != nil {
 				t.Fatalf("read the stored claims: %v", err)
 			}
@@ -295,7 +295,7 @@ func TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage(t *testing.T)
 			if got := machine.Claim(); got.State == supervise.StateSuspended || got.LastStartRow != 79 {
 				t.Fatalf("the architect after row 79 = %s by %q with last start %d, want it resumed by row 79", got.State, got.SuspendedBy, got.LastStartRow)
 			}
-			stored, err := r.st.Claims(r.ctx)
+			stored, err := r.st.EveryClaimOfProject(r.ctx, "legion")
 			if err != nil {
 				t.Fatalf("read the stored claims: %v", err)
 			}

@@ -136,7 +136,7 @@ func (r *podUpdateRig) wantNoNoticeAtTheNextBoot() {
 	r.t.Helper()
 	next := r.restart()
 	next.rt.ScriptIssuePod(podUpdateIssue, "")
-	claims, err := next.sup.Claims(next.ctx)
+	claims, err := next.s.sweepClaims(next.ctx)
 	if err != nil {
 		r.t.Fatalf("read the claims at the next boot: %v", err)
 	}

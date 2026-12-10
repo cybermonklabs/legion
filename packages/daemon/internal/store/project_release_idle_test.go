@@ -62,16 +62,18 @@ func TestAnIdleReleaseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T)
 		rows func(pods.IdleView) IdleReleaseMark
 	}{{"the idle release", idleRows}, {"the release of a pod no claim owns", unownedRows}} {
 		t.Run(rule.name+" is refused while the project release runs", func(t *testing.T) {
-			asked := false
+			asks := 0
 			marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
-				asked = true
+				asks++
 				return rule.rows(view), nil
-			})
+			}, nil)
 			if !errors.Is(err, errProjectReleaseRunning) || marked {
 				t.Fatalf("ReleaseIdleIssue under a running project release = %t, %v; want it refused with errProjectReleaseRunning", marked, err)
 			}
-			if asked {
-				t.Fatal("the refused release asked its rule to decide")
+			// The rule decides once on the read-only snapshot; the write transaction refuses before
+			// it would ask the rule a second time.
+			if asks != 1 {
+				t.Fatalf("the refused release asked its rule %d times, want once, on the snapshot alone", asks)
 			}
 			if rows, marks := written(); rows != 0 || marks != 0 {
 				t.Fatalf("the refused release wrote %d outbox rows and %d marks, want none", rows, marks)
@@ -86,7 +88,7 @@ func TestAnIdleReleaseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T)
 		// The other project's release still runs, and holds none of this project's pods.
 		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 			return idleRows(view), nil
-		})
+		}, nil)
 		if err != nil || !marked {
 			t.Fatalf("ReleaseIdleIssue once the boot ended the project release = %t, %v; want the release marked", marked, err)
 		}
