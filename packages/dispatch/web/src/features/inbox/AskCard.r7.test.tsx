@@ -19,9 +19,10 @@ import { getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
-import { quotableSelection } from "../threads/quote-reply";
+import { quotableSelection, quoteSelection } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
+import { ApprovalLines } from "./ReadingPaneHead";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
 // The ask card's controls and layout: one split button whose menu holds the card's other
@@ -276,6 +277,55 @@ test("selecting words in an anchored ask's quote keeps ask-card Define inactive 
     expect(askBinding("quote-reply")?.enabled).toBe(true);
     expect(askPaletteLabels()).toContain("Define selected words");
     expect(appKeymap.effectOf(new KeyboardEvent("keydown", { key: "d" }))).toBe("moves nothing");
+  } finally {
+    view.unmount();
+    window.getSelection()?.removeAllRanges();
+  }
+});
+
+// A settled ask's record quotes into its thread's reply box, and the approval state its host draws
+// in the record (the Inbox's `ApprovalLines`) is the host's chrome, not the ask's words: a drag
+// across the question and the options quotes their words alone. The ask's own words say "Not
+// requested" as the host's state does, and the quote keeps every one of them.
+test("a drag across a settled ask's question and options quotes their words into the reply box, and not the host's approval state", async () => {
+  const ask = answeredAsk({
+    answer: { at: "2026-10-08T01:00:00Z", selected: ["Not requested"], text: null, user: "alice" },
+    options: [{ label: "Not requested" }, { label: "Request approval now" }],
+    question: "Should the spec stay Not requested until the audit lands?",
+  });
+  const { view } = renderCard(
+    <AskCard
+      approvalState={<ApprovalLines gate={[{ approval: null, artifact_id: null }]} />}
+      ask={ask}
+      initialThread={thread(ask)}
+    />
+  );
+  try {
+    const reply = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    const hostState = card().getByRole("list", { name: "Approvals" });
+    expect(hostState.textContent).toBe("Not requested");
+    // The reader's drag: from the question's first word to the last option's last, across the
+    // host's state between them.
+    const lastWords = "Request approval now";
+    const first = (await card().findByText(ask.question)).firstChild;
+    const last = (await card().findByText(lastWords)).firstChild;
+    if (first === null || last === null) throw new Error("the record drew no words");
+    const range = document.createRange();
+    range.setStart(first, 0);
+    range.setEnd(last, lastWords.length);
+    expect(range.intersectsNode(hostState)).toBe(true);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    let quoted = false;
+    act(() => {
+      quoted = quoteSelection();
+    });
+    expect(quoted).toBe(true);
+    const quote =
+      "> Should the spec stay Not requested until the audit lands?\n>\n" +
+      "> Not requested\n>\n" +
+      "> Request approval now\n\n";
+    await waitFor(() => expect(reply.value).toBe(quote));
   } finally {
     view.unmount();
     window.getSelection()?.removeAllRanges();

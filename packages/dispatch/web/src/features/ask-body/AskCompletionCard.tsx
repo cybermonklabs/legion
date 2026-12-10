@@ -456,8 +456,14 @@ function AnsweredAsk({
             record of what was answered (the design's Part 2, 9.6 row 2). A settled request
             still says where its document stands - "Approved v1", "Changes requested",
             "Approved v1 · changed since" with "Approve v2" - which is what a reader of the
-            answered card comes for. */}
-        {approvalState === undefined ? null : <div className="mt-2">{approvalState}</div>}
+            answered card comes for. It is the host's chrome, not the ask's words, so a quote of
+            a drag across the record leaves it out, as the open body's quote does
+            (`data-quote-skip`). */}
+        {approvalState === undefined ? null : (
+          <div className="mt-2" data-quote-skip="">
+            {approvalState}
+          </div>
+        )}
         <AskEditHistory
           agentNames={agentNames}
           ask={ask}

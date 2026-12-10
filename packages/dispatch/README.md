@@ -91,6 +91,8 @@ One rule separates the question from its thread.
 "Referenced by (N)" follows the controls.
 The thread order control appears when there are at least two replies.
 
+Quoting an open or settled card keeps authored questions and options, but omits the host's approval-state line.
+
 On a phone, a byline's agent name truncates only between whole words.
 A trailing issue key remains whole.
 Ages and reference separators stay with their neighbouring words.
