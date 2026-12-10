@@ -593,8 +593,10 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // failed, and after each step that ended without the echo of one (readNative). Until the first
 // read succeeds, each delivery with a UUID waits unread in its place in the queue, and each
 // delivery behind one waits behind it (sendable); reconciled answers them in order once it ends.
-// Meanwhile a line that names no legacy UUID, whose UUID a queued exact line names as its legacy
-// UUID, is superseded at once: that exact line was there first.
+// A line that names no legacy UUID waits so too where a queued exact line names its UUID as its
+// legacy UUID, and the loaded snapshot decides it as it decides a line that comes later: a row of
+// its own answers it taken, a line of its own queued ahead of the exact line keeps it beside that
+// line, and otherwise the exact line, which came first, has claimed its UUID, so it is superseded.
 func (b *bridge) deliver(d delivery) {
 	if d.uuid != "" {
 		if b.native != nil {
@@ -605,16 +607,8 @@ func (b *bridge) deliver(d delivery) {
 			if answered {
 				return
 			}
-		} else {
-			if d.legacy == "" {
-				if why := b.superseded(d.uuid, b.queue); why != "" {
-					b.supersede(d, why)
-					return
-				}
-			}
-			if b.reading == nil {
-				b.readNative()
-			}
+		} else if b.reading == nil {
+			b.readNative()
 		}
 	}
 	d.seq = b.arrivals

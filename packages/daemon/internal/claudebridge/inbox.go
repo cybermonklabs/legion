@@ -66,11 +66,10 @@ const (
 	// was written is unknown. It is no proof that this line or its attempt was written.
 	codeLegacyUnknown = "legacy_unknown"
 	// codeSuperseded answers a line with no legacy UUID of its own that another attempt of its
-	// message came before: an exact line claimed its UUID as its legacy UUID (claimLegacy), an
-	// exact line that names it as its legacy UUID waits in the queue for the first read of the
-	// transcript, or the transcript records another attempt's row of the same message
-	// (superseded). It is never written, since that attempt's line writes the message, and the
-	// answer proves no write.
+	// message came before: an exact line claimed its UUID as its legacy UUID (claimLegacy), as one
+	// queued before the transcript's first read does once that read ends, or the transcript
+	// records another attempt's row of the same message (superseded). It is never written, since
+	// that attempt's line writes the message, and the answer proves no write.
 	codeSuperseded = "superseded"
 )
 

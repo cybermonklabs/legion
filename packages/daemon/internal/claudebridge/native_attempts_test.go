@@ -252,9 +252,9 @@ func TestTheTranscriptsRowsDecideBetweenAnExactLineAndAnOlderClientsLine(t *test
 // Before the first read of the transcript loads the snapshot, an exact line waits in the queue
 // undecided. Once the read ends, the lines are decided in the order they came, as later ones are:
 // an older client's line queued first leaves the exact line legacy_unknown and is written once,
-// and one that comes after the exact line is superseded at once, never written. A row of the
-// exact UUID answers the exact line taken and supersedes the older client's line queued before
-// it. A first read that fails refuses both lines and counts neither written, and their
+// and one that comes after the exact line is superseded once the read ends, never written. A row
+// of the exact UUID answers the exact line taken and supersedes the older client's line queued
+// before it. A first read that fails refuses both lines and counts neither written, and their
 // redeliveries are decided as before.
 func TestBeforeTheFirstReadNoOrderWritesAnExactLineBesideAnOlderClientsLine(t *testing.T) {
 	t.Run("the older client's line first", func(t *testing.T) {
@@ -350,6 +350,86 @@ func TestBeforeTheFirstReadNoOrderWritesAnExactLineBesideAnOlderClientsLine(t *t
 		r.expect("agent_end", nil)
 		r.quiet()
 		r.messageWrites(1, 0)
+	})
+}
+
+// waitsForTheSnapshot waits for the bridge to take delivery id, which must wait in the queue for
+// the first read of the transcript to load the snapshot and not be answered before it. The bridge
+// logs what it does with each delivery under that delivery's id, and nothing under it before.
+func (r *rig) waitsForTheSnapshot(id string) {
+	r.t.Helper()
+	r.logged("Envoy delivery " + id + " ")
+	if !strings.Contains(r.log.String(), "Envoy delivery "+id+" waits") {
+		r.t.Fatalf("delivery %s was decided before the first read of the transcript loaded the snapshot; the bridge logged:\n%s", id, r.log)
+	}
+}
+
+// Before the first read of the transcript loads the snapshot, an older client's line that comes
+// after an exact line naming its UUID waits in the queue beside it, and the loaded snapshot decides
+// it as it decides a line that comes later, with the same exceptions to the exact line's claim.
+// Where the transcript records the older client's own row, that row leaves the exact line
+// legacy_unknown and answers the older client's line taken, not superseded. Where the older
+// client's own earlier line waits ahead of the exact line, that line leaves the exact line
+// legacy_unknown, the later line is refused beside it as already waiting, and the earlier line is
+// written once. Where neither holds, the exact line claims the UUID and the older client's line is
+// superseded once the read ends, never written.
+func TestBeforeTheFirstReadAnOlderClientsLineAfterAnExactLineWaitsForTheSnapshot(t *testing.T) {
+	t.Run("the transcript records the older client's row", func(t *testing.T) {
+		r := newRig(t, "-p", "--resume", sessionID)
+		r.transcriptHolds(nativeRow(dispatchUUID))
+		held := r.holdTranscriptIn("held")
+		exact := r.dialInbox()
+		exact.attemptLine("exact", exactUUID, dispatchUUID, "say the message")
+		reading := r.transcriptRead(held)
+		r.logged("Envoy delivery exact waits")
+		old := r.dialInbox()
+		old.attemptLine("old", dispatchUUID, "", "say the message")
+		r.waitsForTheSnapshot("old")
+		finishTranscript(t, reading, "")
+		exact.refusedAs("exact", "legacy_unknown")
+		old.deliveryAnswer("old", "", "")
+		r.quiet()
+		r.messageWrites(0, 0)
+	})
+	t.Run("the older client's own line waits ahead of the exact line", func(t *testing.T) {
+		r := newRig(t, "-p", "--resume", sessionID)
+		held := r.holdTranscriptIn("held")
+		old := r.dialInbox()
+		old.attemptLine("old", dispatchUUID, "", "say the message")
+		reading := r.transcriptRead(held)
+		r.logged("Envoy delivery old waits")
+		exact := r.dialInbox()
+		exact.attemptLine("exact", exactUUID, dispatchUUID, "say the message")
+		r.logged("Envoy delivery exact waits")
+		again := r.dialInbox()
+		again.attemptLine("again", dispatchUUID, "", "say the message")
+		r.waitsForTheSnapshot("again")
+		finishTranscript(t, reading, "")
+		exact.refusedAs("exact", "legacy_unknown")
+		again.deliveryAnswer("again", "this native turn is already waiting for Claude Code", "")
+		r.expect("agent_start", nil)
+		old.deliveryAnswer("old", "", "")
+		r.expect("agent_end", nil)
+		r.quiet()
+		r.messageWrites(1, 0)
+	})
+	t.Run("neither", func(t *testing.T) {
+		r := newRig(t, "-p", "--resume", sessionID)
+		held := r.holdTranscriptIn("held")
+		exact := r.dialInbox()
+		exact.attemptLine("exact", exactUUID, dispatchUUID, "say the message")
+		reading := r.transcriptRead(held)
+		r.logged("Envoy delivery exact waits")
+		old := r.dialInbox()
+		old.attemptLine("old", dispatchUUID, "", "say the message")
+		r.waitsForTheSnapshot("old")
+		finishTranscript(t, reading, "")
+		old.refusedAs("old", "superseded")
+		r.expect("agent_start", nil)
+		exact.deliveryAnswer("exact", "", "")
+		r.expect("agent_end", nil)
+		r.quiet()
+		r.messageWrites(0, 1)
 	})
 }
 

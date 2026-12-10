@@ -12,6 +12,8 @@ import (
 	"slices"
 	"syscall"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // nativeSnapshot is what one read of the native transcript found (nativeWrites): which read it
@@ -182,10 +184,10 @@ func (b *bridge) awaitUnechoed(d delivery) {
 // the message's write (legacyWrite): d is answered legacy_unknown and claims nothing. Otherwise it
 // claims the UUID and waits in the queue. Another attempt's row of the same message is no such
 // line: each attempt's exact line is its own. A line that names no legacy UUID, and that nothing
-// above holds, is superseded where an exact line has claimed its UUID, where the snapshot records
-// a row of the same message (familyOf), or where one in earlier names its UUID as its legacy UUID
-// (superseded). Each answer is by the line's own UUID: neither family's write answers the other's
-// line taken, and a match of a message's UUIDs proves no write.
+// above holds, is superseded where an exact line has claimed its UUID or where the snapshot
+// records a row of the same message (familyOf, superseded). Each answer is by the line's own UUID:
+// neither family's write answers the other's line taken, and a match of a message's UUIDs proves
+// no write.
 func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 	same := func(other delivery) bool { return other.uuid == d.uuid }
 	_, written := b.native[d.uuid]
@@ -212,7 +214,7 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 		b.claimLegacy(d)
 		return false
 	case !held:
-		if why := b.superseded(d.uuid, earlier); why != "" {
+		if why := b.superseded(d.uuid); why != "" {
 			b.supersede(d, why)
 			return true
 		}
@@ -264,13 +266,15 @@ func (b *bridge) legacyWrite(m string, earlier []delivery) string {
 }
 
 // superseded is why a line of uuid that names no legacy UUID of its own must never be written, and
-// "" where nothing says so: an exact line has claimed uuid (claimLegacy); the loaded snapshot
+// "" where nothing says so: an exact line has claimed uuid (claimLegacy), or the loaded snapshot
 // records a row whose UUID matches uuid in all but its low 31 bits, another attempt's row of the
-// same message after a restart (familyOf); or one in queue names uuid as its legacy UUID. An exact
-// line waits in the queue unclaimed only until the first snapshot loads; a line that comes after
-// it is superseded all the same, so the exact line, which came first, is never left beside a
-// write of uuid. Its caller has found no row of uuid itself, which answers the line taken first.
-func (b *bridge) superseded(uuid string, queue []delivery) string {
+// same message after a restart (familyOf). Its one caller, answeredNatively, asks only once a
+// snapshot is loaded and nothing holds uuid itself: a row or a line of uuid answers the line
+// first. By then every exact line in the queue has claimed its legacy UUID: one that came before
+// the first snapshot loaded claimed it, or was refused, as the read that loaded it ended, before
+// any line behind it was decided (reconciled). So a line of uuid that came after an exact line is
+// superseded, and the exact line, which came first, is never left beside a write of uuid.
+func (b *bridge) superseded(uuid string) string {
 	if _, claimed := b.claimed[uuid]; claimed {
 		return "an attempt's line named " + uuid + " as its legacy UUID first"
 	}
@@ -278,9 +282,6 @@ func (b *bridge) superseded(uuid string, queue []delivery) string {
 		if _, recorded := b.nativeFamilies[family]; recorded {
 			return "the native transcript records a row of another attempt of the message of " + uuid
 		}
-	}
-	if slices.ContainsFunc(queue, func(other delivery) bool { return other.legacy == uuid }) {
-		return "an attempt's line that names " + uuid + " as its legacy UUID waits to be written"
 	}
 	return ""
 }
@@ -324,44 +325,22 @@ func (b *bridge) supersede(d delivery, why string) {
 // keeps 91 random bits outside the low 31, so a match is evidence of the same message, never proof.
 type uuidFamily [16]byte
 
-// familyOf is uuid's family, and false where uuid is not a UUID in its 36-character text form, in
-// either case: such an ID is matched by equality alone.
-func familyOf(uuid string) (uuidFamily, bool) {
-	var family uuidFamily
-	if len(uuid) != 36 {
-		return family, false
+// familyOf is id's family, and false where id is not a UUID in its 36-character text form, with
+// hex digits in either case: such an ID is matched by equality alone. uuid.Parse also reads a UUID
+// in braces, after a urn:uuid: prefix and as 32 bare hex digits, none of which is 36 characters
+// long, so the length is checked first.
+func familyOf(id string) (uuidFamily, bool) {
+	if len(id) != 36 {
+		return uuidFamily{}, false
 	}
-	digit := 0
-	for i := range len(uuid) {
-		if i == 8 || i == 13 || i == 18 || i == 23 {
-			if uuid[i] != '-' {
-				return family, false
-			}
-			continue
-		}
-		value, ok := hexValue(uuid[i])
-		if !ok {
-			return family, false
-		}
-		family[digit/2] |= value << (4 * (1 - digit%2))
-		digit++
+	parsed, err := uuid.Parse(id)
+	if err != nil {
+		return uuidFamily{}, false
 	}
+	family := uuidFamily(parsed)
 	family[12] &= 0x80
 	family[13], family[14], family[15] = 0, 0, 0
 	return family, true
-}
-
-// hexValue is the value of the hexadecimal digit c, and false where c is none.
-func hexValue(c byte) (byte, bool) {
-	switch {
-	case '0' <= c && c <= '9':
-		return c - '0', true
-	case 'a' <= c && c <= 'f':
-		return c - 'a' + 10, true
-	case 'A' <= c && c <= 'F':
-		return c - 'A' + 10, true
-	}
-	return 0, false
 }
 
 // indexFamily records the family of uuid, a UUID the loaded snapshot now holds, where it has one
