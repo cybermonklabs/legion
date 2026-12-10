@@ -7,9 +7,10 @@
  *  whose directories that file's hooks remove. */
 
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 
 import { shellQuote } from "../../scripts/shell-quote";
 import {
@@ -155,8 +156,9 @@ interface Checkout {
   readonly built: string;
 }
 
-function git(dir: string, ...args: string[]): string {
-  const ran = Bun.spawnSync(["git", "-C", dir, "-c", "init.defaultBranch=main", ...args], {
+/** Runs `git`, the git binary itself (`gitBinary`), in `dir` with a home of the checkout's own. */
+function runGit(git: string, dir: string, ...args: string[]): string {
+  const ran = Bun.spawnSync([git, "-C", dir, "-c", "init.defaultBranch=main", ...args], {
     env: {
       PATH: process.env.PATH ?? "",
       HOME: dir,
@@ -171,26 +173,30 @@ function git(dir: string, ...args: string[]): string {
   return ran.stdout.toString().trim();
 }
 
-function checkout(scratch: Scratch): Checkout {
+function checkout(scratch: Scratch, git: string): Checkout {
   const dir = scratch("checkout");
-  git(dir, "init", "-q", "--template=");
-  git(dir, "commit", "-q", "--allow-empty", "-m", "held");
-  const held = git(dir, "rev-parse", "HEAD");
-  git(dir, "commit", "-q", "--allow-empty", "-m", "built");
-  const built = git(dir, "rev-parse", "HEAD");
+  runGit(git, dir, "init", "-q", "--template=");
+  runGit(git, dir, "commit", "-q", "--allow-empty", "-m", "held");
+  const held = runGit(git, dir, "rev-parse", "HEAD");
+  runGit(git, dir, "commit", "-q", "--allow-empty", "-m", "built");
+  const built = runGit(git, dir, "rev-parse", "HEAD");
   return { dir, held, built };
 }
 
-/** A PATH of the text tools, the few more the stand-in run reads with, and the stand-ins of
- *  `agent-secrets`, `agent-secrets-helper` and `gh`, which keep their state in `state`, and for the
- *  browser gate of `dispatch`. The `gh` stand-in runs `publicCommand` as the workflow's run. */
+/** A PATH of the text tools, the few more the stand-in run reads with, the git binary itself
+ *  (`git`, from `gitBinary`, so no wrapper a machine puts first on PATH answers for it), and the
+ *  stand-ins of `agent-secrets`, `agent-secrets-helper` and `gh`, which keep their state in
+ *  `state`, and for the browser gate of `dispatch`. The `gh` stand-in runs `publicCommand` as the
+ *  workflow's run. */
 function standInPath(
   scratch: Scratch,
   state: string,
   publicCommand: string,
+  git: string,
   browser: boolean
 ): string {
-  const bin = textToolPath(scratch, ["git", "base64", "sh", "printenv", "cp", "bun"]);
+  const bin = textToolPath(scratch, ["base64", "sh", "printenv", "cp", "bun"]);
+  symlinkSync(git, join(bin, "git"));
   // The helper's one duty here is its socket, which the leg waits for; Bun makes it.
   script(
     join(bin, "agent-secrets-helper"),
@@ -611,7 +617,8 @@ export async function prepareStandIn(
     `write 2026-01-01T00:00:04Z 2026-01-01T00:00:05Z ${writeIds.c1} ${writeIds.m1} delivered\n`
   );
   writeFileSync(join(state, "sweep-verdict"), "PASS: every read refused\n");
-  const repo = checkout(scratch);
+  const git = await gitBinary(scratch("git"));
+  const repo = checkout(scratch, git);
   const inputs = scratch("inputs");
   const leg = copyLeg(scratch, tailnetLeg, standIns.legChange);
   const legDir = leg.slice(0, leg.lastIndexOf("/"));
@@ -684,6 +691,7 @@ exit 0
         scratch,
         state,
         browserRun?.run ?? publicLegCommand,
+        git,
         browserRun !== undefined
       ),
       ...legDirectories(scratch),
