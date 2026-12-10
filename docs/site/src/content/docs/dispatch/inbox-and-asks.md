@@ -420,9 +420,11 @@ and its thread out the same way. A reply to the ask keeps its thread in the Inbo
 somebody else in the thread puts the thread back, unread. The question, its options, and your
 answer stay on the issue's Conversation tab.
 
-If the agent edits the question while you are answering, the card loads the new wording, keeps your
-text, and clears your pick. Pick again so your answer matches the question you read. If someone
-answered or closed the ask before you, the card says so and offers no retry.
+If the agent edits the question while you are answering, the card loads the new wording and keeps
+your text and your pick, trimmed to the options the new wording still offers. When none of your
+options is left and the box holds your text, **Answer** stays refused until you pick again or
+change the text, so the edit never sends your answer in one press. If someone answered or closed
+the ask before you, the card says so and offers no retry.
 
 ### The card's other actions
 
