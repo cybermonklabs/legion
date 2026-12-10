@@ -1359,6 +1359,73 @@ func TestEveryEvidenceValueStaysWithinItsSizedBound(t *testing.T) {
 		t.Fatalf("the source series with two texts is %d bytes stored, above %d", size, maxEvidenceValueBytes)
 	}
 
+	// At the edge of the stored-value bound: the server holds a write's header block and its data
+	// together to the bucket's stored-value bound (its MaxMsgSize), so a value whose bytes fit
+	// maxEvidenceValueBytes but whose write, with the fence's headers at their largest, does not is
+	// one the server would refuse for its size. The store refuses it itself, before commit, with its
+	// reason, and takes the value one byte shorter, whose write meets the bound exactly. The headers
+	// the bound counts (headWriteHeader) are every header the write carried: the stored message's
+	// headers less the ones the leader's read adds to its answer (Nats-Sequence, Nats-Stream,
+	// Nats-Subject, Nats-Time-Stamp).
+	var carried, counted []string
+	for key := range stored.Header {
+		switch key {
+		case jetstream.SequenceHeader, jetstream.StreamHeader, jetstream.SubjectHeader, jetstream.TimeStampHeaer:
+		default:
+			carried = append(carried, key)
+		}
+	}
+	for key, values := range headWriteHeader(head, 0) {
+		counted = append(counted, key)
+		if key != jetstream.ExpectedLastSubjSeqHeader && stored.Header.Get(key) != values[0] {
+			t.Fatalf("the stored write carries %s %q, the bound counts %q", key, stored.Header.Get(key), values[0])
+		}
+	}
+	slices.Sort(carried)
+	slices.Sort(counted)
+	if !slices.Equal(carried, counted) {
+		t.Fatalf("the stored write carries the headers %v, the bound counts %v", carried, counted)
+	}
+	repo := head.Owner + "/" + head.Repo
+	headers := headWriteHeaderBytes(head)
+	edge := snap.source
+	edge.Kept = &keptRevision{Seq: snap.source.Kept.Seq, LowestSeq: snap.source.Kept.LowestSeq}
+	edgeRecord, _, err := recordBytes(&edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fits := maxEvidenceValueBytes - headers - sourceHeaderBytes - len(edgeRecord)
+	for _, row := range []struct {
+		name    string
+		kept    int
+		refused bool
+	}{
+		{"a write of the value and its headers at the bound", fits, false},
+		{"a value within the bound whose write with its headers passes it", fits + 1, true},
+	} {
+		value := edge
+		value.Kept = &keptRevision{Seq: edge.Kept.Seq, LowestSeq: edge.Kept.LowestSeq, Text: bytes.Repeat([]byte{'k'}, row.kept)}
+		before := r.store.refusals.count(repo, refusedValueBound)
+		data, err := r.store.encodeEvidence(&value)
+		size := sourceHeaderBytes + len(edgeRecord) + row.kept
+		if size > maxEvidenceValueBytes {
+			t.Fatalf("%s: the value is %d bytes, which passes the bound %d by itself", row.name, size, maxEvidenceValueBytes)
+		}
+		refusals := r.store.refusals.count(repo, refusedValueBound) - before
+		if !row.refused {
+			if err != nil || len(data) != size || size+headers != maxEvidenceValueBytes || refusals != 0 {
+				t.Fatalf("%s: the store answered %d bytes, %v, with %d refusals, want the %d-byte value taken", row.name, len(data), err, refusals, size)
+			}
+			continue
+		}
+		if !errors.Is(err, bus.ErrTooLarge) || refusals != 1 || !strings.Contains(err.Error(), fmt.Sprintf("is %d bytes stored with the revision it keeps and %d of its write's headers", size, headers)) {
+			t.Fatalf("%s: the store answered %v with %d refusals, want its stored-value bound's refusal naming %d bytes and %d of headers", row.name, err, refusals, size, headers)
+		}
+		if line := r.logs.Lines(`"refusal":"` + refusedValueBound + `"`); !strings.Contains(line, "ci evidence record refused") {
+			t.Fatalf("%s: the store logged no refusal for the stored-value bound:\n%s", row.name, r.logs.String())
+		}
+	}
+
 	// The headers each head write carries, with its expected sequence at its longest.
 	header := natsgo.Header{}
 	for key, values := range stored.Header {

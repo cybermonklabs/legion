@@ -100,6 +100,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	natsURL := js.Conn().ConnectedUrl()
+	provisionCIEvidence(t, binaries.natsd, natsURL)
 
 	listener := startListener(t, binaries.listener, natsURL)
 
@@ -325,17 +326,32 @@ func seedRedeliveredIssue(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// envoyBinaries are Envoy's listener and Dispatch, built from this checkout once per test process
-// (testbuild.EnvoyBinary).
-type envoyBinaries struct{ listener, dispatch string }
+// envoyBinaries are Envoy's listener, Dispatch and test command natsd, built from this checkout once
+// per test process (testbuild.EnvoyBinary).
+type envoyBinaries struct{ listener, dispatch, natsd string }
 
-// builtEnvoyBinaries is the pair of paths, each built on the first test of this process that
-// asked for it.
+// builtEnvoyBinaries is the paths of the envoy module's listener, Dispatch and its test command
+// natsd, each built on the first test of this process that asked for it.
 func builtEnvoyBinaries(t *testing.T) envoyBinaries {
 	t.Helper()
 	return envoyBinaries{
 		listener: testbuild.EnvoyBinary(t, "./cmd/listener"),
 		dispatch: testbuild.EnvoyBinary(t, "./cmd/dispatch"),
+		natsd:    testbuild.EnvoyBinary(t, "./internal/testnats/cmd/natsd"),
+	}
+}
+
+// provisionCIEvidence makes the CI evidence bucket on the NATS at natsURL before the listener
+// starts, as a deployment provisions it: a listener with the GitHub webhook route opens that bucket
+// and never makes it, and keeps the route closed without it. This module cannot import the envoy
+// module's internal packages, where the bucket's row is, so the bucket is made by the envoy
+// module's test command natsd (binary), whose -ci-evidence-at makes it on a running server from
+// that row, with its copies and byte limit reduced, and logs "ci evidence provisioned".
+func provisionCIEvidence(t *testing.T, binary, natsURL string) {
+	t.Helper()
+	output, err := exec.Command(binary, "-ci-evidence-at", natsURL).CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "ci evidence provisioned") {
+		t.Fatalf("natsd -ci-evidence-at made no CI evidence bucket: %v\n%s", err, output)
 	}
 }
 

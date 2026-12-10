@@ -8,6 +8,7 @@ go_library(
         "apiauth.go",
         "body_limit.go",
         "brokerauth.go",
+        "ci_evidence.go",
         "ci_verify.go",
         "claim_wiring.go",
         "confirmed.go",
@@ -128,6 +129,7 @@ go_test(
         "bucket_age_warn_test.go",
         "caller_record_test.go",
         "chunked_left_out_test.go",
+        "ci_evidence_test.go",
         "ci_verify_test.go",
         "claim_wiring_test.go",
         "conditional_role_claim_test.go",
@@ -449,6 +451,7 @@ go_test(
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

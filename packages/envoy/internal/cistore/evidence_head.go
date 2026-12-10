@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,10 +29,14 @@ const (
 	sentKind        = "ci-sent"
 )
 
-// maxEvidenceValueBytes bounds the stored value of a source series as stored (frameSource): its
-// current evidence, compressed, at most maxRecordBytes, and the frozen text of the revision it keeps,
-// compressed as it was sent, with their frame (D7, D16). A change whose value would pass it is
-// refused before commit; no frozen text is trimmed to fit.
+// maxEvidenceValueBytes bounds the message of a source series' write as the stream takes it: its
+// stored value (frameSource), its current evidence, compressed, at most maxRecordBytes, and the
+// frozen text of the revision it keeps, compressed as it was sent, with their frame (D7, D16), and
+// beside it the header block of the fenced write that carries it (headWriteHeaderBytes). The server
+// holds a message's headers and data together to the bucket's stored-value bound, which
+// EvidenceBucketConfig sets to this, so a change the store takes is never one the server refuses for
+// its size. A change whose write would pass it is refused before commit; no frozen text is trimmed
+// to fit.
 const maxEvidenceValueBytes = 960 << 10
 
 // headPublishWait bounds the wait for the acknowledgement of one write of a head's state. A write
@@ -70,8 +76,8 @@ const (
 // The reasons the store refuses a source change before it commits it, leaving its input pending
 // (refuseChange): its evidence above maxRecordBytes compressed once output gave way, its evidence
 // decompressing to more than cievidence.DecodedRevisionBytes once output gave way, its stored value
-// above maxEvidenceValueBytes with the revision it keeps, a revision no reader would take, and no
-// revision slot within the write's deadline.
+// with the revision it keeps and its write's headers above maxEvidenceValueBytes, a revision no
+// reader would take, and no revision slot within the write's deadline.
 const (
 	refusedRecordBound  = "record bound"
 	refusedDecodedBound = "decoded bound"
@@ -589,6 +595,31 @@ func (s *Store) commitHead(ctx context.Context, head cievidence.Head, frontier u
 	return err
 }
 
+// headWriteHeader is the header block a write of head's state at frontier carries (commitHead): the
+// expected last sequence of the head's filter, the filter, and the stream the write expects, the
+// headers jetstream.WithExpectLastSequenceForSubject and jetstream.WithExpectStream set on it.
+func headWriteHeader(head cievidence.Head, frontier uint64) nats.Header {
+	header := nats.Header{}
+	header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(frontier, 10))
+	header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, evidenceFilter(head))
+	header.Set(jetstream.ExpectedStreamHeader, evidenceStream)
+	return header
+}
+
+// headWriteHeaderBytes is the size of the header block of a write of head's state at its largest,
+// its frontier a uint64's twenty digits, as nats.go writes it on the wire: the version line, each
+// header's line and the blank line that ends them. The server counts it with the write's data
+// against the bucket's stored-value bound, and so does the store (encodeEvidence).
+func headWriteHeaderBytes(head cievidence.Head) int {
+	size := len("NATS/1.0\r\n") + len("\r\n")
+	for key, values := range headWriteHeader(head, math.MaxUint64) {
+		for _, value := range values {
+			size += len(key) + len(": ") + len(value) + len("\r\n")
+		}
+	}
+	return size
+}
+
 // evidenceConflict reports whether err is the stream's refusal of a head write's expectation, by its
 // JetStream error code: 10071, the filter's newest message is another, and 10164, a write of the
 // filter is still being replicated. bus.IsCASConflict matches the legacy nats error values alone,
@@ -712,8 +743,10 @@ func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evid
 // cievidence.DecodedRevisionBytes, run output giving way first (logged), identity and status never;
 // its current revision one a reader takes (cievidence.EncodeRevision, which writes no text that
 // decompresses to more); and the framed value, with the kept revision's frozen text as it was sent,
-// at most maxEvidenceValueBytes. A value that passes a bound is refused with its reason
-// (refuseChange) and nothing is written: no frozen text is trimmed and no accepted run dropped.
+// within maxEvidenceValueBytes together with the header block of the write that carries it
+// (headWriteHeaderBytes), as the server counts it. A value that passes a bound is refused with its
+// reason (refuseChange) and nothing is written: no frozen text is trimmed and no accepted run
+// dropped.
 func (s *Store) encodeEvidence(value *evidenceValue) ([]byte, error) {
 	head := value.Record.Head
 	record, decoded, err := recordBytes(value)
@@ -752,8 +785,8 @@ func (s *Store) encodeEvidence(value *evidenceValue) ([]byte, error) {
 		kept = value.Kept.Text
 	}
 	stored := frameSource(record, kept)
-	if len(stored) > maxEvidenceValueBytes {
-		err := fmt.Errorf("%w: evidence of %s is %d bytes stored with the revision it keeps, bound %d", bus.ErrTooLarge, head, len(stored), maxEvidenceValueBytes)
+	if headers := headWriteHeaderBytes(head); len(stored)+headers > maxEvidenceValueBytes {
+		err := fmt.Errorf("%w: evidence of %s is %d bytes stored with the revision it keeps and %d of its write's headers, bound %d", bus.ErrTooLarge, head, len(stored), headers, maxEvidenceValueBytes)
 		s.refuseChange(head, refusedValueBound, err)
 		return nil, err
 	}

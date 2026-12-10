@@ -13,6 +13,19 @@
 // server's configuration (nats.conf); a later start on the same dir keeps them, so a restarted
 // server still answers to the brokers that read them.
 //
+// With -ci-evidence it makes the CI evidence bucket once the server takes connections, before it
+// logs "ci evidence provisioned": the bucket of cistore.EvidenceBucketConfig's row, with only its
+// copies (one, for this one server) and its byte limit (ciEvidenceTestBytes) reduced, which a
+// listener with the GitHub webhook route opens and never makes. scripts/e2e-local.sh passes it and
+// waits for that line before it starts its listener. A start on a store that holds the bucket
+// already finds it as it is. It refuses -callout-keys beside it: behind the callout every client
+// but the service's own is admitted by the service, which does not run yet, so no client of the
+// account a listener writes in can make the bucket here.
+//
+// With -ci-evidence-at <url> it serves nothing: it makes the same bucket on the NATS server at url,
+// logs the same line and exits, for a test of another module whose server is its own and which
+// cannot import this module's internal packages (packages/daemon's intake tests). It runs alone.
+//
 // It is a test fixture, not a product. Nothing deployed runs it: it listens on loopback only, has
 // no users but the callout's, keeps its JetStream store wherever the caller says and never cleans
 // it up, and lives under internal/testnats so nothing outside this module can import it. The
@@ -21,6 +34,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -32,8 +46,11 @@ import (
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -52,28 +69,79 @@ func main() {
 	}
 }
 
+// ciEvidenceTestBytes is the byte limit of the CI evidence bucket -ci-evidence makes: a run of a
+// local surface writes a few heads, and the row's own byte limit is a production budget a
+// developer's disk does not hold.
+const ciEvidenceTestBytes = 64 << 20
+
+// ciEvidenceProvisionedLine is the line -ci-evidence logs once the bucket is there, which
+// scripts/e2e-local.sh waits for before it starts its listener.
+const ciEvidenceProvisionedLine = "ci evidence provisioned"
+
+// ciEvidenceWait bounds the making of the CI evidence bucket: one JetStream request to a server of
+// this process, which a server that answers at all answers within milliseconds.
+const ciEvidenceWait = 30 * time.Second
+
 // run parses args as nats-server parses its own command line (-p for the client port, -store_dir
-// for the JetStream store) and -callout-keys, starts the server with JetStream on 127.0.0.1 and
-// its log on stdout, and returns once a signal has shut it down.
+// for the JetStream store), with -callout-keys and -ci-evidence, starts the server (start), and
+// returns once a signal has shut it down.
 func run(args []string) error {
+	srv, err := start(args)
+	if err != nil || srv == nil {
+		return err
+	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	<-signals
+	srv.Shutdown()
+	srv.WaitForShutdown()
+	return nil
+}
+
+// start starts the server args configure with JetStream on 127.0.0.1 and its log where nats-server
+// writes it (stdout unless -l names a file), and returns it once it takes connections, the CI
+// evidence bucket made first with -ci-evidence. It answers no server for -v, -h and -help_tls,
+// whose answer nats-server has printed, and for -ci-evidence-at, which makes the bucket on another
+// server and serves nothing.
+func start(args []string) (*natsserver.Server, error) {
 	flags := flag.NewFlagSet("natsd", flag.ContinueOnError)
 	calloutDir := flags.String("callout-keys", "", "run behind an auth callout whose keys are in (or are made in) this directory")
+	ciEvidence := flags.Bool("ci-evidence", false, "make the CI evidence bucket of a test (its row with one copy and a test byte limit) before serving, and log \""+ciEvidenceProvisionedLine+"\"")
+	ciEvidenceAt := flags.String("ci-evidence-at", "", "make the CI evidence bucket of a test on the NATS server at this URL, log \""+ciEvidenceProvisionedLine+"\" and exit, serving nothing")
 	help := func() { flags.PrintDefaults() }
 	opts, err := natsserver.ConfigureOptions(flags, args, help, help, help)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if opts == nil {
 		// -v, -h or -help_tls: ConfigureOptions has printed what was asked for.
-		return nil
+		return nil, nil
+	}
+	if *ciEvidenceAt != "" {
+		if *ciEvidence || *calloutDir != "" {
+			return nil, errors.New("-ci-evidence-at serves nothing, so it runs without -ci-evidence and -callout-keys")
+		}
+		conn, err := nats.Connect(*ciEvidenceAt, nats.Name("natsd ci evidence"))
+		if err != nil {
+			return nil, fmt.Errorf("connect to %s to make the CI evidence bucket: %w", *ciEvidenceAt, err)
+		}
+		defer conn.Close()
+		if err := provisionCIEvidence(conn); err != nil {
+			return nil, err
+		}
+		fmt.Println(ciEvidenceProvisionedLine)
+		return nil, nil
+	}
+	if *ciEvidence && *calloutDir != "" {
+		return nil, errors.New("-ci-evidence beside -callout-keys: behind the callout every client but the service's own is admitted by the service, which does not run yet, so natsd cannot make the bucket in the account a listener writes in")
 	}
 	if *calloutDir != "" {
 		config, err := calloutConfig(*calloutDir)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := opts.ProcessConfigFile(config); err != nil {
-			return fmt.Errorf("read %s: %w", config, err)
+			return nil, fmt.Errorf("read %s: %w", config, err)
 		}
 	}
 	opts.Host = "127.0.0.1"
@@ -81,7 +149,7 @@ func run(args []string) error {
 	opts.NoSigs = true
 	srv, err := natsserver.NewServer(opts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	srv.ConfigureLogger()
 	stopped := make(chan struct{})
@@ -93,15 +161,42 @@ func run(args []string) error {
 	for !srv.ReadyForConnections(readyPace) {
 		select {
 		case <-stopped:
-			return fmt.Errorf("the server on %s:%d shut down before it accepted a connection", opts.Host, opts.Port)
+			return nil, fmt.Errorf("the server on %s:%d shut down before it accepted a connection", opts.Host, opts.Port)
 		default:
 		}
 	}
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
-	<-signals
-	srv.Shutdown()
-	srv.WaitForShutdown()
+	if *ciEvidence {
+		conn, err := nats.Connect("", nats.InProcessServer(srv), nats.Name("natsd ci evidence"))
+		if err == nil {
+			err = provisionCIEvidence(conn)
+			conn.Close()
+		}
+		if err != nil {
+			srv.Shutdown()
+			srv.WaitForShutdown()
+			return nil, err
+		}
+		srv.Noticef(ciEvidenceProvisionedLine)
+	}
+	return srv, nil
+}
+
+// provisionCIEvidence makes the CI evidence bucket through conn, from its row
+// (cistore.EvidenceBucketConfig) with only its copies and byte limit reduced for one server: the
+// bucket a deployment provisions before its listener starts. A bucket the server already holds with
+// those settings is found as it is.
+func provisionCIEvidence(conn *nats.Conn) error {
+	js, err := jetstream.New(conn)
+	if err != nil {
+		return err
+	}
+	config := cistore.EvidenceBucketConfig()
+	config.Replicas, config.MaxBytes = 1, ciEvidenceTestBytes
+	ctx, cancel := context.WithTimeout(context.Background(), ciEvidenceWait)
+	defer cancel()
+	if _, err := js.CreateKeyValue(ctx, config); err != nil {
+		return fmt.Errorf("make the CI evidence bucket %s: %w", config.Bucket, err)
+	}
 	return nil
 }
 

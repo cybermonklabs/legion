@@ -1,0 +1,182 @@
+package main
+
+// ci_evidence.go opens what a listener with the GitHub webhook route records checks in: the CI
+// store, the CI evidence bucket it hands the store, and the revision loop over that bucket
+// (openCIWebhookStore). While the bucket is not ready the GitHub route stays closed
+// (ciWebhookStore.routes) and /healthz names why (listenerHealth).
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/webhook"
+)
+
+// ciEvidenceNotReadyLine is the ERROR a listener with the GitHub webhook route logs at its start,
+// with the reason, when the CI evidence bucket is not ready: its GitHub route stays closed.
+const ciEvidenceNotReadyLine = "github webhook route closed: the CI evidence bucket is not ready"
+
+// ciWebhookStore is what a listener with the GitHub webhook route records checks in, as its start
+// opened it (openCIWebhookStore). A listener without the route has none, and every method here is
+// safe on a nil one.
+type ciWebhookStore struct {
+	// store is the CI store, which holds the evidence bucket when the start found it ready.
+	store *cistore.Store
+	// refused is why the CI evidence bucket is not ready, and nil when it is.
+	refused error
+	// loop is the revision loop over the bucket, and stopLoop ends it; both are nil while the
+	// bucket is not ready.
+	loop     *cistore.RevisionLoop
+	stopLoop context.CancelFunc
+}
+
+// openCIWebhookStore opens the CI store of a listener with the GitHub webhook route, under ctx, on
+// client's connection, its bucket at replicas copies. It reads the route's two CI settings from
+// env, as the start reads each of the route's settings: ENVOY_CI_VERIFY (ciVerifySetting) and,
+// beside it, ENVOY_CI_REVISIONS (cistore.CIRevisionsSetting), logging the start line of each; a
+// value either refuses ends the start, naming the variable.
+//
+// It opens the CI evidence bucket by name and never creates or updates it
+// (cistore.OpenEvidenceBucket): a lookup of the existing bucket, compared with its row
+// (cistore.EvidenceBucketReady). A bucket found ready is handed to the store
+// (cistore.WithEvidenceBucket), and the revision loop starts over it, sending as ENVOY_CI_REVISIONS
+// says (cistore.StartRevisionLoop): it publishes through a JetStream handle of the connection on the
+// revisions stream the deployment declares and makes no stream. The loop runs until stop.
+//
+// A bucket that is absent, whose lookup the connection's grant refuses, or whose settings differ
+// from its row is not ready: the start goes on, it does not exit, the store opens without the
+// bucket as the build before opened it, no revision loop runs, and the answer's refusal says why,
+// which the start logs at ERROR (ciEvidenceNotReadyLine). That refusal keeps the GitHub route closed
+// (routes), so no delivery is taken in before the bucket is ready, and /healthz reports it
+// (listenerDeps.ciEvidence). A revision loop whose first write the grant refuses is not ready for
+// the same reason. The start decides this once: a bucket provisioned or granted after it is taken
+// up by the next start. A lookup or a start of the loop that fails otherwise, a request left
+// unanswered or a reconnect, ends the start with its error, as the store's own open does, so the
+// restart asks again.
+func openCIWebhookStore(ctx context.Context, client *bus.Client, logger *logging.Logger, env func(string) string, replicas int) (*ciWebhookStore, error) {
+	verify, err := ciVerifySetting(env(ciVerifyEnv))
+	if err != nil {
+		return nil, err
+	}
+	if verify {
+		logger.Info(ciVerifyEnv + "=on: a CI settlement is published only after Dispatch's CI reconcile has read the head from GitHub after the listener asked")
+	} else {
+		logger.Info(ciVerifyEnv + "=off: a CI settlement is published from the webhooks alone, with no GitHub read before it")
+	}
+	send, err := cistore.CIRevisionsSetting(env(cistore.CIRevisionsEnv))
+	if err != nil {
+		return nil, err
+	}
+	cistore.LogCIRevisionsSetting(logger, send)
+
+	options := []cistore.Option{cistore.WithReplicas(replicas), cistore.WithTTL(7 * 24 * time.Hour), cistore.WithVerify(verify)}
+	evidence, refused := cistore.OpenEvidenceBucket(ctx, client.Conn, client.JS())
+	switch {
+	case refused == nil:
+		options = append(options, cistore.WithEvidenceBucket(evidence))
+	case !evidenceNotReady(refused):
+		return nil, fmt.Errorf("open the CI evidence bucket: %w", refused)
+	}
+	store, err := cistore.Open(ctx, client.Conn, logger, options...)
+	if err != nil {
+		return nil, fmt.Errorf("open the CI store: %w", err)
+	}
+	ci := &ciWebhookStore{store: store, refused: refused}
+	if refused == nil {
+		if err := ci.startLoop(ctx, client, send); err != nil {
+			store.StopWatch()
+			return nil, err
+		}
+	}
+	if ci.refused != nil {
+		logger.Error(ciEvidenceNotReadyLine, slog.String("error", ci.refused.Error()))
+	}
+	return ci, nil
+}
+
+// startLoop starts the revision loop over ci's store, sending as send says, and keeps it in ci. A
+// start whose write of the publishing state the connection's grant refuses leaves ci not ready,
+// with that refusal; any other failure is the answer.
+func (ci *ciWebhookStore) startLoop(ctx context.Context, client *bus.Client, send bool) error {
+	revisions, err := jetstream.New(client.Conn)
+	if err != nil {
+		return fmt.Errorf("open the JetStream handle of the CI revision loop: %w", err)
+	}
+	loopCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	loop, err := cistore.StartRevisionLoop(loopCtx, ci.store, cistore.RevisionLoopConfig{Revisions: revisions, Send: send})
+	if err != nil {
+		stop()
+		if errors.Is(err, bus.ErrPublishDenied) {
+			ci.refused = fmt.Errorf("NATS refused the CI revision loop's write to the CI evidence bucket: %w", err)
+			return nil
+		}
+		return fmt.Errorf("start the CI revision loop: %w", err)
+	}
+	ci.loop, ci.stopLoop = loop, stop
+	return nil
+}
+
+// evidenceNotReady says err is one of the reasons the CI evidence bucket is not ready
+// (cistore.OpenEvidenceBucket): absent, refused by the grant, or differing from its row.
+func evidenceNotReady(err error) bool {
+	return errors.Is(err, cistore.ErrEvidenceBucketAbsent) || errors.Is(err, cistore.ErrEvidenceBucketRefused) ||
+		errors.Is(err, cistore.ErrEvidenceBucketDiffers)
+}
+
+// ciStore is ci's CI store, nil on a listener without the GitHub route.
+func (ci *ciWebhookStore) ciStore() *cistore.Store {
+	if ci == nil {
+		return nil
+	}
+	return ci.store
+}
+
+// refusal is why ci's CI evidence bucket is not ready: nil where it is ready, and on a listener
+// without the GitHub route.
+func (ci *ciWebhookStore) refusal() error {
+	if ci == nil {
+		return nil
+	}
+	return ci.refused
+}
+
+// routes is hooks with each route that records checks in the CI store (webhookRoute.recordsChecks,
+// the GitHub route) behind a gate of its own that never opens while ci's evidence bucket is not
+// ready: it answers each delivery 503 "service starting", as the webhook gate answers one before
+// the start opens it, and logs each one it refuses under the gate "github webhook". GitHub records
+// such a delivery failed, and Dispatch's redelivery sweep asks GitHub for it again within its 72
+// hours. Every other route, the Slack route, is left as it is: it records nothing in the store.
+func (ci *ciWebhookStore) routes(hooks []webhookRoute, logger *logging.Logger) []webhookRoute {
+	if ci.refusal() == nil {
+		return hooks
+	}
+	routes := make([]webhookRoute, len(hooks))
+	for i, hook := range hooks {
+		routes[i] = hook
+		if hook.recordsChecks {
+			closed := newStartingGate("github webhook", logger)
+			routes[i].handler = func(webhook.Publisher, *cistore.Store) http.Handler { return closed }
+		}
+	}
+	return routes
+}
+
+// stop ends ci's revision loop and waits, within ctx, for it to let its lease go and end its watch
+// (cistore.RevisionLoop.Done), and reports whether it ended in time. A listener without the loop
+// has nothing to stop.
+func (ci *ciWebhookStore) stop(ctx context.Context) bool {
+	if ci == nil || ci.loop == nil {
+		return true
+	}
+	ci.stopLoop()
+	return closedWithin(ctx, ci.loop.Done())
+}

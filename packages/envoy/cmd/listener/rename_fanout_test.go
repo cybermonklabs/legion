@@ -183,7 +183,8 @@ type renameCase struct {
 }
 
 // startRenameCase starts a nats-server of this test's own (setupTestNATS), seeds the CI record the
-// summary loop settles, subscribes the four subscribers, and starts a built envoy-listener over
+// summary loop settles, provisions the CI evidence bucket the GitHub route opens
+// (provisionCIEvidence), subscribes the four subscribers, and starts a built envoy-listener over
 // that server with the GitHub webhook route mounted and ENVOY_GITHUB_REPOSITORY_RENAMES set to
 // renames, which an empty renames leaves unset. The listener is a test build whose summary loop
 // ticks every few milliseconds (promptListenerBinary), so the settlement comes without waiting out
@@ -192,6 +193,7 @@ func startRenameCase(t *testing.T, machineID, renames string) *renameCase {
 	t.Helper()
 	client := setupTestNATS(t)
 	seedDueCIRecord(t, client, "cybermonklabs", "legion", renamePR, renameSHA)
+	provisionCIEvidence(t, client.Conn)
 
 	// Each subscriber is written as a client writes it: a client subscribing to topic X subscribes
 	// X and X.>, because NATS's > needs at least one trailing token and so matches none of the

@@ -82,6 +82,12 @@ func (r *registeredInstance) get() string {
 // client obeys the GitHub rate limits every process shares, in the database's github_rate_limits,
 // since GitHub budgets the App rather than a process.
 //
+// Each writer a pass binds holds the CI evidence bucket too where it is ready (ciEvidenceBucket),
+// so a read answer writes the head's evidence record and the read requests of the contract are
+// answered. Where the bucket is absent, refused by the grant or differs from its row, the writer
+// holds none: it answers no read request of the contract (cistore.Writer.Asks lists none), and the
+// reconcile and the verify go on as before.
+//
 // interval is the period the loop runs the pass on, which is the pass's own bound: a pass too big
 // for one interval ends on it, logs its line and leaves the heads it did not reach unread for the
 // next, so the loop's lease is never held past the pass that is due next, unless a test process
@@ -114,6 +120,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	// cistore's writer logs its KV calls through this logger; the pass's own lines go to the
 	// server's default logger, as every other loop's do.
 	logger := logging.New("ci-reconcile")
+	evidence := &ciEvidenceBucket{}
 	open := func() (cireconcile.Writer, error) {
 		if !natsClient.Connected() {
 			return nil, errors.New("NATS is not connected, so the CI record writer cannot be bound yet")
@@ -123,7 +130,12 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		// the context together when it reconnects a closed connection, which reading either field
 		// here would race. Every pass binds through this, so a pass after such a reconnect writes
 		// through the connection the client now holds.
-		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests)
+		conn, js := natsClient.Connection(), natsClient.JS()
+		var options []cistore.WriterOption
+		if kv := evidence.bind(conn, js, time.Now()); kv.Opened() {
+			options = append(options, cistore.WithWriterEvidenceBucket(kv))
+		}
+		writer, err := cistore.OpenWriter(conn, js, logger, requests, options...)
 		if err != nil {
 			return nil, err
 		}
@@ -141,6 +153,65 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		Instance:     instance.get,
 		CIResults:    delivery.NewCIResults(database.Pool, github, renames),
 	}, nil
+}
+
+// ciEvidenceRetry is how long Dispatch's CI writer waits after a lookup that found the CI evidence
+// bucket not ready before it looks it up again (ciEvidenceBucket.bind): the bucket is provisioned
+// by an operator, not in a pass, and a lookup a grant refuses is a refusal the server logs.
+const ciEvidenceRetry = time.Minute
+
+// ciEvidenceBucket is the CI evidence bucket as Dispatch's CI writer binds it (ciReconciler):
+// opened by name, never made or updated, and compared with its row (cistore.OpenEvidenceBucket),
+// once for each connection the client holds while it is ready. One that is not ready is looked up
+// again at the first bind ciEvidenceRetry after the lookup that found it so, and one whose lookup
+// failed for another reason, a request left unanswered say, at the next bind. Each refusal is
+// logged at WARN where its reason differs from the last one logged, and the bucket found ready
+// again at INFO, through log, the server's default logger when nil.
+type ciEvidenceBucket struct {
+	log *slog.Logger
+	mu  sync.Mutex
+	// conn is the connection kv was opened on, and kv the bucket, unopened while it is not ready.
+	conn *nats.Conn
+	kv   bus.KeyValue
+	// retryAt is when a bucket found not ready is looked up again, and refused the reason last
+	// logged, empty while the bucket is ready or before the first lookup.
+	retryAt time.Time
+	refused string
+}
+
+// bind is the bucket on conn, through js, at now, and an unopened handle where it is not ready.
+func (e *ciEvidenceBucket) bind(conn *nats.Conn, js nats.JetStreamContext, now time.Time) bus.KeyValue {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.kv.Opened() && e.conn == conn {
+		return e.kv
+	}
+	if e.conn == conn && now.Before(e.retryAt) {
+		return bus.KeyValue{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
+	defer cancel()
+	kv, err := cistore.OpenEvidenceBucket(ctx, conn, js)
+	e.conn, e.kv, e.retryAt = conn, kv, time.Time{}
+	log := e.log
+	if log == nil {
+		log = slog.Default()
+	}
+	if err == nil {
+		if e.refused != "" {
+			log.Info("dispatch: CI evidence bucket ready: the CI writer answers the read requests of the contract again")
+		}
+		e.refused = ""
+		return kv
+	}
+	if errors.Is(err, cistore.ErrEvidenceBucketAbsent) || errors.Is(err, cistore.ErrEvidenceBucketRefused) || errors.Is(err, cistore.ErrEvidenceBucketDiffers) {
+		e.retryAt = now.Add(ciEvidenceRetry)
+	}
+	if reason := err.Error(); reason != e.refused {
+		log.Warn("dispatch: CI evidence bucket not ready: the CI writer answers no read request of the contract, and the CI reconcile and verify go on", "error", reason)
+		e.refused = reason
+	}
+	return bus.KeyValue{}
 }
 
 // windowCIRecords is the merge window reconcile's read of the listener's CI record bucket

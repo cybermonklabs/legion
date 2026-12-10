@@ -18,9 +18,32 @@ import (
 )
 
 // healthzRoleViewRig is a listener's /healthz over a live bus, a complete role claim view and a
-// bound durable: the state every test here starts from, with the handler reached as the listener
-// mounts it. It answers the request and the decoded body.
+// bound durable (healthyListenerDeps): the state every test here starts from, with the handler
+// reached as the listener mounts it. It answers the request and the decoded body.
 func healthzRoleViewRig(t *testing.T, consumer string) (func() (int, map[string]any), *store.Registry, *bus.Client) {
+	t.Helper()
+	deps := healthyListenerDeps(t, consumer)
+	var state atomic.Pointer[listenerDeps]
+	state.Store(deps)
+	handler := healthzHandler(&state, nil)
+	get := func() (int, map[string]any) {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		var body map[string]any
+		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
+		return recorder.Code, body
+	}
+	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" {
+		t.Fatalf("the rig's own /healthz = %d %v, want 200 healthy", code, body)
+	}
+	return get, deps.registry, deps.client
+}
+
+// healthyListenerDeps is what a listener's /healthz reads, over a NATS server of the test's own
+// (setupTestNATS): its bus client, its durable consumer bound to that client (bindBoundDurable),
+// and its interest and session registries with their caches warmed, the role claim view complete.
+// Every check of /healthz passes over it.
+func healthyListenerDeps(t *testing.T, consumer string) *listenerDeps {
 	t.Helper()
 	client := setupTestNATS(t)
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
@@ -41,20 +64,7 @@ func healthzRoleViewRig(t *testing.T, consumer string) (func() (int, map[string]
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for the session cache: %v", err)
 	}
-	var state atomic.Pointer[listenerDeps]
-	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer})
-	handler := healthzHandler(&state, nil)
-	get := func() (int, map[string]any) {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-		var body map[string]any
-		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
-		return recorder.Code, body
-	}
-	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" {
-		t.Fatalf("the rig's own /healthz = %d %v, want 200 healthy", code, body)
-	}
-	return get, registry, client
+	return &listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer}
 }
 
 // breakRoleClaimView leaves registry's role claim view where a listener start leaves it before

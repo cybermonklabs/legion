@@ -52,6 +52,8 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	old, _ := durableHeldElsewhere(t, uri, "listener-"+machineID)
+	// The GitHub route serves only over the CI evidence bucket a deployment provisions.
+	provisionCIEvidence(t, client.Conn)
 
 	// The prompt build tries a refused bind again every 100 ms (durableBindIntervalBuild), so the
 	// replacement binds within that of the old task's exit below rather than on the next 2 s poll;
@@ -464,6 +466,7 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 			}
 		}
 	}
+	provisionCIEvidence(t, client.Conn)
 
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), client.Conn.ConnectedUrl(), "startup-legacy", githubWebhookEnv...)
 	listener.waitHealthy(t)
@@ -478,6 +481,7 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 }
 
 // githubWebhookEnv mounts the listener's GitHub webhook route, the one route that uses the CI store.
+// The route serves only where the CI evidence bucket was provisioned first (provisionCIEvidence).
 var githubWebhookEnv = []string{"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=ci-route-secret", "ENVOY_REVIEWER_APP_ID=1"}
 
 // seedDueCIRecord creates the CI bucket as the listener creates it and stores one commit of
@@ -576,6 +580,7 @@ func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
 	kv, key := seedDueCIRecord(t, client, "acme", "widgets", "7", strings.Repeat("d", 40))
+	provisionCIEvidence(t, client.Conn)
 
 	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "github-route", githubWebhookEnv...)
 	listener.waitHealthy(t)
@@ -672,6 +677,7 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 		t.Fatalf("claim a role for the restart to restore: %v", err)
 	}
 	registry.StopWatch()
+	provisionCIEvidence(t, client.Conn)
 	client.Close()
 
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, machineID,
