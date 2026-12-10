@@ -989,7 +989,7 @@ func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 		}
-		return fmt.Errorf("session %s follows ask %s, and its read of the followers finds no such row", sessionID, askID)
+		return fmt.Errorf("a session follows ask %s, and its read of the followers finds no such row", askID)
 	}) {
 		return
 	}

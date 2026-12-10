@@ -342,6 +342,10 @@ func TestABodyActorNamingAnotherSessionThanTheCredentialProvedIsRefused(t *testi
 	if refused.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, refused).Code != "ACTOR_SESSION_MISMATCH" {
 		t.Fatalf("answer naming another session: status=%d body=%s, want 403 ACTOR_SESSION_MISMATCH", refused.Code, refused.Body.String())
 	}
+	refusal := decodeBody[refusalAnswer](t, refused)
+	if !strings.Contains(refusal.Error, "/api/v1/whoami") || strings.Contains(refusal.Error, brokerTestSession) {
+		t.Fatalf("refusal = %+v, want a pointer to whoami without naming %s", refusal, brokerTestSession)
+	}
 
 	agreed := openAskAs(t, rig.handler, key, "session-asking", "The same session?")
 	answered := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/asks/"+agreed+"/answer", token, map[string]any{

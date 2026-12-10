@@ -1147,10 +1147,11 @@ func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 	// project, so every row read above names an issue or a document. A row naming neither is
 	// refused rather than marked: a mark that went on without the thread's lock would hold the
 	// project while it waited for a row the Inbox's Mark all read may hold while it waits for that
-	// project, the cycle markInboxReadThreads rules out.
+	// project, the cycle markInboxReadThreads rules out. The error names the thread and not whose
+	// row it is.
 	owner := store.OwnerOf(issueKey, artifactID)
 	if owner == nil {
-		return nil, fmt.Errorf("%s's user_threads row of thread %s names no issue and no document", login, threadID)
+		return nil, fmt.Errorf("the caller's user_threads row of thread %s names no issue and no document", threadID)
 	}
 	// Whether the mark moves at all, read under that lock in the statement after it
 	// (store.LockOwnerAndRead) and by the predicate the update below writes by, against the same

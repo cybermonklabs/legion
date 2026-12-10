@@ -703,8 +703,9 @@ func heldEntries(hold *roomHold) int {
 }
 
 // upsertPendingAuthors writes one statement, which Postgres refuses when it names one row twice,
-// so it refuses an author named twice at one writing update itself, naming the pair, and writes
-// nothing; the same author at two updates is two rows and is written.
+// so it refuses an author named twice at one writing update itself, without naming the author's
+// id, which can be a person's login, and writes nothing; the same author at two updates is two
+// rows and is written.
 func TestUpsertPendingAuthorsRefusesAnAuthorNamedTwiceAtOneUpdate(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -728,8 +729,11 @@ func TestUpsertPendingAuthorsRefusesAnAuthorNamedTwiceAtOneUpdate(t *testing.T) 
 	}
 	err := write([]pendingAuthor{{actor: carol, writtenThrough: 3}, {actor: bob, writtenThrough: 4}, {actor: bob, writtenThrough: 4}})
 	t.Logf("a repeated pair: %v", err)
-	if err == nil || !strings.Contains(err.Error(), "user/bob at update 4") {
-		t.Fatalf("upsert with bob twice at update 4 = %v, want a refusal naming user/bob at update 4", err)
+	if err == nil {
+		t.Fatal("upsert with bob twice at update 4 succeeded, want a refusal")
+	}
+	if strings.Contains(err.Error(), bob.ID) {
+		t.Fatalf("the refusal %q names the repeated author's id, which can be a person's login", err)
 	}
 	if owed := pendingAuthorRows(t, service.store, artifactID); len(owed) != 0 {
 		t.Fatalf("pending authors after the refused upsert = %+v, want none", owed)
