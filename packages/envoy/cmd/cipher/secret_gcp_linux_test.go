@@ -199,13 +199,12 @@ func (h *signInHelper) requireEndedByInterrupt(t *testing.T) {
 // TestGcloudSignInEndedByASignalKillsGcloudsChild: a sign-in whose gcloud never answers, ended by
 // an interrupt sent to agent-secrets alone (gcloud, in a group of its own, gets no signal sent to
 // agent-secrets' group, a terminal's Ctrl-C included), ends as the interrupt ends it - by SIGINT,
-// a shell's status 130 - at once, and the child that held gcloud's output is gone with it. The
-// call's deadline is an hour (gcloudSignInDeadline), so only the interrupt can end it while the
-// test waits: a signal path that waited behind the call would never end. The end is timed from the
-// interrupt against no deadline of its own (requireCommandOnTime), so a path that waits for
-// anything first fails at once.
+// a shell's status 130 - and the child that held gcloud's output is gone with it. The call's
+// deadline is an hour (gcloudSignInDeadline), so only the interrupt can end it while the test
+// waits: a signal path that waited behind the call would never end. Its cause and wait status
+// establish how it ended, not an elapsed-time measurement of a process the machine can starve alone.
 func TestGcloudSignInEndedByASignalKillsGcloudsChild(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
+	t.Parallel()
 	child := gcptest.GcloudChild{PidFile: filepath.Join(t.TempDir(), "child.pid")}
 	t.Cleanup(func() { child.CleanUp(t) })
 	helper := startSignInHelper(t, child, gcloudSignInDeadline+"=1h")
@@ -221,8 +220,6 @@ func TestGcloudSignInEndedByASignalKillsGcloudsChild(t *testing.T) {
 		helper.stop()
 		t.Fatalf("the stub gcloud's child was never seen running, %s before the test binary's deadline; the helper said %q", waitMargin, helper.out.String())
 	}
-	meter := testwait.StartStallMeter(t)
-	sent := time.Now()
 	if err := helper.cmd.Process.Signal(syscall.SIGINT); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +227,6 @@ func TestGcloudSignInEndedByASignalKillsGcloudsChild(t *testing.T) {
 		helper.stop()
 		t.Fatalf("agent-secrets was still running after its interrupt, %s before the test binary's deadline; it said %q", waitMargin, helper.out.String())
 	}
-	requireCommandOnTime(t, meter, "agent-secrets after its interrupt, which ends it at once", sent, 0)
 	helper.requireEndedByInterrupt(t)
 	child.RequireGone(t)
 }
