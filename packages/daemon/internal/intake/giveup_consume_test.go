@@ -31,7 +31,6 @@ func boundSpec(logs *lockedBuffer, deliveries int, after time.Duration) Consumer
 	return spec
 }
 
-// errAlwaysFails is the error of a handler whose every application fails.
 var errAlwaysFails = errors.New("the handler always fails")
 
 // A decoded message whose handler fails each time comes back at delays that double up to the cap,
