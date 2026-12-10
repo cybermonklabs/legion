@@ -24,6 +24,7 @@ import {
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
+import { SHOWN_STATUS_MARK } from "../../__tests__/status-marks";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type { EventPages } from "../../api/event-feed";
@@ -4221,8 +4222,7 @@ test("a handoff's prose field draws a reference as its target's status mark and 
     );
     expect(proof).toHaveAttribute("aria-label", name);
     for (const drawn of [link, proof]) {
-      // The shown mark: one kept for another status is hidden by its inline style.
-      const mark = drawn?.querySelector('svg[data-status-glyph]:not([style*="display: none"])');
+      const mark = drawn?.querySelector(SHOWN_STATUS_MARK);
       expect(mark).toHaveAttribute("aria-label", "In progress");
       expect(mark?.parentElement).toHaveClass("whitespace-nowrap");
       expect(drawn?.textContent?.trim()).toBe("CORE-2");

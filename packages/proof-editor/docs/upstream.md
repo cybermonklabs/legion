@@ -53,18 +53,17 @@ The root `react-dom@19.2.8` patch changes Dispatch's controlled textarea inputs,
 It updates an existing textarea text node instead of replacing it while the default value follows the current value.
 Replacing that node ends Chromium's native typing group.
 The patch covers the development and production client and profiling builds.
-`packages/dispatch/e2e/textarea-undo.e2e.ts` checks text and selection through real browser undo, including the row `comment: a typed run is one undo step, as in a plain textarea`.
+`packages/dispatch/e2e/textarea-undo.e2e.ts` checks text and selection through real browser undo, including the rows `comment: a typed run is one undo step, as in a plain textarea` and `comment: a typed run that replaces a written mention is one undo step`, whose comment box is a controlled textarea the patch's `updateTextarea` hunk keeps.
 
 ## Dispatch picker patch
 
-The root `@assistant-ui/react@0.15.22` patch adds opt-in `forceMount` to the trigger popover and its item group.
+The root `@assistant-ui/react@0.15.22` patch's `TriggerPopover` and `TriggerPopoverItems` hunks add opt-in `forceMount` to the trigger popover and its item group.
 A closed popover stays mounted and hidden, with no active descendant, and its group renders no current items.
 Dispatch keeps the reference and slash lists' row slots and text nodes while their owning composer is mounted (`packages/dispatch/web/src/components/kept.tsx`).
 Filtering, reranking, emptying or closing a list then changes attributes and text data instead of removing nodes, which would end Chromium's current typing group.
 Spare slots have no option role, id or pick action.
 The default rendering of an upstream popover without `forceMount` is unchanged.
-`packages/dispatch/e2e/textarea-undo.e2e.ts` compares text and selection with a plain textarea while the reference lists empty, close and reopen, the slash list narrows and closes, and typing replaces a written mention.
-
+`packages/dispatch/e2e/textarea-undo.e2e.ts` compares text and selection with a plain textarea while the live composer's reference lists empty, close and reopen, and its slash list narrows and closes.
 
 ## Editor and parser patches
 

@@ -197,7 +197,7 @@ export function registerSharedDraftField(
   const installed: PropertyDescriptor = {
     configurable: true,
     enumerable: accessor?.enumerable,
-    get: () => get.call(field),
+    get: box.read,
     set: (value: unknown) => writeBox(box, value),
   };
   Object.defineProperty(field, "value", installed);
@@ -350,10 +350,14 @@ function prepareDeletion(box: Box, event: InputEvent): void {
     const held = [...box.draft].filter((other) => other !== box && other.read() !== "").map(hold);
     if (held.length === 0) return;
     box.emptied = { boxes: held, event };
-    for (const { box: other } of held) {
-      const height = `${other.field.getBoundingClientRect().height}px`;
-      other.field.style.minHeight = height;
-      other.field.style.maxHeight = height;
+    // Every height is read before any is written, so no write forces a layout before a read.
+    const heights = held.map(({ box: other }) => ({
+      field: other.field,
+      height: `${other.field.getBoundingClientRect().height}px`,
+    }));
+    for (const { field: other, height } of heights) {
+      other.style.minHeight = height;
+      other.style.maxHeight = height;
     }
     for (const { box: other } of held) other.field.value = "";
   };

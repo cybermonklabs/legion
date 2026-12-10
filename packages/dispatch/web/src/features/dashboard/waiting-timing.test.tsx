@@ -313,7 +313,11 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
       read.resolve(stillWaiting);
     });
     await expectCount(before.length - 1);
+    // The decision leaves the list and the count; its item stays where it stood, hidden, with no
+    // test id (`components/kept.tsx`).
     expect(screen.queryByTestId(`dashboard-item-decision-${blockId}`)).toBeNull();
+    expect(item.isConnected).toBe(true);
+    expect(item).not.toBeVisible();
     expect(mismatches).toEqual([]);
   } finally {
     view.unmount();
@@ -402,6 +406,8 @@ test("K7: a decision leaves once a Change lands and the comment event refreshes 
     const decision = before.flatMap((one) => (one.kind === "decision" ? [one.decision] : []))[0];
     const change = store.changes[0];
     if (decision === undefined || change === undefined) throw new Error("no decision to change");
+    const blockId = decisionBlockId(decision) ?? decision.node.id;
+    const item = screen.getByTestId(`dashboard-item-decision-${blockId}`);
     // The person's Change, anchored to the decision's own words, newer than its words.
     store.changes = [
       ...store.changes,
@@ -415,6 +421,9 @@ test("K7: a decision leaves once a Change lands and the comment event refreshes 
     ];
     await refresh(client, ["comments", KEY]);
     await expectCount(before.length - 1);
+    // The decision's item stays where it stood, hidden (`components/kept.tsx`).
+    expect(item.isConnected).toBe(true);
+    expect(item).not.toBeVisible();
     expect(mismatches).toEqual([]);
   } finally {
     view.unmount();

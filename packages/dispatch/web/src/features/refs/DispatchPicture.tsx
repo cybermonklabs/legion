@@ -4,7 +4,7 @@ import { artifactVersionPath } from "../../api/client";
 import { useKept } from "../../components/kept";
 import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
-import { pictureThumbnailClassName, RefLink } from "./RefLink";
+import { KeptThumbnail, RefLink } from "./RefLink";
 import { useReferenceTarget } from "./reference-target";
 import { type DispatchReferenceRoute, parseNodeReference, referencedArtifact } from "./routes";
 
@@ -149,19 +149,9 @@ export function DispatchPicture({
         </span>
       )}
       {picture === undefined ? null : variant === "inline" ? (
-        // Each picture carries `hidden` itself while it is kept, so a rule that asks for a shown
-        // picture (`img:not([hidden])`, a node row's picture box) passes over it.
-        <span className="contents" hidden={picture.hidden}>
-          <img
-            alt=""
-            className={pictureThumbnailClassName}
-            hidden={picture.hidden}
-            loading="lazy"
-            onError={() => setFailedSrc(picture.value)}
-            src={picture.value}
-          />{" "}
+        <KeptThumbnail kept={picture} onError={() => setFailedSrc(picture.value)}>
           {caption}
-        </span>
+        </KeptThumbnail>
       ) : (
         <BlockPicture
           caption={caption}

@@ -48,20 +48,25 @@ const NO_REFERENCES: readonly string[] = [];
  * The read asks for the set held once every read that adds to it has answered (`settled`), and
  * keeps that set while the reads it waits on run again, so a text that lands later is one more
  * read and no read is asked for a set about to grow. The names in hand stand while a new set is
- * read.
+ * read. The set only grows while the page is mounted: an item that leaves the list stays drawn,
+ * hidden, where it stood (`WaitingList`, `components/kept.tsx`), and its references stay asked
+ * and named, so it keeps its words and asks the server for nothing new.
  */
 export function useDashboardNames(
   issue: IssueDetails | undefined,
   { references, settled, texts }: DashboardNameSources
 ): DashboardNames {
+  // Every reference cited since the page mounted, written during render, as `asked` is below.
+  const citedSince = useRef<readonly string[]>(NO_REFERENCES);
   const cited = useMemo(() => {
-    const refs = new Set<string>();
+    const refs = new Set<string>(citedSince.current);
     for (const text of texts) {
       for (const reference of citedReferences(text)) addAskedReference(refs, reference);
     }
     for (const reference of references) addAskedReference(refs, reference);
-    return [...refs].sort();
+    return refs.size === citedSince.current.length ? citedSince.current : [...refs].sort();
   }, [references, texts]);
+  citedSince.current = cited;
   // The set the read was last given while every read it waits on had answered, written during
   // render, so the read's key changes only with what the settled reads hold.
   const asked = useRef<readonly string[]>(NO_REFERENCES);

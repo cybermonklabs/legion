@@ -4817,6 +4817,14 @@ function composerHint(): string {
   return within(composer()).getByTestId("agent-composer-hint").textContent?.trim() ?? "";
 }
 
+/** The composer's elements a person meets that say `words`: a line kept on the page and hidden
+ *  (`components/kept.tsx`) says nothing to anyone. */
+function shownInComposer(words: string): HTMLElement[] {
+  return within(composer())
+    .queryAllByText(words)
+    .filter((element) => element.closest("[hidden]") === null);
+}
+
 function composerInput(): HTMLTextAreaElement {
   return within(composer()).getByRole("textbox") as HTMLTextAreaElement;
 }
@@ -4994,6 +5002,7 @@ test("with an empty box Send is refused, says why on screen, and sends nothing",
   await waitFor(() => expect(sendButton()).not.toHaveAttribute("aria-disabled"));
   expect(sendButton()).not.toHaveAttribute("aria-describedby");
   expect(composerHint()).toBe("");
+  expect(shownInComposer("Type a message first.")).toEqual([]);
 });
 
 // A picture still uploading is not in the draft yet, so a message sent then would go without it
@@ -5305,6 +5314,7 @@ test("a pending switch holds its own session's Send, and a send out on another h
     .map((id) => document.getElementById(id)?.textContent ?? "")
     .join(" ");
   expect(describedBy).toBe(wait);
+  expect(shownInComposer("Type a message first.")).toEqual([]);
   await type(user, composerInput(), "and then run the tests");
   expect(sendHeld()).toBe(true);
   expect(within(composer()).getByText(wait)).toBeTruthy();

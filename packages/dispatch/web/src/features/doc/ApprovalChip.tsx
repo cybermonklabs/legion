@@ -12,7 +12,7 @@ import {
 } from "../../api/client";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { heldPress } from "../../components/held-press";
-import { useKept, whileShown } from "../../components/kept";
+import { KeptLine } from "../../components/kept";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -300,9 +300,6 @@ function RequestChangesDialog({
   // An empty reason refuses the submit; the save already out is its `busy`, and nothing else
   // holds it.
   const refusal = trimmed === "" ? "Say what needs to change." : null;
-  // The refusal's line, kept from the first refusal and hidden while the reason is written
-  // (`components/kept.tsx`).
-  const refusalLine = useKept(refusal ?? undefined);
 
   return (
     <>
@@ -377,15 +374,13 @@ function RequestChangesDialog({
                   : "Could not request changes. Try again."}
             </p>
           )}
-          {refusalLine === undefined ? null : (
-            <p
-              className={`text-xs ${page === null ? textMutedOnSurface : ON_PAGE.refusal}`}
-              hidden={refusalLine.hidden}
-              {...whileShown(refusalLine, { id: refusalId })}
-            >
-              {refusalLine.hidden ? " " : refusalLine.value}
-            </p>
-          )}
+          {/* The refusal's line, kept from the first refusal and hidden while the reason is
+              written (`components/kept.tsx`). */}
+          <KeptLine
+            className={`text-xs ${page === null ? textMutedOnSurface : ON_PAGE.refusal}`}
+            id={refusalId}
+            text={refusal ?? undefined}
+          />
           <div className="flex items-center justify-end gap-2">
             <button
               // Inside `NoTooltips`, while the write is out, this button reads Close and closes the

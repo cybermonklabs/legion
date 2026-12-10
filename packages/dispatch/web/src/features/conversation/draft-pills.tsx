@@ -1,5 +1,5 @@
 import type { ReferenceReading } from "@legion/contracts";
-import { type ReactNode, useMemo, useState } from "react";
+import { memo, type ReactNode, useMemo, useState } from "react";
 
 import { PositionalSlots, useKept, whileShown } from "../../components/kept";
 import { useSettled } from "../../hooks/useSettled";
@@ -157,8 +157,12 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
  *  It is one slot of the pills (`PositionalSlots`): `pill` is the draft's pill at the slot's
  *  place, which the same link draws in place of the one before it (`RefLink` keeps what it drew),
  *  and while the draft has none there the link is hidden, keeping the last pill it drew
- *  (`useKept`). */
-function DraftReferencePill({ pill }: { pill: ReferencePill | undefined }): ReactNode {
+ *  (`useKept`). A hidden slot, handed no pill again, is not drawn again on a key. */
+const DraftReferencePill = memo(function DraftReferencePill({
+  pill,
+}: {
+  pill: ReferencePill | undefined;
+}): ReactNode {
   const [anchor, setAnchor] = useState<HTMLAnchorElement | null>(null);
   const kept = useKept(pill);
   // A slot is first drawn for a pill (`PositionalSlots`), so it always keeps one.
@@ -181,7 +185,7 @@ function DraftReferencePill({ pill }: { pill: ReferencePill | undefined }): Reac
       </RecordIssue.Provider>
     </a>
   );
-}
+});
 
 /**
  * The draft's pills (`useDraftPills`), each at its place in the draft's order. The list stays on

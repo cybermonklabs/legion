@@ -8,6 +8,7 @@ import {
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import {
   type KeyboardEvent,
+  memo,
   type ReactNode,
   type RefObject,
   type SyntheticEvent,
@@ -23,7 +24,7 @@ import { PositionalSlots, TextLeaf, useKept, whileShown } from "../../components
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
-import { replaceInTextarea } from "../conversation/textarea-edit";
+import { replaceInTextarea, type TextareaEdit } from "../conversation/textarea-edit";
 import { RefKindIcon } from "../refs/kind-icons";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
@@ -80,6 +81,31 @@ export const SPARE_TRIGGER_ITEM = {
   onMouseMove: refusePress,
   role: undefined,
 } as const;
+
+/**
+ * Writes a trigger list's pick over `[start, end)` of `box` as assistant-ui writes it - `written`,
+ * and a space after it unless one follows already (`spaced`) - as an edit of the browser's own
+ * (`edit`), which one undo takes back apart from what was typed before it, and leaves the caret
+ * after that space, as assistant-ui does. Answers false where the browser makes no such edit, so
+ * assistant-ui writes the pick, and true where the edit was made or the box refused it. Each list
+ * hands its own `edit`, which decides whether a pick may move the focus into the box.
+ */
+export function writeTriggerPick(
+  box: HTMLTextAreaElement,
+  start: number,
+  end: number,
+  written: string,
+  spaced: boolean,
+  edit: (box: HTMLTextAreaElement, start: number, end: number, text: string) => TextareaEdit
+): boolean {
+  const made = edit(box, start, end, spaced ? written : `${written} `);
+  if (made === "unavailable") return false;
+  if (made === "made" && spaced) {
+    const after = start + written.length + 1;
+    box.setSelectionRange(after, after);
+  }
+  return true;
+}
 
 /** This box's row of the writing list: one box, one write - a message to this session. The
  *  picker reads from it whether a picked party is told (`delivers`). */
@@ -170,7 +196,7 @@ function RefSlot({
   const { highlightedIndex, items } = unstable_useTriggerPopoverScopeContext();
   const kept = useKept(item);
   const shown = item === undefined ? undefined : row;
-  const slot = useKept(shown);
+  const slot = useKept(shown === undefined ? undefined : true);
   const highlighted = shown !== undefined && highlightedIndex === index;
   const highlightedId = items[highlightedIndex]?.id;
   const element = useRef<HTMLDivElement>(null);
@@ -183,7 +209,8 @@ function RefSlot({
       element.current?.scrollIntoView?.({ block: "nearest" });
     }
   }, [highlighted, highlightedId]);
-  // A slot is first drawn for an item (`PositionalSlots`), so it always keeps one.
+  // A slot is first drawn for an item (`PositionalSlots`), so it always keeps one, and draws
+  // nothing until the picker has drawn a row for it.
   if (kept === undefined || slot === undefined) return null;
   return (
     // The item draws as a `div` rather than assistant-ui's own button, for the reason
@@ -209,24 +236,48 @@ function RefSlot({
         ref={element}
         tabIndex={-1}
         {...whileShown(slot, {
-          "data-ref-kind": slot.value.kind,
-          title: slot.value.kind === "agent" ? slot.value.agent?.sessionId : undefined,
+          "data-ref-kind": shown?.kind,
+          title: shown?.kind === "agent" ? shown.agent?.sessionId : undefined,
         })}
       >
-        <RefKindIcon kept kind={shown?.kind} />
-        <span className="flex min-w-0 flex-1 flex-col">
-          <RefRowLabel row={shown} />
-          <RefRowDetail className="self-stretch" row={shown} />
-        </span>
-        <RefPartsControl picker={picker} row={shown} />
-        <TextLeaf
-          className="sr-only"
-          text={shown === undefined ? "" : ` ${REF_PICKER_DEFAULT_WORDS.kinds[shown.kind]}`}
-        />
+        <RefSlotWords picker={picker} row={shown} />
       </div>
     </ComposerPrimitive.Unstable_TriggerPopoverItem>
   );
 }
+
+/** What a slot of a door's list (`RefSlot`) draws for `row`: its kind's icon, its words, what it
+ *  is or where it is under them, the control that opens its parts, and its kind's name for
+ *  assistive technology alone. */
+function RefSlotWordsView({
+  picker,
+  row,
+}: {
+  picker: RefPicker;
+  row: RefPickerRow | undefined;
+}): ReactNode {
+  return (
+    <>
+      <RefKindIcon kept kind={row?.kind} />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <RefRowLabel row={row} />
+        <RefRowDetail className="self-stretch" row={row} />
+      </span>
+      <RefPartsControl picker={picker} row={row} />
+      <TextLeaf
+        className="sr-only"
+        text={row === undefined ? "" : ` ${REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}`}
+      />
+    </>
+  );
+}
+
+/** `RefSlotWordsView`, drawn again on a key only while it draws a row: with none it reads nothing
+ *  of the picker, which assistant-ui's popover hands each slot anew on every key. */
+const RefSlotWords = memo(
+  RefSlotWordsView,
+  (before, after) => before.row === undefined && after.row === undefined
+);
 
 /**
  * The door's own child: it tells the composer above which door is open, what has been typed
@@ -398,15 +449,14 @@ export function ReferenceTriggers({
       const { selectionStart: caret, value } = box;
       const found = readTrigger(value, caret);
       if (found?.door !== door) return false;
-      const written = formatters[door].serialize(item);
-      const spaced = value.startsWith(" ", caret);
-      const edit = replaceInTextarea(box, found.start, caret, spaced ? written : `${written} `);
-      if (edit === "unavailable") return false;
-      if (edit === "made" && spaced) {
-        const after = found.start + written.length + 1;
-        box.setSelectionRange(after, after);
-      }
-      return true;
+      return writeTriggerPick(
+        box,
+        found.start,
+        caret,
+        formatters[door].serialize(item),
+        value.startsWith(" ", caret),
+        replaceInTextarea
+      );
     },
     [formatters, input]
   );

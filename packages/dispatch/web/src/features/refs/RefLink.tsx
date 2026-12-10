@@ -10,7 +10,7 @@ import {
 import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
 
 import { dispatchOrigins, hereHref } from "../../api/origins";
-import { PositionalSlots, TextLeaf, useKept } from "../../components/kept";
+import { type Kept, PositionalSlots, TextLeaf, useKept } from "../../components/kept";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { type StatusGlyphText, statusGlyph } from "../../components/status-glyph";
 import { borderDefault } from "../../theme/shell-classes";
@@ -81,6 +81,35 @@ export interface ReferenceAnchor {
 /** The 40 px square a picture shows as beside its title, wherever a line holds it: the Artifacts
  *  tab's thumbnail. `not-prose` keeps Markdown's figure margins off it. */
 export const pictureThumbnailClassName = `not-prose inline-block h-10 w-10 shrink-0 rounded border object-cover align-middle ${borderDefault}`;
+
+/** A picture's thumbnail (`pictureThumbnailClassName`) and the space after it, kept on the page
+ *  (`components/kept.tsx`): `kept` holds the address it draws and whether it is hidden. The
+ *  picture carries `hidden` itself as well as its span, so a rule that asks for a shown picture
+ *  (`img:not([hidden])`, a node row's picture box) passes over a kept one. `children` follow the
+ *  space: an inline picture's caption. */
+export function KeptThumbnail({
+  children,
+  kept,
+  onError,
+}: {
+  children?: ReactNode;
+  kept: Kept<string>;
+  onError: () => void;
+}): ReactNode {
+  return (
+    <span className="contents" hidden={kept.hidden}>
+      <img
+        alt=""
+        className={pictureThumbnailClassName}
+        hidden={kept.hidden}
+        loading="lazy"
+        onError={onError}
+        src={kept.value}
+      />{" "}
+      {children}
+    </span>
+  );
+}
 
 /** What a rendered body's text may be linked to: what is already known about the body
  * (`TextReferenceFacts`, the issue keys that exist, its document's question map and the items
@@ -238,29 +267,24 @@ export function RefLink({
   return (
     <>
       {thumbnail === undefined ? null : (
-        // The picture carries `hidden` itself as well as its space's span, so a rule that asks for
-        // a shown picture (`img:not([hidden])`, a node row's picture box) passes over a kept one.
-        <span className="contents" hidden={thumbnail.hidden}>
-          <img
-            alt=""
-            className={pictureThumbnailClassName}
-            hidden={thumbnail.hidden}
-            loading="lazy"
-            onError={() => setFailedPicture(thumbnail.value)}
-            src={thumbnail.value}
-          />{" "}
-        </span>
+        <KeptThumbnail kept={thumbnail} onError={() => setFailedPicture(thumbnail.value)} />
       )}
       {heldSpan === undefined ? null : (
         <span
-          className={held && issue !== undefined ? "whitespace-nowrap" : undefined}
+          className={!heldSpan.hidden && issue !== undefined ? "whitespace-nowrap" : undefined}
           hidden={heldSpan.hidden}
         >
-          <MarkAndWords runs={held ? runs : NO_RUNS} status={held ? issue?.status : undefined} />
+          <MarkAndWords
+            runs={heldSpan.hidden ? NO_RUNS : runs}
+            status={heldSpan.hidden ? undefined : issue?.status}
+          />
         </span>
       )}
       {loose === undefined ? null : (
-        <MarkAndWords runs={held ? NO_RUNS : runs} status={held ? undefined : issue?.status} />
+        <MarkAndWords
+          runs={loose.hidden ? NO_RUNS : runs}
+          status={loose.hidden ? undefined : issue?.status}
+        />
       )}
     </>
   );
@@ -297,9 +321,12 @@ function MarkAndWords({
   const spaced = useKept(status === undefined ? undefined : true);
   return (
     <>
-      {STATUS_SHAPES.map((glyph) => (
-        <KeptStatusGlyph key={glyph} status={glyph === shape ? status : undefined} />
-      ))}
+      {/* The marks are drawn from the first status, as the space after them is. */}
+      {spaced === undefined
+        ? null
+        : STATUS_SHAPES.map((glyph) => (
+            <KeptStatusGlyph key={glyph} status={glyph === shape ? status : undefined} />
+          ))}
       {spaced === undefined ? null : <TextLeaf text={spaced.hidden ? "" : " "} />}
       <PositionalSlots
         count={runs.length}

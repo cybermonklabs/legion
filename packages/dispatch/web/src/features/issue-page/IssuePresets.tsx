@@ -446,7 +446,7 @@ function Signal({
   const drawn = kept === undefined ? signal : kept.value;
   // A filter's signal is never kept, so it holds its id and its count's mark whatever it says.
   const named = { count: { "data-preset-count": preset }, id };
-  const shown = kept === undefined ? named : whileShown(kept, named);
+  const shown = whileShown(kept, named);
   return (
     <span
       aria-hidden={signal === undefined ? true : undefined}

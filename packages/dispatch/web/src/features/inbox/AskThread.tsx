@@ -8,7 +8,7 @@ import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
-import { useKept, whileShown } from "../../components/kept";
+import { noGapAfterLastShown, useKept, whileShown } from "../../components/kept";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
@@ -25,7 +25,7 @@ import {
 } from "../../theme/shell-classes";
 import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
-import { appendInFocusedTextarea } from "../conversation/textarea-edit";
+import { appendUploadText } from "../conversation/textarea-edit";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
@@ -354,21 +354,14 @@ export function AskReplyComposer({
   // before it lands.
   const upload = useDraftUpload(
     (text: string, { askId, settled: pastedSettled }: ReplyUploadDraft) => {
-      // Several uploads can settle before React renders their owner writes.
-      const field = fieldHandle.current?.textarea() ?? null;
-      const current = field?.value ?? draft.text;
-      const append = () =>
+      // The box takes the text as a native edit only while it shows the upload's draft.
+      const field = askId === ask.id ? (fieldHandle.current?.textarea() ?? null) : null;
+      appendUploadText(field, draft.text, text, () =>
         setReplyDraft(askId, (current) => ({
           text: appendToDraft(current.text, text),
           writtenSettled: pastedSettled,
-        }));
-      if (
-        askId === ask.id &&
-        appendInFocusedTextarea(field, current, appendToDraft(current, text), append)
-      ) {
-        return;
-      }
-      append();
+        }))
+      );
     }
   );
   const uploading = upload.pending > 0;
@@ -636,8 +629,7 @@ export function AskThread({
 
   const replyList =
     fold.listed.length === 0 ? null : (
-      // A folded reply kept last, hidden, gives the reply before it no gap under it.
-      <ul className="space-y-2 [&>:not(:has(~:not([hidden])))]:mb-0">
+      <ul className={`space-y-2 ${noGapAfterLastShown}`}>
         {fold.listed.map((comment) => (
           <AskReply
             comment={comment}

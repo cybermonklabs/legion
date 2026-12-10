@@ -1,4 +1,4 @@
-import { type ReactNode, useId, useLayoutEffect, useState } from "react";
+import { memo, type ReactNode, useId, useLayoutEffect, useState } from "react";
 
 import { PositionalSlots, TextLeaf, useKept, useTextLeaf, whileShown } from "../../components/kept";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -75,12 +75,12 @@ function PickerNote({
  */
 export function RefPickerParties({
   picker,
-  shown = true,
+  shown,
   words = REF_PICKER_DEFAULT_WORDS,
 }: {
   picker: RefPicker;
   /** Whether the list these notes are in is showing; a closed list says nothing. */
-  shown?: boolean;
+  shown: boolean;
   words?: RefPickerWords;
 }): ReactNode {
   const parties = shown ? picker.parties : "listed";
@@ -114,12 +114,12 @@ export function RefPickerParties({
  */
 export function RefPickerNotes({
   picker,
-  shown = true,
+  shown,
   words = REF_PICKER_DEFAULT_WORDS,
 }: {
   picker: RefPicker;
   /** Whether the list these notes are in is showing; a closed list says nothing. */
-  shown?: boolean;
+  shown: boolean;
   words?: RefPickerWords;
 }): ReactNode {
   // A failed registry cannot answer whether a party matches.
@@ -306,44 +306,24 @@ export function RefRowLabel({
 
 /**
  * A party's detail, then when its session was last seen as the `<Timestamp>` every other relative
- * time on the page is, after a ` · ` unless the detail is empty: a picker row's detail line
- * (`RefRowDetail`) and the line New thread's chooser draws under a party
- * (`issue-page/threads/NewThread.tsx`). `children` draws the detail where it is more than its
- * words, as a role's row draws its holder as an agent; `now` is the clock reading a host's own
- * text of the same time is measured from (`TimestampProps.now`). `kept` draws it for a picker
- * row's slot (`components/kept.tsx`): the words, the ` · ` and the time stay mounted whatever the
- * row says, from the first time it has a time, the time hidden while there is none
- * (`KeptTimestamp`).
+ * time on the page is, after a ` · ` unless the detail is empty: the line New thread's chooser
+ * draws under a party (`issue-page/threads/NewThread.tsx`), and a picker row's detail line kept
+ * on its slot (`KeptDetailAndSeen`). `children` draws the detail where it is more than its words;
+ * `now` is the clock reading a host's own text of the same time is measured from
+ * (`TimestampProps.now`).
  */
 export function DetailAndSeen({
   children,
   detail,
-  kept = false,
   now,
   seen,
 }: {
   children?: ReactNode;
   detail: string;
-  /** Keeps every part mounted for a picker row's slot; `children`, where given, keeps its own. */
-  kept?: boolean;
   now?: number;
   /** When the session was last seen, ISO; a line with none draws the detail alone. */
   seen?: string;
 }): ReactNode {
-  const seenLine = useKept(seen === undefined ? undefined : true);
-  if (kept) {
-    return (
-      <>
-        {children ?? <TextLeaf text={detail} />}
-        {seenLine === undefined ? null : (
-          <span hidden={seenLine.hidden}>
-            <TextLeaf text={seenLine.hidden || detail === "" ? "" : " · "} />
-            <KeptTimestamp at={seen} now={now} />
-          </span>
-        )}
-      </>
-    );
-  }
   return (
     <>
       {children ?? detail}
@@ -352,6 +332,36 @@ export function DetailAndSeen({
           {detail === "" ? null : " · "}
           <Timestamp at={seen} now={now} />
         </>
+      )}
+    </>
+  );
+}
+
+/** `DetailAndSeen` for a picker row's slot (`components/kept.tsx`): `children`, the detail as the
+ *  row draws and keeps it, as a role's row draws its holder as an agent, then the ` · ` and the
+ *  time, which stay mounted whatever the row says from the first time it has a time, the time
+ *  hidden while there is none (`KeptTimestamp`). */
+function KeptDetailAndSeen({
+  children,
+  detail,
+  now,
+  seen,
+}: {
+  children: ReactNode;
+  detail: string;
+  now: number;
+  /** When the session was last seen, ISO; undefined while the row has no time. */
+  seen: string | undefined;
+}): ReactNode {
+  const seenLine = useKept(seen === undefined ? undefined : true);
+  return (
+    <>
+      {children}
+      {seenLine === undefined ? null : (
+        <span hidden={seenLine.hidden}>
+          <TextLeaf text={seenLine.hidden || detail === "" ? "" : " · "} />
+          <KeptTimestamp at={seen} now={now} />
+        </span>
       )}
     </>
   );
@@ -394,10 +404,10 @@ export function RefRowDetail({
   const now = Date.now();
   if (drawn === undefined) return null;
   const words = (
-    <DetailAndSeen detail={detail} kept now={now} seen={seen}>
+    <KeptDetailAndSeen detail={detail} now={now} seen={seen}>
       <RowAgent agent={holder} marks={marks} />
       <TextLeaf text={holder === undefined ? detail : detail.slice(holder.words.length)} />
-    </DetailAndSeen>
+    </KeptDetailAndSeen>
   );
   if (!tooltips) {
     return (
@@ -437,7 +447,7 @@ export function RefRowDetail({
  * and on a surface with no tooltips the session's full id; the control that lists its parts,
  * which a held row does not offer; and the kind's name, for assistive technology alone.
  */
-function RefPickerSlot({
+function RefPickerSlotView({
   active,
   lineId,
   onTake,
@@ -457,7 +467,7 @@ function RefPickerSlot({
   words: RefPickerWords;
 }): ReactNode {
   const session = row?.kind === "agent" ? row.agent?.sessionId : undefined;
-  const slot = useKept(row);
+  const slot = useKept(row === undefined ? undefined : true);
   const sessionLine = useKept(lineId);
   // A slot is first drawn for a row (`PositionalSlots`), so it always keeps one.
   if (slot === undefined) return null;
@@ -502,10 +512,10 @@ function RefPickerSlot({
       }
       tabIndex={-1}
       {...whileShown(slot, {
-        "aria-disabled": slot.value.held || undefined,
+        "aria-disabled": row?.held || undefined,
         "aria-selected": active,
-        "data-ref-kind": slot.value.kind,
-        id: slot.value.id,
+        "data-ref-kind": row?.kind,
+        id: row?.id,
         role: "option",
         title: tooltips ? session : undefined,
       })}
@@ -536,6 +546,19 @@ function RefPickerSlot({
     </div>
   );
 }
+
+/** `RefPickerSlotView`, drawn again on a key only where what it draws can change. A slot that
+ *  draws no row is handed no `active` and no `lineId`, which the list derives from the row, and
+ *  reads nothing of the picker or of `onTake`, whose every use asks for a row first; so while it
+ *  draws none it is drawn again only for other words or tooltips. */
+const RefPickerSlot = memo(
+  RefPickerSlotView,
+  (before, after) =>
+    before.row === undefined &&
+    after.row === undefined &&
+    before.tooltips === after.tooltips &&
+    before.words === after.words
+);
 
 /**
  * The reference picker's flat list. The host owns the field and applies each insertion. Until

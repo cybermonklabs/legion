@@ -93,7 +93,12 @@ import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
-import { type ReferenceKeys, ReferenceTriggers, SPARE_TRIGGER_ITEM } from "./ReferenceTriggers";
+import {
+  type ReferenceKeys,
+  ReferenceTriggers,
+  SPARE_TRIGGER_ITEM,
+  writeTriggerPick,
+} from "./ReferenceTriggers";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
@@ -508,6 +513,13 @@ function itemMode(item: Unstable_TriggerItem): MessageDeliveryMode | undefined {
   return typeof mode === "string" ? deliveryMode(mode) : undefined;
 }
 
+/** The muted note a row of the list carries: a delivery mode's, a command's that only the
+ *  session's terminal runs, or none. */
+function itemNote(item: Unstable_TriggerItem): string | undefined {
+  if (itemMode(item) !== undefined) return "delivery mode";
+  return item.metadata?.terminalOnly === true ? "terminal only" : undefined;
+}
+
 /**
  * The delivery modes the list offers, in the order the "Send as" select has them and narrowed by
  * what the person typed after the slash. They lead the list: there are at most three of them, and
@@ -590,14 +602,7 @@ function CommandItem({
       placeInView(highlightedRow, { block: "nearest" });
     }
   }, [highlighted, highlightedId]);
-  const note =
-    item === undefined
-      ? undefined
-      : itemMode(item) !== undefined
-        ? "delivery mode"
-        : item.metadata?.terminalOnly === true
-          ? "terminal only"
-          : undefined;
+  const note = item === undefined ? undefined : itemNote(item);
   const label = useTextLeaf<HTMLSpanElement>(item?.label ?? "");
   const noted = useTextLeaf<HTMLSpanElement>(note ?? "");
   const described = useTextLeaf<HTMLSpanElement>(item?.description ?? "");
@@ -705,15 +710,14 @@ function SlashPicks({
         const mode = itemMode(item);
         if (mode === undefined) {
           if (box === null) return false;
-          const written = formatter.serialize(item);
-          const spaced = text.startsWith(" ", end);
-          const edit = slashEdit(box, offset, end, spaced ? written : `${written} `);
-          if (edit === "unavailable") return false;
-          if (edit === "made" && spaced) {
-            const after = offset + written.length + 1;
-            box.setSelectionRange(after, after);
-          }
-          return true;
+          return writeTriggerPick(
+            box,
+            offset,
+            end,
+            formatter.serialize(item),
+            text.startsWith(" ", end),
+            slashEdit
+          );
         }
         const resume = text[end] === " " ? end + 1 : end;
         const edit = slashEdit(box, offset, resume, "");

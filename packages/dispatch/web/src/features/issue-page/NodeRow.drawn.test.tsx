@@ -15,6 +15,7 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { SHOWN_STATUS_MARK } from "../../__tests__/status-marks";
 import { api } from "../../api/client";
 import type {
   Actor,
@@ -3159,10 +3160,7 @@ test("a worded link to an issue in a row's words keeps its words with no status 
     expect(worded, "the row's words draw the worded link as written").toBeDefined();
     expect(worded?.querySelector("svg[data-status-glyph]")).toBeNull();
     expect(worded?.hasAttribute("aria-label")).toBe(false);
-    // The shown marks: one kept for another status is hidden by its inline style.
-    expect(
-      words()?.querySelectorAll('svg[data-status-glyph]:not([style*="display: none"])')
-    ).toHaveLength(1);
+    expect(words()?.querySelectorAll(SHOWN_STATUS_MARK)).toHaveLength(1);
   } finally {
     view.unmount();
     summary.mockRestore();

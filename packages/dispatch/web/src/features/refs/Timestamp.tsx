@@ -168,33 +168,28 @@ function timeClassName(className: string | undefined, page: PageWords | null): s
  * with its words one Text node it keeps (`useTextLeaf`), so a new instant, an instant the browser
  * cannot read, or none changes words and attributes alone. With no `at` it draws no words and no
  * instant, for a row that has no time to show, and its host hides it. It draws the long form
- * alone, the one a picker row draws.
+ * alone, the one a picker row draws, measured from the host's clock reading, as the host's own
+ * text of the same time is: the host follows the tick (`useRelativeTimeTick`).
  */
 export function KeptTimestamp({
   at,
-  className,
   now,
 }: {
   readonly at: string | undefined;
-  readonly className?: string;
   /** The clock reading the words are measured from (`TimestampProps.now`). */
-  readonly now?: number;
+  readonly now: number;
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
-  useRelativeTimeTick(at !== undefined && now === undefined);
   const date = at === undefined ? undefined : new Date(at);
-  const instant = date === undefined || Number.isNaN(date.getTime()) ? undefined : date;
-  const words =
-    at === undefined
-      ? ""
-      : instant === undefined
-        ? at
-        : (relativeTimeLabel(instant, now ?? Date.now()) ?? at);
+  // An instant the browser cannot read has no relative words, and draws as written.
+  const relative = date === undefined ? undefined : relativeTimeLabel(date, now);
+  const instant = relative === undefined ? undefined : date;
+  const words = at === undefined ? "" : (relative ?? at);
   const leaf = useTextLeaf<HTMLTimeElement>(words);
   return (
     <time
-      className={timeClassName(className, page)}
+      className={timeClassName(undefined, page)}
       dateTime={instant === undefined ? undefined : at}
       ref={leaf}
       title={tooltips ? instant?.toLocaleString() : undefined}

@@ -349,8 +349,10 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
       return;
     }
     const href = anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href") ?? "";
-    // A picture kept on the page and hidden (`components/kept.tsx`) is none the reader sees.
-    const picture = anchor.querySelector("img:not([hidden])");
+    // A picture kept on the page and hidden (`components/kept.tsx`), by a `hidden` of its own or
+    // under a hidden element, is none the reader sees.
+    const picture =
+      [...anchor.querySelectorAll("img")].find((img) => img.closest("[hidden]") === null) ?? null;
     if (picture !== null && href !== "") {
       writer.append(
         `![${escapeMarkdownText(picture.getAttribute("alt") ?? "")}](${destination(href)})`,

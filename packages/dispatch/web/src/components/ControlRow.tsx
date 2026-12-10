@@ -964,7 +964,9 @@ export function ControlRow<TData = unknown>({
           <div className="flex flex-col items-start gap-2" ref={lineRef}>
             {switchSlot}
             {triggerSlot}
-            <Slot hidden={endHidden} stacked>{endControls}</Slot>
+            <Slot hidden={endHidden} stacked>
+              {endControls}
+            </Slot>
           </div>
         </AnchoredPanel>
       ) : null}

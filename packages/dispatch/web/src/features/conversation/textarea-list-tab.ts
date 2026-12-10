@@ -5,7 +5,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { moveTheBox } from "../doc/readers-place";
-import { insertTextCommand } from "./textarea-edit";
+import { insertTextCommand, refusesTyping } from "./textarea-edit";
 
 boundBlockNesting();
 
@@ -271,14 +271,7 @@ export function textareaListKey(
 ): boolean {
   const tab = event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey;
   const exit = armsListTabExit(event);
-  if (
-    (!tab && !exit) ||
-    event.defaultPrevented ||
-    inputMethodKey(event) ||
-    field.disabled ||
-    field.readOnly ||
-    field.closest('[aria-disabled="true"]') !== null
-  )
+  if ((!tab && !exit) || event.defaultPrevented || inputMethodKey(event) || refusesTyping(field))
     return false;
   if (exit) {
     armListTabExit(field);

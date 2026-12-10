@@ -37,9 +37,10 @@ import { countOf, itemOf, waitingOf } from "./dashboard-support";
 import { holdFirstRequest } from "./editor";
 import { control, controlRow } from "./filters";
 import { routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
-import { askCard, inboxPane, selectRow } from "./inbox-pane";
+import { askCard, inboxPane, paneScroller, selectRow } from "./inbox-pane";
 import {
   asSession,
+  COMPACT_VIEWPORT_WIDTH,
   holdReadMarks,
   openThread,
   replyRowId,
@@ -70,6 +71,9 @@ import {
   seedWritingBoxes,
 } from "./writing-boxes";
 
+/** Undo, in either platform's chord. */
+const UNDO = "ControlOrMeta+z";
+
 /** Where a box stands: its text and its selection. */
 interface Reading {
   readonly end: number;
@@ -84,17 +88,50 @@ function reading(field: Locator): Promise<Reading> {
   });
 }
 
-/** The keys of every row: `abc` a key at a time, End, which ends that run of typing, `Ze` a key
- *  at a time, then two undos, the box read after the typing and after each undo. */
+/** An edit of `[start, end)` that writes `text`. */
+interface Edit {
+  readonly end: number;
+  readonly start: number;
+  readonly text: string;
+}
+
+/** Runs `run` on a plain textarea, on a blank page no script touches, in a context of its own in
+ *  the same browser, and closes that context after. */
+async function withPlainTextarea<T>(
+  browser: Browser,
+  run: (field: Locator, page: Page) => Promise<T>
+): Promise<T> {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.setContent('<!doctype html><textarea id="plain"></textarea>');
+    return await run(page.locator("#plain"), page);
+  } finally {
+    await context.close();
+  }
+}
+
+/** `field` read now, then after each of `undos` undos. */
+async function undoAndRead(field: Locator, undos: number): Promise<Reading[]> {
+  const readings = [await reading(field)];
+  for (let undo = 0; undo < undos; undo += 1) {
+    await field.press(UNDO);
+    readings.push(await reading(field));
+  }
+  return readings;
+}
+
+/** The keys `expectPlainUndo` presses: `abc` a key at a time, End, `Ze` a key at a time, then two
+ *  undos, the box read after the typing and after each undo. */
 async function typeAndUndo(field: Locator): Promise<Reading[]> {
   await field.focus();
   await field.pressSequentially("abc");
   await field.press("End");
   await field.pressSequentially("Ze");
   const typed = await reading(field);
-  await field.press("ControlOrMeta+z");
+  await field.press(UNDO);
   const once = await reading(field);
-  await field.press("ControlOrMeta+z");
+  await field.press(UNDO);
   return [typed, once, await reading(field)];
 }
 
@@ -102,16 +139,11 @@ async function typeAndUndo(field: Locator): Promise<Reading[]> {
  *  and WebKit end the run at End, so one undo takes back `Ze` and the second `abc`; Firefox keeps
  *  one run, so the first undo takes back all of it. Either way the second leaves the box empty. */
 async function inPlainTextarea(browser: Browser): Promise<Reading[]> {
-  const context = await browser.newContext();
-  try {
-    const page = await context.newPage();
-    await page.setContent('<!doctype html><textarea id="plain"></textarea>');
-    const readings = await typeAndUndo(page.locator("#plain"));
+  return withPlainTextarea(browser, async (field) => {
+    const readings = await typeAndUndo(field);
     expect([readings[0]?.value, readings[2]?.value]).toEqual(["abcZe", ""]);
     return readings;
-  } finally {
-    await context.close();
-  }
+  });
 }
 
 async function expectPlainUndo(browser: Browser, field: Locator): Promise<void> {
@@ -124,16 +156,8 @@ async function expectPlainUndo(browser: Browser, field: Locator): Promise<void> 
 /** The edit a pick makes, made in a plain textarea on a blank page with no script of its own, in
  *  the same browser: `typed` a key at a time, then the browser's own `insertText` of `text` over
  *  `[start, end)`, then one undo, the box read after the edit and after the undo. */
-async function plainEdit(
-  browser: Browser,
-  typed: string,
-  edit: { readonly end: number; readonly start: number; readonly text: string }
-): Promise<Reading[]> {
-  const context = await browser.newContext();
-  try {
-    const page = await context.newPage();
-    await page.setContent('<!doctype html><textarea id="plain"></textarea>');
-    const field = page.locator("#plain");
+async function plainEdit(browser: Browser, typed: string, edit: Edit): Promise<Reading[]> {
+  return withPlainTextarea(browser, async (field) => {
     await field.pressSequentially(typed);
     await field.evaluate((node, { end, start, text }) => {
       if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
@@ -143,13 +167,11 @@ async function plainEdit(
       }
     }, edit);
     const edited = await reading(field);
-    await field.press("ControlOrMeta+z");
+    await field.press(UNDO);
     const undone = await reading(field);
     expect(undone.value).toBe(typed);
     return [edited, undone];
-  } finally {
-    await context.close();
-  }
+  });
 }
 
 function commentBox(page: Page): Locator {
@@ -216,12 +238,7 @@ async function typeThroughList(
     await step.until?.();
     pauses.push(Date.now() - started);
   }
-  const readings = [await reading(field)];
-  for (let undo = 0; undo < undos; undo += 1) {
-    await field.press("ControlOrMeta+z");
-    readings.push(await reading(field));
-  }
-  return { pauses, readings };
+  return { pauses, readings: await undoAndRead(field, undos) };
 }
 
 /** The same steps in a plain textarea, on a page no script touches, in the same browser: each
@@ -233,11 +250,7 @@ async function plainThroughList(
   pauses: readonly number[],
   undos = 1
 ): Promise<Reading[]> {
-  const context = await browser.newContext();
-  try {
-    const page = await context.newPage();
-    await page.setContent('<!doctype html><textarea id="plain"></textarea>');
-    const field = page.locator("#plain");
+  return withPlainTextarea(browser, async (field, page) => {
     await field.focus();
     for (const [index, step] of steps.entries()) {
       await makeStep(field, step);
@@ -245,15 +258,8 @@ async function plainThroughList(
       // two boxes get the same keys and the same pauses, whatever an engine makes of a pause.
       await page.waitForTimeout(pauses[index] ?? 0);
     }
-    const readings = [await reading(field)];
-    for (let undo = 0; undo < undos; undo += 1) {
-      await field.press("ControlOrMeta+z");
-      readings.push(await reading(field));
-    }
-    return readings;
-  } finally {
-    await context.close();
-  }
+    return undoAndRead(field, undos);
+  });
 }
 
 // React wrote a controlled textarea's defaultValue on every change, which replaced its text node.
@@ -354,7 +360,7 @@ for (const pass of ["takes room", "releases room", "resizes with room"] as const
     await expect(field).toBeFocused();
     await field.pressSequentially("e");
     const typed = await reading(field);
-    await field.press("ControlOrMeta+z");
+    await field.press(UNDO);
     expect([typed, await reading(field)]).toEqual(plain);
   });
 }
@@ -379,11 +385,7 @@ test("approval reason: a typed run is one undo step, as in a plain textarea", as
   page,
 }) => {
   const world = await seedWritingBoxes();
-  await requestApproval(
-    world.spec,
-    {},
-    { actor: { id: SESSION.session_id, kind: "session" }, as: "agent" }
-  );
+  await requestApproval(world.spec, {}, asSession(SESSION));
   await page.goto(`/issues/${world.host}`);
   await page.getByRole("button", { name: "Request changes" }).click();
   const dialog = page.getByRole("dialog", { name: "Request changes" });
@@ -463,11 +465,9 @@ async function askSend(
   page: Page,
   send: "Answer over options" | "free-text Answer" | "Ask back" | "Reply"
 ): Promise<AskSend> {
-  await setLiveSessions([THREAD_SESSION]);
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Refused sends" });
+  const issue = await readIssue("Refused sends");
   if (send === "Reply") {
-    const id = await seedAskThread(issue.key, "Ship the replay change?", "Shipping it tonight.");
+    const id = await seedAskThread(issue, "Ship the replay change?", "Shipping it tonight.");
     const thread = (await openThread(page, id)).getByTestId(`thread-${id}`);
     return {
       button: thread.getByRole("button", { exact: true, name: "Reply" }),
@@ -477,11 +477,7 @@ async function askSend(
     };
   }
   const options = send === "Answer over options" ? ASK_OPTIONS : undefined;
-  const ask = await createAsk(
-    issue.key,
-    { options, question: "Which way does it go?" },
-    asSession()
-  );
+  const ask = await createAsk(issue, { options, question: "Which way does it go?" }, asSession());
   await holdReadMarks(page);
   await page.goto("/");
   const card = await askCard(page, ask.id);
@@ -529,9 +525,6 @@ test("ask answer: a typed run that ends a free-text Answer's refusal is one undo
   await expectPlainUndo(browser, field);
 });
 
-/** Undo, in either platform's chord. */
-const UNDO = "ControlOrMeta+z";
-
 /** The plain run of the shared-draft row: `abc` a key at a time, End, `Ze`, then two undos. */
 const TYPED_RUN = [..."abc", "End", ..."Ze", UNDO, UNDO];
 
@@ -550,11 +543,7 @@ async function pressKey(page: Page, key: string): Promise<void> {
 /** `keys` in a plain textarea, on a page no script touches, in the same browser, the box read
  *  after each key. */
 async function plainKeys(browser: Browser, keys: readonly string[]): Promise<Reading[]> {
-  const context = await browser.newContext();
-  try {
-    const page = await context.newPage();
-    await page.setContent('<!doctype html><textarea id="plain"></textarea>');
-    const field = page.locator("#plain");
+  return withPlainTextarea(browser, async (field, page) => {
     await field.focus();
     const readings: Reading[] = [];
     for (const key of keys) {
@@ -562,9 +551,7 @@ async function plainKeys(browser: Browser, keys: readonly string[]): Promise<Rea
       readings.push(await reading(field));
     }
     return readings;
-  } finally {
-    await context.close();
-  }
+  });
 }
 
 // Each key typed in one box of an ask's draft wrote the value of the draft's other box, and
@@ -1002,9 +989,9 @@ for (const box of ["comment", "agent live composer"] as const) {
     await expect(field).toHaveValue(new RegExp(`dispatch://person/${OFF_ISSUE_PERSON}\\)`));
     const picked = await field.inputValue();
     await field.pressSequentially("next");
-    await field.press("ControlOrMeta+z");
+    await field.press(UNDO);
     await expect(field).toHaveValue(picked);
-    await field.press("ControlOrMeta+z");
+    await field.press(UNDO);
     await expect(field).toHaveValue(typed);
   });
 }
@@ -1040,7 +1027,7 @@ test("agent live composer: a picked command is an undo step of its own", async (
   await list.getByRole("option", { name: /^\/compact/ }).click();
   await expect(field).toHaveValue("/compact ");
   const edited = await reading(field);
-  await field.press("ControlOrMeta+z");
+  await field.press(UNDO);
   const plain = await plainEdit(browser, "/com", { end: 4, start: 0, text: "/compact " });
   expect([edited, await reading(field)]).toEqual(plain);
 });
@@ -1064,7 +1051,7 @@ test("agent live composer: a picked delivery mode is an undo step of its own", a
   await expect(mode).toHaveValue("btw");
   await expect(field).toHaveValue("");
   const edited = await reading(field);
-  await field.press("ControlOrMeta+z");
+  await field.press(UNDO);
   const plain = await plainEdit(browser, "/bt", { end: 3, start: 0, text: "" });
   expect([edited, await reading(field)]).toEqual(plain);
 });
@@ -1114,7 +1101,7 @@ for (const box of ["comment", "agent live composer", "ask answer", "ask reply"] 
     const added = picture ? `![${name}](${reference}@v1)` : reference;
     // The held upload lays a float over the Inbox's reading pane, so its scroller takes room and
     // gives it back; in Firefox an `::after` that came or went with that room dropped the undo.
-    const pane = box === "ask answer" ? page.getByTestId("inbox-pane-scroller") : undefined;
+    const pane = box === "ask answer" ? paneScroller(page) : undefined;
     const spacer = () =>
       pane?.evaluate((scroller) => getComputedStyle(scroller, "::after").content) ?? "";
     const before = await spacer();
@@ -1135,12 +1122,12 @@ for (const box of ["comment", "agent live composer", "ask answer", "ask reply"] 
       held.release();
       await expect(field).toHaveValue(`${typed} ${added}`);
       if (pane !== undefined) {
-        // Undo runs only after the pane gave its room back, the pass that dropped it at `main`.
+        // Undo runs only after the pane has given its room back with its `::after` as it was.
         await expect(pane).not.toHaveAttribute(MARK_ATTRIBUTE);
         expect(await spacer()).toBe(before);
       }
       const edited = await reading(field);
-      await field.press("ControlOrMeta+z");
+      await field.press(UNDO);
       const undone = await reading(field);
       expect(undone.value).toBe(typed);
       const plain = await plainEdit(browser, typed, {
@@ -1196,8 +1183,9 @@ for (const focus of ["another control", "none"] as const) {
       await expect(mode).toHaveValue(modeBefore);
       await before.dispose();
       await field.focus();
-      await field.press("ControlOrMeta+z");
-      // With no typed run before the background append, main's state write is no undo step.
+      await field.press(UNDO);
+      // The background append was a write of the draft and no edit of the box's own, so with no
+      // typed run before it the undo takes nothing back.
       await expect(field).toHaveValue(reference);
       await page.reload();
       await expect(field).toHaveValue(reference);
@@ -1214,7 +1202,7 @@ const BEFORE_QUOTE = "Ship it.  ";
  *  under `source` that holds them, and makes `edit` of BEFORE_QUOTE (`quoteEdit`): a blank line
  *  over the white space the typed words end with, then the quote and a blank line. */
 interface QuoteBox {
-  readonly edit: { readonly end: number; readonly start: number; readonly text: string };
+  readonly edit: Edit;
   /** Draws the box on its page, after a reload too. */
   readonly open: () => Promise<Locator>;
   readonly source: Locator;
@@ -1323,12 +1311,12 @@ for (const box of ["comment reply", "ask reply", "message reply", "ask answer"] 
     const edited = await quoteWords(page, target, field, quoted);
     // A key typed after the quote is a step of its own.
     await field.pressSequentially("Z");
-    await field.press("ControlOrMeta+z");
+    await field.press(UNDO);
     await expect(field).toHaveValue(quoted);
-    await field.press("ControlOrMeta+z");
+    await field.press(UNDO);
     expect([edited, await reading(field)]).toEqual(plain);
     // The words typed before the quote are still in the box's history.
-    await field.press("ControlOrMeta+z");
+    await field.press(UNDO);
     const earlier = await field.inputValue();
     expect(earlier.length).toBeLessThan(BEFORE_QUOTE.length);
     expect(BEFORE_QUOTE.slice(0, earlier.length)).toBe(earlier);
@@ -1336,7 +1324,7 @@ for (const box of ["comment reply", "ask reply", "message reply", "ask answer"] 
     await field.fill("");
     await field.pressSequentially(BEFORE_QUOTE);
     const again = await quoteWords(page, target, field, quoted);
-    await field.press("ControlOrMeta+z");
+    await field.press(UNDO);
     expect([again, await reading(field)]).toEqual(plain);
     await expect(await target.open()).toHaveValue(BEFORE_QUOTE);
   });
@@ -1357,7 +1345,7 @@ test("ask reply: a quote that opens the box is one undo step @webkit @firefox", 
   await target.toggle?.click();
   await expect(field).toHaveCount(0);
   const edited = await quoteWords(page, target, field, BEFORE_QUOTE.trimEnd() + target.edit.text);
-  await field.press("ControlOrMeta+z");
+  await field.press(UNDO);
   expect([edited, await reading(field)]).toEqual(plain);
   await expect(await target.open()).toHaveValue(BEFORE_QUOTE);
 });
@@ -1369,10 +1357,7 @@ test("comment: a quote after a reply's prefilled mention is one undo step @webki
   page,
 }) => {
   const world = await seedWritingBoxes();
-  const agent = {
-    actor: { id: SESSION.session_id, kind: "session" as const },
-    as: "agent" as const,
-  };
+  const agent = asSession(SESSION);
   const words = "Ready to ship.";
   await createComment(world.host, { body: words }, agent);
   // The reply's mention names the session by its live title, which the agents list brings after
@@ -1396,7 +1381,7 @@ test("comment: a quote after a reply's prefilled mention is one undo step @webki
   await expect(source.getByRole("button", { exact: true, name: "Collapse thread" })).toBeVisible();
   const text = `\n\n> ${words}\n\n`;
   const edited = await quoteWords(page, { source, words }, field, SESSION_MENTION + text);
-  await field.press("ControlOrMeta+z");
+  await field.press(UNDO);
   const undone = await reading(field);
   const plain = await plainEdit(browser, prefill, {
     end: prefill.length,
@@ -1421,7 +1406,7 @@ test("comment: a quote after a reply's prefilled mention is one undo step @webki
 const THREAD_READ = /\/api\/v1\/me\/threads\/[^/?]+\/read(?:\?|$)/;
 
 /** The width the Inbox draws its reading column and its wide bar at. */
-const WIDE = { height: 720, width: 1280 };
+const WIDE = { height: 720, width: COMPACT_VIEWPORT_WIDTH };
 
 /** Holds the page's first thread read mark, installed before the page loads. Answers a wait for
  *  the mark's route once the page has sent it, which the row lets through between two keys: a
@@ -1505,7 +1490,8 @@ async function typeAcrossRead(browser: Browser, scene: ReadScene): Promise<void>
           connected: element.isConnected,
           hidden: element.closest("[hidden]") !== null,
         }));
-        expect(stands, "the node left the page").toEqual({
+        const shown = scene.kept === "hidden" ? "hidden" : "shown";
+        expect(stands, `the node is not on the page and ${shown}`).toEqual({
           connected: true,
           hidden: scene.kept === "hidden",
         });
@@ -1605,7 +1591,7 @@ test("agent row composer: a typed run while another session reads an ended agent
 }) => {
   const holder = listedSession(HOLDER, "Holder");
   await setLiveSessions([holder, listedSession(LEAVER, "Leaver")]);
-  const reply = await seedUnreadReply(LEAVER, "Done and gone.");
+  const reply = await seedUnreadReply(LEAVER);
   await setSessionLive(LEAVER, false);
   await openAgents(page);
   const target = page
@@ -1634,7 +1620,11 @@ test("dashboard thread item: a typed run while another session reads another ite
   page,
 }) => {
   const issue = await readIssue("Ledger rollout");
-  const kept = await seedCommentThread(issue, "Which build ships first?", "The ledger ships first.");
+  const kept = await seedCommentThread(
+    issue,
+    "Which build ships first?",
+    "The ledger ships first."
+  );
   const read = await seedCommentThread(issue, "And the mirror?", "The mirror ships after it.");
   await expectUnread([kept, read], issue);
   const readThrough = (await unreadRows(issue)).find((row) => row.thread_id === read)?.reply
@@ -1732,26 +1722,15 @@ async function seedNeedsYouMove(): Promise<string> {
       `Worker ${String(index).padStart(2, "0")}`
     )
   );
-  await setLiveSessions([
-    listedSession(KEEPER, "Keeper"),
-    listedSession(REPLIER, "Replier"),
-    ...workers,
-  ]);
+  const keeper = listedSession(KEEPER, "Keeper");
+  await setLiveSessions([keeper, listedSession(REPLIER, "Replier"), ...workers]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
-  await createAsk(
-    issue.key,
-    { question: "Which build ships first?" },
-    { actor: { id: KEEPER, kind: "session" }, as: "agent" }
-  );
+  await createAsk(issue.key, { question: "Which build ships first?" }, asSession(keeper));
   const reply = await seedUnreadReply(REPLIER, "Halfway through the ledger.");
   await Promise.all(
     workers.map((worker) =>
-      createComment(
-        issue.key,
-        { body: `${worker.title} checking in.` },
-        { actor: { id: worker.session_id, kind: "session" }, as: "agent" }
-      )
+      createComment(issue.key, { body: `${worker.title} checking in.` }, asSession(worker))
     )
   );
   return reply.created_at;
@@ -1760,8 +1739,7 @@ async function seedNeedsYouMove(): Promise<string> {
 /** Presses Tab in `field`, which lets the Agents list's hold go before the browser moves the focus
  *  (`AgentsPage.tsx`), and checks the focus moved in the order the page shows: the list's nodes
  *  stand in its own order again, and the control the focus lands on, in view, is the one
- *  Shift+Tab leaves back into `field`, so the two are next to each other in that order - the
- *  control `main` focuses. */
+ *  Shift+Tab leaves back into `field`, so the two are next to each other in that order. */
 async function tabInShownOrder(page: Page, field: Locator): Promise<void> {
   await field.press("Tab");
   await expect(field).not.toBeFocused();

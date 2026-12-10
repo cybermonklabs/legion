@@ -238,7 +238,7 @@ export function PanelTrigger({
         ref={trigger}
         role={role}
         type="button"
-        {...(kept === undefined ? says : whileShown(kept, says))}
+        {...whileShown(kept, says)}
       >
         {face}
       </button>

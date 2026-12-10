@@ -7,6 +7,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressHeld } from "../../__tests__/held-press";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
+import { SHOWN_STATUS_MARK } from "../../__tests__/status-marks";
 import { ApiError, api } from "../../api/client";
 import type { GraphEdge, GraphReferences } from "../../api/types";
 import type { BlockItemKind } from "./block-reference";
@@ -168,11 +169,7 @@ test("two blocks of one document version citing the node are two rows under that
     ])
   );
   // The shown marks: one kept for another status is hidden by its inline style.
-  expect(
-    sources[0]?.querySelectorAll(
-      `${CORE_1_DRAWN} svg[data-status-glyph]:not([style*="display: none"])`
-    )
-  ).toHaveLength(2);
+  expect(sources[0]?.querySelectorAll(`${CORE_1_DRAWN} ${SHOWN_STATUS_MARK}`)).toHaveLength(2);
   // Rows written in one version share their time, and still have keys of their own.
   expect(consoleError.mock.calls.some((call) => String(call[0]).includes("same key"))).toBeFalse();
 });

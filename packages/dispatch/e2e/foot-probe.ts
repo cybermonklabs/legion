@@ -472,14 +472,14 @@ export async function readFootEnds(names: FootNames): Promise<FootEnds> {
       const mark = isDocument
         ? [...document.querySelectorAll<HTMLElement>(`[${names.documentScroll}]`)]
             .filter((element) => element.hasAttribute(names.mark))
-            .map(
-              (element) =>
-                `${element.tagName}:${element.getAttribute(names.mark)}:${
-                  element.getAttribute(names.mark) === "after"
-                    ? element.style.getPropertyValue(names.clearance)
-                    : element.style.paddingBottom
-                }`
-            )
+            .map((element) => {
+              const held = element.getAttribute(names.mark);
+              const room =
+                held === "after"
+                  ? element.style.getPropertyValue(names.clearance)
+                  : element.style.paddingBottom;
+              return `${element.tagName}:${held}:${room}`;
+            })
             .join(",")
         : scroller.hasAttribute(names.mark)
           ? `${scroller.getAttribute(names.mark)}:${

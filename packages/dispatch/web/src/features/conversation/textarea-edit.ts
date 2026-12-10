@@ -1,3 +1,5 @@
+import { appendToDraft } from "../artifacts/ArtifactUpload";
+
 /** How a `replaceInTextarea` went. */
 export type TextareaEdit =
   /** The browser made the edit as one of its own, which its undo takes back in one step. */
@@ -169,6 +171,24 @@ export function appendInFocusedTextarea(
   if (!takesFocusedAppend(field, current, next)) return false;
   const end = field.value.length;
   return replaceInTextareaByOwner(field, end, end, next.slice(current.length), commit) === "made";
+}
+
+/**
+ * Adds an uploaded file's `text` to the end of an owner's draft (`appendToDraft`): as one native
+ * edit of `field` where the box holds the focus and still holds `draft`, the owner's text as the
+ * owner last drew it (`appendInFocusedTextarea`), committing through `write`; otherwise through
+ * `write` alone, which appends `text` to the draft as it stands then. Several uploads can settle
+ * before the owner draws their writes: the first one's edit leaves the box ahead of `draft`, so
+ * each after it is the owner's write alone, and no text is lost. A host whose box shows another
+ * draft than the upload's hands no `field`.
+ */
+export function appendUploadText(
+  field: HTMLTextAreaElement | null,
+  draft: string,
+  text: string,
+  write: () => void
+): void {
+  if (!appendInFocusedTextarea(field, draft, appendToDraft(draft, text), write)) write();
 }
 
 /**

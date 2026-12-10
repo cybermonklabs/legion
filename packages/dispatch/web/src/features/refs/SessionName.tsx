@@ -334,7 +334,7 @@ export function SessionAgentName({
     <span
       className={className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}
       hidden={kept?.hidden}
-      {...(kept === undefined ? marks : whileShown(kept, marks))}
+      {...whileShown(kept, marks)}
     >
       <AgentStateMark
         lastSeen={registry.lastSeen(sessionId)}

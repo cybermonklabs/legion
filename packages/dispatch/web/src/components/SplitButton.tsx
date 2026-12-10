@@ -29,7 +29,7 @@ import {
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
-import { useKept, whileShown } from "./kept";
+import { KeptLine } from "./kept";
 import { useTooltips } from "./tooltips";
 
 /**
@@ -161,11 +161,6 @@ export function SplitButton({
   const isRefused = actionRefusal !== null;
   const cannotPress = isBusy || isRefused || actionHeld;
   const actionReasonId = isRefused ? (actionRefusalShownBy ?? ownActionReasonId) : undefined;
-  // The action's own reason, where no line of the host's says it: kept from the first refusal and
-  // hidden while there is none, as `RefusableButton`'s own line is (`components/kept.tsx`).
-  const ownReason = useKept(
-    actionRefusalShownBy === undefined ? (actionRefusal ?? undefined) : undefined
-  );
   const frameLook = tooltips
     ? cannotPress
       ? splitButtonRefusedFrame
@@ -227,16 +222,16 @@ export function SplitButton({
       >
         {actionBusy ?? action}
       </button>
-      {ownReason === undefined ? null : (
-        <span
-          className="sr-only"
-          hidden={ownReason.hidden}
-          {...whileShown(ownReason, { id: ownActionReasonId })}
-          {...wordsMark}
-        >
-          {ownReason.hidden ? " " : ownReason.value}
-        </span>
-      )}
+      {/* The action's own reason, where no line of the host's says it: kept from the first
+          refusal and hidden while there is none, as `RefusableButton`'s own line is
+          (`components/kept.tsx`). */}
+      <KeptLine
+        as="span"
+        className="sr-only"
+        id={ownActionReasonId}
+        mark={wordsMark}
+        text={actionRefusalShownBy === undefined ? (actionRefusal ?? undefined) : undefined}
+      />
       <span aria-hidden="true" className={`w-px self-stretch ${ruleLook}`} />
       <button
         aria-expanded={menuOpen}

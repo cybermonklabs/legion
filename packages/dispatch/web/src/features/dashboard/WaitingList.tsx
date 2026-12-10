@@ -2,7 +2,7 @@ import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
-import { useKept, useKeptRows, whileShown } from "../../components/kept";
+import { noGapAfterLastShown, useKept, useKeptRows, whileShown } from "../../components/kept";
 import { pageHairBorder } from "../../theme/classes";
 import {
   pageInkText,
@@ -211,12 +211,15 @@ function headingWords(tree: DisplayTree | undefined): DisplayTree | undefined {
 }
 
 function ItemBody({
+  hidden,
   issue,
   item,
   names,
   page,
   viewer,
 }: {
+  /** Whether the item stands hidden where it stood, having left the list (`useKeptRows`). */
+  hidden: boolean;
   issue: IssueDetails;
   item: WaitingItem;
   names: DashboardNames;
@@ -242,6 +245,7 @@ function ItemBody({
       return (
         <ThreadItem
           closed={issue.closed_at !== null}
+          hidden={hidden}
           issueKey={issue.key}
           palette={PALETTES[page]}
           row={item.row}
@@ -308,8 +312,7 @@ export function WaitingList({
       {items === undefined || issue === undefined ? null : (
         <>
           {list === undefined ? null : (
-            // An item kept last, hidden, gives the item before it no gap under it.
-            <ol className="space-y-3 [&>:not(:has(~:not([hidden])))]:mb-0" hidden={list.hidden}>
+            <ol className={`space-y-3 ${noGapAfterLastShown}`} hidden={list.hidden}>
               {rows.map(({ key, kept }) => (
                 <li
                   className={`rounded-xl border p-3 ${pageHairBorder}`}
@@ -318,6 +321,7 @@ export function WaitingList({
                   {...whileShown(kept, { "data-testid": `dashboard-item-${key}` })}
                 >
                   <ItemBody
+                    hidden={kept.hidden}
                     issue={issue}
                     item={kept.value}
                     names={names}

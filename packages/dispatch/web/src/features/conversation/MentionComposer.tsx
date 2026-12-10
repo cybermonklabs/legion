@@ -31,6 +31,7 @@ import {
 } from "../../api/client";
 import type { Agent, AskUrgency } from "../../api/types";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { noGapAfterLastShown } from "../../components/kept";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -2191,9 +2192,7 @@ function renderComposerAskOptionRow(
   const { addAskOption, updateAskOption } = askFields;
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2" key={option.id}>
-      {/* A box's list of targets or picker kept hidden after the last field (`components/kept.tsx`)
-          leaves the field before it no gap, as when neither was on the page. */}
-      <div className="space-y-2 [&>:not(:has(~:not([hidden])))]:mb-0">
+      <div className={`space-y-2 ${noGapAfterLastShown}`}>
         <MentionField
           body={option.label}
           fieldRef={(handle) => {

@@ -35,6 +35,7 @@ import {
   issueCollaborators,
   searchResponse,
 } from "../../__tests__/search-fixture";
+import { SHOWN_STATUS_MARK } from "../../__tests__/status-marks";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
   ApiError,
@@ -425,9 +426,7 @@ function linkName(link: Element): string {
   const label = link.getAttribute("aria-label");
   if (label !== null) return label;
   const words = link.textContent ?? "";
-  const mark = link
-    .querySelector('svg[data-status-glyph]:not([style*="display: none"])')
-    ?.getAttribute("aria-label");
+  const mark = link.querySelector(SHOWN_STATUS_MARK)?.getAttribute("aria-label");
   return mark === null || mark === undefined ? words : `${mark}${words}`;
 }
 

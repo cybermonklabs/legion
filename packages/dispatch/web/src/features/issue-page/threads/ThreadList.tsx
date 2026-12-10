@@ -539,7 +539,8 @@ function ChoiceRows({
           issueKey={issueKey}
           key={key}
           listed={kept}
-          mark={recordMark(kept.value, marks)}
+          // A row kept hidden counts nothing a person meets (`components/kept.tsx`).
+          mark={kept.hidden ? undefined : recordMark(kept.value, marks)}
           record={kept.value}
           text={threadRow(kept.value, names)}
         />

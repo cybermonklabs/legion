@@ -42,7 +42,7 @@ import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import type { MentionFieldHandle } from "../conversation/MentionField";
 import type { SharedDraft } from "../conversation/shared-draft-guard";
-import { appendInFocusedTextarea } from "../conversation/textarea-edit";
+import { appendUploadText } from "../conversation/textarea-edit";
 import {
   type FormRefusalPress,
   pressOn,
@@ -870,20 +870,12 @@ export function useAskAnswerForm({
   // carries (`useDraftUpload`, `setAnswerTextOf`); only text added to the field on screen puts its
   // question choice away.
   const upload = useDraftUpload((text: string, askId: string) => {
-    // Several uploads can settle before React renders their owner writes.
-    const field = answerFieldRef.current?.textarea() ?? null;
-    const current = field?.value ?? answerText;
-    const append = () => {
+    // The box takes the text as a native edit only while it shows the upload's draft.
+    const field = askId === ask.id ? (answerFieldRef.current?.textarea() ?? null) : null;
+    appendUploadText(field, answerText, text, () => {
       setAnswerTextOf(askId, (current) => appendToDraft(current, text));
       if (askId === ask.id) setQuestionChoice(false);
-    };
-    if (
-      askId === ask.id &&
-      appendInFocusedTextarea(field, current, appendToDraft(current, text), append)
-    ) {
-      return;
-    }
-    append();
+    });
   });
   const tooltips = useTooltips();
   // The form refuses itself from the press of an answer or a clarification until that write is

@@ -54,9 +54,6 @@ function FirstLine({
   );
 }
 
-/** A row drawn on its own, which no list keeps: it shows. */
-const LISTED: Kept<unknown> = { hidden: false, value: true };
-
 /**
  * One row of Threads (dispatch://INFRA-5704/spec#b-r-row, R7): one link to its record's address
  * (R12), which draws the six things R7 names and no other mark. What it says comes from the rules
@@ -81,7 +78,7 @@ const LISTED: Kept<unknown> = { hidden: false, value: true };
 export function ThreadRow({
   href,
   issueKey,
-  listed = LISTED,
+  listed,
   mark,
   record,
   text,
@@ -102,7 +99,7 @@ export function ThreadRow({
   return (
     <li
       className={`border-b ${pageHairBorder}`}
-      hidden={listed.hidden}
+      hidden={listed?.hidden}
       {...whileShown(listed, { "data-thread-row": record.id })}
     >
       {/* The link holds one flex item, so its lines stack whether the link is a block or, below

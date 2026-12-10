@@ -30,9 +30,12 @@ import {
  *   id then (`whileShown`).
  * Code that walks the rendered DOM rather than the data it was drawn from gets this wrong, so every
  * walk that can reach a kept node skips a hidden one: a node under a `hidden` element
- * (`closest("[hidden]")`), a picture `hidden` itself (`img:not([hidden])`). A kept node in last
- * place among a `space-y-*` or `divide-*` list's children still makes the child before it take the
- * gap, so such a list gives that child none while every child after it is hidden.
+ * (`closest("[hidden]")`), a picture `hidden` itself (`img:not([hidden])`), and a status mark,
+ * which takes no `hidden` and is hidden by its own inline `display: none` (`StatusGlyph`,
+ * `svg[data-status-glyph]:not([style*="display: none"])`). A kept node in last place among a
+ * `space-y-*` or `divide-*` list's children still makes the child before it take the gap, so such
+ * a list gives that child none while every child after it is hidden (a `space-y-*` list by
+ * `noGapAfterLastShown`).
  *
  * HOW.
  * - A node drawn only for a value - a count, a mark, a refusal, an agent, a list's item - is
@@ -89,9 +92,44 @@ export function useKept<T>(value: T | undefined): Kept<T> | undefined {
 
 /** `props` while `kept` shows, and none while it is hidden: what a node says only while a person
  *  can meet it - its id, its role, its name, its title, its test id, a `data-*` mark - so a hidden
- *  node holds no id an ARIA reference or a test finds, and nothing names it. */
-export function whileShown<P>(kept: Kept<unknown>, props: P): P | undefined {
-  return kept.hidden ? undefined : props;
+ *  node holds no id an ARIA reference or a test finds, and nothing names it. A node a site keeps
+ *  only some of the time (`kept` undefined) always shows. */
+export function whileShown<P>(kept: Kept<unknown> | undefined, props: P): P | undefined {
+  return kept?.hidden === true ? undefined : props;
+}
+
+/** The class a `space-y-*` list takes when its last children can be kept nodes, hidden: its last
+ *  shown child takes no gap under it, as it would were every child after it gone, since a hidden
+ *  child in last place still makes the one before it take the gap. */
+export const noGapAfterLastShown = "[&>:not(:has(~:not([hidden])))]:mb-0";
+
+/**
+ * A line that says `text`, kept from the first time it says something (`useKept`): hidden while
+ * `text` is undefined, holding a space then, since React takes an empty text out of the page,
+ * and holding the last words it said no more. It carries its `id` only while it shows
+ * (`whileShown`), so nothing is described by a hidden line; `mark` goes on it either way.
+ */
+export function KeptLine({
+  as: Tag = "p",
+  className,
+  id,
+  mark,
+  text,
+}: {
+  /** The line's element: a paragraph, or a span inside a phrase. */
+  as?: "p" | "span";
+  className: string;
+  id: string | undefined;
+  mark?: Readonly<Record<string, string>>;
+  /** What the line says while it shows. */
+  text: string | undefined;
+}): ReactNode {
+  const line = useKept(text);
+  return line === undefined ? null : (
+    <Tag className={className} hidden={line.hidden} {...whileShown(line, { id })} {...mark}>
+      {line.hidden ? " " : line.value}
+    </Tag>
+  );
 }
 
 /** The most rows a list has drawn at once since it mounted, which is how many slots it keeps. */

@@ -7,8 +7,9 @@ body: |-
   During typing, removing a node from the page can end Chromium's current undo group:
   React replaced each box's text node on every change, the live composer measured itself through
   a hidden textarea, and refusal reasons under Request changes, Answer, Ask back, Reply,
-  Broadcast and the live Send left the page at the first key. A patch of react-dom 19.2.8
-  keeps the text node, the live composer fits itself, and those reasons stay, hidden.
+  Broadcast, the live Send and the issue page composer's Send left the page at the first key. A
+  patch of react-dom 19.2.8 keeps the text node, the live composer fits itself, and those reasons
+  stay, hidden.
   Reference and slash lists keep their row slots and text nodes as their results change.
   A written mention's target list does the same.
   Reference pills, status marks and pictures also keep their nodes while their contents change.

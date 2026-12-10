@@ -73,7 +73,9 @@ export function useFoldInPlace<Reply extends { readonly id: string }>(
   replies: readonly Reply[],
   layout: ThreadLayout<Reply>
 ): FoldedInPlace<Reply> {
-  const [standsFrom, setStandsFrom] = useState(() => replies[layout.folded.length]?.id);
+  const [standsFrom, setStandsFrom] = useState<string | undefined>(
+    () => replies[layout.folded.length]?.id
+  );
   const fold = foldInPlace(replies, layout, standsFrom);
   if (fold.from !== standsFrom) setStandsFrom(fold.from);
   return {

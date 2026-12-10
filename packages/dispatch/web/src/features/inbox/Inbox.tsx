@@ -47,6 +47,7 @@ import {
 } from "../../components/SelectionBar";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import { SPACER_ATTRIBUTE } from "../../hooks/useFootInset";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
 import {
   capSearchQuery,
@@ -4322,8 +4323,7 @@ function InboxBody({
             ? undefined
             : "pb-[var(--inbox-selection-bar-top,0px)]"
       }
-      {...{ [LIST_ATTRIBUTE]: "" }}
-      data-foot-spacer=""
+      {...{ [LIST_ATTRIBUTE]: "", [SPACER_ATTRIBUTE]: "" }}
       data-testid="inbox-list"
       ref={listScroller}
       style={mode === "columns" ? { overflowAnchor: "none" } : undefined}

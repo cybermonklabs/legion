@@ -1280,6 +1280,9 @@ function useListWindow(keys: readonly string[], kept: ReadonlySet<string>): List
 /** No key: what a list holds while it holds no order (`WindowedList`). */
 const NO_KEYS: readonly string[] = [];
 
+/** No place: what a list remembers before it has drawn (`WindowedList`). */
+const NO_PLACES: ReadonlyMap<string, string> = new Map();
+
 /**
  * The list's own box: as tall as every item, drawn or not, so the scrollbar measures the list
  * rather than the part of it on screen, and each drawn item sits at the place the window
@@ -1303,13 +1306,15 @@ const NO_KEYS: readonly string[] = [];
  * typing that one undo takes back whenever a node leaves the page between two keys
  * (`components/kept.tsx`). Each item still takes its new `top`, `aria-posinset` and
  * `aria-setsize` at once, so the page shows and announces the list in its own order; only the
- * order of the nodes waits. Every item drawn stays drawn while the hold lasts: a row the move
- * takes out of the window is drawn at its new place all the same, and a row whose new group is
- * closed stays mounted and hidden, as a kept row the list no longer holds does. A new item is
- * appended, which ends no run. The page lets the hold go before the browser acts on a Tab or a
- * Shift+Tab pressed in the box, and when the box loses the focus (`AgentsPage`): the nodes then
- * take the list's order, so the focus moves in the order the page shows, and the rows the hold
- * kept and the window no longer draws go.
+ * order of the nodes waits. A row the move takes or shifts from where it stood when the hold
+ * began stays drawn while the hold lasts: one the move takes out of the window is drawn at its
+ * new place all the same, and one whose new group is closed stays mounted and hidden, as a kept
+ * row the list no longer holds does. A row whose place the move left as it was follows the
+ * window, as with no hold, so a scroll takes it away. A new item is appended, which ends no run.
+ * The page lets the hold go before the browser acts on a Tab or a Shift+Tab pressed in the box,
+ * and when the box loses the focus (`AgentsPage`): the nodes then take the list's order, so the
+ * focus moves in the order the page shows, and the rows the hold kept and the window no longer
+ * draws go.
  *
  * THE LIMIT: while the hold lasts, the nodes stand in the order the list last had, so a screen
  * reader's browse order, which follows the nodes, reads a moved row where it stood until the box
@@ -1341,10 +1346,25 @@ function WindowedList({
 }): ReactNode {
   /** The keys of the list's children, in the order the last commit drew them. */
   const drawnOrder = useRef<readonly string[]>(NO_KEYS);
-  const held = holdOrder ? drawnOrder.current : NO_KEYS;
+  /** Where each item stood as the last commit drew the list (`places`). */
+  const drawnPlaces = useRef<ReadonlyMap<string, string>>(NO_PLACES);
+  /** Where each item stood when the hold began, or undefined while there is none. */
+  const heldPlaces = useRef<ReadonlyMap<string, string> | undefined>(undefined);
+  // Where each item stands, by its key: its group and its index, so a row a move takes out of its
+  // group, or shifts past another, stands at another place.
+  const places = new Map(items.map((item, index) => [item.key, `${item.group} ${index}`] as const));
+  // A hold begins with the list as the last commit drew it.
+  const holdPlaces = holdOrder ? (heldPlaces.current ?? drawnPlaces.current) : undefined;
+  const held = holdPlaces === undefined ? NO_KEYS : drawnOrder.current;
+  // The items the hold keeps drawn: each that a move took or shifted from where it stood when
+  // the hold began. One whose place is the same follows the window, as with no hold.
+  const moved =
+    holdPlaces === undefined
+      ? NO_KEYS
+      : held.filter((key) => places.get(key) !== holdPlaces.get(key));
   const list = useListWindow(
     items.map((item) => item.key),
-    held.length === 0 ? kept : new Set([...kept, ...held])
+    moved.length === 0 ? kept : new Set([...kept, ...moved])
   );
   // Where each drawn item stands in the list, by its key.
   const drawnAt = new Map(
@@ -1353,14 +1373,19 @@ function WindowedList({
       return item === undefined ? [] : [[item.key, index] as const];
     })
   );
-  // The list's own order: the drawn items, then the kept rows it no longer holds. Held, the order
-  // the nodes stand in comes first - a row the hold keeps that the list no longer holds is drawn
-  // aside, hidden, and one whose session has gone draws nothing - then each new one.
+  // The list's own order: the drawn items, then the kept rows it no longer holds. Held, the nodes
+  // still drawn stand in the order the last commit drew them - a moved row the list no longer
+  // holds is drawn aside, hidden, and one whose session has gone draws nothing, while a row the
+  // window let go of goes - then each new one.
   const ordered = [...drawnAt.keys(), ...asideKeys];
-  const standing = new Set(held);
-  const order = [...held, ...ordered.filter((key) => !standing.has(key))];
+  const drawing = new Set([...ordered, ...moved]);
+  const standing = held.filter((key) => drawing.has(key));
+  const stood = new Set(standing);
+  const order = [...standing, ...ordered.filter((key) => !stood.has(key))];
   useLayoutEffect(() => {
     drawnOrder.current = order;
+    drawnPlaces.current = places;
+    heldPlaces.current = holdPlaces;
   });
   return (
     <ul

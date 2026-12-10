@@ -22,6 +22,7 @@ import type {
 import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { SPACER_ATTRIBUTE } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
 import { primaryButton, textPrimaryOnSurface } from "../../theme/classes";
@@ -741,7 +742,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           aria-label="New message"
           aria-modal="true"
           className={`pointer-events-auto max-h-[100dvh] w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-h-[calc(100dvh-6rem)] xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
-          data-foot-spacer=""
+          {...{ [SPACER_ATTRIBUTE]: "" }}
           data-testid="compose-dialog"
           {...ARM_ON_PRESS}
           onFocus={(event) => {

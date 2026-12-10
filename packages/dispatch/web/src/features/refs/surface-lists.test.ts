@@ -1782,11 +1782,13 @@ function proseAnswersOf(trees: readonly ts.SourceFile[]): Map<string, ProseAnswe
  * `tree`'s raw draws of a stored text: a field that holds one (`STORED_PROSE_FIELDS`) drawn as a
  * JSX child, as the value of an attribute the browser shows as characters - any of
  * `PLAIN_ATTRIBUTES`, and on an element of the page any other but the few that show nothing of
- * their value (`UNDRAWN_ATTRIBUTES`) - or into a template literal, outside the text a construct
- * is handed (`handedToConstruct`). A `className` is a list of classes rather than text, so
- * nothing in one is a draw, and neither is a member of a name the theme module exports
- * (`importsOf`). A field named like the dashboard's own words is a stored text only on a value
- * reached through a field that holds it (`UI_WORD_FIELDS`).
+ * their value (`UNDRAWN_ATTRIBUTES`) - into a template literal, or as the words of a text leaf -
+ * a `TextLeaf`'s `text`, the argument of `useTextLeaf` - which the leaf writes into the page as
+ * the data of its Text node (`components/kept.tsx`), outside the text a construct is handed
+ * (`handedToConstruct`). A `className` is a list of classes rather than text, so nothing in one
+ * is a draw, and neither is a member of a name the theme module exports (`importsOf`). A field
+ * named like the dashboard's own words is a stored text only on a value reached through a field
+ * that holds it (`UI_WORD_FIELDS`).
  *
  * The field is read where it is written, as what a function that answers one hands back
  * (`answers`), as the argument of any other call whose answer is drawn - a call of the
@@ -2116,6 +2118,8 @@ function rawDrawsOf(tree: ts.SourceFile, answers: ReadonlyMap<string, ProseAnswe
       const tag = node.parent.parent.tagName.getText(tree);
       if (PLAIN_ATTRIBUTES.includes(name)) {
         report(node.initializer.expression, `the ${name} attribute`);
+      } else if (tag === "TextLeaf" && name === "text") {
+        report(node.initializer.expression, "a text leaf");
       } else if (
         /^[a-z]/.test(tag) &&
         !UNDRAWN_ATTRIBUTES.includes(name) &&
@@ -2124,6 +2128,13 @@ function rawDrawsOf(tree: ts.SourceFile, answers: ReadonlyMap<string, ProseAnswe
       ) {
         report(node.initializer.expression, `the ${name} attribute`);
       }
+    } else if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "useTextLeaf" &&
+      node.arguments[0] !== undefined
+    ) {
+      report(node.arguments[0], "a text leaf");
     } else if (ts.isTemplateSpan(node)) {
       report(node.expression, "a template literal");
     }
@@ -2341,6 +2352,18 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/project/IssuesTable.tsx`,
     holds: "the table's own notice of what a table action did",
     written: "notice?.text",
+  },
+  {
+    file: `${FEATURES}/refs/RefLink.tsx`,
+    holds:
+      "a run of a reference's words (`wordRuns`): its name by the naming rule (`useReferenceLabel`) - its target's title, cut and marked edited, or the page's own deleted line - or the words its anchor showed as the paint drew them",
+    written: "text",
+  },
+  {
+    file: `${FEATURES}/refs/RefPickerList.tsx`,
+    holds:
+      "a picker row's words (`RefRowLabel`): the line the plain-text projection read of its prose (`PlainText`, handed up through `ProseReport`), or the row's own label",
+    written: "words",
   },
   {
     file: `${FEATURES}/refs/post-citation.ts`,
@@ -3408,6 +3431,25 @@ describe("a stored text drawn as its characters is read from the syntax tree", (
       "fixture.tsx:2 question the title attribute",
       "fixture.tsx:3 body a JSX child",
       "fixture.tsx:4 reason a template literal",
+    ]);
+  });
+
+  // A text leaf writes its words into the page as its Text node's data (`components/kept.tsx`),
+  // with no JSX child that holds them.
+  test("a TextLeaf's text and useTextLeaf's argument draw it", () => {
+    const source = [
+      "export function Row({ x }: { x: Event }) {",
+      "  const leaf = useTextLeaf<HTMLParagraphElement>(x.question);",
+      "  return (",
+      "    <p ref={leaf}>",
+      "      <TextLeaf text={x.body} />",
+      "    </p>",
+      "  );",
+      "}",
+    ].join("\n");
+    expect(draws(source)).toEqual([
+      "fixture.tsx:2 question a text leaf",
+      "fixture.tsx:5 body a text leaf",
     ]);
   });
 

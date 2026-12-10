@@ -289,18 +289,24 @@ function ReplyThread({
 
 function CommentThread({
   closed,
+  hidden,
   issueKey,
   palette,
   row,
   viewer,
 }: {
   closed: boolean;
+  hidden: boolean;
   issueKey: string;
   palette: AskPalette;
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
-  const read = useQuery({ ...commentQuery(row.thread_id), ...EVENT_FRESH }).data;
+  const read = useQuery({
+    ...commentQuery(row.thread_id),
+    ...EVENT_FRESH,
+    enabled: !hidden,
+  }).data;
   if (read === undefined) return null;
   const root = read.comment;
   return (
@@ -318,18 +324,24 @@ function CommentThread({
 
 function MessageThread({
   closed,
+  hidden,
   issueKey,
   palette,
   row,
   viewer,
 }: {
   closed: boolean;
+  hidden: boolean;
   issueKey: string;
   palette: AskPalette;
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
-  const read = useQuery({ ...messageQuery(issueKey, row.thread_id), ...EVENT_FRESH }).data;
+  const read = useQuery({
+    ...messageQuery(issueKey, row.thread_id),
+    ...EVENT_FRESH,
+    enabled: !hidden,
+  }).data;
   if (read === undefined) return null;
   const root = read.message;
   const all = read.replies ?? [];
@@ -360,11 +372,13 @@ function MessageThread({
  *  while the ask takes one, and the link to it. Named apart from the Inbox's `AskThread`, which
  *  the composer census tells mounts apart by. */
 function AskThreadItem({
+  hidden,
   issueKey,
   palette,
   row,
   viewer,
 }: {
+  hidden: boolean;
   issueKey: string;
   palette: AskPalette;
   row: MyReplyRow;
@@ -386,7 +400,7 @@ function AskThreadItem({
   const { sending: replySending } = useSending(["ask-reply", row.thread_id]);
   // The thread is this item's own read, under the key the ask's form reads it by
   // (`DashboardAskBody`), so the form reads no thread of its own and the ask it draws is this one.
-  const read = useQuery(askThreadQuery(row.thread_id)).data;
+  const read = useQuery({ ...askThreadQuery(row.thread_id), enabled: !hidden }).data;
   const open = read?.ask.state === "open";
   const takesQuote = read !== undefined && !open && takesReply(read.ask) && !replySending;
   const recordQuoteRef = useQuoteTargetRef(
@@ -435,6 +449,7 @@ function AskThreadItem({
 /** One thread item, by its kind. A row of any other kind draws nothing here. */
 export function ThreadItem({
   closed,
+  hidden = false,
   issueKey,
   palette = "main",
   row,
@@ -442,6 +457,10 @@ export function ThreadItem({
 }: {
   /** The issue is closed, which takes replies all the same; the composer says so itself. */
   closed: boolean;
+  /** Whether the item stands hidden where it stood, the thread having left the list
+   *  (`WaitingList`, `components/kept.tsx`): it keeps what its read last answered, and reads
+   *  nothing more until it shows again. */
+  hidden?: boolean;
   issueKey: string;
   /** The palette an ask's body and a comment's or a message's reply control draw in
    *  (`DashboardAskBody`, `MentionComposer`): `main`'s unless the list hands the page's. */
@@ -451,11 +470,20 @@ export function ThreadItem({
 }): ReactNode {
   switch (row.kind) {
     case "ask":
-      return <AskThreadItem issueKey={issueKey} palette={palette} row={row} viewer={viewer} />;
+      return (
+        <AskThreadItem
+          hidden={hidden}
+          issueKey={issueKey}
+          palette={palette}
+          row={row}
+          viewer={viewer}
+        />
+      );
     case "comment":
       return (
         <CommentThread
           closed={closed}
+          hidden={hidden}
           issueKey={issueKey}
           palette={palette}
           row={row}
@@ -466,6 +494,7 @@ export function ThreadItem({
       return (
         <MessageThread
           closed={closed}
+          hidden={hidden}
           issueKey={issueKey}
           palette={palette}
           row={row}

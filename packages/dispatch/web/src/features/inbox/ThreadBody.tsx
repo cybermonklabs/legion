@@ -33,7 +33,7 @@ import type {
   MyReplyThreadRow,
   OpenAskOwner,
 } from "../../api/types";
-import { type Kept, useKept, whileShown } from "../../components/kept";
+import { type Kept, noGapAfterLastShown, useKept, whileShown } from "../../components/kept";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -288,11 +288,11 @@ function ThreadTurns({
   // The thread's newest message, whatever order it is drawn in: the one the read mark watches.
   // Every message is drawn and an unread one is never folded away, so it is always on the page.
   const newestId = (replies.at(-1) ?? root)?.id;
-  const turnView = (turn: ThreadTurn, standing = false): ReactNode => (
+  const turnView = (turn: ThreadTurn, isFolded = false): ReactNode => (
     <ListedTurn
       first={turn.id === firstUnreadId}
       firstUnread={turn.id === firstUnreadId ? firstUnread : undefined}
-      folded={standing}
+      folded={isFolded}
       key={turn.id}
       markNewest={turn.id === newestId ? markNewest : undefined}
       threadOn={threadOn}
@@ -324,8 +324,7 @@ function ThreadTurns({
       {root === undefined ? null : turnView(root)}
       {composerFirst ? composer : foldControl}
       {fold.listed.length === 0 ? null : (
-        // A folded reply kept last, hidden, gives the reply before it no gap under it.
-        <div className="space-y-2 [&>:not(:has(~:not([hidden])))]:mb-0">
+        <div className={`space-y-2 ${noGapAfterLastShown}`}>
           {fold.listed.map((turn) => turnView(turn, fold.folded.has(turn.id)))}
         </div>
       )}

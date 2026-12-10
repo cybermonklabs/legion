@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import { userAgentStateQuery } from "../../api/queries";
 import type { Agent } from "../../api/types";
-import { useKept, useKeptRows, whileShown } from "../../components/kept";
+import { noGapAfterLastShown, useKept, useKeptRows, whileShown } from "../../components/kept";
 import { LabelPill } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, card } from "../../theme/shell-classes";
@@ -38,8 +38,7 @@ export function EndedAgentsWithReplies({ live }: { live: readonly Agent[] }): Re
   const title = "Replied, no longer connected";
   return (
     <section
-      // A row kept last, hidden, gives the row before it no gap under it.
-      className="mt-5 space-y-3 [&>:not(:has(~:not([hidden])))]:mb-0"
+      className={`mt-5 space-y-3 ${noGapAfterLastShown}`}
       hidden={section.hidden}
       {...whileShown(section, { "aria-label": title })}
     >

@@ -737,7 +737,7 @@ Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-widt
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
-Native textarea editing and undo: the tagged rows of `textarea-undo` compare against that engine's plain textarea.
+Native textarea editing and undo: the tagged rows of `textarea-undo` compare against that engine's plain textarea, all but the two `attachment: … keeps focus and undo` rows, which check that an attachment landing while its box lacks the focus moves no focus and adds no undo step.
 They exercise typing-group boundaries, the selection restored by a native replacement or append, and undo when refusal or picker content changes.
 The quote rows also check whether undo restores the destination box's draft after focus moves there.
 The reference rows also cover a target answer, a status change and a picture-load failure between keys.
@@ -931,13 +931,13 @@ Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-widt
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
-Native textarea editing and undo: the tagged rows of `textarea-undo` compare against that engine's plain textarea.
+Native textarea editing and undo: the tagged rows of `textarea-undo` compare against that engine's plain textarea, all but the two `attachment: … keeps focus and undo` rows, which check that an attachment landing while its box lacks the focus moves no focus and adds no undo step.
 They exercise typing-group boundaries, the selection restored by a native replacement or append, and undo when refusal or picker content changes.
 The quote rows also check whether undo restores the destination box's draft after focus moves there.
 The reference rows also cover a target answer, a status change and a picture-load failure between keys.
 A comment row also covers the Conversation's read mark clearing its `New` marks between keys.
 The read rows also cover a read that folds, hides or moves a node between keys, and the Agents rows Tab out of the box after a row's move.
-Firefox's layout reconstruction can discard textarea history when an ancestor's `::after` disappears.
+Firefox's layout reconstruction can discard textarea history when an ancestor's `::after` appears or disappears.
 `textarea-undo`'s Firefox foot-clearance rows cover room creation, release and resize while the box has native history.
 Native editing over what follows a block's last line break, which this engine mishandles:
 `code-line-replace`'s two rows.
