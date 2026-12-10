@@ -79,7 +79,7 @@ more, and build nothing.
 
 ## The Go families, their readers and their runners
 
-Ten Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
+Nine Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
 go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
@@ -105,10 +105,8 @@ envoy-infra's host live tests and plugin; .github/ci-notes/ci-caches.md#the-envo
 go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane),
 go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directory of its own,
-the GOCACHE of that step's env), go-envoy-linux-vet (the envoy module's linux vet, in a build
-cache directory of its own; .github/ci-notes/ci-caches.md#what-the-go-envoy-linux-vet-fill-builds)
-and go-envoy-infra (envoy-infra-build and envoy-infra-go, and the build job of
-release-envoy-infra.yaml).
+the GOCACHE of that step's env) and go-envoy-infra (envoy-infra-build and envoy-infra-go, and the
+build job of release-envoy-infra.yaml).
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
@@ -118,20 +116,20 @@ lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-
 ubuntu-24.04 both, since each has a reader on each (typecheck and the envoy lanes but one on the
 first; daemon-go, plugin-pack, step-models-chain, pi-legion, envoy-go-build, envoy-go-checks,
 the browser lane, the two-build jobs and the release builds on the second);
-and go-envoy-smoke, go-envoy-darwin-vet, go-envoy-linux-vet and go-browser-binaries on ubuntu-24.04
-alone, where envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
+and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
+envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
 runner's readers build and no more: go-daemon's arm64 reader is typecheck alone, so its arm64 leg
 runs typecheck's vet and leaves the test and race builds to the x86_64 leg; go-envoy-test's
 x86_64 leg leaves agent-secrets' builds to the arm64 leg, where the envoy-go jobs that make them
 run (#why-the-go-envoy-test-fill-builds-agent-secrets).
 
 go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the
-other nine after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
+other eight after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
 and a run of a workflow file older than the architecture in the key restores by go-notices-<os>-,
 which an <os>-<arch> key starts with (ci-job-lint.yaml's restore step says what that did). One Go
 setup per leg, since the key carries the version that module's go.mod names: the daemon's go.mod
 for go-daemon and for go-notices, which lint installs the daemon's Go for; the envoy module's for
-go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet, go-envoy-linux-vet and
+go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet and
 go-browser-binaries (go-envoy-smoke builds in the infra module's workspace too, on that same Go,
 as envoy-smoke does); the infra module's for go-envoy-infra.
 
@@ -260,7 +258,7 @@ Each push fills it again from its newest entry
 (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). One leg per
 runner: the envoy lanes that restore it run on ubuntu-24.04-arm, and envoy-go-build,
 envoy-go-checks, the browser lane's embedder, the nightly browser re-record and ci-caches.yaml's
-darwin and linux vets restore it on ubuntu-24.04.
+darwin vet restore it on ubuntu-24.04.
 
 The envoy job builds the two binaries envoy-e2e-local's scripts/e2e-local.sh and
 envoy-session-stall's test/envoy-stack.ts build, and whose packages listener-server-change compiles
@@ -268,8 +266,7 @@ too: the listener and the in-process NATS server's natsd. An -o ending in a sepa
 directory, as envoy-stack.ts's build does, so both main packages build in one command.
 envoy-go-build's darwin vet is left out: its darwin objects, about 1.7 GB of build cache on a
 devbox, would ride in an entry every job that restores go-envoy downloads. They have a family of
-their own, go-envoy-darwin-vet, which the envoy-darwin-vet job fills. The envoy module's linux
-vet has one too, go-envoy-linux-vet, which the envoy-linux-vet job fills.
+their own, go-envoy-darwin-vet, which the envoy-darwin-vet job fills.
 
 The fill runs no go vet, on purpose (PR #5289): with one, full or -stdmethods alike, the saved x64
 entry was 475 MB against 202 MB without, so a go-envoy reader that vets reruns cgo for net, os/user
@@ -510,22 +507,10 @@ run: 137.9 s of envoy-go-checks job 137308591036 (the vet was envoy-go-checks' s
 the median of 550 pull request runs; on a devbox, 803 s cold against 82 s on a warm cache of 1.7 GB.
 Each push fills it again from its newest entry
 (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). The
-envoy-darwin-vet job, and the envoy-linux-vet job of the next section, restore go-envoy first, as
-envoy-go-build does, for the module cache their vets read. Both run on ubuntu-24.04 alone, the
-runner envoy-go-build runs on, and their keys carry that runner's architecture as every family's
-does. Each is a job of its own, so that no vet fill and no envoy job's fill can stop another.
-
-## What the go-envoy-linux-vet fill builds
-
-go-envoy-linux-vet holds what the envoy module's linux vet compiles and computes, in a build cache directory of its own, `${{ runner.temp }}/go-build-linux-vet`, as go-envoy-darwin-vet holds the darwin vet's; go-envoy-darwin-vet's section (#what-the-go-envoy-darwin-vet-fill-builds) says what the two vet fills share.
-The envoy-linux-vet job runs that vet for GOOS=linux and the runner's own GOARCH (`go env GOARCH`): one `go vet` for each tag set `.github/scripts/go_build_tags.py` prints, then one `CGO_ENABLED=1` `go vet -race` for each line `go_build_tags.py --race` prints, which names the packages of the files only a -race build compiles.
-A vet computes the analyzers' facts of every package of the dependency graph, the standard library included, under each tag set and under -race, and keeps them in its build cache beside the objects it compiles.
-The go-envoy fill runs no vet (.github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet), so a go-envoy entry holds none of those facts, and a vet on it computes every one of them again.
-The vet step sets GOCACHE and changes nothing else of the environment: Go reuses a cached action only where its inputs are the same (the toolchain, GOOS, GOARCH, the tags, `-race` and `CGO_ENABLED` among them), so the entry serves a vet that runs these commands in the same environment.
-envoy-go-build restores the entry into the same directory before any Bazel step runs, since rule 14 of .github/scripts/check-workflow-files.sh refuses a family that ci.yaml's run never restores.
-No step of envoy-go-build reads that directory yet, so until a step there sets it as its GOCACHE, the restore downloads an entry nothing reads.
-Measured in builds Job fill-proof-843acbaa181a-20261210-005156-7c7710, on 4 CPUs with Go 1.27.3 and `CGO_ENABLED=0` in its environment (the -race lines set `CGO_ENABLED=1` themselves), the vet step took 1,467 s from nothing and 105 s on the directory it left.
-That directory held 4,220,198,711 bytes in 46,548 files, the 46,546 entries (4,025 MB) `end` kept, and as a tar with `gzip -1` it came to 1,038,685,511 bytes; the footprint section (#the-cache-footprint-on-main-and-the-storage-limit) says how far that stands for the stored entry.
+envoy-darwin-vet job restores go-envoy first, as envoy-go-build does, for the module cache the vet
+reads. The job runs on ubuntu-24.04 alone, the runner envoy-go-build runs on, and its key carries
+that runner's architecture as every family's does. A job of its own, so neither this fill nor the
+envoy jobs' can stop the other.
 
 ## Why the fills delete the module zips
 
@@ -545,10 +530,10 @@ which fetches nothing, and keeps `go mod download` for a version no cache holds 
 zips before the save: the end command of .github/scripts/go-cache-working-set.sh does it
 for go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race and
 go-browser-binaries, and its zips command alone for go-envoy-infra, which builds from nothing and
-runs no begin. The go-envoy-darwin-vet and go-envoy-linux-vet fills run end too, on the go-envoy
-entry each restores for its module cache; each save holds only its own vet's build cache
-directory, so the zips each deletes are in no entry and the delete changes nothing it saves. A
-job that does need a zip downloads it again, as it downloads a module the entry never held.
+runs no begin. The go-envoy-darwin-vet fill runs end too, on the go-envoy entry it restores for its
+module cache; its save holds only its own darwin build cache directory, so the zips it deletes
+are in no entry and the delete changes nothing it saves. A job that does need a zip downloads it
+again, as it downloads a module the entry never held.
 
 go-envoy-test's were measured first, in its scratch runs above: 160 zips and 272 MB of the arm64
 entry's module cache (150 and 210 MB on x64), stored as they are, since a zip does not compress
@@ -695,9 +680,9 @@ in that run, its builds 98 s of it.
 ## What the refill-superseded job deletes, and why it is a job of its own
 
 The entries of go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race,
-go-envoy-darwin-vet, go-envoy-linux-vet and go-browser-binaries, and lint's two Bazel caches, that
-the fills replaced, deleted once each fill has saved its new one. Each fill saves a new entry, over
-a gigabyte for most families, so without this the entries would pile up: GitHub drops an entry only
+go-envoy-darwin-vet and go-browser-binaries, and lint's two Bazel caches, that the fills replaced,
+deleted once each fill has saved its new one. Each fill saves a new entry, over a
+gigabyte for most families, so without this the entries would pile up: GitHub drops an entry only
 after seven days unread, and over the repository's cache limit it evicts the least recently used
 entries, which can be another family's live one. For each family and architecture this keeps one
 entry of this ref, the one the fill just saved, and deletes every other one of that family, runner
@@ -975,11 +960,6 @@ What `main` holds against it:
 
 - The families that are not Bazel's come to about 18.6 GB in 114 entries (`gh cache list --ref refs/heads/main --limit 1000`).
   The largest are `buildkit-blob` (`worker-image.yaml`, about 4.7 GB), `go-envoy-infra`, `go-notices`, `go-envoy-test` and `go-daemon` (`ci-caches.yaml`, 1.8 to 2.9 GB each).
-
-- `go-envoy-linux-vet` (`.github/workflows/ci-caches.yaml#envoy-linux-vet`) adds one entry, not in that count: an estimate of about 1 GB, from its directory's 1,038,685,511 bytes as a tar with `gzip -1` (#what-the-go-envoy-linux-vet-fill-builds).
-  `actions/cache` stores it with zstd, which the Job that measured it could not run, so its stored size is not measured until its first save on `main`.
-  At that estimate it adds about 1 GB to what `main` holds, and about 1 GB to what a push to `main` saves before `refill-superseded` deletes the entry it replaces.
-  The totals below leave it out until that first save measures it.
 
 - Bazel's families come to about 11.6 GB: one disk cache for each job and architecture and one repository cache for each OS and architecture, the 50 entries a cold fill of `ci-caches.yaml` saves, read from `gh cache list`.
   `actions/cache` compresses with `zstdmt`, level 3 and no long-distance matching, which keeps about 0.26 of a Bazel disk cache's `du` and about 0.84 of a repository cache's; an estimate from each job's `du` at those ratios gave 15 GB.

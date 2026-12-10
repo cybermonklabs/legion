@@ -580,13 +580,11 @@ jobs:
 
   # go-envoy-linux-vet: the envoy module's linux vet, in a build cache directory of its own, on
   # ubuntu-24.04, envoy-go-build's runner.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-linux-vet-fill-builds
   envoy-linux-vet:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04
-    # In builds Job fill-proof-843acbaa181a-20261210-005156-7c7710 a cold vet took 1,467 s, and
-    # the checkout, Go setup and two restores also count against the limit. A first fill past it
-    # saves nothing, and each later fill would start cold again.
+    # Builds Job fill-proof-843acbaa181a-20261210-005156-7c7710: cold vet 1,467 s; checkout, Go
+    # setup and two restores count too. A timed-out first fill saves nothing; later fills stay cold.
     timeout-minutes: 45
     outputs:
       go-envoy-linux-vet-x64: ${{ steps.saved.outputs.go-envoy-linux-vet-x64 }}
@@ -613,7 +611,6 @@ jobs:
           restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
       # The newest entry of the family, found as the daemon job's restore finds its own.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-envoy-linux-vet
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -651,6 +648,8 @@ jobs:
           GOCACHE: ${{ runner.temp }}/go-build-linux-vet
         run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-linux-vet-working-set"
 
+      # Measured in the builds Job above: this directory was 4,220,198,711 bytes, and 1,038,685,511
+      # as a gzip -1 tar: an estimate of the stored size.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/go-build-linux-vet

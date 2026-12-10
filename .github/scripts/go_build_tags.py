@@ -272,14 +272,13 @@ def race_vets(module: Path, goos: str, goarch: str) -> list:
                 - compiled(module, goos, goarch, tags, dirs, CGO_ENABLED="1") - taken)
         if only:
             taken.update(only)
-            packages = sorted({Path(path).parent for path in only}, key=lambda d: d.relative_to(base).as_posix())
-            vets.append((tags_flag(tags), [_pattern(base, package) for package in packages]))
+            vets.append((tags_flag(tags), sorted({_pattern(base, Path(path).parent) for path in only})))
 
     for tags in sets:
         vet(tags)
     for path, tags in own.items():
         resolved = str(path.resolve())
-        if "race" not in constraint_names(path) or resolved in covered or resolved in taken:
+        if resolved in covered or resolved in taken or "race" not in constraint_names(path):
             continue
         chosen = _first_set(module, goos, goarch, path, tags, sets, race=True, CGO_ENABLED="1")
         if chosen is not None:

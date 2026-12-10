@@ -326,9 +326,7 @@ no other family holds; .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
 (envoy-go-build's darwin vet, whose step's env gives it a build cache directory of its own,
 so the standard library and the envoy module's dependencies compiled for darwin ride in
 neither the go-envoy nor the
-go-envoy-test entry, which the other envoy jobs download), go-envoy-linux-vet (the envoy
-module's linux vet, in a build cache directory of its own;
-.github/ci-notes/ci-caches.md#what-the-go-envoy-linux-vet-fill-builds), go-envoy-infra (envoy-infra-build
+go-envoy-test entry, which the other envoy jobs download), go-envoy-infra (envoy-infra-build
 and envoy-infra-go) and go-notices (lint's notices step). Every family but go-docs is filled by
 .github/workflows/ci-caches.yaml, which builds those sets on a push to main and saves them;
 go-docs stays with docs-pages.yaml, which saves it on that same push. Each family is kept per
@@ -340,11 +338,9 @@ go-notices puts the architecture before the OS in its key and the other families
 its entry holds go-licenses, a program lint's notices step runs, and a run of a workflow file
 older than the architecture in the key restores by go-notices-<os>-, which an <os>-<arch> key
 starts with (ci-job-lint.yaml's restore step says what that did). go-daemon, go-notices,
-go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet, go-envoy-linux-vet and go-browser-binaries are filled on every push to main: the fill
+go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet and go-browser-binaries are filled on every push to main: the fill
 restores the newest entry
-of the family, runs on it the build the job runs (go-envoy-linux-vet's fill runs the linux vet,
-which no job runs yet: .github/ci-notes/ci-caches.md#what-the-go-envoy-linux-vet-fill-builds),
-which compiles only what changed since, deletes
+of the family, runs on it the build the job runs, which compiles only what changed since, deletes
 from the build cache every entry that build did not use (.github/scripts/go-cache-working-set.sh;
 without it an entry grew with each fill, go-envoy-test from 690 MB to 2,039 MB in a day, and every
 job that restores it downloaded the growth) and from the module cache every zip, which no build
