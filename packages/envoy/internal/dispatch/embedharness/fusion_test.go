@@ -325,7 +325,9 @@ func worldQueries() []Query {
 // the floor 0.25 must be the head's full answers. So must the keyword-only answers fused with the
 // meaning list read through the meaning-only rendering of the head's arms, the reading the two
 // controls on a copy make (fusedThroughTheArms); and the harness's top 10 must hold the whole of
-// that rendering's (sampleShare), since here the sample is the corpus.
+// that rendering's (sampleShare), since here the sample is every item of the corpus that the
+// head's meaning list can hold: the items of each kind whose meaning arm main's statement of the
+// present holds (meaningListKinds), which the harness's list ranks as the head's does.
 //
 // It runs in two worlds. In the first the server's set is the embeddings store's, at main's text,
 // so the statement read is main's own and the harness's setup is the candidate at text version 1,
@@ -495,7 +497,7 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 				}
 			}
 			if mean, counted := sampleShare(queries, head, meaningRun); counted == 0 || mean != 1 {
-				t.Errorf("the harness's top %d holds a mean share of %v of the head's meaning top %d over %d queries; want all of it, since the sample is the whole corpus", controlTop, mean, controlTop, counted)
+				t.Errorf("the harness's top %d holds a mean share of %v of the head's meaning top %d over %d queries; want all of it, since the sample is every item of the corpus the head's meaning list can hold", controlTop, mean, controlTop, counted)
 			}
 			if t.Failed() {
 				t.Logf("the world's set is %s; the harness's setup is %s; its runs are in %s", read, setup, strings.TrimSuffix(runs[setup], setup+".jsonl.gz"))

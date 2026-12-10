@@ -1918,6 +1918,8 @@ A model that Dispatch has no client for gets a measurement client in that packag
 1. It builds the sample: the items in the pools of the tuning half's queries, each such query's 50 nearest items by the copy's current vectors, and S random items.
    The nearest items are read through `main`'s meaning statement with no floor, with the query embedded by the candidate marked `current`.
    The random items are drawn by the seed from every issue, document, comment, ask and message on an issue, each as likely as any other.
+   It keeps the items of the kinds whose meaning arm `main`'s meaning statement of the present holds, read from that statement's golden (`internal/dispatch/api/testdata/main_meaning_statements`), and counts the others in its log.
+   Until comments and documents have vector indexes of their own, that statement has no comment or document arm, so the sample holds issues, asks and messages, and search of the present finds comments and documents by their words alone (`packages/envoy/cmd/dispatch/README.md`, "Meaning search of the present reads no comment or document window").
 2. It reads each sample item's text with the head's own code.
    For a document, a comment, an ask or a message it registers two vector sets under the identity `embed-harness:texts`, one at each text version, marks the sample's owners as owed their windows, and runs the block-index tick until no mark is left.
    It then reads the windows' text from those two sets and records both sets dropped.

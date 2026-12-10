@@ -160,8 +160,9 @@ func compareItems(a, b Item) int {
 	return cmp.Or(cmp.Compare(slices.Index(Kinds[:], a.Kind), slices.Index(Kinds[:], b.Kind)), cmp.Compare(a.ID, b.ID))
 }
 
-// harnessSample is the sample of one run: its items with what a meaning list says of each, in
-// kind and id order, and the passages of each windowed item at each text version.
+// harnessSample is the sample of one run: its items of the kinds the head's meaning list ranks
+// (meaningListKinds) with what a meaning list says of each, in kind and id order, and the
+// passages of each windowed item at each text version.
 type harnessSample struct {
 	items    []RankedItem
 	one, two windowTexts
@@ -178,8 +179,8 @@ func (s harnessSample) issueKeys() []string {
 	return keys
 }
 
-// windowed is the sample's documents, comments, asks and messages with their passages of texts,
-// one text version's; an item with no window at that version is left out.
+// windowed is the sample's windowed items (its documents, comments, asks and messages) with their
+// passages of texts, one text version's; an item with no window at that version is left out.
 func (s harnessSample) windowed(texts windowTexts) []SampleItem {
 	var items []SampleItem
 	for _, item := range s.items {
@@ -209,9 +210,13 @@ func (s harnessSample) issues(passages map[string][]Passage) []SampleItem {
 // of the tuning half's queries; each such query's nearestPerQuery nearest items by the copy's
 // current vectors, read through main's own meaning arms with no floor (meaningOnlyStatement over
 // copyCurrentSet), the query embedded by current, the candidate whose client is production's
-// model; and a random sample of cfg.sampleSize items of the corpus (randomItems). It then reads
-// each windowed item's passages at both text versions (windowPassages), and logs the counts the
-// pull request states.
+// model; and a random sample of cfg.sampleSize items of the corpus (randomItems). Of those it
+// keeps the items of each kind the head's meaning list of the present ranks, the kinds whose arm
+// main's meaning statement holds (meaningListKinds): an item of another kind is in no meaning
+// list of the head's, as search of the present finds documents and comments by their words alone
+// while they have no vector index of their own (api's searchMeaningUnindexedKinds), so no setup
+// ranks it either. It then reads each kept windowed item's passages at both text versions
+// (windowPassages), and logs the counts the pull request states.
 //
 // A database that holds no current vectors has none to be near, and its sample is the pool and
 // the random sample alone.
@@ -278,12 +283,17 @@ func buildSample(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessC
 	if err != nil {
 		t.Fatal(err)
 	}
+	ranked := meaningListKinds(t)
 	sample := harnessSample{}
 	byKind := map[string]int{}
 	for _, item := range items {
-		if fact, held := facts[item]; held {
+		fact, held := facts[item]
+		if !held {
+			continue
+		}
+		byKind[item.Kind]++
+		if slices.Contains(ranked, item.Kind) {
 			sample.items = append(sample.items, fact)
-			byKind[item.Kind]++
 		}
 	}
 	windowed := make([]Item, 0, len(sample.items))
@@ -299,9 +309,10 @@ func buildSample(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessC
 		return count
 	}
 	t.Logf("the sample: %d items of the %d chosen (%d pooled, %d more among each query's %d nearest by the copy's current vectors, %d more of the random %d with seed %q); "+
-		"%d issues, %d documents, %d comments, %d asks, %d messages; %d passages at text version 1 and %d at text version 2; %d items the window arm wrote no window for",
+		"of the %d chosen items the copy holds, %d issues, %d documents, %d comments, %d asks, %d messages, it keeps those of the kinds main's meaning statement of the present ranks (%s); "+
+		"%d passages at text version 1 and %d at text version 2; %d items the window arm wrote no window for",
 		len(sample.items), len(items), pooled, nearest, nearestPerQuery, random, cfg.sampleSize, cfg.seed,
-		byKind[KindIssue], byKind[KindDocument], byKind[KindComment], byKind[KindAsk], byKind[KindMessage],
+		len(facts), byKind[KindIssue], byKind[KindDocument], byKind[KindComment], byKind[KindAsk], byKind[KindMessage], strings.Join(ranked, ", "),
 		passages(sample.one), passages(sample.two), unwindowed)
 	return sample
 }

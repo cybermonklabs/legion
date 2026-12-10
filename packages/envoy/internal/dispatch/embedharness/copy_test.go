@@ -1,7 +1,7 @@
 package embedharness
 
-//ci:reads packages/envoy/internal/dispatch/api/testdata/main_meaning_statements/kinds-00-meaningEvery.sql meaningOnlyStatement reads it (mainMeaningStatements, ../api/testdata/main_meaning_statements): main's meaning statement over every project, whose five arms the meaning-only rendering keeps byte for byte
-//ci:reads packages/envoy/internal/dispatch/api/testdata/main_meaning_statements/kinds-00-meaningScoped.sql meaningOnlyStatement reads it, as it reads the statement over every project: main's meaning statement narrowed to one project, for a query the set narrows to one
+//ci:reads packages/envoy/internal/dispatch/api/testdata/main_meaning_statements/kinds-00-meaningEvery.sql meaningOnlyStatement reads it (mainMeaningStatements, ../api/testdata/main_meaning_statements): main's meaning statement over every project, whose meaning arms the meaning-only rendering keeps byte for byte and whose kinds the harness's meaning list ranks (meaningListKinds)
+//ci:reads packages/envoy/internal/dispatch/api/testdata/main_meaning_statements/kinds-00-meaningScoped.sql meaningOnlyStatement reads it, as it reads the statement over every project: main's meaning statement narrowed to one project, for a query the set narrows to one, which must hold the same kinds of meaning arm
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,35 +71,93 @@ func openCopy(t *testing.T, databaseURL, serverURL string) harnessRig {
 // (api's TestMainMeaningStatementsGolden), from this package's directory.
 const mainMeaningStatements = "../api/testdata/main_meaning_statements"
 
-// meaningOnlyTail ends a meaning-only statement: after the five arms of a meaning statement, each
-// kind's rows numbered as the statement's own `ranked` numbers a list's rows (the nearest first,
-// then the newest, then by id), cut at the depth bound at $7 as its `legs` cuts each list, and
-// answered across kinds with no keyword row and no fusion. Each row carries its owner as a saved
-// run names one (the issue, or the project of a document under no issue) and the first block its
-// nearest window covers. harness_unread names the parameters of main's statement that only the
-// keyword arms and the page read, so that every parameter keeps its type.
-const meaningOnlyTail = `harness_unread as (select $2::text, $3::integer, $5::text, $6::integer, $8::integer),
+// meaningOnlyTail ends a meaning-only statement whose meaning arms answer kinds: after the arms,
+// each kind's rows numbered as the statement's own `ranked` numbers a list's rows (the nearest
+// first, then the newest, then by id), cut at the depth bound at $7 as its `legs` cuts each list,
+// and answered across kinds with no keyword row and no fusion. Each row carries its owner as a
+// saved run names one (the issue, or the project of a document under no issue) and the first
+// block its nearest window covers. harness_unread names the parameters of main's statement that
+// only the keyword arms and the page read, so that every parameter keeps its type.
+func meaningOnlyTail(kinds []string) string {
+	arms := make([]string, len(kinds))
+	for index, kind := range kinds {
+		arms[index] = "select * from meaning_" + kind
+	}
+	return `harness_unread as (select $2::text, $3::integer, $5::text, $6::integer, $8::integer),
 harness_ranked as (
   select arms.kind, arms.id, arms.r, arms.updated_at,
          case when arms.issue_key is not null then arms.issue_key
               when arms.kind = 'document' then arms.owner_project end as owner,
          arms.covers[1] as block_id,
          row_number() over (partition by arms.kind order by arms.r desc, arms.updated_at desc, arms.id) as pos
-    from (select * from meaning_issue
-          union all select * from meaning_document
-          union all select * from meaning_comment
-          union all select * from meaning_ask
-          union all select * from meaning_message) arms
+    from (` + strings.Join(arms, "\n          union all ") + `) arms
 )
 select kind, id, r::float8, updated_at, coalesce(owner, ''), coalesce(block_id, '')
   from harness_ranked
  where pos <= $7
  order by r desc, updated_at desc, id`
+}
 
-// meaningOnlyStatement is a meaning-only rendering of search's meaning arms over set: the five
-// arms of main's meaning statement, taken from its golden byte for byte, the one over every
-// project or the one narrowed to the project bound at $2 (scoped), and then meaningOnlyTail in
-// place of the keyword arms, the fusion and the page.
+// meaningArm opens a meaning arm of main's meaning statement: the CTE named meaning_ and the kind
+// of the rows it answers, as meaning_issue answers the issues. The CTEs an arm reads its
+// candidates through are named past the kind, after another underscore (meaning_issue_walk,
+// meaning_ask_candidates), which no kind's name holds, so none of them is an arm.
+var meaningArm = regexp.MustCompile(`(?m)^meaning_([a-z]+) as \($`)
+
+// mainMeaningArms is the meaning half of main's meaning statement form, read from its golden:
+// every CTE before its keyword arms, byte for byte, and the kind of each meaning arm among them,
+// in the statement's order. Which arms main's statement holds is main's to decide: its statement
+// of the present leaves out the arm of each kind whose windows have no vector index of their own
+// (api's searchMeaningUnindexedKinds), and the golden is captured again when that changes. A
+// golden that opens its kinds other than once, holds no meaning arm, or holds an arm of no kind
+// the harness knows (Kinds) fails the test with what moved.
+func mainMeaningArms(t testing.TB, form string) (arms string, kinds []string) {
+	t.Helper()
+	golden, err := os.ReadFile(filepath.Join(mainMeaningStatements, form))
+	if err != nil {
+		t.Fatalf("read main's meaning statement: %v", err)
+	}
+	const keywordArms = "\nkinds as (select * from ("
+	statement := string(golden)
+	if strings.Count(statement, keywordArms) != 1 {
+		t.Fatalf("main's meaning statement %s opens its kinds %d times, want once: its shape moved, and the meaning-only rendering with it", form, strings.Count(statement, keywordArms))
+	}
+	arms = statement[:strings.Index(statement, keywordArms)+1]
+	for _, arm := range meaningArm.FindAllStringSubmatch(arms, -1) {
+		if !slices.Contains(Kinds[:], arm[1]) {
+			t.Fatalf("main's meaning statement %s holds the CTE meaning_%s, whose name is that of no kind's arm (Kinds %v): its shape moved, and the meaning-only rendering with it", form, arm[1], Kinds)
+		}
+		kinds = append(kinds, arm[1])
+	}
+	if len(kinds) == 0 {
+		t.Fatalf("main's meaning statement %s holds no CTE meaning_<kind> before its kinds: its meaning arms moved, and the meaning-only rendering with them", form)
+	}
+	return arms, kinds
+}
+
+// meaningForms is the two goldens of main's meaning statement the harness reads, by whether the
+// query is narrowed to a project: the statement over every project and the one narrowed to the
+// project bound at $2.
+var meaningForms = map[bool]string{false: "kinds-00-meaningEvery.sql", true: "kinds-00-meaningScoped.sql"}
+
+// meaningListKinds is the kinds the head's meaning list of the present ranks, which the harness's
+// list ranks too: the kinds whose meaning arm main's meaning statement holds (mainMeaningArms),
+// in Kinds' order. Both forms of the statement must hold the same kinds, since the harness ranks
+// a query narrowed to a project by the same kinds as one over every project.
+func meaningListKinds(t testing.TB) []string {
+	t.Helper()
+	_, every := mainMeaningArms(t, meaningForms[false])
+	_, scoped := mainMeaningArms(t, meaningForms[true])
+	if !slices.Equal(every, scoped) {
+		t.Fatalf("main's meaning statement %s holds the arms of %v and %s those of %v: a query narrowed to a project is ranked by other kinds, which the harness's meaning list does not model", meaningForms[false], every, meaningForms[true], scoped)
+	}
+	return slices.DeleteFunc(slices.Clone(Kinds[:]), func(kind string) bool { return !slices.Contains(every, kind) })
+}
+
+// meaningOnlyStatement is a meaning-only rendering of search's meaning arms over set: the meaning
+// arms of main's meaning statement, taken from its golden byte for byte (mainMeaningArms), the
+// one over every project or the one narrowed to the project bound at $2 (scoped), and then
+// meaningOnlyTail of those arms' kinds in place of the keyword arms, the fusion and the page.
 //
 // For the embeddings store's set the arms are main's own. For a set of the new store they are
 // main's with the three changes the head renders such a set by (api's meaningSetFrom,
@@ -116,20 +175,8 @@ select kind, id, r::float8, updated_at, coalesce(owner, ''), coalesce(block_id, 
 // fused with the head's keyword-only answers must be the head's own full search of that set.
 func meaningOnlyStatement(t testing.TB, set vectorsets.Set, scoped bool) string {
 	t.Helper()
-	form := "kinds-00-meaningEvery.sql"
-	if scoped {
-		form = "kinds-00-meaningScoped.sql"
-	}
-	golden, err := os.ReadFile(filepath.Join(mainMeaningStatements, form))
-	if err != nil {
-		t.Fatalf("read main's meaning statement: %v", err)
-	}
-	const keywordArms = "\nkinds as (select * from ("
-	statement := string(golden)
-	if strings.Count(statement, keywordArms) != 1 {
-		t.Fatalf("main's meaning statement %s opens its kinds %d times, want once: its shape moved, and the meaning-only rendering with it", form, strings.Count(statement, keywordArms))
-	}
-	arms := statement[:strings.Index(statement, keywordArms)+1]
+	form := meaningForms[scoped]
+	arms, kinds := mainMeaningArms(t, form)
 	if set.Store == vectorsets.SetRowsStore {
 		for _, change := range [][2]string{
 			{"from embeddings e", "from embedding_set_rows e"},
@@ -142,7 +189,7 @@ func meaningOnlyStatement(t testing.TB, set vectorsets.Set, scoped bool) string 
 			arms = strings.ReplaceAll(arms, change[0], change[1])
 		}
 	}
-	return arms + meaningOnlyTail
+	return arms + meaningOnlyTail(kinds)
 }
 
 // meaningOnlyStatements is set's meaning-only rendering in both its forms, by whether the query

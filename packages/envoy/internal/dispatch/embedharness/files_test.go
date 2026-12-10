@@ -172,9 +172,12 @@ func TestHarnessReadsAndWritesScoreSetsFiles(t *testing.T) {
 		t.Errorf("the keyword-only answer of P001 reads as %+v, %t; want an answered query with no result", empty, held)
 	}
 
-	// The harness's own answer of the tuning half: A003's keyword-only answer fused at 0.25 with
+	// The writers on an answer of the tuning half: A003's keyword-only answer fused at 0.25 with
 	// a meaning list that holds its keyword hit, a document, a comment under no issue and a row
-	// below the floor; P001 has no keyword hit and no meaning row.
+	// below the floor; P001 has no keyword hit and no meaning row. Fuse fuses whatever list it is
+	// given. The harness's own list of the present holds no document or comment while main's
+	// meaning statement has no arm for them (meaningListKinds), but these rows are the fused
+	// answer's arithmetic and the shape of the run written, which hold for a row of any kind.
 	meaning := map[string][]Row{"A003": {
 		{Item: Item{Kind: KindDocument, ID: fixtureDocument}, Similarity: 0.41, Owner: "ACME", BlockID: "b-parcel"},
 		{Item: Item{Kind: KindComment, ID: fixtureComment}, Similarity: 0.62, Owner: "ACME-1", BlockID: "b1"},
