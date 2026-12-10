@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
@@ -196,7 +197,7 @@ func (s *server) goingNamedHit(ctx context.Context, origin searchorigin.Origin, 
 
 // goingNamesHit is whether words are result's own name, whatever the case: its issue's key or
 // title, or its document's name, as the bar reads its hits.
-func goingNamesHit(result model.SearchResult, words string) bool {
+func goingNamesHit(result displaymodel.SearchResult, words string) bool {
 	owner := result.Owner
 	if owner.Kind == "issue" {
 		return strings.EqualFold(owner.Key, words) || strings.EqualFold(owner.Title, words)

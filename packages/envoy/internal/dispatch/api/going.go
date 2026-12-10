@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -82,13 +83,13 @@ var errGoingRunGone = fmt.Errorf("the record holds no such run: %w", pgx.ErrNoRo
 // beside them for a caller that sent `Dispatch-Trees: 1` (goingRequest.shape); no read of the
 // record fills it.
 type goingRequest struct {
-	ID        string            `json:"id"`
-	Author    model.Actor       `json:"author"`
-	Project   string            `json:"project"`
-	Words     string            `json:"words"`
-	WordsTree model.DisplayTree `json:"words_tree,omitempty"`
-	CreatedAt time.Time         `json:"created_at"`
-	EndsAt    time.Time         `json:"ends_at"`
+	ID        string                   `json:"id"`
+	Author    model.Actor              `json:"author"`
+	Project   string                   `json:"project"`
+	Words     string                   `json:"words"`
+	WordsTree displaymodel.DisplayTree `json:"words_tree,omitempty"`
+	CreatedAt time.Time                `json:"created_at"`
+	EndsAt    time.Time                `json:"ends_at"`
 }
 
 // texts walks the question's words beside their tree field (textVisit): the one list the POST's

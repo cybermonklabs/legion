@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -87,7 +88,7 @@ func TestASearchHitsSnippetTreeSaysWhereTheWindowCutItsText(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			target := "/api/v1/search?q=" + url.QueryEscape(test.query)
 			for _, trees := range []bool{false, true} {
-				var body model.SearchResponse
+				var body displaymodel.SearchResponse
 				if err := json.Unmarshal(treesRequest(t, handler, target, trees).Body.Bytes(), &body); err != nil {
 					t.Fatalf("decode the search answer: %v", err)
 				}

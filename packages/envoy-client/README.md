@@ -143,9 +143,7 @@ listener's relay of its durable consumer (the "Session consumers" item of "Runti
 `packages/envoy/docs/architecture.md`). A
 host makes one per session, subscribes its `subject` (`notifications.envoy.deliver.<session id>`)
 before it registers, passes `registration()` as the registration's `delivery` field, and gives the
-registration's answer to `answered`, which says whether that answer is the first of the current
-epoch. It hands `receive` each relay message. A message carrying the `Envoy-Task-Claim` header
-goes to the host's `onTaskValue` at once, unanswered, and moves no resume point. The delivery
+registration's answer to `answered`. It hands `receive` each relay message. The delivery
 decodes the frame's `Envoy-*` headers (`decodeRelayFrame`), answers `received` on the frame's
 reply subject before any host work, and hands the host the frames one at a time in stream order
 (`ConsumerDeliveryHost.deliver`): the next waits until `deliver` returns or the host calls
@@ -506,11 +504,8 @@ host's, shared with its registrations, so only a registration the listener accep
 one follows every open. A repeated
 failure is logged once until its words change. Each reopen takes every live subscription again and
 reports `reconnect`, so the host registers a new epoch and the listener redelivers what it never
-acknowledged. A session on the socket is relayed no task frame (`TaskHeader`,
-`@legion/envoy-client/relay-frame`): only an edge listener serves the socket, and an edge listener
-runs no task relay. Each reopen still begins a new epoch, and `answered` reports the first answer
-of each. `follow()` opens the socket again for the session the name reads now, which a host runs
-when it moves to another session.
+acknowledged. `follow()` opens the socket again for the session the name reads now, which a host
+runs when it moves to another session.
 
 ## HTTP transport
 
@@ -565,8 +560,9 @@ once, and the caller decides whether to wait `retryAfterSeconds` and send the me
 `isBusUnanswered` tells the listener's bus-outage answer apart: an `EnvoyApiError` with status
 503 whose `error` begins with `BUS_UNANSWERED_PREFIX` (`@legion/contracts`), `envoy: the message
 bus did not answer`. Part of the request can have landed before it: an unsubscribe gets it after
-the record was written, when only the update of the consumer's filter met a NATS reconnect. A
-`subscribe` or an `unsubscribe` an attempt of which got that answer fails with it, also where its
+the record was written, when only the update of the consumer's filter met a NATS reconnect or
+lost its request with its NATS connection.
+A `subscribe` or an `unsubscribe` an attempt of which got that answer fails with it, also where its
 retry got no answer or a 5xx that names no reason: a registration is told as one that is not
 recorded for certain, and a removal is warned as one that may already have landed. A refusal on
 the retry is still the refusal: a 4xx, and a 5xx that names a reason, such as a registration's
@@ -984,7 +980,7 @@ answers a repeat from that run without running it again
 A `GET`, `PUT`, `DELETE` or the read-only `deliveryRank` POST carries none, the `DELETE` of
 `deleteComment` and `deleteMessage` included, and is sent
 again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
-runs, and a `GET` also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, each time once the
+runs, and a `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the
 answer's `Retry-After` passes, three sends at most.
 No Dispatch request follows a redirect
 (`redirect: "manual"`): Dispatch's API
@@ -1992,7 +1988,7 @@ would send percent-encoded, and one with a `.` or `..` segment, plain or percent
 URL parser would resolve any of those out of `/api/v1`; each refusal names the path, so the
 credential goes to no other server and no other route. It sends the request again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
-GET also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, each time once the answer's
+GET also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the answer's
 `Retry-After` passes (1 s where it names none), at most three sends and no wait past the
 command's deadline; and once more after Dispatch answers that the token it presented is not live
 (Dispatch authenticated nothing, so nothing ran). It follows no redirect and sends no
@@ -2016,7 +2012,9 @@ something in Dispatch's place echoed the request, so the command exits 1 with
 whether it took effect before sending it again, and naming nothing of the body. Any other answer
 exits 1 with its code: a refusal is Dispatch's error with its code and, where Dispatch gives one,
 its hint
-(`NOT_FOUND: no route for GET /api/v1/x; GET /api/v1 lists every route`), and an answer that is
+(`NOT_FOUND: no route for GET /api/v1/x; GET /api/v1 lists every route`), but a GET refused with
+`503 SEARCH_BUSY` or `503 SEARCH_TIMEOUT` prints, in place of Dispatch's error, the advice
+`dispatch search` prints: do not run or reword the search now, and continue without it. An answer that is
 neither a 2xx nor Dispatch's JSON, such as a proxy's page or a redirect, is named by its status. A
 usage error, such as a path outside `/api/v1` or a body with no method, exits 2. Under Claude
 Code, a JSON answer longer than the output limit is written to a file the output names; a body
@@ -2297,6 +2295,7 @@ Child environments carry fixture credentials and no inherited Dispatch, Envoy or
 `body_base64` preserves the whole body, including binary bytes.
 The headers include `Dispatch-As-Of` and `Dispatch-As-Of-Absent` exactly as returned.
 `reads` indexes the named before-conversion, present and historical route answers.
+The issue route is read both as it is and with `referenced_by_count=none`, the form `DispatchClient.getIssue` sends.
 `runs` holds the base build's actual `dispatch.js` invocations, exit statuses, signal, both streams as base64 and HTTP exchanges.
 Its `picture_lines` are extracted from actual CLI stdout.
 The picture calls come from versioned artifact addresses in an ask's question, not from `readPictures`.

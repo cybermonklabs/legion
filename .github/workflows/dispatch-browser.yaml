@@ -134,7 +134,7 @@ jobs:
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-    timeout-minutes: 56 # 2040 + 5 × 120 + 486 + 4 + 59 + 180 = 3369 s; ceiling 3360 s.
+    timeout-minutes: 56 # 2040 + 5 × 120 + 486 + 4 + 59 + 180 + 2 = 3371 s; ceiling 3360 s.
     env:
       BAZEL_UNIT: dispatch-browser/shard[6]
       BAZEL_TARGETS: >-
@@ -197,7 +197,11 @@ jobs:
       - name: Make the downloaded binaries executable
         run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
+      # visual-guard.e2e.ts reads the OpenAPI document assembled from the committed entries.
+      # The job's sum counts it at its measured maximum, 2 s.
+      - name: Generate Dispatch API types
+        run: bun packages/contracts/scripts/gen-api.ts
       # why: .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
@@ -431,7 +435,7 @@ jobs:
       - name: Make the downloaded binaries executable
         run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       # why: .github/ci-notes/dispatch-browser.md#alone-contracts
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
@@ -557,7 +561,7 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       # why: .github/ci-notes/dispatch-browser.md#previous-release
       - name: Resolve the previous build's commit
         id: previous
@@ -723,7 +727,7 @@ jobs:
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - name: Build contracts for dispatch e2e
         # why: .github/ci-notes/dispatch-browser.md#embedder-contracts
         run: bun run build:dispatch
@@ -859,7 +863,7 @@ jobs:
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - name: Build contracts for dispatch e2e
         # why: .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
         run: bun run build:dispatch
@@ -928,7 +932,7 @@ jobs:
     needs: dashboard
     if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['visual'] != null)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15 # 240 + 120 + 120 + 297 + 120 + 2 + 45 = 944 s; ceiling 900 s.
+    timeout-minutes: 15 # 240 + 120 + 120 + 297 + 120 + 2 + 45 + 2 = 946 s; ceiling 900 s.
     env:
       BAZEL_UNIT: dispatch-browser/visual
       BAZEL_TARGETS: //packages/dispatch:e2e_visual
@@ -954,7 +958,11 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
+      # visual.e2e.ts imports visual-guard.ts, which reads the assembled OpenAPI document.
+      # The job's sum counts it at its measured maximum, 2 s.
+      - name: Generate Dispatch API types
+        run: bun packages/contracts/scripts/gen-api.ts
       - name: Build contracts for dispatch e2e
         # why: .github/ci-notes/dispatch-browser.md#visual-contracts
         run: bun run build:dispatch
@@ -1056,7 +1064,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      # Two attempts of 90 s, each with a 5 s kill grace, end within 190 s, inside the job's
+      # 300 s limit.
+      - name: Run bun install --frozen-lockfile
+        run: .github/scripts/install-frozen-bun.sh 90
       # why: .github/ci-notes/dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in
       - name: Download every leg's blob report
         id: download-blobs
@@ -1137,7 +1148,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - name: Download every leg's blob report
         id: download-blobs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

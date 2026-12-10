@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -89,7 +90,7 @@ select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.
 // searchMeaningScan says what each setting is for, and this statement needs
 // hnsw.iterative_scan most of all, because its filters are narrow.
 //
-// Each row becomes one model.SearchResult of kind "ask". Owner.Project carries the project of the
+// Each row becomes one displaymodel.SearchResult of kind "ask". Owner.Project carries the project of the
 // row for every row, an issue's as well as a project document's, so that a reader of the item
 // knows which project answered the question, as the shared scan (scanSearchRows) fills it for
 // the items of the asking project.
@@ -101,7 +102,7 @@ select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.
 // answer's text_tree out, as a nil reader does on every other route.
 func (s *server) relatedOtherProjects(
 	ctx context.Context, vector []float32, project, identity string,
-) ([]model.SearchResult, error) {
+) ([]displaymodel.SearchResult, error) {
 	// The cross-project read takes its own related slot within ctx, which ends at the grace.
 	slot := relatedMeaningSlot{slots: s.meaningSearchSlots()}
 	defer slot.release()
@@ -126,7 +127,7 @@ func (s *server) relatedOtherProjects(
 		return nil, fmt.Errorf("search the answered questions of other projects: %w", err)
 	}
 	defer rows.Close()
-	results := []model.SearchResult{}
+	results := []displaymodel.SearchResult{}
 	for rows.Next() {
 		var issueKey, issueTitle, issueStatus, ownerArtifactID, ownerSlug, ownerName *string
 		var slug, name, blockID *string
@@ -139,7 +140,7 @@ func (s *server) relatedOtherProjects(
 		); err != nil {
 			return nil, fmt.Errorf("scan an answered question of another project: %w", err)
 		}
-		result := model.SearchResult{Kind: "ask", ID: id, Rank: rank}
+		result := displaymodel.SearchResult{Kind: "ask", ID: id, Rank: rank}
 		if issueKey != nil {
 			result.Owner = model.SearchOwner{
 				Kind:    "issue",

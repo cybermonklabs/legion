@@ -1064,23 +1064,55 @@ html:has([data-issue-page])
   background-color: var(--color-editor-table-head-bg);
 }
 
-/* The paragraph sets the column's minimum width, up to the editor's 24em reference cap.
-   Break long words inside that box, not while the browser is choosing column widths. */
+/* A column is never narrower than the widest one-line width of its cells, up to 24em, and is as
+   wide as that one line where the frame has room: automatic table layout gives a table's room
+   above its columns' narrowest widths to each column by how far its one-line width is above its
+   narrowest, so a column whose words fit on one line keeps that width, and only a column whose
+   words wrap grows past 24em. CSS has no width that is "the one-line width, up to 24em" and
+   leaves the column free to grow past it, so each cell's one-line width is read off the page
+   (`@legion/proof-editor`'s `cell-line-widths.ts`): on a body's cell as `--proof-cell-line`,
+   which its paragraph inherits, and in the editor as the `width` attribute of the `<svg>` in the
+   hidden box at the end of each cell, since nothing in the editor's DOM carries a style
+   attribute. A long word breaks inside its column rather than widen it. */
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > p {
   margin: 0;
-  width: max-content;
-  min-width: 1em;
-  max-width: 24em;
+  min-width: max(1em, min(var(--proof-cell-line, 0px), 24em));
   overflow-wrap: anywhere;
 }
 
-/* A short paragraph still follows the column's alignment when another cell makes it wider. */
-:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td)[data-proof-text-align="center"] > p {
-  margin-inline: auto;
+/* The hidden box at the end of a cell that a cell's copies are read in: no height, out of sight
+   and out of reach of a press or a selection, and the containing block of each copy, so no copy
+   widens a scroll box while it is read. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > .proof-cell-line {
+  display: block;
+  position: relative;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
 }
 
-:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td)[data-proof-text-align="right"] > p {
-  margin-left: auto;
+/* The editor's one-line width: its box is as wide as this `<svg>` while the table is sized, up to
+   24em. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > .proof-cell-line > svg {
+  display: block;
+  height: 0;
+  max-width: 24em;
+}
+
+/* A copy of a cell's block while it is read: its words on one line, whatever the cell's width. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  :is(th, td)
+  > .proof-cell-line
+  > .proof-cell-line-copy {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  min-width: 0;
+  max-width: none;
+  margin: 0;
 }
 
 /* The library mounts the editor with Tailwind Typography's `prose`, whose 65ch cap left the

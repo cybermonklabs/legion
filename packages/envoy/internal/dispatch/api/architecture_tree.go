@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -139,7 +140,7 @@ func architectureTree(ctx context.Context, q queryer, project string) (model.Arc
 // renderer, from this tree.
 type architectureTreeNoneRead struct {
 	model.ArchitectureTreeNone
-	ReasonTree model.DisplayTree `json:"reason_tree,omitempty"`
+	ReasonTree displaymodel.DisplayTree `json:"reason_tree,omitempty"`
 }
 
 // loadTreeComponents reads the project's current model — every source's components — in id

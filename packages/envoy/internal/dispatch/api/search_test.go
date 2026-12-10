@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -85,16 +86,16 @@ func seedSearchCorpus(t *testing.T, handler http.Handler) searchCorpus {
 }
 
 // searchResponseOn is searchRequestOn's answer, which must be 200.
-func searchResponseOn(t *testing.T, handler http.Handler, path, query string) model.SearchResponse {
+func searchResponseOn(t *testing.T, handler http.Handler, path, query string) displaymodel.SearchResponse {
 	t.Helper()
 	response := searchRequestOn(t, handler, path, query)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s?%s: status=%d body=%s", path, query, response.Code, response.Body.String())
 	}
-	return decodeBody[model.SearchResponse](t, response)
+	return decodeBody[displaymodel.SearchResponse](t, response)
 }
 
-func searchResponse(t *testing.T, handler http.Handler, query string) model.SearchResponse {
+func searchResponse(t *testing.T, handler http.Handler, query string) displaymodel.SearchResponse {
 	t.Helper()
 	return searchResponseOn(t, handler, "/api/v1/search", query)
 }
@@ -363,7 +364,7 @@ func TestSearchFindsAnIssueByItsSpecBelowATitleHit(t *testing.T) {
 }
 
 // searchIssueKeys is the keys of a response's issue results, in the order the page lists them.
-func searchIssueKeys(body model.SearchResponse) []string {
+func searchIssueKeys(body displaymodel.SearchResponse) []string {
 	var keys []string
 	for _, result := range body.Results {
 		if result.Kind == "issue" {
@@ -374,7 +375,7 @@ func searchIssueKeys(body model.SearchResponse) []string {
 }
 
 // searchResultOf is the response's result of one kind and id, or nil when the page holds none.
-func searchResultOf(body model.SearchResponse, kind, id string) *model.SearchResult {
+func searchResultOf(body displaymodel.SearchResponse, kind, id string) *displaymodel.SearchResult {
 	for index := range body.Results {
 		if body.Results[index].Kind == kind && body.Results[index].ID == id {
 			return &body.Results[index]
@@ -539,7 +540,7 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 		t.Fatalf("graph_nodes holds a message node for %d of the %d seeded messages, want one for each", noded, len(seeded))
 	}
 
-	page := func(offset int) model.SearchResponse {
+	page := func(offset int) displaymodel.SearchResponse {
 		t.Helper()
 		body := searchResponse(t, handler, fmt.Sprintf("q=sextant&limit=50&offset=%d", offset))
 		if body.Total != contracts.SearchKindDepth+1 || body.Reachable != contracts.SearchKindDepth ||
@@ -550,7 +551,7 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 		}
 		return body
 	}
-	ids := func(results []model.SearchResult) []string {
+	ids := func(results []displaymodel.SearchResult) []string {
 		out := make([]string, 0, len(results))
 		for _, result := range results {
 			out = append(out, result.ID)
@@ -716,7 +717,7 @@ func TestSearchFindsStandaloneProjectDocumentsAndTheirDiscussions(t *testing.T) 
 	for _, test := range cases {
 		t.Run(test.query, func(t *testing.T) {
 			results := searchResponse(t, handler, "q="+test.query)
-			var result *model.SearchResult
+			var result *displaymodel.SearchResult
 			for index := range results.Results {
 				candidate := &results.Results[index]
 				if candidate.Kind == test.kind && candidate.ID == test.id {
@@ -925,7 +926,7 @@ func TestSearchRefusesAProjectThatIsNotAKey(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("project %q: status=%d body=%s", project, response.Code, response.Body.String())
 		}
-		if hits := decodeBody[model.SearchResponse](t, response).Results; len(hits) == 0 {
+		if hits := decodeBody[displaymodel.SearchResponse](t, response).Results; len(hits) == 0 {
 			t.Fatalf("project %q: no hits, want the SRCH issue", project)
 		}
 	}
