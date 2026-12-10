@@ -112,6 +112,9 @@ type classifier struct {
 	// created names each table that a CREATE TABLE of the migration, written without IF NOT
 	// EXISTS, has created so far, as the statement writes it (catalogOnlyIndex).
 	created []rangeVar
+	// file is the file name of the migration being judged (Migration.Name), against which the
+	// first pass reads its marker statement (migrationFileMarker); "" where a test gives none.
+	file string
 }
 
 // always admits every statement of a node as kind.

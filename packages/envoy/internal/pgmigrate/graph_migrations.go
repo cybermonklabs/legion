@@ -1,0 +1,697 @@
+package pgmigrate
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/reflect/protoreflect"
+)
+
+// GraphMigrationRefusals reads one migration for Dispatch's source census. foundation is the
+// version that creates the protocol; legacy is true only for an exact, pinned historical file
+// (the caller owns that inventory). A legacy file is never rewritten or given a transaction
+// association. Every other graph writer must follow the direct-literal open/append/seal/close
+// protocol after foundation. Later migrations also cannot hide a writer in executable code,
+// modify the marker helper or its schema, or read/write the migration file setting elsewhere.
+// The foundation's own files are checked separately by the catalog and migration-lock tests.
+func GraphMigrationRefusals(m Migration, foundation int, legacy bool) []string {
+	statements, parsed := parseStatements(m.SQL)
+	if !parsed {
+		return []string{"migration does not parse; its graph writers cannot be read"}
+	}
+	graph := false
+	for _, s := range statements {
+		if s.node != "CreateFunctionStmt" {
+			graph = graph || graphStatement(s.tree)
+		}
+	}
+	if m.Version < foundation {
+		if graph && !legacy {
+			return []string{"unlisted graph-writing migration predates the graph transaction protocol"}
+		}
+		return nil
+	}
+	var refusals []string
+	refuse := func(format string, args ...any) { refusals = append(refusals, fmt.Sprintf(format, args...)) }
+	for i, s := range statements {
+		marker := i == 0 && migrationFileMarker(s, m.Name)
+		for _, why := range graphStatementSafety(s, marker, false) {
+			refuse("statement %d: %s", i+1, why)
+		}
+	}
+	// A definition is judged by its body and an execution by its call: a DO branch or statement
+	// that calls a function this migration defines with a hidden graph writer is refused for that
+	// call too, though the empty database of a test would never take the branch.
+	hidden := hiddenGraphWriters(statements)
+	for i, s := range statements {
+		if name := callOfHiddenWriter(s, hidden); name != "" {
+			refuse("statement %d calls %s, whose body hides a graph/protocol writer", i+1, name)
+		}
+	}
+	if !graph {
+		if len(statements) > 0 && migrationFileMarker(statements[0], m.Name) {
+			refuse("a migration file marker is reserved to a graph-writing migration")
+		}
+		return refusals
+	}
+	if m.Version <= foundation {
+		refuse("graph-writing migration must have a version above the protocol foundation")
+	}
+	if m.NonTransactional || nonTransactionalHeader(m.SQL) {
+		refuse("graph-writing migration cannot be non-transactional")
+	}
+	if len(statements) == 0 || !migrationFileMarker(statements[0], m.Name) {
+		refuse("first statement must set the migration file marker to its own file with true")
+	}
+	if len(statements) < 4 {
+		refuse("graph-writing migration requires marker, open, seal and final close firing")
+		return refusals
+	}
+	last := len(statements) - 1
+	seal, sealed := protocolCallOf(statements[last-1])
+	if !sealed || seal.function != graphTxSeal || len(seal.args) != 0 {
+		refuse("second-last statement must be graph_tx_seal()")
+	}
+	if !closeFiring(statements[last]) {
+		refuse("last statement must be set constraints graph_transactions_close immediate")
+	}
+	declared := map[string]bool{}
+	documents := map[string]string{}
+	opened, tuples := false, 0
+	for i, s := range statements {
+		call, direct := protocolCallOf(s)
+		if direct {
+			a, why := call.read()
+			if why != "" {
+				refuse("statement %d: %s %s", i+1, call.function, why)
+				continue
+			}
+			switch call.function {
+			case graphTxOpen:
+				if opened || i != 1 {
+					refuse("graph_tx_open must follow the first-statement marker exactly once")
+				}
+				opened = true
+				if a.writer["kind"] != "migration" || a.writer["service"] != "migration:"+m.Name {
+					refuse("migration writer must have kind migration and service migration:%s", m.Name)
+				}
+				for j, d := range a.documents {
+					mode := a.modes[j]
+					if d == "" || (mode != "shared" && mode != "exclusive") {
+						refuse("invalid document or gate mode at argument row %d", j+1)
+					}
+					if documents[d] != "exclusive" {
+						documents[d] = mode
+					}
+				}
+				for j, id := range a.nodeIDs {
+					kind := a.nodeKinds[j]
+					if d, has := graphDocument(kind, id); has && documents[d] == "" {
+						refuse("declared %s/%s lacks its derived document %s", kind, id, d)
+					}
+					declared[kind+"/"+id] = true
+				}
+			case graphTxLockNodes:
+				if !opened {
+					refuse("graph_tx_lock_nodes precedes the open")
+				}
+				for j, id := range a.nodeIDs {
+					kind := a.nodeKinds[j]
+					d, has := graphDocument(kind, id)
+					if !has || documents[d] != "exclusive" {
+						refuse("lazy node %s/%s is not in a held exclusive document", kind, id)
+					}
+					declared[kind+"/"+id] = true
+				}
+			case graphTxAppendTuples:
+				if !opened {
+					refuse("graph_tx_append_tuples precedes the open")
+				}
+				tuples += len(a.fromIDs)
+				for j, id := range a.fromIDs {
+					if !declared[a.fromKinds[j]+"/"+id] {
+						refuse("tuple from-end %s/%s was neither declared nor locked", a.fromKinds[j], id)
+					}
+					if a.kinds[j] == "copied_from" && a.toKinds[j] == "ask" {
+						refuse("a migration cannot append a copied_from tuple to an ask")
+					}
+				}
+			case graphTxSeal:
+				if i != last-1 {
+					refuse("graph_tx_seal is reserved to the second-last statement")
+				}
+			}
+			continue
+		}
+		if closeFiring(s) {
+			if i != last {
+				refuse("graph close firing is reserved to the last statement")
+			}
+			continue
+		}
+		if !graphStatement(s.tree) {
+			continue
+		}
+		if !opened {
+			refuse("graph write precedes graph_tx_open")
+		}
+		keys, why := graphNodeWriteKeys(s)
+		if why != "" {
+			refuse("statement %d: %s", i+1, why)
+			continue
+		}
+		for _, key := range keys {
+			if !declared[key] {
+				refuse("graph_nodes write of %s was neither declared nor locked", key)
+			}
+		}
+	}
+	if !opened {
+		refuse("graph-writing migration has no direct graph_tx_open")
+	}
+	if tuples > BoundedWriteRows {
+		refuse("migration appends %d tuples, above %d", tuples, BoundedWriteRows)
+	}
+	return refusals
+}
+
+// graphDocument derives document identity from a full node address, before the first '#'.
+func graphDocument(kind, id string) (string, bool) {
+	switch kind {
+	case "artifact":
+		return id, true
+	case "block":
+		document, _, _ := strings.Cut(id, "#")
+		return document, true
+	}
+	return "", false
+}
+
+// hiddenGraphWriters names each function or procedure statements define, other than an admitted
+// protocol replacement, whose executable body writes a graph or protocol table or calls the
+// protocol (graphStatement).
+func hiddenGraphWriters(statements []statement) map[string]bool {
+	hidden := map[string]bool{}
+	for _, s := range statements {
+		if s.node != "CreateFunctionStmt" {
+			continue
+		}
+		function := s.tree.GetCreateFunctionStmt()
+		parts := names(function.GetFuncname())
+		if len(parts) == 0 || protocolReplacement(function, parts[len(parts)-1]) {
+			continue
+		}
+		bodies, _ := executableBodies(s)
+		for _, body := range bodies {
+			if graphStatement(body.tree) {
+				hidden[parts[len(parts)-1]] = true
+			}
+		}
+	}
+	return hidden
+}
+
+// callOfHiddenWriter names the first function of hidden that s calls, in its own parse tree or,
+// for a DO block or a function definition, in its executable body; "" where it calls none.
+func callOfHiddenWriter(s statement, hidden map[string]bool) string {
+	if len(hidden) == 0 {
+		return ""
+	}
+	trees := []*pg_query.Node{s.tree}
+	if s.node == "DoStmt" || s.node == "CreateFunctionStmt" {
+		trees = nil
+		bodies, _ := executableBodies(s)
+		for _, body := range bodies {
+			trees = append(trees, body.tree)
+		}
+	}
+	called := ""
+	for _, tree := range trees {
+		_, msg, ok := nodeOf(tree)
+		if !ok {
+			continue
+		}
+		walk(msg, func(m protoreflect.Message) {
+			if call, ok := m.Interface().(*pg_query.FuncCall); ok && called == "" {
+				if parts := names(call.GetFuncname()); len(parts) > 0 && hidden[parts[len(parts)-1]] {
+					called = parts[len(parts)-1]
+				}
+			}
+		})
+	}
+	return called
+}
+
+// graphStatement finds graph/protocol writes or calls anywhere in a statement's parsed tree.
+// Function bodies encoded as strings are read separately by graphStatementSafety.
+func graphStatement(node *pg_query.Node) bool {
+	_, msg, ok := nodeOf(node)
+	if !ok {
+		return false
+	}
+	found := false
+	walk(msg, func(m protoreflect.Message) {
+		switch n := m.Interface().(type) {
+		case *pg_query.FuncCall:
+			parts := names(n.GetFuncname())
+			if len(parts) > 0 && slices.Contains([]string{graphTxOpen, graphTxLockNodes, graphTxAppendTuples, graphTxSeal}, parts[len(parts)-1]) {
+				found = true
+			}
+		case *pg_query.InsertStmt:
+			found = found || graphTable(n.GetRelation().GetRelname())
+		case *pg_query.UpdateStmt:
+			found = found || graphTable(n.GetRelation().GetRelname())
+		case *pg_query.DeleteStmt:
+			found = found || graphTable(n.GetRelation().GetRelname())
+		case *pg_query.MergeStmt:
+			found = found || graphTable(n.GetRelation().GetRelname())
+		case *pg_query.CopyStmt:
+			found = found || (n.GetIsFrom() && graphTable(n.GetRelation().GetRelname()))
+		case *pg_query.TruncateStmt:
+			for _, relation := range n.GetRelations() {
+				found = found || graphTable(relation.GetRangeVar().GetRelname())
+			}
+		}
+	})
+	return found
+}
+
+func graphTable(name string) bool {
+	return slices.Contains([]string{"graph_nodes", "graph_tuples", "graph_transactions", "graph_commit_positions", "graph_tuple_transactions", "graph_document_gates", "graph_node_heads", "graph_relation_heads", "graph_value_heads", "graph_head_state", "graph_horizon", "graph_legacy_arrivals", "graph_read_epochs", "graph_transaction_events"}, name)
+}
+
+// graphStatementSafety compares decoded names in statements and executable bodies. Strings in a
+// function definition are not executable SQL until the language-specific reader parses them.
+func graphStatementSafety(s statement, marker, protocolBody bool) []string {
+	var refusals []string
+	refuse := func(why string) { refusals = append(refusals, why) }
+	_, msg, ok := nodeOf(s.tree)
+	if !ok {
+		return []string{"unreadable statement"}
+	}
+	allowedHelper := map[*pg_query.String]bool{}
+	walk(msg, func(m protoreflect.Message) {
+		if call, ok := m.Interface().(*pg_query.FuncCall); ok {
+			parts := names(call.GetFuncname())
+			if len(parts) > 0 && parts[len(parts)-1] == graphTxMigrationFile {
+				if protocolBody && (len(parts) != 2 || parts[0] != "public") {
+					refuse("protocol functions must call public.graph_tx_migration_file() by its qualified name")
+				}
+				for _, part := range call.GetFuncname() {
+					allowedHelper[part.GetString_()] = true
+				}
+			}
+		}
+	})
+	walk(msg, func(m protoreflect.Message) {
+		if len(m.GetUnknown()) > 0 {
+			refuse("parse tree has an unreadable field")
+		}
+		if _, isString := m.Interface().(*pg_query.String); !isString {
+			m.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+				if field.Kind() == protoreflect.StringKind && !field.IsList() {
+					if value.String() == graphTxMigrationFile {
+						refuse("graph_tx_migration_file may be named only as a function call")
+					}
+					if !marker && strings.EqualFold(value.String(), migrationFileSetting) {
+						refuse("migration file setting is read or written outside its first-statement marker")
+					}
+				}
+				return true
+			})
+		}
+		switch n := m.Interface().(type) {
+		case *pg_query.String:
+			if n.GetSval() == graphTxMigrationFile && !allowedHelper[n] {
+				refuse("graph_tx_migration_file may be named only as a function call")
+			}
+			if !marker && strings.EqualFold(n.GetSval(), migrationFileSetting) {
+				refuse("migration file setting is read or written outside its first-statement marker")
+			}
+		case *pg_query.VariableSetStmt:
+			if strings.EqualFold(n.GetName(), migrationFileSetting) || n.GetKind() == pg_query.VariableSetKind_VAR_RESET_ALL {
+				refuse("SET or RESET may not change the migration file setting")
+			}
+		case *pg_query.VariableShowStmt:
+			if strings.EqualFold(n.GetName(), migrationFileSetting) || strings.EqualFold(n.GetName(), "all") {
+				refuse("SHOW may not read the migration file setting")
+			}
+		case *pg_query.FuncCall:
+			parts := names(n.GetFuncname())
+			if len(parts) == 0 {
+				return
+			}
+			function := strings.ToLower(parts[len(parts)-1])
+			if function == "set_config" || function == "current_setting" {
+				if len(n.GetArgs()) == 0 {
+					refuse(function + " has no literal setting name")
+					return
+				}
+				setting, literal := bareString(n.GetArgs()[0])
+				if !literal {
+					refuse(function + " computes a setting name")
+				} else if strings.EqualFold(setting, migrationFileSetting) && !marker {
+					refuse(function + " names the migration file setting outside its marker")
+				}
+			}
+		case *pg_query.DropStmt:
+			if n.GetRemoveType() == pg_query.ObjectType_OBJECT_SCHEMA {
+				refuse("DROP SCHEMA can remove the migration file helper")
+			}
+		case *pg_query.DropOwnedStmt:
+			refuse("DROP OWNED can remove the migration file helper")
+		case *pg_query.ReassignOwnedStmt:
+			refuse("REASSIGN OWNED can change the migration file helper")
+		case *pg_query.GrantStmt:
+			if !n.GetIsGrant() && n.GetTargtype() == pg_query.GrantTargetType_ACL_TARGET_ALL_IN_SCHEMA && slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE}, n.GetObjtype()) {
+				refuse("schema-wide REVOKE on functions can remove access to the migration file helper")
+			}
+			if n.GetObjtype() == pg_query.ObjectType_OBJECT_SCHEMA && treeHasString(m, "public") {
+				refuse("GRANT or REVOKE on schema public can change access to the migration file helper")
+			}
+		case *pg_query.RenameStmt:
+			if n.GetRenameType() == pg_query.ObjectType_OBJECT_SCHEMA && treeHasString(m, "public") {
+				refuse("ALTER SCHEMA public can move the migration file helper")
+			}
+		case *pg_query.AlterOwnerStmt:
+			if n.GetObjectType() == pg_query.ObjectType_OBJECT_SCHEMA && treeHasString(m, "public") {
+				refuse("ALTER SCHEMA public can change access to the migration file helper")
+			}
+		}
+	})
+	if s.node == "CreateFunctionStmt" {
+		function := s.tree.GetCreateFunctionStmt()
+		parts := names(function.GetFuncname())
+		name := ""
+		if len(parts) > 0 {
+			name = parts[len(parts)-1]
+		}
+		allowed := protocolReplacement(function, name)
+		bodies, why := executableBodies(s)
+		if why != "" {
+			refuse(why)
+		}
+		for _, body := range bodies {
+			refusals = append(refusals, graphStatementSafety(body, false, allowed)...)
+			if !allowed && graphStatement(body.tree) {
+				refuse("function or procedure body hides a graph/protocol writer")
+			}
+		}
+		if strings.HasPrefix(name, "graph_tx_") && !allowed {
+			refuse("only the approved protocol functions may be replaced, with their final signatures")
+		}
+	}
+	if s.node == "DoStmt" {
+		bodies, why := executableBodies(s)
+		if why != "" {
+			refuse(why)
+		}
+		for _, body := range bodies {
+			refusals = append(refusals, graphStatementSafety(body, false, false)...)
+			if graphStatement(body.tree) {
+				refuse("DO body hides a graph/protocol writer")
+			}
+		}
+	}
+	return slices.Compact(refusals)
+}
+
+func treeHasString(msg protoreflect.Message, value string) bool {
+	found := false
+	walk(msg, func(m protoreflect.Message) {
+		m.Range(func(field protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+			if field.Kind() == protoreflect.StringKind && !field.IsList() && v.String() == value {
+				found = true
+			}
+			return true
+		})
+	})
+	return found
+}
+
+// protocolReplacement permits only the later active close and address-key changes. The helper,
+// append and seal are never replaceable; parameter names, types and return type stay fixed.
+func protocolReplacement(f *pg_query.CreateFunctionStmt, name string) bool {
+	if !f.GetReplace() || f.GetIsProcedure() {
+		return false
+	}
+	parts := names(f.GetFuncname())
+	if len(parts) > 2 || (len(parts) == 2 && parts[0] != "public") {
+		return false
+	}
+	var parameters []struct {
+		name, typ string
+		array     bool
+	}
+	var result string
+	switch name {
+	case graphTxOpen:
+		parameters = []struct {
+			name, typ string
+			array     bool
+		}{{"writer", "jsonb", false}, {"documents", "text", true}, {"modes", "text", true}, {"node_kinds", "text", true}, {"node_ids", "text", true}}
+		result = "uuid"
+	case graphTxLockNodes:
+		parameters = []struct {
+			name, typ string
+			array     bool
+		}{{"node_kinds", "text", true}, {"node_ids", "text", true}}
+		result = "void"
+	case graphTxClose:
+		result = "trigger"
+	default:
+		return false
+	}
+	if len(parameters) != len(f.GetParameters()) || !typeNamed(f.GetReturnType(), result, false) {
+		return false
+	}
+	for i, node := range f.GetParameters() {
+		p := node.GetFunctionParameter()
+		want := parameters[i]
+		if p.GetName() != want.name || p.GetDefexpr() != nil || !typeNamed(p.GetArgType(), want.typ, want.array) {
+			return false
+		}
+	}
+	return true
+}
+
+// executableBodies uses PostgreSQL's SQL and PL/pgSQL parsers. The latter returns each executable
+// SQL expression separately. Dynamic SQL must itself be one constant string; no unparsed body is
+// silently treated as safe. Definitions and executions remain separate.
+func executableBodies(s statement) ([]statement, string) {
+	var options []*pg_query.Node
+	if s.node == "CreateFunctionStmt" {
+		options = s.tree.GetCreateFunctionStmt().GetOptions()
+	} else {
+		options = s.tree.GetDoStmt().GetArgs()
+	}
+	language, body := "", ""
+	for _, option := range options {
+		e := option.GetDefElem()
+		switch e.GetDefname() {
+		case "language":
+			language = strings.ToLower(e.GetArg().GetString_().GetSval())
+		case "as":
+			if s.node == "DoStmt" {
+				body = e.GetArg().GetString_().GetSval()
+			} else {
+				items := e.GetArg().GetList().GetItems()
+				if len(items) != 1 {
+					return nil, "function body is not one readable SQL string"
+				}
+				body = items[0].GetString_().GetSval()
+			}
+		}
+	}
+	if language == "" && s.node == "DoStmt" {
+		language = "plpgsql"
+	}
+	if language == "" && s.node == "CreateFunctionStmt" && s.tree.GetCreateFunctionStmt().GetSqlBody() != nil {
+		node := s.tree.GetCreateFunctionStmt().GetSqlBody()
+		kind, _, ok := nodeOf(node)
+		if !ok {
+			return nil, "SQL-standard body is unreadable"
+		}
+		return []statement{{node: kind, tree: node}}, ""
+	}
+	switch language {
+	case "sql":
+		statements, ok := parseStatements(body)
+		if !ok {
+			return nil, "SQL function body does not parse"
+		}
+		return statements, ""
+	case "plpgsql":
+		input := s.text
+		if s.node == "DoStmt" {
+			input = "create function graph_census_body() returns void language plpgsql as '" + strings.ReplaceAll(body, "'", "''") + "'"
+		}
+		encoded, err := pgquery.ParsePlPgSqlToJSON(input)
+		if err != nil {
+			return nil, "PL/pgSQL body does not parse"
+		}
+		var parsed any
+		if err := json.Unmarshal([]byte(encoded), &parsed); err != nil {
+			return nil, "PL/pgSQL parser returned an unreadable body"
+		}
+		var statements []statement
+		var failure string
+		var visit func(any, bool)
+		visit = func(value any, dynamic bool) {
+			if failure != "" {
+				return
+			}
+			switch node := value.(type) {
+			case []any:
+				for _, child := range node {
+					visit(child, dynamic)
+				}
+			case map[string]any:
+				if expr, ok := node["PLpgSQL_expr"].(map[string]any); ok {
+					query, ok := expr["query"].(string)
+					if !ok {
+						failure = "PL/pgSQL expression has no readable SQL"
+						return
+					}
+					read, ok := parseStatements(query)
+					if !ok {
+						read, ok = parseStatements("select " + query)
+					}
+					if !ok {
+						if _, rhs, assigned := strings.Cut(query, ":="); assigned {
+							read, ok = parseStatements("select " + rhs)
+						}
+					}
+					if !ok {
+						failure = "PL/pgSQL SQL expression does not parse"
+						return
+					}
+					if dynamic {
+						if len(read) != 1 || read[0].node != "SelectStmt" || len(read[0].tree.GetSelectStmt().GetTargetList()) != 1 {
+							failure = "PL/pgSQL EXECUTE computes its SQL"
+							return
+						}
+						literal, ok := bareString(read[0].tree.GetSelectStmt().GetTargetList()[0].GetResTarget().GetVal())
+						if !ok {
+							failure = "PL/pgSQL EXECUTE computes its SQL"
+							return
+						}
+						read, ok = parseStatements(literal)
+						if !ok {
+							failure = "PL/pgSQL EXECUTE literal does not parse"
+							return
+						}
+					}
+					statements = append(statements, read...)
+					return
+				}
+				for key, child := range node {
+					isDynamic := dynamic || key == "PLpgSQL_stmt_dynexecute" || key == "PLpgSQL_stmt_dynfors"
+					visit(child, isDynamic)
+				}
+			}
+		}
+		visit(parsed, false)
+		return statements, failure
+	default:
+		return nil, "function or procedure language is neither sql nor plpgsql"
+	}
+}
+
+// graphNodeWriteKeys reads the existing bounded literal INSERT and primary-key UPDATE forms.
+// Every other graph/protocol write is refused, even when an empty database would execute none.
+func graphNodeWriteKeys(s statement) ([]string, string) {
+	var rows [][]*pg_query.Node
+	var columns []string
+	switch s.node {
+	case "InsertStmt":
+		insert := s.tree.GetInsertStmt()
+		if insert.GetRelation().GetRelname() != "graph_nodes" {
+			return nil, "graph_tuples and protocol tables may be written only through direct protocol calls"
+		}
+		if !insertFields.admits(insert.ProtoReflect()) || insert.GetWithClause() != nil || len(insert.GetReturningList()) != 0 || insert.GetOnConflictClause() != nil {
+			return nil, "graph_nodes insert is not a bounded literal write"
+		}
+		query := insert.GetSelectStmt().GetSelectStmt()
+		if !valuesQueryFields.admits(query.ProtoReflect()) || len(query.GetValuesLists()) == 0 {
+			return nil, "graph_nodes insert must use literal VALUES rows"
+		}
+		for _, c := range insert.GetCols() {
+			columns = append(columns, c.GetResTarget().GetName())
+		}
+		for _, list := range query.GetValuesLists() {
+			rows = append(rows, list.GetList().GetItems())
+		}
+	case "UpdateStmt":
+		update := s.tree.GetUpdateStmt()
+		if update.GetRelation().GetRelname() != "graph_nodes" {
+			return nil, "protocol tables may be written only through direct protocol calls"
+		}
+		if !updateFields.admits(update.ProtoReflect()) || update.GetWithClause() != nil || len(update.GetFromClause()) != 0 || len(update.GetReturningList()) != 0 {
+			return nil, "graph_nodes update is not a bounded primary-key update"
+		}
+		for _, node := range update.GetTargetList() {
+			target := node.GetResTarget()
+			if !setColumnFields.admits(target.ProtoReflect()) || slices.Contains([]string{"kind", "id"}, target.GetName()) || !graphLiteral(target.GetVal()) {
+				return nil, "graph_nodes update must set only non-key columns to literals"
+			}
+		}
+		qualifier := update.GetRelation().GetRelname()
+		if update.GetRelation().GetAlias() != nil {
+			qualifier = update.GetRelation().GetAlias().GetAliasname()
+		}
+		var ok bool
+		columns, rows, ok = keyRows(update.GetWhereClause(), qualifier)
+		if !ok || !sameColumns(columns, []string{"kind", "id"}) {
+			return nil, "graph_nodes update must name literal kind/id primary keys"
+		}
+	default:
+		return nil, "graph write is not a direct protocol call or bounded graph_nodes write"
+	}
+	if len(rows) == 0 || len(rows) > BoundedWriteRows {
+		return nil, "graph_nodes write is outside the bounded row limit"
+	}
+	kindColumn, idColumn := slices.Index(columns, "kind"), slices.Index(columns, "id")
+	if kindColumn < 0 || idColumn < 0 {
+		return nil, "graph_nodes write must name kind and id"
+	}
+	var keys []string
+	for _, row := range rows {
+		if len(row) != len(columns) {
+			return nil, "graph_nodes literal row has the wrong column count"
+		}
+		for _, value := range row {
+			if !graphLiteral(value) {
+				return nil, "graph_nodes write contains a nonliteral value"
+			}
+		}
+		kind, kindOK := bareString(row[kindColumn])
+		id, idOK := bareString(row[idColumn])
+		if !kindOK || !idOK {
+			return nil, "graph_nodes kind and id must be string constants"
+		}
+		keys = append(keys, kind+"/"+id)
+	}
+	return keys, ""
+}
+
+func graphLiteral(node *pg_query.Node) bool {
+	if _, ok := constant(node); ok {
+		return true
+	}
+	if cast := node.GetTypeCast(); cast != nil {
+		return keyCastFields.admits(cast.ProtoReflect()) && graphLiteral(cast.GetArg())
+	}
+	if node.GetSqlvalueFunction() != nil {
+		return true
+	}
+	if call := node.GetFuncCall(); call != nil {
+		parts := names(call.GetFuncname())
+		return len(call.GetArgs()) == 0 && ((len(parts) == 1 && parts[0] == "now") || (len(parts) == 2 && parts[0] == "pg_catalog" && parts[1] == "now"))
+	}
+	return false
+}

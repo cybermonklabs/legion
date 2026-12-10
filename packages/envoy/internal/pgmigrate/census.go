@@ -426,7 +426,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		if catalogTrusted {
 			catalog = tx
 		}
-		classify := &classifier{ctx: ctx, census: tx, catalog: catalog, catalogRelations: catalogRelations}
+		classify := &classifier{ctx: ctx, census: tx, catalog: catalog, catalogRelations: catalogRelations, file: migration.Name}
 		classified, err := classify.tableSizeExemption(p.statements, p.parsed)
 		if err != nil {
 			return nil, fmt.Errorf("census: %s: classify: %w", migration.Name, err)
@@ -482,7 +482,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 			entry.refuse("%s records no version, yet the database holds %s: the runner would apply every migration from this one over it", versionTable, someTables(unrecorded))
 		}
 		text := readMigration(migration.SQL)
-		matches := matchedTouches(text.code)
+		matches := text.touches()
 		bounds, err := l.lockBoundsOf(ctx, tx, &entry, text.code, matches, keys)
 		if err != nil {
 			return nil, err

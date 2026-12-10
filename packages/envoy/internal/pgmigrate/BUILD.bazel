@@ -9,6 +9,8 @@ go_library(
         "edits.go",
         "exempt.go",
         "exempt_first_pass.go",
+        "graph_migrations.go",
+        "graph_protocol.go",
         "identity.go",
         "lock.go",
         "nontransactional.go",
@@ -44,6 +46,7 @@ go_test(
         "edits_test.go",
         "exempt_helpers_test.go",
         "exempt_test.go",
+        "graph_protocol_test.go",
         "identity_test.go",
         "lock_cut_test.go",
         "lock_lull_test.go",
@@ -66,6 +69,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],  # keep
     embed = [":pgmigrate"],
+    embedsrcs = ["testdata/graph_protocol_marker.sql"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

@@ -71,6 +71,28 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 
 `../../../cmd/dispatch/README.md` has the rule for each surface ("Two builds at once") and for migrations with their examples ("Database migrations"), the naming and the identifiers a set is refused for, and what the census is held to.
 
+**Graph-writing migrations use the transaction protocol.**
+Migration `20261210183000_graph_transaction_protocol` creates graph identity, gate, head, horizon and epoch side tables and the final-signature open, lock, append and seal functions.
+No column, index, constraint, trigger or foreign key is added to `graph_nodes` or `graph_tuples`.
+The close is deliberately inert: it checks the commit seal and top-level transaction identity, takes the migration audit's table locks, and publishes nothing.
+Existing production writers still open no graph identity and advertise graph protocol 0.
+Migration `20261210183001_graph_transaction_arrivals` adds the two constant-default protocol columns and BEFORE INSERT arrival triggers.
+Earlier dashboard publishes and process registrations, including heartbeat readmission after a lapse, record arrivals; a plain heartbeat does not.
+The registration trigger keeps its five-second gate-wait bound; dashboard publish keeps its existing deadline.
+
+The sixteen historical graph-writing files at main `db3dc1a40c24cf7cae401d611683e515de2ca8ad` stay unchanged and unlinked.
+`TestEveryGraphWritingMigrationOpensAndSealsItsTransaction` pins those names, including `20261203111020_graph_supertags_ask_waits_on_person`; no timestamp range admits another legacy writer.
+A later graph-writing migration starts with `select set_config('dispatch.migration_file', '<its own full .up.sql filename>', true);`, then directly calls `graph_tx_open` with writer kind `migration`, service `migration:<filename>` and literal paired arrays.
+It writes only declared or exclusively locked nodes, appends through `graph_tx_append_tuples` with at most 1,000 tuples in total, and ends with `graph_tx_seal()` followed by `set constraints graph_transactions_close immediate`.
+A `copied_from` tuple to an `ask`, hidden graph writers in executable bodies, marker changes elsewhere and changes to the marker helper or its schema are refused.
+The marker is set by the file itself, never by its Go applier.
+The classifier's sole private name constant may only compare decoded SQL setting names; the source census refuses using it to construct or execute a setting operation.
+
+The pre-deploy census names each protocol call's tables and bounds each argument separately.
+An empty document list names and locks no `graph_document_gates`.
+The lock-audit and census-names checks reuse `pgmigratetest` over the real set followed by `testdata/graph_migration/`, including a zero-row update.
+`cmd/dispatch/graph_migration_lock_test.go` is the shared multiprocess harness for later migrations; add their arms there rather than copying the harness.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).

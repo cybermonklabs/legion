@@ -73,23 +73,16 @@ var touchedIndexPatterns = []*regexp.Regexp{
 // TouchedTables names, sorted and once each, the tables a migration's statements lock above
 // ACCESS SHARE: the targets of alter table, create index … on, drop table, truncate, create
 // trigger … on, drop trigger … on, update (with or without an alias), delete from, insert into
-// and lock table, and the table a foreign key references. A table a statement only reads (insert
-// … select from, create view … as) is left out: its ACCESS SHARE waits only behind an ACCESS
-// EXCLUSIVE holder. It reads the statements the migration runs (readMigration): not its
-// comments, its string literals or the body of a function it defines, and a DO block's body as
-// statements; it lowercases and strips a public. qualifier and quotes. The forms are the ones
-// the repository's migrations use. What it reads from the text alone is part of the census's
-// reading, CensusTables, which every store's tests hold to what each of its migrations really
-// locks (pgmigratetest.CheckTouchedTablesAgainstLocks), so a migration written in a form this
-// does not know (reindex, cluster, create policy … on, merge into) fails there and needs a
-// pattern here.
+// and lock table, and the table a foreign key references; and each table a call of the graph
+// transaction protocol or the firing of its close writes (protocolTouches). A table a statement
+// only reads (insert … select from, create view … as) is left out: its ACCESS SHARE waits only
+// behind an ACCESS EXCLUSIVE holder. It reads the statements the migration runs (readMigration),
+// not their comments, literals or function definitions. Protocol argument bounds come from the
+// parsed literals; an empty documents array names no gate table (migrationText.touches).
+// A DO block's body is read as conditional statements. Every store's lock audit holds this one
+// reading to what its migrations actually lock (pgmigratetest.CheckTouchedTablesAgainstLocks).
 func TouchedTables(sql string) []string {
-	return touchedNames(readMigration(sql).code)
-}
-
-// touchedNames names, sorted and once each, the tables a migration's code names (touches).
-func touchedNames(code string) []string {
-	return sortedNames(touches(code))
+	return sortedNames(readMigration(sql).touches())
 }
 
 // sortedNames names, sorted and once each, the tables of matches.
@@ -119,10 +112,8 @@ type touch struct {
 	offset int
 }
 
-func touches(code string) []touch {
-	return matchedTouches(code)
-}
-
+// matchedTouches reads code's touches: each form of touchedTablePatterns, then each call of the
+// graph transaction protocol and each firing of its close (protocolTouches).
 func matchedTouches(code string) []touch {
 	var out []touch
 	for _, form := range touchedTablePatterns {
@@ -130,7 +121,7 @@ func matchedTouches(code string) []touch {
 			out = append(out, touch{name: match.name, writes: form.writes, offset: match.offset})
 		}
 	}
-	return out
+	return append(out, protocolTouches(code)...)
 }
 
 type matchedName struct {
@@ -216,7 +207,7 @@ type TouchedTable struct {
 // each migration before it reads the next, finds in the catalog.
 func CensusTables(ctx context.Context, q Querier, sql string) ([]TouchedTable, error) {
 	text := readMigration(sql)
-	matches := matchedTouches(text.code)
+	matches := text.touches()
 	var keys []foreignKey
 	if writesRows(matches) {
 		var err error
@@ -414,6 +405,8 @@ func reachedByForeignKeys(writes map[string]rowWrite, keys []foreignKey) map[str
 type migrationText struct {
 	// code is the text of the statements the migration runs, a DO block's body among them.
 	code string
+	// sql retains the original literals for the protocol's parsed argument reading.
+	sql string
 	// conditional holds each range of code that a DO block's body supplied, where a branch can
 	// decide whether the migration reaches a statement.
 	conditional []conditionalSpan
@@ -462,7 +455,7 @@ func readMigration(sql string) migrationText {
 		}
 		return nil
 	})
-	return migrationText{code: code.String(), conditional: conditional}
+	return migrationText{code: code.String(), sql: sql, conditional: conditional}
 }
 
 // firstLockTable is one existing table a transactional migration's first lock acquires

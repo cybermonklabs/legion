@@ -5837,6 +5837,12 @@ Those tables are:
   the targets of `alter table`, `create index … on`, `drop table`, `truncate`, `create trigger … on`, `drop trigger … on`, `update` with or without an alias, `delete from`, `insert into`, `lock table`, and a foreign key's `references`), read as Postgres's lexer reads the migration:
   not in its comments, its string literals or the body of a function it defines, and in a `DO` block's body, which it runs;
 
+- the tables a direct graph transaction protocol call writes (`graph_tx_open`, `graph_tx_lock_nodes`, `graph_tx_append_tuples`) and the five tables a sealed `graph_transactions_close` firing locks:
+  each is a named touch with its own literal-argument row bound, never a foreign-key exemption;
+  an open with empty `documents` names no gate table.
+  The exact first-statement marker of a graph-writing migration keeps catalog reads enabled; every other `set_config` still disables them.
+  `internal/dispatch/store/README.md` gives the migration form and the source/lock census checks.
+
 - the table behind each index it drops or alters;
 
 - every table a foreign key reaches from a table whose rows it writes, or from a table it drops, read from `pg_constraint` when the census is taken, and from the `references` an earlier pending migration adds, which applies first at boot (in a `create table` or `alter table`, inside a `DO` block too, behind an `if not exists` over `pg_constraint` or not):

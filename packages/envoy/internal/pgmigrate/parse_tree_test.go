@@ -37,7 +37,7 @@ type allowListFixture struct {
 	probes []allowListFixtureProbe
 }
 
-// allowListFixtures is the test's own table of the 19 allow-lists (by use, kind, and field
+// allowListFixtures is the test's own table of the 23 allow-lists (by use, kind, and field
 // JSONNames) paired with the real SQL statements and exact paths recorded from the pinned parser.
 var allowListFixtures = []allowListFixture{
 	{
@@ -279,6 +279,54 @@ var allowListFixtures = []allowListFixture{
 			},
 		},
 	},
+	{
+		use:    "protocol select",
+		kind:   "SelectStmt",
+		fields: []string{"targetList", "limitOption", "op"},
+		probes: []allowListFixtureProbe{
+			{
+				label: "a protocol call",
+				sql:   `select graph_tx_lock_nodes('{block}'::text[], '{d#b}'::text[])`,
+				path:  `.stmt/SelectStmt`,
+			},
+		},
+	},
+	{
+		use:    "protocol target",
+		kind:   "ResTarget",
+		fields: []string{"val", "location"},
+		probes: []allowListFixtureProbe{
+			{
+				label: "the call's target",
+				sql:   `select graph_tx_lock_nodes('{block}'::text[], '{d#b}'::text[])`,
+				path:  `.stmt/SelectStmt.targetList[0]/ResTarget`,
+			},
+		},
+	},
+	{
+		use:    "protocol call",
+		kind:   "FuncCall",
+		fields: []string{"funcname", "args", "funcformat", "location"},
+		probes: []allowListFixtureProbe{
+			{
+				label: "a qualified call with arguments",
+				sql:   `select public.graph_tx_lock_nodes('{block}'::text[], '{d#b}'::text[])`,
+				path:  `.stmt/SelectStmt.targetList[0]/ResTarget.val/FuncCall`,
+			},
+		},
+	},
+	{
+		use:    "close firing",
+		kind:   "ConstraintsSetStmt",
+		fields: []string{"constraints"},
+		probes: []allowListFixtureProbe{
+			{
+				label: "the close made immediate",
+				sql:   `set constraints graph_transactions_close immediate`,
+				path:  `.stmt/ConstraintsSetStmt`,
+			},
+		},
+	},
 }
 
 // findNodeAtPath walks m from a RawStmt (cur == "") to the exact recorded path (".field",
@@ -399,9 +447,9 @@ func maxFieldNumber(md protoreflect.MessageDescriptor) protoreflect.FieldNumber 
 	return maxNum
 }
 
-// The census's typed reader holds an explicit field allow-list for each of its 19 uses so that any
+// The census's typed reader holds an explicit field allow-list for each of its 23 uses so that any
 // field a later PostgreSQL grammar or libpg_query adds is refused until a caller reads it. This
-// test holds the reader's registry to the exact 19 lists (use, kind, and field JSONNames), requires
+// test holds the reader's registry to the exact 23 lists (use, kind, and field JSONNames), requires
 // each real parsed node at its recorded path to be admitted, requires every declared field outside
 // each list to be refused, and for the nine kinds that declare no field outside their list builds a
 // test-only protobuf descriptor with one more declared field so admits is proven to refuse a newly

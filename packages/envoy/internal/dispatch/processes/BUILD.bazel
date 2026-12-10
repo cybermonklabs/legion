@@ -21,6 +21,7 @@ go_test(
     srcs = [
         "counts_in_documents_test.go",
         "excerpt_registration_test.go",
+        "graph_protocol_test.go",
         "heartbeat_rollback_cancellation_test.go",
         "keyword_registration_test.go",
         "parallel_rule_test.go",

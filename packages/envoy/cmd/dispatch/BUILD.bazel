@@ -211,6 +211,7 @@ go_test(
         "github_api_base_test.go",
         "github_reads_test.go",
         "graph_cost_test.go",
+        "graph_migration_lock_test.go",
         "history_memory_test.go",
         "issue_ask_repair_test.go",
         "issue_sessions_boot_test.go",

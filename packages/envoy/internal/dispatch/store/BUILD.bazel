@@ -16,6 +16,7 @@ go_library(
         "embedding_project_key_fill.go",
         "fill_progress.go",
         "github_read_attempts.go",
+        "graph_protocol.go",
         "issue_resolved_fill.go",
         "issue_sessions_fill.go",
         "large_arguments.go",
@@ -68,6 +69,14 @@ go_library(
     ],
 )
 
+# The module-wide source scan that walks packages/envoy and opens no database: the graph
+# migration file census (graph_migration_refusal_test.go). It runs in store_source_guards_test,
+# which text-checks runs (ci-job-text-checks.yaml); store_test skips it, so store_test and its race
+# legs do not carry //packages/envoy:tree.
+MODULE_SOURCE_GUARDS = [
+    "TestNoGoSourceNamesTheMigrationFile",
+]
+
 go_test(
     name = "store_test",
     timeout = "eternal",  # keep
@@ -108,6 +117,8 @@ go_test(
         "github_read_attempts_test.go",
         "graph_edges_restatements_test.go",
         "graph_edges_test.go",
+        "graph_migration_refusal_test.go",
+        "graph_migrations_test.go",
         "graph_projections_migration_test.go",
         "graph_store_census_test.go",
         "identity_test.go",
@@ -221,10 +232,11 @@ go_test(
         "writebatch_test.go",
         "writing_check_events_reader_migration_test.go",
     ],
-    # The race legs' second group, and every test no group names (test_groups.bzl).
+    # The race legs' second group, and every test no group names (test_groups.bzl) but the
+    # module-wide source scan (MODULE_SOURCE_GUARDS, run by text-checks).
     args = [
         "-test.skip",
-        anchored(GROUPS[0]),
+        anchored(GROUPS[0] + MODULE_SOURCE_GUARDS),
     ],  # keep
     data = glob(["testdata/search-corpus/**"]) + [
         "//:.dispatch/architecture/dispatch-store.md",  # keep
@@ -235,6 +247,68 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
     ],
     embed = [":store"],
+    embedsrcs = [
+        "testdata/graph_migration/20261211190000_direct.census.sql",
+        "testdata/graph_migration/20261211190000_direct.up.sql",
+        "testdata/graph_migration/20261211190001_zero.census.sql",
+        "testdata/graph_migration/20261211190001_zero.up.sql",
+        "testdata/graph_migration/20261211190002_document_free.census.sql",
+        "testdata/graph_migration/20261211190002_document_free.up.sql",
+        "testdata/graph_migration_census/20261211191000_direct.up.sql",
+        "testdata/graph_migration_census/20261211191001_refuse_missing_marker.up.sql",
+        "testdata/graph_migration_census/20261211191002_refuse_wrong_marker.up.sql",
+        "testdata/graph_migration_census/20261211191003_refuse_nontransactional.up.sql",
+        "testdata/graph_migration_census/20261211191004_refuse_raw_tuple.up.sql",
+        "testdata/graph_migration_census/20261211191005_refuse_nonliteral.up.sql",
+        "testdata/graph_migration_census/20261211191006_refuse_service.up.sql",
+        "testdata/graph_migration_census/20261211191007_refuse_seal.up.sql",
+        "testdata/graph_migration_census/20261211191008_refuse_after_firing.up.sql",
+        "testdata/graph_migration_census/20261211191009_refuse_copied_ask.up.sql",
+        "testdata/graph_migration_census/20261211191010_refuse_second_setting.up.sql",
+        "testdata/graph_migration_census/20261211191011_refuse_do_setting.up.sql",
+        "testdata/graph_migration_census/20261211191012_refuse_computed_setting.up.sql",
+        "testdata/graph_migration_census/20261211191013_refuse_split_setting.up.sql",
+        "testdata/graph_migration_census/20261211191014_refuse_false_marker.up.sql",
+        "testdata/graph_migration_census/20261211191015_refuse_function_setting.up.sql",
+        "testdata/graph_migration_census/20261211191016_refuse_function_read.up.sql",
+        "testdata/graph_migration_census/20261211191017_refuse_language.up.sql",
+        "testdata/graph_migration_census/20261211191018_refuse_execute.up.sql",
+        "testdata/graph_migration_census/20261211191019_refuse_do_protocol.up.sql",
+        "testdata/graph_migration_census/20261211191020_refuse_conditional_wrapper.up.sql",
+        "testdata/graph_migration_census/20261211191021_replacement.up.sql",
+        "testdata/graph_migration_census/20261211191022_refuse_helper_drop.up.sql",
+        "testdata/graph_migration_census/20261211191023_refuse_helper_rename.up.sql",
+        "testdata/graph_migration_census/20261211191024_refuse_helper_move.up.sql",
+        "testdata/graph_migration_census/20261211191025_refuse_helper_owner.up.sql",
+        "testdata/graph_migration_census/20261211191026_refuse_helper_alter.up.sql",
+        "testdata/graph_migration_census/20261211191027_refuse_helper_routine.up.sql",
+        "testdata/graph_migration_census/20261211191028_refuse_helper_revoke.up.sql",
+        "testdata/graph_migration_census/20261211191029_refuse_schema_functions.up.sql",
+        "testdata/graph_migration_census/20261211191030_refuse_schema_drop.up.sql",
+        "testdata/graph_migration_census/20261211191031_refuse_owned_drop.up.sql",
+        "testdata/graph_migration_census/20261211191032_refuse_owned_reassign.up.sql",
+        "testdata/graph_migration_census/20261211191033_refuse_helper_comment.up.sql",
+        "testdata/graph_migration_census/20261211191034_refuse_public_rename.up.sql",
+        "testdata/graph_migration_census/20261211191035_refuse_public_usage.up.sql",
+        "testdata/graph_migration_census/20261211191036_refuse_helper_define.up.sql",
+        "testdata/graph_migration_census/20261211191037_refuse_helper_replace.up.sql",
+        "testdata/graph_migration_census/20261211191038_refuse_artifact_empty.up.sql",
+        "testdata/graph_migration_census/20261211191039_refuse_block_empty.up.sql",
+        "testdata/graph_migration_census/20261211191040_refuse_artifact_wrong.up.sql",
+        "testdata/graph_migration_census/20261211191041_refuse_block_wrong.up.sql",
+        "testdata/graph_migration_census/20261211191042_refuse_last_hash.up.sql",
+        "testdata/graph_migration_census/20261211191043_document_free.up.sql",
+        "testdata/graph_migration_census/20261211191044_refuse_set_setting.up.sql",
+        "testdata/graph_migration_census/20261211191045_refuse_reset_setting.up.sql",
+        "testdata/graph_migration_census/20261211191046_refuse_escaped_setting.up.sql",
+        "testdata/graph_migration_census/20261211191047_refuse_plpgsql_setting.up.sql",
+        "testdata/graph_migration_census/20261211191048_refuse_missing_firing.up.sql",
+        "testdata/graph_migration_census/20261211191049_refuse_missing_open.up.sql",
+        "testdata/graph_migration_census/20261211191050_readable_body.up.sql",
+        "testdata/graph_migration_census/20261211191051_literal_execute.up.sql",
+        "testdata/graph_migration_census/20261211191052_refuse_execute_drop.up.sql",
+        "testdata/graph_migration_census/refuse_marker_source.go.txt",
+    ],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
@@ -303,6 +377,20 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+)
+
+# The module-wide source scan (MODULE_SOURCE_GUARDS), with packages/envoy's tree in its data;
+# text-checks' unit, which starts no database, runs it, keeping unrelated edits under
+# packages/envoy/ off the store's race legs.
+# keep
+go_test_part(
+    name = "store_source_guards_test",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(MODULE_SOURCE_GUARDS),
+    ],
+    data = ["//packages/envoy:tree"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

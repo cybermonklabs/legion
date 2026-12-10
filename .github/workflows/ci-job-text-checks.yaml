@@ -28,7 +28,8 @@ name: CI job text-checks
 # (`textcheck_repository_walk_test`), Envoy's test-support and program check (envoy's
 # `textcheck_go_list_test`), Envoy's census of the key-set routes' callers
 # (`textcheck_packages_walk_test`), the daemon plan-route code census (`api_census_test`), the
-# Dispatch API's repository walks (`api_repository_walk_test`) and the models runner's nested
+# Dispatch API's repository walks (`api_repository_walk_test`), the Dispatch store's graph migration
+# file census (`store_source_guards_test`) and the models runner's nested
 # command (`runner_nested_command_test`). Bazel reaches those on every change, so they start this
 # one cheap runner, with no database, rather than the multi-leg daemon-go and envoy-go-race-api
 # jobs; the product lanes leave them out of their own runs, so each test runs once per run of the
@@ -104,6 +105,7 @@ jobs:
         //tools/...
         //packages/envoy/internal/dispatch/api:api_source_guards_test
         //packages/envoy/internal/dispatch/api:api_repository_walk_test
+        //packages/envoy/internal/dispatch/store:store_source_guards_test
         //packages/daemon/internal/supervise:supervise_table_pins_test
         //packages/daemon/internal/api:api_census_test
         //.github/ci/jobs:text-checks_steps

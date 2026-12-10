@@ -915,8 +915,9 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 // the migration's own statements are, and sets tx's lock_timeout back to l's Timeout before
 // returning.
 func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	code := readMigration(migration.SQL).code
-	matches := matchedTouches(code)
+	text := readMigration(migration.SQL)
+	code := text.code
+	matches := text.touches()
 	var keys []foreignKey
 	if dropsTables(matches) {
 		var err error

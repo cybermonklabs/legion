@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch adds graph transaction identities, ordered document gates and node heads, and the
+  side tables needed for later commit-position publication. The close currently checks the
+  transaction identity and commit seal without publishing positions or links. Existing graph
+  writers and process advertisements remain at protocol 0. Graph-writing migrations use the
+  open, append and seal protocol, checked by the migration census and shared lock audit.
+time: 2026-12-10T18:30:00Z
+custom:
+    Issue: graph-transaction-schema

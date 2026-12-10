@@ -221,6 +221,13 @@ var (
 	keyRowFields          = &fieldList{use: "key row", kind: "RowExpr", fields: []string{"args", "row_format", "location"}}
 	columnReferenceFields = &fieldList{use: "column reference", kind: "ColumnRef", fields: []string{"fields", "location"}}
 	keyCastFields         = &fieldList{use: "key cast", kind: "TypeCast", fields: []string{"arg", "typeName", "location"}}
+	// The graph transaction protocol's direct statements (graph_protocol.go): select <call> and
+	// nothing else, its one target, the call with its arguments and nothing else, and the firing
+	// of the close.
+	protocolSelectFields = &fieldList{use: "protocol select", kind: "SelectStmt", fields: []string{"targetList", "limitOption", "op"}}
+	protocolTargetFields = &fieldList{use: "protocol target", kind: "ResTarget", fields: []string{"val", "location"}}
+	protocolCallFields   = &fieldList{use: "protocol call", kind: "FuncCall", fields: []string{"funcname", "args", "funcformat", "location"}}
+	closeFiringFields    = &fieldList{use: "close firing", kind: "ConstraintsSetStmt", fields: []string{"constraints"}}
 )
 
 // fieldLists holds each allow-list once, in the table's order, so a test can hold the reader's
@@ -230,6 +237,7 @@ var fieldLists = []*fieldList{
 	tableAliasFields, insertFields, insertColumnFields, onConflictFields, conflictTargetFields,
 	valuesQueryFields, listItemsFields, updateFields, setColumnFields, keyConjunctionFields,
 	keyComparisonFields, keyRowFields, columnReferenceFields, keyCastFields,
+	protocolSelectFields, protocolTargetFields, protocolCallFields, closeFiringFields,
 }
 
 // names is a qualified name in the parse tree, as a list of String parts gives it: each part's

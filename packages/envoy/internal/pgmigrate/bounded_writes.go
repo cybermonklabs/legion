@@ -151,7 +151,7 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 		w.touched = make([][]string, len(w.statements))
 		for i, s := range w.statements {
 			text := readMigration(s.text)
-			tables, err := censusTables(ctx, w.c.census, text, matchedTouches(text.code), nil)
+			tables, err := censusTables(ctx, w.c.census, text, text.touches(), nil)
 			if err != nil {
 				return boundedVerdict{}, err
 			}
@@ -167,7 +167,10 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 	for i, s := range w.statements {
 		if slices.Contains(w.touched[i], table) {
 			touching = append(touching, i)
-			writes = writes || s.node == "InsertStmt" || s.node == "UpdateStmt"
+			// A select or a set constraints writes a table as a call of the graph transaction
+			// protocol or as the firing of its close (protocolTouches).
+			protocol := (s.node == "SelectStmt" || s.node == "ConstraintsSetStmt") && len(protocolTouches(readMigration(s.text).code)) > 0
+			writes = writes || s.node == "InsertStmt" || s.node == "UpdateStmt" || protocol
 		}
 	}
 	switch {
@@ -197,6 +200,10 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 			why, err = w.boundedInsert(s.tree.GetInsertStmt(), table)
 		case "UpdateStmt":
 			why, err = w.boundedUpdate(s.tree.GetUpdateStmt(), table, facts)
+		case "SelectStmt":
+			why = boundedProtocolCall(s, table)
+		case "ConstraintsSetStmt":
+			why = w.boundedCloseFiring(s, table)
 		default:
 			why = statementKind(s.node) + " is not one"
 		}
@@ -255,6 +262,14 @@ type reviewedTrigger struct {
 // question-map poll answers 304 from. Each runs only for a node reserved for its author (or made
 // so, or no longer so) whose kind is artifact, ask, comment or message, so a bounded write of
 // supertag, attribute or any other node runs none of them.
+//
+// graph_transactions' one is the graph transaction protocol's deferred close
+// (20261210183000_graph_transaction_protocol), over its inert body graph_tx_close. A migration
+// writes graph_transactions only through its one graph_tx_open, and the close runs once for that
+// row. The request that replaces graph_tx_close with the active close rewrites this entry, as the
+// list's own rule asks, with the reads and writes of the noted discovery: the scan discovery, which
+// reads a seq range of graph_tuples and an event range, runs for no row a migration writes,
+// because the open sets noted for every migration writer.
 var reviewedTriggers = []reviewedTrigger{
 	{table: "graph_nodes", trigger: "graph_nodes_block_schema_written",
 		bounded: "it runs, after an insert or update of a supertag or attribute node alone (its when clause), block_schema_changed, which reads no table and calls pg_notify('dispatch_block_schema', ''); Postgres folds the notifications of one channel and payload into one per transaction"},
@@ -266,6 +281,8 @@ var reviewedTriggers = []reviewedTrigger{
 		bounded: "it runs, after an update of a node whose visibility changes, or whose made_by changes while either side is reserved for its author, and whose kind is artifact, ask, comment or message on either side (its when clause), graph_nodes_question_revisions, which reads one row of the node's own thing by a unique key for each of the node's sides (two only where an update of the primary key names another kind or id: artifacts_ref_key_key, asks_id_text, comments_id_text, messages_id_text) and bumps at most four keys for each side, eight in all, by question_document_bump and question_owner_bump; each bump reads at most 17 rows of its key through the key's (key, xid) index, deletes at most 16, inserts one, ends at once where this transaction has bumped the key already, waits on no lock, and writes no other table"},
 	{table: "graph_nodes", trigger: "graph_nodes_question_revisions_deleted",
 		bounded: "it runs, after a delete of a node reserved for its author whose kind is artifact, ask, comment or message alone (its when clause), graph_nodes_question_revisions, which reads at most one row of the node's own thing by a unique key (artifacts_ref_key_key, asks_id_text, comments_id_text or messages_id_text) and bumps at most four keys of it by question_document_bump and question_owner_bump; each bump reads at most 17 rows of its key through the key's (key, xid) index, deletes at most 16, inserts one, ends at once where this transaction has bumped the key already, waits on no lock, and writes no other table"},
+	{table: "graph_transactions", trigger: "graph_transactions_close",
+		bounded: "a constraint trigger deferred to its transaction's end or to a set constraints that makes it immediate, which a migration sends as its last statement after graph_tx_seal; it runs graph_tx_close, the inert body, once for the one identity row graph_tx_open inserts: it reads the transaction-local setting dispatch.graph_sealed, pg_current_xact_id() and that row of graph_transactions by its primary key, raises where the seal or the transaction id does not match, and for an identity in noted discovery, which the open records for every migration writer, takes ROW EXCLUSIVE on graph_commit_positions, graph_tuple_transactions, graph_relation_heads, graph_value_heads and graph_node_heads; it writes no row and waits for no row lock"},
 }
 
 // ReviewedTriggerNames is the names of the enabled triggers of table that reviewedTriggers holds,
@@ -312,6 +329,7 @@ func unreviewedRefusal(table string, unreviewed []string) string {
 // node.
 var statementKinds = map[string]string{
 	"AlterTableStmt":     "alter table",
+	"ConstraintsSetStmt": "set constraints",
 	"CopyStmt":           "copy",
 	"CreateFunctionStmt": "create function",
 	"CreateStmt":         "create table",

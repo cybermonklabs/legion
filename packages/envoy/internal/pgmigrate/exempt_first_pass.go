@@ -71,8 +71,22 @@ import (
 // release can have created such a cast, because a pending CREATE CAST is off the keep-on list.
 // What such code can do besides that, such as create a type or enable an event trigger, the
 // census does not see.
+//
+// One call of set_config keeps the reads on: a migration's first statement that is exactly its
+// marker, a select of set_config that sets the migration file setting (migrationFileSetting) to
+// its own file name, local to its transaction (migrationFileMarker), one call with three constants
+// and nothing else, which a graph-writing migration of the graph transaction protocol begins with.
+// It sets a placeholder setting whose name holds a dot, which changes no name resolution, no role
+// and no search path, and it names no relation. Every other call of set_config, the same call
+// with false, with another name or file, or in another place among them, still turns the reads
+// off.
 func (c *classifier) catalogReadsOff(statements []statement) (here, later bool, off exemptionsOff, err error) {
-	for _, s := range statements {
+	for i, s := range statements {
+		if i == 0 && migrationFileMarker(s, c.file) && slices.ContainsFunc(statements, func(statement statement) bool {
+			return statement.node != "CreateFunctionStmt" && graphStatement(statement.tree)
+		}) {
+			continue
+		}
 		if s.node == "VariableSetStmt" {
 			set := s.tree.GetVariableSetStmt()
 			if set.GetKind() == pg_query.VariableSetKind_VAR_RESET_ALL {
@@ -235,6 +249,10 @@ func (c *classifier) listedKind(s statement) bool {
 		return true
 	case "SelectStmt":
 		return !selectInto(s.tree.GetSelectStmt())
+	case "ConstraintsSetStmt":
+		// The named graph close creates no code or name. Its reviewed body runs only on the
+		// identity this migration opened; boundedWrites counts its per-table effects.
+		return closeFiring(s)
 	case "AlterTableStmt":
 		alter := s.tree.GetAlterTableStmt()
 		if alter.GetObjtype() != pg_query.ObjectType_OBJECT_TABLE && alter.GetObjtype() != pg_query.ObjectType_OBJECT_INDEX {
