@@ -49,7 +49,7 @@ import {
   TREE_PAIR_KINDS,
   TREE_PAIRS,
 } from "../../web/src/__tests__/tree-pairs";
-import { ISSUE_READ_MARK_PATH } from "../layout-sockets";
+import { isIssueReadMark } from "../layout-sockets";
 import { recordedOrigin } from "../stub/origin";
 import { bodyUnread, type Har } from "../stub/recording";
 import {
@@ -641,7 +641,7 @@ describe("every committed recording answers what the generated contract declares
   // (dispatch://INFRA-5200: a re-record left 42 such answers in the layout recordings before
   // `normalise` preferred an answer with its body). The family is read the one way the stubbed
   // layer reads it, so a changed path scheme matches no file and fails here rather than passing.
-  // The read mark is left out: the rows answer it themselves on replay (`ISSUE_READ_MARK_PATH`).
+  // The read mark is left out: the rows answer it themselves on replay (`isIssueReadMark`).
   test("no layout recording replays an answer whose body it never read", () => {
     const layout = files.filter(
       (file) => recordingFamily(file) === familyOf("layout-rule.stub.e2e.ts")
@@ -655,7 +655,7 @@ describe("every committed recording answers what the generated contract declares
         const { method, url } = entry.request;
         const { pathname } = new URL(url);
         // The layout rows answer this write themselves on replay via answerIssueReadMarks.
-        if (method === "PUT" && ISSUE_READ_MARK_PATH.test(pathname)) continue;
+        if (isIssueReadMark(method, pathname)) continue;
         unread.push(`${file}: ${method} ${pathname}`);
       }
     }

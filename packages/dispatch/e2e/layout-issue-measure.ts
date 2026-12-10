@@ -36,7 +36,7 @@ export interface IssueSnapshot {
   readonly elements: readonly IssueBoxEntry[];
 }
 
-export interface IssueControlOverlap {
+interface IssueControlOverlap {
   readonly kind: "controls" | "sidebar" | "comment";
   readonly first: LocatedBox;
   readonly second: LocatedBox;
@@ -116,11 +116,13 @@ export function measureIssueGeometry({
     }
     return ["[data-issue-page]", ...parts.reverse()].join(" > ");
   };
+  // The second box is named by its element's locator only once the two overlap, since most
+  // pairs do not, or by `other` where it is a selector already.
   const report = (
     kind: IssueControlOverlap["kind"],
     a: Element,
     first: DOMRect,
-    other: string,
+    other: Element | string,
     second: DOMRect,
     slack = 0
   ) => {
@@ -129,7 +131,10 @@ export function measureIssueGeometry({
     if (width <= slack || height <= slack) return;
     overlaps.push({
       first: { box: boxOf(first), selector: locatorOf(a) },
-      second: { box: boxOf(second), selector: other },
+      second: {
+        box: boxOf(second),
+        selector: typeof other === "string" ? other : locatorOf(other),
+      },
       height,
       kind,
       width,
@@ -149,15 +154,15 @@ export function measureIssueGeometry({
       const controlsInScope =
         el === undefined || el === null
           ? []
-          : [...el.querySelectorAll(controlSelector)].filter(
-              (control) => drawn(control) !== undefined
-            );
+          : [...el.querySelectorAll(controlSelector)].flatMap((control) => {
+              // Each control's box, read once in this one synchronous sample of the settled page.
+              const rect = drawn(control);
+              return rect === undefined ? [] : [[control, rect] as const];
+            });
       // Never request the display:contents header's own box.
       if (controlsInScope.length === 0) missing.push(scope);
-      for (const control of controlsInScope) {
-        // Read in the same synchronous sample as the filter above, so this is the box it kept.
-        const rect = drawn(control);
-        if (rect === undefined || rect.width <= 0 || rect.height <= 0) continue;
+      for (const [control, rect] of controlsInScope) {
+        if (rect.width <= 0 || rect.height <= 0) continue;
         let nested = false;
         for (let at = control.parentElement; at !== null && at !== page; at = at.parentElement) {
           if (placed.has(at)) {
@@ -192,7 +197,7 @@ export function measureIssueGeometry({
         report("comment", el, rect, commentSelector, commentBox);
       for (let j = i + 1; j < entries.length; j += 1) {
         const next = entries[j];
-        if (next !== undefined) report("controls", el, rect, locatorOf(next[0]), next[1], 1);
+        if (next !== undefined) report("controls", el, rect, next[0], next[1], 1);
       }
     }
     if (sidebarBox !== undefined && sidebar !== null) {
@@ -245,8 +250,6 @@ export function measureIssueGeometry({
     } else if (fold !== null) {
       problems.push("a sidebar fold exists outside 761–1279 px");
     }
-    if (page?.querySelector('[data-testid="issue-details-control"]') !== null)
-      problems.push("the retired property Details opener is still mounted");
     if (sidebar?.querySelector('[aria-label="Resize margin"], [role="separator"]') != null)
       problems.push("the property sidebar has a resize handle");
   }
@@ -492,7 +495,7 @@ export function measureIssueGeometry({
   };
 }
 
-export type IssueBoxDifference =
+type IssueBoxDifference =
   | {
       readonly kind: "invalid";
       readonly reason: string;

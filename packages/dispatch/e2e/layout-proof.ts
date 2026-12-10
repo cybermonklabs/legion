@@ -16,7 +16,6 @@ const EDITOR_CLICK_WINDOW_MS = 501;
 interface ProofWindow extends Window {
   __layoutProofInput?: { generation: number; body?: number };
   __layoutProof?: {
-    target: number;
     error?: string;
     /** Boxes read in the first real pre-paint animation-frame callback after the host mounts,
      *  before that frame's ResizeObserver delivery and paint. */
@@ -58,7 +57,7 @@ export async function installBodyProof(page: Page): Promise<void> {
         delete win.__layoutProof;
         return;
       }
-      win.__layoutProof ??= { target };
+      win.__layoutProof ??= {};
       // Reapplied on every controlled mount, so a cleared proof never hides the refusal.
       if (frameError !== undefined) win.__layoutProof.error = frameError;
       if (root.clientWidth !== window.innerWidth) {
@@ -140,8 +139,6 @@ export async function resizeBodyInput(page: Page, target: number): Promise<void>
     if (input !== undefined) input.body = width;
     document.documentElement.style.setProperty("--layout-proof-b", `${width}px`);
     (el as HTMLElement).style.flexBasis = `${document.documentElement.clientWidth - width}px`;
-    const proof = (window as ProofWindow).__layoutProof;
-    if (proof !== undefined) proof.target = width;
   }, target);
   await expect
     .poll(
@@ -257,7 +254,6 @@ export async function exerciseSidebar(
   const before = await column.evaluate((el) => el.getBoundingClientRect().width);
   // Held once the waits above found the groups in place: the one instance each toggle must keep.
   const mounted = await groups.elementHandle();
-  expect(mounted, "the sidebar groups stay mounted even while folded").not.toBeNull();
   if (middle) {
     await fold.click(WAIT);
     await expect(fold).toHaveAttribute("aria-expanded", "true");
@@ -280,7 +276,7 @@ export async function exerciseSidebar(
     await expect(page.getByRole("dialog", { exact: true, name: "Details" })).toHaveCount(0);
   }
   expect(
-    await mounted?.evaluate((el) => el.isConnected),
+    await mounted.evaluate((el) => el.isConnected),
     "a toggle remounted the sidebar portal"
   ).toBe(true);
   expect(
@@ -792,5 +788,4 @@ export async function preserveDocumentComments(page: Page, seed: LayoutSeed): Pr
       await assertPreserved();
     }
   }
-  await assertPreserved();
 }

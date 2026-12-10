@@ -109,9 +109,9 @@ export interface FrameReading {
 }
 
 /** One element of a part whose width the reader sets (`data-keeps-width`), read in its place by
- *  Verification v42 of INFRA-6938, `c-width` (`WidthReadingOptions.parts`): an element inside the
- *  part that is in flow, at least 240 px wide, and generates a box whose display is not `inline`.
- *  The page reads what the verification's rule needs of it, and `judgeListParts`
+ *  the width rule's `c-width` reading (`WidthReadingOptions.parts`): an element inside the part
+ *  that is in flow, at least 240 px wide, and generates a box whose display is not `inline`.
+ *  The page reads what the rule needs of it, and `judgeListParts`
  *  (`e2e/layout-check.ts`) judges it: whether its content width (condition 2) holds is judged
  *  there, from `contentWidth`. */
 export interface ListPart {
@@ -192,7 +192,7 @@ export interface WidthReadingOptions {
   /** The 2560 px block widths by key, supplied only for the 3840 px comparison. */
   readonly grownFrom?: Readonly<Record<string, number>>;
   /** The parts of a column part whose width the reader sets (`data-keeps-width`), read in its
-   *  place (Verification v42 of INFRA-6938, `c-width`): `within` is that part, `row` a row of it. */
+   *  place (the width rule's `c-width` reading): `within` is that part, `row` a row of it. */
   readonly parts?: { readonly within: string; readonly row: string };
 }
 
@@ -540,8 +540,8 @@ export function measureWidths({
       copy.remove();
     }
   };
-  // Verification v42 of INFRA-6938 (`c-width`) reads each element of a part whose width the
-  // reader sets in its place. A fixed length is one in a unit that follows neither the window, a
+  // The width rule's `c-width` reading takes each element of a part whose width the reader sets
+  // in its place. A fixed length is one in a unit that follows neither the window, a
   // container nor the parent: a percentage, a viewport or container unit, a `calc()` sum and a
   // keyword are proportional bounds or no length, which the rule does not name.
   const fixedLength =

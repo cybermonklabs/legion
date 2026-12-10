@@ -13,6 +13,13 @@ export const WRITE_METHODS: Record<string, true> = {
   PUT: true,
 };
 
+const textEncoder = new TextEncoder();
+
+/** The bytes of a frame a document socket carried: a text frame's UTF-8, a binary frame's copied. */
+export function bytesOf(message: string | Buffer): Uint8Array {
+  return new Uint8Array(typeof message === "string" ? textEncoder.encode(message) : message);
+}
+
 /** Hocuspocus's message type for a Yjs sync message, and y-protocols' sync subtypes. */
 const SYNC_MESSAGE = 0;
 const SYNC_STEP_2 = 1;

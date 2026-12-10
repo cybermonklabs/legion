@@ -466,7 +466,7 @@ describe("the width readings' failures", () => {
   });
 });
 
-// Verification v42 (v44) of INFRA-6938, `c-width`: the Inbox list keeps the width the reader sets,
+// The width rule's `c-width` reading: the Inbox list keeps the width the reader sets,
 // so its own elements are read in their place, and one is named only where the rule's conditions
 // say so.
 describe("the Inbox list's parts", () => {
@@ -590,6 +590,8 @@ describe("the issue geometry readings' failures", () => {
       ],
     });
     expect(failures).toHaveLength(2);
+    // A plain load names itself as every other judge names it.
+    expect(failures[0]?.message).toStartWith("issue-conversation-new in plain load at 1440 px: ");
     expect(failures[0]?.message).toContain("#first");
     expect(failures[0]?.message).toContain("#second");
     expect(failures[1]?.message).toContain("[data-issue-sidebar-slot]");
@@ -609,6 +611,7 @@ describe("the issue geometry readings' failures", () => {
     };
     const failures = judgeIssuePair(place, 1088, candidate, reference);
     expect(failures).toHaveLength(1);
+    expect(failures[0]?.message).toStartWith("issue-conversation-new in plain load at 1440 px: ");
     for (const input of ["#first", "1440", "1088", "x=20", "x=22"])
       expect(failures[0]?.message).toContain(input);
     expect(

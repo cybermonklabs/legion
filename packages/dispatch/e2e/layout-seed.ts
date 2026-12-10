@@ -328,7 +328,7 @@ export async function seedLayoutStress({
   // Every session the rows draw is seen once, now. A session seeded with no `last_seen` is "live
   // now" on every read (`fake-envoy.ts`'s `asSeen`), but the rows pin the page's date a minute
   // past the seed (`seededAt`), so its "seen" text would move with the real time between the seed
-  // and each load: two loads of one pair then drew "seen just now" and "seen in 1 minute".
+  // and each load, and two loads of one pair could draw "seen just now" and "seen in 1 minute".
   const seenAt = Date.now();
   await setLiveSessions(
     [...workspaceSessions, ...stressSessions, excludedLongSession].map((session) => ({

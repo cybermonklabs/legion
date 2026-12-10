@@ -14,6 +14,7 @@
 import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
 
 import type { RecordResponse } from "../web/src/api/types";
+import { PANE_MIN_WIDTH } from "../web/src/features/inbox/PaneDivider";
 import type { Preset } from "../web/src/features/issue-page/page-words";
 import { REF_PREVIEW_CARD_ID } from "../web/src/features/refs/ref-preview-card";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
@@ -218,7 +219,7 @@ export interface LayoutRoute {
    *  2560-to-3840 px reading. At 3840 px the row reads the part's own elements in two loads in
    *  `state`: at the width the part opens at, and with `divider` dragged to its widest, where the
    *  pane beside it stands at `paneWidth` (`readListParts`, `readWidestList`, `e2e/layout-check.ts`;
-   *  Verification v42 of INFRA-6938, `c-width`). */
+   *  the width rule's `c-width` reading). */
   readonly readerSetList?: {
     readonly list: string;
     readonly row: string;
@@ -476,12 +477,6 @@ const dashboardTilesOpen: LayoutState = {
 
 const STATE_WAIT = { timeout: expectTimeout };
 
-/** Opens the real groups; the runner then waits for chained reads and stable boxes. */
-async function sidebarGroupsDrawn(page: Page): Promise<void> {
-  await openIssueDetails(page);
-  await page.locator("[data-issue-sidebar]").first().waitFor(STATE_WAIT);
-}
-
 async function expectClassicScrollbar(page: Page): Promise<void> {
   const { clientWidth, innerWidth } = await page.evaluate(() => ({
     clientWidth: document.documentElement.clientWidth,
@@ -497,7 +492,7 @@ async function expectClassicScrollbar(page: Page): Promise<void> {
  *  own opening to land first, since that opening moves the focus (`expectOpeningLanded`), then
  *  puts the focus on the row and presses Enter, which edits it. The route holds the page to no
  *  write meanwhile (`armWrites`): the editor sends presence, and nothing it stores. */
-export async function openAnchoredBlock(page: Page, seed: LayoutSeed): Promise<Locator> {
+async function openAnchoredBlock(page: Page, seed: LayoutSeed): Promise<Locator> {
   await expectOpeningLanded(page);
   const row = await focusRow(page, seed.documentCommentNode);
   await page.keyboard.press("Enter");
@@ -524,7 +519,9 @@ async function openAnchoredComment(
   await expect(marginShell(page), "the mark opens the comment drawer").toBeVisible(STATE_WAIT);
 }
 
-async function dragDetailsWide(page: Page): Promise<void> {
+/** Drags Details' resize handle to the left edge, holds the drawn drawer to the widest the handle
+ *  then declares (`aria-valuemax`), and answers that widest. */
+async function dragDetailsWide(page: Page): Promise<number> {
   const handle = marginResizeHandle(page);
   await handle.hover(STATE_WAIT);
   // Hover waits for a stable, visible handle, so its current box gives the drag's start.
@@ -548,6 +545,7 @@ async function dragDetailsWide(page: Page): Promise<void> {
     Math.abs(width - Number(widest)),
     "the drawn comment drawer reaches its declared maximum"
   ).toBeLessThanOrEqual(1);
+  return Number(widest);
 }
 
 const documentResizeStates = [
@@ -596,9 +594,8 @@ const documentResizeStates = [
     act: async (page) => {
       await expectClassicScrollbar(page);
       await page.setViewportSize({ height: 900, width: 3840 });
-      await dragDetailsWide(page);
+      const wideLimit = await dragDetailsWide(page);
       const handle = marginResizeHandle(page);
-      const wideLimit = Number(await handle.getAttribute("aria-valuemax", STATE_WAIT));
       await page.setViewportSize({ height: 900, width: 1280 });
       await expect
         .poll(
@@ -886,12 +883,12 @@ const additions: Readonly<
   // pane takes the rest (`PaneDivider.tsx`), so the width rule leaves the list out of its window
   // reading and reads the list's own elements in `item-opened` at 3840 px instead: at the 520 px
   // the list opens at, and with the divider dragged to its widest, where the pane stands at its
-  // 480 px minimum (`PANE_MIN_WIDTH` of `PaneDivider.tsx`, which that file does not export).
+  // minimum (`PANE_MIN_WIDTH` of `PaneDivider.tsx`).
   inbox: {
     readerSetList: {
       divider: '[data-testid="inbox-pane-divider"]',
       list: '[data-testid="inbox-list"]',
-      paneWidth: 480,
+      paneWidth: PANE_MIN_WIDTH,
       row: "[data-inbox-row]",
       state: inboxItemOpened.name,
     },
@@ -935,7 +932,7 @@ export const layoutUnread: Readonly<Record<string, string>> = {
 };
 
 /** Responsive sidebar boundaries and frame readings, in addition to the shared samples. */
-export const ISSUE_PAGE_WIDTHS = [390, 760, 761, 762, 768, 1024, 1279, 1631, 1664];
+const ISSUE_PAGE_WIDTHS = [390, 760, 761, 762, 768, 1024, 1279, 1631, 1664];
 
 /** Controlled viewport/body-frame inputs, not a production panel-width formula. */
 export const BODY_FRAME_TUPLES = [
@@ -983,9 +980,9 @@ function outlineReady(page: Page, drawn: string): readonly Locator[] {
     page.getByTestId("issue-column"),
     page.locator(drawn),
     // The stress issue's whole title, and its labels: one of them drawn, or - where the page
-    // folds every one of them by width under INFRA-1196's R13, as at 360 px - its count of all
-    // thirteen. From 761 to 1279 px the labels stand in the sidebar the page folds to one line
-    // of its group names (the design's 11.2), so there the line the issue's read drew is what
+    // folds every one of them into their count for want of width, as at 360 px - its count of
+    // all thirteen. From 761 to 1279 px the labels stand in the sidebar the page folds to one
+    // line of its group names (the design's 11.2), so there the line the issue's read drew is what
     // the page shows of them. A controlled equal-B input hides the sidebar slot in its own
     // style (`installBodyProof`), so there the body row that holds the input's allocation
     // stands for the labels, once its hidden sidebar holds them drawn.
@@ -1015,8 +1012,8 @@ function outlineReady(page: Page, drawn: string): readonly Locator[] {
     // a decision, which `useWaitingItems` draws only once the decisions document's comments
     // answer, a read the page sends after the issue and its decisions answered. Until then the
     // header's first line is one control short, and a reading in that time reads a header
-    // still filling: CI run 47478728527 read the labels' box 10 px wide at 761 px while the
-    // count came in, before the labels' fit could read the line again.
+    // still filling: the count takes room on that line as it comes in, and until the labels' fit
+    // reads the line again the labels' box stands squeezed to a few pixels.
     page.locator("[data-issue-page]").getByTestId("issue-whose-turn"),
   ];
 }
@@ -1048,14 +1045,7 @@ export const layoutRoutes: readonly LayoutRoute[] = [
         }
       },
       ready: (page) => outlineReady(page, drawn),
-      states: [
-        {
-          act: sidebarGroupsDrawn,
-          name: "sidebar-groups-open",
-          requiredGroups: ISSUE_DETAILS_GROUPS,
-        },
-        ...(states ?? []),
-      ],
+      states: [{ ...issueDetailsOpen, name: "sidebar-groups-open" }, ...(states ?? [])],
     };
   }),
   {

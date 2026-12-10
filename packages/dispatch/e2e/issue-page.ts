@@ -56,11 +56,6 @@ export function viewportAt(width: number): { height: number; width: number } {
   return { height: width >= 768 ? 900 : 844, width };
 }
 
-/** The viewport width available to the page, excluding the scrollbar. */
-export function viewportClientWidth(page: Page): Promise<number> {
-  return page.evaluate(() => document.documentElement.clientWidth);
-}
-
 /** Independently measured horizontal allocations, never read from the column being judged. */
 export interface IssueColumnAllocation {
   readonly clientWidth: number;

@@ -37,7 +37,7 @@ import { readFileSync } from "node:fs";
 import { Y } from "@legion/proof-editor/sync-wire";
 import type { Page } from "@playwright/test";
 
-import { documentWrite, followServer, WRITE_METHODS } from "./document-writes";
+import { bytesOf, documentWrite, followServer, WRITE_METHODS } from "./document-writes";
 import type { SeededReadMarks } from "./review-routes";
 
 /** The two read marks a page of the shot set writes as it draws: the broadcast page's read of its
@@ -268,10 +268,8 @@ export async function guardSharedCorpus(
   await page.routeWebSocket(/\/ws\/doc\//u, (route) => {
     const server = route.connectToServer();
     const shadow = new Y.Doc();
-    const bytes = (message: string | Buffer) =>
-      new Uint8Array(typeof message === "string" ? new TextEncoder().encode(message) : message);
     route.onMessage((message) => {
-      const judged = documentWrite(bytes(message), shadow);
+      const judged = documentWrite(bytesOf(message), shadow);
       if (judged === "derived") {
         writes.derived += 1;
         return;
@@ -283,7 +281,7 @@ export async function guardSharedCorpus(
       server.send(message);
     });
     server.onMessage((message) => {
-      followServer(bytes(message), shadow);
+      followServer(bytesOf(message), shadow);
       route.send(message);
     });
   });

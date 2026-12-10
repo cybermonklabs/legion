@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { expect, type Page } from "@playwright/test";
 
+import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
 import { expectTimeout } from "./expect-timeout";
 import {
   type CheckedEditorBoxCap,
@@ -315,12 +316,16 @@ export function judgeReading(
   return failures;
 }
 
-function placeText(place: ReadingPlace, state = place.state ?? "plain load"): string {
-  return `${place.route} in ${state} at ${place.width} px`;
+function placeText(place: ReadingPlace): string {
+  return `${place.route} in ${place.state ?? "plain load"} at ${place.width} px`;
 }
 
 function roundHundredths(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+function px(value: number): string {
+  return `${roundHundredths(value)} px`;
 }
 
 /** Judges independent allocations, both inset edges, caps and retained overlay bounds. */
@@ -332,7 +337,6 @@ export function judgeWidths(
   const failures: LayoutFailure[] = [];
   const report = (detail: string) =>
     failures.push({ message: `${placeText(place)}: ${detail}`, place, type: "width-rule" });
-  const px = (number: number) => `${roundHundredths(number)} px`;
   for (const selector of reading.missing) report(`no visible ${selector} to measure`);
   for (const error of reading.allocationErrors ?? []) report(error);
   for (const { selector, columnRight, panelLeft } of reading.panelOverlaps ?? [])
@@ -378,7 +382,7 @@ export function judgeWidths(
   return failures;
 }
 
-/** Judges growth per Verification v20's `c-width` (dispatch://INFRA-6938/artifact/verification-md@v20).
+/** Judges growth from 2560 to 3840 px by the width rule's `c-width` reading.
  *  An in-flow block that gains less than 1 px has no cap if its width matches its content.
  *  A block with auto width and no max-width that fills its measured parent in block flow
  *  takes its width from that parent, so the check judges the parent instead.
@@ -429,14 +433,13 @@ export function judgeGrowth(
 
 /**
  * Judges the elements of a part whose width the reader sets, read in their place in one load
- * (`readListParts`), per Verification v42 (v44) of INFRA-6938, `c-width`
- * (dispatch://INFRA-6938/artifact/verification-md@v44). The part keeps the width the reader set
- * (`data-keeps-width`), so the 2560-to-3840 px reading leaves it out, and its own elements are
- * held to the rule here instead. An element a fixed length holds is a breach when it is more than
- * 1 px narrower than its own max-content width. Any other element passes only when it fills its
- * parent (`passes: "parent"`), stands within 1 px of its max-content width, or fills its own flex
- * line or grid row (`passes: "line"`). A load that reads no row of the part (`row`) fails too:
- * it read the part empty, or not at all.
+ * (`readListParts`), by the width rule's `c-width` reading. The part keeps the width the reader
+ * set (`data-keeps-width`), so the 2560-to-3840 px reading leaves it out, and its own elements
+ * are held to the rule here instead. An element a fixed length holds is a breach when it is more
+ * than 1 px narrower than its own max-content width. Any other element passes only when it fills
+ * its parent (`passes: "parent"`), stands within 1 px of its max-content width, or fills its own
+ * flex line or grid row (`passes: "line"`). A load that reads no row of the part (`row`) fails
+ * too: it read the part empty, or not at all.
  */
 export function judgeListParts(
   place: ReadingPlace,
@@ -451,7 +454,6 @@ export function judgeListParts(
       place,
       type: "width-rule",
     });
-  const px = (number: number) => `${roundHundredths(number)} px`;
   for (const selector of reading.missing) report(`no visible ${selector} to measure`);
   const parts = reading.parts ?? [];
   if (!parts.some((part) => part.row)) report(`reads no row of the list (${row})`);
@@ -492,17 +494,17 @@ async function readListParts(
 
 /** The prefix of the keys the Inbox keeps the list's width under, one per reader
  *  (`useListWidth` in `PaneDivider.tsx`, `userPreferenceStorageKey`). */
-const LIST_WIDTH_KEY_PREFIX = "dispatch.inbox.list-width:";
+const LIST_WIDTH_KEY_PREFIX = userPreferenceStorageKey("", "inbox.list-width");
 
 /**
- * The second load of Verification v42's (v44's) reading of the list the reader sets (`c-width`
- * of INFRA-6938): the row drags the divider, as a reader does, to its widest position
- * (`aria-valuemax`), then reads that the list stands at that position and the pane beside it at
- * `paneWidth`, each within 1 px, and that the browser kept the width for the reader as that one
- * value, which makes no server write. The list's margin box is the grid track the divider sets:
- * its box bleeds 20 px into the inset beside it (`-ml-5`), so its border box is wider than the
- * track. Then it reads the list's own elements as the first load does (`readListParts`), and
- * clears the kept width, so the next load opens the list at the width it opens at again.
+ * The second load of the width rule's `c-width` reading of the list the reader sets: the row
+ * drags the divider, as a reader does, to its widest position (`aria-valuemax`), then reads that
+ * the list stands at that position and the pane beside it at `paneWidth`, each within 1 px, and
+ * that the browser kept the width for the reader as that one value, which makes no server write.
+ * The list's margin box is the grid track the divider sets: its box bleeds 20 px into the inset
+ * beside it (`-ml-5`), so its border box is wider than the track. Then it reads the list's own
+ * elements as the first load does (`readListParts`), and clears the kept width, so the next load
+ * opens the list at the width it opens at again.
  */
 async function readWidestList(
   page: Page,
@@ -543,8 +545,8 @@ async function readWidestList(
       divider,
       `the divider drag moves the line to its widest, ${max} px`
     ).toHaveAttribute("aria-valuenow", String(max), { timeout: expectTimeout });
-    await settleAfterDrag(page);
-    // One read is enough: `settleAfterDrag` saw two frames in which no box in the page moved.
+    await boxesStill(page, "main *", "the Inbox stopped moving after the drag", false);
+    // One read is enough: `boxesStill` saw two frames in which no box in the page moved.
     const drawn = await page.evaluate(
       ({ divider, list, prefix }) => {
         const listElement = document.querySelector(list);
@@ -595,30 +597,37 @@ async function readWidestList(
   }
 }
 
-/** Two frames with no box in the page moving, once the drag's last move has laid out. */
-async function settleAfterDrag(page: Page): Promise<void> {
+/** Polls until two animation frames pass in which no element `selector` matches moves, changes
+ *  size, appears or disappears; with `withVisibility`, nor changes its `visibility`. */
+async function boxesStill(
+  page: Page,
+  selector: string,
+  message: string,
+  withVisibility: boolean
+): Promise<void> {
   await expect
     .poll(
       () =>
         page.evaluate(
-          () =>
-            new Promise<boolean>((resolve) => {
-              const boxes = () =>
-                [...document.querySelectorAll("main *")]
-                  .map((el) => {
-                    const { height, width, x, y } = el.getBoundingClientRect();
-                    return `${x},${y},${width},${height}`;
-                  })
-                  .join(";");
-              const before = boxes();
-              requestAnimationFrame(() => requestAnimationFrame(() => resolve(boxes() === before)));
-            })
+          ({ selector, withVisibility }) => {
+            const boxes = () =>
+              [...document.querySelectorAll(selector)]
+                .map((element) => {
+                  const { height, width, x, y } = element.getBoundingClientRect();
+                  const box = `${x},${y},${width},${height}`;
+                  return withVisibility ? `${box},${getComputedStyle(element).visibility}` : box;
+                })
+                .join(";");
+            const before = boxes();
+            const still = Promise.withResolvers<boolean>();
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => still.resolve(boxes() === before))
+            );
+            return still.promise;
+          },
+          { selector, withVisibility }
         ),
-      {
-        intervals: [50],
-        message: "the Inbox stopped moving after the drag",
-        timeout: expectTimeout,
-      }
+      { intervals: [50], message, timeout: expectTimeout }
     )
     .toBe(true);
 }
@@ -629,7 +638,7 @@ function boxText(box: IssueBox): string {
 }
 
 export function judgeIssueGeometry(place: ReadingPlace, reading: IssueGeometry): LayoutFailure[] {
-  const where = placeText(place, String(place.state));
+  const where = placeText(place);
   const details = [
     ...reading.missing.map((selector) => `no visible ${selector} to measure`),
     ...(reading.problems ?? []),
@@ -666,7 +675,7 @@ export function judgeIssuePair(
   return [
     {
       message:
-        `${placeText(place, String(place.state))}: ${how}: ` +
+        `${placeText(place)}: ${how}: ` +
         `${a === undefined ? "no element" : `${a.selector} ${boxText(a.box)}`} at viewport ${open.viewport} px / B=${roundHundredths(open.frameWidth)} px${open.frame === undefined ? "" : ` frame ${boxText(open.frame)}`}, ` +
         `${b === undefined ? "no element" : `${b.selector} ${boxText(b.box)}`} at viewport ${reference.viewport} px (declared ${referenceWidth}) / B=${roundHundredths(reference.frameWidth)} px${reference.frame === undefined ? "" : ` frame ${boxText(reference.frame)}`}`,
       place,
@@ -779,26 +788,7 @@ async function settleForComparison(
   inFlight: RouteAnsweredRequests["inFlight"]
 ): Promise<void> {
   await waitForQuietRequests(inFlight);
-  await expect
-    .poll(
-      () =>
-        page.evaluate(
-          () =>
-            new Promise<boolean>((resolve) => {
-              const boxes = () =>
-                [...document.querySelectorAll("[data-issue-page] *")]
-                  .map((element) => {
-                    const { height, width, x, y } = element.getBoundingClientRect();
-                    return `${x},${y},${width},${height},${getComputedStyle(element).visibility}`;
-                  })
-                  .join(";");
-              const before = boxes();
-              requestAnimationFrame(() => requestAnimationFrame(() => resolve(boxes() === before)));
-            })
-        ),
-      { intervals: [50], message: "the issue page stopped moving", timeout: expectTimeout }
-    )
-    .toBe(true);
+  await boxesStill(page, "[data-issue-page] *", "the issue page stopped moving", true);
 }
 
 /** The groups a reading of `route` must mark: the route's own, and in a state the state's too,
@@ -854,7 +844,7 @@ const WITHOUT_TOUCH_FLOOR = `
   }
 `;
 
-export type LayoutRead =
+type LayoutRead =
   | { readonly kind: "route"; readonly width: number; readonly state?: LayoutState }
   | {
       readonly kind: "pair";
@@ -993,8 +983,10 @@ export async function checkLayout(
   await fixLayoutTime(page, Date.parse(seed.seededAt) + 60_000);
   const address = route.path(seed);
   const failures: LayoutFailure[] = [];
-  const overlaysAt1440 = new Map<LayoutState | undefined, WidthReading["overlays"]>();
-  const widthsAt2560 = new Map<LayoutState | undefined, WidthReading>();
+  // Keyed by the reading's state name (`ReadingPlace.state`), so each sidebar disclosure and the
+  // comment-preservation reading keep their own baselines beside the plain load's.
+  const overlaysAt1440 = new Map<string | undefined, WidthReading["overlays"]>();
+  const widthsAt2560 = new Map<string | undefined, WidthReading>();
   // Set before each navigation is attempted, so a load whose ready wait fails still drains.
   let documentNeedsDrain = false;
   // The writes the current reading's held documents made (`armWrites`), each named by its load
@@ -1033,7 +1025,7 @@ export async function checkLayout(
         minElements: route.minElements?.count,
       })
     );
-    const baseline = place.width === 3840 ? widthsAt2560.get(state) : undefined;
+    const baseline = place.width === 3840 ? widthsAt2560.get(place.state) : undefined;
     const widths = await page.evaluate(measureWidths, {
       expectColumn: route.noColumn === undefined,
       grownFrom:
@@ -1041,9 +1033,9 @@ export async function checkLayout(
           ? undefined
           : Object.fromEntries(baseline.blocks.map(({ key, width }) => [key, width])),
     });
-    if (place.width === 1440) overlaysAt1440.set(state, widths.overlays);
-    failures.push(...judgeWidths(place, widths, overlaysAt1440.get(state)));
-    if (place.width === 2560) widthsAt2560.set(state, widths);
+    if (place.width === 1440) overlaysAt1440.set(place.state, widths.overlays);
+    failures.push(...judgeWidths(place, widths, overlaysAt1440.get(place.state)));
+    if (place.width === 2560) widthsAt2560.set(place.state, widths);
     if (baseline !== undefined) failures.push(...judgeGrowth(place, baseline, widths));
     if (route.newIssuePage === true) {
       failures.push(
@@ -1084,7 +1076,7 @@ export async function checkLayout(
         await unmodified(place, state);
         // The list the reader sets is read in its own elements in two loads of its state at
         // 3840 px: this one, at the width it opens at, and a fresh one with it dragged to its
-        // widest (Verification v42 of INFRA-6938, `c-width`).
+        // widest (the width rule's `c-width` reading).
         const list = route.readerSetList;
         if (list !== undefined && state?.name === list.state && read.width === 3840) {
           failures.push(

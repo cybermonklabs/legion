@@ -562,7 +562,8 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       "a line of the axis stands outside the head row's middle cell"
     ).toEqual([]);
 
-    // The view fills the window less the 56 px rail and 24 px per side. No Contents pane.
+    // The view fills the window less the 56 px rail, the property sidebar's 22rem column beside
+    // the body, and 24 px per side. No Contents pane.
     // The box fills the column, 22 px under the view row and 120 px above the foot.
     const column = page.getByTestId("issue-column");
     const columnContentWidth = () =>

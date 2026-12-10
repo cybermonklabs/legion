@@ -12,11 +12,11 @@ interface LayoutTimeWindow extends Window {
  *
  * Playwright's clock (`page.clock.setFixedTime`) fixes the date too, but it runs every timer of
  * the page itself, one at a time, and waits for one real `setTimeout` after each (Playwright
- * 1.64.1, `_callFirstTimer`). A page that sets timers faster than that falls behind: on the
- * `issue-document-new` route the page sets a TanStack Query notification timer for each render of
- * a component that reads a query, up to 1,000 a second while a reader acts, and the clock's queue
- * grew to 5,219 timers, the first 3.2 s late. Every timer of the page waited behind them: a query
- * read that answered in 16 ms drew 8.6 s later, and a press's drawer opened after 15 s.
+ * 1.64.1, `_callFirstTimer`). A page that sets timers faster than that falls behind, and every
+ * timer of the page waits behind the queue: on the `issue-document-new` route the page sets a
+ * TanStack Query notification timer for each render of a component that reads a query, many a
+ * second while a reader acts, so a query read the server answers at once draws seconds later,
+ * and a press's drawer opens later still.
  */
 export async function fixLayoutTime(page: Page, time: number): Promise<void> {
   await page.context().addInitScript((at: number) => {

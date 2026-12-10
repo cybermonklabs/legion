@@ -585,7 +585,7 @@ function layoutStepRunner(context: BrowserContext, failures: string[]) {
   };
 }
 
-// SLOW(>=2s): ten self-tests of the layout instrument, one step each, folded into one row so the pull-request lane holds dispatch://INFRA-1407's 350 rows.
+// SLOW(>=2s): ten self-tests of the layout instrument, one step each, folded into one row so the pull-request lane keeps its 350-row bound (`laneBudget`).
 test("a layout reading reports each breach once and fails where it must @pr", async ({
   context,
 }) => {
@@ -860,8 +860,8 @@ test("a layout reading reports each breach once and fails where it must @pr", as
   //
   // Run on every pull request, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`:
   // a stubbed row the pull-request lane does not schedule is a row whose cost was paid and whose
-  // feedback was given away), as a step of this row, which is how the lane holds the 350 rows
-  // dispatch://INFRA-1407's R1 allows. A page held mid-reload, then its read held 1 s and
+  // feedback was given away), as a step of this row, which is how the lane keeps its 350-row
+  // bound (`laneBudget`). A page held mid-reload, then its read held 1 s and
   // the Inbox mark held 1 s, which is most of this row's time.
   await step(
     "the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox reads, and on no replaced one's",
@@ -1031,8 +1031,8 @@ test("the width rule finds what R1 forbids @pr", async ({ context }) => {
   );
 
   // A cap in any form keeps a block from growing with the window: a length in `min()` or `clamp()`
-  // (`max-w-[min(1000px,100%)]` is the codebase's own idiom, `GitHubLink.tsx`), a fixed width, or a
-  // grid track. A block capped by percentages alone grows with its column, so it is not named.
+  // (as `GitHubLink.tsx` caps its link text, `max-w-[min(18ch,100%)]`), a fixed width, or a grid
+  // track. A block capped by percentages alone grows with its column, so it is not named.
   await step("the width rule finds blocks that do not grow from 2560 to 3840 px", async (page) => {
     await page.setViewportSize({ height: 900, width: 2560 });
     await page.setContent(`
@@ -1348,23 +1348,71 @@ test("the width rule finds what R1 forbids @pr", async ({ context }) => {
 
 async function checkSidebarColumnFixture(page: Page): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });
+  // The new page's hosts (`data-page-frame`, `data-issue-page`, `data-body-frame`), so the
+  // reading takes the new page's path, where a sidebar is held to the column at 1280 px and up:
+  // there only the sidebar's place inside the column keeps it out of `panelOverlaps` and out of
+  // the room taken off B.
   await page.setContent(`
     <style>
       body { margin:0 }
-      [data-testid="icon-rail"] { position:fixed; width:56px; height:900px }
-      main { margin-left:56px; padding:24px }
-      [data-issue-sidebar-slot] { width:352px; height:100px }
+      [data-testid="icon-rail"] { position:fixed; top:0; width:56px; height:900px }
+      [data-page-column], [data-identity-block], [data-issue-view-row] {
+        box-sizing:border-box; margin-left:56px; padding:24px
+      }
+      [data-issue-sidebar-slot] { box-sizing:border-box; width:352px; height:100px; padding:24px }
     </style>
     <aside data-testid="icon-rail"></aside>
-    <main data-page-column><div>Today's column</div><aside data-issue-sidebar-slot>Internal sidebar</aside></main>
+    <div data-page-frame><div data-issue-page>
+      <div data-identity-block>Identity</div>
+      <div data-issue-view-row>View row</div>
+      <div data-body-frame><main data-page-column><div>Today's column</div><aside data-issue-sidebar-slot>Internal sidebar</aside></main></div>
+    </div></div>
   `);
   const internal = await page.evaluate(measureWidths, { expectColumn: true });
+  expect(internal.missing).toEqual([]);
   expect(internal.column).toEqual({
     content: { left: 80, right: 1416 },
     space: { left: 56, right: 1440 },
     inset: 24,
   });
+  // The sidebar's box lies inside the column's, so an overlap is read unless its place inside
+  // the column exempts it.
   expect(internal.panelOverlaps).toEqual([]);
+  // B is the whole of P: a sidebar inside the column takes no room beside it, which the B
+  // allocation would refuse as 1440 px measured where 1088 px is expected.
+  expect(internal.frames).toEqual({
+    viewport: 1440,
+    clientWidth: 1440,
+    rem: 16,
+    rail: 56,
+    sidebar: 0,
+    comment: 0,
+    contents: 0,
+    page: { left: 0, right: 1440 },
+    body: { left: 0, right: 1440 },
+  });
+  expect(internal.allocationErrors).toEqual([]);
+  // The band rows against P less the rail, and the sidebar's own content against its own box.
+  expect(internal.insets).toEqual([
+    {
+      selector: "[data-identity-block]",
+      content: { left: 80, right: 1416 },
+      space: { left: 56, right: 1440 },
+      expected: 24,
+    },
+    {
+      selector: "[data-issue-view-row]",
+      content: { left: 80, right: 1416 },
+      space: { left: 56, right: 1440 },
+      expected: 24,
+    },
+    {
+      selector: "[data-issue-sidebar-slot]",
+      content: { left: 104, right: 408 },
+      space: { left: 80, right: 432 },
+      expected: 24,
+    },
+  ]);
   expect(judgeWidths({ route: "internal-sidebar", width: 1440 }, internal)).toEqual([]);
   // An external overlaid sidebar must still be reported, not treated as an internal allocation.
   await page.setContent(`

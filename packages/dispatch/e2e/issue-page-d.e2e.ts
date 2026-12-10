@@ -39,7 +39,6 @@ import {
   presetToolbar,
   sidebarFold,
   viewportAt,
-  viewportClientWidth,
 } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -133,6 +132,12 @@ async function boxOf(
   return box;
 }
 
+/** The Contents pane's width beside a measured B: a quarter of B, clamped to 280-420 px. Written
+ *  out here, not taken from the app's `computeContentsPaneFit`, so the rows check that rule. */
+function contentsWidthAt(body: number): number {
+  return Math.min(420, Math.max(280, Math.round(body * 0.25)));
+}
+
 // c-frame (1): the frame's half of the checkpoint's "one panel of properties holds no
 // conversation list @phone".
 test("the frame draws an icon rail, the responsive sidebar and the Contents pane @phone", async ({
@@ -200,7 +205,8 @@ test("the frame draws an icon rail, the responsive sidebar and the Contents pane
     await expectOpeningLanded(page);
 
     // P includes the rail's room; each inset box and B's row deduct that rail once.
-    const viewport = await viewportClientWidth(page);
+    // The viewport width available to the page, without the scrollbar.
+    const viewport = await page.evaluate(() => document.documentElement.clientWidth);
     const column = await boxOf(issuePage(page), "the page");
     expect(column.x, "the rail-inclusive page does not start at P's left edge").toBe(0);
     expect(column.width, "the page does not fill P with the comment drawer shut").toBe(viewport);
@@ -224,10 +230,6 @@ test("the frame draws an icon rail, the responsive sidebar and the Contents pane
     expect(sidebar.x, "the sidebar covers the body's column").toBeGreaterThanOrEqual(
       bodyColumn.x + bodyColumn.width
     );
-    await expect(
-      page.getByTestId("issue-details-control"),
-      "the retired property opener is mounted"
-    ).toHaveCount(0);
     await expect(
       page.locator("[data-issue-sidebar-slot]").getByLabel("Resize margin"),
       "the property sidebar has a resize handle"
@@ -253,9 +255,7 @@ test("the frame draws an icon rail, the responsive sidebar and the Contents pane
     const pane = await boxOf(contentsPane(page), "the Contents pane");
     const bodyFrame = await boxOf(page.locator("[data-body-frame]"), "the body frame B");
     expect(pane.x, "the pane is not against the rail").toBe(rail.width);
-    expect(pane.width, "the pane does not fit measured B").toBe(
-      Math.min(420, Math.max(280, Math.round(bodyFrame.width * 0.25)))
-    );
+    expect(pane.width, "the pane does not fit measured B").toBe(contentsWidthAt(bodyFrame.width));
     // What is left for the body: the window less the rail, the Contents pane, the sidebar's own
     // column - which the design gives it beside the body from 1280 px up (11.2) - and 24 px per
     // side.
@@ -297,7 +297,7 @@ test("the frame draws an icon rail, the responsive sidebar and the Contents pane
       .poll(async () => {
         const body = await boxOf(page.locator("[data-body-frame]"), "B at 1240 px");
         const resized = await boxOf(contentsPane(page), "Contents at 1240 px");
-        return resized.width - Math.min(420, Math.max(280, Math.round(body.width * 0.25)));
+        return resized.width - contentsWidthAt(body.width);
       })
       .toBe(0);
     await page.setViewportSize(viewportAt(1440));

@@ -27,7 +27,7 @@ export const DEFAULT_LIST_WIDTH = 520;
 
 /** The narrowest the list and the reading pane may be. */
 export const LIST_MIN_WIDTH = 320;
-const PANE_MIN_WIDTH = 480;
+export const PANE_MIN_WIDTH = 480;
 
 /** The grid's columns: the list at the width the reader set, the line, and the pane, which takes
  *  all that is left. The list gives way to its minimum before the pane goes under its own, so

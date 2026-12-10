@@ -26,7 +26,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { Y } from "@legion/proof-editor/sync-wire";
 import type { Page, TestInfo, WebSocketRoute } from "@playwright/test";
 
-import { documentWrite, followServer, WRITE_METHODS } from "./document-writes";
+import { bytesOf, documentWrite, followServer, WRITE_METHODS } from "./document-writes";
 import { answerTo, type LiveClientFrame } from "./stub/live-frames";
 import { recordingPath } from "./stub/recordings";
 import { stubRecording } from "./stub/selection";
@@ -72,17 +72,13 @@ function heldDocumentWrite(page: Page, message: string | Buffer, shadow: Y.Doc):
   return true;
 }
 
-function bytesOf(message: string | Buffer): Uint8Array {
-  return new Uint8Array(typeof message === "string" ? new TextEncoder().encode(message) : message);
-}
-
 /** Records each request of `page` that writes while the page is held (`armWrites`). */
 function holdRequestWrites(page: Page): void {
   page.on("request", (request) => {
     const writes = heldWrites.get(page);
     if (writes === undefined || WRITE_METHODS[request.method()] !== true) return;
     const path = new URL(request.url()).pathname;
-    if (request.method() === "PUT" && ISSUE_READ_MARK_PATH.test(path)) return;
+    if (isIssueReadMark(request.method(), path)) return;
     if (path.startsWith("/api/") || path.startsWith("/auth/")) {
       writes.push(`${request.method()} ${path}`);
     }
@@ -268,8 +264,14 @@ export async function routeLayoutSockets(page: Page, testInfo: TestInfo): Promis
 
 /** The reader's read mark on an issue, `PUT /api/v1/me/issues/{key}/state`: the one write a
  *  layout row answers itself on replay (`answerIssueReadMarks`), so the HAR's answer to it is
- *  never served (`e2e/__tests__/stub-recordings.test.ts` reads this to leave it out). */
-export const ISSUE_READ_MARK_PATH = /\/api\/v1\/me\/issues\/[^/]+\/state$/;
+ *  never served. */
+const ISSUE_READ_MARK_PATH = /\/api\/v1\/me\/issues\/[^/]+\/state$/;
+
+/** Whether a request is that read mark: the hold on a layout row's writes lets it through, and
+ *  `e2e/__tests__/stub-recordings.test.ts` leaves it out of the answers it reads. */
+export function isIssueReadMark(method: string, path: string): boolean {
+  return method === "PUT" && ISSUE_READ_MARK_PATH.test(path);
+}
 
 /** Answers replayed issue read marks with the server's `UserIssueState` shape: the fields written
  *  over a new reader's defaults. The HAR's answer is not used, because a recording need not hold

@@ -23,13 +23,13 @@ interface EditorBoxWindow extends Window {
 }
 
 /** A staged editor box drawn with an inline `max-height`, and the last hold read for it. */
-export interface EditorBoxReading {
+interface EditorBoxReading {
   readonly rowKey: string | null;
   readonly maxHeight: string;
   readonly hold: EditorBoxHold | undefined;
 }
 
-export interface EditorBoxCapReading {
+interface EditorBoxCapReading {
   readonly boxes: readonly EditorBoxReading[];
   readonly probeError: string | undefined;
 }
@@ -139,7 +139,7 @@ function publishedHeight(value: string): number {
  * Written here again, from the rule's own words, so that a change to the rule's inputs fails the
  * reading rather than moving the check with it.
  */
-export function editorBoxCapOf(hold: EditorBoxHold): number {
+function editorBoxCapOf(hold: EditorBoxHold): number {
   const floor = hold.windowHeight - publishedHeight(hold.composer);
   const room = floor - publishedHeight(hold.identity);
   const below = hold.rowBottom - hold.boxBottom;

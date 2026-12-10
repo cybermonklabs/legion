@@ -1632,9 +1632,8 @@ test("the band stays when the page scrolls, and on a phone the header goes @phon
       expect(top.title.clamp, `the title is clamped at ${width} px`).toBe("none");
       if (width === IPHONE_13.width) {
         // The words run the page's width less the one shared inset, 14 px each side below a
-        // 48 rem page frame (`framePageInsetSource`; INFRA-6938's spec, "Inset basis and
-        // reference state"), and less the 1 px rule the title's own box keeps on each side for
-        // its editor: 390 - 28 - 2 = 360 px.
+        // 48 rem page frame (`framePageInsetSource`), and less the 1 px rule the title's own box
+        // keeps on each side for its editor: 390 - 28 - 2 = 360 px.
         expect(
           Math.abs(top.title.wordsWidth - 360),
           "the title's words are not 360 px wide"
