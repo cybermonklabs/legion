@@ -22,5 +22,8 @@
 -- rewritten.
 create table server_process_version_forms (
   instance uuid primary key,
+  -- version_forms is the highest version form a build reads (processes.VersionForms, 2 in this
+  -- build), a small number, so it takes no bigint.
+  -- squawk-ignore prefer-bigint-over-int
   version_forms integer not null
 );

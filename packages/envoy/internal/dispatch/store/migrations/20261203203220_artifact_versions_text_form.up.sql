@@ -23,11 +23,19 @@
 -- The statement creates an empty table and takes no lock on any existing relation.
 create table artifact_version_forms (
   version_id uuid primary key,  -- artifact_versions.id of the version row; no foreign key
+  -- Each integer column below is bounded far below its type's limit, so none takes bigint:
+  -- text_form is null or 2; delta_base is a version number, and artifact_versions.number is
+  -- integer; text_length is a text value's byte length, which PostgreSQL bounds at 1 GB; and
+  -- schema_version is a pmdoc schema version.
+  -- squawk-ignore prefer-bigint-over-smallint
   text_form smallint,           -- null: the row's text is whole in artifact_versions.markdown; 2: a reverse byte delta
+  -- squawk-ignore prefer-bigint-over-int
   delta_base integer,           -- the version number the delta applies to: the version row's number + 1
   delta jsonb,                  -- versions.Encode's JSON array of [offset, length] copies and string inserts
   text_sha256 bytea,            -- SHA-256 of the version's UTF-8 text (delta rows)
+  -- squawk-ignore prefer-bigint-over-int
   text_length integer,          -- UTF-8 byte length of the version's text (delta rows)
+  -- squawk-ignore prefer-bigint-over-int
   schema_version integer,       -- pmdoc.DocumentSince of the document the version holds; null where not recorded
   constraint artifact_version_forms_shape check (
     ((text_form is null and delta is null and delta_base is null and text_sha256 is null and text_length is null)
