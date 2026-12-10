@@ -1,0 +1,12 @@
+{
+  "arm": "F",
+  "commit": "1a59b4b25b0964a695bc724f6aed9e92594eef9e",
+  "directory": "scripts/e2e/testdata/m1-grade-controls",
+  "registry": {
+    "blob": "f270cdd3f33ce218ca69cd855e053351e38cc08d",
+    "path": ".github/e2e-scripts.json"
+  },
+  "schema": "m1-grade-ci-arm/1",
+  "script": "scripts/e2e/m1-grade-controls.sh",
+  "tree": "e2eff82e4e2fbd71c65f81fa7c266edc71dd517d"
+}
