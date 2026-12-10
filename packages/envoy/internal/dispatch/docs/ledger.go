@@ -1187,8 +1187,11 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	}
 	if err != nil {
 		// The transaction rolls back, so its writes reached neither the store nor a room: what it
-		// leaves behind is what a transaction that never committed leaves (Discard).
-		_ = l.tx.Rollback(context.Background())
+		// leaves behind is what a transaction that never committed leaves (Discard). The rollback
+		// runs on the caller's context: once that has ended, pgx closes the connection rather than
+		// wait on a database that may not answer, and Postgres rolls back the transaction of a
+		// connection that is gone.
+		_ = l.tx.Rollback(ctx)
 		l.Discard()
 		return err
 	}

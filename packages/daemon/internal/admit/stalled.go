@@ -324,7 +324,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	if len(unsent) == 0 {
 		return nil
 	}
-	requests, err := a.store.PullRequestsOf(ctx, tx, keys)
+	requests, err := a.store.PullRequestSetsOf(ctx, tx, keys)
 	if err != nil {
 		return err
 	}
@@ -982,7 +982,7 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 // table (requests, keyed by issue), because the state a stopped tree is most often in is a
 // merged one — the tree whose work landed and whose roles then stopped — which no list of the
 // open pull requests could answer.
-func stalledTreeReason(root string, measure record.TreeQuiet, members []record.Issue, requests map[string]record.PullRequest,
+func stalledTreeReason(root string, measure record.TreeQuiet, members []record.Issue, requests map[string][]record.PullRequest,
 	stopped map[string]claim.Role,
 ) string {
 	var reason strings.Builder
@@ -1000,8 +1000,13 @@ func stalledTreeReason(root string, measure record.TreeQuiet, members []record.I
 		for _, role := range roles {
 			fmt.Fprintf(&reason, "The %s has the turn. ", role)
 		}
-		if pr, recorded := requests[member.Key]; recorded {
-			fmt.Fprintf(&reason, "Pull request %d is %s.", pr.Number, pr.State)
+		if set := requests[member.Key]; len(set) > 0 {
+			for at, pr := range set {
+				if at > 0 {
+					reason.WriteString(" ")
+				}
+				fmt.Fprintf(&reason, "Pull request %s#%d is %s.", pr.Repo, pr.Number, pr.State)
+			}
 		} else {
 			reason.WriteString("The record holds no pull request.")
 		}
