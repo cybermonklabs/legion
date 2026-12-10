@@ -51,12 +51,11 @@ func TestIdentityOnAHelperWithoutALauncherCredential(t *testing.T) {
 
 // TestRegisterWaitReturnsAtOnceWithoutALauncherCredential runs `register --wait N --exec` against
 // the real helper while it holds no launcher credential: its enroll loop cannot succeed, so the
-// helper answers at once instead of holding the launch for the full wait. The launch still execs,
-// warning that the machine is not logged in, what the session's secrets calls do until it is, and
-// the login command. N outlasts the moment this test's waits give up (testwait.UntilGiveUp) by an
-// hour, so a helper that held the launch for the wait would not answer while the test waits: the
-// command ending at all says the helper did not hold it for the wait. The command is not timed: it
-// runs in a process of its own, which a machine can starve alone.
+// helper answers without holding the launch for the full wait. The launch still execs, warning
+// that the machine is not logged in, what the session's secrets calls do until it is, and the
+// login command. N outlasts the shared give-up (testwait.UntilGiveUp) by an hour, so a helper that
+// held the launch for that wait would not answer while the test waits. The command's answer,
+// not an elapsed-time measurement of another process, proves it did not hold the launch.
 func TestRegisterWaitReturnsAtOnceWithoutALauncherCredential(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -69,14 +68,23 @@ func TestRegisterWaitReturnsAtOnceWithoutALauncherCredential(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	waited := make(chan error, 1)
-	go func() { waited <- cmd.Wait() }()
-	err, ok := testwait.Received(t, waited)
-	if !ok {
+	waited := make(chan struct{})
+	var err error
+	go func() { err = cmd.Wait(); close(waited) }()
+	t.Cleanup(func() {
+		select {
+		case <-waited:
+			return
+		default:
+		}
 		_ = cmd.Process.Kill()
-		<-waited
-		t.Fatalf("register --wait %s with no credential had not returned %s before the test binary's deadline; want the helper to answer at once rather than hold the launch for the wait (stderr %q)", wait, waitMargin, stderr.String())
-	}
+		select {
+		case <-waited:
+		case <-time.After(testwait.CleanupShare):
+			t.Errorf("register --wait %s had not ended %s after it was killed", wait, testwait.CleanupShare)
+		}
+	})
+	testwait.Receive(t, "register --wait "+wait+" with no credential to finish launching its command", waited)
 	if err != nil || strings.TrimSpace(stdout.String()) != "ran" {
 		t.Fatalf("the command must still run: %q %v (stderr %q)", stdout.String(), err, stderr.String())
 	}

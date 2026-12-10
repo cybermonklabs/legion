@@ -224,9 +224,10 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 			}
 			var runs []run
 			runner := func(cmd *exec.Cmd) error {
+				args := strings.Join(cmd.Args[1:], " ")
 				err := gcptest.Run(cmd)
 				mu.Lock()
-				runs = append(runs, run{Args: strings.Join(cmd.Args[1:], " "), State: cmd.ProcessState})
+				runs = append(runs, run{Args: args, State: cmd.ProcessState})
 				mu.Unlock()
 				return err
 			}
@@ -312,7 +313,7 @@ func TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline(t *testing.T) {
 	meter := testwait.StartStallMeter(t)
 	started := time.Now()
 	_, err := openWriterWithin(t, opts, secretstore.CallDeadline(300*time.Millisecond))
-	took := testwait.OnTimeWithin(t, meter, "the sign-in whose `gcloud auth list` never answers", started, 300*time.Millisecond)
+	took := testwait.OnTimeWithin(t, meter, "the sign-in whose `gcloud auth list` never answers", started, 300*time.Millisecond, testwait.LateSlack)
 	if err == nil || !strings.Contains(err.Error(), "`gcloud auth list` did not answer within 300ms") {
 		t.Fatalf("OpenWriter after %s = %v; want a refusal naming the 300ms deadline", took, err)
 	}

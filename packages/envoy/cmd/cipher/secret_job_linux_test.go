@@ -4,7 +4,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -847,13 +849,11 @@ func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
 	t.Parallel()
 	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGABRT} {
 		t.Run(sig.String(), func(t *testing.T) {
-			controller, terminal := openPTY(t)
-			fd, err := unix.Dup(terminal)
+			controller, tty := openPTY(t)
+			terminal, err := rawFd(tty)
 			if err != nil {
 				t.Fatal(err)
 			}
-			tty := os.NewFile(uintptr(fd), "terminal")
-			defer tty.Close()
 			dir := t.TempDir()
 			cmd := exec.Command("bash", "-c",
 				`ulimit -c "$(ulimit -Hc)" && exec env --default-signal=HUP,TERM,ABRT "$0" -test.run='^TestPromptSignalHelper$'`,
@@ -865,9 +865,38 @@ func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = cmd.Process.Kill() })
-			done := make(chan error, 1)
-			go func() { done <- cmd.Wait() }()
+			waited, captured := make(chan struct{}), make(chan struct{})
+			type capture struct {
+				out []byte
+				err error
+			}
+			output := make(chan capture, 1)
+			t.Cleanup(func() {
+				endChild(t, cmd, waited)
+				_ = tty.Close()
+				_ = controller.Close()
+				select {
+				case <-captured:
+				case <-time.After(testwait.CleanupShare):
+					t.Errorf("the terminal capture had not ended %s after its files closed", testwait.CleanupShare)
+				}
+			})
+			go func() { _ = cmd.Wait(); close(waited) }()
+			// One reader retains every byte, including bytes returned with the terminating error.
+			// It must run before the signal: Go's SIGABRT diagnostics can fill the terminal.
+			go func() {
+				defer close(captured)
+				var out bytes.Buffer
+				var buf [4096]byte
+				for {
+					n, err := controller.Read(buf[:])
+					out.Write(buf[:n])
+					if err != nil {
+						output <- capture{out.Bytes(), err}
+						return
+					}
+				}
+			}()
 			awaitEchoOff(t, terminal)
 			if _, err := controller.Write([]byte("private-value")); err != nil {
 				t.Fatal(err)
@@ -875,41 +904,8 @@ func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
 			if err := cmd.Process.Signal(sig); err != nil {
 				t.Fatal(err)
 			}
-			// Keep consuming until the process exits; a fixed read deadline can fill
-			// the pty halfway through Go's SIGABRT diagnostics and block the crash.
-			output := make(chan []byte, 1)
-			go func() {
-				var out bytes.Buffer
-				buf := make([]byte, 4096)
-				for {
-					n, err := controller.Read(buf)
-					out.Write(buf[:n])
-					if err != nil {
-						output <- out.Bytes()
-						return
-					}
-				}
-			}()
-			// The process ends on the signal; the one bound of this wait is the moment every wait
-			// of these tests gives up (waitsGaveUp). What ended it is read from its wait status
-			// below, which must name sig. The end is not timed: the prompt runs in a process of its
-			// own, which a machine can starve alone.
-			for ended := false; !ended; time.Sleep(time.Millisecond) {
-				select {
-				case <-done:
-					ended = true
-				default:
-					if waitsGaveUp(t) {
-						_ = controller.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-						state, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", cmd.Process.Pid))
-						t.Fatalf("signal did not end the prompt; process: %s; terminal: %q", state, <-output)
-					}
-				}
-			}
-			if err := controller.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
-				t.Fatal(err)
-			}
-			out := <-output
+			// The wait status, not elapsed time in another process, must identify the signal.
+			testwait.Receive(t, "the prompt's exit after "+sig.String(), waited)
 			status := cmd.ProcessState.Sys().(syscall.WaitStatus)
 			if !status.Signaled() || status.Signal() != sig || status.CoreDump() {
 				t.Fatalf("status=%v; want signal %v without a core", status, sig)
@@ -918,11 +914,22 @@ func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
 			if err != nil || len(left) != 0 {
 				t.Fatalf("core directory=%v, err=%v", left, err)
 			}
-			if bytes.Contains(out, []byte("private-value")) {
-				t.Fatal("signal output exposed the value")
-			}
 			if sig != syscall.SIGABRT && lflag(t, terminal)&(unix.ECHO|unix.ICANON) != unix.ECHO|unix.ICANON {
 				t.Fatal("signal did not restore the terminal")
+			}
+			// Inspect restoration before releasing the slave. Only after the child is reaped and
+			// this last slave closes does EIO or EOF on the controller prove complete capture.
+			if err := tty.Close(); err != nil {
+				t.Fatalf("release the terminal after the prompt exited: %v", err)
+			}
+			result := testwait.Receive(t, "the terminal's complete output after slave release", output)
+			if !errors.Is(result.err, unix.EIO) && !errors.Is(result.err, io.EOF) {
+				// The bytes may hold part of the value, so the failure names only their count.
+				t.Fatalf("incomplete terminal capture after %d bytes: %v", len(result.out), result.err)
+			}
+			out := result.out
+			if bytes.Contains(out, []byte("private-value")) {
+				t.Fatal("signal output exposed the value")
 			}
 		})
 	}

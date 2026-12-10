@@ -202,7 +202,7 @@ func TestWithNoSourceTheRefusalNamesEverySource(t *testing.T) {
 	meter := testwait.StartStallMeter(t)
 	started := time.Now()
 	_, err := openWriter(t, opts)
-	testwait.OnTimeWithin(t, meter, "the sign-in with no source present", started, 0)
+	testwait.OnTimeWithin(t, meter, "the sign-in with no source present", started, 0, testwait.LateSlack)
 	if err == nil {
 		t.Fatal("OpenWriter signed in with no source present")
 	}

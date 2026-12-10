@@ -605,8 +605,8 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 }
 
 // Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
-// RecordSuite, RecordStatus, CarriesHead, ReadMarks, VerifyRequests, MarkVerified, DoneVerifying,
-// ReadRequests and DoneReading, and no way
+// RecordSuite, RecordStatus, CarriesHead, ReadHead, ReadMarks, VerifyRequests, MarkVerified,
+// DoneVerifying, ReadRequests and DoneReading, and no way
 // to reach the store behind it. Everything else on Store belongs to the listener's store and would
 // panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
 // and the settlement transitions all go through the watcher a writer has not got, so the type a
@@ -785,19 +785,57 @@ type Carriage struct {
 // rather than from this process's own writes: the bucket's TTL expires a key under an unchanged
 // head, and a record may be deleted, after which the head must be read in full again.
 func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
+	record, err := w.ReadHead(owner, repo, number, sha)
+	return record.Carriage, err
+}
+
+// HeadRecord is what one read of the bucket's record of a head says (Writer.ReadHead):
+// CarriesHead's answer (Carriage, the zero Carriage where the bucket holds no record), whether the
+// bucket holds a record under the head's key at all (Found), and the record's snapshot (Snapshot).
+type HeadRecord struct {
+	Carriage
+	// Found says the bucket holds a record under the head's key, which may carry nothing; a head
+	// with no record at all has none.
+	Found bool
+	// state is the record as the read decoded it, which Snapshot fingerprints only when a reader
+	// asks: a reader that compares the record across a write of its own takes the snapshot then,
+	// and one that asks only whether the record carries its head hashes nothing.
+	state State
+}
+
+// Snapshot is the record's snapshot (State.Hash) as its bytes: it moves where a check run, a suite
+// or a commit status the settlement reads changes, and not where a write changes only what the
+// snapshot leaves out, such as an App id a write restores, whether GitHub listed a pull request
+// on a suite, a status's time or link, or the webhook mark. A head with no record has the
+// snapshot of an empty one.
+func (r HeadRecord) Snapshot() [sha256.Size]byte {
+	return r.state.snapshot()
+}
+
+// ReadHead reads the bucket's record of one head (Key(owner, repo, number, sha)) with the one KV
+// Get CarriesHead answers from, and answers what CarriesHead leaves out (HeadRecord): whether the
+// bucket holds a record under the key at all (Found), which tells a missing record from one that
+// carries nothing, and the record's snapshot (HeadRecord.Snapshot). Its Carriage is CarriesHead's
+// answer. It writes nothing. An error is a read that failed or a value that does not decode, never
+// an absent record.
+func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
 	entry, err := w.store.kv().Get(key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return Carriage{}, nil
+		return HeadRecord{}, nil
 	}
 	if err != nil {
-		return Carriage{}, err
+		return HeadRecord{}, err
 	}
 	var st State
 	if err := json.Unmarshal(entry.Value(), &st); err != nil {
-		return Carriage{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
+		return HeadRecord{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
 	}
-	return Carriage{Carried: carries(st), Overflowed: st.Overflowed}, nil
+	return HeadRecord{
+		Carriage: Carriage{Carried: carries(st), Overflowed: st.Overflowed},
+		Found:    true,
+		state:    st,
+	}, nil
 }
 
 // carries reports whether st carries its head on by itself (Writer.CarriesHead): it overflowed,

@@ -245,6 +245,58 @@ func TestDiscoverOutlivesACallerThatGoesAway(t *testing.T) {
 	}
 }
 
+// A caller whose keys deadline (WithKeysDeadline) ends while its issuer's discovery read hangs,
+// the issuer taking the connection and answering nothing, stops waiting at that deadline with
+// ErrIssuerUnavailable, its own context still live, as a wait for a key set past that deadline
+// does (TestAKeysDeadlineEndsTheWaitAsUnavailable): never ErrCancelled, the answer to a context
+// that ended while it waited, which a server answers as a refused token. So it is for a verifier
+// over an issuer of a set (NewWithKeys over IssuerSet.Key), as the broker checks a cluster's
+// tokens, and for the set's Key, as the token exchange reads a key. Each
+// caller's context ends 2 seconds after it begins, standing in for its route's bound, and its keys
+// deadline 100 ms after it begins. The read goes on and is shared: once the issuer answers it, a
+// token verifies, and the discovery document was read once.
+func TestAKeysDeadlineEndsTheDiscoveryWaitAsUnavailable(t *testing.T) {
+	set, hung, _, hungKey, _ := twoIssuers(t)
+	release := hung.HoldDiscovery(t)
+	verifier := NewWithKeys(hung.URL(), testAudience, setKeys{set: set, url: hung.URL()})
+	token := hung.Mint(t, hungKey, hung.Claims(testSubject, testAudience))
+	for _, caller := range []struct {
+		name  string
+		check func(context.Context) error
+	}{
+		{"a verifier over the set's issuer", func(ctx context.Context) error {
+			_, err := verifier.Verify(ctx, token)
+			return err
+		}},
+		{"the set's Key", func(ctx context.Context) error {
+			_, err := set.Key(ctx, hung.URL(), "signing-key", testAlgorithm)
+			return err
+		}},
+	} {
+		t.Run(caller.name, func(t *testing.T) {
+			bound, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			deadline, disarm := context.WithTimeout(bound, 100*time.Millisecond)
+			defer disarm()
+			start := time.Now()
+			err := caller.check(WithKeysDeadline(bound, deadline))
+			if !errors.Is(err, ErrIssuerUnavailable) || errors.Is(err, ErrCancelled) || errors.Is(err, ErrSignature) {
+				t.Fatalf("past its keys deadline while the discovery read hangs = %v, want ErrIssuerUnavailable and neither ErrCancelled nor ErrSignature", err)
+			}
+			if bound.Err() != nil {
+				t.Fatalf("answered after %s, once its own context had ended (%v), want at its 100 ms keys deadline", time.Since(start).Round(time.Millisecond), bound.Err())
+			}
+		})
+	}
+	release()
+	if _, err := verifier.Verify(context.Background(), token); err != nil {
+		t.Fatalf("Verify once the issuer answers the held read: %v", err)
+	}
+	if got := hung.DiscoveryRequests(); got != 1 {
+		t.Fatalf("the discovery document was read %d times, want once: each caller joined the read the first one started, which went on after each left", got)
+	}
+}
+
 // A lazy verifier fails with ErrIssuerUnavailable until its issuer is discovered, and verifies as
 // Verifier does after.
 func TestLazyVerifierVerifiesOnceItsIssuerIsDiscovered(t *testing.T) {

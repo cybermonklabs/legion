@@ -28,7 +28,7 @@ import (
 //
 // The first three are exported because they are the vocabulary a command that stands in for the
 // check exits with as well — `legion leak-check`, which a pre-push hook runs — and a second copy
-// of the three numbers is one an edit here would silently part from. StatusWantsStdin stays
+// of the three numbers is one an edit here would silently part from. checkWantsStdin stays
 // unexported: it is a step of the gh shape's own handshake (Guard.askAgain), never a status this
 // package answers a caller with. `legion leak-check` also exits StatusSetupFailure for a
 // destination GitHub answers 404 for (a *NotFound), a write it has not cleared either.
@@ -643,9 +643,9 @@ func (s *stoppedError) said(name string) string {
 	return fmt.Sprintf("%s ran %s and was stopped by its bound of %s", name, spoken(s.ran), spoken(s.bound))
 }
 
-// spoken is d as a stop's sentence says it: in whole seconds from one second up, and in whole
-// milliseconds below a second. A bound of 364 ms said in whole seconds is "0 s", which a reader
-// cannot tell from no bound at all.
+// spoken rounds d to milliseconds to select the unit: below one second it says whole
+// milliseconds; otherwise it rounds the original d to whole seconds. The transition is 999.5 ms,
+// so 999.6 ms says "1 s". A bound of 364 ms said as "0 s" would look like no bound at all.
 func spoken(d time.Duration) string {
 	if ms := d.Round(time.Millisecond); ms < time.Second {
 		return fmt.Sprintf("%d ms", ms/time.Millisecond)

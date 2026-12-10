@@ -856,7 +856,7 @@ func (p *parentReadProbe) pushWithStalledParentRead(t *testing.T, stage string) 
 }
 
 // parentReadStop is the stop of a parent read by its bound in the guard's diagnostic: the bound in
-// whole seconds or, below a second, whole milliseconds (spoken).
+// whole seconds or milliseconds (spoken).
 var parentReadStop = regexp.MustCompile(`was stopped by its bound of ` + saidTime + `\b`)
 
 // TestEachReadOfTheParentStopsAtItsBound checks the distinct time limits and what each stop

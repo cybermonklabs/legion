@@ -36,7 +36,7 @@ func twoDaemons(t *testing.T) (svc *Service, issuer *oidctest.Issuer, key *oidct
 	t.Helper()
 	svc = newService(t)
 	issuer, key = withPodVerifier(t, svc)
-	svc.ServiceLogins = map[string]string{acmeDaemonAccount: "legion-daemon", globexDaemonAccount: "legion-daemon"}
+	svc.ServiceLogins = map[string]ServiceLogin{acmeDaemonAccount: {Service: "legion-daemon"}, globexDaemonAccount: {Service: "legion-daemon"}}
 	svc.ServicesByAccount = map[string]string{carryPodAccount: "legion-daemon"}
 	rig := podRig{svc: svc}
 	return svc, issuer, key, rig.login(t, acmeDaemonAccount, ""), rig.login(t, globexDaemonAccount, "")

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // theProgram is the public_leak_check.py of a stand-in check these tests count as proven: its
@@ -76,21 +77,54 @@ func TestAGhCallThatWritesNothingRunsTheSharedCheckAlone(t *testing.T) {
 		setupFailure(t, err)
 	})
 	t.Run("a read whose check runs past its bound", func(t *testing.T) {
-		const theBound = 2 * time.Second
-		guard, asked := guardFor(t, "cat >/dev/null 2>&1\nexec sleep 86400\n", theProgram)
-		ctx, cancel := context.WithTimeout(context.Background(), theBound)
-		defer cancel()
+		ready := filepath.Join(t.TempDir(), "ready")
+		guard, asked := guardFor(t, "cat >/dev/null 2>&1\necho ready > "+shQuote(ready)+"\nexec sleep 86400\n", theProgram)
+		ctx, pass, cancel := testwait.StandInDeadline(testwait.Context(t))
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			cancel()
+			teardown, stop := testwait.TeardownContext(t)
+			defer stop()
+			select {
+			case <-done:
+			case <-teardown.Done():
+				t.Errorf("the read whose check never answers did not return during cleanup: %v", teardown.Err())
+			}
+		})
 		var err error
-		started := time.Now()
-		answered(t, "the read whose check never answers", func() { _, err = ghCall(guard, ctx, true) })
-		// The stop is the caller's own deadline, not a bound of the guard's shorter than it: a
-		// bound the guard set itself would end the check, and the call, while ctx is still alive,
-		// and stoppedByItsBound would read its shorter seconds as a late start.
-		if ctx.Err() == nil {
-			t.Fatalf("the call answered %s after it began, inside the caller's %s: a bound shorter than the caller's stopped the check",
-				time.Since(started).Round(time.Millisecond), theBound)
+		var started time.Time
+		go func() {
+			defer close(done)
+			started = time.Now()
+			_, err = ghCall(guard, ctx, true)
+		}()
+		testwait.Until(t, "the read's shared check to report readiness before its hold", func() (bool, bool) {
+			select {
+			case <-done:
+				t.Fatalf("the read answered before its check reported readiness: %v", err)
+			default:
+			}
+			text, err := os.ReadFile(ready)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			ready := strings.TrimSpace(string(text)) == "ready"
+			return ready, ready
+		})
+		pass(nil)
+		testwait.Receive(t, "the read whose check never answers", done)
+		// A shorter bound of the guard's own would stop the check before the caller passed its
+		// deadline. Preparation time does not choose that event or a fixed numeric ceiling.
+		if ctx.Err() != context.DeadlineExceeded {
+			t.Fatalf("the call answered %s after it began: the caller's deadline did not stop the check",
+				time.Since(started).Round(time.Millisecond))
 		}
-		stoppedByItsBound(t, setupFailure(t, err), theBound)
+		deadline, _ := ctx.Deadline()
+		failed := setupFailure(t, err)
+		stoppedByItsBound(t, failed, deadline.Sub(started))
+		if failed.Err != nil {
+			t.Errorf("the setup failure carries %q beneath it, want the stop said once", failed.Err)
+		}
 		if len(*asked) != 0 {
 			t.Fatalf("visibility asked of %q for a read whose check was stopped", *asked)
 		}
@@ -168,7 +202,7 @@ func TestGhCallReportsEachStepAsItStartsIt(t *testing.T) {
 
 // theStop is the sentence a setup failure says of a shared check its context stopped
 // (stoppedError.said): how long the check ran, then the bound it was given or the cancel, each
-// time in whole seconds or, below a second, whole milliseconds (spoken).
+// time in whole seconds or milliseconds (spoken).
 var theStop = regexp.MustCompile(`^the shared public leak check ran ` + saidTime + ` and was stopped by (?:its bound of ` + saidTime + `|a cancel)$`)
 
 // sharedStop is the shared check's stop as failed says it, failing t where failed says something

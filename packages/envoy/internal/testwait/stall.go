@@ -68,11 +68,9 @@ const stallTick = 5 * time.Millisecond
 // StallMeter adds up how long this process was held up while it runs: a goroutine sleeps stallTick
 // at a time and counts how much longer each sleep took than that. A loaded machine, a CPU quota or
 // a frozen cgroup holds the whole process up, the code a row times with it, and the meter counts
-// that time; code that is late on its own does not move it. Code in another process the row
-// started shares the machine, so a machine that holds every process up is counted; one that
-// starves that process alone and not this one is not, and only the row's slack covers it. It keeps
-// each stall too (HeldAround), for a step of another process, which this process's hold-ups delay
-// only where they fall on a moment this process marks.
+// that time; code that is late on its own does not move it. It cannot account for the machine
+// starving another process alone. It keeps each stall too (HeldAround), for a step whose timing
+// depends on a moment this process marks: only hold-ups around that moment delay the mark.
 type StallMeter struct {
 	mu       sync.Mutex
 	held     time.Duration
@@ -166,36 +164,36 @@ const LateSlack = time.Second
 
 // OnTimeWithin fails t where code in this process started at start under a deadline of its own,
 // deadline after start (0 for code that should not wait at all), and ended just now, ended later
-// than that deadline by more than LateSlack plus the time meter, started before start, counted this
+// than that deadline by more than slack plus the time meter, started before start, counted this
 // process held up: that is code whose own deadline came late, or that waited for something it
 // should not. It answers how long the code took, and logs how late it was. what names the code for
-// the failure's text. The meter counts only this process's hold-ups, so it times no command in
-// another process: a test reads such a command by how it ended, not by when.
-func OnTimeWithin(t *testing.T, meter *StallMeter, what string, start time.Time, deadline time.Duration) time.Duration {
+// the failure's text. Code in this process takes LateSlack. The meter cannot time a command in
+// another process, which the machine can starve without holding this process up.
+func OnTimeWithin(t *testing.T, meter *StallMeter, what string, start time.Time, deadline, slack time.Duration) time.Duration {
 	t.Helper()
 	took := time.Since(start)
 	held := meter.HeldUp()
 	late := took - deadline - held
-	if late > LateSlack {
+	if late > slack {
 		t.Fatalf("%s ended %s after it started, past its %s deadline; this process was held up %s of that, so the code was %s late on its own, more than %s",
-			what, took.Round(time.Millisecond), deadline, held.Round(time.Millisecond), late.Round(time.Millisecond), LateSlack)
+			what, took.Round(time.Millisecond), deadline, held.Round(time.Millisecond), late.Round(time.Millisecond), slack)
 	}
 	t.Logf("on time: %s took %s against its %s deadline, %s held up, %s late on its own (slack %s)",
-		what, took.Round(time.Millisecond), deadline, held.Round(time.Millisecond), late.Round(time.Millisecond), LateSlack)
+		what, took.Round(time.Millisecond), deadline, held.Round(time.Millisecond), late.Round(time.Millisecond), slack)
 	return took
 }
 
 // EndsByItsDeadline waits for ch, the end of code in this process started at start under a
 // deadline of its own, deadline after start, and answers what ch received. The wait is bounded only
 // by the moment every wait for a fact gives up (Received), so a machine that held the code up does
-// not fail the row; the row fails where the code was late on its own (OnTimeWithin). what names
-// the code for the failure's text.
+// not fail the row; the row fails where the code was late on its own (OnTimeWithin, with
+// LateSlack). what names the code for the failure's text.
 func EndsByItsDeadline[T any](t *testing.T, meter *StallMeter, what string, start time.Time, deadline time.Duration, ch <-chan T) T {
 	t.Helper()
 	v, ok := Received(t, ch)
 	if !ok {
 		t.Fatalf("%s had not ended %s after it started, past its %s deadline, %s before the test binary's deadline", what, time.Since(start).Round(time.Millisecond), deadline, Margin)
 	}
-	OnTimeWithin(t, meter, what, start, deadline)
+	OnTimeWithin(t, meter, what, start, deadline, LateSlack)
 	return v
 }

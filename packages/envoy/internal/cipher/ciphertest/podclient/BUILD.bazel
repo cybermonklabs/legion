@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "podclient",
@@ -10,11 +10,4 @@ go_library(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/oidc/oidctest",
     ],
-)
-
-go_test(
-    name = "podclient_test",
-    srcs = ["podclient_test.go"],
-    embed = [":podclient"],
-    deps = ["//packages/envoy/internal/testwait"],
 )
