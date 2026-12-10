@@ -1,0 +1,29 @@
+{
+  "action": "completed",
+  "check_run": {
+    "id": 9007199254741005,
+    "node_id": "CI_LANE_NODE_4",
+    "head_sha": "3484a3fb816e0859fd6e1cea078d76385ff50625",
+    "external_id": "",
+    "url": "https://api.example.invalid/repos/example-owner/example-repo/check-runs/9007199254741005",
+    "html_url": "https://example.invalid/example-owner/example-repo/runs/9007199254741005",
+    "details_url": "https://example.invalid/example-owner/example-repo/actions/runs/9007199254740995/job/9007199254741005",
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-12-10T08:00:07Z",
+    "completed_at": "2026-12-10T08:04:31Z",
+    "output": {"title": null, "summary": null, "text": null, "annotations_count": 0},
+    "name": "build",
+    "check_suite": {"id": 1000007, "head_branch": "feature", "head_sha": "3484a3fb816e0859fd6e1cea078d76385ff50625", "status": "completed", "conclusion": "success"},
+    "app": {"id": 15368, "slug": "github-actions", "node_id": "CI_LANE_NODE_5", "name": "GitHub Actions", "owner": {"login": "github", "id": 1000008}},
+    "pull_requests": []
+  },
+  "repository": {
+    "id": 9007199254740997,
+    "name": "example-repo",
+    "full_name": "example-owner/example-repo",
+    "owner": {"login": "example-owner", "id": 1000001, "type": "Organization"},
+    "default_branch": "main"
+  },
+  "sender": {"login": "example-sender", "id": 1000002, "type": "User"}
+}

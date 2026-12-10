@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "async.go",
         "callback_lines.go",
+        "ci_publish.go",
         "close_settled.go",
         "confirm.go",
         "conn_lives.go",
@@ -83,6 +84,7 @@ go_test(
         "bounded_handshake_test.go",
         "callback_lines_test.go",
         "cas_conflict_replicated_test.go",
+        "ci_publish_test.go",
         "clock_options_test.go",
         "close_settled_test.go",
         "confirm_class_test.go",

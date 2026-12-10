@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/intake/pending"
 	"github.com/sjawhar/envoy/internal/intake/processor"
 	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -31,9 +32,9 @@ import (
 
 // Rig is one test's webhook intake (intaketest.Rig) with the CI fold's bucket envoy_ci_state as
 // its provisioning makes it, the notification stream the processors publish to, made as a
-// listener makes it, and the processors the test starts on them. Every CI observation the
-// processors record goes to CI, but for a processor that records into the fold it hosts
-// (ProcessorSetup.Fold).
+// listener makes it, the CI lane's stream ENVOY_CI_EVENTS (CIEvents), and the processors the test
+// starts on them. Every CI observation the processors record goes to CI, but for a processor that
+// records into the fold it hosts (ProcessorSetup.Fold).
 type Rig struct {
 	*intaketest.Rig
 	// Notifications owns ENVOY_NOTIFICATIONS, as a listener does.
@@ -58,6 +59,7 @@ func completeRig(t *testing.T, base *intaketest.Rig, copies int, options ...inta
 	}
 	t.Cleanup(r.Notifications.Close)
 	makeCIState(t, r.Conn, options...)
+	testnats.CreateStreamOn(t, r.Conn, CIEvents(copies))
 	return r
 }
 
@@ -96,6 +98,9 @@ type ProcessorSetup struct {
 	// Publisher wraps the processor's publisher, as a row that plants a kill or a refusal between
 	// two publishes does.
 	Publisher func(processor.Publisher) processor.Publisher
+	// CIPublisher wraps the processor's CI-lane publisher, as a row that records each try of the
+	// lane does.
+	CIPublisher func(pending.Publisher) pending.Publisher
 	// CI records the processor's CI observations in place of the rig's CI, as a row that plants a
 	// refused record does.
 	CI processor.CIRecorder
@@ -106,6 +111,9 @@ type ProcessorSetup struct {
 	URL string
 	// Clock is the processor's clock; the wall clock where nil.
 	Clock clock.Clock
+	// Seed connects the processor as the NATS user of this seed, with the processor's own reply
+	// inbox, as a processor on a granted server connects (Granted.Setup).
+	Seed string
 }
 
 // Processor is a processor the rig runs, on a NATS client of its own.
@@ -131,7 +139,11 @@ func (r *Rig) NewProcessor(t *testing.T, setup ProcessorSetup) *Processor {
 	if uri == "" {
 		uri = r.URL
 	}
-	client, err := bus.Connect([]string{uri}, bus.WithStreamMessageReads(), bus.WithLogger(r.Logger().With("holder", holder)))
+	connect := []bus.ConnectOption{bus.WithStreamMessageReads(), bus.WithLogger(r.Logger().With("holder", holder))}
+	if setup.Seed != "" {
+		connect = append(connect, bus.WithInboxPrefix(bus.IntakeProcessorInbox), bus.WithEnvironment(testnats.SeedOnly(setup.Seed)))
+	}
+	client, err := bus.Connect([]string{uri}, connect...)
 	if err != nil {
 		t.Fatalf("connect the processor %s: %v", holder, err)
 	}
@@ -140,6 +152,10 @@ func (r *Rig) NewProcessor(t *testing.T, setup ProcessorSetup) *Processor {
 	var publisher processor.Publisher = ghrename.Publishing(client, ghrename.Renames{}, logger)
 	if setup.Publisher != nil {
 		publisher = setup.Publisher(publisher)
+	}
+	var ciPublisher pending.Publisher = client
+	if setup.CIPublisher != nil {
+		ciPublisher = setup.CIPublisher(ciPublisher)
 	}
 	var ci processor.CIRecorder = r.CI
 	switch {
@@ -150,14 +166,15 @@ func (r *Rig) NewProcessor(t *testing.T, setup ProcessorSetup) *Processor {
 	}
 	registry := metrics.New()
 	running, err := processor.New(processor.Config{
-		Bus:       client,
-		Publisher: publisher,
-		CI:        ci,
-		Hooks:     HookList(),
-		Holder:    holder,
-		Clock:     setup.Clock,
-		Logger:    logger,
-		Metrics:   registry,
+		Bus:         client,
+		Publisher:   publisher,
+		CIPublisher: ciPublisher,
+		CI:          ci,
+		Hooks:       HookList(),
+		Holder:      holder,
+		Clock:       setup.Clock,
+		Logger:      logger,
+		Metrics:     registry,
 	})
 	if err != nil {
 		t.Fatalf("start the processor %s: %v", holder, err)

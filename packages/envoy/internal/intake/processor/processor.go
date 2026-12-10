@@ -1,13 +1,14 @@
-// Package processor is webhook intake's private processor (R5, R6, R7, R8 and R9 of
+// Package processor is webhook intake's private processor (R5, R6, R7, R8, R9 and R20 of
 // dispatch://INFRA-8421): it pulls the stored deliveries of envoy-intake-github and
 // envoy-intake-slack apart, so a GitHub backlog never delays a Slack event, maps each with the
 // listener's own mappers, publishes each envelope with a publication id keyed on the sender's id
-// and the topic, records each CI observation, and acknowledges the delivery only after. A body that
-// does not decode is acknowledged and counted malformed; a delivery an envelope of which NATS
-// refuses for good is written to the held bucket first (internal/intake/held). It deletes a
-// delivery's object once the delivery is processed. At startup and once a minute,
-// its reclaim lists the objects and fences each unreferenced object an hour after
-// this process first listed it. It hosts the CI fold and its summary loop.
+// and the topic, records each CI observation, publishes each GitHub delivery's CI-lane observation
+// or keeps the delivery for it (internal/intake/pending), and acknowledges the delivery only after.
+// A body that does not decode is acknowledged and counted malformed; a delivery an envelope of
+// which NATS refuses for good is written to the held bucket first (internal/intake/held). It
+// deletes a delivery's object once the delivery is processed. At startup and once a minute, its
+// reclaim lists both body stores and fences each unreferenced object an hour after this process
+// first listed it. It hosts the CI fold and its summary loop.
 package processor
 
 import (
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/held"
 	"github.com/sjawhar/envoy/internal/intake/hooks"
+	"github.com/sjawhar/envoy/internal/intake/pending"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -109,6 +111,9 @@ type Config struct {
 	// Publisher publishes the envelopes, a delivery's and the fold's settlements alike, as the
 	// listener's one publisher does (ghrename.Publishing over Bus).
 	Publisher Publisher
+	// CIPublisher publishes the CI lane's observations to ENVOY_CI_EVENTS; Bus where nil
+	// (bus.Client.PublishCIObservation).
+	CIPublisher pending.Publisher
 	// CI records the CI observations in place of the fold the processor hosts, as a test that reads
 	// the observations does; where it is nil, they are recorded into the fold.
 	CI CIRecorder
@@ -139,6 +144,11 @@ type Processor struct {
 	// bodies is the body store, envoy_intake_bodies, which each object is read and deleted
 	// through.
 	bodies *bodies.Store
+	// pendingBodies is the pending body store, envoy_intake_ci_pending_bodies, which each pending
+	// copy's large body is put in and deleted from.
+	pendingBodies *bodies.Store
+	// lane is the CI lane: its publish, its pending copies and the pending durable's probe.
+	lane *pending.Lane
 
 	processed, lateCopies, storeFull *metrics.Counter
 	legacyHeld                       *metrics.Gauge
@@ -154,8 +164,9 @@ type Processor struct {
 	routeBounds map[delivery.Route]int
 	heldFull    map[delivery.Route]int
 
-	reclaimMu   sync.Mutex
-	firstListed map[string]time.Time
+	reclaimMu     sync.Mutex
+	firstListed   map[string]time.Time
+	pendingListed map[string]time.Time
 }
 
 // buckets are the key-value buckets the processor opens on its one client.
@@ -216,22 +227,34 @@ func New(config Config) (*Processor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("intake processor: %w", err)
 	}
+	pendingStore, err := bodies.Open(js, bus.IntakeCIPendingBodiesBucket)
+	if err != nil {
+		return nil, fmt.Errorf("intake processor: %w", err)
+	}
 	p := &Processor{
-		config:      config,
-		buckets:     b,
-		bodies:      store,
-		processed:   config.Metrics.NewCounter(ProcessedMetric, "Deliveries the intake processor acknowledged, by route and outcome."),
-		lateCopies:  config.Metrics.NewCounter(LateCopiesMetric, "Copies the intake processor took more than 72 hours after they were stored, by hook."),
-		storeFull:   config.Metrics.NewCounter(StoreFullMetric, "Writes of the intake processor a full store refused, by store."),
-		legacyHeld:  config.Metrics.NewGauge(legacyHeldMetric, "CI records a head-gated listener left unsettled that the summary loop's last pass held back"),
-		failures:    newFailureLines(failuresKept, LateCopyAge),
-		fullStores:  map[string]bool{},
-		routeBounds: map[delivery.Route]int{},
-		heldFull:    map[delivery.Route]int{},
-		firstListed: map[string]time.Time{},
+		config:        config,
+		buckets:       b,
+		bodies:        store,
+		pendingBodies: pendingStore,
+		processed:     config.Metrics.NewCounter(ProcessedMetric, "Deliveries the intake processor acknowledged, by route and outcome."),
+		lateCopies:    config.Metrics.NewCounter(LateCopiesMetric, "Copies the intake processor took more than 72 hours after they were stored, by hook."),
+		storeFull:     config.Metrics.NewCounter(StoreFullMetric, "Writes of the intake processor a full store refused, by store."),
+		legacyHeld:    config.Metrics.NewGauge(legacyHeldMetric, "CI records a head-gated listener left unsettled that the summary loop's last pass held back"),
+		failures:      newFailureLines(failuresKept, LateCopyAge),
+		fullStores:    map[string]bool{},
+		routeBounds:   map[delivery.Route]int{},
+		heldFull:      map[delivery.Route]int{},
+		firstListed:   map[string]time.Time{},
+		pendingListed: map[string]time.Time{},
 	}
 	if err := p.openHeld(); err != nil {
 		return nil, err
+	}
+	if p.lane, err = pending.New(pending.Config{
+		Bus: config.Bus, Publisher: config.CIPublisher, Bodies: pendingStore, Hooks: config.Hooks,
+		Clock: config.Clock, Logger: config.Logger, Metrics: config.Metrics, Full: p.full,
+	}); err != nil {
+		return nil, fmt.Errorf("intake processor: %w", err)
 	}
 	return p, nil
 }
@@ -262,6 +285,11 @@ func (p *Processor) Run(ctx context.Context) error {
 	go func() {
 		defer pulls.Done()
 		p.runReclaim(ctx)
+	}()
+	pulls.Add(1)
+	go func() {
+		defer pulls.Done()
+		p.lane.Run(ctx)
 	}()
 	for _, route := range delivery.Routes() {
 		pulls.Add(1)

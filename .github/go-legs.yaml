@@ -245,6 +245,7 @@ packages/envoy:
       - internal/webhook                        # 3 s
       - internal/bodybudget
       - internal/intake/bodies
+      - internal/intake/cilane
       - internal/intake/delivery
       - internal/intake/handover
       - internal/intake/held
@@ -252,6 +253,7 @@ packages/envoy:
       - internal/intake/importtest
       - internal/intake/intaketest
       - internal/intake/lease
+      - internal/intake/pending
       - internal/intake/processor
       - internal/intake/proctest
       - internal/intake/receiver

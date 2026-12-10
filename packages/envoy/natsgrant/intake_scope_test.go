@@ -63,19 +63,19 @@ func TestTheReceiverGrantReadsNoCIStore(t *testing.T) {
 
 // The processor's grant publishes no lane of Dispatch's, no role, agent or legion lane and no
 // subject of the daemon's merge decisions, and of notifications.> only the GitHub and Slack
-// subjects the listener's grants publish. It holds no publish on the notifications.ci family: the
-// change that carries the CI-lane publisher onto the processor adds that, and this row, with its
-// test. Its consumer creates name only the four limits streams its ordered consumers read, and it
-// subscribes its reply inbox and the coverage ask alone.
+// subjects the listener's grants publish and the CI lane's, notifications.ci.>, which it alone of
+// intake's grants publishes (TestOnlyTheProcessorGrantOfIntakeReachesTheCILane). Its consumer
+// creates name only the four limits streams its ordered consumers read, and it subscribes its reply
+// inbox and the coverage ask alone.
 func TestTheProcessorsGrantPublishesNoMergeOrDispatchSubject(t *testing.T) {
 	grant := natsgrant.IntakeProcessor()
 	require.Equal(t, []string{bus.IntakeProcessorInbox + ".>", bus.IntakeCoverageAskSubject}, grant.Subscribe)
-	allowedNotifications := []string{contracts.GithubTopicPrefix + ">", contracts.SlackSubject("*", "*", ">")}
+	allowedNotifications := []string{contracts.GithubTopicPrefix + ">", contracts.SlackSubject("*", "*", ">"), bus.CISubjects + ".>"}
 	for _, allow := range grant.Publish {
 		if natsserver.SubjectsCollide(allow, "notifications.>") {
-			require.Contains(t, allowedNotifications, allow, "a lane other than GitHub or Slack")
+			require.Contains(t, allowedNotifications, allow, "a lane other than GitHub, Slack or the CI lane")
 		}
-		for _, forbidden := range []string{"dispatch.>", "notifications.dispatch.>", "notifications.legion.>", "notifications.role.>", "notifications.agent.>", "notifications.merge.>", "notifications.ci.>", "$JS.API.DIRECT.GET.>"} {
+		for _, forbidden := range []string{"dispatch.>", "notifications.dispatch.>", "notifications.legion.>", "notifications.role.>", "notifications.agent.>", "notifications.merge.>", "$JS.API.DIRECT.GET.>"} {
 			require.False(t, natsserver.SubjectsCollide(allow, forbidden), "%s reaches %s", allow, forbidden)
 		}
 		if strings.HasPrefix(allow, "$JS.API.CONSUMER.CREATE.") {
@@ -86,10 +86,12 @@ func TestTheProcessorsGrantPublishesNoMergeOrDispatchSubject(t *testing.T) {
 				"$JS.API.CONSUMER.CREATE.KV_" + bus.WebhookRedeliveryBucket + ".>",
 			}, allow)
 		}
+		require.NotContains(t, allow, bus.CIEventsStream, "%s is a JetStream call of %s, which the CI lane's publish needs none of", allow, bus.CIEventsStream)
 	}
 	require.True(t, publishes(grant, contracts.GithubTopicPrefix+"example.repo.pr.1.opened"))
 	require.True(t, publishes(grant, contracts.SlackSubject("team", "channel", "message")))
 	require.True(t, publishes(grant, contracts.SlackThreadSubject("team", "channel", "123.456", "message")))
+	require.True(t, publishes(grant, bus.CISubjects+".example.repo.workflow_job"))
 }
 
 // Of intake's grants, every row of grantTable an intake program holds, only the processor's
@@ -138,12 +140,16 @@ func TestOnlyTheProcessorGrantOfIntakeReachesTheCILane(t *testing.T) {
 	t.Run("IntakeProcessor()", func(t *testing.T) {
 		processor := grants["IntakeProcessor()"]
 		for _, subject := range []string{
+			bus.CISubjects + ".example-owner.example_repo.workflow_job",
+			bus.CISubjects + ".example-owner.example_repo.workflow_run",
+			bus.CISubjects + ".example-owner.example_repo.check_run",
 			bus.IntakeCIPendingSubjects + ".github.0123456789abcdef0123456789abcdef.attempt.copy",
 			bus.IntakeCIPendingFenceSubject,
 			"$O." + bus.IntakeCIPendingBodiesBucket + ".C.chunk",
 			"$O." + bus.IntakeCIPendingBodiesBucket + ".M.meta",
 			"$JS.API.STREAM.MSG.GET." + bus.IntakeCIPendingStream,
 			"$JS.API.CONSUMER.MSG.NEXT." + bus.IntakeCIPendingStream + "." + bus.IntakeCIPendingDurable,
+			"$JS.API.CONSUMER.INFO." + bus.IntakeCIPendingStream + "." + bus.IntakeCIPendingDurable,
 		} {
 			require.True(t, publishes(processor, subject), "the processor does not publish %s", subject)
 		}

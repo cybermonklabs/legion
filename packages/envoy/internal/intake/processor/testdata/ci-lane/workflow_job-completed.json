@@ -1,0 +1,35 @@
+{
+  "action": "completed",
+  "workflow_job": {
+    "id": 9007199254740993,
+    "run_id": 9007199254740995,
+    "workflow_name": "CI",
+    "head_branch": "main",
+    "run_attempt": 2,
+    "node_id": "CI_LANE_NODE_1",
+    "head_sha": "3484a3fb816e0859fd6e1cea078d76385ff50625",
+    "status": "completed",
+    "conclusion": "success",
+    "created_at": "2026-12-10T08:00:00Z",
+    "started_at": "2026-12-10T08:00:07Z",
+    "completed_at": "2026-12-10T08:04:31Z",
+    "name": "build",
+    "steps": [
+      {"name": "Set up job", "status": "completed", "conclusion": "success", "number": 1, "started_at": "2026-12-10T08:00:07Z", "completed_at": "2026-12-10T08:00:09Z"}
+    ],
+    "check_run_url": "https://api.example.invalid/repos/example-owner/example-repo/check-runs/9007199254740993",
+    "labels": ["self-hosted", "linux", "x64"],
+    "runner_id": 9007199254741001,
+    "runner_name": "runner-a",
+    "runner_group_id": 3,
+    "runner_group_name": "Default"
+  },
+  "repository": {
+    "id": 9007199254740997,
+    "name": "example-repo",
+    "full_name": "example-owner/example-repo",
+    "owner": {"login": "example-owner", "id": 1000001, "type": "Organization"}
+  },
+  "enterprise": {"id": 1000005, "slug": "example-enterprise"},
+  "sender": {"login": "example-sender", "id": 1000002, "type": "User"}
+}

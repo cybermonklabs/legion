@@ -126,10 +126,11 @@ func objectName(attempt string) string {
 // Each delete of an object, by either program, in either body store, is two purges and writes
 // nothing (R7): first the object's chunks, then its meta subject below the sequence after the meta
 // record it read, never nats.go's Delete, which writes a delete marker first. Through the receiver's
-// refusal and the processor's processing, then through the one delete (internal/intake/bodies):
-// stopped between its two purges and made again, run while a later put writes the same name, and
-// run on a full pending body store. After each, it reads the store's chunk and meta subjects, and
-// it records each purge and each meta record written.
+// refusal, the processor's processing and the CI lane's delete of a pending body once its copy is
+// acknowledged, then through the one delete (internal/intake/bodies): stopped between its two
+// purges and made again, run while a later put writes the same name, and run on a full pending
+// body store. After each, it reads the store's chunk and meta subjects, and it records each purge
+// and each meta record written.
 func TestADeleteIsTwoPurgesAndLeavesNothing(t *testing.T) {
 	t.Parallel()
 
@@ -167,6 +168,21 @@ func TestADeleteIsTwoPurgesAndLeavesNothing(t *testing.T) {
 		awaitObjects(t, rig, 0)
 		calls.awaitTwoPurges(t, bus.IntakeBodiesBucket, name)
 		require.Empty(t, objectSubjects(t, rig, bus.IntakeBodiesBucket))
+	})
+
+	t.Run("a pending body deleted once its copy is acknowledged", func(t *testing.T) {
+		t.Parallel()
+		rig := stateRig(t)
+		calls := recordObjectCalls(t, rig, bus.IntakeCIPendingBodiesBucket)
+		lane := startFailedLane(t, rig, "")
+		d := large(t, ciDelivery(t, "a1d2c3e4-0000-4000-8000-000000001203"))
+		requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the large delivery")
+		awaitAcknowledged(t, rig)
+		name := awaitPendingBodies(t, rig, 1)[0]
+		lane.repairAndProbe(t)
+		awaitCopies(t, rig, 0)
+		calls.awaitTwoPurges(t, bus.IntakeCIPendingBodiesBucket, name)
+		require.Empty(t, objectSubjects(t, rig, bus.IntakeCIPendingBodiesBucket))
 	})
 
 	t.Run("the reclaim", func(t *testing.T) {

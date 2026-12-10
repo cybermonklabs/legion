@@ -141,6 +141,13 @@ type handling struct {
 	read bool
 	// fullHeld is true after this delivery first met the full held bucket.
 	fullHeld bool
+	// ciDone says the CI lane has taken the delivery (pending.Lane.Handle): its publications
+	// published, its copy stored or its gap counted, so a later try of a step that failed after
+	// it neither publishes nor copies it again.
+	ciDone bool
+	// malformedCounted says the delivery has been counted malformed, with its gap where it carries
+	// CI-lane publications, so a try of its acknowledgement again counts it no more.
+	malformedCounted bool
 }
 
 // handle processes msg, a delivery of route, to its acknowledgement, trying each step that fails
@@ -181,9 +188,10 @@ func keepInProgress(msg *nats.Msg, ackWait time.Duration) (stop func()) {
 }
 
 // try is one try of the delivery: it reads it whole, maps it, records each CI observation and
-// publishes each envelope, and acknowledges it. A nil error is a delivery acknowledged:
-// processed, malformed, or held where an envelope was refused for good. Any other step that fails
-// is logged and answers its error, and the delivery is tried again.
+// publishes each envelope, has the CI lane take a GitHub delivery (pending.Lane.Handle), and
+// acknowledges it. A nil error is a delivery acknowledged: processed, malformed, or held where an
+// envelope was refused for good. Any other step that fails is logged and answers its error, and
+// the delivery is tried again.
 func (h *handling) try(ctx context.Context) error {
 	p := h.p
 	d, err := delivery.Read(ctx, h.msg, p.bodies.Objects())
@@ -223,7 +231,14 @@ func (h *handling) try(ctx context.Context) error {
 		return h.malformed(ctx, d, err)
 	case err != nil:
 		return err
-	case refusal != nil:
+	}
+	if d.Route == delivery.GitHub && !h.ciDone {
+		if err := p.lane.Handle(ctx, h.msg, d); err != nil {
+			return err
+		}
+		h.ciDone = true
+	}
+	if refusal != nil {
 		return h.hold(ctx, d, refusal)
 	}
 	if err := h.acknowledge(ctx, d); err != nil {
@@ -386,16 +401,19 @@ func mergeGroupAttrs(payload string) []slog.Attr {
 
 // malformed acknowledges a delivery that has no envelope to publish, counts it malformed and not
 // processed, and logs it with its sender's id where it was read; d is the zero delivery for a
-// message no receiver stored.
+// message no receiver stored. A delivery that carries CI-lane publications is counted as the CI
+// lane's gap and logged first (pending.Lane.Malformed), and both counts and both lines come before
+// the acknowledgement, so a stop before it loses neither.
 func (h *handling) malformed(ctx context.Context, d delivery.Delivery, why error) error {
 	p := h.p
-	p.config.Logger.Warn(MalformedLine, slog.String("route", string(h.route)), slog.String("delivery", d.SenderID),
-		slog.String("event", d.Event), slog.String("subject", h.msg.Subject), slog.String("error", why.Error()))
-	if err := h.acknowledge(ctx, d); err != nil {
-		return err
+	if !h.malformedCounted {
+		p.lane.Malformed(d, why)
+		p.processed.Inc([2]string{"route", string(h.route)}, [2]string{"outcome", Malformed})
+		p.config.Logger.Warn(MalformedLine, slog.String("route", string(h.route)), slog.String("delivery", d.SenderID),
+			slog.String("event", d.Event), slog.String("subject", h.msg.Subject), slog.String("error", why.Error()))
+		h.malformedCounted = true
 	}
-	p.processed.Inc([2]string{"route", string(h.route)}, [2]string{"outcome", Malformed})
-	return nil
+	return h.acknowledge(ctx, d)
 }
 
 // hold writes d to the held bucket for the refusal of one of its envelopes for good, and

@@ -46,14 +46,16 @@ func IntakeReceiver() Permissions {
 // names either interest stream. Neither intake grant can create or change a stream, bucket or
 // object store, including one that copies another stream through sources, a mirror or
 // republish. It reads the notification stream's info so bus.Client discovers its deployed
-// subjects. Its only notification publishes are GitHub and Slack; it holds no Dispatch, role,
-// agent or merge-decision publish lane. It subscribes its reply inbox and the coverage ask, and
+// subjects. Its only notification publishes are GitHub's, Slack's and the CI lane's
+// (notifications.ci.>, which ENVOY_CI_EVENTS captures, publishing with the expected-stream header
+// alone and so with no JetStream call of that stream); it holds no Dispatch, role, agent or
+// merge-decision publish lane. It subscribes its reply inbox and the coverage ask, and
 // publishes every coverage answer, so it answers a Dispatch replica's ask on the replica's own
 // reply family.
 func IntakeProcessor() Permissions {
 	bodies := "OBJ_" + bus.IntakeBodiesBucket
 	pendingBodies := "OBJ_" + bus.IntakeCIPendingBodiesBucket
-	publish := make([]string, 0, 52)
+	publish := make([]string, 0, 53)
 	publish = append(publish,
 		jsAPI+"STREAM.INFO."+bus.Stream,
 		jsAPI+"STREAM.INFO."+bus.IntakeDeliveriesStream,
@@ -92,6 +94,7 @@ func IntakeProcessor() Permissions {
 		bus.CIRevisionSubjectPrefix+">",
 		githubLane,
 		contracts.SlackSubject("*", "*", ">"),
+		bus.CISubjects+".>",
 		bus.IntakeCoverageReplySubjects+".>")
 	return Permissions{
 		Publish:   publish,

@@ -1,0 +1,21 @@
+{
+  "action": "an_action_no_list_names",
+  "workflow_job": {
+    "id": 9007199254741003,
+    "run_id": 9007199254740995,
+    "run_attempt": 1,
+    "status": "",
+    "conclusion": null,
+    "created_at": "2026-12-10T08:02:00Z",
+    "name": "lint",
+    "check_run_url": "https://api.example.invalid/repos/example-owner/example-repo/check-runs/9007199254741003",
+    "labels": ["z-last", null, "a-first"],
+    "runner_name": ""
+  },
+  "repository": {
+    "id": 9007199254740997,
+    "name": "example-repo",
+    "full_name": "example-owner/example-repo"
+  },
+  "sender": {"login": "example-sender", "id": 1000002, "type": "User"}
+}

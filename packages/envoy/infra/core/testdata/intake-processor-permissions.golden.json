@@ -52,6 +52,7 @@
       "envoy.ci.revisions.>",
       "notifications.github.>",
       "notifications.slack.*.*.>",
+      "notifications.ci.>",
       "envoy.intake.coverage.reply.>"
     ],
     "deny": null

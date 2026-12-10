@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "pending",
+    srcs = [
+        "pending.go",
+        "probe.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/intake/pending",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/intake/bodies",
+        "//packages/envoy/internal/intake/cilane",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/hooks",
+        "//packages/envoy/internal/intake/stores",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/metrics",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nuid//:nuid",
+    ],
+)

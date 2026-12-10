@@ -1,0 +1,27 @@
+{
+  "action": "completed",
+  "workflow_job": {
+    "id": 4000000001,
+    "run_id": 4000000002,
+    "run_attempt": 1,
+    "status": "completed",
+    "conclusion": "failure",
+    "created_at": "2026-12-10T09:00:00Z",
+    "started_at": "2026-12-10T09:00:05Z",
+    "completed_at": "2026-12-10T09:03:00Z",
+    "name": "test",
+    "steps": [],
+    "check_run_url": "https://api.example.invalid/repos/unlisted-owner/unlisted.repo/check-runs/4000000001",
+    "labels": ["ubuntu-latest"],
+    "runner_id": 7,
+    "runner_name": "GitHub Actions 7",
+    "runner_group_name": "GitHub Actions"
+  },
+  "repository": {
+    "id": 4000000003,
+    "name": "unlisted.repo",
+    "full_name": "unlisted-owner/unlisted.repo",
+    "owner": {"login": "unlisted-owner", "id": 1000006, "type": "User"}
+  },
+  "sender": {"login": "unlisted-owner", "id": 1000006, "type": "User"}
+}
