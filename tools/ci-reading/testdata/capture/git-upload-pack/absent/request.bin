@@ -1,0 +1,6 @@
+0012command=fetch
+00010032want 0123456789abcdef0123456789abcdef01234567
+000ddeepen 1
+0015filter blob:none
+0009done
+0000

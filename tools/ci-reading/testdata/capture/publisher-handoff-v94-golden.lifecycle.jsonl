@@ -1,0 +1,6 @@
+{"at":"2026-12-09T07:53:20Z","at_ns":"9007199254740993","kind":"t0","pids":[100],"reason":null,"schema_version":1,"t0_ns":"9007199254740993","writer":"node"}
+{"at":"2026-12-09T07:53:21Z","at_ns":"9007200254740993","kind":"watchdog_ready","pids":[101],"reason":null,"schema_version":1,"t0_ns":"9007199254740993","writer":"watchdog"}
+{"at":"2026-12-09T07:55:20Z","at_ns":"9007319254740993","kind":"setup_end","pids":[102],"reason":null,"schema_version":1,"t0_ns":"9007199254740993","writer":"python"}
+{"at":"2026-12-09T09:13:05Z","at_ns":"9011984254740993","kind":"term","pids":[100,102],"reason":"deadline","schema_version":1,"t0_ns":"9007199254740993","writer":"watchdog"}
+{"at":"2026-12-09T09:13:20Z","at_ns":"9011999254740993","kind":"kill","pids":[102],"reason":"deadline","schema_version":1,"t0_ns":"9007199254740993","writer":"watchdog"}
+{"at":"2026-12-09T09:13:21Z","at_ns":"9012000254740993","kind":"exit","pids":[101],"reason":"no_process","schema_version":1,"t0_ns":"9007199254740993","writer":"watchdog"}

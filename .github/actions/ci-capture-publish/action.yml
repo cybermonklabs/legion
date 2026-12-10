@@ -1,0 +1,36 @@
+# The capture phase's one step. In phase capture, .github/actions/ci-reading runs this action and
+# nothing before it. It is one native Node invocation (Node built-ins alone) that holds the
+# capture's clock, its three processes and its publication: publish.mjs, the main process, reads
+# T0 as its first statement, starts watchdog.mjs in its own session, decides the purpose from the
+# run's trusted context and the checkout's proof-control file, starts the Python capture process
+# of tools/ci-reading/ci-reading.py, and publishes its sealed chunk with send.mjs, the publisher.
+name: Capture and publish one chunk
+description: >-
+  Run one capture execution: the watchdog, the Python capture process and the publication of the
+  ZIP it seals, P1 to P4 of the pinned artifact protocol and the retention check. The job log gets
+  the ci-capture-lifecycle lines and the ci-capture-publication records; no token, signed URL or
+  response body reaches a child process, a line or a file.
+
+inputs:
+  capture-mode:
+    description: The capture mode of a capture dispatch, capacity; empty on a proof push.
+    required: false
+    default: ""
+  capture-request:
+    description: The closed capture request of a capture dispatch; empty on a proof push.
+    required: false
+    default: ""
+  default-branch:
+    description: The repository's default branch, where a proof-control file refuses the run.
+    required: false
+    default: ""
+  github-token:
+    description: >-
+      The job token. The main process removes it from its environment and gives it to the Python
+      process once, on a dedicated pipe; no other process, line or file receives it.
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: node24
+  main: publish.mjs

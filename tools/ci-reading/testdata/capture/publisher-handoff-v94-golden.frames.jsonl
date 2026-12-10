@@ -1,0 +1,9 @@
+{"handoff_id":"sha256:6da724b0a8c2bd2d369bd6de56fd3be75a0b2fb57db3210e8d47e832554eb355","schema_version":1,"type":"handoff_ready"}
+{"schema_version":1,"stop_reason":"recovery_incomplete","type":"no_handoff"}
+{"artifact_id":"789","handoff_id":"sha256:6da724b0a8c2bd2d369bd6de56fd3be75a0b2fb57db3210e8d47e832554eb355","schema_version":1,"type":"retention_check"}
+{"artifact_id":"789","expires_at":"2027-03-09T09:00:00Z","failure_code":null,"handoff_id":"sha256:6da724b0a8c2bd2d369bd6de56fd3be75a0b2fb57db3210e8d47e832554eb355","schema_version":1,"state":"verified","type":"retention_result"}
+{"artifact_id":"789","expires_at":null,"failure_code":"not_admitted","handoff_id":"sha256:6da724b0a8c2bd2d369bd6de56fd3be75a0b2fb57db3210e8d47e832554eb355","schema_version":1,"state":"provisional","type":"retention_result"}
+{"artifact_id":"789","expires_at":null,"failure_code":"secondary_refused","handoff_id":"sha256:6da724b0a8c2bd2d369bd6de56fd3be75a0b2fb57db3210e8d47e832554eb355","schema_version":1,"state":"provisional","type":"retention_result"}
+{"artifact_id":"789","expires_at":null,"failure_code":"retention_unavailable","handoff_id":"sha256:6da724b0a8c2bd2d369bd6de56fd3be75a0b2fb57db3210e8d47e832554eb355","schema_version":1,"state":"provisional","type":"retention_result"}
+{"artifact_id":"789","expires_at":null,"failure_code":"metadata_invalid","handoff_id":"sha256:6da724b0a8c2bd2d369bd6de56fd3be75a0b2fb57db3210e8d47e832554eb355","schema_version":1,"state":"rejected","type":"retention_result"}
+{"artifact_id":"789","expires_at":"2027-03-08T09:00:00Z","failure_code":"retention_short","handoff_id":"sha256:6da724b0a8c2bd2d369bd6de56fd3be75a0b2fb57db3210e8d47e832554eb355","schema_version":1,"state":"rejected","type":"retention_result"}

@@ -15137,7 +15137,2366 @@ def admit_reading(gh, percent, journal=None, entries=(), context=None, pace=None
 
 
 
+# ==== capture path (t-capture-path) ====
+# The capture path of the shared reading. main() hands its argv to capture_main first, which runs
+# these commands and returns None for any other argv:
+#
+#   ci-reading.py --proof-control <file>
+#   ci-reading.py --git-want-request <oid> <commit|tree|blob>
+#   ci-reading.py --sanitize-readback-trace <trace> --readback-journal-out <journal>
+#
+# The proof-control command reads the file of the commit under test (an absent file is the answer
+# for every context but a proof branch) and prints one RFC 8785 line with its members, whether it
+# is present, and the capture step's timeout in minutes. With GITHUB_OUTPUT set it also appends
+# step_minutes=<n> to that file. The git-want command writes only the protocol-v2 fetch body;
+# it makes no network call. The sanitizer turns one `gh api --verbose` readback trace into the
+# readback journal, with no signed URL, token or query value in it. A refusal prints
+# `ci-reading: <code>: <reason>` to stderr and exits 2.
+# The offline cap_pack_chunk and cap_pack_proof functions return CapPackedZip(data, length, sha256).
+# Chunks derive finality only from state/control.json's phase; both packers reopen their ZIP and
+# refuse held credential values before returning it. Neither packer writes a publication handoff.
+# Proof ZIPs start with their only capture-proof/label.json and hold at least one numbered payload.
+
+# Closed capacity-capture inputs, state members and publication messages share strict JSON,
+# canonical bytes and value predicates. Readers accept exactly their shape and refuse anything
+# else with a closed code, naming members but never values, so no refusal prints a token,
+# a URL query or a body. Git-want encoding, response parsing and pack verification are offline;
+# object integrity does not assert that a shallow, filtered pack contains the whole closure.
+
+# The capture names are prefixed: the shared reader binds the bare name datetime to the class.
+from typing import NamedTuple
+import datetime as cap_datetime
+from urllib.parse import urlsplit as cap_urlsplit
+
+
+class CapRefused(Exception):
+    """A refusal: code is a closed reason; reason is a short text that names no input value."""
+
+    def __init__(self, code, reason):
+        super().__init__(f"{code}: {reason}")
+        self.code = code
+        self.reason = reason
+
+
+# RFC 8785 numbers are IEEE doubles, so an integer beyond 2^53 - 1 has no exact serialization.
+CAP_MAX_SAFE_INTEGER = 2**53 - 1
+CAP_SECOND_NS = 1_000_000_000
+# Clock bounds from T0: setup ends within 600 s, and the normal stage ceilings
+# 600 + 3,601 + 240 + 120 + 180 + 15 end the publication deadline within 4,756 s. The watchdog
+# sends TERM at 4,785 s and KILL at 4,800 s.
+CAP_SETUP_MAX_NS = 600 * CAP_SECOND_NS
+CAP_DEADLINE_MAX_NS = 4_756 * CAP_SECOND_NS
+CAP_TERM_NS = 4_785 * CAP_SECOND_NS
+CAP_KILL_NS = 4_800 * CAP_SECOND_NS
+CAP_RETENTION = cap_datetime.timedelta(days=90)
+CAP_PUBLICATION_WIRE_BYTES = 88 * 1024 * 1024
+CAP_PUBLICATION_MAX_SENDS = 6
+CAP_PUBLICATION_CORE_UNITS = 1
+CAP_PUBLICATION_SECONDARY_POINTS = 1
+CAP_FRAME_MAX_BYTES = 1_024
+CAP_RECORD_MAX_BYTES = 4_096
+CAP_RECORD_TAG = b"ci-capture-publication "
+CAP_LIFECYCLE_TAG = b"ci-capture-lifecycle "
+# The chunk ZIP's path under RUNNER_TEMP, the one zip_path of a handoff.
+CAP_ZIP_PATH = "ci-capture/chunk.zip"
+CAP_ZIP_MEMBERS_MAX = 4_096
+CAP_ZIP_EXPANDED_MAX_BYTES = 72 * 1024 * 1024
+CAP_ZIP_PACKED_MAX_BYTES = 80 * 1024 * 1024
+CAP_ZIP_DATE_TIME = (1980, 1, 1, 0, 0, 0)
+# A private padding header id outside the reserved 0x0000–0x001f range. Each padding
+# field is one well-formed record, repeated in the local and central headers, never ZIP64.
+CAP_ZIP_PADDING_ID = 0x4C47
+CAP_CHUNK_ARTIFACT_TEMPLATE = "ci-capture-chunk-<hex64>-<sha1-hex40>"
+# Keep this artifact-keyed table equal to send.mjs's MEMBER_TEMPLATES.
+# Neither raw/ nor api-replay/ members are permitted.
+CAP_MEMBER_TEMPLATES = {
+    CAP_CHUNK_ARTIFACT_TEMPLATE: [
+        "state/control.json", "state/frontier-<n>.jsonl", "state/completed-<n>.jsonl", "state/journal-<n>.jsonl",
+        "manifest.json",
+    ],
+    "ci-capture-publication-proof-<run_id>": ["capture-proof/label.json", "capture-proof/payload-<n>.bin"],
+    "ci-capture-fixture-<run_id>": ["capture-proof/label.json", "capture-proof/payload-<n>.bin"],
+}
+CAP_PROOF_BRANCH = "legion/ci-reading-proof"
+CAP_STEP_MINUTES = 81
+CAP_STEP_MINUTES_JOB_TIMEOUT = 95
+CAP_REPOSITORY = "cybermonklabs/legion"
+CAP_REPOSITORY_ID = "1146927990"
+CAP_DEFAULT_BRANCH = "main"
+CAP_ARRIVAL_COMPETITOR = {
+    "repository": "cybermonklabs/oh-my-pi",
+    "repository_id": "1335655950",
+    "role": "competing_occupancy",
+}
+CAP_INPUT_BOUND = 60_000
+CAP_REQUEST_TEXT_BOUND = 65_535
+CAP_OBJECT_KINDS = ("commit", "tree", "blob")
+# GitHub's documented workflow event names: the closed events of a capture request's job tuple.
+CAP_WORKFLOW_EVENTS = (
+    "branch_protection_rule", "check_run", "check_suite", "create", "delete", "deployment", "deployment_status", "discussion",
+    "discussion_comment", "fork", "gollum", "image_version", "issue_comment", "issues", "label", "merge_group", "milestone",
+    "page_build", "public", "pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_target", "push",
+    "registry_package", "release", "repository_dispatch", "schedule", "status", "watch", "workflow_call", "workflow_dispatch",
+    "workflow_run",
+)
+CAP_PHASES = ("feasibility", "discovery", "attempts", "jobs", "logs", "objects", "finalize", "complete")
+CAP_STOP_BOUNDS = (
+    "setup_time", "source_sends", "source_time", "source_wire", "source_decoded", "header_bound",
+    "body_bound", "atomic_sends", "redirects", "page_entries", "state_room", "rest_window", "publication_reserve",
+)
+CAP_FEASIBILITY_REASONS = (
+    "volume_unknown", "retention_unknown", "schedule_unproved", "source_expired",
+    "listing_capped", "volume_infeasible", "unit_oversized",
+)
+CAP_FEASIBILITY_VERDICTS = ("pending", "pass", "refused")
+CAP_GIT_TIMEOUT_SECONDS = 30
+CAP_PKT_MAX_LENGTH = 65_520
+
+CAP_PURPOSES = ("capture", "capture_proof", "transport_proof", "fixture")
+# The purposes that publish a chunk of a request's chain; the other two publish a proof ZIP.
+CAP_CHUNK_PURPOSES = ("capture", "capture_proof")
+CAP_PROOF_PURPOSES = ("capture_proof", "transport_proof", "fixture")
+CAP_STOP_REASONS = (
+    "complete",
+    "stage_bound",
+    "reset_extension_exit",
+    "pace_pause_exit",
+    "secondary_refused",
+    "api_refused",
+    "state_bound_exceeded",
+    "recovery_incomplete",
+    "chain_expired",
+    "chain_bound_exceeded",
+    "source_refused",
+    "source_unavailable",
+    "feasibility_refused",
+    "transport_unsupported",
+    "retention_unsupported",
+    "feasibility_counted",
+    "rerun_refused",
+)
+# A close record always names an outcome, including either successful no-send or publication.
+CAP_CLOSE_EXIT_REASONS = (
+    "lifecycle_watchdog",
+    "publication_context",
+    "publication_handoff",
+    "publication_deadline",
+    "publication_zip",
+    "publication_transport",
+    "publication_refused",
+    "publication_response",
+    "publication_upload_incomplete",
+    "publication_finalize_ambiguous",
+    "publication_confirmation",
+    "publication_retention",
+    "publication_retention_rejected",
+    "publication_frame",
+    "capture_process_failed",
+    "published",
+    "no_handoff",
+)
+CAP_PROVISIONAL_CODES = ("not_admitted", "secondary_refused", "retention_unavailable")
+CAP_RECORD_WRITERS = ("node", "python")
+CAP_UNCERTAIN_REASONS = ("timeout", "transport", "truncated", "terminated")
+CAP_NOT_SENT_REASONS = ("secondary_refused", "not_admitted", "stale_observation", "no_reservation", "no_check", "no_handoff")
+CAP_DISPOSITIONS = ("completed", "uncertain", "not_sent")
+CAP_LIFECYCLE_KINDS = ("t0", "watchdog_ready", "setup_end", "term", "kill", "exit")
+CAP_LIFECYCLE_WRITERS = ("node", "watchdog", "python")
+CAP_SIGNAL_REASONS = ("deadline", "pipe_end")
+# The closed reasons of each lifecycle kind, by writer. A start or setup mark has no reason, and a
+# TERM or KILL names its cause: the deadline, or the end of the watchdog's pipe. The Node main
+# process exits with a close record's reason, or with no_proof_control or rerun_refused before any
+# Python process starts. The watchdog exits when no target remains, at its 15 s bound after the
+# pipe ended, or on a refused start message. The Python process writes no exit line.
+CAP_LIFECYCLE_REASONS = {
+    **{kind: {writer: (None,) for writer in CAP_LIFECYCLE_WRITERS} for kind in ("t0", "watchdog_ready", "setup_end")},
+    **{kind: {writer: CAP_SIGNAL_REASONS for writer in CAP_LIFECYCLE_WRITERS} for kind in ("term", "kill")},
+    "exit": {
+        "node": CAP_CLOSE_EXIT_REASONS + ("no_proof_control", "rerun_refused"),
+        "watchdog": ("no_process", "bound", "start_invalid"),
+        "python": (),
+    },
+}
+
+
+class CapSend(NamedTuple):
+    op: str
+    host_class: str
+    method: str
+    route_template: str
+    core_units: int
+    secondary_points: int
+
+
+# The publication sends by publication_sequence: P1 to P5, and the fixture purpose's sixth send.
+# Only P5, the retention read, goes to api.github.com and spends a core unit and a secondary point.
+# route_template is the one route of a send's start record: the Twirp route the pinned artifact
+# client posts to, a placeholder for P2's signed upload URL, whose path no record holds, and P5's
+# REST route.
+CAP_TWIRP_ROUTE = "/twirp/github.actions.results.api.v1.ArtifactService/"
+CAP_PUBLICATION_SENDS = {
+    1: CapSend("create", "results", "POST", CAP_TWIRP_ROUTE + "CreateArtifact", 0, 0),
+    2: CapSend("upload", "storage", "PUT", "<signed upload URL path>", 0, 0),
+    3: CapSend("finalize", "results", "POST", CAP_TWIRP_ROUTE + "FinalizeArtifact", 0, 0),
+    4: CapSend("confirm", "results", "POST", CAP_TWIRP_ROUTE + "ListArtifacts", 0, 0),
+    5: CapSend("retention", "api", "GET", "/repos/{owner}/{repo}/actions/artifacts/{artifact_id}", 1, 1),
+    6: CapSend("twirp_error", "results", "POST", CAP_TWIRP_ROUTE + "ListArtifacts", 0, 0),
+}
+CAP_P5_SEQUENCE = 5
+CAP_PRODUCTION_SEQUENCES = (1, 2, 3, 4, 5)
+CAP_FIXTURE_SEQUENCES = (1, 2, 3, 4, 5, 6)
+
+# The member tables of the closed shapes. Every validator takes its exact members from here.
+CAP_HANDOFF_MEMBERS = (
+    "schema_version",
+    "handoff_id",
+    "profile_sha256",
+    "purpose",
+    "request_digest",
+    "reader_branch",
+    "reader_revision",
+    "repository",
+    "repository_id",
+    "run_id",
+    "run_attempt",
+    "sequence",
+    "artifact_name",
+    "zip_path",
+    "zip_length",
+    "zip_sha256",
+    "clock",
+    "requested_at",
+    "requested_expires_at",
+    "reservations",
+    "secondary_refused",
+)
+CAP_PROFILE_MEMBERS = ("protocol_sha256", "publish_mjs_sha256", "send_mjs_sha256", "watchdog_mjs_sha256")
+CAP_CLOCK_MEMBERS = ("t0_ns", "setup_end_ns", "deadline_ns", "term_ns", "kill_ns")
+CAP_RESERVATION_MEMBERS = (
+    "publication_sequence",
+    "op",
+    "host_class",
+    "method",
+    "max_request_bytes",
+    "max_response_bytes",
+    "core_units",
+    "secondary_points",
+)
+CAP_PUBLICATION_MEMBERS = ("label", "reservations", "wire_bytes", "deadline_ns", "requested_at", "requested_expires_at", "actual")
+CAP_REQUEST_MEMBERS = (
+    "schema_version", "kind", "repository", "repository_id", "default_branch",
+    "workload_revision", "query_profile_digest", "selection",
+)
+CAP_SELECTION_MEMBERS = {
+    "supplementary": ("start", "end", "jobs", "a_bundle_digest", "needs_digest"),
+    "window_b": ("effective_at", "merges", "exclude_pr"),
+    "fallback_14d": ("window_b_digest", "window_b_end", "missing_pairs_digest", "pairs"),
+    "arrival": ("start", "end", "carry_in_from", "run_out_to", "competitor"),
+    "objects": ("round", "wants_digest", "wants", "prior"),
+}
+CAP_JOB_MEMBERS = ("workflow_path", "event", "job_check_name")
+CAP_PAIR_MEMBERS = ("workflow_path", "event")
+CAP_WANT_MEMBERS = ("oid", "kind")
+CAP_PRIOR_MEMBERS = ("round", "wants_digest", "verified_digest")
+CAP_SCOPE_MAPPING_MEMBERS = ("schema_version", "request_digest", "consumer_scope_id", "a_bundle_digest", "needs_digest")
+CAP_FEASIBILITY_MEMBERS = (
+    "verdict", "reasons", "counts", "raw_byte_bounds", "costs", "retention", "earliest_expiry",
+    "yield", "scheduled_opportunities", "headroom", "totals", "schedule",
+)
+CAP_COUNT_MEMBERS = ("endpoints", "ranges", "pages", "runs", "attempts", "jobs", "archives")
+CAP_COUNTER_MEMBERS = ("sends", "core_units", "graphql_points", "secondary_points", "unknown_charges", "wire_bytes", "decoded_bytes")
+CAP_HOST_MEMBERS = ("api", "results", "storage", "archive", "git")
+CAP_FRAME_MEMBERS = {
+    "handoff_ready": ("schema_version", "type", "handoff_id"),
+    "no_handoff": ("schema_version", "type", "stop_reason"),
+    "retention_check": ("schema_version", "type", "handoff_id", "artifact_id"),
+    "retention_result": ("schema_version", "type", "handoff_id", "artifact_id", "state", "expires_at", "failure_code"),
+}
+CAP_RECORD_COMMON_MEMBERS = (
+    "schema_version",
+    "kind",
+    "writer",
+    "run_id",
+    "run_attempt",
+    "purpose",
+    "handoff_id",
+    "profile_sha256",
+    "publication_sequence",
+    "op",
+    "t0_ns",
+)
+CAP_RECORD_KIND_MEMBERS = {
+    "start": ("host_class", "method", "route_template", "reservation", "start_ns", "started_at"),
+    "end": ("status", "request_bytes", "response_header_bytes", "response_body_bytes", "rate", "end_ns", "ended_at"),
+    "uncertain": ("reason", "request_bytes", "response_header_bytes", "response_body_bytes", "end_ns", "ended_at"),
+    "handoff": ("handoff",),
+    "not_sent": ("reason", "at_ns", "at"),
+    "close": ("dispositions", "p5_sequence", "retention", "exit_reason", "finish_ns", "finished_at"),
+}
+CAP_RECORD_RESERVATION_MEMBERS = ("core_units", "secondary_points", "max_request_bytes", "max_response_bytes")
+CAP_RECORD_RATE_MEMBERS = ("resource", "limit", "remaining", "used", "reset")
+CAP_CLOSE_RETENTION_MEMBERS = ("state", "failure_code")
+CAP_LIFECYCLE_MEMBERS = ("schema_version", "kind", "writer", "t0_ns", "at_ns", "at", "pids", "reason")
+CAP_PROOF_CONTROL_MEMBERS = ("schema_version", "purpose", "control", "consumer_control")
+CAP_DISPATCH_AUDIT_MEMBERS = (
+    "schema_version",
+    "purpose",
+    "ref",
+    "head_sha",
+    "request_digest",
+    "command",
+    "submitted_at",
+    "outcome",
+    "run_id",
+    "run_attempt",
+)
+CAP_ACCOUNTING_MEMBERS = ("schema_version", "tag", "line", "job", "locator")
+CAP_ACCOUNTING_JOB_MEMBERS = ("run_id", "run_attempt", "job_id")
+CAP_ACCOUNTING_LOCATOR_MEMBERS = ("log_member", "line_number")
+CAP_PUBLICATION_COST_MEMBERS = (
+    "sends", "request_bytes", "response_header_bytes", "response_body_bytes", "core_units", "secondary_points",
+)
+CAP_RECONCILIATION_REASONS = (
+    "missing_handoff", "missing_close", "missing_end", "missing_p5", "uncertain", "conflict",
+    "job_mismatch", "binding_mismatch", "reservation_mismatch", "record_order", "disposition_mismatch",
+)
+CAP_MANIFEST_MEMBERS = ("schema_version", "proof", "label", "target", "harvest", "dispatch_audit", "readback", "identity")
+CAP_MANIFEST_TARGET_MEMBERS = (
+    "repository", "repository_id", "workflow_path", "run_id", "run_attempt", "job_id", "head_sha", "ref", "event",
+)
+CAP_MANIFEST_HARVEST_MEMBERS = ("run_id", "run_attempt", "artifact_id", "artifact_digest", "report", "accounting", "census")
+CAP_MANIFEST_READBACK_MEMBERS = ("list", "zip", "run", "attempt", "journal")
+CAP_MANIFEST_IDENTITY_MEMBERS = (
+    "daemon_source_revision", "configuration_revision", "app_role", "app_id", "app_slug",
+    "pairs_file", "routed_dir", "mint_owner", "pinned_installation", "serving_daemon",
+    "readback_started_at", "readback_ended_at", "log_query", "log_read_at", "rate_readings",
+)
+CAP_FILE_REF_MEMBERS = ("path", "length", "sha256")
+
+CAP_H_PATTERN = re.compile(r"sha256:[0-9a-f]{64}")
+CAP_PD_PATTERN = re.compile(r"[1-9][0-9]*")
+CAP_NS_PATTERN = re.compile(r"0|[1-9][0-9]*")
+CAP_OID_PATTERN = re.compile(r"[0-9a-f]{40}")
+CAP_RH_PATTERN = re.compile(r"[0-9a-f]{64}")
+CAP_UTC_PATTERN = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z")
+CAP_UTC_FRACTION_PATTERN = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})\.[0-9]{1,9}Z")
+CAP_REPOSITORY_PATTERN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+CAP_CONSUMER_CONTROL_PATTERN = re.compile(r"[a-z0-9_]{1,64}")
+CAP_WORKFLOW_PATH_PATTERN = re.compile(r"\.github/workflows/[A-Za-z0-9._-]+\.(yml|yaml)")
+CAP_SURROGATE_PATTERN = re.compile("[\ud800-\udfff]")
+CAP_JCS_ESCAPE_PATTERN = re.compile(r'["\\\x00-\x1f]')
+CAP_JCS_ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}
+
+
+def cap_require(condition, code, reason):
+    if not condition:
+        raise CapRefused(code, reason)
+
+
+def cap_in(value, choices):
+    """Whether value is one of choices, which hold strings and perhaps None; 1 never equals True here."""
+    return (value is None and None in choices) or (isinstance(value, str) and value in choices)
+
+
+def cap_is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and abs(value) <= CAP_MAX_SAFE_INTEGER
+
+
+def cap_is_h(value):
+    return isinstance(value, str) and CAP_H_PATTERN.fullmatch(value) is not None
+
+
+def cap_is_pd(value):
+    return isinstance(value, str) and CAP_PD_PATTERN.fullmatch(value) is not None
+
+
+def cap_is_oid(value):
+    return isinstance(value, str) and CAP_OID_PATTERN.fullmatch(value) is not None
+
+
+def cap_is_text(value):
+    return isinstance(value, str) and value != ""
+
+
+def cap_utc_match(pattern, value):
+    if not isinstance(value, str):
+        return None
+    match = pattern.fullmatch(value)
+    if match is None:
+        return None
+    try:
+        return cap_datetime.datetime(*(int(part) for part in match.groups()), tzinfo=cap_datetime.timezone.utc)
+    except ValueError:
+        return None
+
+
+def cap_utc(value):
+    """The time of a real UTC date at whole seconds, YYYY-MM-DDTHH:MM:SSZ, or None."""
+    return cap_utc_match(CAP_UTC_PATTERN, value)
+
+
+def cap_utc_fraction(value):
+    """The whole-second part of a UTC time with 1 to 9 fraction digits, or None."""
+    return cap_utc_match(CAP_UTC_FRACTION_PATTERN, value)
+
+
+def cap_parse_ns(value, code="ns_invalid", name="value"):
+    """The integer of a *_ns member: a JSON string 0|[1-9][0-9]*, never a number."""
+    if isinstance(value, str) and CAP_NS_PATTERN.fullmatch(value) is not None:
+        try:
+            return int(value)
+        except ValueError:
+            pass
+    raise CapRefused(code, f"{name} is not a canonical decimal string of nanoseconds")
+
+
+def cap_require_members(value, members, code, name):
+    if not isinstance(value, dict):
+        raise CapRefused(code, f"{name} is not an object")
+    missing = [member for member in members if member not in value]
+    if missing:
+        raise CapRefused(code, f"{name} lacks {', '.join(missing)}")
+    if len(value) != len(members):
+        raise CapRefused(code, f"{name} holds {len(value) - len(members)} unknown member(s)")
+
+
+def cap_require_integer(value, code, name, minimum):
+    cap_require(cap_is_int(value) and value >= minimum, code, f"{name} is not an integer of at least {minimum}")
+
+
+def cap_require_exact(value, expected, code, name):
+    cap_require(cap_is_int(value) and value == expected, code, f"{name} is not the integer {expected}")
+
+
+def cap_require_utc(value, code, name):
+    time = cap_utc(value)
+    cap_require(time is not None, code, f"{name} is not a UTC time at whole seconds")
+    return time
+
+
+class CapJsonError(ValueError):
+    """A defect that Python's json module accepts by default and strict JSON refuses."""
+
+
+def cap_json_pairs(pairs):
+    names = set()
+    for name, _ in pairs:
+        if name in names:
+            raise CapJsonError("a duplicate member")
+        names.add(name)
+    return dict(pairs)
+
+
+def cap_json_float(_text):
+    raise CapJsonError("a number that is not an integer")
+
+
+def cap_json_constant(_text):
+    raise CapJsonError("NaN or Infinity")
+
+
+def cap_strict_loads(data, code="json_invalid"):
+    """One JSON value from UTF-8 bytes or a str, refusing what strict JSON and these shapes refuse.
+
+    It refuses a byte order mark, invalid UTF-8, a lone surrogate, a duplicate member at any depth,
+    NaN and Infinity, every number that is not an integer (no closed shape holds one) and
+    anything after the value but whitespace.
+    """
+    if isinstance(data, (bytes, bytearray)):
+        if data.startswith(b"\xef\xbb\xbf"):
+            raise CapRefused(code, "a byte order mark")
+        try:
+            text = bytes(data).decode("utf-8")
+        except UnicodeDecodeError:
+            raise CapRefused(code, "invalid UTF-8") from None
+    elif isinstance(data, str):
+        text = data
+    else:
+        raise CapRefused(code, "not JSON text")
+    if text.startswith("\ufeff"):
+        raise CapRefused(code, "a byte order mark")
+    try:
+        value = json.loads(text, object_pairs_hook=cap_json_pairs, parse_float=cap_json_float, parse_constant=cap_json_constant)
+    except CapJsonError as error:
+        raise CapRefused(code, str(error)) from None
+    except (ValueError, RecursionError):
+        raise CapRefused(code, "not one strict JSON value") from None
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            cap_require(CAP_SURROGATE_PATTERN.search(item) is None, code, "a lone surrogate")
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            pending.extend(item)
+            pending.extend(item.values())
+    return value
+
+
+def cap_jcs_escape(match):
+    char = match.group()
+    return CAP_JCS_ESCAPES.get(char) or f"\\u{ord(char):04x}"
+
+
+def cap_jcs_string(text):
+    cap_require(CAP_SURROGATE_PATTERN.search(text) is None, "jcs_invalid", "a lone surrogate")
+    return '"' + CAP_JCS_ESCAPE_PATTERN.sub(cap_jcs_escape, text) + '"'
+
+
+def cap_jcs_append(value, parts):
+    if value is None:
+        parts.append("null")
+    elif value is True:
+        parts.append("true")
+    elif value is False:
+        parts.append("false")
+    elif isinstance(value, int):
+        cap_require(abs(value) <= CAP_MAX_SAFE_INTEGER, "jcs_invalid", "an integer beyond 2^53 - 1")
+        parts.append(str(int(value)))
+    elif isinstance(value, str):
+        parts.append(cap_jcs_string(value))
+    elif isinstance(value, list):
+        parts.append("[")
+        for index, item in enumerate(value):
+            if index:
+                parts.append(",")
+            cap_jcs_append(item, parts)
+        parts.append("]")
+    elif isinstance(value, dict):
+        for name in value:
+            cap_require(isinstance(name, str), "jcs_invalid", "a member name that is not a string")
+            cap_require(CAP_SURROGATE_PATTERN.search(name) is None, "jcs_invalid", "a lone surrogate")
+        parts.append("{")
+        # RFC 8785 orders member names by their UTF-16 code units; big-endian UTF-16 bytes sort the same.
+        for index, name in enumerate(sorted(value, key=lambda name: name.encode("utf-16-be"))):
+            if index:
+                parts.append(",")
+            parts.append(cap_jcs_string(name))
+            parts.append(":")
+            cap_jcs_append(value[name], parts)
+        parts.append("}")
+    else:
+        raise CapRefused("jcs_invalid", f"a {type(value).__name__}, which these shapes never hold")
+
+
+def cap_jcs(value):
+    """The RFC 8785 bytes of a value of null, booleans, integers, strings, lists and dicts."""
+    parts = []
+    cap_jcs_append(value, parts)
+    return "".join(parts).encode("utf-8")
+
+
+def cap_jcs_as(value, code):
+    try:
+        return cap_jcs(value)
+    except CapRefused as refusal:
+        raise CapRefused(code, refusal.reason) from None
+
+
+def cap_h(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def cap_template_pattern(template):
+    pattern = re.escape(template)
+    for token, expression in (
+        ("<hex64>", "[0-9a-f]{64}"), ("<sha1-hex40>", "[0-9a-f]{40}"),
+        ("<run_id>", "[1-9][0-9]*"), ("<n>", "(0|[1-9][0-9]{0,3})"),
+    ):
+        pattern = pattern.replace(re.escape(token), expression)
+    return re.compile(pattern)
+
+
+CAP_ARTIFACT_PATTERNS = {template: cap_template_pattern(template) for template in CAP_MEMBER_TEMPLATES}
+CAP_MEMBER_PATTERNS = {
+    artifact: [(template, cap_template_pattern(template)) for template in members]
+    for artifact, members in CAP_MEMBER_TEMPLATES.items()
+}
+
+
+def cap_artifact_templates(name):
+    """The matching artifact templates; a public artifact name must match exactly one."""
+    if not isinstance(name, str):
+        return ()
+    return tuple(template for template, pattern in CAP_ARTIFACT_PATTERNS.items() if pattern.fullmatch(name))
+
+
+def cap_chunk_final(members, code):
+    controls = [body for name, body in members if name == "state/control.json"]
+    cap_require(len(controls) == 1, code, "the chunk must hold exactly one state/control.json")
+    control = cap_strict_loads(controls[0], code)
+    cap_require(isinstance(control, dict) and cap_in(control.get("phase"), CAP_PHASES), code, "control.phase is not a closed phase")
+    # Match Node's strict reader's integer and nesting bounds, including fields it does not use.
+    pending = [(control, 0)]
+    while pending:
+        value, depth = pending.pop()
+        if isinstance(value, (dict, list)):
+            cap_require(depth < 64, code, "control JSON nesting is deeper than 64")
+            pending.extend((item, depth + 1) for item in (value.values() if isinstance(value, dict) else value))
+        elif isinstance(value, int) and not isinstance(value, bool):
+            cap_require(cap_is_int(value), code, "control JSON holds an integer beyond 2^53 - 1")
+    return control["phase"] == "complete"
+
+
+def cap_check_zip_members(members, artifact_template, code):
+    """Closed unique names, contiguous numbers and the required control or first proof label."""
+    final = cap_chunk_final(members, code) if artifact_template == CAP_CHUNK_ARTIFACT_TEMPLATE else False
+    seen, next_number = set(), {}
+    for name, _ in members:
+        cap_require(isinstance(name, str) and name not in seen, code, "a member name is invalid or repeated")
+        seen.add(name)
+        matches = [(template, pattern.fullmatch(name)) for template, pattern in CAP_MEMBER_PATTERNS[artifact_template]]
+        matches = [(template, match) for template, match in matches if match is not None]
+        cap_require(len(matches) == 1, code, "a member name matches no closed template")
+        template, match = matches[0]
+        if "<n>" in template:
+            number = int(match.group(1))
+            cap_require(number == next_number.get(template, 0), code, "member numbers are not contiguous from zero in ZIP order")
+            next_number[template] = number + 1
+    if artifact_template == CAP_CHUNK_ARTIFACT_TEMPLATE:
+        cap_require(("manifest.json" in seen) == final, code, "manifest.json must occur exactly in a complete chunk")
+    else:
+        cap_require(len(members) >= 2 and members[0][0] == "capture-proof/label.json",
+                    code, "a proof must start with its only label and hold at least one payload")
+
+
+class CapPackedZip(NamedTuple):
+    data: bytes
+    length: int
+    sha256: str
+
+
+def cap_held_values(held):
+    return tuple(value.encode("utf-8") if isinstance(value, str) else value for value in held if isinstance(value, (str, bytes)) and value)
+
+
+def cap_check_held(data, held):
+    cap_require(not any(value in data for value in held), "zip_credential_held", "the ZIP or a member holds a credential this process holds")
+
+
+def cap_validate_zip(data, *, kind, held):
+    """Reopen a closed packer's ZIP, read every member through its CRC check, and seal its facts.
+
+    These are packer refusals, not the batch's stop reasons: only its admission ledger can
+    decide whether a bound means publish the previous state or stop incomplete.
+    """
+    code = "chunk_bound_exceeded" if kind == "chunk" else "proof_zip_invalid"
+    cap_require(kind in ("chunk", "proof") and isinstance(data, bytes), "zip_unverified", "the ZIP or its kind is invalid")
+    cap_require(len(data) <= CAP_ZIP_PACKED_MAX_BYTES, code, "the packed ZIP passes 80 MiB")
+    held = cap_held_values(held)
+    cap_check_held(data, held)
+    try:
+        with zipfile.ZipFile(io.BytesIO(data), "r", allowZip64=False) as archive:
+            infos = archive.infolist()
+            cap_require(len(infos) <= CAP_ZIP_MEMBERS_MAX, code, "the ZIP passes 4,096 members")
+            cap_require(sum(info.file_size for info in infos) <= CAP_ZIP_EXPANDED_MAX_BYTES, code, "the expanded ZIP passes 72 MiB")
+            members = []
+            for info in infos:
+                cap_require(info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                            and not info.flag_bits & ~0x0806 and info.extract_version < 45,
+                            "zip_unverified", "a member uses unsupported ZIP features")
+                body = archive.read(info)  # Reading to EOF checks this member's declared size and CRC.
+                cap_check_held(body, held)
+                members.append((info.filename, body if info.filename == "state/control.json" else b""))
+            template = CAP_CHUNK_ARTIFACT_TEMPLATE if kind == "chunk" else "ci-capture-publication-proof-<run_id>"
+            cap_check_zip_members(members, template, "chunk_member_invalid" if kind == "chunk" else "proof_zip_invalid")
+    except (zipfile.BadZipFile, OSError, ValueError, EOFError, RuntimeError, NotImplementedError):
+        raise CapRefused("zip_unverified", "the closed ZIP could not be reopened and verified") from None
+    return CapPackedZip(data, len(data), cap_h(data))
+
+
+def cap_zip_info(name, *, stored=False, extra_length=0):
+    info = zipfile.ZipInfo(name, CAP_ZIP_DATE_TIME)
+    info.compress_type = zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
+    info.create_system = 3
+    info.external_attr = 0o100600 << 16
+    if extra_length:
+        info.extra = CAP_ZIP_PADDING_ID.to_bytes(2, "little") + (extra_length - 4).to_bytes(2, "little") + bytes(extra_length - 4)
+    return info
+
+
+def cap_pack_chunk(members, *, held):
+    """Deflate ordered closed members deterministically; control.phase alone decides finality."""
+    cap_require(isinstance(members, list) and all(isinstance(item, tuple) and len(item) == 2
+                and isinstance(item[0], str) and isinstance(item[1], bytes) for item in members),
+                "chunk_member_invalid", "members is not an ordered list of name and bytes pairs")
+    cap_require(len(members) <= CAP_ZIP_MEMBERS_MAX, "chunk_bound_exceeded", "the ZIP passes 4,096 members")
+    cap_require(sum(len(body) for _, body in members) <= CAP_ZIP_EXPANDED_MAX_BYTES,
+                "chunk_bound_exceeded", "the expanded ZIP passes 72 MiB")
+    cap_check_zip_members(members, CAP_CHUNK_ARTIFACT_TEMPLATE, "chunk_member_invalid")
+    held = cap_held_values(held)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", allowZip64=False) as archive:
+        for name, body in members:
+            cap_check_held(body, held)
+            archive.writestr(cap_zip_info(name), body, compresslevel=6)
+    return cap_validate_zip(buffer.getvalue(), kind="chunk", held=held)
+
+
+def cap_proof_label(purpose, zip_bytes, lengths, hashes=None):
+    return cap_jcs({
+        "schema_version": 1, "label": "synthetic", "purpose": purpose, "zip_bytes": zip_bytes,
+        "payload": [{"member": f"capture-proof/payload-{n}.bin", "length": length,
+                     "sha256": hashes[n] if hashes is not None else "sha256:" + "0" * 64}
+                    for n, length in enumerate(lengths)],
+    })
+
+
+def cap_proof_layout(purpose, zip_bytes):
+    """Choose payload lengths and mirrored header padding before generating any random bytes."""
+    code = "proof_zip_invalid"
+    for count in range(1, min(CAP_ZIP_MEMBERS_MAX, zip_bytes // 100 + 1)):
+        names = ["capture-proof/label.json"] + [f"capture-proof/payload-{n}.bin" for n in range(count)]
+        overhead = 22 + sum(76 + 2 * len(name) for name in names)
+
+        def layout(payload_bytes):
+            quotient, remainder = divmod(payload_bytes, count)
+            lengths = [quotient + (n < remainder) for n in range(count)]
+            label = cap_proof_label(purpose, zip_bytes, lengths)
+            return lengths, len(label)
+
+        low, high = count, min(zip_bytes, CAP_ZIP_EXPANDED_MAX_BYTES)
+        while low <= high:
+            middle = (low + high) // 2
+            _, label_length = layout(middle)
+            if middle + label_length <= min(CAP_ZIP_EXPANDED_MAX_BYTES, zip_bytes - overhead):
+                low = middle + 1
+            else:
+                high = middle - 1
+        payload_bytes = high
+        while payload_bytes >= count:
+            lengths, label_length = layout(payload_bytes)
+            padding = zip_bytes - overhead - label_length - payload_bytes
+            if padding > len(names) * 2 * 65535:
+                break
+            if padding == 0 or (padding >= 8 and padding % 2 == 0):
+                extras, left = [], padding // 2
+                for _ in names:
+                    size = min(65535, left)
+                    if 0 < left - size < 4:
+                        size -= 4 - (left - size)
+                    extras.append(size)
+                    left -= size
+                cap_require(left == 0, code, "the exact ZIP padding cannot be represented")
+                return names, lengths, extras
+            payload_bytes -= 1
+    raise CapRefused(code, "zip_bytes cannot hold the label and a non-empty payload within the ZIP bounds")
+
+
+def cap_pack_proof(purpose, zip_bytes, *, held, rng=None):
+    """An exact-size synthetic ZIP, not a capture or proof CLI and not source evidence."""
+    code = "proof_zip_invalid"
+    cap_require(cap_in(purpose, ("transport_proof", "fixture")), code, "purpose is not transport_proof or fixture")
+    cap_require(cap_is_int(zip_bytes) and 0 < zip_bytes <= CAP_ZIP_PACKED_MAX_BYTES, code, "zip_bytes is not a positive integer within 80 MiB")
+    names, lengths, extras = cap_proof_layout(purpose, zip_bytes)
+    rng = os.urandom if rng is None else rng
+    held = cap_held_values(held)
+    payloads, hashes = [], []
+    for length in lengths:
+        body = rng(length)
+        cap_require(isinstance(body, bytes) and len(body) == length, code, "rng did not return the requested bytes")
+        cap_check_held(body, held)
+        payloads.append(body)
+        hashes.append(cap_h(body))
+    label = cap_proof_label(purpose, zip_bytes, lengths, hashes)
+    cap_check_held(label, held)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", allowZip64=False) as archive:
+        for name, body, extra in zip(names, [label, *payloads], extras):
+            archive.writestr(cap_zip_info(name, stored=True, extra_length=extra), body)
+    data = buffer.getvalue()
+    del payloads, body
+    cap_require(len(data) == zip_bytes, code, "the closed ZIP is not exactly zip_bytes")
+    return cap_validate_zip(data, kind="proof", held=held)
+
+
+def cap_check_job_tuples(value, members, code, name):
+    """A non-empty list of job tuples, ordered strictly by their members as UTF-8 bytes.
+
+    workflow_path is a workflow file of .github/workflows and event one of GitHub's workflow events.
+    job_check_name is GitHub's own text, refused only when it holds a Dispatch reference.
+    """
+    cap_require(isinstance(value, list) and value, code, f"{name} is not a non-empty list")
+    previous = None
+    for index, item in enumerate(value):
+        entry = f"{name}[{index}]"
+        cap_require_members(item, members, code, entry)
+        for member in members:
+            cap_require(cap_is_text(item[member]), code, f"{entry}.{member} is not a non-empty string")
+        cap_require(
+            CAP_WORKFLOW_PATH_PATTERN.fullmatch(item["workflow_path"]) is not None,
+            code, f"{entry}.workflow_path is not a workflow file of .github/workflows",
+        )
+        cap_require(cap_in(item["event"], CAP_WORKFLOW_EVENTS), code, f"{entry}.event is not a workflow event")
+        cap_require("dispatch://" not in item.get("job_check_name", ""), code, f"{entry}.job_check_name holds a Dispatch reference")
+        key = tuple(item[member].encode("utf-8") for member in members)
+        cap_require(previous is None or previous < key, code, f"{name} is not sorted and distinct")
+        previous = key
+
+
+def cap_check_wants(wants, code):
+    cap_require(isinstance(wants, list) and wants, code, "wants is not a non-empty list")
+    previous = None
+    for want in wants:
+        cap_require_members(want, CAP_WANT_MEMBERS, code, "wants entry")
+        cap_require(cap_is_oid(want["oid"]), code, "wants.oid is not an OID")
+        cap_require(cap_in(want["kind"], CAP_OBJECT_KINDS), code, "wants.kind is not commit, tree or blob")
+        cap_require(previous is None or previous < want["oid"], code, "wants is not sorted with distinct oids")
+        previous = want["oid"]
+
+
+def cap_check_objects_selection(selection, code):
+    round_number = selection["round"]
+    cap_require_integer(round_number, code, "selection.round", 1)
+    cap_check_wants(selection["wants"], code)
+    cap_require(
+        selection["wants_digest"] == cap_h(cap_jcs_as(selection["wants"], code)),
+        code, "selection.wants_digest is not the digest of wants",
+    )
+    prior = selection["prior"]
+    cap_require(isinstance(prior, list), code, "selection.prior is not a list")
+    previous = None
+    rounds = set()
+    for entry in prior:
+        cap_require_members(entry, CAP_PRIOR_MEMBERS, code, "selection.prior entry")
+        cap_require_integer(entry["round"], code, "selection.prior.round", 1)
+        cap_require(entry["round"] < round_number, code, "selection.prior.round is not an earlier round")
+        for member in ("wants_digest", "verified_digest"):
+            cap_require(cap_is_h(entry[member]), code, f"selection.prior.{member} is not H")
+        key = (entry["round"], entry["wants_digest"])
+        cap_require(previous is None or previous < key, code, "selection.prior is not in strictly increasing round and digest order")
+        previous = key
+        rounds.add(entry["round"])
+    # Every entry is already within [1, round); cardinality proves coverage without allocating
+    # a caller-sized range when an invalid round number is very large.
+    cap_require(len(rounds) == round_number - 1, code, "selection.prior does not name every earlier round")
+
+
+def cap_parse_capture_request(text, *, capture_mode, pinned_profile_digest, other_inputs_chars):
+    """The closed capacity request and H of its RFC 8785 bytes, before any source acquisition."""
+    code = "capture_request_invalid"
+    cap_require(capture_mode == "capacity", code, "capture_mode is not capacity")
+    if isinstance(text, (bytes, bytearray)):
+        try:
+            text = bytes(text).decode("utf-8")
+        except UnicodeDecodeError:
+            raise CapRefused(code, "capture-request is not UTF-8") from None
+    cap_require(cap_is_text(text), code, "capture-request is absent or empty")
+    cap_require(len(text) <= CAP_REQUEST_TEXT_BOUND, code, "capture-request passes 65,535 characters")
+    cap_require(cap_is_h(pinned_profile_digest), code, "pinned_profile_digest is not H")
+    cap_require_integer(other_inputs_chars, code, "other_inputs_chars", 0)
+    request = cap_strict_loads(text, code)
+    cap_require_members(request, CAP_REQUEST_MEMBERS, code, "capture-request")
+    cap_require_exact(request["schema_version"], 1, code, "schema_version")
+    for member, pinned in (
+        ("repository", CAP_REPOSITORY), ("repository_id", CAP_REPOSITORY_ID),
+        ("default_branch", CAP_DEFAULT_BRANCH), ("query_profile_digest", pinned_profile_digest),
+    ):
+        cap_require(request[member] == pinned, code, f"{member} is not the pinned value")
+    cap_require(cap_is_oid(request["workload_revision"]), code, "workload_revision is not an OID")
+    kind = request["kind"]
+    cap_require(cap_in(kind, tuple(CAP_SELECTION_MEMBERS)), code, "kind is not a capture-request kind")
+    selection = request["selection"]
+    cap_require_members(selection, CAP_SELECTION_MEMBERS[kind], code, "selection")
+    if kind in ("supplementary", "arrival"):
+        start = cap_require_utc(selection["start"], code, "selection.start")
+        end = cap_require_utc(selection["end"], code, "selection.end")
+        cap_require(start < end, code, "selection.start is not before end")
+    if kind == "supplementary":
+        cap_check_job_tuples(selection["jobs"], CAP_JOB_MEMBERS, code, "selection.jobs")
+        for member in ("a_bundle_digest", "needs_digest"):
+            cap_require(cap_is_h(selection[member]), code, f"selection.{member} is not H")
+    elif kind == "window_b":
+        cap_require_utc(selection["effective_at"], code, "selection.effective_at")
+        cap_require_exact(selection["merges"], 100, code, "selection.merges")
+        cap_require_integer(selection["exclude_pr"], code, "selection.exclude_pr", 1)
+    elif kind == "fallback_14d":
+        for member in ("window_b_digest", "missing_pairs_digest"):
+            cap_require(cap_is_h(selection[member]), code, f"selection.{member} is not H")
+        cap_require_utc(selection["window_b_end"], code, "selection.window_b_end")
+        cap_check_job_tuples(selection["pairs"], CAP_PAIR_MEMBERS, code, "selection.pairs")
+        cap_fallback_span(request)
+    elif kind == "arrival":
+        carry = cap_require_utc(selection["carry_in_from"], code, "selection.carry_in_from")
+        run_out = cap_require_utc(selection["run_out_to"], code, "selection.run_out_to")
+        cap_require(carry <= start, code, "selection.carry_in_from is after start")
+        cap_require(run_out >= end, code, "selection.run_out_to is before end")
+        cap_require_members(selection["competitor"], tuple(CAP_ARRIVAL_COMPETITOR), code, "selection.competitor")
+        for member, pinned in CAP_ARRIVAL_COMPETITOR.items():
+            cap_require(selection["competitor"][member] == pinned, code, f"selection.competitor.{member} is not the pinned value")
+    else:
+        cap_check_objects_selection(selection, code)
+    encoded = cap_jcs_as(request, code)
+    cap_require(len(encoded.decode("utf-8")) + other_inputs_chars <= CAP_INPUT_BOUND, code, "capture-request and other inputs pass 60,000 characters")
+    return request, cap_h(encoded)
+
+
+def cap_fallback_span(request):
+    """The derived 14-day span as two canonical UTC strings; no caller-selected start."""
+    code = "capture_request_invalid"
+    cap_require(isinstance(request, dict) and request.get("kind") == "fallback_14d", code, "kind is not fallback_14d")
+    selection = request.get("selection")
+    cap_require_members(selection, CAP_SELECTION_MEMBERS["fallback_14d"], code, "selection")
+    end = cap_require_utc(selection["window_b_end"], code, "selection.window_b_end")
+    try:
+        start = end - cap_datetime.timedelta(days=14)
+    except OverflowError:
+        raise CapRefused(code, "selection.window_b_end has no representable 14-day start") from None
+    return start.isoformat(timespec="seconds").replace("+00:00", "Z"), selection["window_b_end"]
+
+
+def cap_check_scope_mapping(record, request, request_digest):
+    """Bind a supplementary consumer scope to this request, never use that scope as its identity."""
+    code = "scope_mapping_invalid"
+    cap_require_members(record, CAP_SCOPE_MAPPING_MEMBERS, code, "scope mapping")
+    cap_require_exact(record["schema_version"], 1, code, "schema_version")
+    cap_require(isinstance(request, dict) and request.get("kind") == "supplementary", code, "request.kind is not supplementary")
+    cap_require_members(request.get("selection"), CAP_SELECTION_MEMBERS["supplementary"], code, "request.selection")
+    cap_require(cap_is_h(request_digest) and request_digest == cap_h(cap_jcs_as(request, code)), code, "request_digest is not the request's digest")
+    cap_require(record["request_digest"] == request_digest, code, "scope mapping.request_digest differs from the request's")
+    scope = record["consumer_scope_id"]
+    cap_require(isinstance(scope, str) and CAP_RH_PATTERN.fullmatch(scope) is not None, code, "consumer_scope_id is not RH")
+    for member in ("a_bundle_digest", "needs_digest"):
+        cap_require(cap_is_h(record[member]) and record[member] == request["selection"][member], code, f"scope mapping.{member} differs from the request's")
+    return record
+
+
+def cap_check_unknown_number(value, code, name):
+    cap_require(value == "unknown" or (cap_is_int(value) and value >= 0), code, f"{name} is not a non-negative integer or unknown")
+
+
+def cap_check_number_members(value, members, code, name):
+    cap_require_members(value, members, code, name)
+    for member in members:
+        cap_check_unknown_number(value[member], code, f"{name}.{member}")
+
+
+def cap_check_counters(value, code, name):
+    cap_require_members(value, CAP_COUNTER_MEMBERS, code, name)
+    cap_check_number_members(value["sends"], CAP_HOST_MEMBERS, code, f"{name}.sends")
+    for member in CAP_COUNTER_MEMBERS[1:]:
+        cap_check_unknown_number(value[member], code, f"{name}.{member}")
+
+
+def cap_check_unknown_time(value, code, name):
+    cap_require(value == "unknown" or cap_utc(value) is not None, code, f"{name} is not UTC or unknown")
+
+
+def cap_check_feasibility(member, kind):
+    """Read the closed measured-feasibility shape; unknowns retain their explicit spelling."""
+    code = "feasibility_invalid"
+    cap_require(cap_in(kind, tuple(CAP_SELECTION_MEMBERS)), code, "kind is not a capture-request kind")
+    if kind == "objects":
+        cap_require(member is None, code, "feasibility is not null for objects")
+        return None
+    cap_require_members(member, CAP_FEASIBILITY_MEMBERS, code, "feasibility")
+    verdict = member["verdict"]
+    cap_require(cap_in(verdict, CAP_FEASIBILITY_VERDICTS), code, "feasibility.verdict is not pending, pass or refused")
+    reasons = member["reasons"]
+    cap_require(isinstance(reasons, list), code, "feasibility.reasons is not a list")
+    cap_require(bool(reasons) == (verdict == "refused"), code, "feasibility.reasons does not agree with verdict")
+    for reason in reasons:
+        cap_require_members(reason, ("code", "source"), code, "feasibility.reasons entry")
+        cap_require(cap_in(reason["code"], CAP_FEASIBILITY_REASONS), code, "feasibility.reasons.code is not a closed reason")
+        cap_require(reason["source"] is None or isinstance(reason["source"], str), code, "feasibility.reasons.source is not a string or null")
+    cap_check_number_members(member["counts"], CAP_COUNT_MEMBERS, code, "feasibility.counts")
+    cap_check_number_members(member["raw_byte_bounds"], ("wire", "decoded"), code, "feasibility.raw_byte_bounds")
+    cap_require_members(member["costs"], ("probe", "control", "publication"), code, "feasibility.costs")
+    for name, counters in member["costs"].items():
+        cap_check_counters(counters, code, f"feasibility.costs.{name}")
+    retention = member["retention"]
+    cap_require(isinstance(retention, list), code, "feasibility.retention is not a list")
+    for entry in retention:
+        cap_require_members(entry, ("source", "retained_until", "evidence_seq"), code, "feasibility.retention entry")
+        cap_require(cap_is_text(entry["source"]), code, "feasibility.retention.source is not a source name")
+        cap_check_unknown_time(entry["retained_until"], code, "feasibility.retention.retained_until")
+        if entry["evidence_seq"] is not None:
+            cap_check_unknown_number(entry["evidence_seq"], code, "feasibility.retention.evidence_seq")
+    cap_check_unknown_time(member["earliest_expiry"], code, "feasibility.earliest_expiry")
+    cap_check_number_members(member["yield"], ("source_units_per_execution", "guard_seconds"), code, "feasibility.yield")
+    cap_check_unknown_number(member["scheduled_opportunities"], code, "feasibility.scheduled_opportunities")
+    cap_check_number_members(member["headroom"], ("core_units", "graphql_points"), code, "feasibility.headroom")
+    cap_check_counters(member["totals"], code, "feasibility.totals")
+    schedule = member["schedule"]
+    cap_require_members(schedule, ("executions", "completes_by", "before_earliest_expiry"), code, "feasibility.schedule")
+    cap_check_unknown_number(schedule["executions"], code, "feasibility.schedule.executions")
+    cap_check_unknown_time(schedule["completes_by"], code, "feasibility.schedule.completes_by")
+    cap_require(
+        isinstance(schedule["before_earliest_expiry"], bool) or schedule["before_earliest_expiry"] == "unknown",
+        code, "feasibility.schedule.before_earliest_expiry is not a boolean or unknown",
+    )
+    return member
+
+
+def cap_feasibility_end(stop_reason, phase, stop_bound, feasibility):
+    """Check a count's terminal transition without forbidding stage bounds in later source phases."""
+    code = "feasibility_invalid"
+    cap_require(cap_in(stop_reason, CAP_STOP_REASONS), code, "stop_reason is not a closed stop reason")
+    cap_require(cap_in(phase, CAP_PHASES), code, "phase is not a closed phase")
+    if feasibility is not None:
+        cap_check_feasibility(feasibility, "arrival")
+    verdict = None if feasibility is None else feasibility["verdict"]
+    if stop_reason == "stage_bound":
+        cap_require(cap_in(stop_bound, CAP_STOP_BOUNDS), code, "stop_bound is not a closed stage bound")
+        if phase == "feasibility":
+            cap_require(verdict == "pending", code, "stage_bound in feasibility needs verdict pending")
+    else:
+        cap_require(stop_bound is None, code, "stop_bound is not null outside stage_bound")
+    if stop_reason == "feasibility_counted":
+        cap_require(phase == "discovery" and verdict == "pass", code, "feasibility_counted needs phase discovery and verdict pass")
+    elif stop_reason == "feasibility_refused":
+        cap_require(phase == "feasibility" and verdict == "refused", code, "feasibility_refused needs phase feasibility and verdict refused")
+    elif stop_reason == "complete":
+        cap_require(phase == "complete", code, "stop_reason complete needs phase complete")
+    if phase == "feasibility":
+        cap_require(feasibility is not None, code, "phase feasibility has no feasibility member")
+
+
+def cap_pkt_line(payload):
+    return f"{len(payload) + 4:04x}".encode("ascii") + payload
+
+
+def cap_git_want_request(oid, kind):
+    """Encode one bounded protocol-v2 fetch; callers own any later transport and accounting."""
+    code = "git_want_invalid"
+    cap_require(cap_is_oid(oid), code, "oid is not 40 lowercase hexadecimal digits")
+    cap_require(cap_in(kind, CAP_OBJECT_KINDS), code, "kind is not commit, tree or blob")
+    packets = [cap_pkt_line(b"command=fetch\n"), b"0001", cap_pkt_line(f"want {oid}\n".encode("ascii"))]
+    if kind == "commit":
+        packets.append(cap_pkt_line(b"deepen 1\n"))
+    if kind in ("commit", "tree"):
+        packets.append(cap_pkt_line(b"filter blob:none\n"))
+    packets.extend((cap_pkt_line(b"done\n"), b"0000"))
+    return b"".join(packets)
+
+
+def cap_read_pkt(body, offset):
+    """One pkt-line's payload, or the integer 0/1 for flush/delimiter, and the next offset."""
+    code = "upload_pack_invalid"
+    header = body[offset:offset + 4]
+    cap_require(len(header) == 4 and all(byte in b"0123456789abcdefABCDEF" for byte in header), code, "pkt-line length is missing or not hexadecimal")
+    length = int(header, 16)
+    if length in (0, 1):
+        return length, offset + 4
+    cap_require(4 <= length <= CAP_PKT_MAX_LENGTH, code, "pkt-line length is outside its bounds")
+    cap_require(offset + length <= len(body), code, "pkt-line payload is truncated")
+    return body[offset + 4:offset + length], offset + length
+
+
+def cap_parse_upload_pack(body):
+    """Demultiplex the exact v2 fetch sections, leaving pack integrity to the offline verifier."""
+    code = "upload_pack_invalid"
+    cap_require(isinstance(body, (bytes, bytearray)), code, "upload-pack body is not bytes")
+    body = bytes(body)
+    payload, offset = cap_read_pkt(body, 0)
+    if isinstance(payload, bytes) and payload.startswith(b"ERR "):
+        cap_require(offset == len(body), code, "upload-pack ERR is not the whole answer")
+        try:
+            error = payload[4:].removesuffix(b"\n").decode("utf-8")
+        except UnicodeDecodeError:
+            raise CapRefused(code, "upload-pack ERR is not UTF-8") from None
+        cap_require(bool(error), code, "upload-pack ERR text is empty")
+        return {"shallow": [], "pack": b"", "progress": b"", "error": error}
+    shallow = []
+    if payload == b"shallow-info\n":
+        while True:
+            payload, offset = cap_read_pkt(body, offset)
+            if payload == 1:
+                break
+            cap_require(isinstance(payload, bytes), code, "shallow-info has no terminating delimiter")
+            line = payload.removesuffix(b"\n")
+            operation, separator, oid = line.partition(b" ")
+            cap_require(operation in (b"shallow", b"unshallow") and separator == b" ", code, "shallow-info has an unknown operation")
+            try:
+                oid = oid.decode("ascii")
+            except UnicodeDecodeError:
+                raise CapRefused(code, "shallow-info oid is not ASCII") from None
+            cap_require(cap_is_oid(oid), code, "shallow-info oid is not an OID")
+            shallow.append(operation.decode("ascii") + " " + oid)
+        payload, offset = cap_read_pkt(body, offset)
+    cap_require(payload == b"packfile\n", code, "upload-pack has no packfile section")
+    pack = []
+    progress = []
+    while True:
+        payload, offset = cap_read_pkt(body, offset)
+        if payload == 0:
+            cap_require(offset == len(body), code, "upload-pack has data after the final flush")
+            break
+        cap_require(isinstance(payload, bytes) and payload, code, "packfile packet has no side-band")
+        cap_require(payload[0] in (1, 2), code, "packfile has an error or unknown side-band")
+        (pack if payload[0] == 1 else progress).append(payload[1:])
+    pack_bytes = b"".join(pack)
+    cap_require(bool(pack_bytes), code, "packfile section has no pack data")
+    return {"shallow": shallow, "pack": pack_bytes, "progress": b"".join(progress), "error": None}
+
+
+def cap_verify_pack(pack, want_oid, want_kind, workdir):
+    """Verify only received objects in an isolated bare repository, never the whole git closure."""
+    code = "pack_unverified"
+    cap_require(isinstance(pack, bytes) and pack, code, "pack is not non-empty bytes")
+    cap_require(cap_is_oid(want_oid) and cap_in(want_kind, CAP_OBJECT_KINDS), code, "want oid or kind is invalid")
+    try:
+        with tempfile.TemporaryDirectory(prefix="cap-pack-", dir=os.path.abspath(workdir)) as directory:
+            # Inherited git/config/credential variables can redirect even a --git-dir operation.
+            # A closed environment also prevents session-store or pod state reaching descendants.
+            env = {
+                "PATH": os.environ.get("PATH", os.defpath), "HOME": directory,
+                "XDG_CONFIG_HOME": directory, "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.path.join(directory, "gitconfig"),
+                "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1",
+                "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C",
+            }
+            # The lifecycle marker lets the watchdog reach a git child that left the process group.
+            marker = os.environ.get("CI_CAPTURE_LIFECYCLE")
+            if marker is not None:
+                env["CI_CAPTURE_LIFECYCLE"] = marker
+
+            def cap_git(*args, data=None):
+                return subprocess.run(
+                    ["git", "-c", "protocol.allow=never", *args], input=data,
+                    cwd=directory, env=env, capture_output=True, timeout=CAP_GIT_TIMEOUT_SECONDS, check=True,
+                ).stdout
+
+            cap_git("init", "--bare", "--quiet", "--template=", directory)
+            # --strict also requires linked objects, which deepen/filter deliberately omit.
+            # --fsck-objects verifies every present object. Only gitattributesMissing describes
+            # an absent linked blob rather than corruption of an object that arrived.
+            cap_git("index-pack", "--stdin", "--fsck-objects=gitattributesMissing=ignore", data=pack)
+            actual_kind = cap_git("cat-file", "-t", want_oid)
+            cap_require(actual_kind == (want_kind + "\n").encode("ascii"), code, "pack does not hold the wanted object of the wanted kind")
+            oids = cap_git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)").decode("ascii").splitlines()
+            cap_require(all(cap_is_oid(oid) for oid in oids), code, "pack object inventory is not OIDs")
+            return sorted(oids)
+    except (OSError, ValueError, UnicodeError, subprocess.SubprocessError):
+        raise CapRefused(code, "pack integrity or wanted object verification failed") from None
+
+
+def cap_verified_wants_bytes(wants, verified_oids):
+    """Canonical verified wants in request order, excluding every extra object in a fetched pack."""
+    verified = set(verified_oids)
+    return cap_jcs([want for want in wants if want["oid"] in verified])
+
+
+def cap_sequences(purpose):
+    return CAP_FIXTURE_SEQUENCES if purpose == "fixture" else CAP_PRODUCTION_SEQUENCES
+
+
+def cap_profile_sha256(protocol_sha256, publish_mjs_sha256, send_mjs_sha256, watchdog_mjs_sha256):
+    """H of the pinned protocol source and the three action files that make the publisher."""
+    profile = dict(zip(CAP_PROFILE_MEMBERS, (protocol_sha256, publish_mjs_sha256, send_mjs_sha256, watchdog_mjs_sha256)))
+    for name, value in profile.items():
+        cap_require(cap_is_h(value), "publication_handoff", f"{name} is not H")
+    return cap_h(cap_jcs(profile))
+
+
+def cap_handoff_id(handoff):
+    return cap_h(cap_jcs({name: value for name, value in handoff.items() if name != "handoff_id"}))
+
+
+def cap_artifact_name(handoff):
+    purpose = handoff["purpose"]
+    if purpose in CAP_CHUNK_PURPOSES:
+        return f"ci-capture-chunk-{handoff['request_digest'][len('sha256:'):]}-{handoff['reader_revision']}"
+    if purpose == "transport_proof":
+        return f"ci-capture-publication-proof-{handoff['run_id']}"
+    return f"ci-capture-fixture-{handoff['run_id']}"
+
+
+def cap_check_clock(value, code):
+    """The integers of the handoff clock, checked against the bounds from T0."""
+    cap_require_members(value, CAP_CLOCK_MEMBERS, code, "clock")
+    ns = {name: cap_parse_ns(value[name], code, f"clock.{name}") for name in CAP_CLOCK_MEMBERS}
+    t0 = ns["t0_ns"]
+    cap_require(t0 <= ns["setup_end_ns"] <= t0 + CAP_SETUP_MAX_NS, code, "clock.setup_end_ns is not within 600 s after t0_ns")
+    cap_require(
+        ns["setup_end_ns"] < ns["deadline_ns"] <= t0 + CAP_DEADLINE_MAX_NS,
+        code,
+        "clock.deadline_ns is not after setup_end_ns and within 4,756 s after t0_ns",
+    )
+    cap_require(ns["term_ns"] == t0 + CAP_TERM_NS, code, "clock.term_ns is not t0_ns + 4,785 s")
+    cap_require(ns["kill_ns"] == t0 + CAP_KILL_NS, code, "clock.kill_ns is not t0_ns + 4,800 s")
+    return ns
+
+
+def cap_check_expiry(requested_at, requested_expires_at, code):
+    at = cap_require_utc(requested_at, code, "requested_at")
+    expires = cap_require_utc(requested_expires_at, code, "requested_expires_at")
+    cap_require(expires == at + CAP_RETENTION, code, "requested_expires_at is not requested_at plus 90 days")
+
+
+def cap_check_reservations(value, sequences, code):
+    """The total byte bound of reservations that are exactly the given sends, in order."""
+    cap_require(
+        isinstance(value, list) and len(value) == len(sequences),
+        code,
+        f"reservations are not exactly the sends {sequences[0]} to {sequences[-1]}",
+    )
+    total = 0
+    for index, (reservation, sequence) in enumerate(zip(value, sequences)):
+        name = f"reservations[{index}]"
+        cap_require_members(reservation, CAP_RESERVATION_MEMBERS, code, name)
+        cap_require_exact(reservation["publication_sequence"], sequence, code, f"{name}.publication_sequence")
+        send = CAP_PUBLICATION_SENDS[sequence]
+        cap_require(reservation["op"] == send.op, code, f"{name}.op is not {send.op}")
+        cap_require(reservation["host_class"] == send.host_class, code, f"{name}.host_class is not {send.host_class}")
+        cap_require(reservation["method"] == send.method, code, f"{name}.method is not {send.method}")
+        cap_require_exact(reservation["core_units"], send.core_units, code, f"{name}.core_units")
+        cap_require_exact(reservation["secondary_points"], send.secondary_points, code, f"{name}.secondary_points")
+        for member in ("max_request_bytes", "max_response_bytes"):
+            cap_require_integer(reservation[member], code, f"{name}.{member}", 0)
+            total += reservation[member]
+    cap_require(total <= CAP_PUBLICATION_WIRE_BYTES, code, "the reserved byte bounds pass 88 MiB")
+    return total
+
+
+def cap_check_handoff(obj, *, profile_sha256=None, now_ns=None):
+    """The closed publication handoff; with profile_sha256 or now_ns, also the pinned profile and the deadline.
+
+    Every refusal is publication_handoff: no send may follow a handoff that fails any check.
+    """
+    code = "publication_handoff"
+    cap_require_members(obj, CAP_HANDOFF_MEMBERS, code, "the handoff")
+    cap_require_exact(obj["schema_version"], 1, code, "schema_version")
+    purpose = obj["purpose"]
+    cap_require(cap_in(purpose, CAP_PURPOSES), code, "purpose is not a capture purpose")
+    cap_require(cap_is_h(obj["handoff_id"]), code, "handoff_id is not H")
+    cap_require(cap_is_h(obj["profile_sha256"]), code, "profile_sha256 is not H")
+    if purpose in CAP_CHUNK_PURPOSES:
+        cap_require(cap_is_h(obj["request_digest"]), code, f"request_digest is not H for purpose {purpose}")
+        cap_require_integer(obj["sequence"], code, "sequence", 0)
+    else:
+        cap_require(obj["request_digest"] is None, code, f"request_digest is not null for purpose {purpose}")
+        cap_require(obj["sequence"] is None, code, f"sequence is not null for purpose {purpose}")
+    cap_require(cap_is_text(obj["reader_branch"]), code, "reader_branch is not a branch name")
+    cap_require(cap_is_oid(obj["reader_revision"]), code, "reader_revision is not 40 lowercase hexadecimal digits")
+    repository = obj["repository"]
+    cap_require(isinstance(repository, str) and CAP_REPOSITORY_PATTERN.fullmatch(repository), code, "repository is not owner/name")
+    cap_require(cap_is_pd(obj["repository_id"]), code, "repository_id is not a positive decimal string")
+    cap_require(cap_is_pd(obj["run_id"]), code, "run_id is not a positive decimal string")
+    cap_require_exact(obj["run_attempt"], 1, code, "run_attempt")
+    cap_require(obj["artifact_name"] == cap_artifact_name(obj), code, f"artifact_name is not the name of purpose {purpose}")
+    cap_require(len(cap_artifact_templates(obj["artifact_name"])) == 1, code, "artifact_name matches no closed template")
+    cap_require(obj["zip_path"] == CAP_ZIP_PATH, code, f"zip_path is not {CAP_ZIP_PATH}")
+    cap_require_integer(obj["zip_length"], code, "zip_length", 1)
+    cap_require(cap_is_h(obj["zip_sha256"]), code, "zip_sha256 is not H")
+    clock = cap_check_clock(obj["clock"], code)
+    cap_check_expiry(obj["requested_at"], obj["requested_expires_at"], code)
+    cap_check_reservations(obj["reservations"], cap_sequences(purpose), code)
+    cap_require(isinstance(obj["secondary_refused"], bool), code, "secondary_refused is not a boolean")
+    handoff_id = cap_h(cap_jcs_as({name: value for name, value in obj.items() if name != "handoff_id"}, code))
+    cap_require(obj["handoff_id"] == handoff_id, code, "handoff_id is not the SHA-256 of the handoff without it")
+    if profile_sha256 is not None:
+        cap_require(obj["profile_sha256"] == profile_sha256, code, "profile_sha256 is not the pinned profile's")
+    if now_ns is not None:
+        cap_require(now_ns < clock["deadline_ns"], code, "the publication deadline has passed")
+    return obj
+
+
+def cap_build_handoff(**fields):
+    """The handoff of fields, every member but handoff_id, with handoff_id computed and checked."""
+    code = "publication_handoff"
+    cap_require("handoff_id" not in fields, code, "the builder computes handoff_id")
+    return cap_check_handoff({**fields, "handoff_id": cap_h(cap_jcs_as(fields, code))})
+
+
+def cap_write_handoff(path, handoff):
+    """Write exactly the RFC 8785 bytes of a checked handoff to a new mode-0600 file.
+
+    An existing file is refused, never replaced, so a handoff_ready frame names the only handoff
+    the file ever held. An absent parent directory is created with mode 0700.
+    """
+    code = "publication_handoff"
+    data = cap_jcs_as(cap_check_handoff(handoff), code)
+    parent = os.path.dirname(path)
+    if parent and not os.path.isdir(parent):
+        try:
+            os.makedirs(parent, mode=0o700)
+            os.chmod(parent, 0o700)
+        except OSError:
+            raise CapRefused(code, "the handoff directory cannot be created") from None
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except FileExistsError:
+        raise CapRefused(code, "the handoff file already exists") from None
+    except OSError:
+        raise CapRefused(code, "the handoff file cannot be created") from None
+    try:
+        # The umask may have cleared bits of 0600; the file must have exactly that mode.
+        os.fchmod(descriptor, 0o600)
+        view = memoryview(data)
+        while view:
+            view = view[os.write(descriptor, view) :]
+    except OSError:
+        os.close(descriptor)
+        # A partial handoff must not stay behind for a later reader to take as written.
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise CapRefused(code, "the handoff file cannot be written") from None
+    os.close(descriptor)
+
+
+def cap_check_publication_member(obj):
+    """The publication member of state/control.json: the reservation as a labelled upper bound."""
+    code = "publication_member_invalid"
+    cap_require_members(obj, CAP_PUBLICATION_MEMBERS, code, "the publication member")
+    cap_require(obj["label"] == "reserved_upper_bound", code, "label is not reserved_upper_bound")
+    reserved = cap_check_reservations(obj["reservations"], CAP_PRODUCTION_SEQUENCES, code)
+    cap_require_integer(obj["wire_bytes"], code, "wire_bytes", 0)
+    cap_require(
+        reserved <= obj["wire_bytes"] <= CAP_PUBLICATION_WIRE_BYTES,
+        code,
+        "wire_bytes is not between the reserved byte bounds and 88 MiB",
+    )
+    cap_parse_ns(obj["deadline_ns"], code, "deadline_ns")
+    cap_check_expiry(obj["requested_at"], obj["requested_expires_at"], code)
+    cap_require(obj["actual"] is None, code, "actual is not null")
+    return obj
+
+
+def cap_retention_result_valid(state, expires_at, failure_code):
+    if state == "verified":
+        return cap_utc(expires_at) is not None and failure_code is None
+    if state == "provisional":
+        return expires_at is None and cap_in(failure_code, CAP_PROVISIONAL_CODES)
+    if state == "rejected" and failure_code == "metadata_invalid":
+        return expires_at is None
+    if state == "rejected" and failure_code == "retention_short":
+        return cap_utc(expires_at) is not None
+    return False
+
+
+def cap_check_frame(obj):
+    code = "publication_frame"
+    cap_require(isinstance(obj, dict) and cap_in(obj.get("type"), tuple(CAP_FRAME_MEMBERS)), code, "the frame has no known type")
+    frame_type = obj["type"]
+    cap_require_members(obj, CAP_FRAME_MEMBERS[frame_type], code, frame_type)
+    cap_require_exact(obj["schema_version"], 1, code, f"{frame_type}.schema_version")
+    if frame_type == "no_handoff":
+        cap_require(cap_in(obj["stop_reason"], CAP_STOP_REASONS), code, "no_handoff.stop_reason is not a closed stop reason")
+        return obj
+    cap_require(cap_is_h(obj["handoff_id"]), code, f"{frame_type}.handoff_id is not H")
+    if frame_type == "handoff_ready":
+        return obj
+    cap_require(cap_is_pd(obj["artifact_id"]), code, f"{frame_type}.artifact_id is not a positive decimal string")
+    if frame_type == "retention_result":
+        cap_require(
+            cap_retention_result_valid(obj["state"], obj["expires_at"], obj["failure_code"]),
+            code,
+            "retention_result has no valid state, expires_at and failure_code",
+        )
+    return obj
+
+
+def cap_encode_frame(obj):
+    """The frame line: RFC 8785 JSON and a newline, at most 1,024 bytes."""
+    code = "publication_frame"
+    line = cap_jcs_as(cap_check_frame(obj), code) + b"\n"
+    cap_require(len(line) <= CAP_FRAME_MAX_BYTES, code, "the frame passes 1,024 bytes")
+    return line
+
+
+def cap_decode_frame(line):
+    """The frame of one line as read from a pipe, its newline included."""
+    code = "publication_frame"
+    cap_require(isinstance(line, (bytes, bytearray)), code, "the frame is not bytes")
+    cap_require(len(line) <= CAP_FRAME_MAX_BYTES, code, "the frame passes 1,024 bytes")
+    cap_require(line.endswith(b"\n") and line.count(b"\n") == 1, code, "the frame is not one line that ends with a newline")
+    return cap_check_frame(cap_strict_loads(line[:-1], code))
+
+
+class CapFrameChannel:
+    """The Python process's side of the retention frames of one execution.
+
+    reader is the binary pipe from the Node main process and writer the binary pipe to it. The
+    Python process sends one handoff_ready or one no_handoff, accepts at most one retention_check
+    bound to its handoff, and answers it with at most one retention_result. Every other frame and
+    every malformed, oversized or truncated line refuses with publication_frame, and after a
+    refused read the channel refuses every further read.
+    """
+
+    def __init__(self, reader, writer):
+        self._reader = reader
+        self._writer = writer
+        self._sent_first = False
+        self._handoff_id = None
+        self._check = None
+        self._result_sent = False
+        self._read_refused = False
+
+    def _send(self, frame):
+        line = cap_encode_frame(frame)
+        try:
+            self._writer.write(line)
+            self._writer.flush()
+        except OSError:
+            raise CapRefused("publication_frame", "the pipe to the Node main process is closed") from None
+
+    def send_handoff_ready(self, handoff_id):
+        cap_require(not self._sent_first, "publication_frame", "a handoff_ready or no_handoff was already sent")
+        self._send({"schema_version": 1, "type": "handoff_ready", "handoff_id": handoff_id})
+        self._sent_first = True
+        self._handoff_id = handoff_id
+
+    def send_no_handoff(self, stop_reason):
+        cap_require(not self._sent_first, "publication_frame", "a handoff_ready or no_handoff was already sent")
+        self._send({"schema_version": 1, "type": "no_handoff", "stop_reason": stop_reason})
+        self._sent_first = True
+
+    def receive_check(self):
+        """The retention_check, or None when the Node main process's pipe ends before a frame."""
+        code = "publication_frame"
+        cap_require(not self._read_refused, code, "an earlier frame was refused")
+        cap_require(self._handoff_id is not None, code, "no handoff_ready binds a retention_check")
+        try:
+            try:
+                line = self._reader.readline(CAP_FRAME_MAX_BYTES + 1)
+            except OSError:
+                raise CapRefused(code, "the pipe from the Node main process failed") from None
+            if not line:
+                return None
+            cap_require(len(line) <= CAP_FRAME_MAX_BYTES, code, "the frame passes 1,024 bytes")
+            cap_require(line.endswith(b"\n"), code, "the pipe ended inside a frame")
+            frame = cap_decode_frame(line)
+            cap_require(frame["type"] == "retention_check", code, f"the Python process never receives {frame['type']}")
+            cap_require(self._check is None, code, "a second retention_check")
+            cap_require(frame["handoff_id"] == self._handoff_id, code, "the retention_check names another handoff_id")
+        except CapRefused:
+            self._read_refused = True
+            raise
+        self._check = frame
+        return frame
+
+    def send_result(self, state, expires_at, failure_code):
+        """Answer the retention_check with its own handoff_id and artifact_id."""
+        cap_require(self._check is not None, "publication_frame", "no retention_check to answer")
+        cap_require(not self._result_sent, "publication_frame", "a retention_result was already sent")
+        self._send(
+            {
+                "schema_version": 1,
+                "type": "retention_result",
+                "handoff_id": self._check["handoff_id"],
+                "artifact_id": self._check["artifact_id"],
+                "state": state,
+                "expires_at": expires_at,
+                "failure_code": failure_code,
+            }
+        )
+        self._result_sent = True
+
+
+def cap_close_retention_valid(state, failure_code):
+    if cap_in(state, ("verified", "no_reply", "not_checked")):
+        return failure_code is None
+    if state == "provisional":
+        return cap_in(failure_code, CAP_PROVISIONAL_CODES)
+    if state == "rejected":
+        return cap_in(failure_code, ("metadata_invalid", "retention_short"))
+    return False
+
+
+def cap_check_transfer_bytes(obj, code):
+    for name in ("request_bytes", "response_header_bytes", "response_body_bytes"):
+        cap_require_integer(obj[name], code, name, 0)
+
+
+def cap_check_start_record(obj, send, code):
+    cap_require(obj["host_class"] == send.host_class, code, f"host_class is not {send.host_class}")
+    cap_require(obj["method"] == send.method, code, f"method is not {send.method}")
+    cap_require(obj["route_template"] == send.route_template, code, "route_template is not the route of its send")
+    reservation = obj["reservation"]
+    cap_require_members(reservation, CAP_RECORD_RESERVATION_MEMBERS, code, "reservation")
+    cap_require_exact(reservation["core_units"], send.core_units, code, "reservation.core_units")
+    cap_require_exact(reservation["secondary_points"], send.secondary_points, code, "reservation.secondary_points")
+    for name in ("max_request_bytes", "max_response_bytes"):
+        cap_require_integer(reservation[name], code, f"reservation.{name}", 0)
+    cap_parse_ns(obj["start_ns"], "ns_invalid", "start_ns")
+    cap_require_utc(obj["started_at"], code, "started_at")
+
+
+def cap_check_end_record(obj, code):
+    status = obj["status"]
+    cap_require(cap_is_int(status) and 100 <= status <= 599, code, "status is not an HTTP status")
+    cap_check_transfer_bytes(obj, code)
+    rate = obj["rate"]
+    if rate is not None:
+        cap_require_members(rate, CAP_RECORD_RATE_MEMBERS, code, "rate")
+        cap_require(cap_is_text(rate["resource"]), code, "rate.resource is not a resource name")
+        for name in ("limit", "remaining", "used", "reset"):
+            cap_require_integer(rate[name], code, f"rate.{name}", 0)
+    cap_parse_ns(obj["end_ns"], "ns_invalid", "end_ns")
+    cap_require_utc(obj["ended_at"], code, "ended_at")
+
+
+def cap_check_uncertain_record(obj, code):
+    cap_require(cap_in(obj["reason"], CAP_UNCERTAIN_REASONS), code, "reason is not a closed uncertain reason")
+    cap_check_transfer_bytes(obj, code)
+    cap_parse_ns(obj["end_ns"], "ns_invalid", "end_ns")
+    cap_require_utc(obj["ended_at"], code, "ended_at")
+
+
+def cap_check_handoff_record(obj, t0, code):
+    handoff = cap_check_handoff(obj["handoff"])
+    for name in ("handoff_id", "profile_sha256", "purpose", "run_id", "run_attempt"):
+        cap_require(obj[name] == handoff[name], code, f"{name} is not the handoff's")
+    cap_require(t0 == int(handoff["clock"]["t0_ns"]), code, "t0_ns is not the handoff's")
+
+
+def cap_check_not_sent_record(obj, code):
+    cap_require(cap_in(obj["reason"], CAP_NOT_SENT_REASONS), code, "reason is not a closed not_sent reason")
+    cap_parse_ns(obj["at_ns"], "ns_invalid", "at_ns")
+    cap_require_utc(obj["at"], code, "at")
+
+
+def cap_check_close_record(obj, code):
+    keys = tuple(str(sequence) for sequence in cap_sequences(obj["purpose"]) if sequence != CAP_P5_SEQUENCE)
+    dispositions = obj["dispositions"]
+    cap_require_members(dispositions, keys, code, "dispositions")
+    for key in keys:
+        cap_require(cap_in(dispositions[key], CAP_DISPOSITIONS), code, f"dispositions.{key} is not completed, uncertain or not_sent")
+    cap_require_exact(obj["p5_sequence"], CAP_P5_SEQUENCE, code, "p5_sequence")
+    retention = obj["retention"]
+    cap_require_members(retention, CAP_CLOSE_RETENTION_MEMBERS, code, "retention")
+    cap_require(
+        cap_close_retention_valid(retention["state"], retention["failure_code"]),
+        code,
+        "retention has no valid state and failure_code",
+    )
+    cap_require(cap_in(obj["exit_reason"], CAP_CLOSE_EXIT_REASONS), code, "exit_reason is not a closed exit reason")
+    cap_parse_ns(obj["finish_ns"], "ns_invalid", "finish_ns")
+    cap_require_utc(obj["finished_at"], code, "finished_at")
+
+
+def cap_check_record(obj):
+    """One ci-capture-publication record of any kind, with exactly the members of its kind."""
+    code = "record_invalid"
+    cap_require(isinstance(obj, dict) and cap_in(obj.get("kind"), tuple(CAP_RECORD_KIND_MEMBERS)), code, "the record has no known kind")
+    kind = obj["kind"]
+    cap_require_members(obj, CAP_RECORD_COMMON_MEMBERS + CAP_RECORD_KIND_MEMBERS[kind], code, f"the {kind} record")
+    cap_require_exact(obj["schema_version"], 1, code, "schema_version")
+    cap_require(cap_in(obj["writer"], CAP_RECORD_WRITERS), code, "writer is not node or python")
+    cap_require(cap_is_pd(obj["run_id"]), code, "run_id is not a positive decimal string")
+    cap_require_exact(obj["run_attempt"], 1, code, "run_attempt")
+    purpose = obj["purpose"]
+    cap_require(cap_in(purpose, CAP_PURPOSES), code, "purpose is not a capture purpose")
+    # Both identities come from one handoff, so a record names both or neither.
+    if obj["handoff_id"] is None:
+        cap_require(obj["profile_sha256"] is None, code, "profile_sha256 is not null beside a null handoff_id")
+    else:
+        cap_require(cap_is_h(obj["handoff_id"]), code, "handoff_id is not H or null")
+        cap_require(cap_is_h(obj["profile_sha256"]), code, "profile_sha256 is not H beside handoff_id")
+    sequence = obj["publication_sequence"]
+    send = None
+    if kind in ("handoff", "close"):
+        # These name no single send.
+        cap_require(sequence is None and obj["op"] is None, code, f"a {kind} record has a publication_sequence or op")
+        writer = "python" if kind == "handoff" else "node"
+    else:
+        cap_require(
+            cap_is_int(sequence) and sequence in cap_sequences(purpose),
+            code,
+            f"publication_sequence is not a send of purpose {purpose}",
+        )
+        send = CAP_PUBLICATION_SENDS[sequence]
+        cap_require(obj["op"] == send.op, code, f"op is not {send.op}")
+        cap_require(kind != "not_sent" or sequence == CAP_P5_SEQUENCE, code, "a not_sent record is P5's")
+        # The Python process sends P5 and writes its records; the Node main process writes the rest.
+        writer = "python" if sequence == CAP_P5_SEQUENCE else "node"
+    cap_require(obj["writer"] == writer, code, f"this {kind} record is the {writer} process's")
+    t0 = cap_parse_ns(obj["t0_ns"], "ns_invalid", "t0_ns")
+    if kind == "start":
+        cap_check_start_record(obj, send, code)
+    elif kind == "end":
+        cap_check_end_record(obj, code)
+    elif kind == "uncertain":
+        cap_check_uncertain_record(obj, code)
+    elif kind == "handoff":
+        cap_check_handoff_record(obj, t0, code)
+    elif kind == "not_sent":
+        cap_check_not_sent_record(obj, code)
+    else:
+        cap_check_close_record(obj, code)
+    return obj
+
+
+def cap_tagged_line(tag, obj, code):
+    return tag + cap_jcs_as(obj, code) + b"\n"
+
+
+def cap_parse_tagged_line(tag, line, code):
+    cap_require(isinstance(line, (bytes, bytearray)), code, "the line is not bytes")
+    cap_require(line.startswith(tag + b"{"), code, f"the line is not {tag.decode().strip()} and one space before its JSON")
+    cap_require(line.endswith(b"\n") and line.count(b"\n") == 1, code, "the line does not end with its only newline")
+    return cap_strict_loads(line[len(tag) : -1], code)
+
+
+def cap_record_line(obj):
+    """The job-log line of a record: its tag, one space, its RFC 8785 JSON and a newline, at most 4,096 bytes."""
+    code = "record_invalid"
+    line = cap_tagged_line(CAP_RECORD_TAG, cap_check_record(obj), code)
+    cap_require(len(line) <= CAP_RECORD_MAX_BYTES, code, "the record line passes 4,096 bytes")
+    return line
+
+
+def cap_parse_record_line(line):
+    code = "record_invalid"
+    cap_require(isinstance(line, (bytes, bytearray)), code, "the record line is not bytes")
+    cap_require(len(line) <= CAP_RECORD_MAX_BYTES, code, "the record line passes 4,096 bytes")
+    return cap_check_record(cap_parse_tagged_line(CAP_RECORD_TAG, line, code))
+
+
+def cap_group_records(records):
+    """Group records by run_id, run_attempt, publication_sequence and kind.
+
+    Identical records of one key are one record. Different records of one key are a conflict:
+    the key leaves the groups, and the conflicts list its distinct records in the order seen.
+    """
+    groups = {}
+    conflicts = {}
+    for record in records:
+        data = cap_jcs(cap_check_record(record))
+        key = (record["run_id"], record["run_attempt"], record["publication_sequence"], record["kind"])
+        if key in conflicts:
+            if all(seen != data for seen, _ in conflicts[key]):
+                conflicts[key].append((data, record))
+        elif key not in groups:
+            groups[key] = (data, record)
+        elif groups[key][0] != data:
+            conflicts[key] = [groups.pop(key), (data, record)]
+    return (
+        {key: record for key, (_, record) in groups.items()},
+        {key: [record for _, record in seen] for key, seen in conflicts.items()},
+    )
+
+
+def cap_check_lifecycle(obj):
+    """One ci-capture-lifecycle line's object."""
+    code = "lifecycle_invalid"
+    cap_require_members(obj, CAP_LIFECYCLE_MEMBERS, code, "the lifecycle line")
+    cap_require_exact(obj["schema_version"], 1, code, "schema_version")
+    cap_require(cap_in(obj["kind"], CAP_LIFECYCLE_KINDS), code, "kind is not a lifecycle kind")
+    cap_require(cap_in(obj["writer"], CAP_LIFECYCLE_WRITERS), code, "writer is not node, watchdog or python")
+    cap_parse_ns(obj["t0_ns"], "ns_invalid", "t0_ns")
+    cap_parse_ns(obj["at_ns"], "ns_invalid", "at_ns")
+    cap_require_utc(obj["at"], code, "at")
+    pids = obj["pids"]
+    cap_require(isinstance(pids, list) and all(cap_is_int(pid) and pid > 0 for pid in pids), code, "pids is not a list of positive integers")
+    kind, writer = obj["kind"], obj["writer"]
+    cap_require(cap_in(obj["reason"], CAP_LIFECYCLE_REASONS[kind][writer]), code, f"reason is not a reason of a {kind} line from {writer}")
+    return obj
+
+
+def cap_lifecycle_line(obj):
+    """The job-log line of a lifecycle line, at most 4,096 bytes: one atomic pipe write."""
+    code = "lifecycle_invalid"
+    line = cap_tagged_line(CAP_LIFECYCLE_TAG, cap_check_lifecycle(obj), code)
+    cap_require(len(line) <= CAP_RECORD_MAX_BYTES, code, "the lifecycle line passes 4,096 bytes")
+    return line
+
+
+def cap_parse_lifecycle_line(line):
+    return cap_check_lifecycle(cap_parse_tagged_line(CAP_LIFECYCLE_TAG, line, "lifecycle_invalid"))
+
+
+def cap_check_accounting_job(obj, code):
+    cap_require_members(obj, CAP_ACCOUNTING_JOB_MEMBERS, code, "job")
+    for name in ("run_id", "job_id"):
+        cap_require(cap_is_pd(obj[name]), code, f"job.{name} is not a positive decimal string")
+    cap_require_integer(obj["run_attempt"], code, "job.run_attempt", 1)
+
+
+def cap_check_accounting_line(obj):
+    """An extractor envelope preserving one original canonical tagged record's JSON text."""
+    code = "accounting_invalid"
+    cap_require_members(obj, CAP_ACCOUNTING_MEMBERS, code, "the accounting line")
+    cap_require_exact(obj["schema_version"], 1, code, "schema_version")
+    cap_require(cap_in(obj["tag"], ("ci-capture-publication", "ci-capture-lifecycle")), code, "tag is not a capture record tag")
+    cap_check_accounting_job(obj["job"], code)
+    locator = obj["locator"]
+    cap_require_members(locator, CAP_ACCOUNTING_LOCATOR_MEMBERS, code, "locator")
+    cap_require(cap_is_text(locator["log_member"]), code, "locator.log_member is not a member path")
+    cap_require_integer(locator["line_number"], code, "locator.line_number", 1)
+    cap_require(isinstance(obj["line"], str), code, "line is not the original JSON text")
+    record = cap_strict_loads(obj["line"], code)
+    try:
+        if obj["tag"] == "ci-capture-publication":
+            cap_check_record(record)
+        else:
+            cap_check_lifecycle(record)
+        cap_require(obj["line"].encode("utf-8") == cap_jcs(record), code, "line is not RFC 8785 JSON")
+    except CapRefused as refusal:
+        raise CapRefused(code, refusal.reason) from None
+    return obj
+
+
+def cap_accounting_line(tag, original_line, job, locator):
+    return cap_jcs_as(cap_check_accounting_line({
+        "schema_version": 1, "tag": tag, "line": original_line, "job": job, "locator": locator,
+    }), "accounting_invalid") + b"\n"
+
+
+def cap_publication_upper(handoff):
+    """Coordinate bounds: max_response_bytes bounds headers and body together, hence also each."""
+    if handoff is None:
+        return {
+            "sends": CAP_PUBLICATION_MAX_SENDS,
+            **{name: CAP_PUBLICATION_WIRE_BYTES for name in ("request_bytes", "response_header_bytes", "response_body_bytes")},
+            "core_units": CAP_PUBLICATION_CORE_UNITS, "secondary_points": CAP_PUBLICATION_SECONDARY_POINTS,
+        }
+    reservations = handoff["reservations"]
+    response = sum(r["max_response_bytes"] for r in reservations)
+    return {
+        "sends": len(reservations), "request_bytes": sum(r["max_request_bytes"] for r in reservations),
+        "response_header_bytes": response, "response_body_bytes": response,
+        "core_units": sum(r["core_units"] for r in reservations),
+        "secondary_points": sum(r["secondary_points"] for r in reservations),
+    }
+
+
+def cap_reconcile_publication(lines, job):
+    """Reconcile originals from one numeric job, without inferring durability or unsent savings."""
+    cap_check_accounting_job(job, "accounting_invalid")
+    reasons = set()
+    records = []
+    lifecycle = []
+    for line in lines:
+        # Inspect identities before record validation: a rerun's original still reports a
+        # job mismatch, even though the production record validator refuses rerun attempts.
+        record = None
+        envelope = None
+        try:
+            envelope = line if isinstance(line, dict) else cap_strict_loads(line, "accounting_invalid")
+            if isinstance(envelope, dict) and isinstance(envelope.get("line"), str):
+                record = cap_strict_loads(envelope["line"], "accounting_invalid")
+            if isinstance(envelope, dict) and envelope.get("job") != job:
+                reasons.add("job_mismatch")
+                continue
+            if isinstance(record, dict) and envelope.get("tag") == "ci-capture-publication":
+                if any(record.get(name) != job[name] for name in ("run_id", "run_attempt")):
+                    reasons.add("job_mismatch")
+                    continue
+            cap_check_accounting_line(envelope)
+        except CapRefused:
+            reasons.add("reservation_mismatch" if isinstance(record, dict) and record.get("kind") == "start" and "reservation" in record else "conflict")
+            continue
+        if envelope["tag"] == "ci-capture-publication":
+            records.append(record)
+        else:
+            lifecycle.append(record)
+
+    groups, conflicts = cap_group_records(records)
+    if conflicts:
+        reasons.add("conflict")
+    handoff_record = groups.get((job["run_id"], job["run_attempt"], None, "handoff"))
+    close = groups.get((job["run_id"], job["run_attempt"], None, "close"))
+    handoff = None if handoff_record is None else handoff_record["handoff"]
+    candidates = [record["handoff"] for record in records if record["kind"] == "handoff"]
+    if candidates:
+        # Conflicting handoffs remain conflicts. Preserve every sealed coordinate bound
+        # rather than silently exchanging their reservations for the design fallback.
+        bounds = [cap_publication_upper(candidate) for candidate in candidates]
+        upper = {name: max(bound[name] for bound in bounds) for name in CAP_PUBLICATION_COST_MEMBERS}
+    else:
+        upper = cap_publication_upper(None)
+        reasons.add("missing_handoff")
+    if close is None:
+        reasons.add("missing_close")
+
+    binding_names = ("run_id", "run_attempt", "purpose", "handoff_id", "profile_sha256", "t0_ns")
+    if handoff_record is not None:
+        binding = tuple(handoff_record[name] for name in binding_names)
+    else:
+        bindings = {tuple(record[name] for name in binding_names) for record in records}
+        binding = next(iter(bindings)) if len(bindings) == 1 else None
+
+    def cap_bound(record):
+        return binding is not None and tuple(record[name] for name in binding_names) == binding
+
+    def cap_moved_bytes(record):
+        return any(record[name] > 0 for name in ("request_bytes", "response_header_bytes", "response_body_bytes"))
+
+    def cap_conflict_proves(sequence, kind):
+        """Whether every distinct copy of a conflicting terminal key shows the same physical send."""
+        copies = conflicts.get((job["run_id"], job["run_attempt"], sequence, kind), ())
+        return bool(copies) and all(cap_bound(item) and (kind == "end" or cap_moved_bytes(item)) for item in copies)
+
+    for record in records:
+        if handoff is not None and not cap_bound(record):
+            reasons.add("binding_mismatch")
+    if handoff is not None:
+        t0 = int(handoff["clock"]["t0_ns"])
+        for record in lifecycle:
+            if record["t0_ns"] != handoff_record["t0_ns"]:
+                reasons.add("binding_mismatch")
+            if int(record["at_ns"]) < t0:
+                reasons.add("record_order")
+    else:
+        t0 = None
+    if close is not None and not cap_bound(close):
+        close = None
+    lower = dict.fromkeys(CAP_PUBLICATION_COST_MEMBERS, 0)
+    observed = False
+    previous_end = None
+    reservations = {} if handoff is None else {r["publication_sequence"]: r for r in handoff["reservations"]}
+    if handoff is not None:
+        purpose = handoff["purpose"]
+    else:
+        purpose = binding[2] if binding is not None else None
+    sequences = cap_sequences(purpose) if purpose is not None else CAP_FIXTURE_SEQUENCES
+    for sequence in sequences:
+        found = {
+            kind: groups.get((job["run_id"], job["run_attempt"], sequence, kind))
+            for kind in ("start", "end", "uncertain", "not_sent")
+        }
+        start, end, uncertain, not_sent = (found[kind] for kind in ("start", "end", "uncertain", "not_sent"))
+        if uncertain is not None:
+            reasons.add("uncertain")
+        if end is not None and uncertain is not None:
+            reasons.add("conflict")
+        has_send = any(found[kind] is not None for kind in ("start", "end", "uncertain"))
+        if sequence == CAP_P5_SEQUENCE:
+            if not has_send and not_sent is None:
+                reasons.add("missing_p5")
+            if not_sent is not None and has_send:
+                reasons.add("disposition_mismatch")
+            if close is not None:
+                state = close["retention"]["state"]
+                if (not_sent is not None and state in ("verified", "rejected")) or (has_send and state == "not_checked"):
+                    reasons.add("disposition_mismatch")
+        elif close is not None:
+            disposition = close["dispositions"].get(str(sequence))
+            actual = "uncertain" if uncertain is not None else "completed" if end is not None else "not_sent"
+            if disposition != actual or (disposition == "not_sent" and has_send):
+                reasons.add("disposition_mismatch")
+            if disposition == "completed" and (start is None or end is None):
+                reasons.add("missing_end")
+        if has_send and (start is None or (end is None and uncertain is None)):
+            reasons.add("missing_end")
+        # A start is written before the wire, so it shows a reservation, never a send. An end
+        # shows an answer; an uncertain record shows a send only when it moved bytes, and never
+        # shows that the API charged it. Conflicting copies that all show the send count it
+        # once, and their bytes never enter the sum.
+        send = CAP_PUBLICATION_SENDS[sequence]
+        answered = (end is not None and cap_bound(end)) or cap_conflict_proves(sequence, "end")
+        if answered or (uncertain is not None and cap_bound(uncertain) and cap_moved_bytes(uncertain)) or cap_conflict_proves(sequence, "uncertain"):
+            observed = True
+            lower["sends"] += 1
+        if answered:
+            lower["core_units"] += send.core_units
+            lower["secondary_points"] += send.secondary_points
+        reservation = reservations.get(sequence)
+        reservation_ok = start is not None and reservation is not None and all(
+            start["reservation"][name] == reservation[name] for name in CAP_RECORD_RESERVATION_MEMBERS
+        )
+        if start is not None and reservation is not None and not reservation_ok:
+            reasons.add("reservation_mismatch")
+        terminal = None
+        if (end is None) != (uncertain is None):
+            terminal = end if end is not None else uncertain
+        if terminal is not None and cap_bound(terminal):
+            fits = (
+                terminal["request_bytes"] <= reservation["max_request_bytes"]
+                and terminal["response_header_bytes"] + terminal["response_body_bytes"] <= reservation["max_response_bytes"]
+            ) if reservation is not None else (
+                terminal["request_bytes"] + terminal["response_header_bytes"] + terminal["response_body_bytes"] <= CAP_PUBLICATION_WIRE_BYTES
+            )
+            if not fits:
+                reasons.add("reservation_mismatch")
+            else:
+                for name in ("request_bytes", "response_header_bytes", "response_body_bytes"):
+                    lower[name] += terminal[name]
+        if t0 is not None:
+            start_ns = None if start is None else int(start["start_ns"])
+            end_ns = None if terminal is None else int(terminal["end_ns"])
+            at_ns = None if not_sent is None else int(not_sent["at_ns"])
+            times = [value for value in (start_ns, end_ns, at_ns) if value is not None]
+            if any(value < t0 for value in times):
+                reasons.add("record_order")
+            if start_ns is not None:
+                if start_ns < int(handoff["clock"]["setup_end_ns"]) or (previous_end is not None and start_ns < previous_end):
+                    reasons.add("record_order")
+                if end_ns is not None and end_ns < start_ns:
+                    reasons.add("record_order")
+            if times:
+                previous_end = max(times) if previous_end is None else max(previous_end, *times)
+            if close is not None and any(value > int(close["finish_ns"]) for value in times):
+                reasons.add("record_order")
+    if close is not None and t0 is not None and int(close["finish_ns"]) < t0:
+        reasons.add("record_order")
+    exact = not reasons
+    # An exact all-not-sent execution proves zero; an empty or unbound record set does not.
+    lower = lower if observed or exact else None
+    return {
+        "state": "exact" if exact else "unknown", "lower": lower, "upper": upper,
+        "total": dict(lower) if exact else None,
+        "reasons": [reason for reason in CAP_RECONCILIATION_REASONS if reason in reasons],
+    }
+
+
+def cap_check_file_ref(obj, code):
+    cap_require_members(obj, CAP_FILE_REF_MEMBERS, code, "FileRef")
+    cap_require(cap_is_text(obj["path"]), code, "FileRef.path is not a path")
+    cap_require_integer(obj["length"], code, "FileRef.length", 0)
+    cap_require(cap_is_h(obj["sha256"]), code, "FileRef.sha256 is not H")
+
+
+def cap_check_evidence_manifest(obj):
+    """Validate only the manifest's closed local shape; never read or verify its evidence."""
+    code = "manifest_invalid"
+    cap_require_members(obj, CAP_MANIFEST_MEMBERS, code, "the evidence manifest")
+    cap_require_exact(obj["schema_version"], 1, code, "schema_version")
+    cap_require(cap_in(obj["proof"], ("transport_proof", "capture", "capture_proof", "job_timeout_proof")), code, "proof is not an evidence purpose")
+    cap_require(obj["label"] == "actual", code, "label is not actual")
+    target = obj["target"]
+    cap_require_members(target, CAP_MANIFEST_TARGET_MEMBERS, code, "target")
+    cap_require(isinstance(target["repository"], str) and CAP_REPOSITORY_PATTERN.fullmatch(target["repository"]), code, "target.repository is not owner/name")
+    for name in ("repository_id", "run_id", "job_id"):
+        cap_require(cap_is_pd(target[name]), code, f"target.{name} is not a positive decimal string")
+    cap_require_integer(target["run_attempt"], code, "target.run_attempt", 1)
+    cap_require(cap_is_oid(target["head_sha"]), code, "target.head_sha is not a full revision")
+    for name in ("workflow_path", "ref", "event"):
+        cap_require(cap_is_text(target[name]), code, f"target.{name} is not text")
+    harvest = obj["harvest"]
+    cap_require_members(harvest, CAP_MANIFEST_HARVEST_MEMBERS, code, "harvest")
+    for name in ("run_id", "artifact_id"):
+        cap_require(cap_is_pd(harvest[name]), code, f"harvest.{name} is not a positive decimal string")
+    cap_require_integer(harvest["run_attempt"], code, "harvest.run_attempt", 1)
+    cap_require(cap_is_h(harvest["artifact_digest"]), code, "harvest.artifact_digest is not H")
+    for name in ("report", "accounting", "census"):
+        cap_check_file_ref(harvest[name], code)
+    cap_check_file_ref(obj["dispatch_audit"], code)
+    timeout = obj["proof"] == "job_timeout_proof"
+    for name in ("readback", "identity"):
+        cap_require((obj[name] is None) == timeout, code, f"{name} is null exactly for job_timeout_proof")
+    if timeout:
+        return obj
+    cap_require_members(obj["readback"], CAP_MANIFEST_READBACK_MEMBERS, code, "readback")
+    for reference in obj["readback"].values():
+        cap_check_file_ref(reference, code)
+    identity = obj["identity"]
+    cap_require_members(identity, CAP_MANIFEST_IDENTITY_MEMBERS, code, "identity")
+    for name in ("daemon_source_revision", "configuration_revision"):
+        cap_require(cap_is_oid(identity[name]), code, f"identity.{name} is not a full revision")
+    cap_require(cap_is_pd(identity["app_id"]), code, "identity.app_id is not a positive decimal string")
+    cap_require(identity["pinned_installation"] is None or cap_is_pd(identity["pinned_installation"]), code, "identity.pinned_installation is not a positive decimal string or null")
+    for name in ("app_role", "app_slug", "routed_dir", "mint_owner", "log_query"):
+        cap_require(cap_is_text(identity[name]), code, f"identity.{name} is not text")
+    for name in ("readback_started_at", "readback_ended_at", "log_read_at"):
+        cap_require(cap_utc(identity[name]) is not None or cap_utc_fraction(identity[name]) is not None, code, f"identity.{name} is not a UTC time")
+    cap_require_members(identity["serving_daemon"], ("project", "process"), code, "identity.serving_daemon")
+    for name in ("project", "process"):
+        cap_require(cap_is_text(identity["serving_daemon"][name]), code, f"identity.serving_daemon.{name} is not text")
+    for name in ("pairs_file", "rate_readings"):
+        cap_check_file_ref(identity[name], code)
+    return obj
+
+
+def cap_readback_duration_ns(text):
+    """Go's nonnegative duration spelling, converted with integer arithmetic only."""
+    scales = {"h": 3600 * CAP_SECOND_NS, "m": 60 * CAP_SECOND_NS, "s": CAP_SECOND_NS,
+              "ms": 1_000_000, "us": 1_000, "µs": 1_000, "μs": 1_000, "ns": 1}
+    if text == "0":
+        return "0"
+    total = 0
+    offset = 0
+    for match in re.finditer(r"([0-9]+)(?:\.([0-9]+))?(ns|us|µs|μs|ms|s|m|h)", text):
+        if match.start() != offset:
+            return None
+        whole, fraction, unit = match.groups()
+        scale = scales[unit]
+        total += int(whole) * scale
+        if fraction:
+            numerator = int(fraction) * scale
+            denominator = 10 ** len(fraction)
+            if numerator % denominator:
+                return None
+            total += numerator // denominator
+        offset = match.end()
+    return str(total) if offset == len(text) and offset else None
+
+
+def cap_readback_host(url):
+    try:
+        parsed = cap_urlsplit(url)
+        if parsed.scheme != "https" or parsed.username is not None or parsed.password is not None:
+            return "unknown"
+        host = parsed.hostname
+        if host == "api.github.com":
+            return "api"
+        if host is not None and host.endswith(".blob.core.windows.net"):
+            return "storage"
+    except ValueError:
+        pass
+    return "unknown"
+
+
+def cap_readback_route(route):
+    """Keep the API path and query names, never query values or a URL authority."""
+    if not route.startswith("/") or route.startswith("//") or "#" in route:
+        return None
+    path, separator, query = route.partition("?")
+    names = [part.partition("=")[0] for part in query.split("&") if part] if separator else []
+    return path + ("?" + "&".join(names) if names else "")
+
+
+def cap_readback_block(block, first_line, sequence):
+    """Parse one physical send; unknown lines retain only their one-based source positions."""
+    unknown = []
+
+    def cap_bad(number):
+        reason = {"code": "unparsable_line", "line_number": number}
+        if reason not in unknown:
+            unknown.append(reason)
+
+    call = {
+        "seq": sequence, "host_class": "unknown", "method": None, "route": None, "status": None,
+        "started_at": None, "took_ns": None,
+        "request_header_bytes": None, "response_header_bytes": None, "response_body_bytes": None,
+        "byte_reasons": {name: "not_observed" for name in ("request_header_bytes", "response_header_bytes", "response_body_bytes")},
+        "rate": None, "redirect_of": None,
+    }
+    stamp = re.fullmatch(
+        r"\* Request at ([0-9]{4}-[0-9]{2}-[0-9]{2}) ([0-9]{2}:[0-9]{2}:[0-9]{2})\.([0-9]{1,9}) \+0000 UTC m=\+[0-9]+(?:\.[0-9]+)?",
+        block[0],
+    )
+    if stamp is None:
+        cap_bad(first_line)
+    else:
+        value = f"{stamp[1]}T{stamp[2]}.{stamp[3]}Z"
+        if cap_utc_fraction(value) is None:
+            cap_bad(first_line)
+        else:
+            call["started_at"] = value
+    phase = "url"
+    headers = {}
+    body = []
+    body_first_line = None
+    finished = False
+    for offset, line in enumerate(block[1:], 1):
+        number = first_line + offset
+        if finished:
+            if line:
+                cap_bad(number)
+            continue
+        if line.startswith("* Request took "):
+            if phase != "body":
+                cap_bad(number)
+            call["took_ns"] = cap_readback_duration_ns(line[len("* Request took "):])
+            if call["took_ns"] is None:
+                cap_bad(number)
+            finished = True
+            continue
+        if phase == "url":
+            if line.startswith("* Request to "):
+                call["host_class"] = cap_readback_host(line[len("* Request to "):])
+                phase = "request"
+            else:
+                cap_bad(number)
+        elif phase == "request":
+            # The captured storage trace's query redaction also removed the HTTP version.
+            # Its method/path still establish a send, but never establish header bytes.
+            pattern = r"> ([A-Z]+) (\S+)(?: HTTP/1\.1)? *" if call["host_class"] == "storage" else r"> ([A-Z]+) (\S+) HTTP/1\.1"
+            match = re.fullmatch(pattern, line)
+            if match:
+                call["method"] = match[1]
+                if call["host_class"] == "api":
+                    call["route"] = cap_readback_route(match[2])
+                    if call["route"] is None:
+                        cap_bad(number)
+                elif call["host_class"] == "storage":
+                    call["route"] = "<storage>"
+                phase = "request_headers"
+            else:
+                cap_bad(number)
+        elif phase == "request_headers":
+            if not line:
+                phase = "status"
+            elif re.fullmatch(r"> [!#$%&'*+.^_`|~0-9A-Za-z-]+:.*", line) is None:
+                cap_bad(number)
+        elif phase == "status":
+            match = re.fullmatch(r"< HTTP/1\.1 ([1-5][0-9]{2})(?: .*)?", line)
+            if match:
+                call["status"] = int(match[1])
+                phase = "response_headers"
+            else:
+                cap_bad(number)
+        elif phase == "response_headers":
+            if not line:
+                phase = "body"
+            else:
+                match = re.fullmatch(r"< ([!#$%&'*+.^_`|~0-9A-Za-z-]+):\s*(.*)", line)
+                if match is None:
+                    cap_bad(number)
+                else:
+                    name, value = match[1].lower(), match[2]
+                    # No Location, credential, unknown header or body enters the journal.
+                    if name == "content-length" or name.startswith("x-ratelimit-"):
+                        if name in headers and headers[name] != value:
+                            cap_bad(number)
+                        else:
+                            headers[name] = value
+        else:
+            if body_first_line is None:
+                body_first_line = number
+            body.append(line)
+    if not finished:
+        cap_bad(first_line + len(block) - 1)
+    if body and any(line.strip() for line in body):
+        try:
+            # Displayed JSON is syntax evidence only, never a byte count.
+            json.loads("\n".join(body))
+        except json.JSONDecodeError as error:
+            cap_bad(body_first_line + error.lineno - 1)
+        except (ValueError, RecursionError):
+            cap_bad(body_first_line)
+    if call["host_class"] == "unknown":
+        unknown.append({"code": "unknown_host"})
+    if "content-length" in headers:
+        value = headers["content-length"]
+        if CAP_NS_PATTERN.fullmatch(value) and cap_is_int(int(value)):
+            call["response_body_bytes"] = int(value)
+            del call["byte_reasons"]["response_body_bytes"]
+        else:
+            cap_bad(first_line)
+    if call["host_class"] == "api":
+        rate = {}
+        for member in ("limit", "remaining", "used", "reset", "resource"):
+            value = headers.get("x-ratelimit-" + member)
+            if member == "resource":
+                rate[member] = value if cap_is_text(value) else None
+            else:
+                rate[member] = int(value) if value is not None and CAP_NS_PATTERN.fullmatch(value) and cap_is_int(int(value)) else None
+        call["rate"] = rate
+        if any(rate[member] is None for member in ("resource", "limit", "reset")):
+            unknown.append({"code": "rate_headers_missing"})
+    return call, unknown
+
+
+def cap_sanitize_readback_trace(text):
+    """The structural journal of concatenated gh verbose sends, without copying private values."""
+    cap_require(isinstance(text, str), "trace_invalid", "the trace is not text")
+    calls = []
+    unknown = []
+    block = []
+    first_line = 1
+
+    def cap_append_block():
+        call, reasons = cap_readback_block(block, first_line, len(calls) + 1)
+        calls.append(call)
+        unknown.extend(reasons)
+
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.startswith("* Request at "):
+            if block:
+                cap_append_block()
+            block = [line]
+            first_line = number
+        elif block:
+            block.append(line)
+        elif line:
+            unknown.append({"code": "unparsable_line", "line_number": number})
+    if block:
+        cap_append_block()
+    if not calls:
+        unknown.append({"code": "unparsable_line", "line_number": 1})
+    for index, call in enumerate(calls):
+        if call["host_class"] == "api" and call["status"] == 302:
+            if index + 1 < len(calls) and calls[index + 1]["host_class"] == "storage":
+                calls[index + 1]["redirect_of"] = call["seq"]
+            else:
+                unknown.append({"code": "missing_hop"})
+    distinct = []
+    for reason in unknown:
+        if reason not in distinct:
+            distinct.append(reason)
+    return {"schema_version": 1, "complete": not distinct, "unknown": distinct, "calls": calls}
+
+
+def cap_sanitize_readback_command(source, output):
+    """Write canonical journal bytes; exit 0 for complete traversal and 3 for incomplete.
+
+    Neither this command nor the journal reads the gh cache or proves that a separate
+    cached ZIP read made no sends. That claim needs independently captured call records.
+    """
+    try:
+        with open(source, "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except (OSError, UnicodeError):
+        raise CapRefused("trace_invalid", "the trace cannot be read as UTF-8") from None
+    journal = cap_sanitize_readback_trace(text)
+    try:
+        with open(output, "wb") as handle:
+            handle.write(cap_jcs(journal) + b"\n")
+    except OSError:
+        raise CapRefused("journal_unwritable", "the readback journal cannot be written") from None
+    return 0 if journal["complete"] else 3
+
+
+def cap_check_proof_control(obj):
+    """The proof-control file .github/ci-capture-proof.json of a proof branch."""
+    code = "proof_control_invalid"
+    cap_require_members(obj, CAP_PROOF_CONTROL_MEMBERS, code, "the proof-control file")
+    cap_require_exact(obj["schema_version"], 1, code, "schema_version")
+    cap_require(cap_in(obj["purpose"], CAP_PROOF_PURPOSES), code, "purpose is not capture_proof, transport_proof or fixture")
+    cap_require(cap_in(obj["control"], (None, "job_timeout")), code, "control is not null or job_timeout")
+    cap_require(obj["control"] is None or obj["purpose"] == "capture_proof", code, "control job_timeout needs purpose capture_proof")
+    consumer = obj["consumer_control"]
+    cap_require(
+        consumer is None or (isinstance(consumer, str) and CAP_CONSUMER_CONTROL_PATTERN.fullmatch(consumer)),
+        code,
+        "consumer_control is not null or [a-z0-9_]{1,64}",
+    )
+    cap_require(consumer is None or obj["purpose"] == "capture_proof", code, "consumer_control needs purpose capture_proof")
+    return obj
+
+
+def cap_read_proof_control(path):
+    """The checked proof-control file at path, or None when no file is there."""
+    code = "proof_control_invalid"
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise CapRefused(code, "the proof-control file cannot be read") from None
+    return cap_check_proof_control(cap_strict_loads(data, code))
+
+
+def cap_purpose_for_context(event, ref_name, default_branch, run_attempt, capture_mode, capture_request, proof_control):
+    """The purpose of a capture job's trusted context, or "no_proof_control".
+
+    "no_proof_control" is a push to the proof branch whose commit holds no proof-control file: the
+    job exits 0 before setup and sends nothing. A re-run attempt refuses with rerun_refused, and
+    every combination outside the purpose table with publication_context. Only the emptiness of
+    the capture request counts here; its own parser checks its content.
+    """
+    code = "publication_context"
+    if cap_is_pd(run_attempt):
+        run_attempt = int(run_attempt)
+    cap_require(cap_is_int(run_attempt) and run_attempt >= 1, code, "run_attempt is not a positive integer")
+    cap_require(run_attempt == 1, "rerun_refused", "a capture runs only at run_attempt 1")
+    for name, value in (("event", event), ("ref_name", ref_name), ("default_branch", default_branch)):
+        cap_require(cap_is_text(value), code, f"{name} is not a name")
+    for name, value in (("capture_mode", capture_mode), ("capture_request", capture_request)):
+        cap_require(value is None or isinstance(value, str), code, f"{name} is not a string")
+    mode = capture_mode or ""
+    request = capture_request or ""
+    purpose = None if proof_control is None else cap_check_proof_control(proof_control)["purpose"]
+    cap_require(purpose is None or ref_name != default_branch, code, "a proof-control file on the default branch")
+    if event == "workflow_dispatch":
+        if purpose is None and mode == "capacity" and request:
+            return "capture"
+        if purpose == "capture_proof" and mode == "capacity" and request:
+            return "capture_proof"
+        raise CapRefused(code, "a workflow_dispatch outside the capture and capture_proof rows")
+    if event == "push":
+        cap_require(ref_name == CAP_PROOF_BRANCH, code, "a push to a branch other than the proof branch")
+        cap_require(not mode and not request, code, "a push carries no capture inputs")
+        if purpose is None:
+            return "no_proof_control"
+        cap_require(purpose in ("transport_proof", "fixture"), code, "a push with purpose capture_proof")
+        return purpose
+    raise CapRefused(code, "an event other than workflow_dispatch and push")
+
+
+def cap_step_minutes(proof_control):
+    """The capture step's timeout-minutes: 95 only for the job_timeout proof control, else 81."""
+    if proof_control is not None and cap_check_proof_control(proof_control)["control"] == "job_timeout":
+        return CAP_STEP_MINUTES_JOB_TIMEOUT
+    return CAP_STEP_MINUTES
+
+
+def cap_check_dispatch_audit(obj):
+    """One capture dispatch audit line: a submission, its outcome and the run it started."""
+    code = "audit_invalid"
+    cap_require_members(obj, CAP_DISPATCH_AUDIT_MEMBERS, code, "the audit line")
+    cap_require_exact(obj["schema_version"], 1, code, "schema_version")
+    purpose = obj["purpose"]
+    cap_require(cap_in(purpose, CAP_PURPOSES), code, "purpose is not a capture purpose")
+    cap_require(cap_is_text(obj["ref"]), code, "ref is not a ref")
+    cap_require(cap_is_oid(obj["head_sha"]), code, "head_sha is not 40 lowercase hexadecimal digits")
+    if purpose in CAP_CHUNK_PURPOSES:
+        cap_require(cap_is_h(obj["request_digest"]), code, f"request_digest is not H for purpose {purpose}")
+    else:
+        cap_require(obj["request_digest"] is None, code, f"request_digest is not null for purpose {purpose}")
+    command = obj["command"]
+    cap_require(isinstance(command, list) and command and all(isinstance(part, str) for part in command), code, "command is not an argv")
+    cap_require(cap_utc_fraction(obj["submitted_at"]) is not None, code, "submitted_at is not a UTC time with fractional seconds")
+    cap_require(cap_in(obj["outcome"], ("accepted", "refused")), code, "outcome is not accepted or refused")
+    run_id = obj["run_id"]
+    run_attempt = obj["run_attempt"]
+    cap_require(run_id is None or cap_is_pd(run_id), code, "run_id is not a positive decimal string or null")
+    cap_require(run_attempt is None or (cap_is_int(run_attempt) and run_attempt == 1), code, "run_attempt is not 1 or null")
+    # The submitter's run-list read finds the run and its attempt together, or neither.
+    cap_require((run_id is None) == (run_attempt is None), code, "run_id and run_attempt are not both set or both null")
+    cap_require(obj["outcome"] == "accepted" or run_id is None, code, "a refused submission names no run")
+    return obj
+
+
+def cap_proof_control_command(path):
+    control = cap_read_proof_control(path)
+    minutes = cap_step_minutes(control)
+    answer = {
+        "schema_version": 1,
+        "present": control is not None,
+        "purpose": None if control is None else control["purpose"],
+        "control": None if control is None else control["control"],
+        "consumer_control": None if control is None else control["consumer_control"],
+        "step_minutes": minutes,
+    }
+    line = cap_jcs(answer) + b"\n"
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        try:
+            with open(output, "ab") as handle:
+                handle.write(f"step_minutes={minutes}\n".encode())
+        except OSError:
+            raise CapRefused("github_output_unwritable", "GITHUB_OUTPUT cannot be appended to") from None
+    sys.stdout.buffer.write(line)
+    sys.stdout.flush()
+    return 0
+
+
+def capture_main(argv):
+    """Run the capture command of argv and return its exit status, or None when argv names none.
+
+    The shared reader's own main calls this first and handles argv itself on None.
+    """
+    flags = ("--proof-control", "--git-want-request", "--sanitize-readback-trace", "--readback-journal-out")
+    if not any(arg == flag or arg.startswith(flag + "=") for arg in argv for flag in flags):
+        return None
+    try:
+        sanitize_flags = ("--sanitize-readback-trace", "--readback-journal-out")
+        if any(arg == flag or arg.startswith(flag + "=") for arg in argv for flag in sanitize_flags):
+            cap_require(
+                len(argv) == 4 and set(argv[::2]) == set(sanitize_flags)
+                and all(not value.startswith("--") for value in argv[1::2]),
+                "argv_invalid", "the sanitizer requires its trace and journal flags together and no other flag",
+            )
+            values = dict(zip(argv[::2], argv[1::2]))
+            return cap_sanitize_readback_command(values[sanitize_flags[0]], values[sanitize_flags[1]])
+        if argv[0] == "--proof-control":
+            cap_require(len(argv) == 2, "argv_invalid", "--proof-control takes one file and no other flag")
+            return cap_proof_control_command(argv[1])
+        cap_require(len(argv) == 3 and argv[0] == "--git-want-request", "argv_invalid", "--git-want-request takes an oid and a kind and no other flag")
+        sys.stdout.buffer.write(cap_git_want_request(argv[1], argv[2]))
+        sys.stdout.flush()
+        return 0
+    except CapRefused as refusal:
+        sys.stderr.write(f"ci-reading: {refusal.code}: {refusal.reason}\n")
+        return 2
+
+
+# ==== end of capture path ====
+
+
 def main():
+    status = capture_main(sys.argv[1:])
+    if status is not None:
+        sys.exit(status)
     if "--check-upload" in sys.argv[1:]:
         ap = argparse.ArgumentParser(prog="ci-reading.py --check-upload")
         ap.add_argument("--check-upload", required=True, metavar="PATH")

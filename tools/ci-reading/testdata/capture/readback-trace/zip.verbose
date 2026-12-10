@@ -1,0 +1,70 @@
+* Request at 2026-12-09 19:48:13.384965858 +0000 UTC m=+0.028294525
+* Request to https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16328410087/zip
+> GET /repos/cybermonklabs/legion/actions/artifacts/16328410087/zip HTTP/1.1
+> Host: api.github.com
+> Accept: */*
+> Authorization: token ████████████████████
+> Content-Type: application/json; charset=utf-8
+> Time-Zone: Etc/UTC
+> User-Agent: GitHub CLI 2.98.0
+> X-Github-Api-Version: 2022-11-28
+
+< HTTP/1.1 302 Found
+< Access-Control-Allow-Origin: *
+< Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+< Content-Length: 0
+< Content-Security-Policy: default-src 'none'
+< Content-Type: text/html;charset=utf-8
+< Date: Wed, 09 Dec 2026 19:48:13 GMT
+< Location: https://productionresultssa10.blob.core.windows.net/actions-results/c9ff015e-b0b6-82a7-8e49-87ad4645ded5/workflow-job-run-55348bee-6b6f-5452-8b12-d5143ae68c44/artifacts/eaa085c1559f395a6e53ca2a74a64ac30213169eaae422dd30de6ae2b8d8f1b0.zip?REDACTED
+< Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+< Server: github.com
+< Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+< Vary: Accept-Encoding, Accept, X-Requested-With
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: deny
+< X-Github-Api-Version-Selected: 2022-11-28
+< X-Github-Edge-Region: westus2
+< X-Github-Request-Id: AC05:864BB:64318:985B3:6B19B07D
+< X-Ratelimit-Limit: 15000
+< X-Ratelimit-Remaining: 13920
+< X-Ratelimit-Reset: 1796847902
+< X-Ratelimit-Resource: core
+< X-Ratelimit-Used: 1080
+< X-Xss-Protection: 0
+
+* Request took 394.661352ms
+* Request at 2026-12-09 19:48:13.779657991 +0000 UTC m=+0.422986667
+* Request to https://productionresultssa10.blob.core.windows.net/actions-results/c9ff015e-b0b6-82a7-8e49-87ad4645ded5/workflow-job-run-55348bee-6b6f-5452-8b12-d5143ae68c44/artifacts/eaa085c1559f395a6e53ca2a74a64ac30213169eaae422dd30de6ae2b8d8f1b0.zip?REDACTED
+> GET /actions-results/c9ff015e-b0b6-82a7-8e49-87ad4645ded5/workflow-job-run-55348bee-6b6f-5452-8b12-d5143ae68c44/artifacts/eaa085c1559f395a6e53ca2a74a64ac30213169eaae422dd30de6ae2b8d8f1b0.zip?REDACTED 
+> Host: productionresultssa10.blob.core.windows.net
+> Accept: */*
+> Content-Type: application/json; charset=utf-8
+> Referer: https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16328410087/zip
+> Time-Zone: Etc/UTC
+> User-Agent: GitHub CLI 2.98.0
+> X-Github-Api-Version: 2022-11-28
+
+< HTTP/1.1 200 OK
+< Accept-Ranges: bytes
+< Access-Control-Allow-Origin: *
+< Access-Control-Expose-Headers: x-ms-request-id,Server,x-ms-version,Content-Type,ETag,Last-Modified,x-ms-creation-time,x-ms-lease-status,x-ms-lease-state,x-ms-blob-type,Content-Disposition,x-ms-server-encrypted,x-ms-access-tier,x-ms-access-tier-inferred,Accept-Ranges,x-ms-last-access-time,Content-Length,Date,Transfer-Encoding
+< Content-Disposition: attachment; filename="dispatch-browser-record-alone-firefox-alone-1.zip"
+< Content-Length: 981
+< Content-Type: application/zip
+< Date: Wed, 09 Dec 2026 19:48:13 GMT
+< Etag: "0x8DF562BD4514999"
+< Last-Modified: Wed, 09 Dec 2026 19:37:15 GMT
+< Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+< X-Ms-Access-Tier: Hot
+< X-Ms-Access-Tier-Inferred: true
+< X-Ms-Blob-Type: BlockBlob
+< X-Ms-Creation-Time: Wed, 09 Dec 2026 19:37:15 GMT
+< X-Ms-Last-Access-Time: Wed, 09 Dec 2026 19:39:57 GMT
+< X-Ms-Lease-State: available
+< X-Ms-Lease-Status: unlocked
+< X-Ms-Request-Id: e98a305a-501e-0012-1616-889c31000000
+< X-Ms-Server-Encrypted: true
+< X-Ms-Version: 2025-11-05
+
+* Request took 344.05319ms
