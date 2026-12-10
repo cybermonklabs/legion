@@ -2026,6 +2026,7 @@ open_gate() { if [ -p "$R/pane-gate" ]; then echo looked >"$R/pane-gate"; rm -f 
 sleep() { open_gate; command sleep 0.05; }`;
     const functions = [
       "fail",
+      "note",
       "pinned_omp",
       "pinned_omp_sha256",
       "rig_omp",
@@ -2035,6 +2036,8 @@ sleep() { open_gate; command sleep 0.05; }`;
       "key_command_file",
       "fresh_gateway_key",
       "agent_view",
+      "scope_probe",
+      "unscoped_note",
       "launch",
     ];
     const result = bash(
@@ -2492,7 +2495,9 @@ describe("services_up", () => {
 });
 
 // cmd_batch runs <runs> runs for each label, each as a run of its own. A stand-in rig.sh records
-// each run's arguments, which cmd_batch hands to `rig.sh run` through xargs.
+// each run's arguments, which cmd_batch hands to `rig.sh run` through xargs. A row that is not
+// about the host's user scope stands in a scope_probe that finds one, as on a host with a systemd
+// user manager.
 describe("cmd_batch", () => {
   /** A directory standing in for rig.sh's own: a rig.sh that records each run's arguments, and
    * links to run-names.ts and the file it imports, which run_name reads each run's name with. */
@@ -2515,6 +2520,7 @@ describe("cmd_batch", () => {
         fn("run_name"),
         fn("cmd_batch"),
         "load_label() { :; }",
+        "scope_probe() { :; }",
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
         "on_exit() { :; }",
         "services_up() { :; }",
