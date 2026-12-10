@@ -186,19 +186,15 @@ test("pasting TSV onto selected table cells writes each cell into the grid", asy
 const ALIGNED_TABLE =
   "| Left | Centre | Right | None |\n| :--- | :---: | ---: | --- |\n| l | c | r | n |\n";
 
+/** The alignment each column of `ALIGNED_TABLE` holds, in each of its cells. */
+const ALIGNMENTS = ["left", "center", "right", "none"];
+
 // A header cell copied as a cell selection carries its column's alignment in its clipboard HTML
 // (`data-proof-text-align`), and a paste of it onto itself keeps that alignment and the column's
 // delimiter. The header of a column aligned nowhere holds "none", which it copies and pastes as it
 // is, and which the markdown spells `---`.
-for (const [index, [header, pasted]] of (
-  [
-    ["Left", "left"],
-    ["Centre", "center"],
-    ["Right", "right"],
-    ["None", "none"],
-  ] as const
-).entries()) {
-  test(`the header cell ${header}, copied and pasted onto itself, holds ${JSON.stringify(pasted)} and its column keeps its delimiter`, async () => {
+for (const [index, header] of ["Left", "Centre", "Right", "None"].entries()) {
+  test(`the header cell ${header}, copied and pasted onto itself, holds ${JSON.stringify(ALIGNMENTS[index])} and its column keeps its delimiter`, async () => {
     const clipboard = await clipboardOfCells(ALIGNED_TABLE, header, header);
     await withMarksEditor(ALIGNED_TABLE, ({ handle, view }) => {
       const markdown = handle.getMarkdown();
@@ -209,9 +205,7 @@ for (const [index, [header, pasted]] of (
 
       expect(tableRows(view.state.doc)).toEqual(rows);
       // Milkdown's keepTableAlignPlugin gives each body cell its header cell's alignment.
-      const aligned: unknown[] = ["left", "center", "right", "none"];
-      aligned[index] = pasted;
-      expect(cellAlignments(view.state.doc)[0]).toEqual([aligned, aligned]);
+      expect(cellAlignments(view.state.doc)[0]).toEqual([ALIGNMENTS, ALIGNMENTS]);
       expect(delimiterAlignments(handle.getMarkdown())).toEqual([
         ["left", "center", "right", null],
       ]);

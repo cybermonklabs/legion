@@ -35,8 +35,10 @@ import {
   type ColumnAlignment,
   cellAlignments,
   cellHolding,
+  columnAlignmentOf,
   DOM_GLOBALS,
   delimiterAlignments,
+  drag,
   endOfText,
   NOT_STORED,
   pasteClipboard,
@@ -52,20 +54,28 @@ import { tableContext } from "./table-actions";
 import {
   alignmentChanges,
   DEPLOYED_DEFAULT,
+  expectNothingStored,
   keepRedoOverAbsentAlignments,
   ROOM,
   readAsDeployed,
-  SET_MARKDOWN_WRITES,
+  seedParsedTable,
   setMarkdownOverAbsentAlignments,
+  storeNone,
+  TABLE,
+  typeAndRelay,
   typeOverAbsentAlignments,
+  WORD,
 } from "./table-alignment-room";
 import { type Room, withTwoEditors } from "./two-editors";
 
-/** A table whose columns align nowhere. */
-const TABLE = "| a | b |\n| --- | --- |\n| c | d |\n";
+/** The headless engine every row parses with, built once: a parse that throws drops only the
+ *  parser state it opened (`parseMarkdown`, src/lib-headless.ts), so the rows share it. */
+let engine: Promise<HeadlessProofEditor> | undefined;
 
-/** The word the earlier release's editor types into the cells a path made. */
-const WORD = "word";
+function headlessProof(): Promise<HeadlessProofEditor> {
+  engine ??= createHeadlessProof({ blockSchema: serverBlockSchema });
+  return engine;
+}
 
 /** A `rows` by `columns` table of cells that each store `"none"`. */
 function unaligned(rows: number, columns: number): string[][] {
@@ -99,24 +109,17 @@ function endOfCell(doc: ProseMirrorNode, row: number, column: number): number {
 }
 
 /** Has `view` type `WORD` at the end of the text of the table's cell at `row` and `column`,
- *  relays it, and checks that the other editor holds it. */
+ *  relays it, and checks that the other editor holds it and that the cell's text ends with it. */
 function typeIntoCell(room: Room, view: EditorView, row: number, column: number): void {
-  placeCaret(view, endOfCell(view.state.doc, row, column));
-  typeText(view, WORD);
-  room.sync();
-  const other = view === room.alice ? room.bob : room.alice;
-  expect(tableRows(other.state.doc), `the word typed in row ${row}, column ${column}`).toEqual(
-    tableRows(view.state.doc)
-  );
+  const pos = endOfCell(view.state.doc, row, column);
+  typeAndRelay(room, view, pos, `the word typed in row ${row}, column ${column}`);
   expect(theTable(view.state.doc).node.child(row).child(column).textContent).toEndWith(WORD);
 }
 
 /** The columns of each table of `stored` as a Markdown writer spells them: a header cell's
  *  `"none"` is `---`, which `delimiterAlignments` reads as `null`. */
 function writtenColumns(stored: string[][][]): ColumnAlignment[][] {
-  return stored.map(([headers = []]) =>
-    headers.map((alignment) => (alignment === "none" ? null : (alignment as ColumnAlignment)))
-  );
+  return stored.map(([headers = []]) => headers.map(columnAlignmentOf));
 }
 
 /** Checks that `view` holds the one empty paragraph of a room opened with `""`. */
@@ -138,26 +141,19 @@ function selectBetween(view: EditorView, from: string, to: string): void {
 
 /**
  * Drops `html` onto document position `pos` through prosemirror-view's own drop handler, as a
- * reader's drag of a table from another page does. happy-dom has no layout, so for this one event
- * the view's `posAtCoords`, which the handler and the editor's own drop guards read the drop point
- * with, answers `pos`; and happy-dom's `DragEvent` carries neither a drag's payload nor its
- * coordinates, which are set on the event.
+ * reader's drag of a table from another page does (`drag`), and gives the view back its own
+ * `posAtCoords` after the drop.
  */
 function dropHtml(view: EditorView, pos: number, html: string): void {
   const dataTransfer = new window.DataTransfer();
   dataTransfer.setData("text/html", html);
-  const event = new window.DragEvent("drop", { bubbles: true, cancelable: true });
-  Object.defineProperties(event, {
-    clientX: { value: 0 },
-    clientY: { value: 0 },
-    dataTransfer: { value: dataTransfer },
+  const event = withDomGlobals(DOM_GLOBALS, () => {
+    try {
+      return drag(view, "drop", dataTransfer, { inside: -1, pos });
+    } finally {
+      Reflect.deleteProperty(view, "posAtCoords");
+    }
   });
-  view.posAtCoords = () => ({ inside: -1, pos });
-  try {
-    withDomGlobals(DOM_GLOBALS, () => view.dispatchEvent(event));
-  } finally {
-    Reflect.deleteProperty(view, "posAtCoords");
-  }
   expect(event.defaultPrevented, "the drop was not taken").toBe(true);
 }
 
@@ -165,13 +161,6 @@ function dropHtml(view: EditorView, pos: number, html: string): void {
 function runTableItem(view: EditorView, text: string, item: TableItem): void {
   placeCaret(view, endOfText(view.state.doc, text));
   expect(runTableAction(view, tableContext(view), item), `the ${item} command`).toBe(true);
-}
-
-/** The document service's `"none"`, written into each cell of the shared document. */
-function storeNone(server: Y.Doc): void {
-  server.transact(() => {
-    for (const cell of storedCells(server).flat(2)) cell.setAttribute("alignment", "none");
-  });
 }
 
 /** Writes the first table of `markdown` into the shared document with only its rows at `rows`,
@@ -539,7 +528,7 @@ const PATHS: CellPath[] = [
 
 for (const path of PATHS) {
   test(`${path.name}: each cell stores an alignment, "none" where nobody aligned the column, and an editor of an earlier release typing into a header and a body cell changes none`, async () => {
-    const headless = await createHeadlessProof({ blockSchema: serverBlockSchema });
+    const headless = await headlessProof();
     const { store } = path;
     await withTwoEditors(
       path.seed ?? "",
@@ -592,15 +581,13 @@ test("tab-separated values pasted into a plain paragraph make no table, so no ce
 });
 
 test(`the simulation: a table whose cells store no alignment, as prosemirrorToYXmlFragment writes the headless engine's parse, reads as "left" in Bob, whose typing stores that reading`, async () => {
-  const { parseMarkdown } = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const headless = await headlessProof();
   await withTwoEditors(
     "",
     (room) => {
       readAsDeployed(room.bob);
-      prosemirrorToYXmlFragment(parseMarkdown(TABLE), room.server.getXmlFragment("prosemirror"));
-      room.sync();
-      const absent = [unaligned(2, 2).map((cells) => cells.map(() => NOT_STORED))];
-      expect(storedAlignments(room.server)).toEqual(absent);
+      seedParsedTable(room, headless);
+      expectNothingStored(room);
       expect(cellAlignments(room.alice.state.doc), "Alice's reading").toEqual([unaligned(2, 2)]);
       expect(cellAlignments(room.bob.state.doc), "Bob's reading").toEqual([
         unaligned(2, 2).map((cells) => cells.map(() => DEPLOYED_DEFAULT)),
@@ -723,7 +710,7 @@ test(`a table whose shared cells store no alignment: each word typed by an edito
 });
 
 test(`a table whose shared cells store no alignment: a setMarkdown load over it, and the first word typed after the load, store only "none"`, async () => {
-  expect(await setMarkdownOverAbsentAlignments()).toEqual(SET_MARKDOWN_WRITES);
+  await setMarkdownOverAbsentAlignments();
 });
 
 test("a table whose shared cells store no alignment: the typist's two selections after an Undo send no update and keep her Redo", async () => {

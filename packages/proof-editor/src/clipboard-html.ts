@@ -11,6 +11,7 @@ import {
   html as parse5Html,
   parseFragment,
 } from "parse5";
+import type { CellAlignment } from "./table-cell-alignment";
 
 /**
  * The cells of clipboard HTML that is only a copy of cells, read without running or loading
@@ -184,9 +185,6 @@ export function inertCells(html: string): HTMLElement[][] | null {
       })
   );
 }
-
-/** The alignments the table cell schema reads off a cell: "none" for a cell that aligns nowhere. */
-type CellAlignment = "left" | "center" | "right" | "none";
 
 /** A cell of clipboard HTML that is only a copy of cells: what the editor's parser reads in it,
  *  and the alignment the schema reads off it. */

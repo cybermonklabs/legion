@@ -255,10 +255,15 @@ export function withoutDelimiterPadding(cell: string): string {
   return `${written.startsWith(":") ? ":" : ""}---${written.endsWith(":") ? ":" : ""}`;
 }
 
-/** A column's alignment, as a cell of the editor's table holds it and as the document service
- *  reads it off a delimiter row. `null` is a column aligned nowhere, which a writer spells
- *  `---`. */
+/** A column's alignment, as read off a delimiter row. `null` is a column aligned nowhere, which a
+ *  writer spells `---` and a cell of the live editor holds as `"none"`. */
 export type ColumnAlignment = "center" | "left" | "right" | null;
+
+/** The column alignment a header cell's `alignment` gives: `null` for the live editor's `"none"`,
+ *  which a writer spells `---`, and for no alignment at all; any other value as it is. */
+export function columnAlignmentOf(alignment: unknown): ColumnAlignment {
+  return alignment === "none" ? null : ((alignment as ColumnAlignment) ?? null);
+}
 
 /** The alignment a delimiter cell names: `---` none, `:---` left, `---:` right and `:---:`
  *  centre. The document service reads the same four, and a column goldmark reports as
@@ -320,4 +325,27 @@ export function copySelection(view: EditorView): Required<Clipboard> {
     )
   );
   return { html: clipboardData.getData("text/html"), text: clipboardData.getData("text/plain") };
+}
+
+/** Dispatches a drag event of `type` carrying `dataTransfer` to `view`'s own handlers, with the
+ *  pointer `clientY` pixels down. happy-dom lays nothing out, so the view's `posAtCoords`, which
+ *  the handlers and the editor's own drop guards read the pointer's position with, answers `at`
+ *  from now on; and happy-dom's `DragEvent` carries neither a drag's payload nor its coordinates,
+ *  which are set on the event. */
+export function drag(
+  view: EditorView,
+  type: "dragstart" | "drop",
+  dataTransfer: DataTransfer,
+  at: { inside: number; pos: number },
+  clientY = 0
+): DragEvent {
+  view.posAtCoords = () => ({ ...at });
+  const event = new window.DragEvent(type, { cancelable: true });
+  Object.defineProperties(event, {
+    clientX: { value: 0 },
+    clientY: { value: clientY },
+    dataTransfer: { value: dataTransfer },
+  });
+  view.dispatchEvent(event);
+  return event;
 }

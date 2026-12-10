@@ -3,25 +3,43 @@
  * tests/table-alignment-paths.test.ts) read off a room of two editors (tests/two-editors.ts): the
  * editor of an earlier release that one of the room's editors stands in for, the updates an editor
  * writes, each change of a cell's alignment the shared document records, and the steps of an
- * editor's local Redo. And the rows both suites run over a table whose shared cells store no
- * alignment, as an editor of an earlier release writes one it loaded from Markdown: its parser
- * gives a column that aligns nowhere `null`, and y-prosemirror stores no `null` attribute.
+ * editor's local Redo. What both suites write into a room: the table they start from, the word an
+ * editor types and relays (`typeAndRelay`), and a table's cells as a writer with no live editor
+ * stores them (`storeNone`, `seedParsedTable`). And the rows both suites run over a table whose
+ * shared cells store no alignment, as an editor of an earlier release writes one it loaded from
+ * Markdown: its parser gives a column that aligns nowhere `null`, and y-prosemirror stores no
+ * `null` attribute.
  */
 
 import { expect } from "bun:test";
 import type { EditorState } from "@milkdown/kit/prose/state";
 import type { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
+import type { HeadlessProofEditor } from "../src/lib-headless.js";
 import { endOfTask } from "../src/progressive-build";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { pressKey, typeText } from "./marks-editor";
-import { endOfText, NOT_STORED, placeCaret, storedAlignments, tableRows } from "./paste";
+import {
+  endOfText,
+  NOT_STORED,
+  placeCaret,
+  storedAlignments,
+  storedCells,
+  tableRows,
+} from "./paste";
 import { RELAY, type Room, withTwoEditors } from "./two-editors";
 
 /** The room both suites open: the document service's block schema, awareness, as a browser's
  *  editor has it, and each editor's local Undo. */
 export const ROOM = { awareness: true, blockSchema: serverBlockSchema, undo: "local" } as const;
+
+/** A table whose two columns align nowhere: a header row and a body row of two cells each. */
+export const TABLE = "| a | b |\n| --- | --- |\n| c | d |\n";
+
+/** The word an editor of the room types into a cell. */
+export const WORD = "word";
 
 /** The fields of a node type that prosemirror-model reads to fill in an attribute a node is
  *  created without, both marked `@internal`: each attribute's `default`, which `computeAttrs` reads
@@ -130,17 +148,36 @@ function changedAlignments(before: unknown[][][], after: unknown[][][]): StoredC
  *  editor's `"none"`, and no attribute at all. */
 const UNSET = new Set<unknown>(["none", NOT_STORED]);
 
-/** A table whose columns align nowhere. The room seeds it as `prosemirrorToYXmlFragment` writes
- *  the headless engine's parse, which gives each such column `null`, so its shared cells store
- *  no alignment: what an editor of an earlier release writes for a table it loaded from
+/** Has `view` type `WORD` at document position `pos`, relays it, and checks, under `label`, that
+ *  the room's other editor holds the table rows `view` holds. */
+export function typeAndRelay(room: Room, view: EditorView, pos: number, label: string): void {
+  placeCaret(view, pos);
+  typeText(view, WORD);
+  room.sync();
+  const other = view === room.alice ? room.bob : room.alice;
+  expect(tableRows(other.state.doc), label).toEqual(tableRows(view.state.doc));
+}
+
+/** The document service's `"none"`, written into each cell of the shared document. */
+export function storeNone(server: Y.Doc): void {
+  server.transact(() => {
+    for (const cell of storedCells(server).flat(2)) cell.setAttribute("alignment", "none");
+  });
+}
+
+/** Writes the headless engine's parse of `TABLE` into the server's document, as
+ *  `prosemirrorToYXmlFragment` writes it, and relays it to both editors. */
+export function seedParsedTable(room: Room, { parseMarkdown }: HeadlessProofEditor): void {
+  prosemirrorToYXmlFragment(parseMarkdown(TABLE), room.server.getXmlFragment("prosemirror"));
+  room.sync();
+}
+
+/** Checks that no cell of `TABLE` stores an alignment in the shared document, as a room seeds it
+ *  and as `seedParsedTable` writes it: `prosemirrorToYXmlFragment` writes the headless engine's
+ *  parse, which gives each column that aligns nowhere `null`, and y-prosemirror stores no `null`
+ *  attribute. An editor of an earlier release writes the same for a table it loaded from
  *  Markdown. */
-const ABSENT_TABLE = "| a | b |\n| --- | --- |\n| c | d |\n";
-
-/** The word the absent-alignment rows type. */
-const TYPED = "typed";
-
-/** Checks that the room's seed stores no alignment in any cell of `ABSENT_TABLE`. */
-function expectNothingStored(room: Room): void {
+export function expectNothingStored(room: Room): void {
   expect(storedAlignments(room.server), "the seed").toEqual([
     [
       [NOT_STORED, NOT_STORED],
@@ -149,25 +186,15 @@ function expectNothingStored(room: Room): void {
   ]);
 }
 
-/** Has `view` type `TYPED` at the end of the text `text`, and relays it. */
-function typeAfter(room: Room, view: EditorView, text: string): void {
-  placeCaret(view, endOfText(view.state.doc, text));
-  typeText(view, TYPED);
-  room.sync();
-  const other = view === room.alice ? room.bob : room.alice;
-  expect(tableRows(other.state.doc), `the word typed after ${text}, as relayed`).toEqual(
-    tableRows(view.state.doc)
-  );
-}
-
 /**
- * Over `ABSENT_TABLE`, Alice, who read the table from Yjs, types a word into a body cell and then
- * into a header cell. The relayed update of each word stores `"none"` in the cell it is typed
- * into, her reading of it, and changes the stored alignment of no other cell.
+ * Over `TABLE`, whose shared cells store no alignment, Alice, who read the table from Yjs, types a
+ * word into a body cell and then into a header cell. The relayed update of each word stores
+ * `"none"` in the cell it is typed into, her reading of it, and changes the stored alignment of no
+ * other cell.
  */
 export async function typeOverAbsentAlignments(): Promise<void> {
   await withTwoEditors(
-    ABSENT_TABLE,
+    TABLE,
     (room) => {
       expectNothingStored(room);
       for (const [text, cell] of [
@@ -176,7 +203,8 @@ export async function typeOverAbsentAlignments(): Promise<void> {
       ] as const) {
         const before = storedAlignments(room.server);
         const changes = alignmentChanges(room.server);
-        typeAfter(room, room.alice, text);
+        const pos = endOfText(room.alice.state.doc, text);
+        typeAndRelay(room, room.alice, pos, `the word typed after ${text}, as relayed`);
         expect(
           changedAlignments(before, storedAlignments(room.server)),
           `the cells whose stored alignment the word typed after ${text} changed`
@@ -190,68 +218,74 @@ export async function typeOverAbsentAlignments(): Promise<void> {
   );
 }
 
-/** How many cells a `setMarkdown` load over `ABSENT_TABLE`, and the first word typed after it,
- *  change the stored alignment of, out of `cells`. */
-export interface LoadWrites {
+/** How many cells a `setMarkdown` load over `TABLE`, and the first word typed after it, change
+ *  the stored alignment of, out of `cells`. */
+interface LoadWrites {
   cells: number;
   load: number;
   firstWord: number;
 }
 
-/** What `setMarkdownOverAbsentAlignments` read: y-prosemirror writes the loaded table's
+/** What `setMarkdownOverAbsentAlignments` reads: y-prosemirror writes the loaded table's
  *  difference from the shared one, which holds the `"none"` of each of its cells, so the first
  *  typed word finds no cell left to change. */
-export const SET_MARKDOWN_WRITES: LoadWrites = { cells: 4, firstWord: 0, load: 4 };
+const SET_MARKDOWN_WRITES: LoadWrites = { cells: 4, firstWord: 0, load: 4 };
 
 /**
- * Over `ABSENT_TABLE`, Alice loads the same Markdown with `setMarkdown` and then types a word into
- * a body cell. Each cell the load or the word changes the stored alignment of stores a form every
- * reader takes as none; how many there are is the answer.
+ * Over `TABLE`, whose shared cells store no alignment, Alice loads the same Markdown with
+ * `setMarkdown` and then types a word into a body cell. Each cell the load or the word changes the
+ * stored alignment of stores a form every reader takes as none, and as many cells change as
+ * `SET_MARKDOWN_WRITES` says.
  */
-export async function setMarkdownOverAbsentAlignments(): Promise<LoadWrites> {
-  let writes: LoadWrites | undefined;
+export async function setMarkdownOverAbsentAlignments(): Promise<void> {
   await withTwoEditors(
-    ABSENT_TABLE,
+    TABLE,
     (room) => {
       expectNothingStored(room);
       const seeded = storedAlignments(room.server);
-      room.aliceHandle.setMarkdown(ABSENT_TABLE);
+      room.aliceHandle.setMarkdown(TABLE);
       room.sync();
       const loaded = storedAlignments(room.server);
       const atLoad = changedAlignments(seeded, loaded);
-      typeAfter(room, room.alice, "c");
+      const pos = endOfText(room.alice.state.doc, "c");
+      typeAndRelay(room, room.alice, pos, "the word typed after c, as relayed");
       const atFirstWord = changedAlignments(loaded, storedAlignments(room.server));
       for (const change of [...atLoad, ...atFirstWord]) {
         expect(UNSET.has(change.to), `${change.cell} stores ${JSON.stringify(change.to)}`).toBe(
           true
         );
       }
-      writes = { cells: seeded.flat(2).length, firstWord: atFirstWord.length, load: atLoad.length };
+      const writes: LoadWrites = {
+        cells: seeded.flat(2).length,
+        firstWord: atFirstWord.length,
+        load: atLoad.length,
+      };
       console.log(
         `setMarkdown over a table whose ${writes.cells} shared cells store no alignment: the load changed the stored alignment of ${writes.load} (${JSON.stringify(atLoad)}), the first typed word of ${writes.firstWord} (${JSON.stringify(atFirstWord)})`
       );
+      expect(writes).toEqual(SET_MARKDOWN_WRITES);
     },
     ROOM
   );
-  if (writes === undefined) throw new Error("the room never ran");
-  return writes;
 }
 
 /**
- * Over `ABSENT_TABLE`, Alice, who read the table from Yjs, types a word into a body cell and undoes
- * it, which leaves her a Redo. Two selections of hers, each relayed with what the table repair
- * writes after it (src/table-repair.ts dispatches its write-back in a microtask), send no update
- * and leave the Redo whole, and the Redo then gives the word back.
+ * Over `TABLE`, whose shared cells store no alignment, Alice, who read the table from Yjs, types a
+ * word into a body cell and undoes it, which leaves her a Redo. Two selections of hers, each
+ * relayed with what the table repair writes after it (src/table-repair.ts dispatches its
+ * write-back in a microtask), send no update and leave the Redo whole, and the Redo then gives the
+ * word back.
  */
 export async function keepRedoOverAbsentAlignments(): Promise<void> {
   await withTwoEditors(
-    ABSENT_TABLE,
+    TABLE,
     async (room) => {
       expectNothingStored(room);
       // Focused, as a typist is, so that the cursor plugin publishes her caret after each step as
       // it does in a browser.
       room.alice.dom.focus();
-      typeAfter(room, room.alice, "c");
+      const pos = endOfText(room.alice.state.doc, "c");
+      typeAndRelay(room, room.alice, pos, "the word typed after c, as relayed");
       const typed = tableRows(room.alice.state.doc);
       expect(pressKey(room.alice, "Mod-z").defaultPrevented, "the Undo was not taken").toBe(true);
       room.sync();

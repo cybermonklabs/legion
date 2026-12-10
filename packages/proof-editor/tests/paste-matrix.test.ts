@@ -7,6 +7,7 @@ import {
   type Clipboard,
   type ColumnAlignment,
   cellPositions,
+  columnAlignmentOf,
   copySelection,
   DOM_GLOBALS,
   delimiterAlignments,
@@ -191,20 +192,13 @@ function withoutWriterStyle(markdown: string): string {
  *  table's first row (@milkdown/preset-gfm's `table.toMarkdown`), the document service's writer
  *  from the first row of its grid (`table`, render_table.go).
  *
- *  A header cell holding "none", which a paste writes in a cell it brings in with no alignment,
- *  reads as a column aligned nowhere: both writers spell it `---`, as they spell `null`, so the
- *  delimiter row of `stored` cannot tell the two apart. Which of the two a cell holds is held by
- *  the grid alignment rows of tests/clipboard-paste.test.ts and the row of a table pasted with no
- *  alignment in tests/table-alignment-peers.test.ts. */
+ *  Every header cell of a column aligned nowhere holds "none", the live editor's value, which both
+ *  writers spell `---`, so it reads as `null` here (`columnAlignmentOf`). */
 function columnAlignments(view: EditorView): ColumnAlignment[][] {
   const tables: ColumnAlignment[][] = [];
   view.state.doc.descendants((node) => {
     if (node.type.name !== "table_header_row") return true;
-    tables.push(
-      node.children.map((cell) =>
-        cell.attrs.alignment === "none" ? null : ((cell.attrs.alignment as ColumnAlignment) ?? null)
-      )
-    );
+    tables.push(node.children.map((cell) => columnAlignmentOf(cell.attrs.alignment)));
     return false;
   });
   return tables;

@@ -19,7 +19,7 @@ import { EditorView } from "@milkdown/kit/prose/view";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
-import { pasteHtml, placeCaret, tableRows, withHTMLElementGlobal } from "./paste";
+import { cellAlignments, pasteHtml, placeCaret, tableRows, withHTMLElementGlobal } from "./paste";
 
 // Resolved from this file, never from `process.cwd()`: the suite runs from the package root, and
 // CI may run it from anywhere else.
@@ -139,20 +139,10 @@ test("@milkdown/preset-gfm alignment uses data-proof-text-align without inline s
         { align: "left", style: null },
       ]);
 
-      /** The alignment of each header cell the editor's parser reads in `element`. */
-      const headerAlignments = (element: HTMLElement): unknown[] => {
-        const alignments: unknown[] = [];
-        DOMParser.fromSchema(schema)
-          .parse(element)
-          .descendants((node) => {
-            if (node.type.name === "table_header") alignments.push(node.attrs.alignment);
-            return true;
-          });
-        return alignments;
-      };
-      // Read back, a cell drawn with neither holds "none", the schema's default for a cell that
-      // aligns nowhere.
-      expect(headerAlignments(drawn)).toEqual(["right", "none", "left"]);
+      // Read back by the editor's parser, a header cell drawn with neither holds "none", the
+      // schema's default for a cell that aligns nowhere.
+      const parser = DOMParser.fromSchema(schema);
+      expect(cellAlignments(parser.parse(drawn))[0]?.[0]).toEqual(["right", "none", "left"]);
 
       // Another page's `text-align` is read as the cell's alignment where it is one the editor
       // draws, and any other value, of the style or of the data attribute, as "none".
@@ -161,7 +151,13 @@ test("@milkdown/preset-gfm alignment uses data-proof-text-align without inline s
         '<table><tr><th style="text-align: center">a</th><th style="text-align: justify">b</th>' +
         '<th style="text-align: start">c</th><th data-proof-text-align="-webkit-center">d</th>' +
         '<th data-proof-text-align="none">e</th></tr><tr><td>f</td></tr></table>';
-      expect(headerAlignments(foreign)).toEqual(["center", "none", "none", "none", "none"]);
+      expect(cellAlignments(parser.parse(foreign))[0]?.[0]).toEqual([
+        "center",
+        "none",
+        "none",
+        "none",
+        "none",
+      ]);
     })
   );
 });

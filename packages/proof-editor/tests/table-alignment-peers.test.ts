@@ -26,10 +26,9 @@
 
 import { expect, test } from "bun:test";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import type * as Y from "yjs";
 import type { ProofEditorHandle } from "../src/lib";
-import { createHeadlessProof } from "../src/lib-headless.js";
+import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
 import { endOfTask } from "../src/progressive-build";
 import { blocks, serverBlockSchema } from "./block-schema-fixture";
 import { clipboardOfCells, pressKey, typeText } from "./marks-editor";
@@ -39,25 +38,28 @@ import {
   DOM_GLOBALS,
   delimiterAlignments,
   endOfText,
-  NOT_STORED,
   pasteHtml,
   placeCaret,
   storedAlignments,
-  storedCells,
   tableRows,
   withDomGlobals,
 } from "./paste";
 import {
   alignmentChanges,
   DEPLOYED_DEFAULT,
+  expectNothingStored,
   keepRedoOverAbsentAlignments,
   ROOM,
   readAsDeployed,
   redoSteps,
-  SET_MARKDOWN_WRITES,
+  seedParsedTable,
   setMarkdownOverAbsentAlignments,
+  storeNone,
+  TABLE,
+  typeAndRelay,
   typeOverAbsentAlignments,
   updatesOf,
+  WORD,
 } from "./table-alignment-room";
 import { type Room, withTwoEditors } from "./two-editors";
 
@@ -77,7 +79,7 @@ const REGULAR: TableFixture = {
     ["none", "none"],
     ["none", "none"],
   ],
-  markdown: "| a | b |\n| --- | --- |\n| c | d |\n",
+  markdown: TABLE,
   name: "a regular table",
 };
 
@@ -98,13 +100,18 @@ async function theClipboard(): Promise<Required<Clipboard>> {
   return copied;
 }
 
+/** The headless engine the simulation parses with (`createHeadlessProof`), built once. */
+let engine: Promise<HeadlessProofEditor> | undefined;
+
+function headlessProof(): Promise<HeadlessProofEditor> {
+  engine ??= createHeadlessProof({ blockSchema: serverBlockSchema });
+  return engine;
+}
+
 /** `SHORT_ROWS` after a paste of the clipboard with the caret at the end of `x`, and after one
  *  Undo of that paste (tests/table-short-row-paste.test.ts). */
 const PASTED = [header("h1", "h2"), row("1", "2"), row("3", "4"), row("5", "6")];
 const UNDONE = [header("h1", "h2"), row("x", ""), row("y", "")];
-
-/** The word each editor types into a cell. */
-const WORD = "word";
 
 /** The value the document service stores for a column with no alignment (`live("none")`,
  *  packages/envoy/internal/dispatch/pmdoc/attrs.go). */
@@ -139,18 +146,14 @@ const ROLES = [
  */
 function typeIntoEachCell(room: Room, first: Peer, second: Peer): void {
   const turns = [
-    { other: second, text: "a", typist: first },
-    { other: first, text: "b", typist: second },
-    { other: second, text: "c", typist: first },
-    { other: first, text: "d", typist: second },
+    { text: "a", typist: first },
+    { text: "b", typist: second },
+    { text: "c", typist: first },
+    { text: "d", typist: second },
   ];
-  for (const { other, text, typist } of turns) {
-    placeCaret(typist.view, endOfText(typist.view.state.doc, text));
-    typeText(typist.view, WORD);
-    room.sync();
-    expect(tableRows(other.view.state.doc), `the word typed after ${text}`).toEqual(
-      tableRows(typist.view.state.doc)
-    );
+  for (const { text, typist } of turns) {
+    const pos = endOfText(typist.view.state.doc, text);
+    typeAndRelay(room, typist.view, pos, `the word typed after ${text}`);
   }
   const typed = [header(`a${WORD}`, `b${WORD}`), row(`c${WORD}`, `d${WORD}`)];
   expect(tableRows(first.view.state.doc)).toEqual(typed);
@@ -252,14 +255,10 @@ for (const [first, second] of [
     await withTwoEditors(
       REGULAR.markdown,
       (room) => {
-        const none = [REGULAR.alignments.map((cells) => cells.map(() => SERVER_NONE))];
+        const none = [REGULAR.alignments];
         // The document service's write: it stores the value in each cell of the shared document,
         // and the relay brings the change to both editors.
-        room.server.transact(() => {
-          for (const cell of storedCells(room.server).flat(2)) {
-            cell.setAttribute("alignment", SERVER_NONE);
-          }
-        });
+        storeNone(room.server);
         room.sync();
         expect(storedAlignments(room.server)).toEqual(none);
         expect(cellAlignments(room.alice.state.doc)).toEqual(none);
@@ -276,7 +275,7 @@ for (const [first, second] of [
 
 test(`a table whose shared cells store no alignment, as an editor of an earlier release writes one it loaded from Markdown: a word typed by an editor that read it from Yjs stores "none" in its own cell alone, a setMarkdown load over it stores only "none", and the typist's selections keep her Redo`, async () => {
   await typeOverAbsentAlignments();
-  expect(await setMarkdownOverAbsentAlignments()).toEqual(SET_MARKDOWN_WRITES);
+  await setMarkdownOverAbsentAlignments();
   await keepRedoOverAbsentAlignments();
 });
 
@@ -287,20 +286,14 @@ test(`a table pasted with no alignment stores "none" in each cell, which an edit
   // The simulation: Bob's schema alone fills in a missing alignment with the earlier release's
   // "left". A table written to the shared document as the headless engine reads it stores no
   // alignment in its cells, which Bob reads as left-aligned and Alice as "none".
-  const { parseMarkdown } = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const headless = await headlessProof();
   await withTwoEditors(
     "",
     (room) => {
       readAsDeployed(room.bob);
       expect(room.alice.state.schema).not.toBe(room.bob.state.schema);
-      prosemirrorToYXmlFragment(
-        parseMarkdown(REGULAR.markdown),
-        room.server.getXmlFragment("prosemirror")
-      );
-      room.sync();
-      expect(storedAlignments(room.server)).toEqual([
-        REGULAR.alignments.map((cells) => cells.map(() => NOT_STORED)),
-      ]);
+      seedParsedTable(room, headless);
+      expectNothingStored(room);
       expect(cellAlignments(room.alice.state.doc)).toEqual([REGULAR.alignments]);
       expect(cellAlignments(room.bob.state.doc)).toEqual([
         REGULAR.alignments.map((cells) => cells.map(() => DEPLOYED_DEFAULT)),
@@ -345,9 +338,7 @@ test(`a table pasted with no alignment stores "none" in each cell, which an edit
       expect(delimiterAlignments(room.aliceHandle.getMarkdown()), "Alice's markdown").toEqual([
         [null],
       ]);
-      expect(delimiterAlignments(room.bobHandle.getMarkdown()), "Bob's markdown").toEqual([
-        [null],
-      ]);
+      expect(delimiterAlignments(room.bobHandle.getMarkdown()), "Bob's markdown").toEqual([[null]]);
     },
     ROOM
   );

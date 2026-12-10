@@ -27,6 +27,7 @@ import { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { htmlTableCells } from "./clipboard-html";
+import type { CellAlignment } from "./table-cell-alignment";
 
 /**
  * What a paste into the editor means, beyond what `@milkdown/plugin-clipboard` does: a paste keeps
@@ -212,7 +213,7 @@ function pastedAlignment(
   rect: TableRect,
   row: number,
   column: number
-): string {
+): CellAlignment {
   const own = cell.attrs.alignment;
   if (own !== "none" && own !== null) return own;
   const { map, table } = rect;

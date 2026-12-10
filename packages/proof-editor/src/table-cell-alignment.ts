@@ -19,6 +19,9 @@ import type { $NodeSchema } from "@milkdown/kit/utils";
 import { tableCellSchema, tableHeaderSchema } from "@milkdown/preset-gfm";
 import { withBlockIdSpec } from "./editor/schema/block-ids";
 
+/** The alignments the table cell schema reads off a cell: "none" for a cell that aligns nowhere. */
+export type CellAlignment = "left" | "center" | "right" | "none";
+
 /** `schema` with block ids, as `blockIdSchemas` gives every block, and with its Markdown parser
  *  storing "none" where the preset's stores the `null` of a column that aligns nowhere. */
 function storingNoAlignmentAsNone<T extends string>(schema: $NodeSchema<T>): $NodeSchema<T> {
