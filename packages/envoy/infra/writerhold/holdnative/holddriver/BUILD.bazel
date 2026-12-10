@@ -1,11 +1,10 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "holddriver_lib",
     srcs = [
         "cases_exclusion.go",
         "cases_safety.go",
-        "hooked_queued_work.go",
         "main.go",
         "probes.go",
         "stack.go",
@@ -23,6 +22,7 @@ go_library(
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/holdrecord",
             "//packages/envoy/internal/streamset",
+            "//packages/envoy/internal/testpg/testdb",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -41,6 +41,7 @@ go_library(
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/holdrecord",
             "//packages/envoy/internal/streamset",
+            "//packages/envoy/internal/testpg/testdb",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -56,5 +57,38 @@ go_library(
 go_binary(
     name = "holddriver",
     embed = [":holddriver_lib"],
-    visibility = ["//visibility:public"],
+    visibility = ["//packages/envoy/infra/writerhold/holdnative/holddriver:__pkg__"],
+)
+
+# The external-process runtime exclusion proof. Dependencies and every case are required.
+# keep
+go_test(
+    name = "holddriver_test",
+    timeout = "eternal",
+    srcs = ["exclusion_test.go"],
+    data = [
+        "testdata/nats-server-releases.json",
+        "//:.github/ci-images.yaml",
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/dev-oidc-issuer",
+        "@nats_server_2_15_1//:nats-server",
+        "@nats_server_2_15_3//:nats-server",
+    ],
+    embed = [":holddriver_lib"],
+    env = {
+        "HOLDDRIVER_CI_IMAGES": "$(rootpath //:.github/ci-images.yaml)",
+        "HOLDDRIVER_CIPHERD": "$(rootpath //packages/envoy/cmd/cipherd)",
+        "HOLDDRIVER_NATS_2_15_1": "$(rlocationpath @nats_server_2_15_1//:nats-server)",
+        "HOLDDRIVER_NATS_2_15_3": "$(rlocationpath @nats_server_2_15_3//:nats-server)",
+        "HOLDDRIVER_OIDC_ISSUER": "$(rootpath //packages/envoy/cmd/dev-oidc-issuer)",
+    },
+    env_inherit = ["GITHUB_SHA"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    deps = [
+        "//packages/envoy/testcheckout",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
 )

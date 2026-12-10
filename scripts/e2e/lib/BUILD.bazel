@@ -186,11 +186,3 @@ exports_files(
         "//packages/dispatch:__pkg__",
     ],
 )
-
-# The provenance check scripts/e2e/envoy-writer-hold-bundle.sh runs over the binaries it builds,
-# for envoy-infra-go's bundle step (//.github/ci/jobs:envoy-infra-go_steps).
-# keep
-exports_files(
-    ["built-from.sh"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
-)

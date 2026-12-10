@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "buckets_test",
+    timeout = "eternal",  # keep
     srcs = [
         "break_glass_test.go",
         "buckets_test.go",
@@ -35,9 +36,10 @@ go_test(
         "usage_test.go",
     ],
     embed = [":buckets"],
-    # envoy-infra-go's writer hold steps (the whole-package race run and the locked proof) run this
-    # package's tests with the host go (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
-    visibility = ["//packages/envoy:__pkg__"],  # keep
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/writerhold",
@@ -48,6 +50,7 @@ go_test(
         "//packages/envoy/internal/holdrecord",
         "//packages/envoy/internal/holdrecord/holdrecordtest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natscred",

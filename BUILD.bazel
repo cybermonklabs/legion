@@ -421,6 +421,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/infra/writerhold/holdnative/holddriver:__pkg__",
         "//packages/envoy/internal/testnats:__pkg__",
     ],
 )
@@ -647,6 +648,7 @@ filegroup(
         "//bazel:all_files",
         "//bazel/bun:all_files",
         "//bazel/go:all_files",
+        "//bazel/nats:all_files",
         "//bazel/sh:all_files",
         "//docs/site:all_files",
         "//packages/cipher-client:all_files",

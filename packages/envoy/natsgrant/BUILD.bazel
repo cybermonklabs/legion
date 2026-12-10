@@ -41,9 +41,6 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
-    # envoy-infra-go's operator-made streams proof runs this package's tests with the host go
-    # (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
-    visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         ":natsgrant",
         "//packages/envoy/internal/bus",
@@ -56,4 +53,10 @@ go_test(
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# keep
+exports_files(
+    ["testdata/merge-base-grants.json"],
+    visibility = ["//packages/envoy/infra/core:__pkg__"],
 )

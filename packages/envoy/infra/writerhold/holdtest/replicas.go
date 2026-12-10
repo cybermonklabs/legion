@@ -69,12 +69,12 @@ type Reading struct {
 
 // StartReplica starts a replica of the auth service on the stack's hub, closed when t ends, and
 // returns it once its subscription reaches the hub.
-func (s *Stack) StartReplica(t testing.TB, cfg ReplicaConfig) *Replica {
+func (s *Stack[B, I]) StartReplica(t testing.TB, cfg ReplicaConfig) *Replica {
 	t.Helper()
 	r := &Replica{Registry: metrics.New()}
 	deps := natscallout.Deps{ServiceToken: s.tokens.verify, Metrics: natscallout.NewMetrics(r.Registry), Now: cfg.Now, StreamsOperatorMade: true}
 	if !cfg.NoHoldRead {
-		poolConfig := s.Broker.Pool.Config()
+		poolConfig := s.pool.Config()
 		r.Postgres = testnats.StartProxy(t, "tcp://"+net.JoinHostPort(poolConfig.ConnConfig.Host, strconv.Itoa(int(poolConfig.ConnConfig.Port))))
 		relay, err := url.Parse(r.Postgres.URL())
 		if err != nil {
@@ -99,7 +99,7 @@ func (s *Stack) StartReplica(t testing.TB, cfg ReplicaConfig) *Replica {
 		}
 		keys := cfg.HoldKeys
 		if keys == nil {
-			keys = []ed25519.PublicKey{s.Broker.VerifyKey}
+			keys = []ed25519.PublicKey{s.verifyKey}
 		}
 		// A replica of the auth service alone, beside no routes of its own, keeps a floor of its own
 		// (nil), as natscallout's own replica tests do.

@@ -30,9 +30,6 @@ go_test(
         "process_linux_test.go",
     ],
     embed = [":holdnative"],
-    # envoy-infra-go's writer hold steps compile this package's tests with the host go (go_srcs of
-    # //packages/envoy:writer_hold_proof_go_srcs).
-    visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = select({
         "@rules_go//go/platform:android": [
             "//packages/envoy/infra/seed",

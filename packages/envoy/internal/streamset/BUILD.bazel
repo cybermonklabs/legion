@@ -18,9 +18,6 @@ go_library(
 go_test(
     name = "streamset_test",
     srcs = ["streamset_test.go"],
-    # envoy-infra-go's operator-made streams proof runs this package's tests with the host go
-    # (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
-    visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         ":streamset",
         "//packages/envoy/internal/bus",

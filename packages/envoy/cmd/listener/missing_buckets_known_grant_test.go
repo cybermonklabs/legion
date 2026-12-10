@@ -407,7 +407,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 		t.Fatal("the granted bucket did not open and clear the backoff")
 	}
 
-	known.StopWatch()
+	known.EndWatch(t.Context())
 	if err := cluster.ReloadMember(t, 0, config(before)); err != nil {
 		t.Fatalf("revoke the known-session bucket: %v", err)
 	}

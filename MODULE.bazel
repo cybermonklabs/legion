@@ -66,3 +66,20 @@ bun_install(
     bun = "@bun//:bun",
     package_json = "//:package.json",
 )
+
+# The two deployed nats-server releases, held as runtime exclusion test data.
+nats_server_release = use_repo_rule("//bazel/nats:repositories.bzl", "nats_server_release")
+
+nats_server_release(
+    name = "nats_server_2_15_3",
+    sha256_amd64 = "32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797",
+    sha256_arm64 = "4a2088b3ec7103bf79d6484f55e80ab5d10204811d9ae6f7a33e8544d98dd45d",
+    version = "2.15.3",
+)
+
+nats_server_release(
+    name = "nats_server_2_15_1",
+    sha256_amd64 = "bf5edc7b1ce98e885c368cb43a886eb148dc5d0551d99f3cf6141fb5e1954c70",
+    sha256_arm64 = "e2fbab4cad7d3c76e3052eb959570393c9d73ba756b70bf8e9eea61e9ae6d49c",
+    version = "2.15.1",
+)

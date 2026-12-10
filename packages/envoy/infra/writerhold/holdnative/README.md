@@ -124,4 +124,12 @@ The launch, explicit-environment, retained-log and exact-child-stop conventions 
 
 The package tests cover concurrent first-key publication, exact-child socket ownership, observed nonzero/forced exits, retained restart identities and pinned directory replacement.
 They are not the external writer-exclusion proof.
-The full writerhold/buckets race runs remain CI-only, and the thirteen-case/five-control runtime proof must use the real broker, issuer, NATS and candidate commands in the separate harness.
+The full writerhold/buckets race runs remain CI-only.
+`//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test` runs `TestRuntimeExclusion`: thirteen subtests on each of upstream nats-server 2.15.3 (clustered hub, `testnats.HubImage`) and 2.15.1 (VM hub, `testnats.VMHubImage`), whose deployment pins it reads from `.github/ci-images.yaml`.
+Bazel downloads and extracts the SHA-256-pinned release tarballs at dependency resolution.
+The test downloads nothing: it resolves the two `nats-server` releases, candidate `cipherd` and `dev-oidc-issuer` from declared Bazel runfiles, verifies the release binaries against `holddriver/testdata/nats-server-releases.json`, and checks each server's version.
+It logs the candidate revision, driver and server digests, actual deployment image entries, membership and each JSON case report.
+Missing binaries, checksums or Postgres fail the test; no case may skip or reuse a result.
+Set `BROKER_TEST_DATABASE_URL` (or `LEGION_TEST_PG_DSN` / `DATABASE_URL` for this target).
+The five error-path tests in `writerhold/error_paths_test.go` exercise production refusals
+through controllable dependencies. The in-process forced-order tests remain separate.

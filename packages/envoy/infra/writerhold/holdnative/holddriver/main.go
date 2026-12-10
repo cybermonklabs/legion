@@ -40,15 +40,9 @@ type driverConfig struct {
 	brokerBin   string
 	issuerBin   string
 	workDir     string
-	fault       string
 	jsonOut     string
 	pgDSN       string
 	timeout     time.Duration
-
-	// hookedQueuedWork runs the hooked queued-work forced arrangement (hooked_queued_work.go) on
-	// hookedNatsBin instead of a case of the thirteen-case set.
-	hookedQueuedWork bool
-	hookedNatsBin    string
 }
 
 type serverSummary struct {
@@ -77,8 +71,6 @@ type caseReport struct {
 	Assertion      string           `json:"assertion,omitempty"`
 	Step           string           `json:"step,omitempty"`
 	Detail         string           `json:"detail,omitempty"`
-	Fault          string           `json:"fault,omitempty"`
-	FaultEngaged   bool             `json:"fault_engaged"`
 	DriverPath     string           `json:"driver_path"`
 	DriverSHA256   string           `json:"driver_sha256"`
 	DriverRevision string           `json:"driver_revision"`
@@ -87,7 +79,6 @@ type caseReport struct {
 	AuthReplicas   []replicaSummary `json:"auth_replicas,omitempty"`
 	HoldStatus     string           `json:"hold_status,omitempty"`
 	Evidence       map[string]any   `json:"evidence,omitempty"`
-	Hooked         *hookedEvidence  `json:"hooked,omitempty"`
 }
 
 func main() {
@@ -104,7 +95,6 @@ func runMain(args []string) int {
 		Case:           cfg.caseName,
 		Version:        cfg.natsVersion,
 		Status:         statusUnknown,
-		Fault:          cfg.fault,
 		DriverPath:     driverPath,
 		DriverSHA256:   driverDigest,
 		DriverRevision: driverRev,
@@ -113,14 +103,11 @@ func runMain(args []string) int {
 
 	if cfg.pgDSN == "" {
 		report.Step = "postgres"
-		report.Detail = "neither LEGION_TEST_PG_DSN nor DATABASE_URL is set"
+		report.Detail = "neither BROKER_TEST_DATABASE_URL, LEGION_TEST_PG_DSN nor DATABASE_URL is set"
 		return emitReport(cfg, report)
 	}
 
 	runner, ok := caseTable()[cfg.caseName]
-	if cfg.hookedQueuedWork {
-		runner, ok = caseHookedQueuedWork, true
-	}
 	if !ok {
 		fmt.Fprintf(os.Stderr, "holddriver: unknown case %q\n", cfg.caseName)
 		return exitUsage
@@ -143,32 +130,13 @@ func parseFlags(args []string) (driverConfig, int) {
 	fs.StringVar(&cfg.brokerBin, "broker-bin", "", "absolute path to prebuilt broker (cipherd) binary")
 	fs.StringVar(&cfg.issuerBin, "issuer-bin", "", "absolute path to prebuilt dev-oidc-issuer binary")
 	fs.StringVar(&cfg.workDir, "work-dir", "", "existing absolute directory for this case's run")
-	fs.StringVar(&cfg.fault, "fault", "", "optional fault variant name")
 	fs.StringVar(&cfg.jsonOut, "json-out", "", "optional path to write JSON report")
 	fs.DurationVar(&cfg.timeout, "timeout", 4*time.Minute, "per-case execution timeout")
-	fs.BoolVar(&cfg.hookedQueuedWork, "hooked-queued-work", false, "run the hooked queued-work forced arrangement instead of a case")
-	fs.StringVar(&cfg.hookedNatsBin, "hooked-nats-bin", "", "absolute path to the prebuilt hooked nats-server binary (--hooked-queued-work)")
 	if err := fs.Parse(args); err != nil {
 		return cfg, exitUsage
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(os.Stderr, "holddriver: unexpected argument %q\n", fs.Arg(0))
-		return cfg, exitUsage
-	}
-	// The hooked arrangement runs on the hooked nats-server alone, under its own name.
-	if cfg.hookedQueuedWork {
-		if cfg.caseName != "" || cfg.natsBin != "" {
-			fmt.Fprintln(os.Stderr, "holddriver: --hooked-queued-work runs on --hooked-nats-bin and takes no --case or --nats-bin")
-			return cfg, exitUsage
-		}
-		if cfg.hookedNatsBin == "" || !filepath.IsAbs(cfg.hookedNatsBin) {
-			fmt.Fprintf(os.Stderr, "holddriver: --hooked-queued-work needs an absolute --hooked-nats-bin: %q\n", cfg.hookedNatsBin)
-			return cfg, exitUsage
-		}
-		cfg.caseName = hookedCaseName
-		cfg.natsBin = cfg.hookedNatsBin
-	} else if cfg.hookedNatsBin != "" {
-		fmt.Fprintln(os.Stderr, "holddriver: --hooked-nats-bin needs --hooked-queued-work")
 		return cfg, exitUsage
 	}
 	for _, req := range []struct{ flagName, val string }{
@@ -195,7 +163,10 @@ func parseFlags(args []string) (driverConfig, int) {
 			return cfg, exitUsage
 		}
 	}
-	cfg.pgDSN = strings.TrimSpace(os.Getenv("LEGION_TEST_PG_DSN"))
+	cfg.pgDSN = strings.TrimSpace(os.Getenv("BROKER_TEST_DATABASE_URL"))
+	if cfg.pgDSN == "" {
+		cfg.pgDSN = strings.TrimSpace(os.Getenv("LEGION_TEST_PG_DSN"))
+	}
 	if cfg.pgDSN == "" {
 		cfg.pgDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	}

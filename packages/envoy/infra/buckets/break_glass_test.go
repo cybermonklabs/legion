@@ -365,8 +365,8 @@ func TestBreakGlassRefusesAPlatformToken(t *testing.T) {
 	if code != 0 || stdout != "created "+bus.InterestBucket+" (1 copies)\n" {
 		t.Fatalf("control: create --break-glass with user info naming %s, no service's user = %d\n%s%s", operatorUser, code, stdout, stderr)
 	}
-	if !strings.Contains(stderr, "as URL user "+operatorUser) {
-		t.Fatalf("control: create --break-glass with user:pass logged %q, want \"as URL user %s\"", stderr, operatorUser)
+	if !strings.Contains(stderr, fmt.Sprintf("as URL user %q", operatorUser)) {
+		t.Fatalf("control: create --break-glass with user:pass logged %q, want %q", stderr, fmt.Sprintf("as URL user %q", operatorUser))
 	}
 	if strings.Contains(stdout+stderr, operatorSecret) {
 		t.Fatalf("control: create --break-glass with user:pass printed the password\n%s%s", stdout, stderr)
@@ -391,7 +391,7 @@ func TestBreakGlassRefusesAPlatformToken(t *testing.T) {
 
 	t.Run("URL auth token logs no token value", func(t *testing.T) {
 		urlToken := strings.Repeat("t", 24)
-		_, tokenURI := testnats.StartConfig(t, fmt.Sprintf("jetstream {}\nauthorization { token: %q }\n", urlToken), []string{"-js"}, true)
+		_, tokenURI := testnats.StartConfig(t, fmt.Sprintf("jetstream {}\nauthorization { token: %q }\n", urlToken), []string{"-js"}, false)
 		parsed, err := url.Parse(tokenURI)
 		if err != nil {
 			t.Fatal(err)
@@ -412,7 +412,7 @@ func TestBreakGlassRefusesAPlatformToken(t *testing.T) {
 	t.Run("URL userinfo with percent-encoded newline keeps the audit output one line", func(t *testing.T) {
 		newlineUser := "operator\nforged-line"
 		newlineSecret := strings.Repeat("n", 24)
-		_, nlURI := testnats.StartConfig(t, fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    { user: %q, password: %q }\n  ]\n}\n", newlineUser, newlineSecret), []string{"-js"}, true)
+		_, nlURI := testnats.StartConfig(t, fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    { user: %q, password: %q }\n  ]\n}\n", newlineUser, newlineSecret), []string{"-js"}, false)
 		parsed, err := url.Parse(nlURI)
 		if err != nil {
 			t.Fatal(err)

@@ -83,6 +83,7 @@ exports_files(
     visibility = [
         "//:__pkg__",
         "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/infra/writerhold:__pkg__",
     ],
 )
 

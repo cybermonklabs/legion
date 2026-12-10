@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,8 +18,36 @@ import (
 
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/natsgrant"
 )
+
+type testStack = holdtest.Stack[*holdrecordtest.Broker, *oidctest.Issuer]
+
+func startHoldStack(t testing.TB, opts holdtest.Options) *testStack {
+	t.Helper()
+	requireHoldDatabase(t)
+	broker, issuer := holdrecordtest.Start(t), oidctest.New(t)
+	probeKey := issuer.PublishKey(t, "holdtest-probe-key")
+	return holdtest.StartWith(t, holdtest.StackDeps[*holdrecordtest.Broker, *oidctest.Issuer]{
+		Broker: broker, Pool: broker.Pool, VerifyKey: broker.VerifyKey,
+		HoldView: broker.HoldView, Client: broker.Client,
+		OperatorAccount: holdrecordtest.OperatorAccount, OperatorToken: holdrecordtest.OperatorToken,
+		ProbeIssuer: issuer,
+		MintProbe: func(subject string, audience []string, expiry time.Time) string {
+			return issuer.Mint(t, probeKey, map[string]any{"iss": issuer.URL(), "sub": subject, "aud": audience,
+				"iat": time.Now().Add(-time.Minute).Unix(), "exp": expiry.Unix()})
+		},
+	}, opts)
+}
+
+func requireHoldDatabase(t testing.TB) {
+	t.Helper()
+	if strings.TrimSpace(os.Getenv("BROKER_TEST_DATABASE_URL")) == "" {
+		t.Fatalf("writerhold: BROKER_TEST_DATABASE_URL is unset or empty; the hold tests require Postgres")
+	}
+}
 
 // heldStack is a command row's surrounding: holdtest's whole stack (the broker's real hold routes
 // on a test Postgres, the callout cluster, the real auth service reading the row, the hub's
@@ -27,7 +56,7 @@ import (
 // hand both to a run.
 type heldStack struct {
 	t     *testing.T
-	s     *holdtest.Stack
+	s     *testStack
 	op    *Operator
 	disks *holdtest.Disks
 	keys  *memoryKeys
@@ -86,7 +115,7 @@ func newHeldStack(t *testing.T) *heldStack {
 
 func newHeldStackWith(t *testing.T, opts holdtest.Options) *heldStack {
 	t.Helper()
-	s := holdtest.StartWith(t, opts)
+	s := startHoldStack(t, opts)
 	disks := holdtest.NewDisks(len(s.Cluster.Servers))
 	op := &Operator{
 		Hub: Hub{Host: KubeHub{Client: s.Kube.Client, Namespace: holdtest.Namespace, StatefulSet: holdtest.StatefulSet,

@@ -251,6 +251,7 @@ func TestClusteredNatsHubTakesNatsReplicasBesideItsOwnListener(t *testing.T) {
 // false or unset renders nothing, the environment it always had, on the tailnet listener and on the
 // hub's own alike.
 func TestClusteredNatsHubRendersStreamsOperatorMadeOnItsListener(t *testing.T) {
+	t.Parallel()
 	const made = "ENVOY_STREAMS_OPERATOR_MADE=1"
 	for _, row := range []struct {
 		name string

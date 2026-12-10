@@ -1322,30 +1322,16 @@ go_srcs(
     ],
 )
 
-# What envoy-infra-go's writer hold steps build with the host go (//.github/ci/jobs:envoy-infra-go_steps):
-# the whole-package race run, the locked proof and the forced-order runs of writerhold and buckets,
-# the operator-made streams proof's named runs of natsgrant, internal/bus, internal/streamset,
-# internal/cipher/natscallout and infra/streams, and the runtime exclusion bundle's commands
-# (cipherd, dev-oidc-issuer and holddriver). The sources, compiling nothing; the go_test targets
-# are visible to this package alone, and the packages of internal/ inside this module alone, so the
-# list lives here.
+# The writerhold and streams tests the three forced-order steps run with the host go
+# (//.github/ci/jobs:envoy-infra-go_steps). The sources, compiling nothing.
 # keep
 go_srcs(
     name = "writer_hold_proof_go_srcs",
     testonly = True,
     visibility = ["//.github/ci/jobs:__pkg__"],
     deps = [
-        "//packages/envoy/cmd/cipherd",
-        "//packages/envoy/cmd/dev-oidc-issuer",
-        "//packages/envoy/infra/buckets:buckets_test",
         "//packages/envoy/infra/streams:streams_test",
         "//packages/envoy/infra/writerhold:writerhold_test",
-        "//packages/envoy/infra/writerhold/holdnative:holdnative_test",
-        "//packages/envoy/infra/writerhold/holdnative/holddriver",
-        "//packages/envoy/internal/bus:bus_test",
-        "//packages/envoy/internal/cipher/natscallout:natscallout_test",
-        "//packages/envoy/internal/streamset:streamset_test",
-        "//packages/envoy/natsgrant:natsgrant_test",
     ],
 )
 

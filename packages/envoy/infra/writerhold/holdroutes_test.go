@@ -118,6 +118,7 @@ func newHoldBodies(t *testing.T, sign func([]string) string, gen uint64, holdID,
 // gen. The row fails if the route stores a cutover row under any other row.
 func TestHoldCutoverRecordsOnlyUnderTheHold(t *testing.T) {
 	ctx := t.Context()
+	requireHoldDatabase(t)
 	b := holdrecordtest.Start(t)
 	c := b.Client(t)
 	err := c.Bootstrap(ctx)
@@ -170,6 +171,7 @@ func TestHoldCutoverRecordsOnlyUnderTheHold(t *testing.T) {
 // the operator entry's.
 func TestHoldOnlyTheOperatorMovesTheHold(t *testing.T) {
 	ctx := t.Context()
+	requireHoldDatabase(t)
 	b := holdrecordtest.Start(t)
 	err := b.Client(t).Bootstrap(ctx)
 	require.NoError(t, err)
@@ -184,7 +186,7 @@ func TestHoldOnlyTheOperatorMovesTheHold(t *testing.T) {
 	provider, err := kubernetes.New(kubernetes.Config{Issuer: issuer.URL(), Keys: keys})
 	require.NoError(t, err)
 	services, err := config.ParseNATSServices(strings.Join([]string{
-		"operator/-/*=" + holdtest.OperatorAccount, "listener/hub-a/*=" + listenerAccount, "dispatch/dispatch/*=" + dispatchAccount,
+		"operator/-/*=" + holdrecordtest.OperatorAccount, "listener/hub-a/*=" + listenerAccount, "dispatch/dispatch/*=" + dispatchAccount,
 	}, " "))
 	require.NoError(t, err)
 	var operatorEntry config.NATSService
@@ -210,7 +212,7 @@ func TestHoldOnlyTheOperatorMovesTheHold(t *testing.T) {
 		claims["iat"], claims["exp"] = now.Add(-5*time.Second).Unix(), now.Add(10*time.Minute).Unix()
 		return issuer.Mint(t, key, claims)
 	}
-	operatorToken := mint(issuer, signer, holdtest.OperatorAccount)
+	operatorToken := mint(issuer, signer, holdrecordtest.OperatorAccount)
 	// A session's credential is the broker's own access token for that session, issued by the
 	// broker and no platform issuer: here a token of an issuer the routes take no NATS token from.
 	brokerIssuer := oidctest.New(t)
@@ -611,7 +613,7 @@ func readHoldKey(t *testing.T, nc *nats.Conn, subject string) holdKeyRecord {
 // client; this row does not read ChosenSubjectPublish's measurement.
 func TestHoldNothingTrustedIsInNATS(t *testing.T) {
 	ctx := t.Context()
-	s := holdtest.Start(t)
+	s := startHoldStack(t, holdtest.Options{})
 	target := "$KV." + bus.SessionConsumersBucket + ".hold"
 
 	// The first hold: the operator, under held, makes what the attacks read, the notification

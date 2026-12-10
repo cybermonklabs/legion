@@ -2163,6 +2163,7 @@ func TestDispatchInClusterNatsRendersNoNumbersWhenUnset(t *testing.T) {
 // envoy-listener: true renders ENVOY_STREAMS_OPERATOR_MADE=1 on each, so each start beside the auth
 // service reads its streams and makes none, and unset or false renders nothing on either.
 func TestDispatchStreamsOperatorMadeReachesBothNatsClients(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		set  *bool
@@ -2517,6 +2518,7 @@ func setStreamsOperatorMade(a *gcp.DispatchArgs) { a.StreamsOperatorMade = pulum
 // With streamsOperatorMade the app's pod and the listener's pod each match their golden, and those
 // goldens differ from the committed ones by the one ENVOY_STREAMS_OPERATOR_MADE line alone.
 func TestDispatchPodsWithStreamsOperatorMadeMatchGolden(t *testing.T) {
+	t.Parallel()
 	m, err := runDispatch(t, dispatchArgsWith(setStreamsOperatorMade)(), true)
 	require.NoError(t, err)
 	requirePodGolden(t, m, "example-dispatch", dispatchStreamsOperatorMadeGolden)

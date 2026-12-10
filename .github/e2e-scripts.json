@@ -536,14 +536,6 @@
       "needs": "a Legion pod: its own model route for both agent runtimes (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL with pgvector (ENVOY_SESSION_STATES_PG_DSN); it starts its own NATS, listeners and Dispatch"
     },
     {
-      "script": "envoy-writer-hold-bundle.sh",
-      "needs": "go (each build pins GOTOOLCHAIN=go1.27.3), jq, patch and sha256sum, the Go module proxy (it downloads the stock nats-server module of each version it builds), and this repository's checkout with packages/envoy/internal/testnats/testdata/hooked and scripts/e2e/envoy-writer-hold: it builds every static linux/amd64 binary (CGO_ENABLED=0) scripts/e2e/envoy-writer-hold.sh runs into --out and writes manifest.json. It is the bundle builder CI or an external builds Job runs (the envoy-infra-go job uploads its output as envoy-writer-hold-bundle-<commit>), not a proof of its own, and it judges nothing"
-    },
-    {
-      "script": "envoy-writer-hold.sh",
-      "needs": "a linux/amd64 host with the bundle scripts/e2e/envoy-writer-hold-bundle.sh builds (ENVOY_WRITER_HOLD_BUNDLE_DIR; the envoy-infra-go job uploads one as envoy-writer-hold-bundle-<commit>), whose every binary's sha256 it checks against manifest.json before it runs anything, a PostgreSQL (LEGION_TEST_PG_DSN, or DATABASE_URL), jq and sha256sum, and its flags (--nats-server-version, --cases, and --fault for a deliberate control); it never compiles, and it starts the bundle's nats-servers, broker, OIDC issuer and hold driver as processes of its own"
-    },
-    {
       "script": "forward-count.sh",
       "needs": "A checkout after bun install, a deployed Dispatch, the reader's own credential, and bun, gh, jq and tq on PATH. The script reads Dispatch, GitHub and the transcript store without writing to them. Supply readings to produce summaries. Reader 2 reads only returns that reader 1 does not count against R23."
     },

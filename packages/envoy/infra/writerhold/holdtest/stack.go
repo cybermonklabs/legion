@@ -2,6 +2,7 @@ package holdtest
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -19,18 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/holdrecord"
-	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The accounts the stack's auth service lists, as BROKER_NATS_SERVICES writes each one: the
-// operator (holdrecordtest's, so one token serves the broker's routes and the hub), the hold's
-// probe, and the listeners a test connects as writers.
+// The probe and listener accounts the stack's auth service lists, as BROKER_NATS_SERVICES
+// writes each one. The caller supplies the operator account through StackDeps.
 const (
-	OperatorAccount = holdrecordtest.OperatorAccount
-	ProbeAccount    = "system:serviceaccount:envoy-operator:envoy-hold-probe"
+	ProbeAccount = "system:serviceaccount:envoy-operator:envoy-hold-probe"
 	// ProbeAudience is the audience the stack's probe tokens are minted for, as a projected token's
 	// is the broker's BROKER_NATS_K8S_AUDIENCE.
 	ProbeAudience = "envoy-nats"
@@ -45,19 +43,32 @@ const (
 // test connects a listener of each with ListenerCredential.
 var ListenerMachines = []string{"hub-a", "hub-b", "hub-c"}
 
+// StackDeps supplies the broker, probe issuer and operations the stack uses.
+type StackDeps[B any, I any] struct {
+	Broker          B
+	Pool            *pgxpool.Pool
+	VerifyKey       ed25519.PublicKey
+	HoldView        func(bool) *natscallout.HoldView
+	Client          func(testing.TB) *holdrecord.Client
+	OperatorAccount string
+	OperatorToken   string
+	ProbeIssuer     I
+	MintProbe       func(subject string, audience []string, expiry time.Time) string
+}
+
 // Stack is the writer hold's whole surrounding, real but for the platform tokens: a test Postgres
 // schema with the broker's migrations, the broker's own /v1/nats-hold routes on it
-// (holdrecordtest), a cluster of nats-servers whose every client is decided by the NATS auth
+// supplied by the caller, a cluster of nats-servers whose every client is decided by the NATS auth
 // service (testnats.StartClusterWithCallout), and that auth service itself (natscallout.Start),
 // reading the hold row from the schema at every decision, so it refuses every client but the
 // operator while the row holds held. Its hold row starts as the bootstrap leaves it: released at
 // gen 1, signed by Broker.SigningKey.
 //
-// Like holdrecordtest, Start skips the test when BROKER_TEST_DATABASE_URL is unset.
-type Stack struct {
+// The caller supplies the broker and probe issuer through StackDeps.
+type Stack[B any, I any] struct {
 	Cluster *testnats.Cluster
 	Keys    testnats.CalloutKeys
-	Broker  *holdrecordtest.Broker
+	Broker  B
 	// Records is the operator's client of Broker's routes, signing with Broker.SigningKey.
 	Records *holdrecord.Client
 	// Auth is the auth service, started with the stack and closed when the test ends.
@@ -68,12 +79,15 @@ type Stack struct {
 	// ProbeIssuer is the platform issuer that signs the stack's probe tokens: it serves a
 	// discovery document and a key set, as a cluster's OIDC issuer does, which the hold's probe
 	// check reads to verify a rewritten token.
-	ProbeIssuer *oidctest.Issuer
+	ProbeIssuer I
 
-	t          testing.TB
-	tokens     *tokenTable
-	probeKey   *oidctest.Key
-	probeToken string
+	t             testing.TB
+	tokens        *tokenTable
+	pool          *pgxpool.Pool
+	verifyKey     ed25519.PublicKey
+	operatorToken string
+	mintProbe     func(subject string, audience []string, expiry time.Time) string
+	probeToken    string
 	// services are the accounts every auth service of the stack lists (BROKER_NATS_SERVICES), and
 	// schema the test schema the broker's tables are in: each computed once, in StartWith.
 	services []config.NATSService
@@ -101,7 +115,7 @@ func (tt *tokenTable) verify(_ context.Context, raw string) (identity.Caller, er
 	return identity.Caller{Account: identity.Account{Kind: kubernetes.Kind, Address: account}, IssuedAt: issued, Expiry: issued.Add(tt.life)}, nil
 }
 
-// The raw tokens of the stack's measurement job and listeners. The operator's is holdrecordtest's,
+// The raw tokens of the stack's measurement job and listeners. The operator's is the broker's,
 // and the probe's is signed by the stack's ProbeIssuer (MintProbeToken), as a projected token is,
 // since `hold set` records the identity it names and each later dial verifies a rewritten one
 // against that issuer's keys. The stack's auth service admits every token by its raw string alone.
@@ -112,21 +126,20 @@ const MeasureToken = "holdtest-measure-token"
 
 // ProbeToken is the stack's probe's platform token, which the stack's auth service admits as the
 // probe account.
-func (s *Stack) ProbeToken() string { return s.probeToken }
+func (s *Stack[B, I]) ProbeToken() string { return s.probeToken }
 
 // MintProbeToken is a token the stack's ProbeIssuer signs with the key the probe's token is signed
 // with, for subject and audience, issued a minute ago and lapsing at expiry: the probe's token
 // rewritten, as the kubelet rewrites a projected token before it lapses, or one of another
 // identity. The stack's auth service admits it only once AdmitToken names it.
-func (s *Stack) MintProbeToken(subject string, audience []string, expiry time.Time) string {
+func (s *Stack[B, I]) MintProbeToken(subject string, audience []string, expiry time.Time) string {
 	s.t.Helper()
-	return s.ProbeIssuer.Mint(s.t, s.probeKey, map[string]any{"iss": s.ProbeIssuer.URL(), "sub": subject, "aud": audience,
-		"iat": time.Now().Add(-time.Minute).Unix(), "exp": expiry.Unix()})
+	return s.mintProbe(subject, audience, expiry)
 }
 
 // AdmitToken has the stack's auth service admit raw as account's platform token, as a real one
 // admits a rewritten projected token of an account it lists.
-func (s *Stack) AdmitToken(raw, account string) {
+func (s *Stack[B, I]) AdmitToken(raw, account string) {
 	s.tokens.mu.Lock()
 	defer s.tokens.mu.Unlock()
 	s.tokens.accounts[raw] = account
@@ -167,29 +180,28 @@ type Options struct {
 }
 
 // Start runs the stack, stopped when t ends.
-func Start(t testing.TB) *Stack {
+func Start[B any, I any](t testing.TB, deps StackDeps[B, I]) *Stack[B, I] {
 	t.Helper()
-	return StartWith(t, Options{})
+	return StartWith(t, deps, Options{})
 }
 
 // StartWith runs the stack with opts, stopped when t ends.
-func StartWith(t testing.TB, opts Options) *Stack {
+func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *Stack[B, I] {
 	t.Helper()
-	broker := holdrecordtest.Start(t)
+	if deps.OperatorAccount == "" {
+		t.Fatalf("holdtest: StackDeps.OperatorAccount is empty")
+	}
 	var schema string
-	if err := broker.Pool.QueryRow(context.Background(), `select current_schema()`).Scan(&schema); err != nil {
+	if err := deps.Pool.QueryRow(context.Background(), `select current_schema()`).Scan(&schema); err != nil {
 		t.Fatalf("holdtest: read the test schema's name: %v", err)
 	}
-	issuer := oidctest.New(t)
-	probeKey := issuer.PublishKey(t, "holdtest-probe-key")
-	probe := issuer.Mint(t, probeKey, map[string]any{"iss": issuer.URL(), "sub": ProbeAccount, "aud": []string{ProbeAudience},
-		"iat": time.Now().Add(-time.Minute).Unix(), "exp": time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).Unix()})
+	probe := deps.MintProbe(ProbeAccount, []string{ProbeAudience}, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC))
 	tokens := &tokenTable{accounts: map[string]string{
-		holdrecordtest.OperatorToken: OperatorAccount,
-		probe:                        ProbeAccount,
-		MeasureToken:                 MeasureAccount,
+		deps.OperatorToken: deps.OperatorAccount,
+		probe:              ProbeAccount,
+		MeasureToken:       MeasureAccount,
 	}, life: 50 * time.Minute}
-	entries := []string{"operator/-/*=" + OperatorAccount, "probe/-/*=" + ProbeAccount, "measure/-/*=" + MeasureAccount}
+	entries := []string{"operator/-/*=" + deps.OperatorAccount, "probe/-/*=" + ProbeAccount, "measure/-/*=" + MeasureAccount}
 	for _, machine := range ListenerMachines {
 		account := listenerAccountPrefix + machine
 		tokens.accounts[listenerToken(machine)] = account
@@ -205,20 +217,21 @@ func StartWith(t testing.TB, opts Options) *Stack {
 	// at three copies: by default a member takes 75% of the machine's free disk, and nats-server
 	// places no stream on a member that lacks room for its byte limit.
 	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys)
-	s := &Stack{Cluster: cluster, Keys: keys, Broker: broker, ProbeIssuer: issuer, t: t, tokens: tokens, probeKey: probeKey, probeToken: probe,
+	s := &Stack[B, I]{Cluster: cluster, Keys: keys, Broker: deps.Broker, ProbeIssuer: deps.ProbeIssuer, t: t, tokens: tokens,
+		pool: deps.Pool, verifyKey: deps.VerifyKey, operatorToken: deps.OperatorToken, mintProbe: deps.MintProbe, probeToken: probe,
 		services: services, schema: schema}
 	// The auth service's hold view reads the broker's tables and shares the first broker process's
-	// floor of the row with its routes, as cmd/cipherd wires one process (holdrecordtest's
-	// HoldView); with the hold read off it reads nothing. Its broker is one a hold runs beside, whose
+	// floor of the row with its routes, as cmd/cipherd wires one process (deps.HoldView);
+	// with the hold read off it reads nothing. Its broker is one a hold runs beside, whose
 	// BROKER_NATS_STREAMS_OPERATOR_MADE is on unless opts turn it off: on, it answers every client
 	// but the operator without a stream create, update, delete or restore.
 	var hold *natscallout.HoldView
 	if !opts.NoHoldRead {
-		hold = broker.HoldView(false)
+		hold = deps.HoldView(false)
 	}
 	s.Auth = s.startAuth(t, "the auth service", natscallout.Deps{ServiceToken: tokens.verify, Hold: hold, StreamsOperatorMade: !opts.StreamsNotOperatorMade})
 
-	s.Records = broker.Client(t)
+	s.Records = deps.Client(t)
 	if err := s.Records.Bootstrap(context.Background()); err != nil {
 		t.Fatalf("holdtest: bootstrap the hold row: %v", err)
 	}
@@ -230,7 +243,7 @@ func StartWith(t testing.TB, opts Options) *Stack {
 // startAuth starts an auth service on the stack's hub with deps: the stack's keys as seed files and
 // its services, closed when t ends, and returns it once its subscription reaches the hub. what
 // names it in a failure.
-func (s *Stack) startAuth(t testing.TB, what string, deps natscallout.Deps) *natscallout.Service {
+func (s *Stack[B, I]) startAuth(t testing.TB, what string, deps natscallout.Deps) *natscallout.Service {
 	t.Helper()
 	dir := t.TempDir()
 	write := func(name, seed string) string {
@@ -262,7 +275,7 @@ func (s *Stack) startAuth(t testing.TB, what string, deps natscallout.Deps) *nat
 // SetTokenLife sets how long every platform token the stack verifies from now on lives from its
 // issue: a test of an expiry shortens it. The auth service answers a service's user with its
 // token's expiry, and the operator's with at most 10 minutes past its decision.
-func (s *Stack) SetTokenLife(life time.Duration) {
+func (s *Stack[B, I]) SetTokenLife(life time.Duration) {
 	s.tokens.mu.Lock()
 	defer s.tokens.mu.Unlock()
 	s.tokens.life = life
@@ -270,21 +283,21 @@ func (s *Stack) SetTokenLife(life time.Duration) {
 
 // OperatorCredential is the operator's CONNECT, user "service" with the operator's platform
 // token, as natscred.Service sends it, and the operator's inbox prefix.
-func (s *Stack) OperatorCredential() []nats.Option {
-	return []nats.Option{nats.UserInfo("service", holdrecordtest.OperatorToken), nats.CustomInboxPrefix(natsgrant.OperatorInbox)}
+func (s *Stack[B, I]) OperatorCredential() []nats.Option {
+	return []nats.Option{nats.UserInfo("service", s.operatorToken), nats.CustomInboxPrefix(natsgrant.OperatorInbox)}
 }
 
 // ProbeCredential is the hold probe's CONNECT.
-func (s *Stack) ProbeCredential() nats.Option { return nats.UserInfo("service", s.probeToken) }
+func (s *Stack[B, I]) ProbeCredential() nats.Option { return nats.UserInfo("service", s.probeToken) }
 
 // ListenerCredential is the CONNECT of the listener entry of machine, one of ListenerMachines.
-func (s *Stack) ListenerCredential(machine string) nats.Option {
+func (s *Stack[B, I]) ListenerCredential(machine string) nats.Option {
 	return nats.UserInfo("service", listenerToken(machine))
 }
 
 // Connect connects to url with opts, its connect bounded, closed when the test ends, and answers
 // the server's refusal as the error.
-func (s *Stack) Connect(url string, opts ...nats.Option) (*nats.Conn, error) {
+func (s *Stack[B, I]) Connect(url string, opts ...nats.Option) (*nats.Conn, error) {
 	s.t.Helper()
 	nc, err := nats.Connect(url, append([]nats.Option{nats.Timeout(10 * time.Second)}, opts...)...)
 	if err == nil {

@@ -15,6 +15,7 @@ import (
 // (requireNoGrantSourcesTheNotificationStream), while the measurement job's grant before it
 // configured no stream reads the private message.
 func TestNoNonOperatorGrantCanSourceTheNotificationStream(t *testing.T) {
+	t.Parallel()
 	requireNoGrantSourcesTheNotificationStream(t, func(keys testnats.CalloutKeys, static ...testnats.StaticUser) string {
 		return testnats.StartImageWithCallout(t, keys, static...)
 	})

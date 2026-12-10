@@ -269,6 +269,7 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 // (server.SubjectsCollide). A create or an update carries a configuration of the caller's
 // choosing, and a source or a republish in it reads every stream of the account.
 func TestNoAnswerCreatesOrChangesAStream(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	tokens := map[string]platformToken{
@@ -310,6 +311,7 @@ func TestNoAnswerCreatesOrChangesAStream(t *testing.T) {
 // daemon's grant less stream calls where it does; neither the narrowing nor anything before it
 // refuses an entry scopeGrant admits.
 func TestAServiceAnswerIsItsScopedGrantLessStreamCalls(t *testing.T) {
+	t.Parallel()
 	const heldDaemon = "system:serviceaccount:legion:held-daemon"
 	now := time.Now()
 	services := append(slices.Clone(exampleServices), config.NATSService{Kind: config.NATSDaemon, Account: inCluster(heldDaemon)})
@@ -356,6 +358,7 @@ func TestAServiceAnswerIsItsScopedGrantLessStreamCalls(t *testing.T) {
 // It fails when the narrowing runs with the setting off, when it does not run with the setting on,
 // and when the setting reaches the operator's answer.
 func TestATokenClientKeepsItsStreamCallsUntilTheSettingIsOn(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	tokens := map[string]platformToken{
 		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
@@ -431,6 +434,7 @@ func listedEntry(t *testing.T, services []config.NATSService, token platformToke
 // answered without any stream call (TestNoAnswerCreatesOrChangesAStream). Outside a hold the
 // operator's grant holds no stream create or update at all.
 func TestOnlyTheOperatorsAnswerKeepsItsStreamCalls(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	signer := newHoldSigner(t)
 	stub := &holdStub{}
