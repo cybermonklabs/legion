@@ -1300,7 +1300,7 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 // workloadCloseConcurrency bounds parallel deregistrations at step teardown.
 const (
 	workloadSessionConcurrency = 4
-	workloadCloseConcurrency   = 4
+	workloadCloseConcurrency   = 12
 )
 
 // workloadSessions is a step's sessions. mu guards specs, roles, registrations and initialStarts,
@@ -2423,7 +2423,7 @@ func (s *workloadSessions) Close() error {
 	// Bound their combined time so a broken listener cannot spend the reserve
 	// before the recorder gets to stop children and publish the end record; a pool
 	// deregisters a full profile's sessions well within the bound.
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	s.mu.Lock()
 	ids := make([]string, 0, len(s.specs))
