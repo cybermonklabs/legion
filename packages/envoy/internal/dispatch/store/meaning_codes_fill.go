@@ -485,7 +485,7 @@ func countMeaningCodesUncoded(ctx context.Context, tx pgx.Tx, set MeaningCodeSet
 		var left int64
 		if err := tx.QueryRow(ctx, `
 			select count(*) from `+source.table+` e
-			 where `+source.inSet+`e.kind = $1 and `+source.vectorKept+`
+			 where `+source.inSet+`e.kind = $1 and `+source.vectorKept+` and `+source.model+` is not null
 			   and (not exists (select 1 from `+set.CodeTable(kind)+` c where c.id = e.id)
 			        or not exists (select 1 from `+set.HalfvecTable()+` h where h.kind = e.kind and h.id = e.id))
 			   and exists (select 1 from public.meaning_code_owner(e.kind, e.id))`,

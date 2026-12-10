@@ -483,18 +483,34 @@ begin
 end;
 $body$;
 
--- meaning_owner_removed deletes a removed document's windows from each set's source. Its first
--- statement reads embeddings_window_owner, as refs' windowsStatement does: the kind list matches
--- the index's predicate. The delete of embedding_set_rows runs only where a set of that store is
--- registered, and so only once that table exists.
+-- meaning_owner_removed deletes a removed document's windows from each set's source. It locks
+-- them in key order first, the order the queue claims and commits one document's windows in (its
+-- claim orders by next_attempt_at, kind and id, and one document's windows are enqueued together),
+-- so a removal and a store of that document's vectors wait on each other in one order, never in
+-- a cycle; the delete alone would take them in the order the index holds them. Both statements
+-- read embeddings_window_owner, as refs' windowsStatement does: the kind list matches the index's
+-- predicate. The delete of embedding_set_rows runs only where a set of that store is registered,
+-- and so only once that table exists.
 create function public.meaning_owner_removed() returns trigger
 language plpgsql as $body$
 begin
+  perform 1 from public.embeddings
+   where kind = 'document_block'
+     and kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
+     and split_part(id, '#', 1) = old.id::text
+   order by id
+     for update;
   delete from public.embeddings
    where kind = 'document_block'
      and kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
      and split_part(id, '#', 1) = old.id::text;
   if exists (select 1 from public.meaning_codes_sets s where s.store = 'embedding_set_rows') then
+    perform 1 from public.embedding_set_rows
+     where kind = 'document_block'
+       and kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
+       and split_part(id, '#', 1) = old.id::text
+     order by id, set_id
+       for update;
     delete from public.embedding_set_rows
      where kind = 'document_block'
        and kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
