@@ -618,7 +618,8 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 // the lock of each root's list of terms it judges against inside the transaction, so it only
 // tries it (withSpecTermsTry): where another transaction holds it, the transaction rolls back,
 // the answer waits for the lock with no transaction open (waitForSpecTerms), and it is made again,
-// for as long as ctx lasts.
+// for as long as ctx lasts. The transaction holds the ask's owner, and for a block ask on a
+// project's document that project's copy lock, before it begins (beginAskClosing).
 func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
 	var ask model.Ask
 	err := s.withPreparedWrite(ctx, nil, func(ctx context.Context) error {
@@ -630,7 +631,7 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 }
 
 func (s *server) closeAskPrepared(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
-	tx, err := s.beginAskHolding(ctx, id)
+	tx, err := s.beginAskClosing(ctx, id)
 	if err != nil {
 		return model.Ask{}, err
 	}

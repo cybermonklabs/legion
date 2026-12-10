@@ -955,8 +955,19 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 // under its owner's lock (lockArtifactOwner), held before the transaction begins
 // (artifactOwnerHold). A removed document or one whose latest version has moved past
 // document.Version (rule 1 of the record rule) rolls back with nothing written and reports
-// skipped; otherwise refs.RecordExcerpts applies the record rule and commits.
+// skipped; otherwise refs.RecordExcerpts applies the record rule and commits. A transaction whose
+// owner call meets an owner's row a writer of an earlier build holds (store.HoldRowsBusy) rolls
+// back, and the record waits for the row holding nothing and is made again from the owner's read
+// (store.RetryHeld), for as long as ctx lasts.
 func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt) (skipped bool, err error) {
+	return store.RetryHeld(ctx, s.store.Pool, func() (bool, error) {
+		return s.recordReconciledExcerptsOnce(ctx, document, excerpts)
+	})
+}
+
+// recordReconciledExcerptsOnce is one attempt of recordReconciledExcerpts, whose transaction it
+// rolls back before it returns unless it committed.
+func (s *Service) recordReconciledExcerptsOnce(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt) (skipped bool, err error) {
 	held, _, err := s.artifactOwnerHold(ctx, document.FromID)
 	if err != nil {
 		return false, err

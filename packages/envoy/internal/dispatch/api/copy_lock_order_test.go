@@ -64,10 +64,18 @@ var (
 // when the fix runs: restoreDecidedWordings runs docs.Service.RestoreDecidedWordings, which begins
 // one transaction and commits it or rolls it back before it returns; and repairIssueAsks runs
 // api.RepairIssueAsks, which repairs each issue in a transaction of its own (repairIssueAsksOf)
-// that its ledger commits or its deferred rollback ends.
+// that its ledger commits or its deferred rollback ends. A claim of a settlement's room
+// (settlement.claimRoom) begins each attempt's transaction in inTransaction and commits it or rolls
+// it back there, and catches its room up outside any, so it holds no transaction when it returns
+// and the fresh claim settleRoomWithin makes after a legacy owner row's outside wait is not ordered
+// after it. Each attempt of the restoration of decided wordings (restoreDecidedWordingsOnce) begins
+// its one transaction and commits it or rolls it back before it returns, so the attempt
+// RestoreDecidedWordings makes after a stale copy hold is not ordered after it.
 var ownTransactionFunctions = []string{
 	"docs.Service.settleOwedNow",
 	"docs.settlement.inTransaction",
+	"docs.settlement.claimRoom",
+	"docs.Service.restoreDecidedWordingsOnce",
 	"api.server.settleIssueBeforeClose",
 	"api.server.sweepClosedIssueAsks",
 	"api.server.writeIssue",

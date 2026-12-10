@@ -280,6 +280,8 @@ go_test(
         "graph_previous_release_unseen_test.go",
         "graph_previous_release_version_test.go",
         "growth_test.go",
+        "held_carry_gate_test.go",
+        "held_copy_queue_waits_test.go",
         "held_owner_protocol_test.go",
         "history_fold_test.go",
         "insert_into_test.go",

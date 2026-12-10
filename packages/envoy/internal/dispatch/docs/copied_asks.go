@@ -231,7 +231,60 @@ type copiedSource struct {
 	document string
 }
 
-const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
+// The copy lock is spelled four ways (ProjectCopiesKey): projectCopiesLock takes it in a
+// transaction, as every build takes it; projectCopiesHold waits for it at session level before a
+// transaction begins, naming itself so a reader of pg_stat_activity tells that wait from another
+// hold's; projectCopiesUnlock gives the session hold back; and projectCopiesTry takes it in a
+// settlement's transaction without waiting (withCopyTries).
+const (
+	projectCopiesLock   = `select pg_advisory_xact_lock($1, hashtext($2))`
+	projectCopiesHold   = `select pg_advisory_lock($1, hashtext($2)) as copy_lock_hold`
+	projectCopiesUnlock = `select pg_advisory_unlock($1, hashtext($2))`
+	projectCopiesTry    = `select pg_try_advisory_xact_lock($1, hashtext($2))`
+)
+
+// ProjectCopiesKey is project's copy lock (lockProjectCopies) as a hold takes it before its
+// transaction begins (store.HoldKeys), so that the transaction's own take of it is granted at once
+// and no transaction stays open while it waits. Each caller holds it in the place its transaction
+// takes it: a settlement after its document's owner and room (settlementHold), the answer, the
+// resolution or the decline of a block ask after the ask's owner (the api package's
+// beginAskClosing), and the boot's restoration of decided wordings before anything else
+// (RestoreDecidedWordings). A session-level hold and a transaction-level take of the same key
+// exclude each other, so a holder of this build and a writer of an earlier build, which waits for
+// the lock inside its transaction, still take it in turn.
+func ProjectCopiesKey(project string) store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "copy lock of project " + project,
+		Session: projectCopiesHold,
+		Xact:    projectCopiesLock,
+		Unlock:  projectCopiesUnlock,
+		Args:    []any{copiedAsksLockNamespace, project},
+	}
+}
+
+type copyTriesKey struct{}
+
+// withCopyTries marks ctx as a settlement's, whose takes of its project's copy lock
+// (lockProjectCopies) try it rather than wait for it: a lock another transaction holds ends the
+// take with copiesHeldError, the settlement's attempt ends with nothing written, and its next
+// attempt holds the lock before its transaction begins (settlementHold).
+func withCopyTries(ctx context.Context) context.Context {
+	return context.WithValue(ctx, copyTriesKey{}, true)
+}
+
+// triesCopies reports whether ctx is marked withCopyTries.
+func triesCopies(ctx context.Context) bool {
+	tries, _ := ctx.Value(copyTriesKey{}).(bool)
+	return tries
+}
+
+// copiesHeldError is a try of project's copy lock (withCopyTries) that found another transaction
+// holding it.
+type copiesHeldError struct{ project string }
+
+func (e *copiesHeldError) Error() string {
+	return "the copy lock of project " + e.project + " is held by another transaction"
+}
 
 // copiedAsksLockNamespace is the first key of every copy lock ("COPY"). The two-key form is taken
 // with a namespace of its own by each family of locks that uses it: the copy locks, the owner
@@ -288,15 +341,62 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // row. The copy-source read is the next statement, so under READ COMMITTED its snapshot holds
 // every ask a sibling's settlement committed while this one waited, and the ask createAskBlock
 // opens commits in this transaction, which holds the lock until then. A settlement whose blocks
-// all have asks of their own and that retracts none takes none.
+// all have asks of their own and that retracts none takes none, unless it writes a block-id stamp
+// into a document whose tree or rows hold an ask block: it then takes the lock before the stamp
+// (settlement.lockCopiesBeforeStamp).
+//
+// No transaction waits for it. Every caller holds it before its transaction begins
+// (ProjectCopiesKey), where the transaction's own take of it is granted at once, except a
+// settlement before it knows it needs the lock: a settlement's context is marked withCopyTries,
+// and its take tries the lock (projectCopiesTry), answering copiesHeldError where another
+// transaction holds it.
 func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) error {
 	if owner.IssueKey != nil || owner.Project == "" {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, projectCopiesLock, copiedAsksLockNamespace, owner.Project); err != nil {
+	key := ProjectCopiesKey(owner.Project)
+	if triesCopies(ctx) {
+		var taken bool
+		if err := tx.QueryRow(ctx, projectCopiesTry, key.Args...).Scan(&taken); err != nil {
+			return fmt.Errorf("try the project's copied asks lock: %w", err)
+		}
+		if !taken {
+			return &copiesHeldError{project: owner.Project}
+		}
+		return nil
+	}
+	if _, err := tx.Exec(ctx, key.Xact, key.Args...); err != nil {
 		return fmt.Errorf("lock the project's copied asks: %w", err)
 	}
 	return nil
+}
+
+// mayTakeProjectCopies reports whether a settlement of the document artifactID, which owner owns
+// and whose tree is tree, may take its project's copy lock as it reconciles its ask blocks
+// (reconcileAskBlocks): only a project's document does, to read the sources of the ask blocks no
+// row indexes (copiedAskSources), which tree then holds, or to mark the copies of asks its rows hold
+// (owedCopiesOf), which then name a block of it. It reads tree as the reconciliation's collector
+// does (collectAskBlocksForSettlement), and the rows as loadAskBlocks does, so it answers true
+// wherever the reconciliation can take the lock.
+func mayTakeProjectCopies(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, tree *pmdoc.Node) (bool, error) {
+	if owner.IssueKey != nil || owner.Project == "" {
+		return false, nil
+	}
+	holds := false
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		holds = pmdoc.TypeWaitsOnPerson(node.Type)
+		return !holds
+	})
+	if holds {
+		return true, nil
+	}
+	var named bool
+	if err := tx.QueryRow(ctx, `
+		select exists (select 1 from asks a where a.block_artifact_id = $1 and a.block_id is not null)
+	`, artifactID).Scan(&named); err != nil {
+		return false, fmt.Errorf("read whether the document's asks name its blocks: %w", err)
+	}
+	return named, nil
 }
 
 // ownerDocuments is the predicate on artifacts d that selects owner's documents, and the value it
@@ -388,7 +488,7 @@ type documentAsks struct {
 // block's own ask, and for the decided asks whose wording it restores; an answer or a resolution
 // for the ask it closes (SettleCopiesOf), whose copies then show it. The boot's restoration finds
 // the copies of every ask it restores the same way and marks them with the asks' own documents
-// (owedSettlementsOfRestored). The pending rows (markSettlementPending, one statement however many
+// (restoredSettlements). The pending rows (markSettlementPending, one statement however many
 // copies there are) keep the debt across a restart, for the resumption to arm.
 func owedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
 	copies, err := lockedCopiesOf(ctx, tx, documents...)
@@ -415,13 +515,7 @@ func owedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]
 // this marks holding its own owner lock and room lock, which the caller never takes, and deletes
 // its own row before it appends an event, so the two can wait on each other in only one direction.
 func lockedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
-	var projects []string
-	for _, document := range documents {
-		if document.owner.IssueKey == nil && slices.ContainsFunc(document.asks, func(ask model.Ask) bool { return ask.BlockID != nil }) {
-			projects = append(projects, document.owner.Project)
-		}
-	}
-	ordered, err := ProjectsInLockOrder(ctx, tx, projects)
+	ordered, err := ProjectsInLockOrder(ctx, tx, copyProjects(documents))
 	if err != nil {
 		return nil, err
 	}
@@ -440,6 +534,19 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) (
 	}
 	slices.Sort(copies)
 	return slices.Compact(copies), nil
+}
+
+// copyProjects is the project of each of documents whose copy lock lockedCopiesOf takes: a project
+// document holding the block of one of its asks, "" for a document of no project, which
+// lockProjectCopies skips.
+func copyProjects(documents []documentAsks) []string {
+	var projects []string
+	for _, document := range documents {
+		if document.owner.IssueKey == nil && slices.ContainsFunc(document.asks, func(ask model.Ask) bool { return ask.BlockID != nil }) {
+			projects = append(projects, document.owner.Project)
+		}
+	}
+	return projects
 }
 
 // ProjectsInLockOrder returns each of projects once, ordered by hashtext of the key and then by

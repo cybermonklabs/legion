@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // caughtUpAsk is the ask an event of the catch-up's read names, aliased e: a follower event names
@@ -281,11 +282,30 @@ type caughtUpEvent struct {
 // asks.Settle writes the event's own state, answer and resolution, under the event, by its actor at
 // its time; a follower event is stated as the row stands (asks.CatchUpFollower). It answers how
 // many events it applied.
+//
+// A transaction whose owner call meets the owner's row a writer of an earlier build holds
+// (store.HoldRowsBusy) rolls back, and the catch-up waits for the row holding nothing and is made
+// again from the owner's read (store.RetryHeld), for as long as ctx lasts.
 // kept for one release: catch-up
 func (s *DecisionStep) catchUpAsk(ctx context.Context, askID string, unstated []caughtUpEvent) (int, []caughtUpEvent, error) {
 	if askID == "" {
 		return 0, nil, nil
 	}
+	type caughtUp struct {
+		applied int
+		later   []caughtUpEvent
+	}
+	done, err := store.RetryHeld(ctx, s.database.Pool, func() (caughtUp, error) {
+		applied, later, err := s.catchUpAskOnce(ctx, askID, unstated)
+		return caughtUp{applied, later}, err
+	})
+	return done.applied, done.later, err
+}
+
+// catchUpAskOnce is one attempt of catchUpAsk, whose transaction it rolls back before it returns
+// unless it committed.
+// kept for one release: catch-up
+func (s *DecisionStep) catchUpAskOnce(ctx context.Context, askID string, unstated []caughtUpEvent) (int, []caughtUpEvent, error) {
 	var issue, document string
 	err := s.database.Pool.QueryRow(ctx, `
 		select coalesce(issue_key, ''), coalesce(artifact_id::text, '') from asks where id = $1::uuid

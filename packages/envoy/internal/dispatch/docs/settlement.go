@@ -56,6 +56,26 @@ type settlement struct {
 	cursor *roomCursor
 	ledger *Ledger
 	tx     pgx.Tx
+	// copies is the project whose copy lock each attempt of this settlement holds before its
+	// transaction begins (settlementHold), "" for none. needsCopies ends an attempt whose try of
+	// that lock found another transaction holding it, having written nothing (waitForCopies): the
+	// next attempt holds the lock first, so no transaction of the settlement waits for it.
+	copies      string
+	needsCopies bool
+	// needsCarry ends an attempt whose carry found the lock of the list of terms its approval is
+	// judged against held by another transaction (ErrFormGateBusy), having written nothing into
+	// the room (waitForCarry): claimRoom waits for that lock with no transaction open
+	// (waitForCarryHold), and the next attempt reads it again and holds it last before its
+	// transaction begins (settlementHold).
+	needsCarry bool
+	// attempt is the context of the current attempt's transaction (inTransaction), whose tracker
+	// an owner call of that transaction records a busy legacy owner row on (store.BusyOf); nil
+	// before the first attempt.
+	attempt context.Context
+	// rowsBusy ends the settlement whose attempt met an owner's row held by a writer of an
+	// earlier build (store.HoldRowsBusy), having written nothing: settleRoomWithin waits for the
+	// row once the attempt has let go of everything, and starts a fresh settlement.
+	rowsBusy *store.HoldRowsBusy
 	// needsCatchUp ends the read-only attempt before waiting on the room's shared catch-up
 	// mutex or applying any remote history. The next attempt rechecks owner and document state.
 	// readCursor is what the room's cursor held when that attempt found it behind
@@ -196,12 +216,28 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 // (documentRemoved).
 //
 // The settlement runs in stages, each of which answers settleOn where the settlement goes on and
-// the step and outcome it ends on otherwise: it takes the room's live instance (take), reads the
-// document under the document's locks (readLocked), stamps the block ids the document lacks
-// (applyStamp) and commits that stamp alone when the document moved under its read (commitStamp),
-// reconciles the ask blocks (planRepairs), writes the repairs into the room and stores what it
-// wrote (commitRepairs), and commits, with the document's version when the document reads
-// differently from the latest one (commitVersion).
+// the step and outcome it ends on otherwise: it takes the room's live instance (take), tries the
+// lock of the list of terms the carry of an approval is judged against before it reads or writes
+// anything of the room (tryCarry), reads the document under the document's locks (readLocked),
+// stamps the block ids the document lacks (applyStamp) and commits that stamp alone when the
+// document moved under its read (commitStamp), reconciles the ask blocks (planRepairs), writes the
+// repairs into the room and stores what it wrote (commitRepairs), and commits, with the document's
+// version when the document reads differently from the latest one (commitVersion).
+//
+// No attempt waits inside its transaction for the lock of the list of terms: the hold takes it
+// last before the transaction begins (settlementHold), the transaction tries it first (tryCarry),
+// and the carry's own take only tries it too (WithCarryTry). An attempt that finds it held, having
+// written nothing into the room, rolls back, waits for it holding nothing (waitForCarryHold) and is
+// made again (waitForCarry); nothing counts that retry.
+//
+// An attempt that meets an owner's row a writer of an earlier build holds (store.HoldRowsBusy) -
+// at its transaction's owner call, before it writes anything into the room - ends the whole
+// settlement it is part of (claimRoom): its transaction rolls back, its ledger is discarded and the
+// room's state no longer counts it (roomState.settling). Holding nothing, it then waits for the
+// row (store.HoldRowsBusy.Wait) for as long as parent lasts, and a fresh settlement of the
+// generation it stood at takes the room's state, the room and its hold again from the start. The
+// wait is no failure and no retry, and nothing counts it. A generation that moved meanwhile ends
+// the fresh settlement as it ends every settlement a move overtook.
 //
 // A settlement is made for no run of the command bar (store.WithRun): it saves what the room's
 // writers left in it, whoever they were, so it carries no run even when a request's context starts
@@ -211,16 +247,53 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 // that context (store.NewWriteBatch), which carries no run.
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) settleOutcome {
 	parent = store.WithRun(parent, "")
+	if s.beforeSettleStart != nil {
+		s.beforeSettleStart(room)
+	}
+	copies := ""
+	for {
+		settle := s.newSettlement(parent, room, generation)
+		settle.copies = copies
+		outcome := settle.claimRoom(parent, mayLoad)
+		if settle.rowsBusy == nil {
+			return outcome
+		}
+		// claimRoom has returned: the attempt's transaction rolled back, its ledger was discarded,
+		// it wrote nothing into the room, and the room's state no longer counts it.
+		if err := settle.rowsBusy.Wait(parent, s.store.Pool); err != nil {
+			return settle.stoppedShort(err)
+		}
+		generation, copies = settle.generation, settle.copies
+	}
+}
+
+// newSettlement is a settlement of room at generation, as settleRoomWithin runs it under parent.
+func (s *Service) newSettlement(parent context.Context, room string, generation uint64) *settlement {
 	settle := &settlement{service: s, room: room, generation: generation}
 	// stoppedShort is the outcome of a settlement that stopped short with err having written
 	// nothing into the room: a retry, unless parent has ended, the document has been removed or
 	// Shutdown refused the write. The generation it counts that retry's failure against is the one
 	// the settlement stands at now, which its take reads again once the room is warm. An err that
 	// is the append gate's refusal of an update the room took after its issue closed is no fault
-	// to retry: it ends the settlement (endOnRefusedUpdate).
+	// to retry: it ends the settlement (endOnRefusedUpdate). Nor is an owner's row an earlier
+	// build's writer holds (store.HoldRowsBusy), which an owner call of the attempt's own
+	// transaction recorded (store.BusyOf), while parent lasts: it ends the settlement for
+	// settleRoomWithin to wait for that row and settle afresh, counting nothing. Nor is a carry's
+	// lock of the list of terms another transaction holds (ErrFormGateBusy): the attempt, which
+	// wrote nothing into the room, ends for claimRoom to wait for that lock and make it again
+	// (waitForCarry).
 	settle.stoppedShort = func(err error) settleOutcome {
 		if errors.Is(err, ErrIssueClosed) {
 			return settle.endOnRefusedUpdate()
+		}
+		if parent.Err() == nil && settle.attempt != nil {
+			if busy, ok := store.BusyOf(settle.attempt, err); ok {
+				settle.rowsBusy = busy
+				return settleOutcome{}
+			}
+		}
+		if errors.Is(err, ErrFormGateBusy) && parent.Err() == nil {
+			return settle.waitForCarry(err)
 		}
 		next := settleRetry
 		switch {
@@ -233,9 +306,15 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		}
 		return settleOutcome{next: next, err: err, generation: settle.generation}
 	}
-	if s.beforeSettleStart != nil {
-		s.beforeSettleStart(room)
-	}
+	return settle
+}
+
+// claimRoom is one settlement of settleRoomWithin's: once no retirement holds the room's record, it
+// claims the record (roomState.settling) unless the service is stopping, the room has failed or its
+// generation has moved, takes the room (take), and runs attempts (inTransaction) until one ends the
+// settlement; it gives the claim back as it returns.
+func (settle *settlement) claimRoom(parent context.Context, mayLoad bool) settleOutcome {
+	s, room := settle.service, settle.room
 	state := s.lockState(room)
 	// A retirement that has reserved the record (roomState.retiring) is closing a room no one
 	// holds: the settlement takes the room once that close has returned - the same room where ygo
@@ -247,7 +326,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		}
 		state = s.lockState(room)
 	}
-	if s.stopping.Load() || state.failed != nil || state.roomGeneration != generation {
+	if s.stopping.Load() || state.failed != nil || state.roomGeneration != settle.generation {
 		s.unlockState(room, state)
 		return settleOutcome{}
 	}
@@ -263,8 +342,22 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		return outcome
 	}
 	for {
-		settle.needsCatchUp = false
+		settle.needsCatchUp, settle.needsCopies, settle.needsCarry = false, false, false
 		outcome := settle.inTransaction(parent)
+		if settle.needsCarry {
+			// inTransaction's deferred rollback has released every database lock and connection
+			// and discarded the ledger: the lock of the list of terms is waited for holding
+			// nothing, and the next attempt holds it again, read afresh, before it begins.
+			if err := s.waitForCarryHold(parent, room); err != nil {
+				return settle.stoppedShort(err)
+			}
+			continue
+		}
+		if settle.needsCopies {
+			// inTransaction's deferred rollback has released every database lock and connection;
+			// the next attempt holds the project's copy lock before it begins.
+			continue
+		}
 		if !settle.needsCatchUp {
 			return outcome
 		}
@@ -281,14 +374,19 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 	defer ledger.Discard()
 	defer func() { settle.tx, settle.ledger = nil, nil }()
 	settle.cursor = s.cursorOf(settle.doc)
-	ctx := withRoomCursor(store.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
-	// Where the test hooks are on, the hold's waits for the owner and the room carry the
-	// settlement's name too, each for as long as it waits (store.WithHoldApplicationName).
+	// A take of the project's copy lock in this transaction tries it rather than wait for it
+	// (withCopyTries): an attempt that finds it held ends, and the next holds it first. So does the
+	// carry's take of the lock of the list of terms (WithCarryTry): an attempt whose carry finds it
+	// held ends with ErrFormGateBusy, and claimRoom waits for it before the next (waitForCarry).
+	ctx := WithCarryTry(withCopyTries(withRoomCursor(store.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)))
+	settle.attempt = ctx
+	// Where the test hooks are on, the hold's waits for the owner, the room and the copy lock carry
+	// the settlement's name too, each for as long as it waits (store.WithHoldApplicationName).
 	holdCtx := ctx
 	if s.hooks != nil {
 		holdCtx = store.WithHoldApplicationName(ctx, SettlementApplicationName)
 	}
-	hold, err := s.settlementHold(ctx, room)
+	hold, err := s.settlementHold(ctx, room, settle.copies)
 	if err != nil {
 		return settle.stoppedShort(err)
 	}
@@ -330,6 +428,11 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 	if err := lockSettlementFence(ctx, tx, room); err != nil {
 		return settle.stoppedShort(err)
 	}
+	// Before anything is read or written into the room: the lock of the list of terms the carry
+	// of an approval is judged against, tried (tryCarry).
+	if step, outcome := settle.tryCarry(ctx); step != settleOn {
+		return outcome
+	}
 	// The owner is read under its lock in this transaction, so the repairs settlement injects
 	// below do not read it again: that read would be a second pooled connection taken while
 	// this transaction holds one, which is what deadlocks the pool.
@@ -340,8 +443,9 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 	switch step, outcome := settle.applyStamp(ctx); step {
 	case settleStampOnly:
 		// The document moved under the settlement's read, so the stamp in the room is all it
-		// commits. Committing it here rather than below is what keeps the copy lock
-		// reconcileAskBlocks takes out of the transaction that holds the stamp's pending row.
+		// commits. Committing it here rather than below keeps the reconciliation, and every pending
+		// row it marks, out of the transaction that holds the stamp's pending row; a copy lock this
+		// transaction holds it took before the stamp (lockCopiesBeforeStamp), ahead of that row.
 		_, stamped := settle.commitStamp(ctx)
 		return stamped
 	case settleDone:
@@ -358,20 +462,24 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 }
 
 // settlementHold is the locks a settlement of room takes first, held before its transaction
-// begins: the document owner's lock (artifactOwnerHold), and then the document's room
-// (lockSettlementCursor). A settlement during Shutdown waits for the room only inside, at most
-// 100 ms, and whether Shutdown has begun is read once the owner is held, where
-// lockSettlementCursor reads it: a Shutdown that begins while the hold waits for the owner ends the
-// hold there (store.ErrHoldEnds), and the transaction takes the room under that bound. A document
-// the read does not find takes no hold, and the transaction's own read of it stops the settlement
-// short. A read that fails answers its error, and the settlement stops short before its
-// transaction begins, with nothing written, for its retry (settlement.stoppedShort).
-func (s *Service) settlementHold(ctx context.Context, room string) ([]store.HoldStep, error) {
+// begins: the document owner's lock (artifactOwnerHold), then the document's room
+// (lockSettlementCursor), then, where an earlier attempt found it held elsewhere, the copy lock of
+// the document's project, copies (lockProjectCopies, waitForCopies), which the transaction takes
+// right after the room, and last the lock of the list of terms the carry of an approval of the
+// document is judged against (Service.carryHold, read on the pool), which the transaction tries
+// before it writes anything into the room (tryCarry). Whether Shutdown has begun is read once the
+// owner is held: a Shutdown that begins while the hold waits for the owner ends the hold there
+// (store.ErrHoldEnds). The transaction then tries the room, copy and form locks without waiting.
+// A document the read does not find takes no hold, and
+// the transaction's own read of it stops the settlement short. A read that fails answers its
+// error, and the settlement stops short before its transaction begins, with nothing written, for
+// its retry (settlement.stoppedShort).
+func (s *Service) settlementHold(ctx context.Context, room, copies string) ([]store.HoldStep, error) {
 	owner, ok, err := s.artifactOwnerHold(ctx, room)
 	if err != nil || !ok {
 		return nil, err
 	}
-	return []store.HoldStep{
+	steps := []store.HoldStep{
 		owner.Then(func(context.Context, store.Queryer) error {
 			if s.shuttingDown(room) {
 				return store.ErrHoldEnds
@@ -379,7 +487,15 @@ func (s *Service) settlementHold(ctx context.Context, room string) ([]store.Hold
 			return nil
 		}),
 		store.HoldKeys(store.RoomKey(room)),
-	}, nil
+	}
+	if copies != "" {
+		steps = append(steps, store.HoldKeys(ProjectCopiesKey(copies)))
+	}
+	carry, err := s.carryHold(ctx, room)
+	if err != nil {
+		return nil, err
+	}
+	return append(steps, carry...), nil
 }
 
 // artifactOwnerRead is the read of a document's issue that artifactOwnerHold makes on the pool.
@@ -589,6 +705,88 @@ func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 	return st.abandon(err)
 }
 
+// lockCopiesBeforeStamp takes the copy lock of a project document's project before the settlement
+// writes its block-id stamp into the room, wherever its reconciliation may take it later
+// (mayTakeProjectCopies). An attempt can end on a copy lock another transaction holds only while
+// it has written nothing into the room (waitForCopies); one that met it after a stamp could only
+// fail the room (abandon). A settlement that writes no stamp takes the lock where its
+// reconciliation does, if at all (reconcileAskBlocks).
+func (st *settlement) lockCopiesBeforeStamp(ctx context.Context) (settleStep, settleOutcome) {
+	may, err := mayTakeProjectCopies(ctx, st.tx, st.room, st.owner, st.read)
+	if err != nil {
+		return settleDone, st.stoppedShort(err)
+	}
+	if !may {
+		return settleOn, settleOutcome{}
+	}
+	err = lockProjectCopies(ctx, st.tx, st.owner)
+	if held := (*copiesHeldError)(nil); errors.As(err, &held) {
+		return settleDone, st.waitForCopies(held.project)
+	}
+	if err != nil {
+		return settleDone, st.stoppedShort(err)
+	}
+	return settleOn, settleOutcome{}
+}
+
+// waitForCopies ends an attempt whose try of project's copy lock (withCopyTries) found another
+// transaction holding it, having written nothing into the room: the attempt's deferred rollback
+// lets go of everything its transaction took, and the next attempt waits for the lock before its
+// transaction begins, after the owner and the room (settlementHold), as the transaction takes it.
+// During Shutdown, which waits behind no writer, the settlement instead leaves the document to
+// resume, as one whose room is held does (readLocked). An attempt whose hold already took the lock
+// holds it in its transaction, where no other transaction can take it, so finding it held again
+// stops the settlement short rather than try once more.
+func (st *settlement) waitForCopies(project string) settleOutcome {
+	if st.service.shuttingDown(st.room) {
+		st.service.log().Warn("dispatch: skip shutdown document settlement while its project's copy lock is held",
+			"room", st.room, "project", project)
+		return settleOutcome{}
+	}
+	if st.copies == project {
+		return st.stoppedShort(fmt.Errorf("the copy lock of project %s, held before the settlement's transaction began, is held by another transaction", project))
+	}
+	st.copies, st.needsCopies = project, true
+	return settleOutcome{}
+}
+
+// tryCarry takes, without waiting, the lock of the list of terms the carry of an approval of the
+// document is judged against (Service.tryCarryHold, FormGate.TryHold), resolved in this
+// transaction under the document's owner lock: right after the revision fence, before the
+// settlement reads or writes anything of the room. The commit's carry (commitVersion) judges the
+// version under that lock, where a lock found held after a write into the room could end the
+// settlement only by failing the room (abandon). The hold already holds the lock of the root it
+// read on the pool (settlementHold), so the try finds the lock held elsewhere only where the
+// document's root moved since that read, or where Shutdown ended the hold at the owner; such an
+// attempt ends with nothing written (waitForCarry).
+func (st *settlement) tryCarry(ctx context.Context) (settleStep, settleOutcome) {
+	err := st.service.tryCarryHold(ctx, st.tx, st.room)
+	if errors.Is(err, ErrFormGateBusy) {
+		return settleDone, st.waitForCarry(err)
+	}
+	if err != nil {
+		return settleDone, st.stoppedShort(err)
+	}
+	return settleOn, settleOutcome{}
+}
+
+// waitForCarry ends an attempt whose carry found the lock of the list of terms held by another
+// transaction (tryCarry, or the commit's carry under WithCarryTry), having written nothing into the
+// room: the attempt's deferred rollback lets go of everything its transaction took, claimRoom then
+// waits for the lock holding nothing (waitForCarryHold), and the next attempt reads the lock again
+// and holds it as its hold's last step (settlementHold). That retry is no failure and counts toward
+// nothing. During Shutdown, which waits behind no writer, the settlement instead leaves the
+// document to resume, as one whose copy lock is held does (waitForCopies).
+func (st *settlement) waitForCarry(err error) settleOutcome {
+	if st.service.shuttingDown(st.room) {
+		st.service.log().Warn("dispatch: skip shutdown document settlement while the form's lock is held",
+			"room", st.room, "error", err)
+		return settleOutcome{}
+	}
+	st.needsCarry = true
+	return settleOutcome{}
+}
+
 // applyStamp stamps the block ids the settlement's read lacks into the room; a settlement whose
 // read lacks none writes nothing here. It is also where the settlement meets a room gone or a
 // document moved under its read, under the one hold of the room's state that records the ask
@@ -599,6 +797,9 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 	s, room, state := st.service, st.room, st.state
 	st.reconciled = st.read
 	if pmdoc.BlockIDRepairCount(st.read) > 0 {
+		if step, outcome := st.lockCopiesBeforeStamp(ctx); step != settleOn {
+			return step, outcome
+		}
 		slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
 			var stampErr error
 			st.reconciled, _, st.renamed, stampErr = stampBlockIDs(doc, origin)
@@ -702,6 +903,9 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcome) {
 	s := st.service
 	reconciliation, err := s.reconcileAskBlocks(ctx, st.tx, st.room, st.owner, st.reconciled, st.credit, st.issueClosed)
+	if held := (*copiesHeldError)(nil); errors.As(err, &held) && len(st.slots) == 0 {
+		return settleDone, st.waitForCopies(held.project)
+	}
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}

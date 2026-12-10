@@ -942,7 +942,24 @@ func (d *preparedDocument) dropStored() {
 // What a preparation read, and its admission, go when the transaction it served ends
 // (Ledger.endPreparation), and whatever is left when attempt returns. A caller already holding a
 // transaction or pooled connection gets no preparation admission.
+//
+// A busy legacy owner row (store.HoldRowsBusy) is retried only after the whole attempt and its
+// preparation have ended. RetryHeld waits with no document resources held, then creates a fresh
+// preparation. These retries have no cap and do not change the caller's context or deadline.
+// A caller already holding a transaction or pooled connection gets the error back unchanged.
 func (s *Service) WithPrepared(ctx context.Context, artifactIDs []string, attempt func(context.Context) error) error {
+	if _, joined := txFromContext(ctx); joined || store.HoldsPooledConnection(ctx) {
+		return s.withPreparedOnce(ctx, artifactIDs, attempt)
+	}
+	_, err := store.RetryHeld(ctx, s.store.Pool, func() (struct{}, error) {
+		return struct{}{}, s.withPreparedOnce(ctx, artifactIDs, attempt)
+	})
+	return err
+}
+
+// withPreparedOnce keeps discovery across stale-input attempts, but releases the preparation
+// before returning any other error, including HoldRowsBusy, to WithPrepared.
+func (s *Service) withPreparedOnce(ctx context.Context, artifactIDs []string, attempt func(context.Context) error) error {
 	prepared, err := s.prepare(ctx, artifactIDs)
 	if err != nil {
 		return err

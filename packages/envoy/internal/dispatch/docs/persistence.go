@@ -281,8 +281,7 @@ func isUnowedAppend(ctx context.Context) bool {
 // of one id takes a second lock. Callers that need a check-then-write guarantee must hold it
 // before reading live state. Every durable writer that takes the room lock inside a transaction
 // takes it here; withRoomLock takes the session-level form on its own connection, and
-// lockSettlementCursor takes it for a settlement, waiting at most 100 ms under lock_timeout at
-// shutdown.
+// lockSettlementCursor takes it for a settlement, trying it without waiting at shutdown.
 // The rule between this lock and a document's owner has two halves, and both are load-bearing.
 //
 // Level. A writer serialises against the other writers of its document's owner on the owner's

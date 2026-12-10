@@ -294,7 +294,19 @@ func ignoreUnclaimed(err error) error {
 // A document deleted since the unlocked read has taken its notice with it (on delete cascade), and
 // one whose issue has closed takes no more edits: either way nothing is sent, and a closed issue's
 // notice is dropped.
+//
+// A transaction whose owner call meets the owner's row a writer of an earlier build holds
+// (store.HoldRowsBusy) rolls back, and the notice waits for the row holding nothing and is sent
+// again from the owner's read (store.RetryHeld), for as long as ctx lasts.
 func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, error) {
+	return store.RetryHeld(ctx, s.store.Pool, func() (bool, error) {
+		return s.sendEditNoticeOnce(ctx, artifactID)
+	})
+}
+
+// sendEditNoticeOnce is one attempt of sendEditNotice, whose transaction it rolls back before it
+// returns unless it committed.
+func (s *Service) sendEditNoticeOnce(ctx context.Context, artifactID string) (bool, error) {
 	held, _, err := s.artifactOwnerHold(ctx, artifactID)
 	if err != nil {
 		return false, err

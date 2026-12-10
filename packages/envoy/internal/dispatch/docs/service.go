@@ -20,7 +20,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
@@ -2588,61 +2587,20 @@ func transactionHead(ctx context.Context, tx pgx.Tx, artifactID string) (int64, 
 	return currentUpdateCursor(ctx, tx, artifactID)
 }
 
-// lockSettlementCursor takes the document's advisory lock in a settlement's transaction, which
-// already holds the document owner's lock (lockArtifactOwner). Outside Shutdown it waits for the
-// lock as every writer of the document does (lockDocumentRoom).
-//
-// Shutdown will not wait long behind a writer, so a settlement during it waits for the lock at
-// most 100 ms, in one statement: pg_advisory_xact_lock under lock_timeout, inside a savepoint. A
-// lock still held when that runs out fails the statement (lock_not_available, 55P03); rolling back
-// to the savepoint undoes the statement and the timeout alone, so the transaction stays usable,
-// and the settlement leaves the document to resume, as one that finds its lock held has always
-// done. Taken, the lock moves to the transaction as the savepoint is released, and the previous
-// lock_timeout, read before the wait, is set again first: a setting made with set_config's local
-// flag outlives a released savepoint (as SET LOCAL does, writeAdvice), and the rest of the
-// settlement runs under the timeout it had.
-//
-// The bound is what makes joining the lock's queue safe here. What can be ahead of the settlement
-// is whatever holds or waits for the document's lock - a live write's transaction, a room's batch
-// of browser appends holding the lock across its transaction, a catch-up confirming a replaced
-// history (historyReplacedUnderLock), another process's writer - and what can queue behind it is
-// a later taker of that lock and a writer of the owner it holds. A cycle through it - one
-// Postgres sees, which it would break only at deadlock_timeout, or one through a wait in a
-// process that Postgres cannot see, such as a holder waiting for a pooled connection - lasts no
-// longer than the bound, after which the settlement lets go of everything its transaction took.
-// 100 ms is enough for a batch of appends, a few round trips under the lock, to finish and let
-// the settlement through, and short against the drain budget the settlement runs under
-// (ShutdownDrainBudget).
+// lockSettlementCursor takes the document's advisory lock after its owner's lock. Outside
+// Shutdown it waits as every document writer does (lockDocumentRoom). During Shutdown it tries
+// once without waiting: a held lock leaves the document's pending settlement for resumption.
+// No savepoint or timeout setting is needed, and a refused try leaves the transaction usable.
 func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room string) error {
 	if !s.shuttingDown(room) {
 		return lockDocumentRoom(ctx, tx, room)
 	}
-	var previous string
-	wait := &pgx.Batch{}
-	wait.Queue(`savepoint shutdown_settlement_lock`)
-	wait.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&previous)
-	})
-	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
-	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
-	err := tx.SendBatch(ctx, wait).Close()
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
-		undo := &pgx.Batch{}
-		undo.Queue(`rollback to savepoint shutdown_settlement_lock`)
-		undo.Queue(`release savepoint shutdown_settlement_lock`)
-		if err := tx.SendBatch(ctx, undo).Close(); err != nil {
-			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
-		}
+	var taken bool
+	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext($1))`, room).Scan(&taken); err != nil {
+		return fmt.Errorf("try document cursor lock during shutdown: %w", err)
+	}
+	if !taken {
 		return errors.New("document cursor lock remained held during shutdown")
-	}
-	if err != nil {
-		return fmt.Errorf("lock document cursor during shutdown: %w", err)
-	}
-	restore := &pgx.Batch{}
-	restore.Queue(`select set_config('lock_timeout', $1, true)`, previous)
-	restore.Queue(`release savepoint shutdown_settlement_lock`)
-	if err := tx.SendBatch(ctx, restore).Close(); err != nil {
-		return fmt.Errorf("restore lock_timeout after the document cursor lock: %w", err)
 	}
 	return nil
 }

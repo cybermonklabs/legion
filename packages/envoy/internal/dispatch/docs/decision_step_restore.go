@@ -191,10 +191,26 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 // live writes of the issue's documents before it begins (beginRestore), so it waits for no writer
 // of the issue and no room inside it.
 //
+// Nor does it wait inside for the lock of the list of terms a carry of an approval it writes is
+// judged against: each attempt's carries only try that lock (WithCarryTry), and an attempt one of
+// them finds held ends with its transaction rolled back, its ledger discarded and its reservations
+// released; the restore then waits for that document's lock holding nothing (waitForBusyCarry) and
+// is made again from its first read, for as long as ctx lasts. The rebuilt rooms it reports are
+// read only after a commit, so a retry loses none of them.
+//
 // kept for one release: decisions-step
 func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
 	return store.RetryHeld(ctx, s.database.Pool, func() (DecisionIssue, error) {
-		return s.restoreIssueOnce(ctx, issue, work, convert, dryRun)
+		for {
+			result, err := s.restoreIssueOnce(WithCarryTry(ctx), issue, work, convert, dryRun)
+			if waited, waitErr := s.documents.waitForBusyCarry(ctx, err); waited {
+				if waitErr != nil {
+					return DecisionIssue{Issue: issue}, waitErr
+				}
+				continue
+			}
+			return result, err
+		}
 	})
 }
 

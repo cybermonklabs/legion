@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -264,6 +265,42 @@ func (s *server) beginCommentHolding(ctx context.Context, id string) (pgx.Tx, er
 
 func (s *server) beginAskHolding(ctx context.Context, id string) (pgx.Tx, error) {
 	return s.beginOwnerReadHolding(ctx, `select issue_key, artifact_id::text from asks where id = $1`, id)
+}
+
+// askClosingRead reads, for the ask closeAskPrepared closes, its owner and, for a block ask on a
+// project's document, that project: the copy lock the close takes when it settles the ask's copies
+// (docs.SettleCopiesOf), which no issue's document takes (docs.ProjectCopiesKey).
+const askClosingRead = `
+	select a.issue_key, a.artifact_id::text, coalesce(d.project_key, '')
+	from asks a
+	left join artifacts d on d.id = a.block_artifact_id and a.block_id is not null and d.issue_key is null
+	where a.id = $1`
+
+// beginAskClosing begins the transaction that answers, resolves or declines the ask id names
+// (closeAskPrepared), holding before it begins what that transaction takes first and in its order:
+// the ask's owner, as beginAskHolding holds it, and then, for a block ask on a project's document,
+// that project's copy lock, which the close takes next as it settles the ask's copies
+// (docs.SettleCopiesOf). The transaction's own takes of both are then granted at once, and no
+// transaction stays open while it waits for either. A block's document never moves to another
+// owner or project, so the read on the pool names the locks the transaction takes.
+func (s *server) beginAskClosing(ctx context.Context, id string) (pgx.Tx, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, err
+	}
+	var own owner
+	var project string
+	if parsed, err := uuid.Parse(id); err == nil {
+		err = pool.QueryRow(ctx, askClosingRead, parsed.String()).Scan(&own.IssueKey, &own.ArtifactID, &project)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	steps := []store.HoldStep{own.hold()}
+	if project != "" {
+		steps = append(steps, store.HoldKeys(docs.ProjectCopiesKey(project)))
+	}
+	return s.beginHolding(ctx, steps...)
 }
 
 func (s *server) beginMessageHolding(ctx context.Context, id string) (pgx.Tx, error) {

@@ -2,12 +2,13 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -20,11 +21,12 @@ import (
 )
 
 // Shutdown's drain waits for each room's appends to land before it settles the room, and a
-// shutdown's settlement waits a bounded time for its document's lock. Neither wait is the
+// shutdown's settlement tries its document's lock and waits for it not at all. Neither is the
 // settlement's own work, so what each costs is the question here: a wait that polls costs the
-// process a wake-up every millisecond for as long as the room's appends lag, and a lock wait that
-// polls costs the database a statement every millisecond. (A timer's settlement waits for no
-// append: it stores the room's unstored updates itself, Ledger.flushThrough.)
+// process a wake-up every millisecond for as long as the room's appends lag, and a lock wait costs
+// the database a request that holds the settlement's transaction open behind the lock's holder.
+// (A timer's settlement waits for no append: it stores the room's unstored updates itself,
+// Ledger.flushThrough.)
 
 // A room's append held while Shutdown drains the room: the drain waits for it
 // (waitForDurableAppends) and settles the document once it lands. Its wait wakes when the append
@@ -136,78 +138,176 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 }
 
 // A settlement during Shutdown does not wait behind a writer that holds its document's lock: it
-// gives up after about 100 ms and leaves the document to resume, as it always has. What the wait
-// costs is the question: one lock statement with a bounded wait, not a try-lock every millisecond.
-// The bound is Postgres's lock_timeout, read off the statements the settlement sends: the lock
-// statement goes out in a pipeline that first sets lock_timeout to 100 ms, so the database ends
-// the wait. The service runs on a held fake clock: Shutdown's drain budget runs on Deps.Clock,
-// which only the test moves and this test never moves, so the budget never ends the settlement.
-// A Shutdown that waits out its budget after the lock gives up returns only when the test's
-// context ends, at the shared wait's give-up, and the test then fails, through docstest.Shutdown's
-// give-up or through Shutdown's error. One faulty Shutdown still passes, since catching it needs a
-// verdict on elapsed wall-clock time, which this repository's tests do not hold: one that, after
-// the lock gives up, pauses on a clock other than Deps.Clock (a wall-clock sleep or timer) and
-// still returns before the give-up.
+// tries the lock once, finds it held and leaves the document to resume, as it always has. The
+// proof is PostgreSQL's (sampleDocumentLockWaits): another session holds the document's lock for
+// storetest.HeldWaitSpan, and pg_locks, read at most 100 ms apart from before that session takes
+// the lock until the pass after the release has committed, holds no request of the lock that
+// waits. Three passes run, each its own invocation. The held pass is Shutdown's settlement: it ran
+// a transaction (afterSettleTransaction) and wrote nothing, so the document still owes its
+// settlement and its latest version is the one before the shutdown. The later pass, once the
+// holder has let go, is a fresh service's resumption on the same database, as the next process's
+// boot is (resumeOwedSettlements): it writes the version the shutdown left and clears the debt. The
+// further pass settles the same document again with no new input: it writes no second version, and
+// the version's recorded time stays as the later pass wrote it. The service runs on a held fake
+// clock: Shutdown's drain budget runs on Deps.Clock, which only the test moves and this test never
+// moves, so the budget never ends the settlement, and a settlement that waited for the lock would
+// keep Shutdown from returning until the test's context ends, which fails the test through
+// docstest.Shutdown's give-up or through Shutdown's error.
 func TestShutdownsSettlementLockWaitIsOneStatement(t *testing.T) {
 	t.Parallel()
+	ctx := context.Background()
 	database := storetest.Open(t)
-	tracer := &statementTracer{}
-	traced := storetest.TracedStore(t, database, tracer)
 	observer := storetest.SecondProcess(t, database)
 	artifactID := createDocument(t, database, "before")
-	service := newShutdownTestServiceOn(t, traced, nil, clocktest.Held(), nil)
+	service := newShutdownTestServiceOn(t, database, nil, clocktest.Held(), nil)
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	waitForSettlementOwed(t, service, artifactID)
 	waitForLandedAppends(t, service, artifactID)
-
 	versioned, _, _ := latestDocumentVersion(t, observer, artifactID)
+	var settled atomic.Int32
+	service.afterSettleTransaction = func(room string) {
+		if room == artifactID {
+			settled.Add(1)
+		}
+	}
+
+	stop := sampleDocumentLockWaits(t, database, artifactID)
 	unlock := holdDocumentLock(t, observer, artifactID)
-	since := tracer.mark()
+	held := time.NewTimer(storetest.HeldWaitSpan)
+	defer held.Stop()
 	if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 		t.Errorf("Shutdown with the document's lock held elsewhere: %v", err)
 	}
-	unlock()
-
-	// pg_advisory_xact_lock is the lock that waits; pg_try_advisory_xact_lock, which gives up at
-	// once, is not it, and the shutdown's settlement sends none.
-	if locks := tracer.statements(artifactID, "pg_advisory_xact_lock(hashtext(", since); locks != 1 {
-		t.Errorf("the shutdown's settlement sent %d waiting lock statements for the document, want 1", locks)
+	if settled.Load() == 0 {
+		t.Errorf("Shutdown's settlement ran no transaction, so it never met the held lock")
 	}
-	if tries := tracer.statements(artifactID, "pg_try_advisory_xact_lock(hashtext(", since); tries != 0 {
-		t.Errorf("the shutdown's settlement sent %d try-locks for the document, want none: a try-lock waits for nothing", tries)
-	}
-	if !tracer.lockWaitsUnder(artifactID, "100ms", since) {
-		t.Errorf("the shutdown's settlement took the document's lock outside a pipeline that sets lock_timeout to 100ms first")
-	}
-	if owed, err := settlementPending(context.Background(), observer.Pool, artifactID); err != nil || !owed {
+	if owed, err := settlementPending(ctx, observer.Pool, artifactID); err != nil || !owed {
 		t.Errorf("the document owes no settlement (%v) after a shutdown whose settlement could not lock it, want it left to resume", err)
 	}
 	if number, _, _ := latestDocumentVersion(t, observer, artifactID); number != versioned {
 		t.Errorf("the document's latest version is %d, want %d: the settlement left it", number, versioned)
 	}
+	<-held.C
+	unlock()
+
+	restarted := newTestServiceOn(t, database)
+	if err := restarted.resumeOwedSettlements(ctx, 0); err != nil {
+		t.Fatalf("resume the document's owed settlement on a fresh service: %v", err)
+	}
+	waitFor(t, roomWait(t), "the document the shutdown left to resume to settle on a fresh service", func() bool {
+		owed, err := settlementPending(ctx, observer.Pool, artifactID)
+		return err == nil && !owed
+	})
+	samples := stop()
+	samples.require(t, storetest.HeldWaitSpan)
+	resumed, markdown, _ := latestDocumentVersion(t, observer, artifactID)
+	if resumed <= versioned || markdown != "after\n" {
+		t.Fatalf("the resumed settlement left version %d reading %q, want the edit after version %d", resumed, markdown, versioned)
+	}
+	written := versionWrittenAt(t, observer, artifactID, resumed)
+
+	settleCurrentGeneration(t, restarted, artifactID)
+	if number, _, _ := latestDocumentVersion(t, observer, artifactID); number != resumed {
+		t.Errorf("a further settlement with no new input left version %d, want %d: it wrote the deferred version again", number, resumed)
+	}
+	if again := versionWrittenAt(t, observer, artifactID, resumed); !again.Equal(written) {
+		t.Errorf("version %d's recorded time moved from %v to %v across a further settlement with no new input", resumed, written, again)
+	}
+	if owed, err := settlementPending(ctx, observer.Pool, artifactID); err != nil || owed {
+		t.Errorf("the document owes a settlement (%t, %v) after a further settlement with no new input, want none", owed, err)
+	}
 }
 
-// lockWaitsUnder reports whether a pipeline recorded since sets lock_timeout to timeout and then,
-// in that pipeline, takes room's transaction-level advisory lock with the statement that waits for
-// it (pg_advisory_xact_lock, not pg_try_advisory_xact_lock).
-func (t *statementTracer) lockWaitsUnder(room, timeout string, since int) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	setTimeout := "set_config('lock_timeout', '" + timeout + "'"
-	for _, trip := range t.trips[since:] {
-		set := false
-		for _, statement := range trip.statements {
-			if strings.Contains(statement.sql, setTimeout) {
-				set = true
+// versionWrittenAt is when version number of artifactID was written, as its row records it.
+func versionWrittenAt(t *testing.T, database *store.Store, artifactID string, number int) time.Time {
+	t.Helper()
+	var at time.Time
+	if err := database.Pool.QueryRow(context.Background(),
+		`select created_at from artifact_versions where artifact_id = $1 and number = $2`, artifactID, number).Scan(&at); err != nil {
+		t.Fatalf("read when version %d was written: %v", number, err)
+	}
+	return at
+}
+
+// documentLockSamples is what sampleDocumentLockWaits saw: how many readings of pg_locks it took,
+// over how long, the widest gap between two of them, and how many saw a request of the document's
+// lock that waits.
+type documentLockSamples struct {
+	samples, waiting int
+	span, widest     time.Duration
+	err              error
+}
+
+// require fails t unless the samples ran at least span, no two more than 100 ms apart, and none saw
+// a request of the document's lock that waits.
+func (s documentLockSamples) require(t *testing.T, span time.Duration) {
+	t.Helper()
+	t.Logf("read pg_locks %d times over %v, at most %v apart; %d readings saw a request of the document's lock wait", s.samples, s.span, s.widest, s.waiting)
+	switch {
+	case s.err != nil:
+		t.Error(s.err)
+	case s.span < span:
+		t.Errorf("pg_locks was read over %v, want at least %v", s.span, span)
+	case s.widest > 100*time.Millisecond:
+		t.Errorf("two readings of pg_locks were %v apart, want at most 100ms", s.widest)
+	case s.waiting != 0:
+		t.Errorf("%d readings of pg_locks saw a request of the document's lock wait, want none: a settlement waited behind the lock's holder", s.waiting)
+	}
+}
+
+// sampleDocumentLockWaits reads pg_locks every 10 ms on a connection of its own, from its call until
+// the stop it answers, for a request of room's document lock (lockDocumentRoom's
+// pg_advisory_xact_lock(hashtext(room)), and the session form of that lock) that is not granted,
+// which is a request that waits, whichever backend made it.
+func sampleDocumentLockWaits(t *testing.T, database *store.Store, room string) (stop func() documentLockSamples) {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(context.Background(), database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("open the document lock sampler's connection: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
+	stopped, ended := make(chan struct{}), make(chan documentLockSamples, 1)
+	go func() {
+		var samples documentLockSamples
+		started := time.Now()
+		last := started
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			var waiting int
+			err := conn.QueryRow(context.Background(), `
+				select count(*) from pg_locks
+				where locktype = 'advisory' and not granted and objsubid = 1
+				  and database = (select oid from pg_database where datname = current_database())
+				  and classid = ((hashtext($1)::bigint >> 32) & 4294967295)::oid
+				  and objid = (hashtext($1)::bigint & 4294967295)::oid`, room).Scan(&waiting)
+			now := time.Now()
+			switch {
+			case err != nil && samples.err == nil:
+				samples.err = fmt.Errorf("read the document's lock requests: %w", err)
+			case err == nil:
+				samples.samples++
+				samples.widest = max(samples.widest, now.Sub(last))
+				last = now
+				if waiting > 0 {
+					samples.waiting++
+				}
 			}
-			if set && strings.Contains(statement.sql, "pg_advisory_xact_lock(hashtext(") && statement.names(room) {
-				return true
+			select {
+			case <-stopped:
+				samples.span = time.Since(started)
+				ended <- samples
+				return
+			case <-tick.C:
 			}
 		}
+	}()
+	return func() documentLockSamples {
+		close(stopped)
+		return testwait.Receive(t, "the document lock sampler to finish", ended)
 	}
-	return false
 }
 
 // armedBeyond is the deadlines of armed that before does not hold, each as often as armed holds
@@ -238,25 +338,32 @@ func appendWaiters(service *Service, room string) int {
 }
 
 // A settlement that waits for its document's owner before its transaction begins while Shutdown
-// begins reads that Shutdown has begun once it holds the owner (settlementHold), and takes the
-// document's room inside its transaction under the shutdown's 100 ms bound, as one that held the
-// owner before Shutdown began does, rather than waiting for the room outside it: with the room
-// held elsewhere it gives up, and Shutdown returns well within the deadline it is given. The
-// settlement is a timer's (SettleNow), queued on the owner a second process's transaction holds,
-// and Shutdown begins before that transaction lets the owner go.
-func TestASettlementWaitingForItsOwnerWhenShutdownBeginsTakesTheRoomUnderTheBound(t *testing.T) {
+// begins reads that Shutdown has begun once it holds the owner (settlementHold), and tries the
+// document's room inside its transaction without waiting, as one that held the owner before
+// Shutdown began does, rather than waiting for the room outside it: with the room held elsewhere it
+// gives up, and Shutdown returns well within the deadline it is given. The settlement is a timer's
+// (SettleNow), queued on the owner a second process's transaction holds, and Shutdown begins before
+// that transaction lets the owner go. pg_locks, read at most 100 ms apart from before the owner's
+// release until Shutdown has returned, holds no request of the document's lock that waits
+// (sampleDocumentLockWaits), and the settlement ran a transaction (afterSettleTransaction) that
+// wrote nothing, leaving the document owed.
+func TestASettlementWaitingForItsOwnerWhenShutdownBeginsTriesTheRoomWithoutWaiting(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	tracer := &statementTracer{}
-	traced := storetest.TracedStore(t, database, tracer)
 	observer := storetest.SecondProcess(t, database)
 	artifactID := createDocument(t, database, "before")
-	service := newShutdownTestServiceOn(t, traced, nil, clock.Real(), nil)
+	service := newShutdownTestServiceOn(t, database, nil, clock.Real(), nil)
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	waitForSettlementOwed(t, service, artifactID)
 	waitForLandedAppends(t, service, artifactID)
+	var settled atomic.Int32
+	service.afterSettleTransaction = func(room string) {
+		if room == artifactID {
+			settled.Add(1)
+		}
+	}
 
 	ctx := context.Background()
 	owner, err := observer.Pool.Begin(ctx)
@@ -268,7 +375,6 @@ func TestASettlementWaitingForItsOwnerWhenShutdownBeginsTakesTheRoomUnderTheBoun
 		t.Fatalf("hold the document's owner: %v", err)
 	}
 	unlock := holdDocumentLock(t, observer, artifactID)
-	since := tracer.mark()
 	service.SettleNow(artifactID)
 	storetest.WaitForLockWaiters(t, owner, 1)
 
@@ -280,15 +386,18 @@ func TestASettlementWaitingForItsOwnerWhenShutdownBeginsTakesTheRoomUnderTheBoun
 		begun := service.shuttingDown(artifactID)
 		return begun, begun
 	})
+	stop := sampleDocumentLockWaits(t, database, artifactID)
 	if err := owner.Rollback(ctx); err != nil {
 		t.Fatalf("let the document's owner go: %v", err)
 	}
 	if err := testwait.Receive(t, "Shutdown to return while the room is held elsewhere", shutdown); err != nil {
 		t.Errorf("Shutdown with the document's room held elsewhere: %v", err)
 	}
+	samples := stop()
 	unlock()
-	if !tracer.lockWaitsUnder(artifactID, "100ms", since) {
-		t.Errorf("no settlement took the document's room inside a pipeline that sets lock_timeout to 100ms first")
+	samples.require(t, 0)
+	if settled.Load() == 0 {
+		t.Errorf("no settlement ran a transaction once the owner was let go, so none met the held room")
 	}
 	if owed, err := settlementPending(context.Background(), observer.Pool, artifactID); err != nil || !owed {
 		t.Errorf("the document owes no settlement (%v) after settlements that could not take its room, want it left to resume", err)
