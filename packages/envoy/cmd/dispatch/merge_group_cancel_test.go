@@ -355,8 +355,23 @@ func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	if started := groupCancelLines(output, "dispatch: merge group cancel on"); len(started) != 0 {
 		t.Errorf("the process logged the cancel's start without the primary App key: %v", started)
 	}
-	if idle := groupCancelLines(output, "dispatch delivery: no GitHub App key — the intakes are idle; the CI record watch runs alone"); len(idle) != 1 {
-		t.Errorf("the process logged %d lines of idle intakes, want one", len(idle))
+	// The CI record watch runs alone: the process takes the watch's own hold and neither delivery
+	// intake's, each of which an intake takes on its durable. The names are package delivery's
+	// (ciRecordWatchHoldName, and intakeHoldName of bus.DispatchDeliveryDurable and
+	// bus.DispatchJobDurable), written out since that package keeps them unexported.
+	holdNames := []string{"dispatch-ci-record-watch", "delivery-intake-delivery-events", "delivery-intake-delivery-jobs"}
+	held := testwait.Until(t, "the process to take the CI record watch's hold", func() (withOutput[[]string], bool) {
+		var names []string
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(name order by name), '{}') from duty_holds where expires_at > now() and name = any($1)`,
+			holdNames).Scan(&names); err != nil {
+			t.Fatalf("read the holds: %v", err)
+		}
+		return readWith(names, process.Output), slices.Contains(names, holdNames[0])
+	}).read
+	for _, name := range holdNames[1:] {
+		if slices.Contains(held, name) {
+			t.Errorf("the process holds %s without the primary App key, want neither delivery intake's hold: it holds %v", name, held)
+		}
 	}
 	var owner string
 	if err := database.Pool.QueryRow(t.Context(), `select coalesce(owner_token, '') from merge_group_cancel_events where source_guid = $1`, due.GUID).Scan(&owner); err != nil || owner != "" {

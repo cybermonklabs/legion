@@ -104,3 +104,5 @@ e2e scripts/e2e/check-states-publish.sh test-handoff scripts/e2e/check-states-pu
 e2e scripts/e2e/check-states-publish.sh test-handoff-unsettled scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/lib/loopback-dsn.sh
 e2e scripts/e2e/check-states.sh ci-results-from-record scripts/e2e/check-states.sh packages/daemon/internal/daemon/check_states_live_test.go packages/daemon/internal/daemon/check_states_live_ci_results_test.go packages/daemon/internal/daemon/check_states_live_github_test.go packages/daemon/internal/daemon/check_states_live_listener_test.go packages/daemon/internal/daemon/check_states_live_reads_test.go
 bun . empty_public_schema.removes.a.standalone.sequence.before.the.next.migration scripts/e2e/lib/loopback-dsn.test.ts
+go packages/envoy/cmd/dispatch ^TestMergeGroupCancelInTwoDispatchProcesses$ packages/envoy/cmd/dispatch/merge_group_cancel_test.go
+go packages/envoy/cmd/dispatch ^TestMergeGroupCancelOffWithoutThePrimaryAppKey$ packages/envoy/cmd/dispatch/merge_group_cancel_test.go

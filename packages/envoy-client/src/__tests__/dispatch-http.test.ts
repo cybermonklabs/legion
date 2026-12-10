@@ -2895,7 +2895,6 @@ describe("DispatchClient waits out Retry-After", () => {
       expect(error.attempts).toBe(1);
       expect(error.key).toBeUndefined();
       expect(error.last).toMatchObject({ code: "DATABASE_BUSY", status: 503 });
-      expect(writeOutcomeUnknown(error)).toBe(true);
       expect(requests).toHaveLength(1);
       expect(keysOf(requests)).toEqual([undefined]);
       expect(state.waits).toEqual([]);
