@@ -1670,22 +1670,28 @@ func TestAdoptWorkingCopyRunsTheSharedMetaeditAndAnswersTheDaemon(t *testing.T) 
 	}
 }
 
-// A reviewer whose review clone could not be provisioned (workspace.ReviewCloneErrorEnv) can start
-// in an empty LEGION_WORKSPACE, and the daemon sends no phase task whose adoption failed. So the
-// shim answers the adoption there ok without running jj, and logs why, so the task that tells the
-// reviewer to make its clone reaches it. The jj here fails, as a jj fails in a directory with no
-// repository. The controls run the same adoption with that same jj: a shim told no such error, and
-// one told the error whose LEGION_WORKSPACE holds a .jj, as once the reviewer has made its own
-// clone there. Each runs jj and answers its failure, as any other adoption does.
-func TestAdoptionInTheEmptyWorkspaceOfAReviewerWhoseCloneFailedAdoptsNothing(t *testing.T) {
+// A reviewer whose review clone could not be provisioned (workspace.ReviewCloneErrorEnv) starts in
+// what stands at its LEGION_WORKSPACE: an empty directory, or an old clone whose adoption fails.
+// The daemon sends no phase task whose adoption failed, and the task carries the note that tells
+// the reviewer its clone could not be provisioned. So, until the note has reached the agent, the
+// shim answers the adoption there ok and logs one line why: with no .jj, it runs no jj; with a .jj,
+// the line names jj's error. The daemon's task then reaches OMP with the note, the error whole in a
+// fenced code block (fencedBlock) and the clone's directory, before the task's message. A second
+// adoption there after that runs jj, and its failure is refused as any other, with no new line. The
+// jj here fails, as a jj fails in a directory with no repository or with a stale working copy. The
+// controls run the same adoption with that same jj in a shim told no error: each runs jj, answers
+// its failure as any other adoption does, and logs no such line.
+func TestAdoptionInTheWorkspaceOfAReviewerWhoseCloneFailedAdoptsNothingAndSendsTheNote(t *testing.T) {
+	const failure = "the shared clone records no branch"
 	for _, tc := range []struct {
-		name      string
-		told, jj  bool
-		adoptedOK bool
+		name             string
+		told, jj         bool
+		adoptedOK, ranJJ bool
 	}{
 		{name: "told the error, with no .jj", told: true, adoptedOK: true},
-		{name: "control: told no error, with no .jj"},
-		{name: "control: told the error, with a .jj", told: true, jj: true},
+		{name: "told the error, with a .jj whose adoption fails", told: true, jj: true, adoptedOK: true, ranJJ: true},
+		{name: "control: told no error, with no .jj", ranJJ: true},
+		{name: "control: told no error, with a .jj whose adoption fails", jj: true, ranJJ: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := fakeJJ(t)
@@ -1702,7 +1708,7 @@ func TestAdoptionInTheEmptyWorkspaceOfAReviewerWhoseCloneFailedAdoptsNothing(t *
 			cfg.Env = append(fixtureenv.Isolated(t.TempDir()), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
 				"FAKE_OMP_LOG="+child.log, "FAKE_JJ_RECORD="+record, "FAKE_JJ_MODE=fail", "LEGION_WORKSPACE="+dir)
 			if tc.told {
-				cfg.Env = append(cfg.Env, workspace.ReviewCloneErrorEnv+"=the shared clone records no branch")
+				cfg.Env = append(cfg.Env, workspace.ReviewCloneErrorEnv+"="+failure)
 			}
 			sh := run(t, cfg, newClock())
 			p := daemon.accept(t)
@@ -1715,23 +1721,67 @@ func TestAdoptionInTheEmptyWorkspaceOfAReviewerWhoseCloneFailedAdoptsNothing(t *
 				t.Fatalf("the shim answered %#v, want a result for %s with ok=%v", got, request.ID, tc.adoptedOK)
 			}
 			invocation, err := os.ReadFile(record)
-			if tc.adoptedOK {
-				if err == nil {
-					t.Fatalf("jj ran in the empty workspace of a reviewer whose clone failed: %s", invocation)
+			switch {
+			case tc.ranJJ && err != nil:
+				t.Fatalf("jj never ran: %v", err)
+			case !tc.ranJJ && err == nil:
+				t.Fatalf("jj ran in the empty workspace of a reviewer whose clone failed: %s", invocation)
+			}
+			var logged []string
+			for line := range strings.Lines(sh.log.String()) {
+				if strings.Contains(line, "adopted nothing") {
+					logged = append(logged, line)
 				}
-				if sh.log.count("adopted nothing: "+dir) != 1 {
-					t.Fatalf("the shim did not log once that it adopted nothing in %s; log:\n%s", dir, sh.log)
+			}
+			if !tc.adoptedOK {
+				if !strings.Contains(got.Error, "the working copy is stale") {
+					t.Fatalf("the result's error %q does not carry jj's failure", got.Error)
+				}
+				if len(logged) != 0 {
+					t.Fatalf("the shim logged that it adopted nothing %d times; log:\n%s", len(logged), sh.log)
 				}
 				return
 			}
-			if err != nil {
-				t.Fatalf("jj never ran: %v", err)
+			// The one line names the directory and why nothing was adopted there: no .jj, or jj's error.
+			want := []string{"adopted nothing: " + dir + " holds no review clone"}
+			if tc.ranJJ {
+				want = []string{"adopted nothing: the adoption in " + dir + " failed", "the working copy is stale"}
+			}
+			if len(logged) != 1 {
+				t.Fatalf("the shim logged that it adopted nothing %d times, want once; log:\n%s", len(logged), sh.log)
+			}
+			for _, part := range want {
+				if !strings.Contains(logged[0], part) {
+					t.Fatalf("the shim logged %q, want a line that holds %q", logged[0], part)
+				}
+			}
+
+			task := shimwire.Prompt{ID: "r1", DeliveryID: "d1", Message: "review the pull request"}
+			prompt := promptOMP(t, p, child, []shimwire.Prompt{task})[0]
+			note, kept := strings.CutSuffix(prompt.Message, task.Message)
+			switch {
+			case !kept:
+				t.Errorf("OMP's prompt reads %q, want it to end with the daemon's message %q", prompt.Message, task.Message)
+			case !strings.Contains(note, dir):
+				t.Errorf("OMP's prompt opens with %q, want a note naming the clone's directory %s", note, dir)
+			default:
+				if why := fencedBlock(note, failure); why != "" {
+					t.Errorf("OMP's prompt opens with %q, want the error %q whole in a fenced code block: %s", note, failure, why)
+				}
+			}
+
+			// The reviewer now knows its clone failed, so an adoption there that fails is refused.
+			again := shimwire.AdoptWorkingCopy{ID: "a2", JJUser: request.JJUser, JJEmail: request.JJEmail, TimeoutMs: 5000}
+			p.send(t, again)
+			got, ok = p.next(t).(shimwire.AdoptWorkingCopyResult)
+			if !ok || got.ID != again.ID || got.OK {
+				t.Fatalf("the shim answered %#v, want a refusal of %s once the note reached the agent", got, again.ID)
 			}
 			if !strings.Contains(got.Error, "the working copy is stale") {
-				t.Fatalf("the result's error %q does not carry jj's failure", got.Error)
+				t.Fatalf("the second result's error %q does not carry jj's failure", got.Error)
 			}
-			if n := sh.log.count("adopted nothing"); n != 0 {
-				t.Fatalf("the shim logged that it adopted nothing %d times; log:\n%s", n, sh.log)
+			if n := sh.log.count("adopted nothing"); n != 1 {
+				t.Fatalf("the shim logged that it adopted nothing %d times, want only the first adoption's line; log:\n%s", n, sh.log)
 			}
 		})
 	}

@@ -1583,8 +1583,11 @@ clone as it was or that empty directory. The pane is told the error in `LEGION_R
 the launch goes on one `tmux new-window` command line, which tmux refuses at about 16 KiB), and
 the reviewer's shim puts the error in a fenced code block, with the directory, before the message
 of the reviewer's first task, or of the next task where the note would make the first one's line
-longer than the 1 MiB a frame may be. Only a provision cut off because the launch is stopping, and
-a directory reached through a link, which `workspace.MakeReviewDir` refuses, still fail the launch.
+longer than the 1 MiB a frame may be. Until the note reaches the reviewer, the shim answers ok to
+an adoption in that directory that it cannot make: it adopts nothing and logs why, so the daemon,
+which sends no task after a failed adoption, sends the task that carries the note. Only a
+provision cut off because the launch is stopping, and a directory reached through a link, which
+`workspace.MakeReviewDir` refuses, still fail the launch.
 Every git command the reviewer runs reads no global or system
 configuration, runs with `core.fsmonitor` off, `core.hooksPath=/dev/null`, `gc.auto=0` and
 `maintenance.auto=false`, and a diff, log, show, format-patch, whatchanged, blame, annotate or

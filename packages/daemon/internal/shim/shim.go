@@ -271,6 +271,11 @@ type shim struct {
 	// forwardNoted, which it calls, read it, and only forwardNoted clears it, on the connection's
 	// one reader.
 	reviewCloneNote string
+	// noteDelivered is set once forwardNoted has written a prompt that carries the review clone's
+	// note to the agent, where it clears reviewCloneNote. It is never set in a shim told no error.
+	// runAdoption reads it on a goroutine of its own, so it is atomic: an adoption answers ok where
+	// it can adopt nothing only before the note reached the agent.
+	noteDelivered atomic.Bool
 	// stateSizeLogged logs the size of the harness's first answer to a get_state of the shim's
 	// own, once (ownAnswer).
 	stateSizeLogged sync.Once
@@ -542,14 +547,15 @@ func codeFence(text string) string {
 }
 
 // forwardNoted forwards line, a prompt the daemon sent, to the agent with s.reviewCloneNote put
-// before its message, and clears the note once that line is written, so no later prompt carries
-// it. Every other member of the frame, its id and deliveryId among them and a member this shim
-// does not model, keeps the daemon's value, and the line is encoded again with json.Marshal, as
-// the daemon encodes every prompt. Where the note cannot be put before the message, or where the
-// noted line with its newline would pass shimwire.MaxFrameBytes, which the Writer to the agent
-// refuses, the daemon's line goes on as it came, which is logged, and the note waits for the next
-// prompt. A write of the noted line that fails is logged as every write to the agent is, and the
-// note waits too.
+// before its message. Once that line is written, it clears the note, so no later prompt carries
+// it, and sets s.noteDelivered, so a later adoption that fails is answered as any other
+// (runAdoption). Every other member of the frame, its id and deliveryId among them and a member
+// this shim does not model, keeps the daemon's value, and the line is encoded again with
+// json.Marshal, as the daemon encodes every prompt. Where the note cannot be put before the
+// message, or where the noted line with its newline would pass shimwire.MaxFrameBytes, which the
+// Writer to the agent refuses, the daemon's line goes on as it came, which is logged, and the note
+// waits for the next prompt. A write of the noted line that fails is logged as every write to the
+// agent is, and the note waits too.
 func (s *shim) forwardNoted(line []byte, prompt shimwire.Prompt) {
 	noted, err := withMessage(line, s.reviewCloneNote+prompt.Message)
 	switch {
@@ -562,6 +568,7 @@ func (s *shim) forwardNoted(line []byte, prompt shimwire.Prompt) {
 	default:
 		if s.toChild(noted) {
 			s.reviewCloneNote = ""
+			s.noteDelivered.Store(true)
 		}
 	}
 }
