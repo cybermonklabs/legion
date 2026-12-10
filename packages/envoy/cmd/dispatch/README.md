@@ -876,27 +876,30 @@ Dispatch refuses to start on any other entry, naming the setting and the entry.
 
 The core `internal/dispatch/mergebot` package imports `mergewindow`, not `delivery`; neither the window nor delivery imports the bot core.
 The composition root supplies its Postgres `mergebotstore`, its read-only `mergebot.GitHubReads` adapter (`mergebotgithub`), and the gate's answer for each issue at the pull-request head (`api.GateReader.ResultsAt`).
-The evaluator's `OnEvaluation` hook keeps the evaluated snapshot before check publication; `OnPass` supplies liveness on unchanged passes, and `WantsJudgement` limits optional recording metadata to enabled bot repositories.
+The evaluator's `OnEvaluation` hook keeps the evaluated snapshot before check publication;
+`OnPass` supplies liveness on unchanged passes, and `WantsJudgement` limits optional recording metadata to enabled bot repositories.
 The bot's own loop performs the GitHub reads outside the evaluator's passes.
 Its candidate readiness requires an affirmative mergeability answer at the current pull-request head and base branch, not merely the window's queued readiness.
 Only when a configured repository is in print mode, boot reads the database clock once before starting its loops.
 Failure to read that clock stops boot.
 The process's evaluator snapshot accepts an affirmative pair only if `mergeable_read_at` is at or after that process start.
-Only the new mergeability reader writes that column, with its query's own database-clock start in the same statement as the pair.
+`writeWindowMergeableRead` writes that column, with its query's own database-clock start in the same statement as the pair.
 An old pod's `UNKNOWN` write and unrelated writes that advance the row's `updated_at` cannot establish fresh evidence.
-Missing or older read times become unknown to the bot; the window's conflict policy does not acquire a new hold.
-Normal server registration publishes each print process's exact cutoff in `server_process_mergeable_barriers`.
-That feature row uses the existing `server_processes` heartbeat and live window, with no second heartbeat.
-The evaluator keeps its own cutoff; a reconcile holder selects against the newest cutoff of any live print process, or its own if later.
+Missing or older read times become unknown to the bot; the window's conflict policy is independent of this freshness cutoff.
+Server registration publishes each print process's exact cutoff in `server_process_mergeable_barriers`.
+That feature row uses the `server_processes` heartbeat and live window.
+The evaluator keeps its own cutoff.
+Every reconcile holder selects against the greater of its own cutoff and the newest live print cutoff, including when its own repositories are off.
 Before unbounded list/review work, each reconcile pass or refresh reads at most 20 stale current-head candidates, oldest dedicated read time first.
 For C stable stale candidates after the newest live cutoff, the bound for every live evaluator is `ceil(C/20)` successful lease passes on the five-minute cadence, each with a four-minute deadline.
-Pending batches use the existing two-second wake gap to finish sooner; no new worker or timer is added.
+Pending batches use the two-second wake gap to finish sooner.
 This bound assumes GitHub/database availability and no event fencing the selected read; a failed or fenced read remains unknown.
-With every repository off, no barrier clock is read, the window's MERGEABLE answer stays unchanged, and no targeted stale-mergeability reads run.
-Normal mergeability reads still stamp their dedicated time in every mode.
-The off-first binary rollout and separate later print-mode activation remain required.
+When no process has a print repository, boot reads no barrier clock and no targeted stale-mergeability read runs; the window uses its ordinary MERGEABLE answer.
+`writeWindowMergeableRead` stamps its dedicated time on ordinary mergeability reads in every mode.
+Deploy the binary with every repository off before activating print mode separately.
 `GET /api/v2/merge-bot/groups` reads the day's recorded groups, exposing an issue's rank only to a caller who can see its project.
-`GET /api/v2/merge-bot/shadow` reads the print-only comparison: actual required-workflow runs, their recorded membership and causes, recorded bot proposals, and the reasons the day cannot stand.
+`GET /api/v2/merge-bot/shadow` reads the print-only comparison:
+actual required-workflow runs, their recorded membership and causes, recorded bot proposals, and the reasons the day cannot stand.
 Both routes and the bot's GitHub adapter are read-only with respect to GitHub.
 
 `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` name the deployment's approval check: the name of a check run, and the GitHub App, by its id, whose run of it counts.

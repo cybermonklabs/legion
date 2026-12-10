@@ -43,7 +43,7 @@ type windowMergeableTarget struct {
 }
 
 // WithMergeableReadSince enables bounded repair for every live print process. since is this
-// process's cutoff; liveWindow is the existing registry heartbeat window, supplied at boot.
+// process's cutoff; liveWindow is the registry heartbeat window, supplied at boot.
 // The evaluator keeps its own cutoff. Zero since uses the live print processes' cutoffs alone.
 func (r *WindowReconcile) WithMergeableReadSince(since time.Time, liveWindow time.Duration) *WindowReconcile {
 	r.mergeableReadSince, r.mergeableLiveWindow = since, liveWindow

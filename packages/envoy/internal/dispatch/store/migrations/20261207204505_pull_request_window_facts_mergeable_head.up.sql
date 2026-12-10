@@ -29,8 +29,8 @@
 -- It reads and rewrites no rows. The migration holds the table lock through commit.
 -- The runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the wait for the lock.
 -- Older releases name their own columns in every write, so they serve on this schema and a
--- rollback leaves these columns unread. Their UNKNOWN writes can leave an affirmative pair
--- unchanged, so the pair alone is not a rolling-deploy barrier.
+-- rollback leaves these columns unread. Their UNKNOWN writes do not clear an affirmative pair,
+-- so the pair alone is not a rolling-deploy barrier.
 alter table pull_request_window_facts
     add column mergeable_head text,
     add column mergeable_base_ref text;
