@@ -1677,13 +1677,15 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	// delivered that message to the restarted next owner is applied to that delivery when its
 	// delivery sequence, the deleted consumer's, falls within the deliveries the recreated consumer
 	// has made, so the next owner is sent the message again, as delivery 2, behind the messages of
-	// higher sequences; otherwise the consumer drops it. In the fixed naming mode the recreated
-	// consumer keeps the deleted one's name and counts its deliveries from 1 again, so an old
-	// relay's naks that arrive after the restarted next owner's deliveries fall within them, and
-	// each message comes to the next owner a second time, behind higher sequences; the fresh
-	// naming mode removes this, since its restart gives the consumer a new name and those naks
-	// then name a consumer the server no longer has. The detach's error is not read here: Release
-	// calls Detach again, which answers the same result, and joins it into the error it returns.
+	// higher sequences; otherwise the consumer drops it. Only the fixed naming mode lets such a
+	// nak reach the recreated consumer: it keeps the deleted one's name and counts its deliveries
+	// from 1 again, so an old relay's nak that arrives after the restarted next owner's deliveries
+	// and whose delivery sequence is within them, as every one is where the deleted consumer had
+	// delivered only those messages, each once, gives its message a second delivery, behind
+	// higher sequences. The fresh naming mode removes this, since its restart gives the consumer a
+	// new name and those naks then name a consumer the server no longer has. The detach's error
+	// is not read here: Release calls Detach again, which answers the same result, and joins it
+	// into the error it returns.
 	// Every hand-over waits under the one context a stop ends (handOverCtx), whatever cancelled
 	// its run, so a stop also ends one already under way. A hand-over that wait ended is written
 	// as failed, naming what the server had not confirmed.
