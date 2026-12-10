@@ -18,7 +18,16 @@
 //	  -profile http://n1:6060,http://n2:6060,http://n3:6060 \
 //	  -per-id-count 2064165 -message-bytes 1670 -raft-rate "$rate" \
 //	  -subject-counts 1600000,1628350 -subject-length 200 -subject-length-from ENVOY_CI_REVISIONS \
-//	  -out natsmem-2026-12-10.json
+//	  -out natsmem-2026-12-10.json -- envoy-infra store backup [backup flags]
+//
+// The backup argv is mandatory and is never written into the public result. The rig first runs it
+// on empty declared BackedUp stores, then deletes those stores before measuring the other holders.
+// Generate a dedicated cluster's static authorization with -write-backup-user <dir>; include the
+// resulting auth.conf in the servers' configuration and pass backup.seed to the backup command.
+// Quiescence requires exact stream/group cleanup, bounded residuals against idle, and two forced-GC
+// samples at least -settle apart. A stale unforced peak runs the operation again with gc=1 samples
+// at -forced-sample-every. Each result retains the controls, both runs and an idle noise window.
+// -phase-file appends and syncs timestamps for an external process/cgroup high-water observer.
 //
 // natsmem -h lists every flag.
 package main
@@ -53,6 +62,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
 	}
+	if err == nil && cfg.WriteBackupUser != "" {
+		if err := writeBackupUser(cfg.WriteBackupUser); err != nil {
+			fmt.Fprintf(stderr, "natsmem: write backup user: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	cfg.defaults()
 	if err == nil {
 		err = cfg.validate()
 	}
@@ -79,7 +96,7 @@ func parseFlags(args []string, stderr io.Writer) (Config, string, error) {
 	monitors := flags.String("monitor", "", "each server's monitoring endpoint (http_port), comma-separated")
 	profiles := flags.String("profile", "", "each server's profiling endpoint (prof_port), comma-separated in -monitor's order; none reads /varz mem alone")
 	out := flags.String("out", "", "the file the JSON result is written to; standard output when empty")
-	prefix := flags.String("prefix", "NATSMEM", "the start of every stream's and bucket's name")
+	prefix := flags.String("prefix", "NATSMEM", "the start of synthetic stream and bucket names (backup stores keep their declared names)")
 	replicas := flags.Int("replicas", 3, "the copies of every stream, bucket and consumer")
 	perIDCount := flags.Int("per-id-count", 0, "the first duplicate-map fill's messages: the notification stream's 7-day maximum on the day of the run")
 	perIDScale := flags.Int("per-id-scale", 10, "the second duplicate-map fill's multiple of -per-id-count")
@@ -100,12 +117,18 @@ func parseFlags(args []string, stderr io.Writer) (Config, string, error) {
 	sampleEvery := flags.Duration("sample-every", time.Second, "the interval of the reads during a whole-stream read and the backup")
 	concurrency := flags.Int("concurrency", 16, "the consumer, bucket and delete calls run at once")
 	publishWindow := flags.Int("publish-window", 1024, "the publishes of one writer waiting for their acknowledgement at once")
+	forcedSampleEvery := flags.Duration("forced-sample-every", 10*time.Second, "the forced-GC second run's sample interval")
+	quiesceTimeout := flags.Duration("quiesce-timeout", 5*time.Minute, "refuse if a baseline or post-delete control is not quiet within this bound")
+	epsilonBytes := flags.Int64("epsilon-bytes", 1<<20, "maximum per-server live-heap and Raft change between quiet readings, and idle sampler noise")
+	residualBytes := flags.Int64("residual-bytes", 8<<20, "maximum per-server post-delete memory residual against idle")
+	raftToleranceBytes := flags.Int64("raft-tolerance-bytes", 1<<20, "maximum Raft residual above idle plus expected streams' own groups")
+	nullFor := flags.Duration("null-for", 0, "idle sampler-noise window (0 uses at least settle, two samples and one forced sample)")
+	phaseFile := flags.String("phase-file", "", "append and sync timestamped phase boundaries to this private file")
+	writeUser := flags.String("write-backup-user", "", "write fresh backup.seed (0600) and auth.conf into this directory, then exit")
 	if err := flags.Parse(args); err != nil {
 		return Config{}, "", err
 	}
-	if flags.NArg() > 0 {
-		return Config{}, "", fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
-	}
+	backupCmd := append([]string(nil), flags.Args()...)
 	monitorURLs, profileURLs := list(*monitors), list(*profiles)
 	if len(profileURLs) > 0 && len(profileURLs) != len(monitorURLs) {
 		return Config{}, "", fmt.Errorf("-profile names %d endpoints and -monitor %d: give one of each for every server", len(profileURLs), len(monitorURLs))
@@ -160,6 +183,15 @@ func parseFlags(args []string, stderr io.Writer) (Config, string, error) {
 		SampleEvery:         *sampleEvery,
 		Concurrency:         *concurrency,
 		PublishWindow:       *publishWindow,
+		BackupCmd:           backupCmd,
+		ForcedSampleEvery:   *forcedSampleEvery,
+		QuiesceTimeout:      *quiesceTimeout,
+		EpsilonBytes:        *epsilonBytes,
+		ResidualBytes:       *residualBytes,
+		RaftToleranceBytes:  *raftToleranceBytes,
+		NullFor:             *nullFor,
+		PhaseFile:           *phaseFile,
+		WriteBackupUser:     *writeUser,
 	}, *out, nil
 }
 
