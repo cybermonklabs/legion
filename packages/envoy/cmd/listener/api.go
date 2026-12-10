@@ -244,7 +244,7 @@ func writeListRefilling(w http.ResponseWriter) {
 func writeNATSError(w http.ResponseWriter, err error, status int, message string) int {
 	switch {
 	case errors.Is(err, bus.ErrTooLarge):
-		status, message = http.StatusRequestEntityTooLarge, err.Error()
+		status, message = http.StatusServiceUnavailable, err.Error()
 	case errors.Is(err, bus.ErrRefused):
 		status, message = http.StatusBadRequest, err.Error()
 	case errors.Is(err, session.ErrWriteConflict), errors.Is(err, store.ErrInterestTopicsNotMerged),
