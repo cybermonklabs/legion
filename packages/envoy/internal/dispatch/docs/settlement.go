@@ -257,6 +257,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		return outcome
 	}
 	ledger := &Ledger{service: s, ownTx: true, attempt: store.RoomWaitAttempt(parent)}
+	defer ledger.Discard()
 	settle.cursor = s.cursorOf(settle.doc)
 	ctx := withRoomCursor(store.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
 	tx, err := s.store.Pool.Begin(ctx)
