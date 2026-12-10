@@ -139,7 +139,7 @@ func documentBlockRows(t *testing.T, database *store.Store, document string) map
 	return held
 }
 
-func blockIDs(blocks []model.ArtifactBlock) []string {
+func artifactBlockIDs(blocks []model.ArtifactBlock) []string {
 	ids := make([]string, 0, len(blocks))
 	for _, block := range blocks {
 		ids = append(ids, block.ID)
@@ -264,7 +264,7 @@ func (c olderRead) assertIndexesVersion2(t *testing.T) {
 	}
 	held := documentBlockRows(t, c.database, c.document)
 	heldIDs := slices.Sorted(maps.Keys(held))
-	if want := blockIDs(c.blocks); !slices.Equal(heldIDs, want) {
+	if want := artifactBlockIDs(c.blocks); !slices.Equal(heldIDs, want) {
 		t.Errorf("the block index holds version 2 with %d block rows %v, want version 2's %d blocks %v", len(heldIDs), heldIDs, len(want), want)
 	}
 	for id, excerpt := range held {
@@ -941,7 +941,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 			if err != nil || !strings.Contains(live, newerReadWords) {
 				t.Fatalf("%s reads %q (%v), want its latest version's text", b.name, live, err)
 			}
-			versionBlocks, holder := blockIDs(liveBlocks), holderOf(t, service, b.id, olderReadMention)
+			versionBlocks, holder := artifactBlockIDs(liveBlocks), holderOf(t, service, b.id, olderReadMention)
 			covers := windowsOf(t, database, refs.DocumentWindowKind, b.id)
 			texts := windowTextsOf(t, database, refs.DocumentWindowKind, b.id)
 			holderWindowed := false
