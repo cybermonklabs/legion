@@ -652,7 +652,7 @@ async function loadWithSetMarkdown(
   await expect.poll(() => page.evaluate(() => window.__taskFormHandle !== undefined)).toBe(true);
   await dispose();
   expect(sites(), "an actual setMarkdown call site was instrumented").toBeGreaterThan(0);
-  await keepDocumentView(page, "Description");
+  await keepDocumentView(page, editor);
   const refusal = await page.evaluate((markdown) => {
     const handle = window.__taskFormHandle;
     if (handle === undefined) throw new Error("the page retained no live editor handle");

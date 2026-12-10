@@ -229,7 +229,8 @@ filegroup(
 )
 
 # Files the tests of other packages read, each named in the data of that test, and the step
-# targets of //.github/ci/jobs (the release-path and notices checks of lint).
+# targets of //.github/ci/jobs (the release-path and notices checks of lint) and of
+# //packages/envoy (pack_envoy_binaries, envoy-go-build's pack of the release's archives).
 # keep
 exports_files(
     [
@@ -241,6 +242,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/envoy:__pkg__",
     ],
 )
 
@@ -523,7 +525,8 @@ filegroup(
 
 # Every workflow, for the harnesses that read each of them (ci-ok's, the router's, the workflow
 # file check's and actionlint's) and envoy-go-build's spec-check guard step
-# (//.github/ci/jobs:envoy-go-build_steps).
+# (//.github/ci/jobs:envoy-go-build_steps, and its target,
+# //packages/envoy/cmd/spec-check:guard_repository).
 # keep
 filegroup(
     name = "github_workflows",
@@ -531,6 +534,7 @@ filegroup(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/cmd/spec-check:__pkg__",
     ],
 )
 

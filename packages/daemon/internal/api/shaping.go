@@ -640,7 +640,11 @@ type stateNarrowing struct {
 // caller below both is served no `assignments` whichever runs first. The second reads what the
 // first left only to know whether it took anything: run after it, as this table runs them, it
 // finds no row and writes no line, so a caller below assignmentsContract is told of the
-// assignments and not of their `plan` (narrowingsExpected holds that line back).
+// assignments and not of their `plan` (narrowingsExpected holds that line back). So is
+// verifyingContract's band, which drops each issue's `closeWait` whole, with
+// pullRequestsContract's, which takes `pullRequests` from inside it: a caller below both is served
+// no `closeWait` whichever runs first, and the second, run after the first, finds no `closeWait`
+// to take it from.
 //
 // A third pair touches one block, and one band of it writes that block in an older shape
 // rather than taking a key out: repositoriesLiveContract's band writes `repositories` as
@@ -2451,6 +2455,24 @@ func withoutClaimLeft(issue Issue) (Issue, bool) {
 func withoutStartWaitsForPod(issue Issue) (Issue, bool) {
 	moved := len(issue.StartWaitsForPod) > 0
 	issue.startWaitsHidden = true
+	return issue, moved
+}
+
+// withoutPullRequests is the issue with no `pullRequests` and no `closeWait.pullRequests`, the two
+// keys pullRequestsContract added to an issue of the state and the record; `pullRequest`, the
+// task's own pull request, else the newest open one of the issue's set, stays, which is the one
+// pull request a reader before it reads, and so does the rest of `closeWait`. Both fields are
+// `omitempty`, so the band reports a move only for an issue whose set holds a pull request or whose
+// close a pull request of it holds. Issue is a value and its `closeWait` is copied before it is
+// written, so the state the source answered is left as it was.
+func withoutPullRequests(issue Issue) (Issue, bool) {
+	moved := len(issue.PullRequests) > 0
+	issue.PullRequests = nil
+	if issue.CloseWait != nil && len(issue.CloseWait.PullRequests) > 0 {
+		wait := *issue.CloseWait
+		wait.PullRequests = nil
+		issue.CloseWait, moved = &wait, true
+	}
 	return issue, moved
 }
 

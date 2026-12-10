@@ -28,10 +28,28 @@ interface KeptTransaction {
   getMeta(key: string): unknown;
 }
 
+/** The press ProseMirror follows, as far as these rows read it: whether a drag of the press has
+ *  put off ProseMirror's write of its selection to the page, and the press's end, which asks for
+ *  that write in a timer. */
+interface KeptMouseDown {
+  readonly delayedSelectionSync: boolean;
+  done: () => void;
+}
+
 /** The editor's ProseMirror view, as far as these rows read it. */
 interface KeptView {
-  readonly state: { readonly selection: { readonly head: number } };
+  readonly state: {
+    readonly selection: {
+      readonly empty: boolean;
+      readonly from: number;
+      readonly head: number;
+      readonly to: number;
+    };
+  };
   dispatch: (transaction: KeptTransaction) => void;
+  /** What ProseMirror keeps of the input it handles: the press it follows, or null. */
+  readonly input: { readonly mouseDown: KeptMouseDown | null };
+  posAtCoords(coords: { left: number; top: number }): { pos: number } | null;
   posAtDOM(node: Node, offset: number): number;
 }
 
@@ -42,6 +60,8 @@ type RemoteDispatch = "caret redraw" | "remote change";
 // What these rows keep on the page's window.
 declare global {
   interface Window {
+    /** The editor whose view `keepDocumentView` keeps, named for its DevTools protocol call. */
+    __unreadCaretEditor?: Element;
     /** The document editor's `EditorView` (`keepDocumentView`). */
     __unreadCaretView?: KeptView;
     /** The listener that holds `selectionchange` back (`holdSelectionReads`). */
@@ -147,14 +167,24 @@ export async function expectStored(
 }
 
 /**
- * Keeps the named editor's ProseMirror `EditorView` on the page's window. The default is the
- * document editor; another label reads a description editor through the same bound listener.
+ * Keeps the ProseMirror `EditorView` of `editor` on the page's window, for the read of
+ * ProseMirror's selection, which the page shows nowhere while it differs from the browser's.
+ * `editor` is the page's first document editor unless the row names another, such as a past
+ * version's or the Inbox reading pane's.
  * The page leaves the view one way open: the `selectionchange` listener that prosemirror-view's
  * `DOMObserver` binds to itself (`DOMObserver.connectSelection`). Chromium's DevTools protocol
  * reads that listener's bound `this`, the observer, whose `view` is the editor's. The rows that
  * read it run in Chromium alone.
  */
-export async function keepDocumentView(page: Page, label = "Document editor"): Promise<void> {
+export async function keepDocumentView(
+  page: Page,
+  editor: Locator = page.locator('[role="textbox"][aria-label="Document editor"]').first()
+): Promise<void> {
+  // The editor each observer's view is compared with, named on the window where the protocol's
+  // call below reads it: the call runs in the page's own world, as this function does.
+  await editor.evaluate((element) => {
+    window.__unreadCaretEditor = element;
+  });
   const cdp = await page.context().newCDPSession(page);
   try {
     // A remote object of a named group: `DOMDebugger.getEventListeners` gives each listener's
@@ -176,22 +206,17 @@ export async function keepDocumentView(page: Page, label = "Document editor"): P
       const bound = internalProperties?.find(({ name }) => name === "[[BoundThis]]")?.value;
       if (bound?.objectId === undefined) continue;
       const { result: kept } = await cdp.send("Runtime.callFunctionOn", {
-        functionDeclaration: `function (label) {
-          const editor = [...document.querySelectorAll('[role="textbox"]')]
-            .find((element) => element.getAttribute("aria-label") === label);
-          if (editor === undefined || this.view === undefined || this.view.dom !== editor) return false;
+        functionDeclaration: `function () {
+          if (this.view === undefined || this.view.dom !== window.__unreadCaretEditor) return false;
           window.__unreadCaretView = this.view;
           return true;
         }`,
         objectId: bound.objectId,
         returnByValue: true,
-        arguments: [{ value: label }],
       });
       if (kept.value === true) return;
     }
-    throw new Error(
-      `no selectionchange listener of the page belongs to the editor labelled ${label}`
-    );
+    throw new Error("no selectionchange listener of the page is the editor's");
   } finally {
     await cdp.detach();
   }
