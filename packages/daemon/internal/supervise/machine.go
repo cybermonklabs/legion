@@ -4584,6 +4584,19 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 // a session store's that could not answer (startWaitsForStore), a pod round's
 // (startWaitsForPodRound) — launch a claim that records no process any more, so they pass noEnd.
 //
+// An automatic stale-plugin replacement (endStalePlugin: the lane's refresh, the controller's
+// immediate relaunch, and a registration's uncharged and charged relaunches) stops the process it
+// let go before its first try asks the runtime for the process that replaces it
+// (launchTry.stopsLetGo, launchTries). The runtime's Resume only waits that process out
+// (runtime.Runtime.Resume: the tmux runtime's waits its stop grace and fails over a process still
+// running), and that process is a live one: its plugin's ready and activity are served while its
+// refresh waits, so nothing else ends it, and a start over it would be refused and charged a
+// launch failure. What raised the replacement has decided it already: the replacement hold let it
+// through, so the process reports no work of its own running, or it is the project controller's,
+// or its own registration was just refused (staleRegistration); so the stop ends nothing it
+// acknowledged. A launch of any other cause leaves the process it let go to the runtime's Resume
+// to wait out.
+//
 // Each try of a claim of an issue pod asks the pod's start gate right before it asks the runtime
 // for its process, so no role's process starts while another role of the pod starts or loads its
 // session (askPod, PodStarts, dispatch://INFRA-5297). requested is launchAfter's, and is what the
@@ -4618,7 +4631,8 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	if !m.replaceEndedSession(ctx) {
 		m.replaceAgedSession(ctx, exempt)
 	}
-	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting}, nil)
+	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
+		stopsLetGo: cause == endStalePlugin}, nil)
 }
 
 // launchTry is what every try of one launch reads, and what a try parked at its issue pod's gate
@@ -4626,11 +4640,21 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 // retries it may arm (relaunchAtProbe); whether its next try waits the backoff (charged); whether
 // the request that raised it is one the wake pacing lets through, which also keeps the controller's
 // aged session (exempt, replaceAgedSession); whether a request raised it at all, which the pod's
-// gate reads (requested); and whether the launch retries a wait for its pod's update round that is
-// logged already, which a charged failure ends (startWaitsForPodRound, waiting).
+// gate reads (requested); whether the launch retries a wait for its pod's update round that is
+// logged already, which a charged failure ends (startWaitsForPodRound, waiting); and whether the
+// process the launch let go is still to be stopped before the next try's start, which an automatic
+// stale-plugin replacement's is until a try stops it (stopsLetGo, launchNow, launchTries).
 type launchTry struct {
-	intent                              *pluginIntent
-	charged, exempt, requested, waiting bool
+	intent                                          *pluginIntent
+	charged, exempt, requested, waiting, stopsLetGo bool
+}
+
+// letGoStopped is l for a try held where it is rather than started (askPod, pauseHeldTry): the
+// hold stops the process the launch let go itself (stopLetGo), so the try that later runs from
+// the hold has nothing left to stop.
+func (l launchTry) letGoStopped() launchTry {
+	l.stopsLetGo = false
+	return l
 }
 
 // podGrant is a try the pod's gate granted after it parked (podStartDue): the boot token its
@@ -4648,6 +4672,15 @@ type podGrant struct {
 // start fails and that is tried again is written, checks the pause and asks the gate again, and may
 // park again. A try the gate parks ends the launch's decision with no error, whatever the stop of
 // the process the launch let go answered there; askPod says why.
+//
+// The first try the gates let start stops the process an automatic stale-plugin replacement let
+// go, before the runtime resumes the session over it (stopsLetGo, launchNow says why); a try held
+// at a gate has stopped it already (letGoStopped, stopLetGo), and so has every try after a failed
+// one (stopPrevious). A stop the runtime refuses is recorded (stopUnconfirmed) and logged at Warn,
+// and the try goes on to its start, as a held try goes on to its hold (stopLetGo): the runtime's
+// Resume then waits that process out as its contract says, so a process that did stop is resumed
+// over, and one still running fails the start, which is the failed start every launch already
+// has — charged, the process stopped again, and the next try or the failed claim.
 //
 // The pause is checked after the write because the wake gate's check came before it (reserveWake),
 // and a pause can begin between the two: its catch-up reads the claim's published view
@@ -4682,11 +4715,15 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				}
 			}
 			if pause, holds := m.pauseHolds(); holds {
-				return m.pauseHeldTry(starting, l, pause)
+				return m.pauseHeldTry(starting, l.letGoStopped(), pause)
 			}
 			var parked bool
-			if hold, parked = m.askPod(starting, l, token); parked {
+			if hold, parked = m.askPod(starting, l.letGoStopped(), token); parked {
 				return nil
+			}
+			if l.stopsLetGo {
+				l.stopsLetGo = false
+				m.stopLetGo(starting, "the runtime's resume to find that process gone")
 			}
 		}
 		loc, way, specRepository, err := m.start(starting, token)
@@ -4810,11 +4847,14 @@ func (m *Machine) heldTryWake(l launchTry, token string) *wake {
 	return held
 }
 
-// stopLetGo is the stop a try that is held rather than started makes of the process its launch let
-// go (stopPrevious): a try parked at its issue pod's gate (askPod) and a try the project's pause
-// met (pauseHeldTry). A stop the runtime refuses, or that the try's own context cuts short, leaves
-// the try held all the same: the refusal is recorded (stopUnconfirmed) and logged at Warn, naming
-// what the launch waits for, and no error is answered, for the reason askPod gives.
+// stopLetGo is the stop a try makes of the process its launch let go (stopPrevious) where the
+// launch's tries do not already stop it after a failure: a try that is held rather than started —
+// parked at its issue pod's gate (askPod), or met by the project's pause (pauseHeldTry) — and the
+// first try an automatic stale-plugin replacement starts, which stops it before the runtime resumes
+// the session over it (launchTries). A stop the runtime refuses, or that the try's own context cuts
+// short, leaves the try held, or going on to its start, all the same: the refusal is recorded
+// (stopUnconfirmed) and logged at Warn, naming what the launch waits for, and no error is answered,
+// for the reasons askPod and launchTries give.
 func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 	if stopped := m.stopPrevious(ctx); stopped != nil {
 		m.log.Warn("supervise: the runtime did not confirm the stop of the process this launch let go; the launch waits for "+waitsFor+" all the same",
@@ -5503,9 +5543,10 @@ func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 	return m.deps.Runtime.Spawn(ctx, spec)
 }
 
-// stopPrevious stops the process letGo moved into previous when a launch fails, or when a try of it
-// is held rather than started — parked at its issue pod's gate, or held by the project's pause
-// (stopLetGo): the claim no longer records it, so nothing else ends it.
+// stopPrevious stops the process letGo moved into previous when a launch fails, when a try of it
+// is held rather than started — parked at its issue pod's gate, or held by the project's pause —
+// and before the first start of an automatic stale-plugin replacement (stopLetGo, launchTries):
+// the claim no longer records it, so nothing else ends it.
 // Machine owns it whichever step failed (persisting the launch, building its spec, Spawn, Resume);
 // a runtime stops only a process it started itself (runtime.Runtime's Spawn and Resume). Suspend
 // stops that one process alone, and does nothing for one already gone or replaced; previous is

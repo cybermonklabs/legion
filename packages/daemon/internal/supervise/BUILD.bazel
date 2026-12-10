@@ -138,6 +138,7 @@ go_test(
         "plugin_refresh_gate_test.go",
         "plugin_refresh_hold_test.go",
         "plugin_refresh_wake_test.go",
+        "plugin_stop_test.go",
         "plugin_test.go",
         "pod_end_reading_test.go",
         "pod_end_test.go",
