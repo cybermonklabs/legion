@@ -120,7 +120,8 @@ reaches every public project and the private projects the entry lists.
 Dispatch uses that list to decide which private projects the token can reach.
 A read entry in `BROKER_EXCHANGE_READ_ACCOUNTS` gives the pod's token a service and a fixed session, but no person or project.
 The token holds the OAuth scope `read` alone.
-Dispatch serves it on the GET routes it classes as reads and refuses it on every other route with `403 READ_ONLY_TOKEN`.
+Dispatch serves it on the GET routes it classes as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
+Other routes refuse it with `403 READ_ONLY_TOKEN`.
 The Envoy listener returns `401`, and the NATS auth service refuses the connection as `not_a_session`
 ([Operate](/legion/broker/operate/#what-to-run)).
 That token can call the Dispatch read routes that need no OAuth scope, but it cannot see private projects.
@@ -137,11 +138,12 @@ the narrowed word of the one it would have had: `read-named`, `read-person` or `
 holds `read`, and `person` beside it when it acts for a person, never `approve` and never
 `legion-status`, so a Legion daemon's read token writes no status either. The trade may
 also name a cut (`as_of`), the past time the token reads at: an RFC 3339 time no later than the
-trade. Dispatch answers a token with a cut as of its cut on each `/api/v1` route that answers
-`as_of`, and `GET /api/v1/whoami` and `GET /api/v2/me` name the cut. Every other read, each other
-`/api/v2` read among them, refuses the token with `403 AS_OF_TOKEN_NOT_SERVED`: no `/api/v2` route
-answers `as_of`. A trade that asks for no scope gets the token it always got
-(`packages/envoy/internal/cipher/oauth/exchange.go`, `decide`).
+trade.
+Dispatch answers a token with a cut as of its cut on each `/api/v1` route that answers `as_of`.
+`GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut.
+Every other read and `GET /ws/live` refuse the token with `403 AS_OF_TOKEN_NOT_SERVED`.
+No `/api/v2` route answers `as_of`.
+A trade that asks for no scope gets the token it always got (`packages/envoy/internal/cipher/oauth/exchange.go`, `decide`).
 
 A read trade makes, moves and extends no launcher credential, and its answer names none. A
 person's read trade still proves the sign-in with the box key. Its token names the launcher
@@ -2166,10 +2168,9 @@ allowed request on the pod, and again on that pod after the broker's policy vers
 the token it holds into every later allowed request while the grant lives; it never releases the
 token. The broker logs each such token's SHA-256 and the thumbprint of the key it is bound to
 (`broker: minted a grant's token`), one line per token it mints, never the token.
-Dispatch holds that token to its approve
-routes, on `/api/v1` and on `/api/v2`, and to the answer of an approval request among the asks, and
-answers every other route `403 APPROVE_ONLY_TOKEN` before it runs, the mint and the change of a
-personal token among them.
+Dispatch admits that token on the approve routes in both API versions and on caller-introspection routes, currently `GET /api/v2/openapi`.
+Among asks it may answer only approval requests.
+Every other route refuses it with `403 APPROVE_ONLY_TOKEN` before it runs, including the mint and change of a personal token.
 The block's `allow` list narrows what reaches Dispatch by method and path prefix alone (`POST
 /api/v1/artifacts/`, `POST /api/v1/asks/` and the like), so a request under one of those prefixes
 that is no approve route, a document's comment or an ask's decline among them, reaches Dispatch,

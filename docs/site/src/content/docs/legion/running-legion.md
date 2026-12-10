@@ -827,6 +827,10 @@ What each part is for:
         - acme/widgets/release.yml
   ```
 
+  The controller's Oh My Pi plugin suppresses role-owned watched runs whose JSON object payload explicitly sets `conclusion: "success"`.
+  It acknowledges them without a card or model turn.
+  Other conclusions and missing or unreadable payloads retain ordinary delivery.
+
   An entry is `<owner>/<repo>/<file>`: a repository, and the name of a file in its
   `.github/workflows/`, of letters, digits, `.`, `_` and `-`, ending in `.yml` or `.yaml`.
   It can end with `@` and the trigger events whose runs count, comma-separated, each written as a
@@ -1187,18 +1191,53 @@ What each part is for:
   logs how many such sign-offs stand, zero included. At each turn the pacing
   lets out the head of the first queue, except that while both hold wakes the turn after three
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
-  out in one turn, so the queues change the order of a wave and never its rate. A launch that
-  begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, with its
-  queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
+  out in one turn, so the queues change the order of a wave and never its rate. An issue's numeric
+  priority gives no wake a preference.
+
+  When the controller or operator suspends or stops a waiting launch, its machine keeps the queue
+  and join sequence. It keeps the original join time and turn. A resume, retry or fresh session
+  returns its next launch before later joins of that queue. A kept first-queue place survives
+  clearing a charged death. A current first-queue reason, including sign-off, promotes a kept
+  second-queue place.
+  A let-out that wins the race with the suspension or stop spends the place.
+
+  The place is memory-only and ends at the next let-out or ready agent. A daemon restart restores
+  launches in owed-work order instead. The operator's direct retry of a launch that still waits
+  runs immediately, without a paced turn.
+
+  A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
+  Count from its join, a later message or sign-off mark, or the return of its kept place. The bound holds
+  while it stays there until its let-out. `k` counts first-queue let-outs ahead of it in that
+  interval, including returned kept places. An older kept place can delay a newer one. `joinedAt`
+  and `turnsWaited` count from the original join.
+
+  The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
+  sequence orders only launches of equal rank in that queue. A launch of higher effective delivery
+  rank goes first there.
+
+  A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`,
+  with its queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
   `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`), the
-  turns it waited (`turnsWaited`), the due moment it was given at its join (`dueAtJoin`), how much
-  later than that its work started (`laterThanDue`, read as the work starts rather than at the
-  pacing's let-out, and negative for a launch an operator ran before its turn), and the wakes that
-  went ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile; a wake of the first
-  queue also names its `reason` (`sign-off`, `message` or `death`). A `catch-up` names the same
-  fields, its work starting when the outbox publishes it. The line is a warning with
-  `lateForMessage` for a message wake let out more than 45 minutes after the message that marked
-  it. The arithmetic behind the defaults: 8
+  turns it waited (`turnsWaited`) and its let-out moment (`letOutAt`). A paced supervisor release
+  also names its original join time (`joinedAt`). A restored launch also names `keptPlace`.
+  A wake the first queue let out names its current `reason` (`sign-off`, `message` or `death`) when
+  one stands; a restored first-queue position whose old reason cleared names none.
+
+  For a recorded wait at the latest join, the line names `dueAtJoin`, the due moment that join was given.
+  `laterThanDue` measures how much later than that the work started, read as the work starts rather than at the pacing's let-out.
+  `passedBy` counts wakes that went ahead after that join.
+  `leftAhead` counts wakes ahead that gave their place up.
+  For a returned kept place, these four fields describe the wait at its return, not its original join.
+
+  A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
+  `joinedAt` and `turnsWaited` still describe the original join.
+
+  A waiting launch an operator runs before its turn names a negative `laterThanDue`.
+  A `catch-up` that waited names the same wait fields, its work starting when the outbox publishes it.
+  It names `letOutAt` but no `joinedAt`, since its notice records no join.
+  The line is a warning with `lateForMessage` for a message wake let out more than 45 minutes after the message that marked it.
+
+  The arithmetic behind the defaults: 8
   a minute with a burst of 1 holds any
   minute to 9 paced wakes, which at the mean is 5.2M tokens, split over the two Anthropic
   organizations one gateway key reaches, against an acceptance bar of 8M an organization a minute.
@@ -2097,7 +2136,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   holds a place and no moment of its own. A change to the queues or to the pace can move that
   moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
   its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
-  moves it later.
+  moves it later. A returned kept place can also move the estimate. A controller's or operator's
+  suspend/resume, stop/retry or fresh-session keeps a restarted launch ahead of later joins of
+  its queue.
   Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
   ordinary read has no such line.
   It is what says whether a wave is still going out, and the latest `due` of its paced wakes is

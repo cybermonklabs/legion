@@ -10,7 +10,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"fmt"
@@ -178,7 +177,7 @@ func requireStampedLifetime(t *testing.T, db *pgx.Conn, token string, answer map
 	}
 	var requestID string
 	var expiresAt, requestedAt time.Time
-	if err := db.QueryRow(t.Context(), `select request_id, expires_at, (request->>'requestedAt')::timestamptz
+	if err := db.QueryRow(testwait.Context(t), `select request_id, expires_at, (request->>'requestedAt')::timestamptz
 		from oauth_access_tokens where signature = $1`, signature).Scan(&requestID, &expiresAt, &requestedAt); err != nil {
 		t.Fatalf("cannot read the access token's request ID or stamped lifetime: %v", err)
 	}
@@ -207,7 +206,7 @@ func requireStampedLifetime(t *testing.T, db *pgx.Conn, token string, answer map
 // arrive, answers that request live and fails the row.
 func endAccessTokens(t *testing.T, conn *pgx.Conn, condition string, arg any, at time.Time) int64 {
 	t.Helper()
-	tag, err := conn.Exec(t.Context(), `update oauth_access_tokens set expires_at = $2,
+	tag, err := conn.Exec(testwait.Context(t), `update oauth_access_tokens set expires_at = $2,
 		request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb($2::timestamptz))
 		where `+condition, arg, at)
 	if err != nil {
@@ -353,7 +352,7 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 		// read, since it lives renewalAccessSeconds.
 		db := connectToBroker(t, renewalDB)
 		var tokens int
-		if err := db.QueryRow(t.Context(), `select count(*) from oauth_access_tokens`).Scan(&tokens); err != nil {
+		if err := db.QueryRow(testwait.Context(t), `select count(*) from oauth_access_tokens`).Scan(&tokens); err != nil {
 			t.Fatalf("count the stored access tokens: %v", err)
 		}
 		if tokens != 1 {
@@ -710,7 +709,7 @@ func TestAPairedAccountsPodThatExchangedFirstEnrolsAndReadsItsPairsGrant(t *test
 	// does, which is what lets a person sign in and press Approve against this broker.
 	ciphertest.SignIn(cluster, cluster.PublishKey(t, "signin-key"))
 	paired := startPairedRegistrar(t, databaseURL, cluster, github, clusterKey, "BROKER_SIGNIN_ISSUER="+cluster.URL())
-	rig := carryRig{t: t, ctx: context.Background(), addr: paired.broker.Addr, base: paired.pods.base, db: paired.db, signIn: cluster}
+	rig := carryRig{t: t, ctx: testwait.Context(t), addr: paired.broker.Addr, base: paired.pods.base, db: paired.db, signIn: cluster}
 	const oldPod, movedPod = "pod-uid-old", "pod-uid-moved"
 
 	t.Log("--- the old account's pod enrols the name under the service's one login and is granted a person's secret")
@@ -1955,14 +1954,14 @@ type liveBroker struct {
 // newPlainBroker drives the broker listening at addr with no key: the routes a listed caller
 // reaches present that caller's ServiceAccount token and sign no proof.
 func newPlainBroker(addr string) *liveBroker {
-	return &liveBroker{base: "http://" + addr, plain: &http.Client{}}
+	return &liveBroker{base: "http://" + addr, plain: brokerHTTP}
 }
 
 // newLiveBroker drives the broker listening at addr, signing a proof of key for every request the
 // exchange judges a credential-less caller on.
 func newLiveBroker(addr string, key *ecdsa.PrivateKey) *liveBroker {
 	live := newPlainBroker(addr)
-	live.dpop = &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
+	live.dpop = &http.Client{Transport: cipherclient.NewDPoPTransport(key, brokerTransport)}
 	return live
 }
 
@@ -2050,7 +2049,9 @@ func (l *liveBroker) send(t *testing.T, client *http.Client, call brokerCall) (i
 // holds the answer to one of them, such as the Retry-After of a 503.
 func (l *liveBroker) sendWithHeader(t *testing.T, client *http.Client, call brokerCall) (int, http.Header, []byte) {
 	t.Helper()
-	request, err := http.NewRequest(call.method, l.base+call.path, strings.NewReader(call.body))
+	ctx, cancel := callContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, call.method, l.base+call.path, strings.NewReader(call.body))
 	if err != nil {
 		t.Fatal(err)
 	}

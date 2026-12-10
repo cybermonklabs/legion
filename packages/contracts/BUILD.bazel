@@ -376,6 +376,7 @@ exports_files(
 exports_files(
     [
         "fixtures/ask-reply-recipients.json",
+        "fixtures/dispatch-openapi-v2-cli-members.json",
         "fixtures/live/event.json",
         "fixtures/priority-ids.json",
         "schemas/dispatch-frame.schema.json",

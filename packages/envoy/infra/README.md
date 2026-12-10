@@ -6119,14 +6119,17 @@ under `/bin/sh` (`ENVOY_TEST_SHELL=bash` runs them under bash) and need `curl`, 
 `scripts/quoted-path-control.sh` checks shell-word quoting in `gcp/data_disk_test.go` and `gcp/tailnet_service_test.go`.
 It uses three TMPDIR paths: one with a space, one with a single quote, and one with a question mark.
 The script compiles `./gcp` once under `-race` (`go test -c -race`), then runs the three forcing samples in parallel through `go tool test2json` from `gcp/`.
-Each path has one head sample, and the three samples run in parallel.
-Each sample runs the same 12 named tests with GOTMPDIR unset.
+Each path has one head sample that runs the same 12 named tests one after another, with GOTMPDIR unset.
+Each test runs in its own process with `-test.run` anchored to its name, `-test.timeout=90s`, `-test.count=1` and `-test.v`.
+The 90 s is set from envoy-infra-build CI run `47579106172`, where the 12 named tests took 8.62 s combined and 2.29 s at most.
+The shell helpers reserve the last 30 s of each process's deadline to report failures, so each test has its own work cutoff about 60 s after its process starts.
 Every named test must pass exactly once; skips, missing or duplicate results, unrelated tests and package failures fail the script.
-The script copies `scripts/quoted-path-control.jq` into its record before the samples start and uses that frozen reader to require every named test to pass.
+The script copies `scripts/quoted-path-control.jq` into its record before the samples start and uses that frozen reader on each test's native event stream alone, with a one-element test list.
+Each forcing must pass all 12 runs, for 36 passing runs in total.
 The script needs `go`, `jq` and `sha256sum`.
-Its record includes native events, commands, statuses, expected passes, the frozen reader, source and frozen hashes, and measured wall seconds.
-Each sample runs with `-timeout=90s`, set from CI run `47579106172`, where the 12 named tests took 8.62 s combined and 2.29 s at most.
-`testwait` gives up 30 s before `-timeout`, about 60 s after the test binary starts.
+Its record keeps each test's native events, command, stderr, exit status and reading under `samples/<forcing>-head/<test>.{jsonl,command,stderr,exit,reading}`.
+The record also holds `expected.tsv` (every forcing and test must pass), `statuses.tsv` (each run's status and verdict), `reader.jq` (the frozen reader), `frozen.sha256`, `build.stdout`, `build.stderr`, `seconds` (measured wall time) and `verdict`.
+The script checks the source and frozen hashes after the last run.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
 images, on Docker, and those of `gcp` from helm and the NATS tools they `go install` first, which
