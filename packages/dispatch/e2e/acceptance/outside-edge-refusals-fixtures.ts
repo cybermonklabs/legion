@@ -141,7 +141,7 @@ export const production: Route[] = [
 ];
 
 /** The status and body each routed control answers with in `production`, by control name. */
-export const controlAnswers: Record<string, { status: number; body: string }> = {
+const controlAnswers: Record<string, { status: number; body: string }> = {
   "dispatch-healthz": { status: 200, body: "dispatch healthz\n" },
   "broker-device": { status: 400, body: '{"error":"invalid_request"}' },
   "listener-v1": { status: 404, body: "listener: no such registry\n" },

@@ -252,7 +252,7 @@ export function probeLogRead(agent: string, id: string, at: string): string[] {
 /** The arguments of the `gcloud logging read` a look runs, with each of `flags`, for the entries of
  *  the container logs in Dispatch's namespace that each of `terms` matches, as `container_log` of
  *  `lib.sh` builds them. */
-export function containerLogRead(flags: readonly string[], ...terms: readonly string[]): string[] {
+function containerLogRead(flags: readonly string[], ...terms: readonly string[]): string[] {
   const resource = ['resource.type="k8s_container"', 'resource.labels.namespace_name="dispatch"'];
   const filter = [...resource, ...terms].join(" AND ");
   return ["logging", "read", filter, "--project", loggingProject, ...flags];
@@ -305,8 +305,7 @@ export const anotherSha = "1234567890abcdef1234567890abcdef12345678";
 
 /** The message Dispatch's server writes once, when every live server process serves one build
  *  (`packages/envoy/internal/dispatch/startup/started.go`), as slog's text handler writes it. */
-export const announcedMsg =
-  'msg="dispatch: every live server process serves one build; announced it"';
+const announcedMsg = 'msg="dispatch: every live server process serves one build; announced it"';
 
 /** That message with each of its quotes escaped: as a term of a Logging filter holds it, and as
  *  the quoted text of another line's field does. */

@@ -118,6 +118,10 @@
         // packages/dispatch/e2e/acceptance/outside-agent-codex.sh and
         // packages/dispatch/e2e/acceptance/outside-agent-peer.sh.
         "../../../packages/dispatch/e2e/acceptance/outside-agent-probe.ts",
+        // The bun tests that packages/envoy/scripts/BUILD.bazel runs, for the job envoy-go-checks.
+        // The path climbs as those above do: it names the directory whole, so the entry stays
+        // right when the directory leaves this workspace.
+        "../../../packages/dispatch/e2e/acceptance/*.test.ts",
         "fake-github.ts",
         // visual-run.sh.
         "harness-up.ts",
