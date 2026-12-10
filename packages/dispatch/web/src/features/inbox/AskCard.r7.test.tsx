@@ -725,6 +725,7 @@ test("b and the menu's Ask back send nothing while a picture pasted into the box
     const box = card().getByLabelText("Your answer") as HTMLTextAreaElement;
     await user.click(box);
     await user.paste("Which region?");
+    // user-event's paste carries text, never the file this row uploads.
     fireEvent.paste(box, {
       clipboardData: {
         files: [new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" })],
