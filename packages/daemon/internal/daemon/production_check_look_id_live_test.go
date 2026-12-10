@@ -3015,9 +3015,11 @@ const lookIDMigration = 20261127171352
 // wayBackKept). Else they are null. A check holds no look id in two cases only: the
 // release before opened it on a row of production_checks that it inserted, or it was open at the
 // first deploy of this release, whose migration leaves the look-id columns null on every row. The
-// look id stays in place on a row that this release wrote (parts 4 and 7). The fixture writes
+// table has one row for each check instance. The release before names no look-id column, so it
+// leaves the look id in place on a row that this release wrote (parts 4 and 7). The fixture writes
 // these older states on its newest check's row, selected by opening time, without changing the
-// other checks the issue retains. With the columns null, the boot finds an open look with no id
+// other checks the issue retains. With the columns null, the boot finds an open look of the check
+// with no look id of its own
 // (record.ProductionCheck.CurrentLookID is ""). Last, the tester's pending task holds seed's text,
 // a task of seed's look of the check, in a delivery that holds no look id
 // — a claim that holds none, whose look ended and took its task with it (part 5), is given one —
@@ -3026,25 +3028,25 @@ const lookIDMigration = 20261127171352
 // contract are written.
 func (f *lookIDFixture) seedOlder(seed lookIDSeed) {
 	f.t.Helper()
+	target := f.check().OpenedAt
 	ctx := context.Background()
 	token := string(f.token(claim.RoleTester))
-	check := f.check()
 	if !f.r.base {
 		f.wayBack()
 		switch {
 		case seed.stored != "":
 			f.exec("leave the check with the look id the release before leaves",
 				"update production_checks set look_id = $2, look_id_look = $3, look_id_opened_at = $4 where issue = $1 and opened_at = $5",
-				f.key, seed.stored, seed.storedLook, seed.storedOpened, check.OpenedAt)
+				f.key, seed.stored, seed.storedLook, seed.storedOpened, target)
 		case !seed.keepsID:
 			f.exec("leave the check with no look id, as on a row the release before inserted or at the first deploy of this release",
-				"update production_checks set look_id = null, look_id_look = null, look_id_opened_at = null where issue = $1 and opened_at = $2", f.key, check.OpenedAt)
+				"update production_checks set look_id = null, look_id_look = null, look_id_opened_at = null where issue = $1 and opened_at = $2", f.key, target)
 		}
 	}
 	tag, err := f.st.Pool().Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, check_look, check_opened_at)
 		select $1, $2, $3, now(), i.generation, $5, c.opened_at from issues i join production_checks c on c.issue = i.key
 		where i.key = $4 and c.opened_at = $6
-		on conflict (claim_token) do update set task = excluded.task`, token, outboxDeliveryPrefix+"older-"+randomSuffix(f.t), seed.task, f.key, seed.look, check.OpenedAt)
+		on conflict (claim_token) do update set task = excluded.task`, token, outboxDeliveryPrefix+"older-"+randomSuffix(f.t), seed.task, f.key, seed.look, target)
 	if err != nil || tag.RowsAffected() != 1 {
 		f.t.Fatalf("leave the text of look %d the release before wrote pending on the tester's claim: %d rows, %v", seed.look, tag.RowsAffected(), err)
 	}
