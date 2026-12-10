@@ -19,7 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -406,10 +406,10 @@ type Service struct {
 	// next call.
 	Policy *exchange.Set
 
-	// jtiPruneAfter is the moment, in Unix nanoseconds, from which Replay prunes the expired jtis
-	// next (jtiPruneDue): zero, the first Replay of the process, and then jtiPruneEvery after each
-	// prune.
-	jtiPruneAfter atomic.Int64
+	// jtiPruneAfter is the next time Replay may prune expired jtis (jtiPruneDue).
+	// Its zero value makes the first Replay eligible; later values retain the monotonic clock.
+	jtiPruneMu    sync.Mutex
+	jtiPruneAfter time.Time
 
 	// testConflictHook, when set, runs once a 23505 insert conflict is detected in createAttempt,
 	// before the recovery lookup. It exists only so a test can deterministically reproduce the
@@ -3221,14 +3221,16 @@ func (s *Service) Replay(ctx context.Context, jti string, expires time.Time) (bo
 }
 
 // jtiPruneDue reports whether a Replay at now prunes the expired jtis: the first of the process,
-// and then the first jtiPruneEvery or more after the last prune. Of Replays that read it due at
-// once, the one whose compare-and-swap moves the next prune on is the one that prunes.
+// and then the first jtiPruneEvery or more after the last prune. The mutex lets one concurrent
+// Replay move the next prune on and prune.
 func (s *Service) jtiPruneDue(now time.Time) bool {
-	after := s.jtiPruneAfter.Load()
-	if now.UnixNano() < after {
+	s.jtiPruneMu.Lock()
+	defer s.jtiPruneMu.Unlock()
+	if now.Before(s.jtiPruneAfter) {
 		return false
 	}
-	return s.jtiPruneAfter.CompareAndSwap(after, now.Add(jtiPruneEvery).UnixNano())
+	s.jtiPruneAfter = now.Add(jtiPruneEvery)
+	return true
 }
 
 func nullable(s string) *string {

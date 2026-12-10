@@ -498,7 +498,9 @@ func TestReplayPrunesTheExpiredJTIsOnceAnInterval(t *testing.T) {
 	if !kept("expired-within-the-interval") {
 		t.Fatal("a Replay within jtiPruneEvery of the last prune pruned again; want one prune an interval")
 	}
-	svc.jtiPruneAfter.Store(time.Now().Add(-time.Second).UnixNano())
+	svc.jtiPruneMu.Lock()
+	svc.jtiPruneAfter = time.Now().Add(-time.Second)
+	svc.jtiPruneMu.Unlock()
 	replay()
 	if kept("expired-within-the-interval") {
 		t.Fatal("the first Replay after the interval left the expired jti; want it pruned")
