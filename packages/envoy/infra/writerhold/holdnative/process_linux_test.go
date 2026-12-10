@@ -31,12 +31,26 @@ func testRun(t *testing.T) *Run {
 	return run
 }
 
+// listenedMarker is the file a "listen-once" child leaves in its directory once it listens.
+const listenedMarker = "listened"
+
 // This child is a real TCP listener used only to exercise ownership and wait
 // semantics. It implements no NATS, broker or authorization protocol.
 func TestOwnedListenerChild(t *testing.T) {
 	mode := os.Getenv("HOLDNATIVE_LISTENER_CHILD")
 	if mode == "" {
 		return
+	}
+	if mode == "listen-once" {
+		// Only the first generation in its directory listens: each later one finds the marker
+		// the first left there, says so and exits before it listens, as a server that refuses
+		// its configuration does.
+		marker, err := os.OpenFile(listenedMarker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "refusing to listen a second time")
+			os.Exit(7)
+		}
+		_ = marker.Close()
 	}
 	term := make(chan os.Signal, 1)
 	if mode == "ignore-term" {
@@ -155,6 +169,75 @@ func TestOwnedProcessRecordsAForcedExit(t *testing.T) {
 	exit, err := p.Stop(ctx, 25*time.Millisecond)
 	if err != nil || !exit.Forced() || exit.Graceful() || exit.Signal != 9 || !p.History()[0].Reaped {
 		t.Fatalf("forced wait status: %+v, %v", exit, err)
+	}
+}
+
+// exitsBeforeListening starts p's next generation, which exits before it listens, and requires
+// WaitListening to answer ErrNotRunning naming that generation and its actual wait status, and
+// the generation's retained log to hold the child's own refusal.
+func exitsBeforeListening(t *testing.T, ctx context.Context, p *Process, port int) Identity {
+	t.Helper()
+	id, err := p.Start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.WaitListening(ctx, port)
+	if !errors.Is(err, ErrNotRunning) || !strings.Contains(err.Error(), id.String()) ||
+		!strings.Contains(err.Error(), "exit status 7") {
+		t.Fatalf("a child that exited before it listened: %v", err)
+	}
+	text, err := os.ReadFile(id.LogPath)
+	if err != nil || !strings.Contains(string(text), "refusing to listen a second time") {
+		t.Fatalf("the failed generation's retained log: %q, %v", text, err)
+	}
+	return id
+}
+
+// A child that exits on its first start is not only "not running": WaitListening names the
+// generation and the wait status its waiter reaped, and History and the log keep both. It fails
+// when the wait answers ErrNotRunning alone, or the /proc reading of a child not yet reaped.
+func TestAFirstStartThatExitsIsNamedWithItsWaitStatus(t *testing.T) {
+	run := testRun(t)
+	// An earlier listener's marker makes this child's first generation refuse to listen.
+	if err := os.WriteFile(filepath.Join(run.Dir(), listenedMarker), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := listenerProcess(t, run, "listen-once")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	id := exitsBeforeListening(t, ctx, p, 1)
+	history := p.History()
+	if len(history) != 1 || history[0].Identity != id || !history[0].Reaped ||
+		!history[0].Exit.Seen || history[0].Exit.Code != 7 || history[0].Exit.Signal != 0 {
+		t.Fatalf("generation history: %+v", history)
+	}
+}
+
+// A restarted generation that exits before it listens is named the same way, in the order
+// Host.Restart keeps: the old child stopped and reaped, its replacement started and awaited.
+// History keeps the old generation's exit beside the new one's, each with its own log.
+func TestARestartedGenerationThatExitsIsNamedWithItsWaitStatus(t *testing.T) {
+	run := testRun(t)
+	p := listenerProcess(t, run, "listen-once")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	first, err := p.Start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := childPort(t, ctx, first)
+	if err := p.WaitListening(ctx, port); err != nil {
+		t.Fatal(err)
+	}
+	exit, err := p.Stop(ctx, time.Second)
+	if err != nil || exit.Code != 23 {
+		t.Fatalf("observed old exit: %+v, %v", exit, err)
+	}
+	second := exitsBeforeListening(t, ctx, p, port)
+	history := p.History()
+	if len(history) != 2 || second.Generation != first.Generation+1 || second.LogPath == first.LogPath ||
+		history[0].Exit != exit || !history[1].Reaped || history[1].Exit.Code != 7 || history[1].Exit.Signal != 0 {
+		t.Fatalf("generation history: %+v", history)
 	}
 }
 

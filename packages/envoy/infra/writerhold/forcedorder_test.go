@@ -228,25 +228,29 @@ func TestForcedOrderHoldACreateAcrossTheRestart(t *testing.T) {
 		"the create held across the restart landed after the listing")
 }
 
-// padMetaLeader leaves member leader, which leads the meta group, one stream more than either other
-// member: a one-copy stream, made again until it lands there. nats-server places a stream on the
-// members with the most free storage of its kind, then the fewest streams (selectPeerGroup, the
-// same in 2.10.29, 2.15.1 and 2.15.3), so a one-copy memory stream made after it, while no member
-// stores a message in memory, lands on another member than the meta leader.
-func (f *forcedHub) padMetaLeader(t *testing.T, leader int) {
+// barrierOffMetaLeader creates the row's one-copy memory barrier stream and returns a meta leader
+// on another member. If the stream's member also leads meta, it is stopped until the other two
+// elect a leader, then restarted on its store. Both roles are read back before any hold is armed,
+// without a placement guess or a system-account stepdown request. The config is MetaBarrier.barrier's,
+// so Run still sends its real, idempotent create for the same stream.
+func (f *forcedHub) barrierOffMetaLeader(t *testing.T, holdID string) int {
 	t.Helper()
-	ctx := rowContext(t)
-	for i := range 30 {
-		name := fmt.Sprintf("PAD%d", i)
-		_, err := f.js.CreateStream(ctx, jetstream.StreamConfig{Name: name, Subjects: []string{"pad." + name}, Replicas: 1})
-		require.NoError(t, err)
+	name := natsgrant.HoldBarrierStream
+	_, err := f.js.CreateStream(rowContext(t), jetstream.StreamConfig{Name: name, Subjects: []string{barrierSubjectPrefix + holdID}, Replicas: 1,
+		Storage: jetstream.MemoryStorage, MaxMsgs: 1})
+	require.NoError(t, err)
+	f.cluster.AwaitStreamApplied(t, "$G", name)
+	member := f.streamLeader(t, name)
+	if member == f.metaLeader(t) {
+		f.cluster.Servers[member].Stop(t)
+		f.cluster.AwaitReady(t)
+		f.cluster.Servers[member].Start(t)
+		f.cluster.AwaitReady(t)
 		f.cluster.AwaitStreamApplied(t, "$G", name)
-		if f.streamLeader(t, name) == leader {
-			return
-		}
-		require.NoError(t, f.js.DeleteStream(ctx, name))
 	}
-	t.Fatalf("none of 30 one-copy streams landed on the meta leader, member %d", leader)
+	leader := f.metaLeader(t)
+	require.NotEqual(t, leader, f.streamLeader(t, name), "the barrier stream's sole member must not lead the meta group")
+	return leader
 }
 
 // TestForcedOrderHoldTheMetaBarrierListsOnceItsStreamIsGone shows the listing after the meta
@@ -261,8 +265,10 @@ func (f *forcedHub) padMetaLeader(t *testing.T, leader int) {
 // assignment (meta.apply), so it applies nothing after it, the delete among them, while the other
 // two members apply both and the stream's member answers the delete. The barrier then pages
 // STREAM.NAMES, answered from the same assignments, until the stream is gone, and runs its listing
-// only once the meta leader, let go, has applied the delete. The stream's one copy is on another
-// member than the meta leader because the meta leader holds one stream more (padMetaLeader).
+// only once the meta leader, let go, has applied the delete. Before either schedule the row creates
+// the barrier stream and, if its sole member leads meta, stops it until another member leads and
+// restarts it (barrierOffMetaLeader). It verifies the resulting roles before installing holds.
+// The production half still runs MetaBarrier.Run's real create against that identical stream.
 // Control, run first: the same order with the barrier stream made and deleted by hand and the
 // listing right after the delete's answer, which STREAM.LIST answers missing. It fails when the
 // barrier runs its listing before STREAM.NAMES stops naming the stream it deleted.
@@ -273,8 +279,7 @@ func TestForcedOrderHoldTheMetaBarrierListsOnceItsStreamIsGone(t *testing.T) {
 	ctx := rowContext(t)
 	_, err := f.js.CreateStream(ctx, jetstream.StreamConfig{Name: "WORK", Subjects: []string{"work.>"}, Replicas: 3})
 	require.NoError(t, err)
-	leader := f.metaLeader(t)
-	f.padMetaLeader(t, leader)
+	leader := f.barrierOffMetaLeader(t, "control")
 	barrier := natsgrant.HoldBarrierStream
 	lead := testnats.OnServer(f.cluster.Servers[leader])
 	// listed reports whether STREAM.NAMES answers, and lists the barrier stream or not as want says.
@@ -289,7 +294,7 @@ func TestForcedOrderHoldTheMetaBarrierListsOnceItsStreamIsGone(t *testing.T) {
 	// and the row needs only the meta leader's apply of it, held.
 	park := func(name string) *testnats.Hold {
 		t.Helper()
-		require.Equal(t, leader, f.metaLeader(t), "the member the pad is on still leads the meta group")
+		require.Equal(t, leader, f.metaLeader(t), "the member selected before the holds still leads the meta group")
 		hold := f.hooks.Hold(testnats.MetaApply, lead, testnats.Stream("WORK"), testnats.Consumer(name))
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -306,9 +311,6 @@ func TestForcedOrderHoldTheMetaBarrierListsOnceItsStreamIsGone(t *testing.T) {
 		require.NotEqual(t, leader, f.streamLeader(t, barrier), "%s: the barrier stream is on the meta leader, member %d", what, leader)
 	}
 
-	_, err = f.js.CreateStream(ctx, jetstream.StreamConfig{Name: barrier, Subjects: []string{barrierSubjectPrefix + "control"}, Replicas: 1,
-		Storage: jetstream.MemoryStorage, MaxMsgs: 1})
-	require.NoError(t, err)
 	testwait.Eventually(t, "STREAM.NAMES to list the control's barrier stream", listed(true))
 	elsewhere("control")
 	meta := park("control")
@@ -319,6 +321,8 @@ func TestForcedOrderHoldTheMetaBarrierListsOnceItsStreamIsGone(t *testing.T) {
 	meta.Release()
 	testwait.Eventually(t, "STREAM.NAMES to stop listing the control's barrier stream", listed(false))
 
+	leader = f.barrierOffMetaLeader(t, "hold1")
+	lead = testnats.OnServer(f.cluster.Servers[leader])
 	conn := f.connect(t, (leader+1)%3, "barrier")
 	del := f.hooks.Hold(testnats.APIWorker, lead, testnats.Subject(fmt.Sprintf(natsserver.JSApiStreamDeleteT, barrier)), testnats.After(f.hooks.Mark()))
 	listings := 0

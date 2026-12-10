@@ -93,6 +93,8 @@ type stack struct {
 	cfg           driverConfig
 	opts          stackOptions
 	run           *holdnative.Run
+	children      []*holdnative.Process
+	secrets       []string
 	nativeHost    *holdnative.Host
 	host          writerhold.Host
 	servers       []natsServerInfo
@@ -115,7 +117,10 @@ type stack struct {
 	connectHook   func(ctx context.Context, next func(context.Context) (*nats.Conn, error)) (*nats.Conn, error)
 }
 
-func startStack(ctx context.Context, cfg driverConfig, opts stackOptions) (*stack, error) {
+// startStack returns a failed setup's error with what each started child left (childEvidence),
+// read while the children's exits are still their own: before close stops the rest, and before
+// the caller's work directory, which holds their logs, is gone.
+func startStack(ctx context.Context, cfg driverConfig, opts stackOptions) (_ *stack, err error) {
 	run, err := holdnative.NewRun(cfg.workDir)
 	if err != nil {
 		return nil, fmt.Errorf("create holdnative run: %w", err)
@@ -126,11 +131,14 @@ func startStack(ctx context.Context, cfg driverConfig, opts stackOptions) (*stac
 		run:        run,
 		httpClient: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}},
 	}
-	ok := false
 	defer func() {
-		if !ok {
-			s.close()
+		if err == nil {
+			return
 		}
+		if evidence := s.childEvidence(true); len(evidence) > 0 {
+			err = fmt.Errorf("%w; child processes at the failure: %s", err, strings.Join(evidence, "; "))
+		}
+		s.close()
 	}()
 
 	s.brokerDigest, err = fileSHA256(cfg.brokerBin)
@@ -162,7 +170,6 @@ func startStack(ctx context.Context, cfg driverConfig, opts stackOptions) (*stac
 	if err := s.seedStreams(ctx); err != nil {
 		return nil, err
 	}
-	ok = true
 	return s, nil
 }
 
@@ -179,6 +186,173 @@ func (s *stack) close() {
 	}
 }
 
+// A failure's evidence is bounded: logTailBytes is the most log text one child adds to it and
+// maxChildFailures the most lines a case report keeps of children found down.
+const (
+	logTailBytes     = 2048
+	maxChildFailures = 16
+)
+
+// The credential shapes redactLine masks whatever their source: a URL's userinfo, where a
+// route's, a client's or a database's password stands, read to the last "@" of the URL's run,
+// and a compact JSON Web Token, which each platform token of this stack is.
+var (
+	urlUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s"'` + "`" + `]*@`)
+	compactJWT  = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
+)
+
+// childEvidence is one line (evidenceLine) for each child of the run that has started, for a
+// failure's report: every such child when all is set, as a failed setup asks, and otherwise only
+// a child that is down, its latest generation reaped, since no case stops a child and leaves it
+// stopped. s.children are the run's declared children in declaration order, and s.secrets the
+// credential values the stack made or was handed. The lines are read from the generations and the
+// logs holdnative retains, so they are taken before the caller's work directory, which holds the
+// logs, goes.
+func (s *stack) childEvidence(all bool) []string {
+	var lines []string
+	for _, p := range s.children {
+		history := p.History()
+		if len(history) == 0 {
+			continue
+		}
+		if all || history[len(history)-1].Reaped {
+			lines = append(lines, evidenceLine(history, s.secrets))
+		}
+	}
+	return lines
+}
+
+// recordChildFailures adds to report's evidence, under child_failures, a line for each child of
+// this stack that is down. A case's stacks share the key, which holds at most maxChildFailures
+// lines; child_failures_omitted counts the lines past that bound.
+func (s *stack) recordChildFailures(report *caseReport) {
+	down := s.childEvidence(false)
+	if len(down) == 0 {
+		return
+	}
+	if report.Evidence == nil {
+		report.Evidence = map[string]any{}
+	}
+	kept, _ := report.Evidence["child_failures"].([]string)
+	room := min(len(down), maxChildFailures-len(kept))
+	report.Evidence["child_failures"] = append(kept, down[:room]...)
+	if room < len(down) {
+		omitted, _ := report.Evidence["child_failures_omitted"].(int)
+		report.Evidence["child_failures_omitted"] = omitted + len(down) - room
+	}
+}
+
+// evidenceLine is one child's line of a failure's evidence: each generation History retains, by
+// its identity and whether it still runs or the wait status it was reaped with, then the end of
+// the latest generation's log (logTail), quoted, so the line holds no line break.
+func evidenceLine(history []holdnative.ProcessState, secrets []string) string {
+	var b strings.Builder
+	for i, state := range history {
+		if i > 0 {
+			b.WriteString(", then ")
+		}
+		b.WriteString(state.Identity.String())
+		switch {
+		case !state.Reaped:
+			b.WriteString(" still running")
+		case state.Exit.Seen:
+			b.WriteString(" exited: " + state.Exit.Reason)
+		default:
+			b.WriteString(" exited: its wait status was not observed")
+		}
+	}
+	latest := history[len(history)-1]
+	text, size, err := logTail(latest.Identity.LogPath, latest.Reaped, secrets)
+	switch {
+	case err != nil:
+		fmt.Fprintf(&b, ", its log could not be read: %v", err)
+	case size == 0:
+		b.WriteString(", its log is empty")
+	case text == "":
+		fmt.Fprintf(&b, ", its %d-byte log has no whole line to show within its last %d bytes", size, logTailBytes)
+	default:
+		fmt.Fprintf(&b, ", its %d-byte log ends: %q", size, text)
+	}
+	return b.String()
+}
+
+// logTail reads the end of a child's retained log for a failure's evidence: at most logTailBytes
+// of text, and only whole lines, so neither a line the bound cut nor, while the child still runs
+// (final unset), a last line it has not ended is shown. Each line is cleanLine's. A mask can be
+// longer than what it stands for, so the earliest lines go until the bound holds, and text that
+// still holds an nkey seed, one that spans its lines, is withheld whole. size is the log's.
+func logTail(path string, final bool, secrets []string) (text string, size int64, err error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	size = info.Size()
+	// The byte before the bound's window says whether the window starts a line.
+	from := max(size-logTailBytes-1, 0)
+	raw := make([]byte, size-from)
+	n, err := file.ReadAt(raw, from)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", size, err
+	}
+	raw = raw[:n]
+	if size > logTailBytes {
+		_, raw, _ = bytes.Cut(raw, []byte("\n"))
+	}
+	if !final {
+		raw = raw[:bytes.LastIndexByte(raw, '\n')+1]
+	}
+	if len(raw) == 0 {
+		return "", size, nil
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	for i, line := range lines {
+		lines[i] = cleanLine(line, secrets)
+	}
+	text = strings.Join(lines, "\n")
+	for len(text) > logTailBytes {
+		_, text, _ = strings.Cut(text, "\n")
+	}
+	if bus.HoldsSeed(text) {
+		text = "[withheld: an nkey seed spans these lines]"
+	}
+	return text, size, nil
+}
+
+// cleanLine is one log line as a failure's evidence shows it: a line that holds an nkey seed
+// (bus.HoldsSeed, in any spelling) is withheld whole, and any other has its credentials masked
+// (redactLine), a tab made a space and every other rune that does not print made "?", so no line
+// moves the cursor or starts a line of its own where the evidence prints.
+func cleanLine(line string, secrets []string) string {
+	if bus.HoldsSeed(line) {
+		return "[line withheld: it holds an nkey seed]"
+	}
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t':
+			return ' '
+		case r == '\uFFFD' || !strconv.IsPrint(r):
+			return '?'
+		}
+		return r
+	}, redactLine(line, secrets))
+}
+
+// redactLine masks every nonempty known credential, then every URL's userinfo and compact JWT.
+func redactLine(line string, secrets []string) string {
+	for _, secret := range secrets {
+		if secret != "" {
+			line = strings.ReplaceAll(line, secret, "[redacted]")
+		}
+	}
+	line = urlUserinfo.ReplaceAllString(line, "${1}[redacted]@")
+	return compactJWT.ReplaceAllString(line, "[redacted]")
+}
+
 func (s *stack) createDatabase(ctx context.Context) error {
 	suffix, err := randomHex(6)
 	if err != nil {
@@ -189,6 +363,9 @@ func (s *stack) createDatabase(ctx context.Context) error {
 	u, err := url.Parse(s.cfg.pgDSN)
 	if err != nil {
 		return fmt.Errorf("parse postgres DSN: %w", err)
+	}
+	if password, ok := u.User.Password(); ok {
+		s.secrets = append(s.secrets, password)
 	}
 	conn, err := pgx.Connect(ctx, s.cfg.pgDSN)
 	if err != nil {
@@ -273,6 +450,7 @@ func (s *stack) makeCalloutKeys() error {
 			return fmt.Errorf("write %s: %w", spec.name, err)
 		}
 		*spec.seed = string(seed)
+		s.secrets = append(s.secrets, string(seed))
 		*spec.public = pub
 		*spec.file = path
 	}
@@ -293,6 +471,7 @@ func (s *stack) startNATSCluster(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("generate route password: %w", err)
 	}
+	s.secrets = append(s.secrets, routePass)
 	s.servers = make([]natsServerInfo, count)
 	routeURLs := make([]string, count)
 	for i := range count {
@@ -378,6 +557,7 @@ func (s *stack) startNATSCluster(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		s.children = append(s.children, p)
 		if _, err := p.Start(ctx); err != nil {
 			return fmt.Errorf("start %s: %w", srv.name, err)
 		}
@@ -455,6 +635,8 @@ func (s *stack) renderNATSConfig() (string, string, error) {
 `
 	}
 
+	// The lame duck settings are the deployed hub's: nats-server refuses a configuration file
+	// whose lame_duck_duration is under 30 seconds, or whose grace period is not under it.
 	natsConf := fmt.Sprintf(`{
   include auth.conf;
   "listen": $HOLD_NATS_CLIENT_ADDR,
@@ -473,8 +655,8 @@ func (s *stack) renderNATSConfig() (string, string, error) {
     "max_memory_store": 0,
     "store_dir": $HOLD_NATS_STORE_DIR
   },
-  "lame_duck_duration": "5s",
-  "lame_duck_grace_period": "2s"
+  "lame_duck_duration": "30s",
+  "lame_duck_grace_period": "10s"
 }
 `, clusterAuth, extraBlock)
 
@@ -523,6 +705,7 @@ authorization {
 		if err != nil {
 			return "", "", fmt.Errorf("generate fallback user secret: %w", err)
 		}
+		s.secrets = append(s.secrets, anonPass)
 		authConf := fmt.Sprintf(`%sauthorization {
   timeout: 2
   users = [
@@ -618,6 +801,7 @@ func (s *stack) startUndeclaredPeer(ctx context.Context, ports []int, routePass 
 	if err != nil {
 		return fmt.Errorf("declare undeclared peer: %w", err)
 	}
+	s.children = append(s.children, proc)
 	if _, err := proc.Start(ctx); err != nil {
 		return fmt.Errorf("start undeclared peer: %w", err)
 	}
@@ -689,6 +873,7 @@ func (s *stack) startIssuer(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s.secrets = append(s.secrets, secretHex)
 	signinSecretFile := filepath.Join(issuerDir, "signin-secret")
 	if err := os.WriteFile(signinSecretFile, []byte(secretHex), 0o600); err != nil {
 		return fmt.Errorf("write signin secret: %w", err)
@@ -715,6 +900,7 @@ func (s *stack) startIssuer(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("declare issuer process: %w", err)
 	}
+	s.children = append(s.children, proc)
 	id, err := proc.Start(ctx)
 	if err != nil {
 		return fmt.Errorf("start dev-oidc-issuer: %w", err)
@@ -863,6 +1049,7 @@ func (s *stack) startBrokers(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("declare %s: %w", name, err)
 		}
+		s.children = append(s.children, proc)
 		id, err := proc.Start(ctx)
 		if err != nil {
 			return fmt.Errorf("start %s: %w", name, err)
@@ -1372,6 +1559,7 @@ func (s *stack) connectWithToken(_ context.Context, url, token, name string, opt
 
 func (s *stack) populateReportMetadata(ctx context.Context, report *caseReport) {
 	report.RunDir = s.run.Dir()
+	s.recordChildFailures(report)
 	servers := make([]serverSummary, 0, len(s.servers))
 	for _, srv := range s.servers {
 		sum := serverSummary{

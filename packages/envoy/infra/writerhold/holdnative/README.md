@@ -24,6 +24,7 @@ It supplies physical facts and process operations, not authorization answers or 
 4. Use `Host.Process(name)` to obtain each declared `*Process` and call `Process.Start(ctx)` for every member before waiting for readiness.
    `Start` only starts a child; its lifetime does not end when that context ends.
    `Process.WaitListening(ctx, port)` requires a deadline and waits for that child's own listening socket.
+   A child that exits first is `ErrNotRunning`, naming that generation and the wait status it was reaped with.
    It proves neither NATS quorum nor authorization.
    The driver must finish real broker/issuer startup and its own readiness checks before running commands.
 5. For broker and issuer children, use `Run.NewProcess(Command{Name, Path, Dir, Args, Env})` and the same lifecycle methods.
@@ -123,7 +124,7 @@ The adapter reuses `writerhold.NewHTTPMonitor` for the actual storage-path read,
 The existing seed stores target AWS or Google APIs, not files.
 The launch, explicit-environment, retained-log and exact-child-stop conventions follow `packages/envoy/scripts/dev-stack.sh` and `packages/envoy/scripts/lib/callout-stack.sh`.
 
-The package tests cover concurrent first-key publication, exact-child socket ownership, observed nonzero/forced exits, retained restart identities and pinned directory replacement.
+The package tests cover concurrent first-key publication, exact-child socket ownership, observed nonzero/forced exits, retained restart identities, a first start's and a restarted generation's exit before it listens, and pinned directory replacement.
 They are not the external writer-exclusion proof.
 The full writerhold/buckets race runs remain CI-only.
 `//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test` runs `TestRuntimeExclusion`: thirteen subtests on each of upstream nats-server 2.15.3 (clustered hub, `testnats.HubImage`) and 2.15.1 (VM hub, `testnats.VMHubImage`), whose deployment pins it reads from `.github/ci-images.yaml`.
@@ -131,6 +132,10 @@ It also runs `TestTheBinaryPinMatchesOnlyItsOwnBytes`, which holds the pin compa
 Bazel downloads and extracts the SHA-256-pinned release tarballs at dependency resolution.
 The test downloads nothing: it resolves the two `nats-server` releases, candidate `cipherd` and `dev-oidc-issuer` from declared Bazel runfiles, verifies the release binaries against `holddriver/testdata/nats-server-releases.json`, and checks each server's version.
 It logs the candidate revision, driver and server digests, actual deployment image entries, membership and each JSON case report.
+A setup that fails ends its detail with one line for each started child: every generation's identity and wait status from `Process.History`, then the end of the latest generation's retained log.
+A child found down when a case ends, a restarted generation among them, gets the same line under `child_failures` in the case report, which keeps at most 16 lines and counts the rest in `child_failures_omitted`.
+The log text is at most 2,048 bytes of whole lines, quoted on one line: it masks every nonempty secret value the stack holds, a URL's userinfo and a JSON Web Token, and withholds a line that holds an nkey seed.
+`TestAFailedChildsEvidenceIsBoundedAndHoldsNoCredential` holds the driver to that.
 Missing binaries, checksums or Postgres fail the test; no case may skip or reuse a result.
 Set `BROKER_TEST_DATABASE_URL` (or `LEGION_TEST_PG_DSN` / `DATABASE_URL` for this target).
 The five error-path tests in `writerhold/error_paths_test.go` exercise production refusals

@@ -88,7 +88,9 @@ go_test(
         "requires-network",
     ],
     deps = [
+        "//packages/envoy/infra/writerhold/holdnative",
         "//packages/envoy/testcheckout",
+        "@com_github_nats_io_nkeys//:nkeys",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

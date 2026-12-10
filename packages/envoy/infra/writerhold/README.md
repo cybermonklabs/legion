@@ -504,6 +504,13 @@ is UNKNOWN naming the create, the code and the last refusal's text: a peer still
 reads "no suitable peers for placement, peer offline", and five copies asked of three members
 reads "no suitable peers for placement" alone.
 
+## Forced-order meta barrier setup
+
+`TestForcedOrderHoldTheMetaBarrierListsOnceItsStreamIsGone` creates the barrier's identical one-copy memory stream before each schedule.
+If its member leads meta, the fixture stops it until the other two elect a leader, then restarts it and waits for the cluster and stream to be ready.
+The row verifies both leaders before arming holds; its production half still runs `MetaBarrier.Run`, including the real create request.
+The setup depends on neither stream placement order nor a system-account stepdown grant.
+
 ## Stated residuals
 
 - The command bounds no restore gen of its own. `holdrecord.RestoreRow` and `Bootstrap` restore at
