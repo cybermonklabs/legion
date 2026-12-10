@@ -1,10 +1,12 @@
 // Package listenertest is what a test of the Envoy listener process takes rather than copies: the
 // listener's test build (Binary), its start on a port the test holds (Start), a session's stand-in
-// that answers each relay frame by a rule the test gives (StartStandIn), and a client of the
+// that answers each relay frame by a rule the test gives (StartStandIn), a client of the
 // observation build's control server (Control), which holds the listener at its named barriers and
-// reads its ordered stream of events. It is an ordinary package rather than a _test.go file because
-// cmd/listener is package main, whose test helpers no other package can import, and the tests of
-// cmd/listener and of the programs beside it (the probe) start the same listener.
+// reads its ordered stream of events, and the reads, holds and stops of a listener's stream census
+// that the census's process tests share (census.go). It is an ordinary package rather than a
+// _test.go file because cmd/listener is package main, whose test helpers no other package can
+// import, and the tests of cmd/listener, of cmd/dispatch and of the programs beside it (the probe)
+// start the same listener.
 //
 // A package whose tests call Binary or Start runs them through cmdtest.Main (or cmdtest.Run), which
 // makes and removes the directory the binary is built into.
@@ -99,6 +101,11 @@ type Options struct {
 	// (ENVOY_OBSERVATION_HOLD), each until the test releases it through Control.
 	Observe bool
 	Holds   []string
+	// OwnProcessGroup starts the listener in a process group of its own, so a test can stop it with
+	// SIGSTOP and resume it without the stop reaching the test's own process group: a kernel that
+	// hangs up an orphaned process group holding a stopped process (gVisor does) would otherwise end
+	// the test with it.
+	OwnProcessGroup bool
 }
 
 // Listener is a listener process a test started, serving /v1 on the loopback port Port of URL.
@@ -111,6 +118,8 @@ type Listener struct {
 	URL  string
 	// Control is the client of the observation build's control server, nil unless Options.Observe.
 	Control *Control
+	// token is the shared /v1 bearer Options.Token, which Call names.
+	token string
 }
 
 // Start starts a listener as options say, on a loopback port the test holds from that moment,
@@ -142,11 +151,15 @@ func Start(t testing.TB, options Options) *Listener {
 		cmd.Env = append(cmd.Env, "ENVOY_OBSERVATION_HOLD="+strings.Join(options.Holds, ","))
 	}
 	cmd.Env = append(cmd.Env, options.Env...)
+	if options.OwnProcessGroup {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	listener := &Listener{
 		Process: cmdtest.Start(t, "the listener "+options.MachineID, cmd),
 		Port:    held.Port,
 		URL:     "http://127.0.0.1:" + strconv.Itoa(held.Port),
+		token:   options.Token,
 	}
 	if options.Observe {
 		listener.Control = NewControl(t, controlAddr(t, listener.Process))

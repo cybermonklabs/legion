@@ -164,6 +164,7 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
   source (each file checked against a pinned sha256) into the wheel's Postgres.
 - `jq`, `curl` and `flock` (util-linux), and `taskset` (util-linux) when a CPU list is set
   (Environment, below).
+- `find` from GNU findutils 4.9+ (for `-files0-from`), to identify processes holding a port.
 - `git` is optional. Without it, `meta.json` and `seed.meta.json` record the build commit as
   `unknown`.
 - Disk space under `LOADTEST_ROOT`. In the measured runs, each step directory held 20-25 MB, most

@@ -1,9 +1,7 @@
 package main
 
 import (
-	"fmt"
 	"slices"
-	"syscall"
 	"testing"
 	"time"
 
@@ -75,48 +73,6 @@ func startHeldCensusListener(t *testing.T, uri, machineID string) (*censusListen
 	return nil, listenertest.Hold{}
 }
 
-// killed kills the listener with SIGKILL and waits for its exit.
-func (l *censusListener) killed(t *testing.T) {
-	t.Helper()
-	l.Signal(t, syscall.SIGKILL)
-	testwait.Receive(t, "the killed listener "+l.machineID+" to exit", l.Exited)
-}
-
-// heldAt arms a process-wide hold of barrier on the listener and waits until its census waits
-// there, and answers the hold and what the census reported at the barrier.
-func (l *censusListener) heldAt(t *testing.T, barrier string) (listenertest.Hold, *listenertest.CensusReport) {
-	t.Helper()
-	seq := l.Control.Seq(t)
-	hold := l.Control.Arm(t, barrier, listenertest.Selector{})
-	return hold, l.Control.AwaitReached(t, seq, hold).Census
-}
-
-// listReadNow moves the listener's controlled clock a default list interval (5 minutes), which
-// brings its census's next read of the consumer list due, and waits until the census has read the
-// list and passed census-before-fetch after it, so what runs at that read is done.
-func (l *censusListener) listReadNow(t *testing.T) {
-	t.Helper()
-	reads, _ := l.sample(t, streamCensusListReadsMetric)
-	l.Control.Advance(t, 5*time.Minute)
-	testwait.Until(t, "the census of "+l.machineID+" to read the consumer list once its clock moved", func() (float64, bool) {
-		got, _ := l.sample(t, streamCensusListReadsMetric)
-		return got, got > reads
-	})
-	after := l.Control.Seq(t)
-	l.Control.Await(t, after, "the census of "+l.machineID+" to pass census-before-fetch after its read of the consumer list", func(event listenertest.Event) bool {
-		return event.Kind == listenertest.EventPassed && event.Barrier == listenertest.BarrierCensusBeforeFetch
-	})
-}
-
-// awaitUncounted waits until the listener serves want as envoy_stream_messages_uncounted_total.
-func (l *censusListener) awaitUncounted(t *testing.T, want uint64) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the listener %s to serve an uncounted total of %d", l.machineID, want), func() (string, bool) {
-		got, served := l.sample(t, censusstate.UncountedSeries)
-		return fmt.Sprintf("%v (served: %t)", got, served), served && got == float64(want)
-	})
-}
-
 // awaitsAll reports whether the record read awaits every sequence of sequences.
 func awaitsAll(read censusstate.FrontierRead, sequences []uint64) bool {
 	return !slices.ContainsFunc(sequences, func(sequence uint64) bool { return !slices.Contains(read.Record.Awaited, sequence) })
@@ -151,7 +107,7 @@ func killedHolders(t *testing.T, uri, name string, rest int) killedStart {
 		t.Fatalf("UNKNOWN: the second listener counted %d team messages while the first held the count", got)
 	}
 
-	fetch, _ := a.heldAt(t, listenertest.BarrierCensusBeforeFetch)
+	fetch, _ := a.Control.HeldAt(t, listenertest.BarrierCensusBeforeFetch)
 	batch := wire.storedN(t, 3)
 	seq := a.Control.Seq(t)
 	counting := a.Control.Arm(t, listenertest.BarrierCensusBeforeCommit, listenertest.Selector{})
@@ -166,7 +122,7 @@ func killedHolders(t *testing.T, uri, name string, rest int) killedStart {
 	started := b.Control.Arm(t, listenertest.BarrierCensusAfterStart, listenertest.Selector{})
 	set := append(slices.Clone(batch), wire.storedN(t, rest)...)
 	counted := a.counted(t)
-	a.killed(t)
+	a.Killed(t)
 	b.Control.AwaitReached(t, seq, started)
 	record := wire.frontierRecord(t)
 	delivered := wire.info(t).Delivered
@@ -177,7 +133,7 @@ func killedHolders(t *testing.T, uri, name string, rest int) killedStart {
 	if got := b.counted(t); got != 0 {
 		t.Fatalf("the second listener counted %d team messages before its first count", got)
 	}
-	b.killed(t)
+	b.Killed(t)
 	return killedStart{wire: wire, first: name + "-a", set: set, batch: batch, counted: counted, record: record}
 }
 
@@ -207,7 +163,7 @@ func TestAKilledHolderCountsEachHoleBetweenItsPendingMessagesOnce(t *testing.T) 
 		t.Fatalf("UNKNOWN: the second listener counted %d team messages while the first held the count", got)
 	}
 
-	fetch, _ := a.heldAt(t, listenertest.BarrierCensusBeforeFetch)
+	fetch, _ := a.Control.HeldAt(t, listenertest.BarrierCensusBeforeFetch)
 	m1 := wire.stored(t)
 	for range bus.CensusMaxAckPending + 44 {
 		wire.storedOn(t, censusHolesSubject)
@@ -232,7 +188,7 @@ func TestAKilledHolderCountsEachHoleBetweenItsPendingMessagesOnce(t *testing.T) 
 
 	seq = b.Control.Seq(t)
 	started := b.Control.Arm(t, listenertest.BarrierCensusAfterStart, listenertest.Selector{})
-	a.killed(t)
+	a.Killed(t)
 	b.Control.AwaitReached(t, seq, started)
 	want := before.Record.Uncounted + uint64(len(holes))
 	read := wire.frontierRecord(t)
@@ -244,9 +200,9 @@ func TestAKilledHolderCountsEachHoleBetweenItsPendingMessagesOnce(t *testing.T) 
 
 	b.awaitCounted(t, 2)
 	requireRecord(t, "after the successor counted m1 and m2", wire.frontierRecord(t), m2, nil, want)
-	b.listReadNow(t)
+	b.ListReadNow(t)
 	requireRecord(t, "after the successor's later read of the consumer list", wire.frontierRecord(t), m2, nil, want)
-	b.awaitUncounted(t, want)
+	b.AwaitSample(t, censusstate.UncountedSeries, float64(want))
 }
 
 // C5. A message the stream removed at its end, with no later message, counts once in U at the
@@ -269,14 +225,14 @@ func TestARemovalAtTheTailIsCountedWithNoLaterMessage(t *testing.T) {
 	requireRecord(t, "with the first message counted", before, last, nil, before.Record.Uncounted)
 	pinned := wire.info(t).PinnedClientID
 
-	fetch, _ := a.heldAt(t, listenertest.BarrierCensusBeforeFetch)
+	fetch, _ := a.Control.HeldAt(t, listenertest.BarrierCensusBeforeFetch)
 	removed := wire.stored(t)
 	wire.deleted(t, removed)
 	a.Control.Advance(t, 5*time.Minute)
-	reads, _ := a.sample(t, streamCensusListReadsMetric)
+	reads, _ := a.Sample(t, streamCensusListReadsMetric)
 	a.Control.Release(t, fetch.ID)
 	testwait.Until(t, "the holder's first read of the consumer list after the release", func() (float64, bool) {
-		got, _ := a.sample(t, streamCensusListReadsMetric)
+		got, _ := a.Sample(t, streamCensusListReadsMetric)
 		return got, got > reads
 	})
 	after := a.Control.Seq(t)
@@ -286,7 +242,7 @@ func TestARemovalAtTheTailIsCountedWithNoLaterMessage(t *testing.T) {
 
 	want := before.Record.Uncounted + 1
 	requireRecord(t, "after the holder's read of the consumer list", wire.frontierRecord(t), removed, nil, want)
-	a.awaitUncounted(t, want)
+	a.AwaitSample(t, censusstate.UncountedSeries, float64(want))
 	if info, err := wire.stream.Info(wire.ctx); err != nil || info.State.LastSeq != removed {
 		t.Fatalf("the stream's state is %+v (%v), want its last sequence the removed %d: no later message", info, err, removed)
 	}
@@ -422,7 +378,7 @@ func requireCountedAfterRecovery(t *testing.T, k killedStart, again *censusListe
 	again.awaitCounted(t, n)
 	last := k.wire.caughtUp(t)
 	requireRecord(t, "after the full batch was counted", k.wire.frontierRecord(t), last, nil, want)
-	again.listReadNow(t)
+	again.ListReadNow(t)
 	requireRecord(t, "after a later read of the consumer list", k.wire.frontierRecord(t), k.wire.caughtUp(t), nil, want)
-	again.awaitUncounted(t, want)
+	again.AwaitSample(t, censusstate.UncountedSeries, float64(want))
 }

@@ -43,16 +43,16 @@ func TestTheCensusCountsOnceAcrossALeaderMoveAndALostRecord(t *testing.T) {
 
 	// H3, a lost record. First U grows by the stated number, through the tail rule.
 	stated := wire.frontierRecord(t).Record.Uncounted + 4
-	fetch, _ := holder.heldAt(t, listenertest.BarrierCensusBeforeFetch)
+	fetch, _ := holder.Control.HeldAt(t, listenertest.BarrierCensusBeforeFetch)
 	removed := wire.storedN(t, 4)
 	wire.deleted(t, removed...)
 	holder.Control.Release(t, fetch.ID)
-	holder.listReadNow(t)
-	a.awaitUncounted(t, stated)
-	b.awaitUncounted(t, stated)
+	holder.ListReadNow(t)
+	a.AwaitSample(t, censusstate.UncountedSeries, float64(stated))
+	b.AwaitSample(t, censusstate.UncountedSeries, float64(stated))
 	resets, counted := censusResets(t, a, b), a.counted(t)+b.counted(t)
 
-	fetch, _ = holder.heldAt(t, listenertest.BarrierCensusBeforeFetch)
+	fetch, _ = holder.Control.HeldAt(t, listenertest.BarrierCensusBeforeFetch)
 	holderFrom := holder.counted(t)
 	held := wire.storedN(t, 3)
 	seq := holder.Control.Seq(t)
@@ -72,7 +72,7 @@ func TestTheCensusCountsOnceAcrossALeaderMoveAndALostRecord(t *testing.T) {
 	})
 	seq = holder.Control.Seq(t)
 	holder.Control.Release(t, counting.ID)
-	if settled := censusSettledAfter(t, holder, seq); settled.Census.End != listenertest.CensusEndRecordedInNewCount || settled.Census.LastSeq != held[2] {
+	if settled := holder.Control.SettledAfter(t, seq); settled.Census.End != listenertest.CensusEndRecordedInNewCount || settled.Census.LastSeq != held[2] {
 		t.Fatalf("the held batch settled as %+v, want %s through %d", *settled.Census, listenertest.CensusEndRecordedInNewCount, held[2])
 	}
 	record := testwait.Until(t, "the new count's record in the census bucket", func() (censusstate.FrontierRead, bool) {
@@ -97,11 +97,11 @@ func TestTheCensusCountsOnceAcrossALeaderMoveAndALostRecord(t *testing.T) {
 	}
 
 	// One more message removed unread above the new count's floor, then the set G.
-	fetch, _ = holder.heldAt(t, listenertest.BarrierCensusBeforeFetch)
+	fetch, _ = holder.Control.HeldAt(t, listenertest.BarrierCensusBeforeFetch)
 	above := wire.stored(t)
 	wire.deleted(t, above)
 	holder.Control.Release(t, fetch.ID)
-	holder.listReadNow(t)
+	holder.ListReadNow(t)
 	g := wire.storedN(t, 5)
 	testwait.Until(t, fmt.Sprintf("the listeners to have counted the %d messages of G", len(g)), func() (int, bool) {
 		got := a.counted(t) + b.counted(t)
@@ -109,8 +109,8 @@ func TestTheCensusCountsOnceAcrossALeaderMoveAndALostRecord(t *testing.T) {
 	})
 	last := wire.caughtUp(t)
 	requireRecord(t, "after G was counted", wire.frontierRecord(t), last, nil, 1)
-	a.awaitUncounted(t, 1)
-	b.awaitUncounted(t, 1)
+	a.AwaitSample(t, censusstate.UncountedSeries, 1)
+	b.AwaitSample(t, censusstate.UncountedSeries, 1)
 	if got := censusResets(t, a, b); got != resets+1 {
 		t.Fatalf("the listeners counted %v resets between them at the last read, want %v", got, resets+1)
 	}
@@ -133,7 +133,7 @@ func leaderMoveCase(t *testing.T, wire *censusWire, holder, other *censusListene
 	t.Helper()
 	recorded := barrier == listenertest.BarrierCensusAfterCommit
 	holderFrom, otherFrom := holder.counted(t), other.counted(t)
-	fetch, _ := holder.heldAt(t, listenertest.BarrierCensusBeforeFetch)
+	fetch, _ := holder.Control.HeldAt(t, listenertest.BarrierCensusBeforeFetch)
 	batch := wire.storedN(t, 3)
 	seq := holder.Control.Seq(t)
 	hold := holder.Control.Arm(t, barrier, listenertest.Selector{})
@@ -162,7 +162,7 @@ func leaderMoveCase(t *testing.T, wire *censusWire, holder, other *censusListene
 
 	seq = holder.Control.Seq(t)
 	holder.Control.Release(t, hold.ID)
-	settled := censusSettledAfter(t, holder, seq)
+	settled := holder.Control.SettledAfter(t, seq)
 	holder.Control.Await(t, settled.Seq, "the released holder to pull again", func(event listenertest.Event) bool {
 		return event.Kind == listenertest.EventPassed && event.Barrier == listenertest.BarrierCensusBeforeFetch
 	})
@@ -187,19 +187,6 @@ func leaderMoveCase(t *testing.T, wire *censusWire, holder, other *censusListene
 		t.Fatalf("after the case the census record holds frontier %d and awaits %v, want frontier %d and nothing awaited", read.Record.Frontier, read.Record.Awaited, last)
 	}
 	return other, holder
-}
-
-// censusSettledAfter waits for the listener's next census-batch-settled report after seq, and
-// answers it.
-func censusSettledAfter(t *testing.T, listener *censusListener, seq uint64) listenertest.Event {
-	t.Helper()
-	event := listener.Control.Await(t, seq, "the listener "+listener.machineID+" to settle its batch", func(event listenertest.Event) bool {
-		return event.Kind == listenertest.EventCensusBatchSettled
-	})
-	if event.Census == nil {
-		t.Fatalf("census-batch-settled of %s carries no report: %+v", listener.machineID, event)
-	}
-	return event
 }
 
 // censusHolderOf answers the listener of a and b that holds the count, and the other: it stores
@@ -260,7 +247,7 @@ func censusResets(t *testing.T, listeners ...*censusListener) float64 {
 	t.Helper()
 	var sum float64
 	for _, listener := range listeners {
-		resets, _ := listener.sample(t, streamCensusResetsMetric)
+		resets, _ := listener.Sample(t, streamCensusResetsMetric)
 		sum += resets
 	}
 	return sum
@@ -271,7 +258,7 @@ func censusUncountedOf(t *testing.T, listeners ...*censusListener) uint64 {
 	t.Helper()
 	var largest float64
 	for _, listener := range listeners {
-		uncounted, _ := listener.sample(t, censusstate.UncountedSeries)
+		uncounted, _ := listener.Sample(t, censusstate.UncountedSeries)
 		largest = max(largest, uncounted)
 	}
 	return uint64(largest)

@@ -753,7 +753,7 @@ func TestTheCensusRunsUnderTheListenerGrant(t *testing.T) {
 	listener.awaitCounted(t, 2)
 	last := wire.caughtUp(t)
 	requireRecord(t, "after the granted listener's count", wire.frontierRecord(t), last, nil, 1)
-	if reads, _ := listener.sample(t, streamCensusListReadsMetric); reads < 1 {
+	if reads, _ := listener.Sample(t, streamCensusListReadsMetric); reads < 1 {
 		t.Fatalf("the granted listener counted %v reads of the consumer list, want one or more", reads)
 	}
 	if refused := server.PermissionViolations(); len(refused) != 0 {
@@ -796,7 +796,7 @@ func TestTheCensusCountsEachStoredMessageOnceAcrossTwoListeners(t *testing.T) {
 	other.awaitCounted(t, before+len(second))
 	last := wire.caughtUp(t)
 	requireRecord(t, "after both sets were counted", wire.frontierRecord(t), last, nil, 0)
-	if uncounted, served := other.sample(t, censusstate.UncountedSeries); !served || uncounted != 0 {
+	if uncounted, served := other.Sample(t, censusstate.UncountedSeries); !served || uncounted != 0 {
 		t.Fatalf("the surviving listener serves an uncounted total of %v (served: %t), want 0", uncounted, served)
 	}
 	if got := other.counted(t); stopped+got != len(first)+len(second) {
@@ -884,7 +884,7 @@ func TestTheCensusHasNoFilterAndCountsASubjectOutsideTheCompiledList(t *testing.
 	for _, family := range []string{metrics.Other, "envoy_resume"} {
 		series := fmt.Sprintf("%s{family=%q}", streamMessagesStoredMetric, family)
 		testwait.Until(t, "the census to count one stored message of the family "+family, func() (float64, bool) {
-			counted, _ := listener.sample(t, series)
+			counted, _ := listener.Sample(t, series)
 			return counted, counted == 1
 		})
 	}
@@ -925,9 +925,9 @@ func TestTheCensusHandsNoMessageToASession(t *testing.T) {
 		t.Fatalf("store a record on a lane of the listener's own: %v", err)
 	}
 	testwait.Until(t, "the census to count the message on the session's topic, the one beside it and the lane's record", func() (string, bool) {
-		body := listener.scrape(t)
-		team, _ := sampleOf(t, body, fmt.Sprintf("%s{family=%q}", streamMessagesStoredMetric, "team"))
-		resume, _ := sampleOf(t, body, fmt.Sprintf("%s{family=%q}", streamMessagesStoredMetric, "envoy_resume"))
+		body := listener.Metrics(t)
+		team, _ := listenertest.SampleOf(t, body, fmt.Sprintf("%s{family=%q}", streamMessagesStoredMetric, "team"))
+		resume, _ := listenertest.SampleOf(t, body, fmt.Sprintf("%s{family=%q}", streamMessagesStoredMetric, "envoy_resume"))
 		return fmt.Sprintf("team %v, envoy_resume %v", team, resume), team == 2 && resume >= 1
 	})
 	wire.caughtUp(t)
@@ -983,10 +983,7 @@ func TestAMessageTheStreamRemovedBeforeTheCensusReadItIsCountedUncounted(t *test
 	}
 
 	listener.awaitCounted(t, 2)
-	testwait.Until(t, "the listener to serve an uncounted total of 1", func() (string, bool) {
-		uncounted, served := listener.sample(t, censusstate.UncountedSeries)
-		return fmt.Sprintf("%v (served: %t)", uncounted, served), served && uncounted == 1
-	})
+	listener.AwaitSample(t, censusstate.UncountedSeries, 1)
 	last := wire.caughtUp(t)
 	requireRecord(t, "after the batch with a hole", wire.frontierRecord(t), last, nil, 1)
 	if got := listener.counted(t); got != 2 {

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "listenertest",
     srcs = [
+        "census.go",
         "control.go",
         "listenertest.go",
         "standin.go",
@@ -16,6 +17,7 @@ go_library(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 

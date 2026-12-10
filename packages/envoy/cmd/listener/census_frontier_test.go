@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"runtime"
 	"slices"
 	"strconv"
@@ -186,22 +185,12 @@ func (w *censusWire) awaitAcknowledged(t *testing.T, floor uint64) {
 }
 
 // caughtUp waits until the census has acknowledged every message the stream holds, and answers
-// the stream's last sequence then: the frontier of a census that has nothing left to read. A
-// listener process stores messages of its own, its ready report among them, so a row that needs
-// the census idle before its own messages waits here.
+// the stream's last sequence then (listenertest.CensusCaughtUp). A listener process stores
+// messages of its own, its ready report among them, so a row that needs the census idle before its
+// own messages waits here.
 func (w *censusWire) caughtUp(t *testing.T) uint64 {
 	t.Helper()
-	var last uint64
-	testwait.Until(t, "the census to acknowledge every message the stream holds", func() (string, bool) {
-		stream, err := w.stream.Info(w.ctx)
-		if err != nil {
-			return err.Error(), false
-		}
-		info, err := w.consumers.CensusInfo(w.ctx)
-		last = stream.State.LastSeq
-		return fmt.Sprintf("the stream's last sequence %d, the durable %+v (%v)", last, info, err), err == nil && info.AckFloor == last && info.NumPending == 0 && info.NumAckPending == 0
-	})
-	return last
+	return listenertest.CensusCaughtUp(t, w.stream)
 }
 
 // unpinned clears the census durable's pin, as a move of the durable's leader does: the server
@@ -522,23 +511,7 @@ func (h *censusHolder) resets(t *testing.T) float64 {
 // serves one.
 func (h *censusHolder) uncounted(t *testing.T) (float64, bool) {
 	t.Helper()
-	return sampleOf(t, string(h.met.Text(censusstate.UncountedSeries)), censusstate.UncountedSeries)
-}
-
-// sampleOf is the value of the sample line series, its name and labels, in the exposition text
-// body, and whether body holds that line.
-func sampleOf(t *testing.T, body, series string) (float64, bool) {
-	t.Helper()
-	for line := range strings.Lines(body) {
-		if value, ok := strings.CutPrefix(strings.TrimSpace(line), series+" "); ok {
-			parsed, err := strconv.ParseFloat(value, 64)
-			if err != nil {
-				t.Fatalf("the sample %q: %v", line, err)
-			}
-			return parsed, true
-		}
-	}
-	return 0, false
+	return listenertest.SampleOf(t, string(h.met.Text(censusstate.UncountedSeries)), censusstate.UncountedSeries)
 }
 
 // storeThrough has the holder's census store connect through url, a relay of the row's.
@@ -2313,27 +2286,10 @@ func startCensusListener(t *testing.T, uri, machineID string, env ...string) *ce
 	})
 	started.WaitForOutput(t, readyLine)
 	testwait.Until(t, "the census of "+machineID+" to read the stream's consumer list", func() (string, bool) {
-		reads, ok := listener.sample(t, streamCensusListReadsMetric)
+		reads, ok := listener.Sample(t, streamCensusListReadsMetric)
 		return fmt.Sprintf("%v (served: %t)", reads, ok), ok && reads >= 1
 	})
 	return listener
-}
-
-// scrape is the listener's /metrics.
-func (l *censusListener) scrape(t *testing.T) string {
-	t.Helper()
-	status, body := callListener(t, l.Port, http.MethodGet, "/metrics", "")
-	if status != http.StatusOK {
-		t.Fatalf("/metrics of %s answered %d: %s", l.machineID, status, body)
-	}
-	return body
-}
-
-// sample is the value of the sample line series on the listener's /metrics, and whether it serves
-// that line.
-func (l *censusListener) sample(t *testing.T, series string) (float64, bool) {
-	t.Helper()
-	return sampleOf(t, l.scrape(t), series)
 }
 
 // counted is how many stored messages of the family team the listener's census has counted
@@ -2342,8 +2298,7 @@ func (l *censusListener) sample(t *testing.T, series string) (float64, bool) {
 // census counts in their own families.
 func (l *censusListener) counted(t *testing.T) int {
 	t.Helper()
-	value, _ := l.sample(t, fmt.Sprintf("%s{family=%q}", streamMessagesStoredMetric, "team"))
-	return int(value)
+	return l.Stored(t, "team")
 }
 
 // awaitCounted waits until the listener's census has counted want stored messages of the family
@@ -2415,7 +2370,7 @@ func TestTheCensusDefaultListCadenceIsFiveMinutes(t *testing.T) {
 	var reads float64
 	testwait.Until(t, "the census's next consumer-list read to be armed five minutes past the controlled clock's present", func() (listenertest.Clock, bool) {
 		clock := control.Clock(t)
-		reads, _ = listener.sample(t, streamCensusListReadsMetric)
+		reads, _ = listener.Sample(t, streamCensusListReadsMetric)
 		return clock, slices.ContainsFunc(clock.Armed, clock.Now.Add(5*time.Minute).Equal)
 	})
 
@@ -2426,13 +2381,13 @@ func TestTheCensusDefaultListCadenceIsFiveMinutes(t *testing.T) {
 			return event.Kind == listenertest.EventPassed && event.Barrier == listenertest.BarrierCensusBeforeFetch
 		}).Seq
 	}
-	if got, _ := listener.sample(t, streamCensusListReadsMetric); got != reads {
+	if got, _ := listener.Sample(t, streamCensusListReadsMetric); got != reads {
 		t.Fatalf("the census made %v consumer-list reads at 299 s, want the %v it had made before", got, reads)
 	}
 
 	control.Advance(t, time.Second)
 	testwait.Until(t, "the census to read the consumer list once at 300 s", func() (float64, bool) {
-		got, _ := listener.sample(t, streamCensusListReadsMetric)
+		got, _ := listener.Sample(t, streamCensusListReadsMetric)
 		return got, got == reads+1
 	})
 }

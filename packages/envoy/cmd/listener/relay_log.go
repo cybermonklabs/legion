@@ -11,8 +11,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // relayLogRecord is the message of every relay log record; its event field says which.
@@ -131,8 +131,28 @@ const (
 	relayForgetOther    relayForgetCause = "other"
 )
 
+// relayCauseOther is the cause a record names for a cause outside its event's fixed list
+// (listedCause), as a fixed-label series counts a label outside its list.
+const relayCauseOther = "other"
+
+// The fixed lists each record's cause takes its value from (listedCause).
+var (
+	relayStartCauses  = []string{string(relayStartBinding), string(relayStartRegistration), string(relayStartCache)}
+	runReplacedCauses = []string{string(runReplacedNewEpoch), string(runReplacedResumedAfterEnd), string(runReplacedReturning)}
+	relayForgetCauses = []string{string(relayForgetPause), string(relayForgetPullEnd), string(relayForgetHandOver), string(relayForgetOther)}
+)
+
+// listedCause is cause where listed holds it, and relayCauseOther otherwise, so a record names
+// only causes the docs list.
+func listedCause(cause string, listed []string) string {
+	if slices.Contains(listed, cause) {
+		return cause
+	}
+	return relayCauseOther
+}
+
 // relayEndCause is the cause a relay_end record names for reason, the cancel cause that ended
-// the relay (relayEndedBy).
+// the relay (relayEndedBy), and other for any reason that ends no relay.
 func relayEndCause(reason relayCancelReason) string {
 	switch reason {
 	case relayCancelNotOurs:
@@ -144,25 +164,26 @@ func relayEndCause(reason relayCancelReason) string {
 	case relayCancelListenerStopping:
 		return "listener_stopping"
 	}
-	return "other"
+	return relayCauseOther
 }
 
 // relayLog writes the relay log records. The logger stamps each with the process's machine id
-// (logging.New), so a record carries one machine_id; the writer adds the process id, drawn once
-// for the process (newRelayLog), so two processes of one machine write two. A nil relayLog, the
-// setting off, writes nothing.
+// (logging.New), so a record carries one machine_id; the writer adds the process id, the lifetime
+// of the process's one identity (metrics.ProcessIdentity), made at the process's start, so two
+// processes of one machine write two. A nil relayLog, the setting off, writes nothing.
 type relayLog struct {
 	logger    *logging.Logger
 	processID string
 }
 
 // newRelayLog is the writer of the relay log records on logger when enabled, ENVOY_RELAY_LOG=1,
-// with a process id of its own, and nil otherwise.
-func newRelayLog(enabled bool, logger *logging.Logger) *relayLog {
+// naming process's lifetime as its process id, and nil otherwise. It issues no record sequence
+// number.
+func newRelayLog(enabled bool, logger *logging.Logger, process *metrics.ProcessIdentity) *relayLog {
 	if !enabled {
 		return nil
 	}
-	return &relayLog{logger: logger, processID: nuid.Next()}
+	return &relayLog{logger: logger, processID: process.Snapshot().Lifetime()}
 }
 
 // write writes one record of event with attrs after its event and process id.
@@ -222,7 +243,7 @@ func (l *relayLog) relayStart(r relayStartRecord) {
 		return
 	}
 	attrs := append(relayIDs(r.sessionID, r.relayID, r.runID),
-		slog.String("cause", string(r.cause)),
+		slog.String("cause", listedCause(string(r.cause), relayStartCauses)),
 		slog.Uint64("last_seq", r.lastSeq))
 	if bind := r.move.bind; bind != nil {
 		attrs = append(attrs,
@@ -239,7 +260,7 @@ func (l *relayLog) runReplaced(sessionID, relayID, runID string, cause runReplac
 	if l == nil {
 		return
 	}
-	l.write(relayEventRunReplaced, append(relayIDs(sessionID, relayID, runID), slog.String("cause", string(cause)))...)
+	l.write(relayEventRunReplaced, append(relayIDs(sessionID, relayID, runID), slog.String("cause", listedCause(string(cause), runReplacedCauses)))...)
 }
 
 // consumerRecreated writes the record of a start of run runID that recreated the consumer: the
@@ -264,7 +285,7 @@ func (l *relayLog) forget(sessionID, relayID, runID string, cause relayForgetCau
 	}
 	slices.Sort(seqs)
 	l.write(relayEventForget, append(relayIDs(sessionID, relayID, runID),
-		slog.String("cause", string(cause)), slog.Any("stream_seqs", seqs))...)
+		slog.String("cause", listedCause(string(cause), relayForgetCauses)), slog.Any("stream_seqs", seqs))...)
 }
 
 // relayEnd writes the record of the finisher ending the relay relayID, whose run was runID, for

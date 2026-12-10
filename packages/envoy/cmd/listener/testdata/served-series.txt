@@ -19,6 +19,7 @@
 # TYPE envoy_role_kept_expired_unaccounted_total counter
 # TYPE envoy_role_kept_expiry_notices_total counter
 # TYPE envoy_role_kept_sweep_hold_age_seconds gauge
+# TYPE envoy_role_kept_sweep_passes_total counter
 # TYPE envoy_role_kept_sweep_walked_total counter
 # TYPE envoy_role_kept_undecodable_total counter
 # TYPE envoy_role_lane_slow_consumers gauge
