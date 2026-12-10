@@ -69,11 +69,7 @@ func newServedOriginsRig(t *testing.T) *servedOriginsRig {
 		// No settlement runs while a row reads what a write indexed.
 		Settle: time.Hour,
 	})
-	t.Cleanup(func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
-			t.Errorf("shut the document service down: %v", err)
-		}
-	})
+	shutDownAtEnd(t, documents)
 	seedPeople(t, database, "alice", "bob")
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: people, AgentTokens: sharedAgentTokens(t, "agent-token"),

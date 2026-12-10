@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -341,7 +342,7 @@ func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
 		// Settling past the run (pastTheRun), so no settlement restores the wording before the
 		// test's own restoration does.
 		documentService = docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: pastTheRun})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Restored wording", "A spec")
