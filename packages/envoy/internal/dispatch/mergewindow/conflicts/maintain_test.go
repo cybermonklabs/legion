@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestRollCountFollowsGitsGeometricSplit: of packs sorted by object count, a pass rolls the
@@ -93,7 +94,9 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 		return o.Git(t, clone, append(config, args...)...)
 	}
 	h := conflicts.NewHandler(gitDir, o.URL(), 2)
-	t.Cleanup(func() { conflicts.WaitMaintenance(h) })
+	t.Cleanup(func() {
+		testwait.Returns(t, "every maintenance pass of h, the handler on the clone, to end", func() { conflicts.WaitMaintenance(h) })
+	})
 	server := httptest.NewServer(h)
 	t.Cleanup(server.Close)
 	client := conflicts.NewClient(server.URL, server.Client())
@@ -147,7 +150,7 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	forward(main)
-	conflicts.WaitMaintenance(h)
+	testwait.Returns(t, "every maintenance pass of h, the one MaintainAfter started among them, to end before Stats reads them", func() { conflicts.WaitMaintenance(h) })
 	st, ok := conflicts.Stats(h, "o/r")
 	if !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error != "" {
 		t.Fatalf("maintenance stats = %+v (ok=%v), want 1 pass with no error", st.Maintenance, ok)
@@ -188,7 +191,9 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 	wantAnswers := askAll(t, conflicts.NewClient(unchangedServer.URL, unchangedServer.Client()), main, questions...)
 	o.MoveAway(t)
 	fresh := conflicts.NewHandler(gitDir, o.URL(), 2)
-	t.Cleanup(func() { conflicts.WaitMaintenance(fresh) })
+	t.Cleanup(func() {
+		testwait.Returns(t, "every maintenance pass of fresh, the handler on the maintained clone alone, to end", func() { conflicts.WaitMaintenance(fresh) })
+	})
 	freshServer := httptest.NewServer(fresh)
 	t.Cleanup(freshServer.Close)
 	got := askAll(t, conflicts.NewClient(freshServer.URL, freshServer.Client()), main, questions...)
