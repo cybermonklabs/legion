@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -329,7 +330,7 @@ func (s *actorSweep) asCaller(who, method, target string) *http.Request {
 // request), whose record names no project as the full search's does: this test is about the
 // caller's own record, and a full search's time on a database this size has a case of its own
 // (TestAFullMembersSearchAnswersWithinItsBoundWhileAProjectIsPrivate).
-func (s *actorSweep) ownSearch(t *testing.T, who string) (string, []model.SearchResult) {
+func (s *actorSweep) ownSearch(t *testing.T, who string) (string, []displaymodel.SearchResult) {
 	t.Helper()
 	word := "quill" + strings.Map(func(digit rune) rune { return 'a' + digit - '0' }, strconv.Itoa(s.next()))
 	for _, topic := range []string{"harbour wall", "lamp oil"} {

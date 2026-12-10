@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -71,10 +72,10 @@ func TestThePrioritiesReadSendsTheStoredStatementOnlyOnTheFastPath(t *testing.T)
 	fillPriorityMembers(t, database)
 	requirePriorityMembersRead(t, srv.served, true, true, "the fast-path gate fixture")
 
-	readAs := func(login string) (model.Priorities, bool, bool) {
+	readAs := func(login string) (displaymodel.Priorities, bool, bool) {
 		t.Helper()
 		before := len(recorder.Statements())
-		body := decodeBody[model.Priorities](t, srv.asOK(t, login, http.MethodGet, "/api/v1/priorities", nil, http.StatusOK))
+		body := decodeBody[displaymodel.Priorities](t, srv.asOK(t, login, http.MethodGet, "/api/v1/priorities", nil, http.StatusOK))
 		sent := recorder.Statements()[before:]
 		var stored, walked bool
 		for _, sql := range sent {
@@ -87,7 +88,7 @@ func TestThePrioritiesReadSendsTheStoredStatementOnlyOnTheFastPath(t *testing.T)
 		}
 		return body, stored, walked
 	}
-	openCount := func(body model.Priorities) int {
+	openCount := func(body displaymodel.Priorities) int {
 		for _, row := range body.Priorities {
 			if row.ID == priority {
 				total := 0
@@ -100,7 +101,7 @@ func TestThePrioritiesReadSendsTheStoredStatementOnlyOnTheFastPath(t *testing.T)
 		t.Fatalf("the priorities answer does not list %s", priority)
 		return 0
 	}
-	unplacedHas := func(body model.Priorities, key string) bool {
+	unplacedHas := func(body displaymodel.Priorities, key string) bool {
 		return slices.ContainsFunc(body.WorkUnderNoPriority.Issues, func(issue model.PriorityIssue) bool {
 			return issue.Key == key
 		})
@@ -330,7 +331,7 @@ func TestRunPriorityMembersFillRunsAsSystemWork(t *testing.T) {
 
 	// Read the walk's answer before the fill runs.
 	walkResp := srv.asOK(t, "alice", http.MethodGet, "/api/v1/priorities", nil, http.StatusOK)
-	var walkBody model.Priorities
+	var walkBody displaymodel.Priorities
 	if err := json.Unmarshal(walkResp.Body.Bytes(), &walkBody); err != nil {
 		t.Fatalf("decode walk priorities: %v", err)
 	}
@@ -392,7 +393,7 @@ func TestRunPriorityMembersFillRunsAsSystemWork(t *testing.T) {
 	requirePriorityMembersRead(t, fresh.served, true, false, "the filled store")
 	before := len(recorder.Statements())
 	storedResp := fresh.asOK(t, "alice", http.MethodGet, "/api/v1/priorities", nil, http.StatusOK)
-	var storedBody model.Priorities
+	var storedBody displaymodel.Priorities
 	if err := json.Unmarshal(storedResp.Body.Bytes(), &storedBody); err != nil {
 		t.Fatalf("decode stored priorities: %v", err)
 	}

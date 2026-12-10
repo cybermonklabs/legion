@@ -341,7 +341,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		for _, s := range []*rlsServer{pair.baseline, pair.request} {
 			listener := httptest.NewServer(s.handler)
 			testcleanup.Add(t, listener.Close)
-			client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(listener.URL, "http")+liveSocketPattern, asUser(rlsOwner)).servedBy(world.raw).read()
+			client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(listener.URL, "http")+liveSocketPattern+"?web_build=dev", asUser(rlsOwner)).servedBy(world.raw).read()
 			subscribeEvents(t, client, "e1", &head)
 			feeds = append(feeds, client)
 		}

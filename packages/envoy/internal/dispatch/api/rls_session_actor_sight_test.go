@@ -238,7 +238,7 @@ func TestAHiddenSessionReadsAsASessionIDThatDoesNotExistInEveryFeed(t *testing.T
 	url, _ := serveSockets(t, w.rlsServer)
 	sockets := map[string]*socketClient{}
 	for _, login := range []string{rlsOwner, rlsMember} {
-		sockets[login] = openLiveSocketAt(t, gws.DefaultDialer, url+liveSocketPattern, asUser(login)).servedBy(w.database).read()
+		sockets[login] = openLiveSocketAt(t, gws.DefaultDialer, url+liveSocketPattern+"?web_build=dev", asUser(login)).servedBy(w.database).read()
 		start := w.start
 		subscribeEvents(t, sockets[login], "e", &start)
 	}

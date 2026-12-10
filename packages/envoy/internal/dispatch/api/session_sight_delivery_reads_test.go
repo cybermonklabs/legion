@@ -587,7 +587,7 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		placeSessions(t, w.database, rlsHush, sendsHidden)
 		w.listMover(t, rlsHush)
 		url, _ := serveSockets(t, w.rlsServer)
-		client := openLiveSocketAt(t, gws.DefaultDialer, url+liveSocketPattern, asUser(rlsMover)).servedBy(w.database).read()
+		client := openLiveSocketAt(t, gws.DefaultDialer, url+liveSocketPattern+"?web_build=dev", asUser(rlsMover)).servedBy(w.database).read()
 		since := subscribeEvents(t, client, "e", nil)
 		hidden := w.mention(t, rlsOwner, rlsOpen, "session:"+sendsHidden, "btw")
 		missing := w.mention(t, rlsOwner, rlsOpen, "session:"+sendsUnknown, "btw")

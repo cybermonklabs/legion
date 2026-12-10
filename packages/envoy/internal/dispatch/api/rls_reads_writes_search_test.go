@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -396,7 +397,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// under it: the open issue of HUSH that advances it is counted for alice and not for bob.
 		workUnder := func(login, priority string) int {
 			t.Helper()
-			read := decodeBody[model.Priorities](t, w.asOK(t, login, http.MethodGet, "/api/v1/priorities", nil, http.StatusOK))
+			read := decodeBody[displaymodel.Priorities](t, w.asOK(t, login, http.MethodGet, "/api/v1/priorities", nil, http.StatusOK))
 			for _, row := range read.Priorities {
 				if row.ID == priority {
 					open := 0
@@ -545,7 +546,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			}
 			requireNothingHidden(t, "bob's "+search.what, response.Body.String(), hidden)
 			kinds := map[string]bool{}
-			for _, result := range decodeBody[model.SearchResponse](t, response).Results {
+			for _, result := range decodeBody[displaymodel.SearchResponse](t, response).Results {
 				kinds[result.Kind] = true
 			}
 			for _, kind := range []string{"issue", "comment", "ask", "message", "document"} {
@@ -564,7 +565,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			hidden bool
 		}{{rlsMember, hidden, open.issue, false}, {rlsOwner, nil, hush.issue, true}} {
 			response := w.asOK(t, reader.login, http.MethodGet, target, nil, http.StatusOK)
-			found := decodeBody[model.SearchResponse](t, response)
+			found := decodeBody[displaymodel.SearchResponse](t, response)
 			if found.Degraded != "" {
 				t.Fatalf("%s's meaning search answered degraded %q: the meaning leg did not run", reader.login, found.Degraded)
 			}
@@ -595,7 +596,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s's hedged search answered %d %s, want 200 from its %s", login, response.Code, cutBody(response.Body.String()), read)
 			}
-			if got := decodeBody[model.SearchResponse](t, response).Degraded; got != degraded {
+			if got := decodeBody[displaymodel.SearchResponse](t, response).Degraded; got != degraded {
 				t.Fatalf("%s's hedged search answered degraded %q, want %q, its %s's answer", login, got, degraded, read)
 			}
 			requireNothingHidden(t, login+"'s hedged "+read, response.Body.String(), marks)
@@ -1381,7 +1382,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		bobTarget := "/api/v1/search?q=" + open.word + "&project=" + rlsOpen
 		bobOpen := searchIDOf(t, "bob's search of OPEN", serveSearch(w.handler, searchAs(bobTarget, rlsMember, "")))
 		w.served.detached.wait()
-		for search, hit := range map[string]model.SearchResult{aliceHush: hushHits[0], aliceOpen: openHits[0]} {
+		for search, hit := range map[string]displaymodel.SearchResult{aliceHush: hushHits[0], aliceOpen: openHits[0]} {
 			if opened := openHit(t, w.handler, "/api/v1", search, rlsOwner, uuid.NewString(), openedHitOf(hit, 1)); opened.Code != http.StatusCreated {
 				t.Fatalf("alice's own first hit of search %s answered %d %s, want 201", search, opened.Code, opened.Body.String())
 			}
@@ -1461,7 +1462,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		ctx := context.Background()
 		response := serveSearch(w.handler, searchAs("/api/v1/search?q="+hush.word, rlsGrouped, ""))
 		search := searchIDOf(t, "lena's search with no project filter", response)
-		hits := decodeBody[model.SearchResponse](t, response).Results
+		hits := decodeBody[displaymodel.SearchResponse](t, response).Results
 		if len(hits) == 0 {
 			t.Fatalf("lena's search of %q with no project filter answered no hit, so the row proves nothing", hush.word)
 		}
@@ -2166,7 +2167,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		read := func(viewer model.Viewer, repo string) *model.CheckCI {
 			t.Helper()
 			viewed := store.WithViewer(ctx, viewer)
-			checks := []model.CheckBlock{{BlockID: "c1", NegativeControl: "A build whose server does not build.", CICheck: "go-checks", CIRepo: repo}}
+			checks := []displaymodel.CheckBlock{{BlockID: "c1", NegativeControl: "A build whose server does not build.", CICheck: "go-checks", CIRepo: repo}}
 			if _, err := ci.served.deriveCIResults(viewed, newComparisonReader(viewed, ci.served, noCommitNamed), open.issue, checks); err != nil {
 				t.Fatalf("read #c1 of %s naming %s under %s's viewer: %v", open.issue, repo, viewer.Person, err)
 			}
@@ -2990,13 +2991,13 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 		cut := url.QueryEscape(at.Format(time.RFC3339Nano))
 		alice := w.browser(rlsOwner)
-		search := func(t *testing.T, who string, send rlsSend, target string) (*httptest.ResponseRecorder, model.SearchResponse) {
+		search := func(t *testing.T, who string, send rlsSend, target string) (*httptest.ResponseRecorder, displaymodel.SearchResponse) {
 			t.Helper()
 			response := send(t, http.MethodGet, target, nil)
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s's search %s: status=%d body=%s", who, target, response.Code, cutBody(response.Body.String()))
 			}
-			return response, decodeBody[model.SearchResponse](t, response)
+			return response, decodeBody[displaymodel.SearchResponse](t, response)
 		}
 		for _, filled := range []bool{false, true} {
 			if filled {
@@ -3025,7 +3026,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 
 					_, hushed := search(t, "bob", bob, target(rlsHush))
 					_, missing := search(t, "bob", bob, target(rlsMissingProject))
-					if !slices.EqualFunc(hushed.Results, missing.Results, func(a, b model.SearchResult) bool { return a.ID == b.ID && a.Kind == b.Kind }) ||
+					if !slices.EqualFunc(hushed.Results, missing.Results, func(a, b displaymodel.SearchResult) bool { return a.ID == b.ID && a.Kind == b.Kind }) ||
 						hushed.Total != missing.Total || hushed.Degraded != missing.Degraded {
 						t.Errorf("bob's search at the cut naming HUSH answers %d results of %d (degraded %q), naming %s %d of %d (degraded %q): want one answer",
 							len(hushed.Results), hushed.Total, hushed.Degraded, rlsMissingProject, len(missing.Results), missing.Total, missing.Degraded)

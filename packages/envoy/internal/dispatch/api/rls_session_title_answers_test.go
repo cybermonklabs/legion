@@ -20,6 +20,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -131,7 +132,7 @@ func TestTheDeliveryTimelineNamesASessionItsReaderDoesNotSeeByItsIDAlone(t *test
 	origin, _ := serveSockets(t, w.rlsServer)
 	view := timelineRange(from, to, "")
 	for _, sight := range []struct{ login, want string }{{rlsOwner, sightHiddenTitle}, {rlsMember, sightHidden}} {
-		client := openLiveSocketAt(t, gws.DefaultDialer, origin+liveSocketPattern, asUser(sight.login)).servedBy(w.database).read()
+		client := openLiveSocketAt(t, gws.DefaultDialer, origin+liveSocketPattern+"?web_build=dev", asUser(sight.login)).servedBy(w.database).read()
 		client.send(t, deliverySubscribe("t", view))
 		snapshot := snapshotOf(t, client, "t")
 		var body sightTitleTimeline
@@ -276,11 +277,11 @@ func TestAnAgentThreadWithASessionItsReaderDoesNotSeeIsNoneOfHis(t *testing.T) {
 	}
 	w.awaitWork(t)
 	reads := []string{"/api/v1/me/replies?kind=agent", "/api/v2/me/threads?kind=agent"}
-	read := func(t *testing.T, login, target string) ([]model.MyReplyRow, int, string) {
+	read := func(t *testing.T, login, target string) ([]displaymodel.MyReplyRow, int, string) {
 		t.Helper()
 		response := w.asOK(t, login, http.MethodGet, target, nil, http.StatusOK)
 		if strings.HasPrefix(target, "/api/v1/") {
-			page := decodeBody[model.MyRepliesResponse](t, response)
+			page := decodeBody[displaymodel.MyRepliesResponse](t, response)
 			return page.Rows, page.Total, response.Body.String()
 		}
 		page := decodeBody[myThreadsV2](t, response)

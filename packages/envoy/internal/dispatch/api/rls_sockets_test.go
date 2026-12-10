@@ -144,7 +144,7 @@ func serveSockets(t *testing.T, server *rlsServer) (string, *heldWrites) {
 // dial opens login's live socket and reads it.
 func (w *socketWorld) dial(t *testing.T, login string) *socketClient {
 	t.Helper()
-	return openLiveSocketAt(t, gws.DefaultDialer, w.url+liveSocketPattern, asUser(login)).servedBy(w.database).read()
+	return openLiveSocketAt(t, gws.DefaultDialer, w.url+liveSocketPattern+"?web_build=dev", asUser(login)).servedBy(w.database).read()
 }
 
 // sessionActsIn records that session acted in project, as an act its own credential proved
@@ -300,7 +300,7 @@ func socketRowL7(t *testing.T) {
 	baselineURL, _ := serveSockets(t, baseline)
 	clients := []*socketClient{
 		w.dial(t, rlsMember),
-		openLiveSocketAt(t, gws.DefaultDialer, baselineURL+liveSocketPattern, asUser(rlsMember)).servedBy(w.database).read(),
+		openLiveSocketAt(t, gws.DefaultDialer, baselineURL+liveSocketPattern+"?web_build=dev", asUser(rlsMember)).servedBy(w.database).read(),
 	}
 	for _, client := range clients {
 		subscribeEvents(t, client, "e", nil)

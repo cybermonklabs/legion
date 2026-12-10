@@ -15,7 +15,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -374,7 +374,7 @@ func phraseKeywordStatement(t *testing.T, statements *statementCounter, handler 
 	t.Helper()
 	return searchStatementSent(t, statements, handler, target, cut, "statements of the text the read path picks",
 		func(sql string) bool { return sql == want },
-		func(response model.SearchResponse) string {
+		func(response displaymodel.SearchResponse) string {
 			answer := searchAnswer{SearchResponse: response}
 			for id, needle := range needles {
 				if found := answer.hit("comment", id) != nil; found != needle {

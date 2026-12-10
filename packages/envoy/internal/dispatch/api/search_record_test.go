@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -257,7 +258,7 @@ func alicesRecord(route searchorigin.Route, agent, words string) storedSearchRec
 }
 
 // answeredResults is the kind and the id of each result response, a route search's answer to
-// target, answered, in rank order: /api/v1's results (model.SearchResponse), or the items of
+// target, answered, in rank order: /api/v1's results (displaymodel.SearchResponse), or the items of
 // GET /api/v2/search-results (searchResultsV2). An answer that is not a 200 is no page, and holds
 // none.
 func answeredResults(t *testing.T, target string, response *httptest.ResponseRecorder) (kinds, ids []string) {
@@ -265,11 +266,11 @@ func answeredResults(t *testing.T, target string, response *httptest.ResponseRec
 	if response.Code != http.StatusOK {
 		return nil, nil
 	}
-	var results []model.SearchResult
+	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target, searchorigin.V2SearchResults.String()) {
 		results = decodeBody[searchResultsV2](t, response).Items
 	} else {
-		results = decodeBody[model.SearchResponse](t, response).Results
+		results = decodeBody[displaymodel.SearchResponse](t, response).Results
 	}
 	for _, result := range results {
 		kinds, ids = append(kinds, result.Kind), append(ids, result.ID)
@@ -804,9 +805,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	parameters := searchParameters{text: exact, projects: projects, numberProject: "NUMBERPROJ", status: longestStatus,
 		author: author, since: &from, until: &to, kinds: kinds, limit: searchMaxLimit}
 	// 50 results of the longest kind, each under a uuid id, with a long title and a long snippet.
-	answered := model.SearchResponse{Results: make([]model.SearchResult, searchMaxLimit), Total: searchMaxLimit, Limit: searchMaxLimit}
+	answered := displaymodel.SearchResponse{Results: make([]displaymodel.SearchResult, searchMaxLimit), Total: searchMaxLimit, Limit: searchMaxLimit}
 	for index := range answered.Results {
-		answered.Results[index] = model.SearchResult{Kind: "document", ID: uuid.NewString(),
+		answered.Results[index] = displaymodel.SearchResult{Kind: "document", ID: uuid.NewString(),
 			Owner: model.SearchOwner{Kind: "document",
 				Title: fmt.Sprintf("The harbour lighthouse logbook %02d%s", index, strings.Repeat(" kept by the night keeper through every storm of the long winter", 12))},
 			Snippet: fmt.Sprintf("quokkaledger%d %s", index, strings.Repeat("the tide turned at the harbour wall ", 20))}
@@ -1115,7 +1116,7 @@ func TestASearchRecordHoldsTheRankedResultsAndTheOffsetWithNoText(t *testing.T) 
 	response := serveSearch(handler, searchAs(target, "alice", agent))
 	after := time.Now()
 	id := searchIDOf(t, "the search at offset 2", response)
-	answer := decodeBody[model.SearchResponse](t, response)
+	answer := decodeBody[displaymodel.SearchResponse](t, response)
 	if len(answer.Results) != 3 {
 		t.Fatalf("the search at offset 2 of limit 3 answered %d hits, want 3", len(answer.Results))
 	}
@@ -1448,7 +1449,7 @@ func requireTheKeywordFallbackRecorded(t *testing.T, bound, hedgeAfter time.Dura
 		if answer.Code != http.StatusOK {
 			t.Fatalf("the search whose keyword read finds hits answered %d %s, want 200", answer.Code, answer.Body.String())
 		}
-		if result := decodeBody[model.SearchResponse](t, answer); result.Degraded != contracts.SearchDegradedMeaningTimeout ||
+		if result := decodeBody[displaymodel.SearchResponse](t, answer); result.Degraded != contracts.SearchDegradedMeaningTimeout ||
 			len(result.Results) != 1 || result.Results[0].ID != issue.Key {
 			t.Fatalf("the search whose keyword read finds hits answered degraded %q and %+v, want %s and %s",
 				result.Degraded, result.Results, contracts.SearchDegradedMeaningTimeout, issue.Key)
@@ -1837,7 +1838,7 @@ func TestTheSearchAnswerCarriesItsRecordID(t *testing.T) {
 // before the record decodes the answer into, and a TypeScript one reads by the same members
 // (packages/contracts/src/dispatch-api-v2.ts declares types alone).
 type searchResultsV2BeforeTheRecord struct {
-	page[model.SearchResult]
+	page[displaymodel.SearchResult]
 	Reachable int                      `json:"reachable"`
 	TookMS    int64                    `json:"took_ms"`
 	Degraded  string                   `json:"degraded,omitempty"`
@@ -1891,7 +1892,7 @@ func TestAClientBuiltBeforeTheRecordReadsTheAnswer(t *testing.T) {
 			t.Fatalf("the answer does not decode as 5dd96109's searchResultsV2: %v", err)
 		}
 		newer := decodeBody[searchResultsV2](t, response)
-		if len(older.Items) == 0 || !slices.EqualFunc(older.Items, newer.Items, func(a, b model.SearchResult) bool { return a.Kind == b.Kind && a.ID == b.ID }) ||
+		if len(older.Items) == 0 || !slices.EqualFunc(older.Items, newer.Items, func(a, b displaymodel.SearchResult) bool { return a.Kind == b.Kind && a.ID == b.ID }) ||
 			older.Total != newer.Total {
 			t.Errorf("5dd96109's struct reads %d hits of %d, want the answer's %d of %d", len(older.Items), older.Total, len(newer.Items), newer.Total)
 		}

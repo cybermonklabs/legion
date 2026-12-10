@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -215,19 +216,19 @@ func TestAnAnsweredAskKeepsItsAnswerUnderTheRequestRole(t *testing.T) {
 	w.hush(t)
 	for _, version := range []string{"v1", "v2"} {
 		path := "/api/" + version + "/asks/" + ask
-		answerOf := func(login string) *model.AskAnswerWithTree {
+		answerOf := func(login string) *displaymodel.AskAnswerWithTree {
 			response := w.asOK(t, login, http.MethodGet, path, nil, http.StatusOK)
 			if version == "v1" {
 				// GET /api/v1/asks/{id} answers the ask under "ask" beside its thread (askRead).
 				return decodeBody[struct {
 					Ask struct {
-						Answer *model.AskAnswerWithTree `json:"answer"`
+						Answer *displaymodel.AskAnswerWithTree `json:"answer"`
 					} `json:"ask"`
 				}](t, response).Ask.Answer
 			}
 			// GET /api/v2/asks/{id} answers the shaped ask at the top level (askV2).
 			return decodeBody[struct {
-				Answer *model.AskAnswerWithTree `json:"answer"`
+				Answer *displaymodel.AskAnswerWithTree `json:"answer"`
 			}](t, response).Answer
 		}
 		alice, bob := answerOf(rlsOwner), answerOf(rlsMember)

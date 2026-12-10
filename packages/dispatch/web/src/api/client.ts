@@ -2719,8 +2719,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/credential-requests/machine-lookup", {}, { code }, bounds);
   }
 
-  /** `GET /api/v1/credential-grants?approver=me`: every live grant of the viewer's sessions,
-   *  automatic or approved, and every grant the viewer approved. */
+  /** `GET /api/v1/credential-grants?approver=me`: the live grants whose recorded approver is the
+   *  viewer or a group that lists them, and those of the sessions that act for the viewer now. */
   getCredentialGrants() {
     return this.read("/api/v1/credential-grants", {}, { approver: "me" });
   }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,7 +34,7 @@ func blockAskHandlerWithDocuments(t *testing.T, adjust ...func(*DepsInput)) (htt
 			Store: database, Identity: headerIdentity(database), Settle: 20 * time.Millisecond,
 			Request: storetest.Request(t, database),
 		})
-		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	}, adjust...)
 	return handler, database, documentService
@@ -1077,7 +1078,7 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 			Store: database, Settle: 20 * time.Millisecond, Identity: headerIdentity(database),
 			Request: storetest.Request(t, database),
 		})
-		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue, askID := seedBlockAsk(t, handler, "Block ask second list", "decision", transportAsk, "Which transport?")

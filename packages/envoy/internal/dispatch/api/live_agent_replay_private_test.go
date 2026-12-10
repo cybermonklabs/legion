@@ -60,7 +60,7 @@ func TestAnAgentViewRechecksSessionPrivacyBeforeItsFirstOrRetriedReplay(t *testi
 				t.Fatalf("record the session's initial visible act: %v", err)
 			}
 
-			client := rig.dial(t, asUser(rlsMember))
+			client := rig.dialBuild(t, "dev", asUser(rlsMember))
 			client.subscribeAgent(t, "agent", plannerSessionID)
 			initial := testwait.Receive(t, "the first replay request while the session is visible", source.asked)
 			if row.retry {

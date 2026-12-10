@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -241,7 +242,7 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 // referenceTargetsV2ETag is GET /api/v2/reference-targets's validator: the page's members, hashed
 // as the v1 read hashes its whole answer (hashReferenceTargets), after the version and the
 // page's bounds, so a page and the v1 answer of the same set never share a tag.
-func referenceTargetsV2ETag(answer page[model.ReferenceTarget]) string {
+func referenceTargetsV2ETag(answer page[displaymodel.ReferenceTarget]) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\ntotal=%d\nlimit=%d\noffset=%d\n", answer.Total, answer.Limit, answer.Offset)
 	hashReferenceTargets(hash, answer.Items)
@@ -312,7 +313,7 @@ type searchFiltersV2 struct {
 // results the envelope's items, and what describes the page beside them, the id of the search's
 // record among it (search_id, optional, as on /api/v1's answer).
 type searchResultsV2 struct {
-	page[model.SearchResult]
+	page[displaymodel.SearchResult]
 	Reachable int                      `json:"reachable"`
 	TookMS    int64                    `json:"took_ms"`
 	Degraded  string                   `json:"degraded,omitempty"`

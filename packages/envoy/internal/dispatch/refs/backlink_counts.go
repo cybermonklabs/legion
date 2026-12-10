@@ -942,10 +942,9 @@ func countHeldByABlock(alias string, target backlinkTarget, toIDIs string) strin
 // relation's newest sorts that relation's history once for each tuple, and its generic plan reads
 // every tuple pointing at the node again for each block citing it.
 func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
-	return currentTupleArm(target, excludeKinds, "block",
+	return carriedTupleArm(target, excludeKinds, BlockNodeKind,
 		`t.kind <> '`+TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`,
-		`(r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))
-		and `+blockRefCarries(BlockNodeKind, "r")+` and `+liveVisibleNode("block", `r.from_id`))
+		`(r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))`)
 }
 
 // askShapedArm is an answered ask's shaped in the store, read as blockTupleArm reads a block's
@@ -954,21 +953,76 @@ func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 // pair, marked with the ask's node, carries it (blockRefCarries), and while the ask's node is live
 // and the acting person may see it (liveVisibleNode).
 func askShapedArm(target backlinkTarget, excludeKinds []string) string {
-	return currentTupleArm(target, excludeKinds, graphstore.KindAsk, `t.kind = '`+TupleShaped+`'`,
-		blockRefCarries(graphstore.KindAsk, "r")+` and `+liveVisibleNode(graphstore.KindAsk, `r.from_id`))
+	return carriedTupleArm(target, excludeKinds, graphstore.KindAsk, `t.kind = '`+TupleShaped+`'`, "")
 }
 
-// currentTupleArm is the arm blockTupleArm and askShapedArm share: the current relations out of a
+// carriedTupleArm is the arm blockTupleArm and askShapedArm share: the current relations out of a
 // node of fromKind pointing at the target node that pass relations, the caller's filter of the
-// tuples, less the kinds excludeKinds names, read once for the node (currentRelations, whose test
-// of fromKind no index keys), each kept while its newest tuple asserts and where, the caller's
-// own test of it, holds.
-func currentTupleArm(target backlinkTarget, excludeKinds []string, fromKind, relations, where string) string {
+// tuples, less the kinds excludeKinds names, read once for the node (currentRelationsFrom, whose
+// test of fromKind no index keys), each kept while its newest tuple asserts, listed holds of it (the
+// caller's own test, or none where it is empty), the block_refs row of its pair carries fromKind's
+// node (blockRefCarries), and that node is live and the acting person may see it (liveVisibleNode).
+//
+// An arm over an item's blocks reads those two tests for each relation, one block at a time
+// (readOnce). The node's own arm reads them in one pass over three sets instead (carriedInOnePass),
+// because an index probe of each for each relation was most of the count's work: on a
+// production-shaped issue cited by 18,400 blocks, 147,200 of the 196,729 buffers the count read.
+func carriedTupleArm(target backlinkTarget, excludeKinds []string, fromKind, relations, listed string) string {
 	exclude := ""
 	if len(excludeKinds) > 0 {
 		exclude = ` and not (t.kind = any($4))`
 	}
-	return target.readOnce(func(toIDIs string) string {
-		return currentRelationsFrom(target.kind, toIDIs, fromKind, relations+exclude)
-	}, `r.asserted and `+where)
+	kept := `r.asserted`
+	if listed != "" {
+		kept += ` and ` + listed
+	}
+	if target.blocks != "" {
+		return target.readOnce(func(toIDIs string) string {
+			return currentRelationsFrom(target.kind, toIDIs, fromKind, relations+exclude)
+		}, kept+` and `+blockRefCarries(fromKind, "r")+` and `+liveVisibleNode(fromKind, `r.from_id`))
+	}
+	return carriedInOnePass(target, fromKind, relations+exclude, kept)
+}
+
+// carriedInOnePass is the node's own arm of carriedTupleArm: of the current relations out of a
+// node of fromKind pointing at the addresses bound as $1 that pass narrow and keep kept (related),
+// their to_id, from_id and kind, each at most once, the ones blockRefCarries and
+// liveVisibleNode hold of, each one row of its to_id. It reads three sets, each once: the
+// relations, the block_refs rows of fromKind's nodes that point at the addresses bound as $1
+// (block_refs_to_source), and the node rows of the relations' sources, by the array of their ids
+// (graph_nodes_pkey), each kept while it is live and the acting person may see it. A relation
+// stands where it is among the first and a row of the second names its source, kind and target,
+// so the rows are grouped by those three; it counts where a node of the third is its source,
+// which a window over each source reads. A grouping and a window read every row once whatever the
+// planner estimates of them, where a join it estimated small would probe a set for each relation.
+// The grouping leads with the source in byte order (`collate "C"`), the window's partition, so the
+// window reads the grouping's own order and sorts nothing again; the default collation is
+// deterministic, so it groups exactly the rows byte order groups (currentRelations).
+//
+// The arms of the union inside are written with `union all` on lines of their own: a count's
+// statement is its arms joined by " union all " (backlinkCountSQL), which refstest's
+// WithBlockTupleArmTwice splits on.
+func carriedInOnePass(target backlinkTarget, fromKind, narrow, kept string) string {
+	related := `select r.to_id, r.from_id, r.kind from (` +
+		currentRelationsFrom(target.kind, target.addressed(), fromKind, narrow) + `) r where ` + kept
+	return `select edge.to_id from (
+		with related as materialized (` + related + `)
+		select side.to_id, bool_or(side.stated) and bool_or(side.carried) as stands,
+			bool_or(bool_or(side.live)) over (partition by side.from_id collate "C") as live
+		from (
+			select related.to_id, related.from_id, related.kind, true as stated, false as carried, false as live
+			from related
+			union all
+			select projected.to_id, projected.node_address, projected.kind, false, true, false
+			from block_refs projected
+			where projected.to_kind = '` + target.kind + `' and projected.to_id` + target.addressed() + `
+				and projected.node_kind = '` + fromKind + `'
+			union all
+			select null, live.id, null, false, false, true
+			from graph_nodes live
+			where live.kind = '` + fromKind + `' and live.id = any (array(select related.from_id from related))
+				and live.state <> '` + graphstore.StateGone + `' and ` + VisibleKindRow(fromKind, "live", backlinkSeen) + `
+		) side
+		group by side.from_id collate "C", side.to_id, side.kind
+	) edge where edge.stands and edge.live`
 }

@@ -384,7 +384,7 @@ var sessionTitleCensus = map[string]titleCensusReview{
 			},
 			{
 				answer: "GET /api/v2/issues/{key}/decisions",
-				reason: "it answers a page of model.Decision, which holds no decider and so no title (internal/dispatch/model/model.go)",
+				reason: "it answers a page of displaymodel.Decision, which holds no decider and so no title (internal/dispatch/displaymodel/decisions.go)",
 			},
 		},
 	},

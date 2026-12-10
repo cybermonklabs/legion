@@ -35,6 +35,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -806,7 +807,7 @@ func (s *server) priorityMembersOrderFilled(ctx context.Context) bool {
 // A summary reads no issue under a priority beyond the member issues unless it has a fault.
 // It fills no priority's row.
 // Without any written priority, the statement reads no member issue and every open issue in flight is work under no priority.
-func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (model.Priorities, int, error) {
+func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
 	read, summarize := priorityReadWalkQuery, prioritySummaryWalkQuery
 	if s.readsPriorityMembers(ctx) {
 		read, summarize = priorityReadIssuesQuery, prioritySummaryIssuesQuery
@@ -816,10 +817,10 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	}
 	nodes, err := prioritystore.List(ctx, s.deps.Store.Pool)
 	if err != nil {
-		return model.Priorities{}, 0, err
+		return displaymodel.Priorities{}, 0, err
 	}
-	body := model.Priorities{
-		Priorities:          make([]model.PriorityRow, 0, len(nodes)),
+	body := displaymodel.Priorities{
+		Priorities:          make([]displaymodel.PriorityRow, 0, len(nodes)),
 		WorkUnderNoPriority: model.WorkUnderNoPriority{ByProject: map[string]int{}, Issues: []model.PriorityIssue{}},
 		PriorityWorkParked:  model.PriorityWorkParked{ByPriority: map[string]int{}, Issues: []model.PriorityIssue{}},
 	}
@@ -834,20 +835,20 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	if summary {
 		if err := s.deps.Store.Pool.QueryRow(ctx, summarize, ids, projects).
 			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count); err != nil {
-			return model.Priorities{}, 0, fmt.Errorf("count the work under no priority and the work in backlog or icebox: %w", err)
+			return displaymodel.Priorities{}, 0, fmt.Errorf("count the work under no priority and the work in backlog or icebox: %w", err)
 		}
 		return body, len(nodes), nil
 	}
 	var answer priorityReadAnswer
 	if err := s.deps.Store.Pool.QueryRow(ctx, read, ids, projects).Scan(answer.targets()...); err != nil {
-		return model.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
+		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
 	}
 	// Each priority is placed by its index in the answer's own slice rather than by a pointer
 	// into it, which the appends below would leave behind the moment the slice grew.
 	at := make(map[string]int, len(nodes))
 	for _, node := range nodes {
 		at[node.ID] = len(body.Priorities)
-		body.Priorities = append(body.Priorities, model.PriorityRow{
+		body.Priorities = append(body.Priorities, displaymodel.PriorityRow{
 			Priority: priorityFrom(node),
 			Work:     model.PriorityWork{ByStatus: zeroPriorityStatusCounts()},
 		})
@@ -904,7 +905,7 @@ type priorityNewestEvent struct {
 // and a priority deleted between them is one this answer no longer lists. Every time comes back
 // in UTC, as the pool scans every timestamptz (store.scanTimestampsInUTC), whatever zone the
 // session wrote it in.
-func (a priorityReadAnswer) fill(body *model.Priorities, at map[string]int) {
+func (a priorityReadAnswer) fill(body *displaymodel.Priorities, at map[string]int) {
 	for _, counted := range a.counts {
 		index, listed := at[counted.Priority]
 		if !listed {

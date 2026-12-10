@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -295,7 +296,7 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author 
 // goingHitTitle names one hit to the model and to the reader: an issue's own title for a hit the
 // issue owns, and the document's name for every other, which is what search shows each of them
 // under.
-func goingHitTitle(result model.SearchResult) string {
+func goingHitTitle(result displaymodel.SearchResult) string {
 	if result.Owner.Kind == "issue" {
 		return result.Owner.Title
 	}

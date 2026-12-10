@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -70,11 +71,7 @@ func newServedOriginsRig(t *testing.T) *servedOriginsRig {
 		// No settlement runs while a row reads what a write indexed.
 		Settle: time.Hour,
 	})
-	testcleanup.Add(t, func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
-			t.Errorf("shut the document service down: %v", err)
-		}
-	})
+	shutDownAtEnd(t, documents)
 	seedPeople(t, database, "alice", "bob")
 	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
@@ -298,7 +295,7 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 				target := "/api/v1/reference-targets?" + url.Values{"ref": {link.page()}}.Encode()
 				response := dispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice")
 				read[link.address] = answeredAsAReference(t, "GET "+target, response, func() bool {
-					targets := decodeBody[model.ReferenceTargets](t, response).Targets
+					targets := decodeBody[displaymodel.ReferenceTargets](t, response).Targets
 					return len(targets) == 1 && targets[0].Kind == "issue" && !targets[0].Gone
 				})
 			}

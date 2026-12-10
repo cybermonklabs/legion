@@ -122,11 +122,7 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 		Store: database, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true,
 		Request: storetest.Request(t, database),
 	})
-	testcleanup.Add(t, func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
-			t.Errorf("shut the document service down: %v", err)
-		}
-	})
+	shutDownAtEnd(t, documents)
 	seedPeople(t, database, "alice", "bob")
 	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{

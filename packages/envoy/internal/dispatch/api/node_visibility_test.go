@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -69,7 +70,7 @@ func privateNodeAuthor() model.Actor { return model.Actor{Kind: "user", ID: "ali
 func privateNodeReader() model.Actor { return model.Actor{Kind: "user", ID: "bob"} }
 
 // privateBlockID is the private block's own id inside its document, which a search hit names as
-// the block it matched (model.SearchResult.BlockID).
+// the block it matched (displaymodel.SearchResult.BlockID).
 const privateBlockID = "private"
 
 // sharedCommentLength is how many characters of the public comment's id the private comment's id
@@ -163,7 +164,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	// same search at a past time reads the document's windows, and that is where the private
 	// block is a block a hit can name (step 2b).
 	searchTarget := "/api/v1/search?q=" + url.QueryEscape(privateNodePhrase)
-	searches := map[string]model.SearchResponse{}
+	searches := map[string]displaymodel.SearchResponse{}
 	for _, who := range []string{"bob", "alice"} {
 		var response *httptest.ResponseRecorder
 		if who == "bob" {
@@ -174,12 +175,12 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("search as %s: status=%d body=%s", who, response.Code, response.Body.String())
 		}
-		found := decodeBody[model.SearchResponse](t, response)
+		found := decodeBody[displaymodel.SearchResponse](t, response)
 		if found.Degraded != "" {
 			t.Fatalf("search as %s answered degraded %q: the meaning body did not run", who, found.Degraded)
 		}
 		searches[who] = found
-		if !slices.ContainsFunc(found.Results, func(result model.SearchResult) bool { return result.Kind == "document" }) {
+		if !slices.ContainsFunc(found.Results, func(result displaymodel.SearchResult) bool { return result.Kind == "document" }) {
 			t.Errorf("search as %s names no document, and the document's own body holds the phrase", who)
 		}
 	}
@@ -193,12 +194,12 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 				result.Kind, result.ID, block, result.Href)
 		}
 	}
-	if slices.ContainsFunc(searches["alice"].Results, func(result model.SearchResult) bool {
+	if slices.ContainsFunc(searches["alice"].Results, func(result displaymodel.SearchResult) bool {
 		return result.Kind == "document" && result.BlockID != nil
 	}) {
 		t.Errorf("the author's search names a document block, which the present's meaning body never reads: %+v", searches["alice"].Results)
 	}
-	if !slices.ContainsFunc(searches["alice"].Results, func(result model.SearchResult) bool {
+	if !slices.ContainsFunc(searches["alice"].Results, func(result displaymodel.SearchResult) bool {
 		return result.Kind == "comment" && result.ID == held.privateComment
 	}) {
 		t.Errorf("the author's search does not answer her private comment: %+v", searches["alice"].Results)
@@ -219,7 +220,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	cut := databaseCut(t, held.database)
 	fillTextVersionsPast(t, held.database, cut)
 	pastTarget := withAsOf(t, "/api/v1/search/results?q="+url.QueryEscape(privateNodePhrase), cut)
-	past := map[string]*model.SearchResult{}
+	past := map[string]*displaymodel.SearchResult{}
 	for _, who := range []string{"bob", "alice"} {
 		var response *httptest.ResponseRecorder
 		if who == "bob" {
@@ -230,7 +231,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("search at the cut as %s: status=%d body=%s", who, response.Code, response.Body.String())
 		}
-		found := decodeBody[model.SearchResponse](t, response)
+		found := decodeBody[displaymodel.SearchResponse](t, response)
 		if found.Degraded != "" {
 			t.Fatalf("search at the cut as %s answered degraded %q: the meaning body did not run", who, found.Degraded)
 		}
@@ -457,7 +458,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	if batched.Code != http.StatusOK {
 		t.Fatalf("read the private nodes' references in one batch: status=%d body=%s", batched.Code, batched.Body.String())
 	}
-	members := decodeBody[model.ReferenceTargets](t, batched).Targets
+	members := decodeBody[displaymodel.ReferenceTargets](t, batched).Targets
 	if len(members) != 4 {
 		t.Fatalf("the batched read answers %d member for 4 references: %+v", len(members), members)
 	}
@@ -482,7 +483,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	if authoredTargets.Code != http.StatusOK {
 		t.Fatalf("read the private nodes' references in one batch as their author: status=%d body=%s", authoredTargets.Code, authoredTargets.Body.String())
 	}
-	mine := decodeBody[model.ReferenceTargets](t, authoredTargets).Targets
+	mine := decodeBody[displaymodel.ReferenceTargets](t, authoredTargets).Targets
 	if len(mine) != 4 {
 		t.Fatalf("the batched read answers the author %d member for 4 references: %+v", len(mine), mine)
 	}
@@ -720,12 +721,12 @@ func searchCount(t *testing.T, fixture privateNodeFixture, target, login string)
 	if response.Code != http.StatusOK {
 		t.Fatalf("search as %s: status=%d body=%s", login, response.Code, response.Body.String())
 	}
-	return decodeBody[model.SearchResponse](t, response).Total
+	return decodeBody[displaymodel.SearchResponse](t, response).Total
 }
 
 // namesPrivateBlock reports whether a search hit names the private block as the block it matched,
 // by its id in the document or by its node address.
-func namesPrivateBlock(result model.SearchResult, fixture privateNodeFixture) bool {
+func namesPrivateBlock(result displaymodel.SearchResult, fixture privateNodeFixture) bool {
 	return result.BlockID != nil && (*result.BlockID == privateBlockID || *result.BlockID == fixture.private)
 }
 

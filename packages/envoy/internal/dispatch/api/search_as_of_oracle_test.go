@@ -30,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -991,7 +992,7 @@ const cutSearchRoute = "GET /api/v1/search/results"
 // Dispatch-As-Of-Absent the route answered, absent, and the one main's page gives, expectedAbsent.
 type cutRoutedPage struct {
 	stage                  string
-	head, main             model.SearchResponse
+	head, main             displaymodel.SearchResponse
 	absent, expectedAbsent string
 }
 
@@ -1007,8 +1008,8 @@ const cutRoutedStatementBound = 66 * time.Second
 // answer ran no undegraded meaning statement; an empty first page contradicts this corpus's
 // positive vectors. searchStatementSent fails on the check's answer, and cutControlDegradedPage
 // requires the same check to find a routed meaning_timeout page.
-func cutRoutedPageCheck(offset int) func(model.SearchResponse) string {
-	return func(answer model.SearchResponse) string {
+func cutRoutedPageCheck(offset int) func(displaymodel.SearchResponse) string {
+	return func(answer displaymodel.SearchResponse) string {
 		if answer.Degraded != "" {
 			return fmt.Sprintf("answered degraded %q: the routed page ran no undegraded meaning statement", answer.Degraded)
 		}
@@ -1039,10 +1040,10 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 	release := holdMeaningStatements(t, database)
 	defer release()
 	target := withAsOf(t, "/api/v1/search/results?"+search.query.Encode(), cut)
-	var answer model.SearchResponse
+	var answer displaymodel.SearchResponse
 	routed := searchStatementSent(t, statements, handler, target, cut.String(), "meaning statements",
 		func(sql string) bool { return strings.Contains(sql, "meaning_comment_candidates") },
-		func(answered model.SearchResponse) string {
+		func(answered displaymodel.SearchResponse) string {
 			answer = answered
 			return ""
 		})
@@ -1085,7 +1086,7 @@ func cutRoutedPages(t *testing.T, database *store.Store, served *server, stateme
 			t.Fatalf("%s %s: the routed answer was not recorded", label, page.stage)
 		}
 		cutRoutedStatement(t, routed, live, offset, label+" "+page.stage)
-		answered := decodeBody[model.SearchResponse](t, capture.last)
+		answered := decodeBody[displaymodel.SearchResponse](t, capture.last)
 		cutHitsVisible(t, database, answered.Results, routed.Args[len(routed.Args)-1], label+" "+page.stage)
 		page.head = cutReadResponse(t, database, routed, offset)
 		page.main = cutReadResponse(t, database, explaintest.Statement{SQL: main.SQL, Args: routed.Args}, offset)
@@ -1146,7 +1147,7 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 // bound to cut under alice's resolved viewer, as the routed request is), named by
 // pastAnswer.WriteHeader (asof.WriteHeaders). dispatchRequest sends no Dispatch-Trees header, so
 // the routed page reads no display trees.
-func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page model.SearchResponse) string {
+func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page displaymodel.SearchResponse) string {
 	t.Helper()
 	answer := &pastAnswer{ResponseWriter: httptest.NewRecorder(), route: cutSearchRoute, cut: cut, misnamed: misnamedAbsent}
 	ctx := store.WithViewer(t.Context(), personViewer(t, served.deps.System, "alice"))
@@ -1163,7 +1164,7 @@ func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page model.Se
 
 // cutReadResponse runs statement under the meaning scan's settings and reads its rows through the
 // production scanner. offset is the page's offset, which the scanner records and does not apply.
-func cutReadResponse(t *testing.T, database *store.Store, statement explaintest.Statement, offset int) model.SearchResponse {
+func cutReadResponse(t *testing.T, database *store.Store, statement explaintest.Statement, offset int) displaymodel.SearchResponse {
 	t.Helper()
 	ctx := t.Context()
 	tx, err := database.Pool.Begin(ctx)
@@ -1192,7 +1193,7 @@ func cutReadResponse(t *testing.T, database *store.Store, statement explaintest.
 // cutResponseRows is response as rule 5 holds it (cutStageProblems): each result whole, at its
 // position, as JSON that holds every field scanSearchRows fills and the rank's exact float64 bits,
 // then a last row of its total and reachable counts.
-func cutResponseRows(t *testing.T, response model.SearchResponse) []string {
+func cutResponseRows(t *testing.T, response displaymodel.SearchResponse) []string {
 	t.Helper()
 	rows := make([]string, 0, len(response.Results)+1)
 	for at, result := range response.Results {
@@ -1204,7 +1205,7 @@ func cutResponseRows(t *testing.T, response model.SearchResponse) []string {
 }
 
 // cutIdentities is each result's kind, id and exact rank bits, at the result's position.
-func cutIdentities(response model.SearchResponse) []string {
+func cutIdentities(response displaymodel.SearchResponse) []string {
 	identities := make([]string, len(response.Results))
 	for at, result := range response.Results {
 		identities[at] = fmt.Sprintf("%s:%s:%016x", result.Kind, result.ID, math.Float64bits(result.Rank))
@@ -1214,7 +1215,7 @@ func cutIdentities(response model.SearchResponse) []string {
 
 // cutHitsVisible fails the test on each of results that actor, a visibility argument
 // (refs.VisibilityArg), may not see.
-func cutHitsVisible(t *testing.T, database *store.Store, results []model.SearchResult, actor any, label string) {
+func cutHitsVisible(t *testing.T, database *store.Store, results []displaymodel.SearchResult, actor any, label string) {
 	t.Helper()
 	for _, result := range results {
 		kind, address := result.Kind, "$1"
