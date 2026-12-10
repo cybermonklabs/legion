@@ -6,6 +6,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -24,7 +25,9 @@ type Epoch struct {
 // acknowledged messages runs it once every stream has its copies again: new writes after such a
 // recovery reuse the lost sequence numbers, so a resume whose cursor they pass would read no gap
 // from its sequence alone, and a resume that names the old id is answered as a gap. An update the
-// server answers with another id is an error. Each request waits restoreRequest at most.
+// server answers with another id is an error. A failure once the update is sent is a
+// *writerhold.Left, since the server may have stamped an id whose answer was lost, which a held
+// new epoch's stop records. Each request waits restoreRequest at most.
 func NewEpoch(ctx context.Context, js nats.JetStreamContext, stream string) (Epoch, error) {
 	reading, cancel := context.WithTimeout(ctx, restoreRequest)
 	defer cancel()
@@ -39,12 +42,13 @@ func NewEpoch(ctx context.Context, js nats.JetStreamContext, stream string) (Epo
 	config.Metadata[bus.StreamIDMetadataKey] = id
 	updating, cancel := context.WithTimeout(ctx, restoreRequest)
 	defer cancel()
+	sent := stream + " perhaps carries another stream id: its update was sent"
 	updated, err := js.UpdateStream(&config, nats.Context(updating))
 	if err != nil {
-		return Epoch{}, fmt.Errorf("stamp a new stream id on %s: %w", stream, err)
+		return Epoch{}, &writerhold.Left{What: sent, Err: fmt.Errorf("stamp a new stream id on %s: %w", stream, err)}
 	}
 	if got := updated.Config.Metadata[bus.StreamIDMetadataKey]; got != id {
-		return Epoch{}, fmt.Errorf("stamp a new stream id on %s: the update answered stream id %q, not %q", stream, got, id)
+		return Epoch{}, &writerhold.Left{What: sent, Err: fmt.Errorf("stamp a new stream id on %s: the update answered stream id %q, not %q", stream, got, id)}
 	}
 	return Epoch{Event: NewEpochEvent, Store: stream, PreviousStreamID: previous, StreamID: id}, nil
 }

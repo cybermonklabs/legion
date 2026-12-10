@@ -32,6 +32,7 @@ const (
 	cmdAbortNoJournal // the same with no journal: the cohort's delete alone, and no entry
 	cmdProve
 	cmdRelease
+	cmdSelectionTTLRewrite
 	cmdSet
 	cmdReplay
 	cmdReplayFinal
@@ -61,6 +62,7 @@ var cmdNames = [numCmds]string{
 	cmdAbortNoJournal:        "hold abort (released, no journal)",
 	cmdProve:                 CommandProve,
 	cmdRelease:               CommandRelease,
+	cmdSelectionTTLRewrite:   CommandSelectionTTLRewrite,
 	cmdSet:                   CommandSet,
 	cmdReplay:                "replay",
 	cmdReplayFinal:           "replay --final",
@@ -313,6 +315,10 @@ func scenarios(r modelRules, fail, ownRunOnly bool) []modelScenario {
 		{Name: "buckets-restore", W: WorkflowBucketsRestore, Slots: slots, Init: []modelState{prep}, Ops: restore},
 		{Name: "streams-update", W: WorkflowStreamsUpdate, Slots: slots, Init: []modelState{prep}, Ops: ops(cmdStreamsUpdate)},
 		{Name: "streams-census", W: WorkflowStreamsCensus, Slots: slots, Init: []modelState{prep}, Ops: ops(cmdCensus)},
+	}
+	if r.SelectionTTL { // the selection-ttl workflow, which the rule sets before it have no row of
+		out = append(out, modelScenario{Name: "selection-ttl", W: WorkflowSelectionTTL, Slots: slots, Init: []modelState{prep},
+			Ops: ops(cmdSelectionTTLRewrite)})
 	}
 	hub := modelScenario{Name: "hub-restore", W: WorkflowHubRestore, Hub: true, Slots: hubSlots,
 		Ops: []modelOp{{cmdProve, 1}, {cmdProve, 2}, {cmdProve, 3}, {cmd: cmdCensus}, {cmd: cmdAbort}, {cmd: cmdRelease}}}

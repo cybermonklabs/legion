@@ -4401,6 +4401,13 @@ every decision and, while it holds `held`, refuses every client but the operator
 flags, `hold set`'s steps, the workflows and their commands, the report, abort, restore, and the
 refusals and exit codes, and how to read a hold with `envoy-infra hold status`.
 
+Two words run as the hold's operator for the session consumers' selection bucket,
+`envoy_session_consumers`, after the writer cutoff ([`docs/nats-hub.md`](docs/nats-hub.md), "The
+selection bucket's records without a TTL"): `selection-ttl-audit` reads every key outside any hold
+and names each session's or listener durable's record that carries no `Nats-TTL` (exit 0 none, 1
+some, 2 unread), and `selection-ttl-rewrite`, given the passing final cutoff read, writes each such
+record again with the 30-day TTL inside a `selection-ttl` hold.
+
 ```text
 envoy-infra hold status        [--hold ID]
 envoy-infra hold prepare       --workflow W --reason R
@@ -4413,6 +4420,8 @@ envoy-infra hold restore       [--bootstrap | --hold ID] --reason R
 envoy-infra hold prove         --hold ID --restored T=D...
 envoy-infra hold keygen        --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing
 envoy-infra hold broker-check  --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
+envoy-infra hold selection-ttl-audit    --token-file F --nats URL...
+envoy-infra hold selection-ttl-rewrite  [--hold ID] --reason R --cutoff-read F --cutoff-switched-at T
 ```
 
 ## `envoy-infra buckets`

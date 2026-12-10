@@ -349,7 +349,7 @@ func TestTheHoldJournal(t *testing.T) {
 		for i, w := range []holdrecord.Workflow{holdrecord.WorkflowCutover, holdrecord.WorkflowRollback,
 			holdrecord.WorkflowSelectionRecovery, holdrecord.WorkflowBucketsCreate, holdrecord.WorkflowBucketsRecreate,
 			holdrecord.WorkflowBucketsRestore, holdrecord.WorkflowStreamsUpdate, holdrecord.WorkflowHubRestore,
-			holdrecord.WorkflowStreamsCensus} {
+			holdrecord.WorkflowStreamsCensus, holdrecord.WorkflowStoreRecovery, holdrecord.WorkflowSelectionTTL} {
 			holdID := "h-order-" + strconv.Itoa(i)
 			prepare(t, c, holdID, w, twoDisks)
 			// hold set's own check refused in held: its stop entry ends its intent with no done.

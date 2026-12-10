@@ -15,6 +15,13 @@
 // StreamIDMetadataKey on a stream that a recovery from a lost quorum kept, since new writes after a
 // lossy recovery reuse the lost sequence numbers and a resume whose cursor they pass reads no gap
 // from its sequence alone.
+//
+// In production restore and new-epoch run as the writer hold's operator (--as operator), each a
+// held command of the store-recovery workflow (holdrecord.WorkflowStoreRecovery): with the hold's
+// flags, reaching the hub as `envoy-infra hold` does, their intent, done or stop entries in the
+// hold's journal, through writerhold.RunHeld as `envoy-infra buckets restore` runs. In the
+// recovery rehearsal, whose hub runs no auth service and no writer hold, they connect as the
+// synthetic topology user (--as topology) on --servers.
 package store
 
 import (

@@ -15,7 +15,7 @@ import (
 	"github.com/nats-io/nuid"
 
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
-	"github.com/sjawhar/envoy/infra/internal/operatorname"
+	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -23,8 +23,10 @@ import (
 )
 
 const usageText = `usage: envoy-infra store backup --servers <urls> (--token-file <path> | --seed-file <path>) --dest <bucket> [--dest <bucket>]... [--prefix <path>]
-       envoy-infra store restore --servers <urls> (--token-file <path> | --seed-file <path>) --as topology|operator --bucket <bucket> --object <name> --generation <n> [--replace-empty]
-       envoy-infra store new-epoch --servers <urls> (--token-file <path> | --seed-file <path>) --as topology|operator
+       envoy-infra store restore --servers <urls> (--token-file <path> | --seed-file <path>) --as topology --bucket <bucket> --object <name> --generation <n> [--replace-empty]
+       envoy-infra store new-epoch --servers <urls> (--token-file <path> | --seed-file <path>) --as topology
+       envoy-infra store restore --as operator [--hold <id>] --reason <why> --bucket <bucket> --object <name> --generation <n> [--replace-empty] <the hold's flags>
+       envoy-infra store new-epoch --as operator [--hold <id>] --reason <why> <the hold's flags>
   backup snapshots every store the topology table marks for backup, as the backup service
     (natsgrant.Backup, inbox prefix _INBOX_envoy._backup), and uploads each store's archive to
     every --dest bucket under a new name, <prefix>/<UTC time>-<run id>/<store>.tar.gz, in one
@@ -37,55 +39,59 @@ const usageText = `usage: envoy-infra store backup --servers <urls> (--token-fil
     (envoy_stream_id), printing one JSON line {"event":"envoy_store_restore",...}. It refuses a
     store that exists; with --replace-empty it first deletes one that holds no message and no
     consumer, and still refuses one that holds either (the delete needs the hold's operator).
-    A restore JetStream cannot place yet (code 10005) is sent again for up to 10 minutes.
+    A restore JetStream cannot place yet (code 10005) is sent again within the hold's restart
+    limit, 10 minutes.
   new-epoch stamps a new stream id on ENVOY_NOTIFICATIONS, keeping every other setting, after a
     recovery from a lost quorum, printing one JSON line {"event":"envoy_store_new_epoch",...}.
-  --servers is the hub's NATS URLs, comma-separated.
-  --token-file holds the service's token for the auth service (the CONNECT user service).
-    --seed-file instead holds a static user's nkey seed. Exactly one credential file is required.
-  --as is the identity restore and new-epoch connect as: topology (inbox prefix
-    _INBOX_envoy._topology) or operator (_INBOX_envoy._operator), the hold's operator, whose
-    connection is named as envoy-infra hold names its own (envoy-infra hold <build> selection-ttl).
+  --as is the identity restore and new-epoch run as:
+    topology, the synthetic topology user of the recovery rehearsal, whose hub runs no auth
+      service and no writer hold (inbox prefix _INBOX_envoy._topology), on --servers;
+    operator, the writer hold's operator, inside a store-recovery hold: with no --hold the command
+      prepares and sets one, as envoy-infra hold set does, and with --hold it runs in that hold,
+      setting it first when its hold set is not done. Its intent, then its done or its stop, go
+      to the hold's journal, and the hold stays set: envoy-infra hold release --hold <id> ends it.
+      It reaches the hub as envoy-infra hold does, with the hold's flags, and connects as the
+      operator (inbox prefix _INBOX_envoy._operator, named envoy-infra hold <build> selection-ttl).
+      The archive's store must be one the table marks for backup and the hold protects.
+  --servers is the hub's NATS URLs, comma-separated (backup, and --as topology).
+  --token-file holds the service's token for the auth service (the CONNECT user service): with
+    --as operator the operator's ServiceAccount token, which the hold's broker routes take too.
+    --seed-file instead holds a static user's nkey seed (backup, and --as topology). Exactly one
+    credential file is required.
+  --hold is the hold to run in, and --reason why, as the hold records it (--as operator).
+  The hold's flags, as envoy-infra hold takes them (--as operator): --broker-url, --token-file,
+  --verify-keys, --signing-key-secret, --nats URL (repeatable), --probe-token-file (with no
+  --hold), --kube-namespace, --statefulset and --configmap.
   --dest is a destination bucket's name, repeatable; backup requires at least one.
   --prefix begins every object name backup writes, envoy-store when unset.
   The archive's read and write use Google Application Default Credentials.
   --help prints this help.
-  Exit codes: 0 done; 1 a refusal or a failed request, upload or restore; 2 usage.
+  Exit codes: 0 done; 1 a refusal or a failed request, upload or restore; 2 usage, or with --as
+  operator an UNKNOWN reading, which is never a pass.
 `
 
 // defaultPrefix begins every object name a backup with no --prefix writes.
 const defaultPrefix = "envoy-store"
 
-// identity is what restore and new-epoch connect as, by --as: the inbox prefix its grant
-// subscribes alone, and whether it is the hold's operator.
-type identity struct {
-	inbox    string
-	operator bool
-}
+// The identities restore and new-epoch run as, by --as: the synthetic topology user of the
+// recovery rehearsal (natsgrant.Topology, inbox prefix natsgrant.TopologyInbox), connected on
+// --servers under the command's own client name, its grant writing no key of the session
+// consumers' selection bucket; and the writer hold's operator, inside a store-recovery hold
+// (runHeldRestore, runHeldNewEpoch), whose connection is the hold's own (writerhold.Deps.Operator,
+// ConnectOperator in a real run) and presents the operator's one client name
+// (operatorname.Name).
+const (
+	asTopology = "topology"
+	asOperator = "operator"
+)
 
-// identities are the identities restore and new-epoch connect as, by --as.
-var identities = map[string]identity{
-	"topology": {inbox: natsgrant.TopologyInbox},
-	"operator": {inbox: natsgrant.OperatorInbox, operator: true},
-}
+// operatorRefuses are the flags --as operator does not take: the operator reaches the hub with the
+// hold's --nats and its token, never a static user's seed.
+var operatorRefuses = []string{"servers", "seed-file"}
 
-// name is the client name a command whose own name is own presents as id. The operator presents
-// the operator's one client name (operatorname.Name), `envoy-infra hold legion@<commit>
-// selection-ttl`, as every connection of `envoy-infra hold` does: its held grant writes the session
-// consumers' selection bucket ($KV.envoy_session_consumers.>), so once the broker's
-// BROKER_NATS_REQUIRE_SELECTION_TTL is on the auth service refuses it unless its name holds the
-// build and selection-ttl. The topology identity keeps own: its grant (natsgrant.Topology)
-// publishes only JetStream API and snapshot-restore subjects, no key of that bucket, so the rule
-// never applies to it.
-func (id identity) name(own string) string {
-	if id.operator {
-		return operatorname.Name()
-	}
-	return own
-}
-
-// Command runs `envoy-infra store` with args, the words after "store", and returns its exit code.
-func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+// Command runs `envoy-infra store` with args, the words after "store", on deps, and returns its
+// exit code. A real run's deps are RealDeps(writerhold.RealDeps()).
+func Command(ctx context.Context, args []string, stdout, stderr io.Writer, deps Deps) int {
 	word := ""
 	if len(args) > 0 {
 		word = args[0]
@@ -105,35 +111,60 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet(program, flag.ContinueOnError)
 	flags.Usage = func() { fmt.Fprint(flags.Output(), usageText) }
 	servers := flags.String("servers", "", "the hub's NATS URLs, comma-separated")
-	tokenFile := flags.String("token-file", "", "the service's token file")
 	seedFile := flags.String("seed-file", "", "a static user's nkey seed file")
 	var dests flagerr.StringList
 	var prefix, as, bucket, object, generation string
 	var replaceEmpty bool
+	var h held
+	tokenFile := &h.hub.TokenFile
 	switch word {
 	case "backup":
+		flags.StringVar(tokenFile, "token-file", "", "the service's token file")
 		flags.Var(&dests, "dest", "a destination bucket, repeatable")
 		flags.StringVar(&prefix, "prefix", defaultPrefix, "the object names' first part")
-	case "restore":
+	case "restore", "new-epoch":
+		// The hold's flags, --token-file among them: with --as topology it is the topology
+		// service's token, and the hold's other flags are refused (holdOnly).
+		h.hub.Register(flags)
+		flags.StringVar(&h.holdID, "hold", "", "the hold to run in (--as operator)")
+		flags.StringVar(&h.reason, "reason", "", "why, as the hold records it (--as operator)")
 		flags.StringVar(&as, "as", "", "topology or operator")
-		flags.StringVar(&bucket, "bucket", "", "the archive's bucket")
-		flags.StringVar(&object, "object", "", "the archive's object")
-		flags.StringVar(&generation, "generation", "", "the archive's generation")
-		flags.BoolVar(&replaceEmpty, "replace-empty", false, "replace a store that holds no message and no consumer")
-	case "new-epoch":
-		flags.StringVar(&as, "as", "", "topology or operator")
+		if word == "restore" {
+			flags.StringVar(&bucket, "bucket", "", "the archive's bucket")
+			flags.StringVar(&object, "object", "", "the archive's object")
+			flags.StringVar(&generation, "generation", "", "the archive's generation")
+			flags.BoolVar(&replaceEmpty, "replace-empty", false, "replace a store that holds no message and no consumer")
+		}
 	}
 	if code := flagerr.Parse(flags, args[1:], word, usageText, stderr); code >= 0 {
 		return code
+	}
+	var given []string
+	flags.Visit(func(set *flag.Flag) { given = append(given, set.Name) })
+	if problem := checkFlags(word, dests, prefix, as, bucket, object, generation); problem != "" {
+		return usage(stderr, program, problem)
+	}
+	if as == asOperator {
+		if problem := h.problems(given); problem != "" {
+			return usage(stderr, program, problem)
+		}
+		if h.hub.RefusedNATSURL(stderr, program) {
+			return 1
+		}
+		if word == "restore" {
+			opts := RestoreOptions{Archive: ArchiveRef{Bucket: bucket, Object: object, Generation: generation}, ReplaceEmpty: replaceEmpty}
+			return writerhold.ExitCode(stderr, program, runHeldRestore(ctx, h, opts, deps, stdout))
+		}
+		return writerhold.ExitCode(stderr, program, runHeldNewEpoch(ctx, h, deps, stdout))
+	}
+	if only := holdOnly(given); only != "" {
+		return usage(stderr, program, "--"+only+" is the hold's operator's: it is taken with --as operator alone")
 	}
 	if (*tokenFile == "") == (*seedFile == "") {
 		return usage(stderr, program, "exactly one of --token-file and --seed-file is required, not both or neither")
 	}
 	if *servers == "" {
 		return usage(stderr, program, "--servers is required")
-	}
-	if problem := checkFlags(word, dests, prefix, as, bucket, object, generation); problem != "" {
-		return usage(stderr, program, problem)
 	}
 
 	// A publish the grant refuses gets an asynchronous permissions error, not a JetStream reply.
@@ -148,12 +179,13 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var err error
 	switch word {
 	case "backup":
-		err = runBackup(work, *servers, *tokenFile, *seedFile, handler, BackupOptions{Destinations: dests, Prefix: prefix, Started: time.Now(), RunID: nuid.Next()}, stdout)
+		err = runBackup(work, *servers, *tokenFile, *seedFile, handler, deps,
+			BackupOptions{Destinations: dests, Prefix: prefix, Started: time.Now(), RunID: nuid.Next()}, stdout)
 	case "restore":
-		err = runRestore(work, *servers, *tokenFile, *seedFile, identities[as], handler,
+		err = runRestore(work, *servers, *tokenFile, *seedFile, handler, deps,
 			RestoreOptions{Archive: ArchiveRef{Bucket: bucket, Object: object, Generation: generation}, ReplaceEmpty: replaceEmpty}, stdout)
 	case "new-epoch":
-		err = runNewEpoch(work, *servers, *tokenFile, *seedFile, identities[as], handler, stdout)
+		err = runNewEpoch(work, *servers, *tokenFile, *seedFile, handler, stdout)
 	}
 	if err != nil {
 		printErrors(stderr, program, requestError(work, err))
@@ -165,7 +197,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 // checkFlags is the problem with word's flags, "" when there is none: backup's destinations are
 // bucket names, at least one, each once, and its prefix neither begins nor ends with a slash;
 // restore names its archive whole, its generation a decimal number; restore and new-epoch name the
-// identity they connect as.
+// identity they run as.
 func checkFlags(word string, dests []string, prefix, as, bucket, object, generation string) string {
 	switch word {
 	case "backup":
@@ -184,7 +216,7 @@ func checkFlags(word string, dests []string, prefix, as, bucket, object, generat
 			return "--prefix must neither begin nor end with a slash"
 		}
 	case "restore", "new-epoch":
-		if _, known := identities[as]; !known {
+		if as != asTopology && as != asOperator {
 			return "--as must be topology or operator"
 		}
 		if word == "new-epoch" {
@@ -202,16 +234,43 @@ func checkFlags(word string, dests []string, prefix, as, bucket, object, generat
 	return ""
 }
 
+// problems are what the flags given lack or misuse for a run --as operator, "" for none: the
+// hold's flags (writerhold.HubFlags.Problems, --probe-token-file with no --hold), --reason, and no
+// flag of operatorRefuses.
+func (h held) problems(given []string) string {
+	problems := h.hub.Problems(h.holdID)
+	if h.reason == "" {
+		problems = append(problems, "--reason is required")
+	}
+	for _, name := range operatorRefuses {
+		if slices.Contains(given, name) {
+			problems = append(problems, "--"+name+" is not taken with --as operator: the operator reaches the hub with the hold's --nats and --token-file")
+		}
+	}
+	return strings.Join(problems, "; ")
+}
+
+// holdOnly is the first of given that only a run --as operator takes, "" for none: the hold's
+// flags but --token-file, --hold and --reason.
+func holdOnly(given []string) string {
+	for _, name := range append(writerhold.HubFlagNames(), "hold", "reason") {
+		if name != "token-file" && slices.Contains(given, name) {
+			return name
+		}
+	}
+	return ""
+}
+
 // bucketName reports whether name can be a Cloud Storage bucket's name as the flags take one: not
 // empty, and holding no slash, colon or white space, so a gs:// URL or an object path is refused.
 func bucketName(name string) bool {
 	return name != "" && !strings.ContainsAny(name, "/: \t\r\n")
 }
 
-// runBackup is backup: the archive writes on Application Default Credentials, NATS as the backup
+// runBackup is backup: the archive writes through deps' Cloud Storage, NATS as the backup
 // service.
-func runBackup(ctx context.Context, servers, tokenFile, seedFile string, handler nats.Option, opts BackupOptions, stdout io.Writer) error {
-	storage, err := NewStorage(ctx, WriteScope)
+func runBackup(ctx context.Context, servers, tokenFile, seedFile string, handler nats.Option, deps Deps, opts BackupOptions, stdout io.Writer) error {
+	storage, err := deps.Storage(ctx, WriteScope)
 	if err != nil {
 		return err
 	}
@@ -224,14 +283,14 @@ func runBackup(ctx context.Context, servers, tokenFile, seedFile string, handler
 	return err
 }
 
-// runRestore is restore: the archive read on Application Default Credentials, NATS as the
-// identity as.
-func runRestore(ctx context.Context, servers, tokenFile, seedFile string, as identity, handler nats.Option, opts RestoreOptions, stdout io.Writer) error {
-	storage, err := NewStorage(ctx, ReadScope)
+// runRestore is restore --as topology: the archive read through deps' Cloud Storage, NATS as the
+// topology service.
+func runRestore(ctx context.Context, servers, tokenFile, seedFile string, handler nats.Option, deps Deps, opts RestoreOptions, stdout io.Writer) error {
+	storage, err := deps.Storage(ctx, ReadScope)
 	if err != nil {
 		return err
 	}
-	conn, err := connect(servers, tokenFile, seedFile, as.name("envoy-infra-store-restore"), as.inbox, handler)
+	conn, err := connect(servers, tokenFile, seedFile, "envoy-infra-store-restore", natsgrant.TopologyInbox, handler)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
@@ -240,9 +299,9 @@ func runRestore(ctx context.Context, servers, tokenFile, seedFile string, as ide
 	return err
 }
 
-// runNewEpoch is new-epoch on the notification stream, NATS as the identity as.
-func runNewEpoch(ctx context.Context, servers, tokenFile, seedFile string, as identity, handler nats.Option, stdout io.Writer) error {
-	conn, err := connect(servers, tokenFile, seedFile, as.name("envoy-infra-store-new-epoch"), as.inbox, handler)
+// runNewEpoch is new-epoch --as topology on the notification stream.
+func runNewEpoch(ctx context.Context, servers, tokenFile, seedFile string, handler nats.Option, stdout io.Writer) error {
+	conn, err := connect(servers, tokenFile, seedFile, "envoy-infra-store-new-epoch", natsgrant.TopologyInbox, handler)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}

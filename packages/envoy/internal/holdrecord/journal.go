@@ -23,6 +23,14 @@ const (
 	WorkflowStreamsUpdate     Workflow = "streams-update"
 	WorkflowHubRestore        Workflow = "hub-restore"
 	WorkflowStreamsCensus     Workflow = "streams-census"
+	// WorkflowStoreRecovery is the recovery of the hub's stores after a loss (StoreRecovery):
+	// `envoy-infra store restore` of each lost store from its archive, and `envoy-infra store
+	// new-epoch` after a lost quorum, each as the hold's operator, every protected stream possibly
+	// absent.
+	WorkflowStoreRecovery Workflow = "store-recovery"
+	// WorkflowSelectionTTL is the selection bucket's TTL rewrite (SelectionTTL): its one command,
+	// CommandSelectionTTLRewrite, then hold release, or hold abort after a stop.
+	WorkflowSelectionTTL Workflow = "selection-ttl"
 )
 
 // Operation is one journal entry. State is StateIntent, StateDone or StateStop. An `intent` entry
@@ -126,6 +134,14 @@ const CommandSet = "hold set"
 // and by numeric id (Proven) and opens an epoch (Epoch); it is Repeatable and Stoppable, and after
 // completion it is admitted only when a disk moved from the expected one (Request.DisksMoved).
 const CommandProve = "hold prove"
+
+// CommandSelectionTTLRewrite is `hold selection-ttl-rewrite`, the selection-ttl workflow's one
+// command (SelectionTTL): it writes each session's and listener durable's record of
+// envoy_session_consumers that carries no Nats-TTL again, as it is, with the record TTL, each at
+// the revision it read. It is final, Stoppable as every command is, and not Repeatable: a rerun
+// after a stop or a crash is its own pending intent's or its stop's, and once done the record is
+// complete and release follows.
+const CommandSelectionTTLRewrite = "hold selection-ttl-rewrite"
 
 // CommandAbort is `hold abort`, every workflow's way out of a held hold. It is final and Stoppable
 // in every workflow, it needs no `hold set` `done` entry, and like every command it is refused

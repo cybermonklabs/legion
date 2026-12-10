@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# The held `envoy-infra store restore --as operator` on writerhold/holdtest's stack, whose broker
+# routes need Postgres: CI's writer-hold unit runs //packages/envoy/infra/writerhold/... with
+# BROKER_TEST_DATABASE_URL set.
+go_test(
+    name = "heldstore_test",
+    timeout = "eternal",  # keep
+    srcs = ["heldstore_test.go"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/infra/store",
+        "//packages/envoy/infra/writerhold",
+        "//packages/envoy/infra/writerhold/holdtest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/holdrecord",
+        "//packages/envoy/internal/holdrecord/holdrecordtest",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nuid//:nuid",
+    ],
+)

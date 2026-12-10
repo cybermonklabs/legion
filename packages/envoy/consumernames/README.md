@@ -92,6 +92,21 @@ revision:
   `Record.DropRetired(name, deleted, now)`, the rule `Cleanup` drops by: it takes the name out of
   `retired` and `abandoned` together, so the record stays one the stores read, and keeps an
   abandoned name read absent before its `until` and the default settle age after it.
+- **Records written before the TTL.** A record an older build wrote carries no `Nats-TTL` and
+  never leaves. `KVStore.AuditTTL` reads every key of the bucket with the stream's info and
+  `STREAM.MSG.GET` alone (each message on the bucket's keys up to that info's last sequence with
+  `next_by_subj`, one per key since the bucket keeps one), so the operator's released grant makes
+  it and the topology's, which holds no stored-message get, cannot. It classes each key by its name
+  (`KindOf`: the sentinel, the hold's barrier `hold.barrier` (`HoldBarrierKey`), a session's record
+  with no `.`, a listener durable's under `durable.`, and any other dotted key), and names each
+  session's or durable's record whose last message the stream keeps for good (`StoredKey.Untimed`:
+  no `Nats-TTL`, or one the server reads as no expiry), each read once more by its last message, by
+  key and revision and never by value; a bucket that does not exist is `Absent`.
+  `KVStore.RewriteWithTTL(key, revision)` writes such a record's last message again as it is, its
+  value and any marker's `KV-Operation`, with `RecordTTL`, conditional on that revision
+  (`ErrConflict` for a newer write, `ErrNoRecord` for a key gone), and refuses the sentinel, the
+  barrier and any other key (`ErrInvalidKey`). `envoy-infra hold selection-ttl-audit` and
+  `selection-ttl-rewrite` run them (`packages/envoy/infra/writerhold/README.md`).
 - **Where records live, and their keys.** A store reads and writes only its own family's
   sentinel and records:
   - The session family keeps its records in the KV bucket `envoy_session_consumers`

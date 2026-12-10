@@ -118,7 +118,7 @@ var (
 		r := currentModel
 		r.Name, r.WayOut, r.EveryCommandStoppable, r.EndIsFinal, r.BackupCommand, r.HubAbortAfterStop = "v62", false, false, false, false, false
 		r.AbortAfterOwnStop, r.DiskGoneRestore, r.RestoreBack, r.ReleasedPrepareAbort, r.PrepareRowLoss = false, false, false, false, false
-		r.ReleasedNoJournalAbort, r.StreamsLower = false, false
+		r.ReleasedNoJournalAbort, r.StreamsLower, r.StoreRecovery, r.SelectionTTL = false, false, false, false
 		return r
 	}()
 )
@@ -666,21 +666,22 @@ var (
 // 1,345,952 kB, and the package 27.2 s.
 // Each large walk is 0.67 to 1.46 million states, the counts below.
 var pinnedBound2 = map[string]modelCount{
-	"v63":                        {1450140, 0, nil},
-	"v63-WayOut":                 {1430444, 14517, map[string]int{classWayOut: 14517}},
-	"v63-EveryCommandStoppable":  {1404646, 7058, map[string]int{classWayOut: 7058}},
-	"v63-HubAbortAfterStop":      {666292, 151408, map[string]int{classWayOut: 151408}},
-	"v63-DiskGoneRestore":        {1256666, 67238, map[string]int{classWayOut: 67238}},
-	"v63-RestoreBack":            {853976, 41760, map[string]int{classWayOut: 41760}},
-	"v63-ReleasedPrepareAbort":   {1448875, 1056, map[string]int{classOrphan: 1056}},
-	"v63-ReleasedNoJournalAbort": {1449810, 495, map[string]int{classOrphan: 495}},
-	"v63-OwnRunOnly":             {1459879, 144, map[string]int{classEveryRun: 144}},
+	"v63":                        {1451348, 0, nil},
+	"v63-WayOut":                 {1431383, 14631, map[string]int{classWayOut: 14631}},
+	"v63-EveryCommandStoppable":  {1405854, 7058, map[string]int{classWayOut: 7058}},
+	"v63-HubAbortAfterStop":      {667500, 151408, map[string]int{classWayOut: 151408}},
+	"v63-DiskGoneRestore":        {1257874, 67238, map[string]int{classWayOut: 67238}},
+	"v63-RestoreBack":            {855184, 41760, map[string]int{classWayOut: 41760}},
+	"v63-ReleasedPrepareAbort":   {1449968, 1152, map[string]int{classOrphan: 1152}},
+	"v63-ReleasedNoJournalAbort": {1450988, 540, map[string]int{classOrphan: 540}},
+	"v63-OwnRunOnly":             {1461183, 156, map[string]int{classEveryRun: 156}},
 }
 
 // The current rules' runs by workflow, pinned from this model at bound 2. Bound 3 is not pinned:
 // see TestTheHoldJournalModel's bound-3 comment.
 var pinnedCurrentBound2 = map[string]int{"cutover": 55800, "rollback": 7197, "selection-recovery": 9701, "buckets-create": 1208,
-	"buckets-recreate": 3016, "buckets-restore": 4403, "streams-update": 1208, "streams-census": 1588, "hub-restore": 1366019}
+	"buckets-recreate": 3016, "buckets-restore": 4403, "streams-update": 1208, "streams-census": 1588, "hub-restore": 1366019,
+	"selection-ttl": 1208}
 
 // failWalks holds the large walks, those with a command that fails for good (0.67 to 1.46 million
 // states each at bound 2, pinnedBound2), to four at once, so the test's peak memory stays inside a
@@ -771,7 +772,8 @@ func TestTheHoldJournalModel(t *testing.T) {
 	})
 	if currentModel.Name != "v63" || currentModel.rules != currentRules || v62.WayOut || v62.EveryCommandStoppable || v62.EndIsFinal ||
 		v62.BackupCommand || v62.HubAbortAfterStop || v62.AbortAfterOwnStop || v62.DiskGoneRestore || v62.RestoreBack ||
-		v62.ReleasedPrepareAbort || v62.PrepareRowLoss || v62.ReleasedNoJournalAbort || v62.StreamsLower {
+		v62.ReleasedPrepareAbort || v62.PrepareRowLoss || v62.ReleasedNoJournalAbort || v62.StreamsLower || v62.StoreRecovery ||
+		v62.SelectionTTL {
 		t.Fatalf("the current rules are %q, the model's runs another table than the package's, or v62 carries a rule added since; the counts below are v62's and v63's", currentModel.Name)
 	}
 	for _, p := range modelProfiles() {

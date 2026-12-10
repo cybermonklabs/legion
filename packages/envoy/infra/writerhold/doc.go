@@ -4,6 +4,12 @@
 // work a client left inside a server can land after the hold's listings, and a held command
 // (envoy-infra streams, envoy-infra buckets) changes the hub's streams with no other writer.
 //
+// Two words of `envoy-infra hold` run as its operator for the session consumers' selection bucket,
+// KV_envoy_session_consumers: `hold selection-ttl-audit` reads every key's last message outside
+// any hold, under the operator's released grant, and names each session's or listener durable's
+// record that carries no Nats-TTL; `hold selection-ttl-rewrite`, given the passing final cutoff
+// read, writes each such record again with the record TTL inside a selection-ttl hold.
+//
 // The census's readers and the daemon stores' stream-id writer are envoy-infra consumer-names',
 // which this build does not carry: cmd/envoy-infra sets no Deps.Readers on the RealDeps it passes,
 // so `streams census`, and a hub-restore abort with daemon stores to reconcile, end UNKNOWN until a

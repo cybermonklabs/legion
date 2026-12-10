@@ -3528,3 +3528,79 @@ describe("an envelope that carries the role field", () => {
     );
   });
 });
+
+/**
+ * After `envoy-infra store restore` or `store new-epoch` the notification stream carries a new
+ * stream id (`Envoy-Stream-Id`), and its new writes can take sequences the session already wrote
+ * under the old one. The relay's consumer delivery (consumer-delivery.ts `receive`) compares each
+ * frame's stream id with its resume point's: a frame of another stream is reported as a gap
+ * (`stream_recreated`) once, is handed to the session though its sequence was written under the
+ * old id, and moves the resume point to the new stream. The control is a second frame of the old
+ * stream, which reports nothing. It fails when a frame's stream id is not compared, or when the
+ * frame is taken for one already written by its sequence alone.
+ */
+describe("a relay frame after a restore or a new epoch", () => {
+  const SESSION = "ses_after_restore";
+  const AGENT = `notifications.agent.${SESSION}`;
+
+  test("a relay frame with another stream id is reported as a gap", () => {
+    const gaps: string[] = [];
+    const handed: string[] = [];
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: (frame) => {
+          handed.push(`${frame.streamID}:${frame.streamSeq}`);
+          frame.done();
+        },
+        gap: (notice) => {
+          gaps.push(notice.kind);
+        },
+        log: () => undefined,
+        onTaskValue: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: () => true,
+      every: () => () => undefined,
+    });
+    const frame = (streamID: string, seq: number, eventID: string) => {
+      const envelope = {
+        ...(envelopeWithoutRole as Omit<Envelope, "role">),
+        topic: AGENT,
+        event_id: eventID,
+        dedupe_key: `agent.${SESSION}.${eventID}`,
+      };
+      const headers: Record<string, string> = {
+        [RelayHeader.subject]: AGENT,
+        [RelayHeader.streamSeq]: String(seq),
+        [RelayHeader.streamID]: streamID,
+        [RelayHeader.delivered]: "1",
+        [RelayHeader.storedAt]: "2026-12-10T09:00:01Z",
+      };
+      return {
+        data: new TextEncoder().encode(JSON.stringify(envelope)),
+        headers: { get: (name: string) => headers[name] ?? "" },
+        reply: `_INBOX.${streamID}.${seq}`,
+      };
+    };
+
+    delivery.receive(frame("stream-before", 7, "evt-before-7"));
+    delivery.receive(frame("stream-before", 8, "evt-before-8"));
+    expect(gaps).toEqual([]);
+    expect(delivery.resumePoint()).toEqual({ stream_id: "stream-before", seq: 8 });
+
+    delivery.receive(frame("stream-after", 8, "evt-after-8"));
+    delivery.receive(frame("stream-after", 9, "evt-after-9"));
+
+    expect(gaps).toEqual(["stream_recreated"]);
+    expect(handed).toEqual([
+      "stream-before:7",
+      "stream-before:8",
+      "stream-after:8",
+      "stream-after:9",
+    ]);
+    expect(delivery.resumePoint()).toEqual({ stream_id: "stream-after", seq: 9 });
+    delivery.close();
+  });
+});
