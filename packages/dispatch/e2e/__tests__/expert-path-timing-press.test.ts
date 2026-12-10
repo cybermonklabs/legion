@@ -29,6 +29,7 @@ import {
   uuid,
   window,
 } from "./expert-path-timing-fixtures";
+import { encodedLiveRead } from "./expert-path-timing-press-cases";
 
 test("named presses rank browser, server and Event Timing parts separately for both issues and cohorts", () => {
   const { rows } = makeReport(allSteps());
@@ -474,11 +475,7 @@ test("press projection keeps only approved IDs, route roles and timing fields", 
   expect(
     projectRequest({
       ...raw,
-      jsonPayload: {
-        ...jsonPayload,
-        route: ROUTES.live,
-        path: "/api/v1/agents/host%3Asession/messages",
-      },
+      jsonPayload: { ...jsonPayload, ...encodedLiveRead },
     })
   ).toMatchObject({ route: ROUTES.live, requestId: jsonPayload.request_id, session: undefined });
   expect(projectRequest(required(answer).request)).toMatchObject({ askId: uuid(2101) });

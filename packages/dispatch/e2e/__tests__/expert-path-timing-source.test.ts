@@ -40,6 +40,7 @@ import {
   window,
   withoutDeliverySplits,
 } from "./expert-path-timing-fixtures";
+import { v1Send } from "./expert-path-timing-source-cases";
 
 const dirs = temporaryDirectories("expert-path-timing");
 
@@ -313,7 +314,7 @@ test("listener Cloud Logging reads exact envelope batches and refuses a capped r
       n,
       n % 2 === 0
         ? {
-            send: { route: ROUTES.live, path: `/api/v1/agents/session-${n}/messages` },
+            send: v1Send(n),
             accept: {
               route: ROUTES.acceptV2,
               method: "PUT",

@@ -15,6 +15,7 @@ import {
   type Step,
 } from "../../scripts/expert-path/expert-path-schema";
 import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
+import { inboxReadRow } from "./expert-path-timing-bound-cases";
 import {
   allSteps,
   build,
@@ -121,7 +122,7 @@ test("a first screen over the bound is an event of its step and holds the maximu
     );
   }
   for (const [title, part] of [
-    ["Inbox first screen", "Server GET /api/v1/inbox"],
+    inboxReadRow,
     ["Inbox open row", `Server GET ${ROUTES.ask}`],
     ["Inbox open row", "Event Timing duration"],
     ["Reply display", "Whole step"],
