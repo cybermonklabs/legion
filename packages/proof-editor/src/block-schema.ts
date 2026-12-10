@@ -592,21 +592,20 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
         const taskLine = opensWithCheckbox ? taskContinuationLine(source, start.offset) : undefined;
         let lineOffset = source.at(start.offset);
         const paragraphEnd = source.at(end.offset);
-        const lines = text.slice(lineOffset, paragraphEnd).split("\n");
-        const laterLine =
-          lines.length > 1 || taskLine !== undefined
-            ? laterLineJudge(source, ancestors, paragraphEnd, (line) =>
-                unsupportedDirectiveReason(line, directives)
-              )
-            : undefined;
-        for (const [index, line] of lines.entries()) {
+        let laterLine: ((line: number) => string | undefined) | undefined;
+        for (const [index, line] of text.slice(lineOffset, paragraphEnd).split("\n").entries()) {
           const offset = lineOffset;
           lineOffset += line.length + 1;
           if (index === 0 && opensWithCheckbox && taskLine === undefined) continue;
-          const later = index > 0 || offset === taskLine;
-          const reason =
-            (later ? laterLine?.(offset) : undefined) ??
-            unsupportedDirectiveReason(line.trimStart(), directives);
+          let reason: string | undefined;
+          if (index > 0 || offset === taskLine) {
+            laterLine ??= laterLineJudge(source, ancestors, paragraphEnd, (read) =>
+              unsupportedDirectiveReason(read, directives)
+            );
+            reason = laterLine(offset);
+          } else {
+            reason = unsupportedDirectiveReason(line.trimStart(), directives);
+          }
           if (reason !== undefined) throw new Error(`line ${lineNumber(text, offset)}: ${reason}`);
         }
       }

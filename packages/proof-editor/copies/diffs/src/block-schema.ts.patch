@@ -595,7 +595,7 @@
      return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
    }
    if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
-@@ -259,29 +581,53 @@ function unsupportedDirectiveReason(line: string): string | undefined {
+@@ -259,29 +581,52 @@ function unsupportedDirectiveReason(line: string): string | undefined {
  }
  
  export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
@@ -617,21 +617,20 @@
 +        const taskLine = opensWithCheckbox ? taskContinuationLine(source, start.offset) : undefined;
 +        let lineOffset = source.at(start.offset);
 +        const paragraphEnd = source.at(end.offset);
-+        const lines = text.slice(lineOffset, paragraphEnd).split("\n");
-+        const laterLine =
-+          lines.length > 1 || taskLine !== undefined
-+            ? laterLineJudge(source, ancestors, paragraphEnd, (line) =>
-+                unsupportedDirectiveReason(line, directives)
-+              )
-+            : undefined;
-+        for (const [index, line] of lines.entries()) {
++        let laterLine: ((line: number) => string | undefined) | undefined;
++        for (const [index, line] of text.slice(lineOffset, paragraphEnd).split("\n").entries()) {
 +          const offset = lineOffset;
 +          lineOffset += line.length + 1;
 +          if (index === 0 && opensWithCheckbox && taskLine === undefined) continue;
-+          const later = index > 0 || offset === taskLine;
-+          const reason =
-+            (later ? laterLine?.(offset) : undefined) ??
-+            unsupportedDirectiveReason(line.trimStart(), directives);
++          let reason: string | undefined;
++          if (index > 0 || offset === taskLine) {
++            laterLine ??= laterLineJudge(source, ancestors, paragraphEnd, (read) =>
++              unsupportedDirectiveReason(read, directives)
++            );
++            reason = laterLine(offset);
++          } else {
++            reason = unsupportedDirectiveReason(line.trimStart(), directives);
++          }
 +          if (reason !== undefined) throw new Error(`line ${lineNumber(text, offset)}: ${reason}`);
          }
        }

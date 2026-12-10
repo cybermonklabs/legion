@@ -253,9 +253,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` keeps an `ancestors` stack of the nodes around each paragraph.
     It builds the document's LF view once per call with `lineFeedText` from `./line-feeds`, Legion's own module, and converts each tree offset it reads into that view with the view's `at`.
     For a task item's first paragraph it calls `taskContinuationLine` from `./task-continuation-line`, Legion's own module, with the view and the paragraph's tree offset, and gets the offset in the view where the line under the checkbox starts, or nothing where the paragraph's first line is the checkbox's, which the document service reads from the checkbox and the loop skips.
-    The paragraph loop splits the view's text of the paragraph at LF and tracks each line's offset in the view, and judges each line with `unsupportedDirectiveReason`, past the whitespace it opens with.
-    A later line, which is each line after the first and the line under the checkbox, is also judged by `laterLineJudge` from `./paragraph-later-lines`, Legion's own module, built once for a paragraph that has one, from the view, the ancestors, the paragraph's end in the view and `unsupportedDirectiveReason`, and asked first.
-    The loop throws at the first line, in document order, that either judgment refuses, with the line that `lineNumber` from `./line-feeds` gives for that line's offset in the view.
+    The paragraph loop splits the view's text of the paragraph at LF and tracks each line's offset in the view.
+    It judges a paragraph's first line with `unsupportedDirectiveReason`, past the whitespace it opens with.
+    It judges a later line, which is each line after the first and the line under the checkbox, by the function that `laterLineJudge` from `./paragraph-later-lines`, Legion's own module, returns, which it builds the first time a later line comes, from the view, the ancestors, the paragraph's end in the view and `unsupportedDirectiveReason`.
+    The loop throws at the first line, in document order, that its judgment refuses, with the line that `lineNumber` from `./line-feeds` gives for that line's offset in the view.
     It calls `lineNumber` only when throwing, so the reported line does not depend on the task extension's line number and costs one document-prefix scan at most.
     `MarkdownNode` carries the list item's `checked` to identify its first paragraph.
 

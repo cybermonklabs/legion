@@ -1,9 +1,9 @@
 /**
  * Go's readings of a paragraph's later lines: each line after its first, and in a task item's
  * first paragraph the line under a checkbox that ends its line (./task-continuation-line), since
- * Go reads that paragraph's first line from the checkbox. The strict reader reads every line of a
- * paragraph as the browser's parser does (`trimStart`); the document service reads a later line
- * two more ways, and refuses it where either refuses it.
+ * Go reads that paragraph's first line from the checkbox. The document service reads a later line
+ * three ways, in the order below, and refuses it at the first reading that refuses it; the strict
+ * reader judges a later line by these three readings alone.
  *
  * Its block parser (pmdoc `unsupportedDirectiveParser`) is offered the line past the prefixes of
  * the containers that match it, in order: a quote's marker and optional spacing, a list item's
@@ -16,6 +16,13 @@
  * continues the paragraph, at any indentation: the line's text past its containers' prefixes and
  * its indentation, up to the line's end in the paragraph, so that only the paragraph's last line
  * is read without its trailing whitespace, as goldmark trims it.
+ *
+ * Its browser reading (pmdoc `browserLineReason`, which `paragraphDirectiveReason` asks) reads the
+ * line as the browser's parser does: from its start, its containers' prefixes included, past the
+ * whitespace it opens with (`trimStart`), so a quote's marker opening the line keeps it text. It
+ * reads up to the line's LF, but on the paragraph's last line four or more columns past its
+ * containers' prefixes it stops before the spaces and tabs that end the line, as goldmark trims
+ * them. Under four columns it reads the whole line, as the block parser has read it.
  *
  * The judge reads the source's LF view (./line-feeds), as the server's write path reads the text,
  * so an LF alone ends a line. The tree's offsets count into the source remark parsed: the
@@ -203,15 +210,26 @@ function containersOf(source: LineFeedText, ancestors: readonly MarkdownContaine
   return containers;
 }
 
-/** The browser's parser's pattern of a typed block's opening line, which
- *  `unsupportedDirectiveReason` in ./block-schema reads as text. */
-const TYPED_OPENING = /^:::[A-Za-z0-9_-]+\{.*\}$/;
+/** A typed block's opening line, which Go's reader refuses on a paragraph's later line however far
+ *  in it stands (`paragraphTypedOpening` in packages/envoy/internal/dispatch/pmdoc/directive.go). */
+export const TYPED_OPENING = /^:::[A-Za-z0-9_-]+\{[^\u2028\u2029]*\}$/;
+
+/** Go's paragraph reading of a later line: the refusal of a typed block's opening written from
+ *  `from` to `end` in `text`, the line past its containers' prefixes and its indentation. */
+function typedOpeningReason(text: string, from: number, end: number): string | undefined {
+  // The pattern opens with three colons, so a line that does not can match it nowhere.
+  if (!text.startsWith(":::", from)) return undefined;
+  const written = text.slice(from, end);
+  if (!TYPED_OPENING.test(written)) return undefined;
+  return `${JSON.stringify(written)} continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it; put it in code to write it as text`;
+}
 
 /** Go's judge of a paragraph's later lines inside the containers `ancestors` name, built once for
  *  the paragraph, which ends at `paragraphEnd` in `source.text`. It takes a later line's start
  *  offset in `source.text` and gives the reason Go refuses that line, or undefined where Go reads
- *  it as the paragraph's text. `judge` is the refusal of a line that opens a block; the block
- *  parser's reading comes first, since a line it refuses is a block of its own in Go. */
+ *  it as the paragraph's text. `judge` is the refusal of a line's text past the whitespace it
+ *  opens with. The three readings come in Go's order: the block parser's first, since a line it
+ *  refuses is a block of its own in Go, then the paragraph's typed opening, then the browser's. */
 export function laterLineJudge(
   source: LineFeedText,
   ancestors: readonly MarkdownContainer[],
@@ -224,7 +242,8 @@ export function laterLineJudge(
     const lineFeed = lineEnd(text, line);
     const cursor = pastContainers(text, line, lineFeed, containers);
     const indent = pastIndent(text, cursor, lineFeed);
-    if (indent.column - cursor.column < 4) {
+    const indented = indent.column - cursor.column >= 4;
+    if (!indented) {
       const reason = judge(text.slice(indent.offset, lineFeed));
       if (reason !== undefined) return reason;
     }
@@ -235,8 +254,10 @@ export function laterLineJudge(
       end = paragraphEnd;
       while (end > indent.offset && (text[end - 1] === " " || text[end - 1] === "\t")) end--;
     }
-    const written = text.slice(indent.offset, end);
-    if (!TYPED_OPENING.test(written)) return undefined;
-    return `${JSON.stringify(written)} continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it; put it in code to write it as text`;
+    const typed = typedOpeningReason(text, indent.offset, end);
+    if (typed !== undefined) return typed;
+    // Four or more columns in, which the block parser leaves alone, the browser reading ends where
+    // Go's paragraph line does; under four, it reads to the LF, as the block parser read the line.
+    return judge(text.slice(line, indented ? end : lineFeed).trimStart());
   };
 }
