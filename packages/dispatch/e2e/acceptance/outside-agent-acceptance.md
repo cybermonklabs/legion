@@ -18,10 +18,11 @@ The gate must pass before the deployment names a real person from outside on any
 | `outside-agent-peer.sh` | The tailnet leg's peer of row P4 and its session outside the project of row P6. |
 | `outside-agent-sweep.sh` | The tailnet leg's half of the read sweep and its two controls. |
 | `outside-agent-pins.sh` | The tailnet leg's reads of the deployed pins and of the build Dispatch serves, for rows pins and pins-end. |
+| `outside-agent-grants.sh` | The browser gate's existing service-holder self reads and safe revoke probe; run alone, the same read is a 0/1/2 preflight. It also holds the independent sweep's full-token helpers. |
 | `outside-agent-probe.ts` | The calls that carry a broker credential (DPoP), which a shell cannot sign, the scripted peer, and the public session's keyless model. Both legs run it with `bun`. |
 | `lib.test.ts` | The tests of `dispatch_request` against a stand-in Dispatch, including the credential headers, curl's arguments, and the answers the function passes back. |
 | `outside-agent-probe.test.ts` | The tests of `call` against a stand-in Dispatch, including the DPoP credential and the status and body the function passes back. The deadline rows hold `ask` to its bound when frames never answer it, `github-event` to reopening after a close within its wait and reporting no event at its deadline, and `receive` to reporting nothing received at its deadline while unrelated frames keep arriving. |
-| `outside-agent-acceptance.test.ts` | Six credential-protection cases against stand-ins: workflow inputs on stdin in private or internal repositories, the full member's agent token and helper login revoked on the normal path, the helper login revoked on TERM, failed-preparation cleanup, invitation links absent from `workflow-args` (argv) in the owner-command run, links absent from stdout/stderr in all three browser runs (owner-command, already-listed address and the owner's browser session), and no probe id submitted when every grant names an operator or approver. Beside them, the rows of the peer's prompt wait, the legs' whole-seconds reader, a leg that its bound stops, and T5's wait for the owner's confirmation on `OUTSIDE_TTY`. |
+| `outside-agent-acceptance.test.ts` | Eight credential-protection cases against stand-ins, three of them families of rows: workflow inputs on stdin in private or internal repositories, the full member's agent token and helper login revoked on the normal path, the helper login revoked on TERM, failed-preparation cleanup, invitation links absent from `workflow-args` (argv) in the owner-command run, links absent from stdout/stderr in all three browser runs (owner-command, already-listed address and the owner's browser session), the grants probe read only from an existing holder's own metadata, which rejects every unsafe or changed holder read, and no probe id submitted when no grant is safe. Beside them, the rows of the peer's prompt wait, the legs' whole-seconds reader, a leg that its bound stops, and T5's wait for the owner's confirmation on `OUTSIDE_TTY`. |
 | `outside-agent-fixture.ts` | Helpers the acceptance test and its stand-ins share: where this directory and the tailnet leg are, the public leg's P and C rows, and the helpers that copy a leg, give it `HOME` and `TMPDIR`, and read its TSV. |
 | `outside-agent-tailnet-stand-ins.ts` | The stand-ins the tailnet leg's tests run it against: the checkout, the deployment repository and workflow behind a stand-in `gh`, the broker's tools, Dispatch, the sweep and the public leg. |
 | `outside-agent-stand-in-dispatch.ts` | The stand-in Dispatch those tests run in a process of its own, so no test worker's busy event loop holds its answers. It binds a port of the kernel's choosing and writes it to its state directory, and answers `/_ready` with a nonce the test passed it, so no other process can take its port first and no other run's stand-in passes for it. |
@@ -479,15 +480,18 @@ secret, and asks no terminal. In this gate it does these steps:
    control), and the owner's invite makes their link. Then row `unlisted`: the owner's invite for
    an address on no list, `OUTSIDE_UNLISTED_PERSON` (default
    `outside-e2e-unlisted-<random>@example.com`).
-5. Seconds before it starts the workflow, it reads the full member's list of credential grants
-   (`GET /api/v1/credential-grants?approver=me`, with `OUTSIDE_SWEEP_FULL_TOKEN_FILE`) and picks the
-   probe grant: the first grant with no approver and no operator, whose approver and operator name
-   neither the full member (their token's whoami) nor the test person. No person may end such a
-   grant at the broker, whatever Dispatch relays, so the probe ends nothing.
-   `outside-agent-grants.sh`, run alone (`bash outside-agent-grants.sh`, with
-   `OUTSIDE_SWEEP_FULL_TOKEN_FILE`, `OUTSIDE_TAILNET_DISPATCH_URL` and `OUTSIDE_PERSON`), is the
-   same read as a preflight before a live gate is asked for: it prints `grant <id>` (exit 0), `no
-   grant with no approver and no operator` (exit 1), or `UNKNOWN: <why>` (exit 2).
+5. Seconds before it starts the workflow, it runs `OUTSIDE_GRANTS_SELF_COMMAND`, a trusted read-only adapter to an existing enrolled service pod.
+   The adapter checks that `agent-secrets identity --source` starts with `key-dir:` and prints only `agent-secrets self --json`.
+   It must not enroll or renew a session, request a secret, or create, revoke or extend a grant.
+   The leg splits the command into whitespace-separated argv with globbing disabled, without eval or an implicit `bash -c`, as it does the other command adapters.
+   Bun parses the JSON and prints one result line, `none` or the enrollment and grant ids; a missing parser, failed command, empty output, malformed JSON, missing required field, or a parser that exits nonzero or prints anything else is UNKNOWN.
+   The response must have a nonempty `enrollment_id`, `kind` exactly `pod`, explicitly null top-level `operator`, and a live `grants[]` entry with a nonempty `grant_id`, explicitly null `approver`, and `expires_at` explicitly null (session lifetime) or a valid future RFC3339 timestamp.
+   Missing fields are not null.
+   The leg retains that enrollment and grant id, and sends the grant as the safe revoke probe: no person may end it at the broker, whatever Dispatch relays.
+   It reads no full member's grant list to discover or check the probe.
+   `outside-agent-grants.sh`, run alone with `OUTSIDE_GRANTS_SELF_COMMAND` and Bun, performs the same first read.
+   It prints `grant <id>` (exit 0), `no grant with no approver and no operator` for valid evidence with no eligible grant (exit 1), or `UNKNOWN: <why>` for unavailable or malformed evidence (exit 2).
+   It needs no full-member token, Dispatch URL or test-person input.
 6. It starts the workflow as step 6 above says, with `checks=browser`, `project`,
    `routed_controls=dispatch-healthz`, the link as `invite_url`, the issue's key as
    `sweep_member_issue` (the issue the person's own comment and issue message go on, the control of
@@ -501,9 +505,30 @@ secret, and asks no terminal. In this gate it does these steps:
    as T5's removal above does. A step read `completed` or `skipped` before it was read running (the
    step ends at once when the driver kept no cookie), a run that ended first, or an hour with no such
    read is T5's UNKNOWN, and no removal is made.
-8. It waits for the run's end, downloads its artifacts `outside-edge-refusals`,
+8. It waits for the run's end and downloads its artifacts `outside-edge-refusals`,
    `outside-path-reach`, `outside-edge`, `outside-edge-grants`, `restricted-sweep` and
-   `outside-edge-t5`, and reads the full member's list of credential grants again.
+   `outside-edge-t5`.
+   Where the first read retained a safe holder and probe grant, it runs that same holder self command again; after a first read that did not, it makes no second read, since no other read shows the same holder.
+   The response must still name the same enrollment and the same safe live grant; another eligible grant cannot replace it.
+   A changed list order is fine if the original grant remains safe.
+
+For example, an operator can save this read-only adapter as `holder-self.sh`, pointing its two required inputs at an already-enrolled service pod:
+
+```bash
+#!/usr/bin/env bash
+: "${SERVICE_NAMESPACE:?name the existing service namespace}"
+: "${SERVICE_POD:?name the existing enrolled service pod}"
+exec kubectl exec --namespace "$SERVICE_NAMESPACE" "$SERVICE_POD" -- sh -c '
+  source=$(agent-secrets identity --source) || exit 2
+  case $source in key-dir:*) ;; *) exit 2 ;; esac
+  exec agent-secrets self --json
+'
+```
+
+Set `OUTSIDE_GRANTS_SELF_COMMAND='bash /absolute/path/holder-self.sh'` for the gate or the standalone preflight.
+The pod keeps its existing identity and authorization; this wrapper makes no enrollment, secret or grant request.
+The harness suppresses arbitrary adapter output on failures and prints only fixed diagnostics.
+Bun, already required by the gate, is also required by the standalone preflight.
 
 It prints the rows pins, issue, unlisted, T5, refusals, reach, sign-in, projects, limits, grants,
 public, sweep, pins-end and the gate:
@@ -516,7 +541,7 @@ public, sweep, pins-end and the gate:
 | reach | The same, of `outside-path-reach`. |
 | sign-in, projects | The driver's rows of those names in `outside-edge.tsv`, read through `worst_row`. |
 | limits | Every `limit-*` row of `outside-edge.tsv` passes, and there is at least one. One FAIL reads FAIL; the driver's `limits` row of no request counted, or no limit row, reads UNKNOWN. |
-| grants | The driver's rows `grants-list` (the test person's own list holds only their own sessions' grants) and `grants-revoke` (their revoke of the probe grant is refused by Dispatch itself, 403 `RESTRICTED_MEMBER`) in `outside-edge-grants.tsv` both pass, a probe grant was given, and the full member's list holds a grant every signed-in person is listed (one the model judge approved for `anyone`, or one a pod that acts for no person got without asking) both before and after the run, so one was live while the runner read. Either driver row's FAIL reads FAIL with or without that control; no `outside-edge-grants.tsv`, no probe grant, or no such grant in both reads reads UNKNOWN. It FAILs until Dispatch holds a restricted member to their own sessions' grants. |
+| grants | The driver's `grants-list` (the person's list holds only their own sessions' grants) and `grants-revoke` (their revoke is refused by Dispatch itself, exactly 403 `RESTRICTED_MEMBER`) rows in `outside-edge-grants.tsv` both PASS, and two valid holder self reads prove the same existing service enrollment and safe live probe grant. Either driver's FAIL remains FAIL even without holder evidence. An absent or unknown driver row, missing artifact, missing command, failed/empty/malformed read, missing required field, changed enrollment, or missing/unsafe/expired original grant reads UNKNOWN. The driver's own pre-revoke safety guard is unchanged. |
 | public | The run's conclusion is `success`. A `failure` reads FAIL where a check's exit is 1, and UNKNOWN otherwise; its `got` names each check's exit. |
 
 Rows pins, issue, sweep and pins-end read as above. A removal ends the person's account, so each
@@ -549,7 +574,8 @@ The test file keeps a 32 MiB free-space threshold.
 The leg's `TMPDIR` is a `tmp` leaf under its `HOME`.
 It adds each listed character once, in this order, if the caller's `TMPDIR` contains it: space, `'`, `"`, `?`, `\`.
 
-`outside-agent-acceptance.test.ts` runs six credential-protection cases
+`outside-agent-acceptance.test.ts` runs eight credential-protection cases,
+three of them families of rows,
 against stand-ins of the broker's helper, Dispatch, the deployment repository, the
 workflow, the sweep and the public leg. The workflow gets only the inputs its file declares,
 `sweep_project` among them, on stdin, and runs only in a private or internal repository: a public
@@ -559,8 +585,9 @@ that the full member's agent token and helper login are both revoked. A TERM aft
 member's helper is approved revokes that helper's login, and a preparation that fails stops its
 stand-in Dispatch and those of the runs prepared before it.
 
-It runs the browser gate against stand-ins of the owner commands, `dispatch` and the workflow's
-run: the workflow gets the owner's one link on stdin. The owner-command run keeps the link's token
+It runs the browser gate against stand-ins of the owner commands, `dispatch`, an existing service
+holder's self adapter and the workflow's run: the workflow gets the owner's one link and the
+holder's probe grant as `grants_probe_id` on stdin. The owner-command run keeps the link's token
 out of `workflow-args` (argv). The token stays out of stdout and stderr in all three browser runs:
 owner-command, already-listed address and the owner's browser session. Each of these runs keeps its
 control: the same stand-ins under `OUTSIDE_GATE=all` read the edge listener's pin; an owner's
@@ -568,8 +595,12 @@ invite refused `403 BROWSER_SESSION_REQUIRED` starts no run; a remove that takes
 T5 at UNKNOWN; `OUTSIDE_PUBLIC_COMMAND` starts no run; the owner's acts sent another `Origin` are
 refused `403 ORIGIN_REFUSED` and start no run; and with neither a command nor the session the
 owner rows read UNKNOWN naming both.
-The mixed grants case keeps its six runs, aggregation assertions and controls beside the direct credential-selection assertions.
-When no grant has both no operator and no approver, the workflow gets no `grants_probe_id`: probing a grant that names either could revoke a person's credential.
+The grants row reads its probe grant from that holder's own metadata alone: the adapter's only broker calls are `identity --source` and `self --json`, before and after the workflow, and no run reads a full member's list of credential grants.
+Three holder-contract families carry the mixed grants case in that form.
+Either driver row's FAIL fails grants, with or without the holder; an unknown, unexpected, empty or absent driver row reads UNKNOWN, as does a run that left no `outside-edge-grants.tsv`.
+A failed, empty or malformed holder read, a missing enrollment, kind, operator, approver, grant id or expiry, a named operator or approver (`anyone` included), an expired grant and an empty grant list each read UNKNOWN, before the workflow and after it.
+After the run, a changed enrollment or a missing original grant reads UNKNOWN, and the same safe grant in another place of the holder's list passes.
+When the read before the run finds no safe grant, the workflow gets no `grants_probe_id`: probing a grant that names an operator or an approver could revoke a person's credential.
 
 ## What the two legs do not prove
 
@@ -589,10 +620,7 @@ When no grant has both no operator and no approver, the workflow gets no `grants
   P1-P10 and T1-T4, and T5's trade and socket parts are the agents' gate's, `OUTSIDE_GATE=all`. Its
   row unlisted reads the owner's invite route; that an address taken off the list cannot sign in
   again is its T5's passkey part.
-- Row grants reads which grants every signed-in person is listed from the fields the full member's
-  list shows. A person's pod that the broker no longer maps to them shows the same fields (no
-  approver, no operator) on that person's list without being on everyone's, so where the full
-  member is such a pod's former person, that grant counts in the control though the test person
-  would not be listed it. Its revoke probe ends nothing only while the probe grant names no approver
-  and no operator; the box reads that seconds before the run, and the driver again from its own
-  list just before the revoke.
+- Row grants trusts the supplied read-only adapter and the holder's self metadata.
+  A former person's pod still reports its recorded person as `operator` on self, even when the current mapping is gone, so it cannot be selected.
+  The two reads prove the same safe live holder grant at their respective times, not that its metadata could never change between them.
+  The driver's own guard still reads its list just before the revoke and sends none if that list shows an approver or operator.

@@ -14,6 +14,9 @@
       "@legion/test-fixtures/temporary-directories": [
         "../../../test-fixtures/src/temporary-directories.ts"
       ],
+      "@legion/test-fixtures/version-control-tools": [
+        "../../../test-fixtures/src/version-control-tools.ts"
+      ],
       "@legion/test-fixtures/wait": ["../../../test-fixtures/src/wait.ts"]
     },
     "strict": true,

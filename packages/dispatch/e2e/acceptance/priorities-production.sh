@@ -131,7 +131,7 @@ trap 'rm -rf "$work"' EXIT
 printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 # probe_first_answer FORM: the probe's first answer of the summary, which send_probe has found 200,
-# holds its two counts as numbers (model.Priorities), else the look cannot measure: an answer that
+# holds its two counts as numbers (displaymodel.Priorities), else the look cannot measure: an answer that
 # is not the summary times nothing the check measures.
 probe_first_answer() {
   jq -e '(.work_under_no_priority.count | type) == "number" and (.priority_work_parked.count | type) == "number"' \
