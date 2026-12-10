@@ -489,7 +489,7 @@ export function legionToolDescription(host: {
     "For repository work with no own open or eligible merged pull request, open a new one and complete there. " +
     "For a next change after a retained predecessor merge, with no own pull request and only an external record corrected, " +
     "send the architect the exact changed record, its version and evidence. Stop without an empty commit, empty pull request or completion claim. " +
-    "Follow skill://legion-worker/references/results.md#a-next-change-with-no-pull-request for independent results. " +
+    "Follow skill://legion-worker/references/next-change-with-no-pull-request.md for independent results. " +
     "The previous merge does not authorize this completion. " +
     "A change's own pull request merged before `merging` keeps the ordinary task steps. " +
     'For an open pull request at another head, when it holds your commit, `jj -R "$LEGION_WORKSPACE" git fetch`, then `jj -R "$LEGION_WORKSPACE" new ' +

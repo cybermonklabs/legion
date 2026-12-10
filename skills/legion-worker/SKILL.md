@@ -72,7 +72,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 ## Pull request and merge gate
 
 - The implementer opens the pull request with `Dispatch: <KEY>` in its body, except for the no-PR next-change route:
-  `skill://legion-worker/references/results.md#a-next-change-with-no-pull-request`.
+  `skill://legion-worker/references/next-change-with-no-pull-request.md`.
   Later phases push to that branch and edit that pull request.
 
 - No deferrals.

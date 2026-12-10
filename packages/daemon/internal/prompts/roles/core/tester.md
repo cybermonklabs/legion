@@ -3,7 +3,7 @@
 ## Your job
 
 An architect may request an independent check of an external record corrected in a next change with no own PR.
-Follow `skill://legion-worker/references/results.md#a-next-change-with-no-pull-request` for that check.
+Follow `skill://legion-worker/references/next-change-with-no-pull-request.md` for that check.
 It is not a testing-phase assignment or a production-check look.
 The testing-phase instructions below do not apply to it.
 Send evidence back without a `test` handoff or `handoff_complete` outside your assigned phase.

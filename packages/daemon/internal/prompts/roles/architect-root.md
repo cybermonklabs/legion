@@ -250,7 +250,7 @@ no other pull request of the issue is open,
 the daemon puts the issue in `verifying`. It closes only after its Verification checks pass and
 every issue beneath it has left the workflow. Where the project opens a production check, the issue
 also waits for that check to pass. That check runs in the tester's own session, on the pull request,
-and needs no acceptance from you. For a no-PR next change, coordinate independent results as `skill://legion-worker/references/results.md#a-next-change-with-no-pull-request` says.
+and needs no acceptance from you. For a no-PR next change, coordinate independent results as `skill://legion-worker/references/next-change-with-no-pull-request.md` says.
 Your acceptance comes before the merge where the issue's task holds your
 step `acceptance:owner`: the pass of the step before it moves the issue to `accepting` (in the
 default steps, the reviewer's approval). That step's notice of it comes to you for the root, and

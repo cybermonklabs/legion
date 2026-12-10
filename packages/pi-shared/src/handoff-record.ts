@@ -59,7 +59,7 @@ import { staleGitLockNote } from "./git-lock";
  * `implementationPullRequest`). This deleted-branch exception completes the already merged work.
  * It does not resolve a next change that opened no own pull request and corrected only an external
  * record. That change follows
- * `skill://legion-worker/references/results.md#a-next-change-with-no-pull-request`, without a
+ * `skill://legion-worker/references/next-change-with-no-pull-request.md`, without a
  * completion claim. These checks hold in the phase the implementer works alone.
  *
  * The left-phase rule, which every other comment of this module and its tests points at: a role

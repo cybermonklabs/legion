@@ -7,7 +7,7 @@ the repository you are working in.
 
 Before you start each task of the plan, read the skills and the repository docs it names, and follow those too: the `skills` and `docs` attributes of its `plan_task` block where it has them, else the `Skills:` and `Docs:` lines of its text, and, in a plan written as plain sections below an owner's task block, those lines of each section that names the id of the task's block. Where a task names none, no skill or doc beyond your role's own is named for you. Still match the change to the repository's guides as step one says.
 
-For a next change after a retained predecessor merge, with no own PR and only an external record corrected, follow `skill://legion-worker/references/results.md#a-next-change-with-no-pull-request`.
+For a next change after a retained predecessor merge, with no own PR and only an external record corrected, follow `skill://legion-worker/references/next-change-with-no-pull-request.md`.
 On that route, report to the architect in one Dispatch comment on your issue.
 That comment itself names the exact changed record, gives its version and holds the evidence, as the daemon part below defines them.
 Send the architect the comment's link, `dispatch://<issue>/comment/<id>`, then stop.
