@@ -90,6 +90,11 @@ type Store struct {
 	// the daemon hands it in (ReadWorkerClaimWith), and while it is nil a role's worker reads as its
 	// own claim.
 	workerClaim atomic.Pointer[WorkerClaimReader]
+	// afterConfirmationClaims runs in ConfirmPodRelease's transaction right after its one read of
+	// the issue's claims (confirmationClaims), on that transaction's context; nil, in production, is
+	// nothing. It is the seam a test commits a claim's turn start at, on a connection of its own,
+	// between that read and the record it writes.
+	afterConfirmationClaims func(ctx context.Context)
 }
 
 // Open connects to dsn and waits for the server to answer, so a daemon that

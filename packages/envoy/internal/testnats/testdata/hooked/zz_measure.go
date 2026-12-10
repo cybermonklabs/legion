@@ -31,8 +31,8 @@ type MeasureEvent struct {
 	State []byte
 	// Seq is the sequence involved, if any: at stream.apply, the stream sequence the entry stores;
 	// at stream.signal, the stream sequence of the stored message whose signal the stream is about to
-	// hand its consumers; at ack.process, the stream sequence parsed from the acknowledgement's
-	// reply subject (streamSeqFromReply).
+	// hand its consumers; at ack.process and ack.processed, the stream sequence parsed from the
+	// acknowledgement's reply subject (streamSeqFromReply).
 	Seq uint64
 	// Err is the error result, if any.
 	Err error
@@ -44,11 +44,11 @@ type MeasureEvent struct {
 	// Account is the account's name, at a server point.
 	Account string
 	// Subject is the request's subject at api.worker and the message's subject at client.publish,
-	// stream.apply and stream.signal. At ack.process, it is the reply subject the consumer
-	// delivered the message with, which names the consumer and the sequences.
+	// stream.apply and stream.signal. At ack.process and ack.processed, it is the reply subject
+	// the consumer delivered the message with, which names the consumer and the sequences.
 	Subject string
-	// Stream is the stream's name at stream.apply, stream.signal, ack.process, meta.apply,
-	// msgget.timeSelected and the duplicate-window points (dedupe.reset, dedupe.purged).
+	// Stream is the stream's name at stream.apply, stream.signal, ack.process, ack.processed,
+	// meta.apply, msgget.timeSelected and the duplicate-window points (dedupe.reset, dedupe.purged).
 	Stream string
 	// Client is the publishing connection's name at client.publish, and Kind its kind (CLIENT,
 	// JETSTREAM, SYSTEM, ACCOUNT).
@@ -131,7 +131,9 @@ func measureApply(s *Server, mset *stream, subject string, seq uint64, recoverin
 }
 
 // measureAck reports an acknowledgement the consumer took from its ack queue and is about to
-// apply (ack.process, in processInboundAcks).
+// apply (ack.process, in processInboundAcks), and the same acknowledgement once processAck has
+// returned (ack.processed), whatever applying it did: a nak of a sequence the consumer holds no
+// delivery of is dropped there as surely as one it puts on its redelivery queue.
 func measureAck(s *Server, mset *stream, o *consumer, subject, point string) {
 	if MeasureHook.Load() == nil {
 		return

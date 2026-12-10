@@ -119,7 +119,7 @@ jobs:
       # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under bun
       # (runDispatchCLI, internal/dispatch/api/decision_entries_test.go), and fails without it.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back

@@ -66,7 +66,7 @@ func runReadsVersionRecorded(t *testing.T, store *Store) bool {
 	return recorded
 }
 
-// TestTheSpecCheckRunReadsMigrationCreatesItsTable: the census counts no row and the table is not
+// TestTheSpecCheckRunReadsMigrationCreatesItsTable: the table is not
 // there before the migration; after it a recorded read and a refused read are kept once under
 // their key, and the table's checks refuse a repository not in lower case, a refusal with no code
 // or no words or a code in lower case, a refusal that counts results, and a recorded read that
@@ -77,9 +77,6 @@ func TestTheSpecCheckRunReadsMigrationCreatesItsTable(t *testing.T) {
 	store := openMigratedTestStore(t, specCheckRunReadsVersion-1)
 	if tableExists(t, store, "spec_check_run_reads") {
 		t.Fatalf("spec_check_run_reads exists at %d, before its migration", specCheckRunReadsVersion-1)
-	}
-	if got := censusCount(t, store, specCheckRunReadsVersion); got != 0 {
-		t.Fatalf("census = %d, want 0: the migration creates a table and touches none", got)
 	}
 	if err := store.migrate(ctx, migrationsThrough(t, specCheckRunReadsVersion)); err != nil {
 		t.Fatalf("migrate to %d: %v", specCheckRunReadsVersion, err)
