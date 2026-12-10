@@ -1554,6 +1554,65 @@ test("an open ask's thread keeps its fold and its element when the thread order 
   }
 });
 
+/** Five replies to the ask, an hour apart. Where none is unread, the newest two show and the
+ *  three before them fold behind **Show 3 earlier replies**. */
+const FIVE_REPLIES = [1, 2, 3, 4, 5].map((place) =>
+  askReply(`reply-${place}`, `2026-10-08T0${place}:00:00Z`)
+);
+
+// The row above for every other card that draws an ask's thread beside a reply box or the answer
+// box: a collapsed card (the Conversation tab) and a decision block's, the ask open or answered,
+// and an answered ask's inline card. An order picked moves the thread, not drawing it again, so
+// the fold the reader opened stays open.
+for (const [host, state, drawn] of [
+  ["a collapsed card", "open", { thread: "collapsed" }],
+  ["a collapsed card", "answered", { thread: "collapsed" }],
+  ["a decision block's collapsed card", "open", { frame: "block", thread: "collapsed" }],
+  ["a decision block's collapsed card", "answered", { frame: "block", thread: "collapsed" }],
+  ["an inline card", "answered", { thread: "inline" }],
+] as const) {
+  test(`${host} keeps an ${state} ask's thread and its opened fold when the thread order changes`, async () => {
+    window.localStorage.setItem(THREAD_ORDER_KEY, "oldest");
+    const ask = state === "open" ? answeredAsk({ answer: null, state: "open" }) : answeredAsk();
+    const read = { ...thread(ask), replies: FIVE_REPLIES };
+    const getAsk = spyOn(api, "getAsk").mockResolvedValue(read);
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        mutations: { retry: false },
+        queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+      },
+    });
+    seedUnread(queryClient, { issue: "CORE-1" }, []);
+    const user = userEvent.setup();
+    const { view } = renderCard(
+      <>
+        <OrderPicker />
+        <AskCard ask={ask} initialThread={read} markRead variant="compact" {...drawn} />
+      </>,
+      queryClient
+    );
+    const bodies = FIVE_REPLIES.map((reply) => reply.body);
+    try {
+      await waitFor(() => expect(queryClient.getQueryData(["whoami"])).toBeDefined());
+      await user.click(await view.findByRole("button", { name: "Show 3 earlier replies" }));
+      const threadElement = view.getByTestId("thread-ask-1");
+      expect(threadReplyBodies(threadElement)).toEqual(bodies);
+      await user.click(view.getByRole("button", { name: "Newest first" }));
+      expect(view.getByTestId("thread-ask-1")).toBe(threadElement);
+      expect(
+        within(threadElement)
+          .getByRole("button", { name: "Show fewer replies" })
+          .getAttribute("aria-expanded")
+      ).toBe("true");
+      expect(threadReplyBodies(threadElement)).toEqual([...bodies].reverse());
+    } finally {
+      view.unmount();
+      getAsk.mockRestore();
+      window.localStorage.removeItem(THREAD_ORDER_KEY);
+    }
+  });
+}
+
 /** Four replies to the ask, an hour apart. Where none is unread, the newest two show and the two
  *  before them fold behind **Show 2 earlier replies**. */
 const FOUR_REPLIES = [1, 2, 3, 4].map((place) =>
@@ -1764,6 +1823,44 @@ test("Define is not offered over a reply in an open ask's thread, and is over it
     expect(defineWords.mock.calls.map(([input]) => input)).toEqual([
       { ask_id: openQuestion.id, words: [openQuestion.question] },
     ]);
+  } finally {
+    view.unmount();
+    window.getSelection()?.removeAllRanges();
+    defineWords.mockRestore();
+  }
+});
+
+// Under Oldest first an open ask's thread stands between its question and its options, and with
+// no replies it holds nothing. A selection from the question into the first option crosses it but
+// takes no reply's words, so Define is offered over it.
+test("Define is offered over a selection from an open ask's question into its first option when its thread has no replies", async () => {
+  const user = userEvent.setup();
+  const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
+  const { view } = renderCard(
+    <KeymapProvider>
+      <AskCard ask={openQuestion} initialThread={thread(openQuestion, [])} />
+    </KeymapProvider>
+  );
+  try {
+    const question = await view.findByText(openQuestion.question);
+    const option = view.getByText("Ship");
+    expect(view.getByTestId("thread-ask-1").compareDocumentPosition(option)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+    const chevron = view.getByRole("button", { name: "More actions" });
+    act(() => chevron.focus());
+    const range = document.createRange();
+    range.setStart(question, 0);
+    range.setEnd(option, option.childNodes.length);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    await user.click(chevron);
+    expect(
+      within(document.body).getByRole("menuitem", { name: "Define selected words" })
+    ).toHaveAttribute("aria-disabled", "false");
+    await user.keyboard("{Escape}");
+    await user.keyboard("d");
+    expect(defineWords).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     window.getSelection()?.removeAllRanges();

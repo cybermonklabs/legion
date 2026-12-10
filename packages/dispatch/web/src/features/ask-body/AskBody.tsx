@@ -846,12 +846,10 @@ export function AskBody({
   );
   // The caller's thread, kept off the question and the form above it. Its block hides while no
   // element in it holds anything (every one `:empty`), as an open ask's thread with no replies
-  // holds nothing, so no gap stands under the form. `data-ask-body-thread` is the block Define
-  // refuses a selection in (`selectionInCard`, `useAskCardMenu.tsx`): the replies, and the
-  // collapsed thread's unsent reply beside them, are not the ask's own words.
+  // holds nothing, so no gap stands under the form.
   const threadBlock =
     thread === undefined ? null : (
-      <div className="mt-3 [&:not(:has(:not(:empty)))]:hidden" data-ask-body-thread="" key="thread">
+      <div className="mt-3 [&:not(:has(:not(:empty)))]:hidden" key="thread">
         {thread}
       </div>
     );
@@ -947,11 +945,9 @@ export function AskBody({
           {ASK_FORM_WORDS.changed}
         </p>
       ) : null}
-      {/* The options with the answer box under them, which always stands in place, and the thread
-          the caller hands the body beside them, on the side of them the reader's order puts a
-          reply box (`AskBodyProps.thread`). The two are one keyed list, so a change of order moves
-          the thread past the form rather than drawing either again: the thread's fold stays as
-          the reader left it. */}
+      {/* The options with the answer box and the thread are one keyed list, so a change of order
+          moves the thread past the form rather than drawing either again: the thread's fold stays
+          as the reader left it. */}
       {answerFirst ? [answerForm, threadBlock] : [threadBlock, answerForm]}
       {menu.overlays}
     </>

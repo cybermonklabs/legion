@@ -16,6 +16,13 @@ import type { AskPalette, TextMarks } from "./ask-text";
 import { DeclineControl } from "./DeclineControl";
 import type { AskRewrite } from "./useAskRewrite";
 
+/** The parts of an ask's body whose words are not the ask's own, which Define is not offered
+ *  over: the anchor's quote and its document link (`AskAnchorHeader`), the words of the document
+ *  the ask is anchored in, and, in the thread the body draws among its parts
+ *  (`AskBodyProps.thread`), each reply, another author's words, and the reply the reader did not
+ *  send (`UnsentReply`), theirs. */
+const NOT_THE_ASKS = "[data-ask-anchor], [data-reply], [data-ask-unsent-reply]";
+
 /** The card's split button and the actions its menu holds, as `useAskCardMenu` answers them. */
 export interface AskCardMenu {
   /** What the card's keys press (`useAskCardScope`): null while the body draws no ask the reader
@@ -26,8 +33,8 @@ export interface AskCardMenu {
   /** Whether the answer box asks a question back rather than answering. */
   readonly askingBack: boolean;
   /** Returns the runner that opens Define on the words selected now, or undefined when Define
-   *  does not take the selection (none selected, or words inside `AskAnchorHeader`'s
-   *  `data-ask-anchor` or the ask's thread, `AskBody`'s `data-ask-body-thread`). */
+   *  does not take the selection (none selected, or words of `AskAnchorHeader`'s
+   *  `data-ask-anchor`, of a reply of the ask's thread or of its unsent reply: `NOT_THE_ASKS`). */
   readonly define: () => (() => void) | undefined;
   /** The hand-on write that Hand this question to… makes. */
   readonly handOn: AskHandOnWrite;
@@ -157,19 +164,17 @@ export function useAskCardMenu({
     }
     return selectedWordsIn(root);
   };
-  /** Those words where Define takes them, which are the ask's own: none where the selection
-   *  reaches into the anchor's quote or its document link (`AskAnchorHeader`), the words of the
-   *  document the ask is anchored in, or into the ask's thread, which the body draws among its
-   *  own parts (`AskBodyProps.thread`, `data-ask-body-thread`): its replies are other authors'
-   *  words, and a reply the reader had not sent is theirs. Define is offered over neither. */
+  /** Those words where Define takes them, which are the ask's own: none where the selection takes
+   *  words of `NOT_THE_ASKS`. A selection that crosses the thread's block or its controls alone,
+   *  as one from the question into the options crosses an open ask's thread with no replies under
+   *  Oldest first, takes none of them. */
   const selectionInCard = () => {
     const selected = wordsInCard();
     if (selected === null || root === null) return selected;
-    const outside = (selector: string) => {
-      const element = root.querySelector(selector);
-      return element === null || !selected.range.intersectsNode(element);
-    };
-    return outside("[data-ask-anchor]") && outside("[data-ask-body-thread]") ? selected : null;
+    const takesOthers = Array.from(root.querySelectorAll(NOT_THE_ASKS)).some((element) =>
+      selected.range.intersectsNode(element)
+    );
+    return takesOthers ? null : selected;
   };
   const canDefine = () => selectionInCard() !== null;
   const openDefine = (picked: SelectedWords | null) => {

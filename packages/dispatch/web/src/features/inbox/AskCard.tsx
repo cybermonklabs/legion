@@ -297,9 +297,6 @@ export function AskCard({
       />
     );
   // jscpd:ignore-end
-  // The body draws the thread of an ask that takes an answer under the question, beside the
-  // options and the answer box; a settled ask's record draws none, and the card draws the thread
-  // under it (below).
   const body = (
     <AskBody
       agentNames="live"
@@ -337,8 +334,6 @@ export function AskCard({
     );
   }
 
-  // An ask that takes an answer: its body, which draws its thread, then its edit history and its
-  // references.
   return (
     <article
       aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
