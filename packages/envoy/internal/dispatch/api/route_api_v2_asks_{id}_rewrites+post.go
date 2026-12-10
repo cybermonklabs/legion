@@ -20,9 +20,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"was, and ask.rewrite_failed carries why. An applied rewrite keeps each option's id, and is a quiet ask.edited " +
 			"from Dispatch holding the old wording, who asked, and whether the agent's answer was read; ask.rewriting, " +
 			"ask.edited and ask.rewrite_failed reach no session as a card. Each request is recorded rewrite_requested. A " +
-			"question that is not open is 409 ASK_NOT_OPEN, an approval request 409 ASK_KIND_FIXED, a question of a " +
-			"deleted document 410 ARTIFACT_DELETED, an id no ask has 404 NOT_FOUND; it needs the person scope, and with " +
-			"no model group for Rewrite and Define " +
+			"question that is not open is 409 ASK_NOT_OPEN, an approval request 409 ASK_KIND_FIXED, and an id no ask has " +
+			"404 NOT_FOUND. An ask held in, anchored to or owned by a deleted document is 410 ARTIFACT_DELETED, naming " +
+			"who deleted it and when, before any model call. It needs the person scope, and with no model group for Rewrite and Define " +
 			"(DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 " +
 			"TEST_MODEL_REFUSED but on a server with its test hooks that lists the model it names (DISPATCH_TEST_MODELS).",
 		Handler:  s.rewriteAsk,

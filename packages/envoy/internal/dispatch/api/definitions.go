@@ -654,6 +654,18 @@ func collapsedSpace(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
+// refuseDeletedAskDocument checks the document an ask's record reads: the one it is held in,
+// anchored to or owned by. documentID is reviewer.AskSubject's DocumentID, or refs.AskScopeOf
+// with no issue-spec fallback for an ask already read under its owner's lock.
+// A deleted document answers 410 ARTIFACT_DELETED, naming who deleted it and when.
+func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string) error {
+	if documentID == "" {
+		return nil
+	}
+	_, err := loadLiveArtifactRowByID(ctx, q, documentID)
+	return err
+}
+
 // defineSubject reads where input's words are: an ask, whose record a rewrite reads too
 // (reviewer.AskSubject), with the original its rewrite left as the ask's read carries it
 // (readAskRewrites) and, for a decision block the page draws at a past version of its document,
@@ -684,10 +696,8 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 		if err != nil {
 			return defineSubject{}, err
 		}
-		if subject.DocumentID != "" {
-			if _, err := loadLiveArtifactRowByID(ctx, s.deps.Store.Pool, subject.DocumentID); err != nil {
-				return defineSubject{}, err
-			}
+		if err := refuseDeletedAskDocument(ctx, s.deps.Store.Pool, subject.DocumentID); err != nil {
+			return defineSubject{}, err
 		}
 		subject.Reader = person.ID
 		project, err := readAskProject(ctx, s.deps.Store.Pool, askID)

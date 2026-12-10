@@ -14,11 +14,11 @@
 #           answer), among them a new lens on the document, a finding and a risk under the
 #           pre-mortem lens that stands on it, the state, the settle and a pointer of the
 #           document's own node and of that lens, its pre-mortem conversion, the Rewrite of its
-#           block ask, and a Define of its words and of its block ask's, the lists with and without
-#           include_deleted=true, the issue read, the keyword and the meaning search, a read at a
-#           past time, the reference targets, the events, an upload under the deleted name, a
-#           second delete and a second restore, and the restore by the API and by the command,
-#           which brings the document back whole.
+#           block ask and an issue ask anchored to it, and a Define of its words and of its block
+#           ask's, the lists with and without include_deleted=true, the issue read, the keyword
+#           and the meaning search, a read at a past time, the reference targets, the events, an
+#           upload under the deleted name, a second delete and a second restore, and the restore by
+#           the API and by the command, which brings the document back whole.
 #   asks    c-asks: what the delete and the restore do to the asks: the delete withdraws the
 #           document's open block asks and open approval requests (resolution kind
 #           document_deleted) and leaves an answered ask answered; a copy of a block ask in
@@ -793,15 +793,16 @@ walk() {
     "$(jq -cn --arg n "renamed-again-$name" '{name: $n}')"
 }
 
-# walk_reaching KEY ID SLUG BLOCK ASK SUGGESTION LENS: the routes that are
+# walk_reaching KEY ID SLUG BLOCK ASK SUGGESTION LENS ANCHORED_ASK: the routes that are
 # keyed by something else and reach the document ID of issue KEY: a suggestion's accept and reject
 # (SUGGESTION, a suggestion comment on it), a comment anchored to it, the reword, the Rewrite and
-# the Define of its ask ASK (of block BLOCK), a Define of its words, the reader's own marks of it,
-# the reference reads of its text and blocks, a new lens on it, a finding and a risk under LENS (a
+# the Define of its ask ASK (of block BLOCK), the Rewrite of ANCHORED_ASK, an issue ask anchored to
+# it, a Define of its words, the reader's own marks of it, the reference reads of its text and
+# blocks, a new lens on it, a finding and a risk under LENS (a
 # pre-mortem lens on it, which walk_fixture invoked), the state, the settle and a pointer of its
 # own node and of LENS, and its pre-mortem conversion.
 walk_reaching() {
-  local key="$1" id="$2" slug="$3" block="$4" ask="$5" suggestion="$6" lens="$7" w ref block_ref node version
+  local key="$1" id="$2" slug="$3" block="$4" ask="$5" suggestion="$6" lens="$7" anchored_ask="$8" w ref block_ref node version
   w="$(writer)"
   ref="dispatch://$key/artifact/$slug"
   # A block id's `_` is written %5F in a reference (block-graph.sh's block_ref).
@@ -821,6 +822,10 @@ walk_reaching() {
   # The Rewrite is a person's: the shared bearer proves none (actingPerson).
   route "POST /api/v1/asks/{id}/rewrites of its block ask" person POST "/api/v1/asks/$ask/rewrites"
   route "POST /api/v2/asks/{id}/rewrites of its block ask" person POST "/api/v2/asks/$ask/rewrites"
+  route "POST /api/v1/asks/{id}/rewrites of an issue ask anchored to the document" person POST \
+    "/api/v1/asks/$anchored_ask/rewrites"
+  route "POST /api/v2/asks/{id}/rewrites of an issue ask anchored to the document" person POST \
+    "/api/v2/asks/$anchored_ask/rewrites"
   # A Define is a person's, as the Rewrite is.
   for version in v1 v2; do
     route "POST /api/$version/definitions of its words" person POST "/api/$version/definitions" \
@@ -999,10 +1004,21 @@ marks_leave_out() {
     --arg d "$1" 'any(.items[]; .id == $d)'
 }
 
+# anchor_ask KEY SLUG: opens an issue ask anchored to words the suggestion does not replace.
+# Sets anchored_ask to its id.
+anchor_ask() {
+  send POST "/api/v1/issues/$1/asks" "$(jq -cn --arg s "$2" --argjson w "$(writer)" \
+    '{question: "Which store keeps the records?", anchor: {artifact: $s, quote: "which the review reads"}, actor: $w}')"
+  want_status 201 "$row" "ask anchored to $2"
+  anchored_ask="$(jq -er '.id' "$work/body")" || fail "$row" "ask anchored to $2" "no id: $(body)"
+  pass "$row" "opened ask anchored to $2 ($anchored_ask)"
+}
+
 # walk_fixture: the documents a whole walk reads: the issue's document (`document`), a live twin of
-# it with a suggestion and a pre-mortem lens of its own, and a project document with its own twin,
-# each with what the Live rows read; design.md holds a suggestion and a pre-mortem lens too. Sets
-# doc_* and pdoc_* of the documents walked, and the twins' ids.
+# it with a suggestion, a pre-mortem lens and an anchored issue ask of its own, and a project
+# document with its own twin, each with what the Live rows read. design.md holds a suggestion,
+# a pre-mortem lens and an anchored issue ask too. Sets doc_*, pdoc_*, the twins' ids and the
+# anchored asks' ids.
 walk_fixture() {
   document "issue:$key" twin.md twin_ask
   twin_id="$doc_id" twin_slug="$doc_slug" twin_ask_id="$doc_ask"
@@ -1010,6 +1026,8 @@ walk_fixture() {
   twin_suggestion="$suggestion"
   premortem "$key" "$twin_slug"
   twin_lens="$lens"
+  anchor_ask "$key" "$twin_slug"
+  twin_anchored_ask="$anchored_ask"
   document "project:$project" project-twin.md project_twin_ask
   ptwin_id="$doc_id" ptwin_slug="$doc_slug"
   document "project:$project" project-design.md project_ask
@@ -1019,6 +1037,8 @@ walk_fixture() {
   doc_suggestion="$suggestion" doc_link_ref="$link_ref"
   premortem "$key" "$doc_slug"
   doc_lens="$lens"
+  anchor_ask "$key" "$doc_slug"
+  doc_anchored_ask="$anchored_ask"
   # alice's mark of the document, which the marks list then lists and must leave out once deleted.
   request person PATCH "/api/v2/me/marks/document/$doc_id" '{"read_version": 1}'
   want_status 200 "$row" "mark $doc_name read for $person"
@@ -1029,7 +1049,7 @@ walk_fixture() {
   pass "$row" "$person's marks of documents list $doc_name"
   walking=live
   walk "$twin_id" "$twin_slug" twin.md "issue:$key" twin_ask
-  walk_reaching "$key" "$twin_id" "$twin_slug" twin_ask "$twin_ask_id" "$twin_suggestion" "$twin_lens"
+  walk_reaching "$key" "$twin_id" "$twin_slug" twin_ask "$twin_ask_id" "$twin_suggestion" "$twin_lens" "$twin_anchored_ask"
   walk "$ptwin_id" "$ptwin_slug" project-twin.md "project:$project" project_twin_ask
   live_reads snapshot "$doc_id" "issue:$key" "$key"
   live_reads snapshot "$pdoc_id" "project:$project" "$key"
@@ -1042,7 +1062,7 @@ walk_fixture() {
 walk_deleted() {
   walking=deleted
   walk "$doc_id" "$doc_slug" design.md "issue:$key" design_ask
-  walk_reaching "$key" "$doc_id" "$doc_slug" design_ask "$doc_ask" "$doc_suggestion" "$doc_lens"
+  walk_reaching "$key" "$doc_id" "$doc_slug" design_ask "$doc_ask" "$doc_suggestion" "$doc_lens" "$doc_anchored_ask"
   walk "$pdoc_id" "$pdoc_slug" project-design.md "project:$project" project_ask
   live_reads compare "$doc_id" "issue:$key" "$key"
   live_reads compare "$pdoc_id" "project:$project" "$key"

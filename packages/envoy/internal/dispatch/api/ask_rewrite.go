@@ -132,10 +132,9 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	}
 	// The owner first, as every write of an ask takes it, so the run's row and its event never
 	// wait on a writer that holds the owner and waits on the ask. The ask is read again under it,
-	// as applyAskRewrite reads it: the read above ran before the lock. A question of a deleted
-	// document is refused 410 ARTIFACT_DELETED before its state is read, as its reword is
-	// (rewordAsk): the owner's mark where the owner is a project document its delete marked, and
-	// the mark of the document that holds the ask's block (askDocument.deletedError).
+	// as applyAskRewrite reads it: the read above ran before the lock. A question held in,
+	// anchored to or owned by a deleted document is refused 410 ARTIFACT_DELETED before its state
+	// is read. The record's document check is shared with Define (refuseDeletedAskDocument).
 	if _, _, err := ownerStatus(ctx, ownerOf(unlocked.IssueKey, unlocked.ArtifactID), lockedOwnerRead(tx), refusesDeleted); err != nil {
 		return askRewriteAnswer{}, project, true, err
 	}
@@ -144,6 +143,9 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 		return askRewriteAnswer{}, project, true, err
 	}
 	if err := document.deletedError(); err != nil {
+		return askRewriteAnswer{}, project, true, err
+	}
+	if err := refuseDeletedAskDocument(ctx, tx, refs.AskScopeOf(ask, "")); err != nil {
 		return askRewriteAnswer{}, project, true, err
 	}
 	switch {
@@ -490,11 +492,9 @@ func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, r
 	if err != nil {
 		return "", err
 	}
-	// A question of a document a delete marked meanwhile takes no rewrite, as startAskRewrite
-	// refuses one: the owner's mark where the owner is a project document, and the mark of the
-	// document that holds the ask's block, which the delete also withdrew. Each 410
-	// ARTIFACT_DELETED is the run's reason (askRewriteRefusal), so the person reads who deleted the
-	// document and when, and the run fails writing nothing.
+	// A question held in, anchored to or owned by a document deleted during the run takes no
+	// rewrite, as startAskRewrite refuses one. Each 410 ARTIFACT_DELETED is the run's reason
+	// (askRewriteRefusal), so the person reads who deleted the document and when.
 	refused := func(err error) (string, error) {
 		if reason := s.askRewriteRefusal(err); reason != "" {
 			return reason, nil
@@ -509,6 +509,9 @@ func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, r
 		return "", err
 	}
 	if err := document.deletedError(); err != nil {
+		return refused(err)
+	}
+	if err := refuseDeletedAskDocument(documentCtx, tx, refs.AskScopeOf(ask, "")); err != nil {
 		return refused(err)
 	}
 	// The run's row is read under the ask's owner's lock, which every writer of its run and its

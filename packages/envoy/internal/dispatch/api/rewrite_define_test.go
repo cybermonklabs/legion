@@ -1144,18 +1144,62 @@ func TestARewriteRefusedForADeletedDocumentIsRecorded(t *testing.T) {
 	}
 }
 
+// A Rewrite of an issue ask anchored to a deleted document is refused at both API versions.
+// It names who deleted the document and when, records the request, and starts no run or model call.
+// Restoring the document lets the same Rewrite run.
+func TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRig(t, []string{"steer"})
+			notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+			ask := rig.askAt("/api/v1/issues/"+rig.issue+"/asks", map[string]any{
+				"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
+			})
+			removedDocument(t, rig.handler, notes.ID)
+			requested := `select count(*) from writing_check_events where outcome = 'rewrite_requested'`
+			before, calls := countRows(t, rig.database, requested), len(rig.stand.Requests())
+			path := "/api/" + version + "/asks/" + ask + "/rewrites"
+			requireDeletedAnswer(t, "a Rewrite of an ask anchored to a deleted document at "+version,
+				dispatchRequest(t, rig.handler, http.MethodPost, path, nil, "alice"))
+			if after := countRows(t, rig.database, requested); after != before+1 {
+				t.Errorf("the refused Rewrite moved the rewrite_requested rows from %d to %d, want one more", before, after)
+			}
+			if runs := countRows(t, rig.database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, ask); runs != 0 {
+				t.Errorf("the refused Rewrite started %d runs, want none", runs)
+			}
+			if after := len(rig.stand.Requests()); after != calls {
+				t.Errorf("the refused Rewrite made %d model calls, want none", after-calls)
+			}
+			restoredDocument(t, rig.handler, notes.ID)
+			accepted := dispatchRequest(t, rig.handler, http.MethodPost, path, nil, "alice")
+			if accepted.Code != http.StatusAccepted {
+				t.Fatalf("the Rewrite after restore: %d %s, want 202", accepted.Code, accepted.Body.String())
+			}
+			rig.waitRewrite(ask, model.RewriteRewritten)
+		})
+	}
+}
+
 // A Rewrite whose document is deleted while its model call runs fails with the delete's 410 as
 // its reason (askRewriteRefusal), so the person reads why it was not written rather than
 // Dispatch's own failure: the decision block of an issue's document, which the delete withdraws,
-// and a question of a project's document, whose owner the delete marks. Each run fails with the
-// words GET /api/v1/artifacts/{id} answers the deleted document with, and the ask keeps its
-// wording.
+// a question of a project's document, whose owner the delete marks, and an issue ask anchored to
+// a document. Each run fails with the words GET /api/v1/artifacts/{id} answers the deleted
+// document with, and the ask keeps its wording.
 func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
 		Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: 2 * time.Second},
 	})
-	for _, subject := range rig.asksOfDeletableDocuments() {
+	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	anchored := rig.askAt("/api/v1/issues/"+rig.issue+"/asks", map[string]any{
+		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
+	})
+	subjects := append(rig.asksOfDeletableDocuments(),
+		deletedAskSubject{"an issue ask anchored to a document", notes.ID, anchored})
+	for _, subject := range subjects {
 		calls := len(rig.rewriteRequests())
 		original := rig.question(subject.ask)
 		rig.rewrite(subject.ask)

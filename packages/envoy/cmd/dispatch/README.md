@@ -7268,7 +7268,10 @@ The Rewrite and Define routes need the `person` scope; the reader's words route 
   The run emits `ask.rewriting` when it starts, then `ask.edited` or `ask.rewrite_failed` with its reason; all three are quiet, so no session gets them as a card, and the live socket carries them to an open page.
   Each request is a `writing_check_events` row, `rewrite_requested`, with the person as its reader.
   A run a stopped process left reads as failed once its time bound has passed (`askRewriteBound`), and the next request starts a new one.
-  A question that is not open is `409 ASK_NOT_OPEN`, an approval request `409 ASK_KIND_FIXED`, a question of a deleted document `410 ARTIFACT_DELETED`, and an id no ask has `404 NOT_FOUND`.
+  A question that is not open is `409 ASK_NOT_OPEN`, an approval request `409 ASK_KIND_FIXED`, and an id no ask has `404 NOT_FOUND`.
+  An ask held in, anchored to or owned by a deleted document is `410 ARTIFACT_DELETED`, naming who deleted it and when, before any model call.
+  A Rewrite refused for a deleted document is still recorded as `rewrite_requested` and starts no run.
+  A document deleted during the run prevents the rewrite from being applied, with the delete's refusal as the failed run's reason.
 
 - `POST /api/v1/definitions {ask_id? | document?, version?, words}` answers `201` at once with the definition read from Dispatch's record, of every selection: `{id, person, ask_id, artifact_id, version, words, inputs, definitions, failure?, agent, calls, created_at}`.
   `version` is the version of the document the page draws, a whole number from 1 to 2147483647 (the largest version number the store holds), set where it draws a past one: a document is read at it, and a decision block's question and options are read at that version of the block's document.
@@ -9623,7 +9626,9 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/asks/{id}/rewrites` (POST; cookie, trusted header, or bearer; needs the `person` scope)
 
   Rewrite an open question for its reader: answers `202 {ask_id, started, rewrite}` at once and rewrites in the background (Rewrite and Define, above).
-  A question that is not open is `409 ASK_NOT_OPEN`, an approval request `409 ASK_KIND_FIXED`, a question of a deleted document `410 ARTIFACT_DELETED`, and an id no ask has `404 NOT_FOUND`; with no model group for Rewrite and Define it is `503 REWRITE_NO_MODEL`.
+  A question that is not open is `409 ASK_NOT_OPEN`, an approval request `409 ASK_KIND_FIXED`, and an id no ask has `404 NOT_FOUND`.
+  An ask held in, anchored to or owned by a deleted document is `410 ARTIFACT_DELETED`, naming who deleted it and when, before any model call.
+  With no model group for Rewrite and Define it is `503 REWRITE_NO_MODEL`.
 
 - `/api/v1/definitions` (POST; cookie, trusted header, or bearer; needs the `person` scope)
 
