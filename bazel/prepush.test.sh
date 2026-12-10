@@ -1,0 +1,552 @@
+#!/usr/bin/env bash
+# The harness of bazel/prepush.sh: the real consumer, the real selection and the real native
+# verdict reader over committed, isolated Git fixtures. Each fixture commits this checkout's
+# bazel/bazel-select.sh, bazel_patterns.py and event-outputs.jq and the ci-ok and router scripts
+# they read, so the selection is the head's own; a router of its own (.github/workflows), whose
+# changes job runs event-fields, plan, affected and answer as ci.yaml's does; and stand-ins for
+# what needs a network or a real graph: Bazel, its bootstrap and bazel/affected.sh. The stand-in
+# Bazel answers the selection's queries over three test targets, builds the reader by linking the
+# real one, which Bazel supplies as data, and runs `test` by writing native BEP for the outcome the
+# fixture's case file names.
+#
+# The router: lint, a job no output gates (always_run), runs //checks:quality with a bazel-test step
+# whose env: and flags differ at each level; text-checks, selected by its output, runs
+# //later:quality; slow, a lane a pull request without its label holds back, holds //slow:suite.
+# bazel-diff (the stand-in affected.sh) reaches //later:quality and //slow:suite. The default
+# branch's tip (tag tip) has moved on from H's merge base (tag base).
+#
+# Each case, and the fault planted in a copy of prepush.sh that fails it:
+#   clean H passes despite a dirty caller (working tree, index, uncommitted bazel-select.sh,
+#     .bazelversion, bootstrap and ci.yaml, all eight Git context variables) | read the caller's
+#     working tree in place of the worktree
+#   a failing check is FAIL naming its target, and its native record reaches the marker | do not
+#     join a group's records into PREPUSH_FAILURE_MARKER
+#   the worktree is exactly H and B is the merge base of H and the ref | take the ref's tip for B
+#   a no-base run exports CI_COMPARISON_KIND=none and records the fact, for no ref, a ref that names
+#     no commit and a ref with no common history | export no CI_COMPARISON_KIND
+#   a failed preparation (the bootstrap, bazel-diff, the reader's build) is incomplete, not FAIL,
+#     and runs no check | read the bootstrap's failure as FAIL
+#   Bazel's exit 1 with no failed check in complete passing build events is incomplete | read it as
+#     FAIL
+#   a FAIL with another group incomplete stays FAIL | let incomplete outrank FAIL
+#   an always-run plain step makes the verdict incomplete, with its line | skip the plain steps
+#   the caller's GITHUB_EVENT_NAME, GITHUB_ACTIONS, CI, RUNNER_TEMP and GITHUB_OUTPUT change nothing |
+#     keep the caller's GITHUB_*, RUNNER_* and CI
+#   the worktree, its registration and the scratch directory are removed at the end | keep the
+#     scratch directory
+set -euo pipefail
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/test-lib.sh
+source "$script_dir/../.github/scripts/test-lib.sh"
+work=$(mktemp -d)
+trap 'timeout -k 1 3 rm -rf -- "$work"' EXIT
+# The physical path, as a process's working directory reads it.
+work=$(cd "$work" && pwd -P)
+mkdir -p "$work/home" "$work/tmp" "$work/bin"
+consumer=$script_dir/prepush.sh
+
+# Bazel supplies the real reader as data. A direct bash run builds that one program once, unless
+# its caller supplies an already-built binary.
+native_reader=${PREPUSH_TEST_BAZEL_CACHE:-$script_dir/../tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache}
+if [ ! -x "$native_reader" ]; then
+  [ -z "${PREPUSH_TEST_BAZEL_CACHE:-}" ] || { echo "no executable native reader: $native_reader" >&2; exit 1; }
+  native_reader=$work/bazel-cache
+  go -C "$script_dir/../tools" build -o "$native_reader" ./bazelci/cmd/bazel-cache
+fi
+native_reader=$(cd "$(dirname "$native_reader")" && printf '%s/%s\n' "$PWD" "$(basename "$native_reader")")
+real_git=$(command -v git)
+# Every fixture command has a directory and no inherited pod Git, auth or session state.
+fixture_env=(env -i "PATH=$PATH" "HOME=$work/home" "TMPDIR=$work/tmp" GIT_CONFIG_NOSYSTEM=1
+  GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0
+  GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
+  GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid)
+git_at() { "${fixture_env[@]}" timeout -k 1 3 git -C "$1" "${@:2}"; }
+
+# The consumer's git: it logs the Git context and runtime settings each call saw, never the
+# environment or credentials, and runs the real git.
+cat > "$work/bin/git" <<'SH'
+#!/usr/bin/env bash
+if [ -n "${PROBE_GIT_LOG:-}" ]; then
+  python3 - <<'PY'
+import json
+import os
+keys = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+        'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_PREFIX', 'GIT_CONFIG_PARAMETERS',
+        'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_TERMINAL_PROMPT')
+with open(os.environ['PROBE_GIT_LOG'], 'a') as output:
+    output.write(json.dumps({key: os.environ.get(key) for key in keys}) + '\n')
+PY
+fi
+SH
+printf 'exec %q "$@"\n' "$real_git" >> "$work/bin/git"
+chmod +x "$work/bin/git"
+
+# The stand-in Bazel, which each fixture commits and its bootstrap installs as H's Bazel. Every call
+# must come through the consumer's wrapper (batch, one output base, no system or home rc) and is
+# logged with its argv, directory, the worktree's commit and source, and the variables the cases
+# read. It reads its outcome from the committed case file of the worktree it runs in.
+cat > "$work/bazel" <<'PY'
+#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import uuid
+
+args = sys.argv[1:]
+index = next((i for i, word in enumerate(args) if word in {"query", "build", "info", "test"}), None)
+if index is None:
+    sys.exit(f"stand-in bazel: no command it answers in {args}")
+startup, command, flags = args[:index], args[index], args[index + 1:]
+mode = Path("case").read_text().strip()
+TESTS = {"//checks:quality", "//later:quality", "//slow:suite"}
+LABELS = TESTS | {"//tools/bazelci/cmd/bazel-cache:bazel-cache"}
+WATCHED = ("TMPDIR", "BASE", "HEAD", "NO_BASE_REASON", "CI_COMPARISON_KIND", "LEGION_TEST_RUNTIME_ID",
+           "PRECEDENCE", "FORWARDED", "READS_BASE", "GITHUB_EVENT_NAME", "GITHUB_ACTIONS", "CI",
+           "GITHUB_OUTPUT", "RUNNER_TEMP")
+
+
+def flag(name):
+    return next((word.split("=", 1)[1] for word in flags if word.startswith(name + "=")), None)
+
+
+targets = flag("--target_pattern_file") if command == "test" else None
+with open(os.environ["PROBE_LOG"], "a") as log:
+    log.write(json.dumps({"command": command, "argv": args, "cwd": os.getcwd(),
+                          "requested": Path(targets).read_text().split() if targets else None,
+                          "source": Path("source.txt").read_text().strip(),
+                          "head": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+                          "env": {name: os.environ.get(name) for name in WATCHED}}) + "\n")
+assert startup.count("--batch") == 1 and sum(word.startswith("--output_base=") for word in startup) == 1
+assert "--nosystem_rc" in startup and "--nohome_rc" in startup and any(word.startswith("--bazelrc=") for word in startup)
+
+if command == "query":
+    tokens = re.findall(r'"[^"]*"|\(|\)|\+|-|tests|[^\s()+]+', Path(flag("--query_file")).read_text())
+    position = 0
+
+    def atom():
+        global position
+        token = tokens[position]
+        position += 1
+        if token == "tests":
+            return atom() & TESTS
+        if token == "(":
+            result = expression()
+            assert tokens[position] == ")"
+            position += 1
+            return result
+        pattern = token.strip('"')
+        if pattern == "//...":
+            return set(LABELS)
+        if pattern.endswith("/..."):
+            prefix = pattern[:-4]
+            return {label for label in LABELS if label.startswith(prefix + ":") or label.startswith(prefix + "/")}
+        return {pattern} & LABELS
+
+    def expression():
+        global position
+        result = atom()
+        while position < len(tokens) and tokens[position] in ("+", "-"):
+            operator = tokens[position]
+            position += 1
+            other = atom()
+            result = result | other if operator == "+" else result - other
+        return result
+
+    print("\n".join(sorted(expression())))
+    sys.exit(0)
+if command == "info":
+    assert flags[-1] == "bazel-bin"
+    print(os.environ["PROBE_BIN"])
+    sys.exit(0)
+if command == "build":
+    assert flags[-1] == "//tools/bazelci/cmd/bazel-cache", flags
+    if mode == "failed-reader":
+        sys.exit("ERROR: fixture: the native reader does not build")
+    reader = Path(os.environ["PROBE_BIN"]) / "tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
+    reader.parent.mkdir(parents=True, exist_ok=True)
+    reader.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shlex.quote(os.environ["PROBE_READER_LOG"]) +
+                      "\nexec " + shlex.quote(os.environ["PROBE_NATIVE"]) + ' "$@"\n')
+    reader.chmod(0o755)
+    sys.exit(0)
+assert command == "test"
+assert "--config=ci" in flags and "--keep_going" in flags and "--nozip_undeclared_test_outputs" in flags
+requested = Path(flag("--target_pattern_file")).read_text().split()
+assert "//slow:suite" not in requested, "the consumer ran the lane a pull request without its label holds back"
+first, later = "//checks:quality" in requested, "//later:quality" in requested
+if mode == "fail-then-incomplete" and later:
+    sys.exit(1)
+for name in ("--profile", "--execution_log_compact_file"):
+    Path(flag(name)).write_text("native fixture evidence\n")
+failed = first and mode in ("failed-check", "fail-then-incomplete")
+bep = Path(flag("--build_event_json_file"))
+log = bep.parent / "test.log"
+log.write_text("fixture test log\n")
+with bep.open("a") as output:
+    def event(data):
+        output.write(json.dumps(data) + "\n")
+        output.flush()
+
+    event({"id": {"started": {}}, "started": {"uuid": str(uuid.uuid4()), "command": "test"}})
+    for label in requested:
+        target = {"label": label, "configuration": {"id": "native-config"}}
+        result = dict(target, run=1, shard=1, attempt=1)
+        verdict = "FAILED" if failed and label == "//checks:quality" else "PASSED"
+        event({"id": {"targetConfigured": {"label": label}}, "children": [{"targetCompleted": target}],
+               "configured": {"targetKind": "fixture_check_test rule", "testSize": "MEDIUM"}})
+        event({"id": {"targetCompleted": target}, "children": [{"testResult": result}, {"testSummary": target}],
+               "completed": {"success": True}})
+        event({"id": {"testResult": result}, "testResult": {"status": verdict,
+               "executionInfo": {"exitCode": 1 if verdict == "FAILED" else 0},
+               "testActionOutput": [{"name": "test.log", "uri": log.as_uri()}]}})
+        event({"id": {"testSummary": target}, "testSummary": {"overallStatus": verdict, "totalRunCount": 1,
+               "runCount": 1, "attemptCount": 1, "shardCount": 1}})
+    event({"id": {"buildFinished": {}}, "finished": {"exitCode": {"code": 3 if failed else 0,
+           "name": "TESTS_FAILED" if failed else "SUCCESS"}}, "lastMessage": True})
+sys.exit(3 if failed else 1 if mode == "exit-one-no-failure" and first else 0)
+PY
+chmod +x "$work/bazel"
+
+lint_steps='      - uses: ./.github/actions/setup-bazel
+        with:
+          job: lint
+      - uses: ./.github/actions/bazel-test
+        env:
+          PRECEDENCE: step
+          FORWARDED: step-value
+        with:
+          job: lint
+          unit: lint
+          workflow: ${{ job.workflow_file_path }}
+          changes: ${{ inputs.ci-ok-changes }}
+          startup-flags: --host_jvm_args=-Xmx1g
+          flags: --config=workflow-quality --test_env=FORWARDED --test_arg=\literal'
+plain_step='      - name: Check the fixture tree with its own linter
+        run: echo lint'
+
+# called <root> <job> <unit> <targets> [env line]: .github/workflows/ci-job-<job>.yaml, a workflow
+# ci.yaml's job of that name calls with ci-ok-changes, whose one sub-job writes the unit and runs
+# the steps on stdin.
+called() {
+  {
+    printf 'on:\n  workflow_call:\n    inputs:\n      ci-ok-changes:\n        type: string\n'
+    [ "$2" != lint ] || printf 'env:\n  PRECEDENCE: workflow\n  FORWARDED: workflow-value\n'
+    printf 'jobs:\n  %s:\n    runs-on: ubuntu-24.04\n    env:\n      BAZEL_UNIT: %s/%s\n      BAZEL_TARGETS: %s\n' "$2" "$2" "$3" "$4"
+    [ -z "${5:-}" ] || printf '      %s\n' "$5"
+    printf '    steps:\n'
+    cat
+  } > "$1/.github/workflows/ci-job-$2.yaml"
+}
+
+# repo <name> [case]: an isolated repository: base (the fixture), tip (the default branch, one
+# commit past base) and H (one commit past base, its source changed), checked out at H. All pins,
+# CI definitions and stand-ins belong to the commits; only the selection's scripts come from this
+# checkout.
+repo() {
+  local name=$1 mode=${2:-$1}
+  root="$work/$name"
+  mkdir -p "$root/bazel" "$root/.github/scripts" "$root/.github/actions/setup-bazel" "$root/.github/workflows"
+  cp "$script_dir/bazel-select.sh" "$script_dir/bazel_patterns.py" "$script_dir/event-outputs.jq" "$root/bazel/"
+  cp "$script_dir/../.github/scripts/ci-ok-classes.jq" "$script_dir/../.github/scripts/ci_ok_classes.py" \
+    "$script_dir/../.github/scripts/ci_router_outputs.py" "$script_dir/../.github/scripts/fetch-depth-if-shallow.sh" \
+    "$root/.github/scripts/"
+  cp "$work/bazel" "$root/stand-in-bazel"
+  printf '%s\n' "$mode" > "$root/case"
+  printf 'module(name = "fixture")\n' > "$root/MODULE.bazel"
+  printf 'base-source\n' > "$root/source.txt"
+  printf 'fixture-bazel-pin\n' > "$root/.bazelversion"
+  printf '# fixture tool pins\n' > "$root/.github/ci-tools.yaml"
+  printf '# fixture image pins\n' > "$root/.github/ci-images.yaml"
+  cat > "$root/.github/actions/setup-bazel/bootstrap.sh" <<'SH'
+setup_bazel_install() {
+  [ "$#" -eq 5 ] || return 2
+  [ "$(cat "$1/case")" != failed-setup ] || return 7
+  [ "$(cat "$1/.bazelversion")" = fixture-bazel-pin ] || return 8
+  mkdir -p "$2" "$3"
+  cp "$1/stand-in-bazel" "$2/bazel"
+  chmod +x "$2/bazel"
+  if [ "$4" = true ]; then
+    printf '#!/bin/sh\nexit 0\n' > "$2/bazel-diff"
+    chmod +x "$2/bazel-diff"
+  fi
+  export PATH="$2:$PATH" BAZELISK_HOME="$3" BAZELISK_VERIFY_SHA256=fixture-digest
+  printf 'with bazel-diff %s, reuse verified cache %s\n' "$4" "$5" >> "$PROBE_SETUP"
+}
+SH
+  cat > "$root/bazel/affected.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s %s %s\n' "$1" "$2" "${BAZEL_DIFF:+bazel-diff}" >> "$PROBE_AFFECTED"
+[ "$(cat case)" != failed-affected ] || exit 8
+mkdir -p "$BAZEL_AFFECTED_DIR"
+printf '//later:quality\n//slow:suite\n' > "$BAZEL_AFFECTED_DIR/bazel-diff.txt"
+cat "$BAZEL_AFFECTED_DIR/bazel-diff.txt"
+SH
+  cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: CI
+on: [pull_request, merge_group]
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      text_checks: ${{ steps.select.outputs.text_checks }}
+      slow: ${{ (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:slow')) && steps.select.outputs.slow || 'false' }}
+      bazel_units: ${{ steps.select.outputs.bazel_units }}
+      selector_failed: ${{ steps.select.outputs.selector_failed }}
+      pull_request: ${{ steps.event.outputs.pull_request }}
+    steps:
+      - id: event
+        run: mkdir -p "$RUNNER_TEMP/event-fields" && bazel/bazel-select.sh event-fields > "$RUNNER_TEMP/event-fields/event-fields.json"
+      - id: plan
+        run: bazel/bazel-select.sh plan
+      - id: setup
+        uses: ./.github/actions/setup-bazel
+      - id: affected
+        run: bazel/affected.sh "$BASE" "$HEAD" > "$BAZEL_AFFECTED_DIR/reached.txt"
+      - id: select
+        run: bazel/bazel-select.sh answer
+  lint:
+    needs: changes
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    uses: ./.github/workflows/ci-job-lint.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+  text-checks:
+    needs: changes
+    if: needs.changes.outputs.text_checks == 'true'
+    uses: ./.github/workflows/ci-job-text-checks.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+  slow:
+    needs: changes
+    if: needs.changes.outputs.slow == 'true'
+    uses: ./.github/workflows/ci-job-slow.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+YAML
+  if [ "$mode" = plain-step ]; then
+    printf '%s\n%s\n' "$plain_step" "$lint_steps" | called "$root" lint lint //checks/... 'PRECEDENCE: job'
+  else
+    printf '%s\n' "$lint_steps" | called "$root" lint lint //checks/... 'PRECEDENCE: job'
+  fi
+  called "$root" text-checks text-checks //later/... 'READS_BASE: "true"' <<'YAML'
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: text-checks
+          unit: text-checks
+          workflow: ${{ job.workflow_file_path }}
+          changes: ${{ inputs.ci-ok-changes }}
+          flags: --config=later
+YAML
+  called "$root" slow slow //slow/... <<'YAML'
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: slow
+          unit: slow
+          workflow: ${{ job.workflow_file_path }}
+          changes: ${{ inputs.ci-ok-changes }}
+          flags: --config=slow
+YAML
+  git_at "$root" init -q
+  git_at "$root" add -A
+  git_at "$root" commit -qm base
+  git_at "$root" tag base
+  printf 'the default branch moved on\n' > "$root/tip.txt"
+  git_at "$root" add tip.txt
+  git_at "$root" commit -qm tip
+  git_at "$root" tag tip
+  git_at "$root" reset -q --hard base
+  printf 'committed-head\n' > "$root/source.txt"
+  git_at "$root" add source.txt
+  git_at "$root" commit -qm head
+  head=$(git_at "$root" rev-parse HEAD)
+  base_commit=$(git_at "$root" rev-parse base)
+  tip_commit=$(git_at "$root" rev-parse tip)
+}
+
+# run_case <ref> [VAR=value...]: the consumer on H and ref from the root of the fixture's working
+# tree, as the push step runs it, with the runtime's Git settings and the variables given. Sets
+# status, out (its standard error) and evidence (the directory it named).
+run_case() {
+  local ref=$1
+  shift
+  mkdir -p "$root/scratch-parent" "$root/probe-bin"
+  rm -f "$root/failures"
+  : > "$root/bazel.jsonl"
+  : > "$root/reader.log"
+  : > "$root/setup.log"
+  : > "$root/affected.log"
+  : > "$root/git.jsonl"
+  status=0
+  (cd "$root" && "${fixture_env[@]}" "PATH=$work/bin:$PATH" \
+    "PREPUSH_CACHE=$root/cache" "PREPUSH_SCRATCH_PARENT=$root/scratch-parent" \
+    "PREPUSH_FAILURE_MARKER=$root/failures" "PROBE_LOG=$root/bazel.jsonl" \
+    "PROBE_READER_LOG=$root/reader.log" "PROBE_BIN=$root/probe-bin" "PROBE_SETUP=$root/setup.log" \
+    "PROBE_AFFECTED=$root/affected.log" "PROBE_NATIVE=$native_reader" "PROBE_GIT_LOG=$root/git.jsonl" \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=fixture.kept GIT_CONFIG_VALUE_0=kept GIT_TERMINAL_PROMPT=0 "$@" \
+    bash "$consumer" "$head" "$ref") > "$root/stdout" 2> "$root/stderr" || status=$?
+  out=$(cat "$root/stderr")
+  evidence=$(sed -n 's/^prepush: native evidence: //p' "$root/stderr")
+}
+
+# rows <python expression over tests, rows>: the expression's value, lowercase, over the stand-in
+# Bazel's log of this run: rows, every call; tests, its test calls.
+rows() {
+  python3 - "$root/bazel.jsonl" "$1" <<'PY'
+import json
+import sys
+rows = [json.loads(line) for line in open(sys.argv[1])]
+tests = [row for row in rows if row["command"] == "test"]
+print(str(eval(sys.argv[2])).lower())
+PY
+}
+
+# executed: each test call as the labels it ran and its words that name no path, in order.
+executed() {
+  python3 - "$root/bazel.jsonl" <<'PY'
+import json
+import sys
+rows = [json.loads(line) for line in open(sys.argv[1])]
+print(json.dumps([[row["requested"], [word for word in row["argv"] if "/" not in word]]
+                  for row in rows if row["command"] == "test"], separators=(",", ":")))
+PY
+}
+# The test calls of the router at H: lint's unit whole (the always-run job's step, which no leg file
+# lists) and text-checks' reached target, each with its step's startup flags and flags; never slow's.
+expected_calls='[[["//checks:quality"],["--nosystem_rc","--nohome_rc","--host_jvm_args=-Xmx1g","--batch","test","--config=ci","--config=workflow-quality","--test_env=FORWARDED","--test_arg=\\literal","--nozip_undeclared_test_outputs","--keep_going"]],[["//later:quality"],["--nosystem_rc","--nohome_rc","--batch","test","--config=ci","--config=later","--nozip_undeclared_test_outputs","--keep_going"]]]'
+runtime_id() { (cd "$root" && "${fixture_env[@]}" bash bazel/bazel-select.sh runtime-id "$1"); }
+marker_label() { if [ -s "$root/failures" ]; then jq -r .label "$root/failures" | sort -u | paste -sd ' '; fi; }
+is_true() { "$@" && echo true || echo false; }
+
+echo "case: clean H passes from a caller whose working tree, index, Git context and CI_COMPARISON_KIND are not H's"
+repo pass
+lint_id=$(runtime_id .github/workflows/ci-job-lint.yaml)
+text_id=$(runtime_id .github/workflows/ci-job-text-checks.yaml)
+mkdir -p "$root/foreign"
+git_at "$root/foreign" init -q
+printf 'dirty caller\n' > "$root/source.txt"
+git_at "$root" add source.txt
+printf 'exit 91\n' > "$root/bazel/bazel-select.sh"
+printf 'caller-pin\n' > "$root/.bazelversion"
+printf 'setup_bazel_install() { return 92; }\n' > "$root/.github/actions/setup-bazel/bootstrap.sh"
+printf 'jobs: {}\n' > "$root/.github/workflows/ci.yaml"
+run_case tip "GIT_DIR=$root/foreign/.git" "GIT_INDEX_FILE=$root/foreign/.git/index" \
+  "GIT_WORK_TREE=$root/foreign" "GIT_OBJECT_DIRECTORY=$root/foreign/.git/objects" \
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES=$root/foreign/.git/objects" "GIT_COMMON_DIR=$root/foreign/.git" \
+  GIT_PREFIX=foreign/ GIT_CONFIG_PARAMETERS=invalid-caller-context CI_COMPARISON_KIND=none
+check 'exits 0 with its PASS line, and prints nothing on standard output' \
+  "$(is "$status/$(contains "$out" '^prepush: PASS$')/$(cat "$root/stdout")" '0/true/')"
+check 'every Bazel call ran in the private worktree of H, on its committed source' \
+  "$(rows "bool(rows) and all(row['source'] == 'committed-head' and row['head'] == '$head' and row['cwd'].startswith('$root/scratch-parent/prepush.') and row['cwd'].endswith('/worktrees/head') for row in rows)")"
+check 'both groups ran with their invocation, the held-back lane did not, and each had its env: and runtime identity' \
+  "$(is "$(executed)/$(rows "[(t['env']['PRECEDENCE'], t['env']['FORWARDED'], t['env']['READS_BASE'], t['env']['LEGION_TEST_RUNTIME_ID']) for t in tests] == [('step', 'step-value', None, '$lint_id'), (None, None, 'true', '$text_id')]")" "$expected_calls/true")"
+check 'every Bazel call has one output base and its own execution log, profile, BEP and target file' \
+  "$(rows "len({w for row in rows for w in row['argv'] if w.startswith('--output_base=')}) == 1 and all(sum(w.startswith(f) for w in t['argv']) == 1 for t in tests for f in ('--execution_log_compact_file=', '--profile=', '--build_event_json_file=', '--target_pattern_file='))")"
+check "no Git command saw the caller's Git context, and each kept the runtime's settings" "$(python3 - "$root/git.jsonl" <<'PY'
+import json
+import sys
+rows = [json.loads(line) for line in open(sys.argv[1])]
+context = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+           'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_PREFIX', 'GIT_CONFIG_PARAMETERS')
+print(str(bool(rows) and all(all(row[key] is None for key in context) and row['GIT_CONFIG_COUNT'] == '1'
+                             and row['GIT_CONFIG_KEY_0'] == 'fixture.kept' and row['GIT_CONFIG_VALUE_0'] == 'kept'
+                             and row['GIT_TERMINAL_PROMPT'] == '0' for row in rows)).lower())
+PY
+)"
+check "with a base, the caller's CI_COMPARISON_KIND reaches no Bazel call, and every call's TMPDIR is the run's own" \
+  "$(rows "all(row['env']['CI_COMPARISON_KIND'] is None and row['env']['TMPDIR'] == row['cwd'][:-len('/worktrees/head')] + '/tmp' for row in rows)")"
+check "the native reader read each group's BEP for the test command, following it" \
+  "$(is "$(grep -c -- '^verdict --command test --requested .* --follow --failure-marker .*/groups/[12]/native-failures .*/groups/[12]/bep.json$' "$root/reader.log")" 2)"
+check "each group's native files and the selection's are kept as evidence" \
+  "$(is_true test -s "$evidence/groups/1/bep.json" -a -s "$evidence/groups/1/profile.json.gz" -a -s "$evidence/groups/1/execution-log.binpb.zst" -a -s "$evidence/groups/2/verdict.json" -a -s "$evidence/select/effective.json")"
+
+echo "case: the worktree, its registration and the scratch directory are gone at the end"
+check 'no worktree registration names the scratch parent, which holds nothing, and remains' \
+  "$(is "$(contains "$(git_at "$root" worktree list --porcelain)" "$root/scratch-parent")/$(ls -A "$root/scratch-parent")/$(is_true test -d "$root/scratch-parent")" false//true)"
+
+echo "case: the worktree is exactly H, and B is the merge base of H and the ref, not the ref's tip"
+check 'prints B as the merge base, beside the tip T' "$(contains "$out" "^prepush: B=$base_commit (merge base with T=$tip_commit)\$")"
+check "the plan and bazel-diff measured H from that base, with H's bazel-diff from a verified, reused cache" \
+  "$(is "$(jq -r '.base + " " + .head' "$evidence/select/plan.json")/$(cat "$root/affected.log")/$(cat "$root/setup.log")" "$base_commit $head/$base_commit $head bazel-diff/with bazel-diff true, reuse verified cache true")"
+check 'every Bazel call saw BASE and HEAD as those commits, in a worktree of H' \
+  "$(rows "all(row['env']['BASE'] == '$base_commit' and row['env']['HEAD'] == '$head' and row['head'] == '$head' for row in rows)")"
+
+echo "case: a failing check is FAIL naming its target, and its native record reaches the failure marker"
+repo failed-check
+run_case tip
+check 'exits 1 with its FAIL line' "$(is "$status/$(contains "$out" '^prepush: FAIL$')" 1/true)"
+check 'the FAIL names its target, its group fails and the other group passes' \
+  "$(is "$(contains "$out" '^prepush: //checks:quality: FAIL;')/$(contains "$out" '^prepush: group 1: FAIL$')/$(contains "$out" '^prepush: group 2: PASS$')" true/true/true)"
+check "the failed target's native record is in PREPUSH_FAILURE_MARKER" "$(is "$(marker_label)" //checks:quality)"
+
+for kind in no-ref missing-ref orphan; do
+  echo "case: $kind: a run with no base exports CI_COMPARISON_KIND=none and records the no-base fact"
+  repo "$kind" pass
+  case "$kind" in
+    no-ref) ref= reason='no default-branch ref was given' ;;
+    missing-ref) ref=not-a-ref reason='the default-branch ref not-a-ref names no commit here' ;;
+    orphan)
+      ref=$(git_at "$root" commit-tree "$(git_at "$root" rev-parse 'HEAD^{tree}')" -m orphan)
+      reason="H and the default-branch tip $ref have no common ancestor"
+      ;;
+  esac
+  run_case "$ref"
+  check 'exits 3, incomplete, naming why there is no base' "$(is "$status/$(contains "$out" "^prepush: no B: $reason\$")/$(contains "$out" '^prepush: INCOMPLETE$')" 3/true/true)"
+  check 'every check ran whole with CI_COMPARISON_KIND=none, the reason and no BASE' \
+    "$(rows "len(tests) == 2 and all(t['env']['CI_COMPARISON_KIND'] == 'none' and t['env']['NO_BASE_REASON'] == '''$reason''' and t['env']['BASE'] == '' for t in tests)")"
+  check "the selection's plan and effective.json record the no-base fact, and no bazel-diff ran" \
+    "$(is "$(jq -c '[.decision.mode, .decision.base, .decision.base_fact]' "$evidence/select/effective.json")/$(cat "$root/affected.log")" "[\"no-base\",null,\"$reason\"]/")"
+done
+
+for kind in failed-setup failed-affected failed-reader; do
+  echo "case: $kind: a failed preparation is incomplete, not FAIL, and runs no check"
+  repo "$kind"
+  run_case tip
+  case "$kind" in
+    failed-setup) reason="Bazel's preparation failed: setup-bazel's setup_bazel_install exited 7" ;;
+    failed-affected) reason='bazel/affected.sh exited 8' ;;
+    failed-reader) reason="the preparation of H's native verdict reader failed: bazel build exited 1" ;;
+  esac
+  check 'exits 3 with its reason, and no FAIL' \
+    "$(is "$status/$(contains "$out" "^prepush: INCOMPLETE: $reason\$")/$(contains "$out" 'FAIL')/$(marker_label)" 3/true/false/)"
+  check 'no check ran' "$(is "$(executed)" '[]')"
+done
+
+echo "case: Bazel's exit 1 with no failed check in complete, passing build events is incomplete"
+repo exit-one-no-failure
+run_case tip
+check 'exits 3, its group incomplete for that exit, and no FAIL' \
+  "$(is "$status/$(contains "$out" '^prepush: INCOMPLETE: group 1: Bazel exited 1 with no failed check in its build events$')/$(contains "$out" '^prepush: group 1: INCOMPLETE$')/$(contains "$out" 'FAIL')" 3/true/true/false)"
+
+echo "case: a FAIL with another group incomplete stays FAIL"
+repo fail-then-incomplete
+run_case tip
+check 'exits 1 with its FAIL line' "$(is "$status/$(contains "$out" '^prepush: FAIL$')" 1/true)"
+check 'group 1 fails and group 2 is incomplete for its missing evidence' \
+  "$(is "$(contains "$out" '^prepush: group 1: FAIL$')/$(contains "$out" '^prepush: group 2: INCOMPLETE$')/$(contains "$out" '^prepush: INCOMPLETE: group 2: no native bep.json$')" true/true/true)"
+check "the failed target's native record is in PREPUSH_FAILURE_MARKER" "$(is "$(marker_label)" //checks:quality)"
+
+echo "case: a plain step of an always-run job is not run here, with its line, and the verdict is incomplete"
+repo plain-step
+run_case tip
+check 'exits 3, incomplete' "$(is "$status/$(contains "$out" '^prepush: INCOMPLETE$')" 3/true)"
+check "prints the step's line with why it was not run" \
+  "$(contains "$out" "^prepush $head: not run here: lint/Check the fixture tree with its own linter (a plain workflow step, which no Bazel target runs yet)\$")"
+check 'the Bazel checks still ran and passed' \
+  "$(is "$(executed)/$(contains "$out" '^prepush: group 1: PASS$')/$(contains "$out" '^prepush: group 2: PASS$')" "$expected_calls/true/true")"
+
+echo "case: the caller's GITHUB_EVENT_NAME, GITHUB_ACTIONS, CI, RUNNER_TEMP and GITHUB_OUTPUT change nothing"
+repo ci-variables pass
+run_case tip GITHUB_EVENT_NAME=merge_group GITHUB_ACTIONS=true CI=true GITHUB_EVENT_PATH=/nonexistent \
+  "RUNNER_TEMP=$root/caller-runner-temp" "GITHUB_OUTPUT=$root/caller-output"
+check 'exits 0 with its PASS line, and runs the same checks as a run without them' \
+  "$(is "$status/$(contains "$out" '^prepush: PASS$')/$(executed)" "0/true/$expected_calls")"
+check 'no Bazel call saw any of them, and the selection answered for the local event' \
+  "$(is "$(rows "all(all(row['env'][name] is None for name in ('GITHUB_EVENT_NAME', 'GITHUB_ACTIONS', 'CI', 'GITHUB_OUTPUT', 'RUNNER_TEMP')) for row in rows)")/$(jq -r .decision.event "$evidence/select/effective.json")" true/local)"
+check "nothing was written to the caller's GITHUB_OUTPUT or RUNNER_TEMP" \
+  "$(is "$(is_true test -e "$root/caller-output")/$(is_true test -e "$root/caller-runner-temp")" false/false)"
+
+summary 'bazel/prepush.sh'

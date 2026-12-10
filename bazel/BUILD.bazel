@@ -5,6 +5,8 @@ load("//bazel/sh:defs.bzl", "harness_test")
 # reaches, bazel-select.sh writes the job's answer, and .github/actions/bazel-test runs
 # bazel-select.sh's leg verb; bazel_patterns.py is imported by bazel-select.sh, the CI checks,
 # .github/scripts/ci_unit_results.py and packages/envoy/scripts/database-skips-targets.py.
+# prepush.sh, the check of a commit before a push on that selection, is the command the push step's
+# harness commits (packages/daemon/internal/leakguard/prepush_consumer_test.go).
 exports_files(
     [
         "affected.sh",
@@ -12,8 +14,30 @@ exports_files(
         "bazel_patterns.py",
         "cache-fill.sh",
         "event-outputs.jq",
+        "prepush.sh",
     ],
     visibility = ["//visibility:public"],
+)
+
+# prepush.sh over committed fixtures that hold this package's selection (bazel-select.sh,
+# bazel_patterns.py, event-outputs.jq and the ci-ok and router scripts they read), with stand-ins
+# for Bazel, its bootstrap and bazel-diff, and the real native verdict reader,
+# //tools/bazelci/cmd/bazel-cache.
+harness_test(
+    name = "prepush_test",
+    src = "prepush.test.sh",
+    data = [
+        "bazel-select.sh",
+        "bazel_patterns.py",
+        "event-outputs.jq",
+        "prepush.sh",
+        "//.github/scripts:ci-ok-classes.jq",
+        "//.github/scripts:ci_ok_classes.py",
+        "//.github/scripts:ci_router_outputs.py",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//.github/scripts:test-lib.sh",
+        "//tools/bazelci/cmd/bazel-cache",
+    ],
 )
 
 # Job test: bazel-select.sh's answer for each event and each case that runs a job whole, over
