@@ -883,19 +883,24 @@ export function createLegionDaemonClient(
     );
   };
 
-  /** The route's success body, read through `schema`. In `options`, `signal` aborts the request,
-   * its answer's body included; `mismatch` holds the body to the request where it is given
-   * (`parseBody`); and `statusAlone` is `call`'s. */
+  /** What `read` and `post` take beside the request: `signal` aborts the request, its answer's
+   * body included; `mismatch` holds the body to the request where it is given (`parseBody`); and
+   * `statusAlone` is `call`'s. A member may be given as undefined, as a caller that forwards an
+   * optional signal of its own does, which a host compiled with `exactOptionalPropertyTypes`
+   * (claude-envoy) holds it to. */
+  type ReadOptions<T> = {
+    readonly signal?: AbortSignal | undefined;
+    readonly mismatch?: ((value: T) => string | undefined) | undefined;
+    readonly statusAlone?: boolean | undefined;
+  };
+
+  /** The route's success body, read through `schema`, with `options` (`ReadOptions`). */
   const read = async <T>(
     method: "GET" | "POST",
     path: string,
     schema: z.ZodType<T>,
     body?: object,
-    options?: {
-      readonly signal?: AbortSignal;
-      readonly mismatch?: (value: T) => string | undefined;
-      readonly statusAlone?: boolean;
-    }
+    options?: ReadOptions<T>
   ): Promise<T> => {
     const { status, text, daemonContract } = await call(
       method,
@@ -925,11 +930,7 @@ export function createLegionDaemonClient(
     request: z.ZodType<Input>,
     response: z.ZodType<Output>,
     body: Input,
-    options?: {
-      readonly signal?: AbortSignal;
-      readonly mismatch?: (value: Output) => string | undefined;
-      readonly statusAlone?: boolean;
-    }
+    options?: ReadOptions<Output>
   ): Promise<Output> => read("POST", path, response, request.parse(body) as object, options);
 
   /** The claim routes that answer 204 and nothing else. */
