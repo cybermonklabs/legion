@@ -276,6 +276,37 @@ var settingsExcluded = map[string]string{
 	"RepositoryCacheConfig.Bucket":         "runtime.kubernetes.repository_cache.bucket: the deployment's own Cloud Storage bucket, named by a route that authenticates nobody (GET /legion/v1/state); the cache pods alone read it, from their own environment, and an issue pod reaches its packs through the addresses its cache signs",
 	"RepositoryCacheConfig.ServiceAccount": "runtime.kubernetes.repository_cache.service_account: the ServiceAccount the cache pods alone run as, the one holding the bucket's grant, which each cache pod reads from its own spec",
 
+	// The `answers` block and the tmux session database's file, which the loader reads and checks
+	// and no other daemon code reads yet.
+	"Config.Answers":                 "not shown yet: answers, the answer loop's block, which no pod or plugin reads or acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"Answers.RoutesFile":             "not shown yet: answers.routes_file, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.Providers":              "not shown yet: answers.providers, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.Prices":                 "not shown yet: answers.prices, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.ConversationStore":      "not shown yet: answers.conversation_store, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.Bounds":                 "not shown yet: answers.bounds, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.WebSearch":              "not shown yet: answers.web_search, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerEndpoint.BaseURL":         "not shown yet: answers.providers.<provider>.base_url, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerEndpoint.Credential":      "the source of a credential: a model provider's key as answers.providers.<provider>.api_key_file or api_key_command names it",
+	"AnswerCredential.File":          "the path of a file holding a credential: answers.providers.<provider>.api_key_file",
+	"AnswerCredential.Command":       "the source of a credential: answers.providers.<provider>.api_key_command, the command that prints a model provider's key",
+	"AnswerPrice.Input":              "not shown yet: answers.prices.<model>.input, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerPrice.Output":             "not shown yet: answers.prices.<model>.output, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerPrice.CacheWrite":         "not shown yet: answers.prices.<model>.cache_write, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerPrice.CacheRead":          "not shown yet: answers.prices.<model>.cache_read, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.Answer":            "not shown yet: answers.bounds.answer_seconds, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.ModelCalls":        "not shown yet: answers.bounds.model_calls, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.OutputTokens":      "not shown yet: answers.bounds.output_tokens, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.GHCall":            "not shown yet: answers.bounds.gh_seconds, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.GHOutputChars":     "not shown yet: answers.bounds.gh_output_chars, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.GHCalls":           "not shown yet: answers.bounds.gh_calls, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.Concurrent":        "not shown yet: answers.bounds.concurrent, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.DailyUSD":          "not shown yet: answers.bounds.daily_usd, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerWebSearch.Model":          "not shown yet: answers.web_search.model, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerWebSearch.PricePerSearch": "not shown yet: answers.web_search.price_per_search, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"ConversationStore.DSNFile":      "the path of a file holding a credential: answers.conversation_store.dsn_file, the file holding the session database's DSN, which carries its password",
+	"ConversationStore.Database":     "not shown yet: answers.conversation_store.user with the instance and database runtime.kubernetes.session_database names, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Tmux.SessionDSNFile":            "the path of a file holding a credential: runtime.tmux.session_dsn_file, the file holding the session database's DSN, which carries its password",
+
 	// Whether the file sets issue_pods' act share, which the loader reads from issue_pods' block.
 	"MemoryGuardConfig.IssuePodsActPercentSet": "derived: whether runtime.kubernetes.memory_guard.issue_pods.act_percent is set, which the loader settles from issue_pods' block and by which an issue pod launcher whose hello does not say that its guard acts again after a give-up is sent that share or its own default; no legion.yaml key names it, and the settings carry that key",
 }

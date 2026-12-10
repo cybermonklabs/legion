@@ -410,6 +410,7 @@ filegroup(
     srcs = glob(["testdata/gh-help/*"]),
     visibility = [
         "//packages/daemon/internal/ghroute:__pkg__",
+        "//packages/daemon/internal/ghtool:__pkg__",
     ],
 )
 

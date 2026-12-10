@@ -9,12 +9,32 @@
 // also refuses what a pod could not run with: the `runtime.kubernetes` block's own values, and the
 // keys outside it every pod needs.
 //
-// Load resolves path keys against the file's directory and keeps them as paths. It checks that
-// the prompt files in `role_prompt_files` can be read and are not blank, but keeps no words.
-// Boot and `legion config check` (daemon.CheckStart) read the other files the configuration names
-// too, including the owners' plan guidance (`plan_guidance`, Config.ReadPlanGuidance) and the
-// prompt files of hooks and of roles the deployment defines. The daemon reads instructions, the
-// plan guidance and role prompt files again at each launch, so an edit needs no restart.
+// Load resolves path keys against the file's directory and keeps them as paths:
+// `instructions`, `plan_guidance`, `private_name_rules_file`, `envoy_token_file`,
+// `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`, `nats_daemon_service_token_file`,
+// `operator_token_file`, `hooks[].prompt_file`, `roles.<name>.prompt_file`,
+// `role_prompt_files` and `runtime.kubernetes.kubeconfig`. It checks that the prompt files in
+// `role_prompt_files` can be read and are not blank, but keeps no words. Boot and
+// `legion config check` (daemon.CheckStart) read the other files too, through ReadSecretPointer,
+// Config.ReadInstructions, Config.ReadPlanGuidance, ReadHookPrompt, ReadRolePrompt, the daemon's
+// read of the private-name rule file (internal/daemon's launchSecrets), and the runtime's client.
+// The daemon reads instructions, the owners' plan guidance and role prompt files again at each
+// launch, so an edit needs no restart. `answers.conversation_store.dsn_file` and
+// `runtime.tmux.session_dsn_file` are resolved and kept as paths too, and no daemon code reads
+// them yet. `answers.routes_file`, the agents' Oh My Pi model-routes file, is resolved the same
+// way and read by Load and LoadForValidation alike, for the names of its providers, which every
+// key of `answers.providers` must be (resolveAnswers): a configuration that sets it loads only
+// where that file is, and no other daemon code reads it yet. A model provider's key
+// (`answers.providers.<provider>`'s `api_key_file` or `api_key_command`) is read at none of these.
+// For an answer, Oh My Pi reads it at the answer's first model call and again after a 401, and runs
+// `api_key_command` under its own environment in an empty directory of the answer engine's own, so
+// a key command names its program and its files by absolute path and takes its inputs as
+// arguments; for web_search, the daemon reads it again on each search (AnswerCredential.Read).
+// The load keeps `api_key_file`, as it keeps `answers.routes_file`,
+// `answers.conversation_store.dsn_file`, `runtime.tmux.session_dsn_file` and each entry of
+// `runtime.tmux.pi_config_files`, as an absolute path: an absolute one as written, and a relative
+// one resolved against the file's directory, and against the working directory too where the file
+// is named by a relative path.
 package config
 
 import (
@@ -328,6 +348,12 @@ type Config struct {
 	// WorkerBackends is `worker_backends`: the phase-worker roles that run on a backend other than
 	// Oh My Pi, by role; a role it leaves out runs on Oh My Pi (BackendFor).
 	WorkerBackends map[claim.Role]runtime.Backend
+	// Answers is the `answers` block, settled: the model loop that answers a question to an agent
+	// that is not running, from its own conversation. Nil while the loop is off: the file sets no
+	// block, or sets one that names no model provider or no conversation store its runtime needs,
+	// or sets one beside `dispatch_token_broker: true`, and the loader then adds the warning that
+	// says why (resolveAnswers). The daemon then answers nothing, as before the block existed.
+	Answers *Answers
 	// RoleConfigFiles is `role_config_files`: the Oh My Pi settings overlays one role names in its
 	// PI_CONFIG_FILES and no other role does, by role, each after the overlays every role names
 	// (runtime.tmux.pi_config_files, or runtime.kubernetes.pod.env's PI_CONFIG_FILES); a role it
@@ -367,6 +393,12 @@ type Config struct {
 	// a project still sets such a key (readProject's `deploys`): the key is accepted and warned
 	// about rather than refused, since the deployment that writes it releases on its own schedule
 	// (docs/solutions/envoy/a-setting-another-repositorys-deployment-sets-is-removed-in-two-releases-pr2674.md).
+	// After them comes at most one more: the line saying the answer loop is off because the file
+	// sets `answers` beside `dispatch_token_broker: true` (answersOffUnderBroker), or names no
+	// model provider (answersOffWithNoProvider) or, naming one, no connection to the conversation
+	// store (answersOff). Under the broker it is the broker line alone; when both of the others are
+	// missing it is the provider line alone, which then names both (resolveAnswers). It comes last
+	// since the loader settles `answers` only once it has read every key.
 	// `legion start` logs each before any other work this boot does with the configuration, and
 	// `legion config check` prints each right after its OK line, so an operator reads the
 	// same sentence either way.
@@ -563,6 +595,7 @@ type fileConfig struct {
 	Roles                    []Role
 	RoleTypes                []plan.Type
 	WorkerBackends           map[claim.Role]runtime.Backend
+	Answers                  *answersFile
 	RoleConfigFiles          map[claim.Role][]string
 	RolePromptFiles          map[claim.Role]string
 	WorkerStallBackstops     map[claim.Role]time.Duration
@@ -1129,6 +1162,20 @@ func websocketURL(raw string) bool {
 // key's shape is refused by the key alone (shapelessWord): url.Parse takes a scheme of letters,
 // digits, "+", "-" and ".", which a lower-case token pasted before a `://` is.
 func dispatchBase(value, key string) (string, error) {
+	base, err := httpBase(value, key)
+	if err != nil {
+		return "", err
+	}
+	if strings.HasSuffix(base, "/mcp") {
+		return "", fmt.Errorf("%s must be the dispatch service base URL, not the /mcp endpoint", key)
+	}
+	return base, nil
+}
+
+// httpBase is a base URL an HTTP client appends paths to: an http or https scheme, a host, no
+// query or fragment, and its trailing slashes dropped (trimmedBase). A scheme of no key's shape is
+// refused by the key alone (shapelessWord), so a pasted token before a `://` is never printed.
+func httpBase(value, key string) (string, error) {
 	parsed, err := validURL(value, key)
 	if err != nil {
 		return "", err
@@ -1139,14 +1186,7 @@ func dispatchBase(value, key string) (string, error) {
 		}
 		return "", fmt.Errorf("%s must be http or https, not %q", key, parsed.Scheme)
 	}
-	base, err := trimmedBase(parsed, key)
-	if err != nil {
-		return "", err
-	}
-	if strings.HasSuffix(base, "/mcp") {
-		return "", fmt.Errorf("%s must be the dispatch service base URL, not the /mcp endpoint", key)
-	}
-	return base, nil
+	return trimmedBase(parsed, key)
 }
 
 // readStrings reads a sequence of non-empty strings, in order and with repeats — the shipped
@@ -1633,7 +1673,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 			return Config{}, err
 		}
 	}
-	cfg.Runtime.Tmux = resolveTmux(file.Tmux, configDir)
+	if cfg.Runtime.Tmux, err = resolveTmux(file.Tmux, configDir); err != nil {
+		return Config{}, err
+	}
 	if err := checkProviderKeyFiles(file); err != nil {
 		return Config{}, err
 	}
@@ -1732,6 +1774,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
+		return Config{}, err
+	}
+	if err := resolveAnswers(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
 	cfg.Hooks = settleHooks(file.Hooks, configDir)

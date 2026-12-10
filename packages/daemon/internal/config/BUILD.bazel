@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "config",
     srcs = [
+        "answers.go",
         "backends.go",
         "capabilities.go",
         "config.go",
@@ -61,6 +62,11 @@ go_test(
     srcs = [
         "admission_p0_bound_test.go",
         "age_bound_test.go",
+        "answers_paths_test.go",
+        "answers_paths_written_test.go",
+        "answers_routes_test.go",
+        "answers_test.go",
+        "answers_websearch_test.go",
         "backends_test.go",
         "childenv_test.go",
         "config_test.go",

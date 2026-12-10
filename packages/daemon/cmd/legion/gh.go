@@ -59,7 +59,9 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // and `gh auth git-credential`.
 //
 // The one call whose arguments gh gets otherwise is a `run watch` that would poll more often than
-// once a minute: runGh adds `--interval 60` to it (ghRunWatchArgs).
+// once a minute: runGh adds `--interval 60` to it (ghRunWatchArgs). A help call of `run watch`, by
+// `--help` or by `-h`, is not one: gh only prints for it, so it gets its arguments as given and no
+// notice (ghroute.Target.PrintsOnly).
 //
 // ghroute.TargetOf reads each command from gh's own help, which gh prints the same way until its
 // binary, its configuration, its extensions or the variables it prints under change: runGh keeps
@@ -475,8 +477,9 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		return status
 	}
 	// The guard read the caller's own argv; gh gets it with at most an interval added, which sends
-	// GitHub nothing (ghRunWatchArgs).
-	if call.command == "run watch" {
+	// GitHub nothing (ghRunWatchArgs). A help call of `run watch` gets none, since gh only prints
+	// for it, and its Command names the leaf as a call of it does (ghroute.Target.PrintsOnly).
+	if call.command == "run watch" && !target.PrintsOnly {
 		var raised bool
 		if args, raised = ghRunWatchArgs(args); raised {
 			fmt.Fprintln(stderr, ghRunWatchNotice)

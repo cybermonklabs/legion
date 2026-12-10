@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  The daemon has the first parts of the answer loop, which is to answer a question to one of its stopped agents from that agent's own conversation.
+  The config loader reads and checks an `answers` block: the model providers and their keys, the model prices, the conversation store, the bounds and `web_search`.
+  `answers.routes_file` names the Oh My Pi model-routes file (`models.yml`) the agents read, and the loader reads that file too, `legion config check` included.
+  Each key of `answers.providers` is the name that file gives a provider, whatever API the provider uses, and `answers.prices` prices a model as `<provider>/<model>` for a provider `answers.providers` names.
+  The loader refuses a routes file it cannot read or parse, a block that names providers and no `routes_file`, and a provider key the routes file does not name.
+  It warns, and leaves the loop off, when the block names no provider, names no conversation store under `runtime: kubernetes`, or stands beside `dispatch_token_broker: true`.
+  The loader also reads and checks `runtime.tmux.session_store` (`files` or `postgres`) and `runtime.tmux.session_dsn_file`.
+  Migrations 20261202073000 to 20261202073007 add the answer records, and 20261203093000 inserts `agent_message` into the outbox's table of kinds, `outbox_kinds`.
+  A rollback below 20261203093000 deletes queued `agent_message` rows, deletes `agent_message` from `outbox_kinds`, and deletes 20261203093000's version row; it runs before the way back of 20261203030347_outbox_kinds.
+  To go further back, follow the Kubernetes guide and the files of `docs/rollbacks/`, running each way back newest first. Before rolling back past 20261129041016 or 20261126164240, follow "Rolling back or recovering controller publication" to delete queued `project_controller_publish` rows, drop their partial unique index, and delete 20261201022639's version row.
+  New code that nothing calls yet: the Dispatch reply methods (`internal/dispatch/replies.go`), the agent registry writer (`internal/registrywrite`), the record of each agent's conversations and its mirror to the Envoy listener's agent registry (`internal/agenthistory`), `notify.Send`, and the tmux runtime's resume of an Oh My Pi session from a Postgres session table.
+  The history mirror and Oh My Pi backfill keep each numbered agent's actual claim token, accepting only an agent of the recorded role on the same issue and project.
+  An `agent_message` row can name that agent's claim; an older row with no claim still means the role's first agent.
+  `notify.Send` removes credentials in the listener URL from its errors and counts a 408 or 429 answer as an outage.
+  The running daemon changes in the loader: it makes each `runtime.tmux.pi_config_files` overlay an absolute path (against the directory of `legion.yaml`, and the working directory too where `legion.yaml` is named by a relative path, as the default `--config ./legion.yaml` names it), so a daemon with a relative overlay now boots there, where before boot refused the overlay.
+  The load also refuses a `runtime.tmux.pi_config_files` overlay whose settled path gains `:` from either directory, `legion config check` included, where before the load refused only an entry whose own text held `:` and boot refused one that gained `:` from a directory.
+  `internal/daemon` does not start the answer loop, the registry mirror or the reply client, and it does not give `runtime.tmux.session_store` to the tmux runtime, so panes keep their sessions as files.
+time: 2026-11-29T04:40:49Z
+custom:
+    Issue: INFRA-6164
