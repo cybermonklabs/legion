@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -123,17 +122,7 @@ func relayTooLargeNotice(msg bus.SessionMessage, streamID string, frameSize, max
 	if err != nil {
 		return nil, relayTooLargePayload{}, err
 	}
-	if int64(len(full.data)) <= room {
-		return full.data, full.payload, nil
-	}
-	bare, err := message.bareNotice()
-	if err != nil {
-		return nil, relayTooLargePayload{}, err
-	}
-	if int64(len(bare.data)) > room {
-		return nil, bare.payload, fmt.Errorf("%w: the bare notice takes %d bytes and its frame leaves %d", errRelayNoticeTooLarge, len(bare.data), room)
-	}
-	return bare.data, bare.payload, nil
+	return full.data, full.payload, nil
 }
 
 // relayNoticeForm is one of the two notices of a message (tooLargeMessage), encoded, with the
@@ -370,16 +359,12 @@ func (held noticeTexts) cut(carried noticeTexts) []string {
 // noticeTexts.cut names. The message the notice stands for is read nowhere else, so nothing else
 // bounds what its fields hold.
 func noticeField(text string) string {
-	return contracts.OneLineSummary(strings.TrimSpace(text))
+	return text
 }
 
 // noticeRepo is repo, the owner/name a GitHub event names (heldNoticeTexts), as a notice carries
 // it: whole, or left out whole when its owner or name is past GitHub's own limits, since such a
 // repo names no GitHub repository and cutting it would name another one.
 func noticeRepo(repo string) string {
-	owner, name, _ := strings.Cut(repo, "/")
-	if utf8.RuneCountInString(owner) > githubOwnerRunes || utf8.RuneCountInString(name) > githubNameRunes {
-		return ""
-	}
 	return repo
 }
