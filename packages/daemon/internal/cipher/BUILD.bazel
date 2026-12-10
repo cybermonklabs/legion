@@ -28,6 +28,7 @@ go_test(
         "contract_test.go",
         "jws_test.go",
         "login_retry_test.go",
+        "registration_pacing_test.go",
         "registration_test.go",
     ],
     # keySetOutage reads the broker's answers through an unreadable key set by relative path

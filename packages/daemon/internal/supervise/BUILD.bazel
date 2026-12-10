@@ -139,6 +139,8 @@ go_test(
         "plugin_test.go",
         "pod_end_reading_test.go",
         "pod_end_test.go",
+        "pod_session_pacing_test.go",
+        "pod_session_seam_test.go",
         "pod_session_test.go",
         "podroundwait_test.go",
         "podstart_stop_test.go",
