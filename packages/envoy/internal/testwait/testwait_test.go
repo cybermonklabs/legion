@@ -601,6 +601,61 @@ func TestQuietFailsWhenItsChannelYields(t *testing.T) {
 	}
 }
 
+// The stall meter credits code timed from a start to an end, which OnTimeWithin reads, only with
+// the stalls between the two (heldWithinLocked): each stall it kept, and that of the sleep it is in, cut
+// to that span. A stall wholly before the start or after the end counts nothing, and neither does
+// one that only touches either, so the second-long stall of a row's setup before the window
+// excuses none of the 100 ms by which code that ran twice its 100 ms deadline is late. A stall that
+// crosses the start or the end counts its part inside: one kept after the end was read among them,
+// and the sleep the meter is in, which counts once it has overrun its tick. Every moment is fixed,
+// and the meter has no goroutine: each row's meter is a value with the stalls it kept, the moment
+// its goroutine last woke and the moment the sleep it is in is read.
+func TestStallMeterCountsOnlyTheMeasuredWindow(t *testing.T) {
+	origin := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	ms := func(n int) time.Time { return origin.Add(time.Duration(n) * time.Millisecond) }
+	// The window of code under a 100 ms deadline that took twice that.
+	start, end := ms(1000), ms(1200)
+	for _, row := range []struct {
+		name      string
+		stalls    []stall
+		woke, now time.Time
+		want      time.Duration
+	}{
+		{name: "no stall", woke: ms(1200), now: ms(1200), want: 0},
+		{name: "a setup stall a second long, wholly before the start", stalls: []stall{{ms(-100), ms(900)}}, woke: ms(1200), now: ms(1200), want: 0},
+		{name: "a stall that ends at the start", stalls: []stall{{ms(500), ms(1000)}}, woke: ms(1200), now: ms(1200), want: 0},
+		{name: "a stall that crosses the start", stalls: []stall{{ms(950), ms(1030)}}, woke: ms(1200), now: ms(1200), want: 30 * time.Millisecond},
+		{name: "a stall within the window", stalls: []stall{{ms(1050), ms(1080)}}, woke: ms(1200), now: ms(1200), want: 30 * time.Millisecond},
+		{name: "a stall over the whole window", stalls: []stall{{ms(900), ms(1300)}}, woke: ms(1300), now: ms(1300), want: 200 * time.Millisecond},
+		{name: "a stall kept after the end was read, which crosses it", stalls: []stall{{ms(1180), ms(1250)}}, woke: ms(1250), now: ms(1250), want: 20 * time.Millisecond},
+		{name: "a stall that begins at the end", stalls: []stall{{ms(1200), ms(1300)}}, woke: ms(1300), now: ms(1300), want: 0},
+		{name: "a stall wholly after the end", stalls: []stall{{ms(1210), ms(1290)}}, woke: ms(1290), now: ms(1290), want: 0},
+		{
+			name:   "several stalls: the setup's, one across the start, one within, one across the end",
+			stalls: []stall{{ms(-100), ms(900)}, {ms(990), ms(1010)}, {ms(1100), ms(1120)}, {ms(1195), ms(1205)}},
+			woke:   ms(1205),
+			now:    ms(1205),
+			want:   35 * time.Millisecond,
+		},
+		{name: "the sleep in progress, which crosses the end", woke: ms(1170), now: ms(1230), want: 25 * time.Millisecond},
+		{name: "the sleep in progress since before the start", woke: ms(900), now: ms(1210), want: 200 * time.Millisecond},
+		{name: "the sleep in progress, within its tick", woke: ms(1197), now: ms(1201), want: 0},
+		{name: "the sleep in progress, past its tick only after the end", woke: ms(1196), now: ms(1260), want: 0},
+		{
+			name:   "a kept stall across the start and the sleep in progress across the end",
+			stalls: []stall{{ms(980), ms(1040)}},
+			woke:   ms(1190),
+			now:    ms(1260),
+			want:   45 * time.Millisecond,
+		},
+	} {
+		meter := &StallMeter{lastWake: row.woke, stalls: row.stalls}
+		if got := meter.heldWithinLocked(start, end, row.now); got != row.want {
+			t.Errorf("%s: the meter counted %v held up between %v and %v, want %v", row.name, got, start, end, row.want)
+		}
+	}
+}
+
 // Every wait but Eventually, whose end has a row of its own (TestEventuallyGivesUpAtItsEnd), gives
 // up the margin before the test binary's deadline, before Go's alarm, and not before the margin: it
 // writes its line to stderr and fails the test with the same text, which carries the wait's last
