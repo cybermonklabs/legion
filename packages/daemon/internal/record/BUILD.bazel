@@ -31,6 +31,7 @@ go_library(
         "line_before_rank.go",
         "merge_history.go",
         "merge_reads.go",
+        "merger_completion.go",
         "news_holders.go",
         "observed.go",
         "outbox.go",
