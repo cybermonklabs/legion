@@ -93,8 +93,10 @@ inputs:
       binary's row to `$RUNNER_TEMP/go-test-events/cpu/<id>.json`, its live timed test2json events
       to `live/<id>.jsonl`, and testdbcost's spans to `database-cost/<id>-<pid>.jsonl` beside cpu/.
       Those directories are sandbox-writable; GO_CPU_PG_COUNTERS names the job's reachable
-      `$RUNNER_TEMP/pg-counters`. GITHUB_WORKSPACE resolves the nearest go.mod; GO_CPU_UNIT,
-      GO_CPU_LEG, GITHUB_JOB and GITHUB_ACTION bind the row to this invocation.
+      `$RUNNER_TEMP/pg-counters`. Before Bazel runs, the action prepares the job's Go standard
+      test2json tool once and passes its executable path as GO_CPU_TEST2JSON, not the go driver.
+      GITHUB_WORKSPACE resolves the nearest go.mod; GO_CPU_UNIT, GO_CPU_LEG, GITHUB_JOB and
+      GITHUB_ACTION bind the row to this invocation.
     required: false
     default: ""
   list-only:
@@ -237,11 +239,15 @@ runs:
           spans="$RUNNER_TEMP/go-test-events/database-cost"
           live="$RUNNER_TEMP/go-test-events/live"
           mkdir -p "$cpu" "$spans" "$live"
+          # Resolve/build the job's pinned Go tool outside the sandbox, whose GOCACHE is read-only.
+          # Its tool path identifies that converter in Bazel's test environment/cache key.
+          test2json=$(go tool -n test2json)
           extra+=(
             "--run_under=$GITHUB_WORKSPACE/$GO_CPU_EXEC --bazel"
             "--test_env=GO_CPU_DIR=$cpu"
             "--test_env=DATABASE_COST_DIR=$spans"
             "--test_env=GO_CPU_PG_COUNTERS=$RUNNER_TEMP/pg-counters"
+            "--test_env=GO_CPU_TEST2JSON=$test2json"
             "--test_env=GO_CPU_UNIT=$UNIT" "--test_env=GO_CPU_LEG=$LEG"
             --test_env=GITHUB_WORKSPACE --test_env=GITHUB_JOB --test_env=GITHUB_ACTION
             "--sandbox_writable_path=$cpu" "--sandbox_writable_path=$spans"

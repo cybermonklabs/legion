@@ -68,8 +68,11 @@ names them. Any other test (a harness, a Bun run), or one with no TEST_TARGET, i
 record directory.
 
 Only the recording Bazel path also feeds the binary's stdout and stderr live to
-`go tool test2json -t -p <import path>`, while forwarding each channel's original bytes on that
-channel. Neither its arguments nor its semantic environment values change. The converter's
+`$GO_CPU_TEST2JSON -t -p <import path>`, while forwarding each channel's original bytes on that
+channel. GO_CPU_TEST2JSON must name the absolute path of the standard Go test2json executable,
+prepared by bazel-test with the job's Go before entering a sandbox; the wrapper never runs the
+go driver to find or build it. An unset, relative or unexecutable path gives `cannot start test2json`.
+Neither the binary's arguments nor its semantic environment values change. The converter's
 output is `<GO_CPU_DIR>/../live/<id>.jsonl`, normally
 $RUNNER_TEMP/go-test-events/live/<id>.jsonl. `live` in cpu/<id>.json is its path relative to
 go-test-events/, or null with `live_unread`: `no package import path`, `cannot start test2json`,
@@ -480,6 +483,10 @@ class LiveEvents:
         if package is None:
             self.unread = "no package import path"
             return
+        converter = os.environ.get("GO_CPU_TEST2JSON")
+        if not converter or not os.path.isabs(converter):
+            self.unread = "cannot start test2json"
+            return
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             self.output = open(self.path, "xb", buffering=0)
@@ -490,7 +497,7 @@ class LiveEvents:
             # The converter inherits no unrelated descriptors and no database recording context.
             # Its process and CPU are separate from wait4(binary), including on a failed test.
             self.converter = subprocess.Popen(
-                ["go", "tool", "test2json", "-t", "-p", package],
+                [converter, "-t", "-p", package],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 env=clean_env,
                 preexec_fn=in_child,
@@ -500,7 +507,7 @@ class LiveEvents:
             self._abort_init()
             return
         # NewConverter emits its start event before it reads input. Wait for that real event
-        # before starting the binary: a cold go tool start must not timestamp buffered tests.
+        # before starting the binary: converter startup must not timestamp buffered tests.
         first = self.converter.stdout.readline()
         if not first:
             self.unread = "test2json failed"

@@ -4,8 +4,12 @@ Each `.github/actions/bazel-test` step of the CI jobs that run a database-using 
 On a runner, `pi-legion`'s `label-texts.sh` runs each of its test binaries through the wrapper itself.
 `.github/ci-notes/ci-database-cost.md`, "The CPU time of each envoy-go test binary", lists the jobs.
 The wrapper preserves the binary's arguments, semantic environment values, unrelated inherited descriptors, signal forwarding and exit or signal status.
-The Bazel recording path forwards stdout and stderr bytes unchanged on their own channels while feeding their stream live to `go tool test2json -t -p <import path>`.
-It waits for the converter's initial `start` event before starting the binary, so a cold tool start does not turn a short test into a replay.
+Before Bazel starts, the action runs `go tool -n test2json` in the normal job context to prepare and resolve the standard converter with the job's pinned Go.
+It passes that executable's absolute path as `GO_CPU_TEST2JSON` through `--test_env`, like `GO_CPU_PG_COUNTERS`; Go's tool cache reuses the prepared converter across action invocations, not a build per test binary.
+The tool path is a Bazel test-environment input, so a different resolved converter changes the test-result key, alongside the action's existing `LEGION_TEST_RUNTIME_ID` for the calling workflow and central image/tool pins.
+The Bazel recording path launches that executable directly with `-t -p <import path>`, without Go tool discovery or compilation inside the sandbox, while forwarding stdout and stderr bytes unchanged on their own channels.
+It waits for the converter's initial `start` event before starting the binary, so converter startup does not turn a short test into a replay.
+An unset, relative, missing or nonexecutable `GO_CPU_TEST2JSON` leaves `live: null`, `capture_end: null` and `live_unread: "cannot start test2json"`; the wrapper still runs the binary unchanged and never falls back to the go driver or a replay.
 The native `-exec` path does not tee the streams: `go test`, or `label-texts.sh`'s own `go tool test2json -t`, supplies timed events upstream.
 A non-Go Bazel executable bypasses recording, and without either `GO_CPU_DIR` or `RUNNER_TEMP` the wrapper execs the binary directly and writes nothing.
 
