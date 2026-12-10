@@ -1286,9 +1286,9 @@ not in this step's `env:`, for the reason the job's head gives.
 
 No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the three clock
 legs run are clock specs, and neither they nor the bus leg's spec upload or download anything.
-`chromium-alone` runs all eight wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`,
-`block-places`, `conversation-large`, `heavy-bodies`, `inbox-dismissed-timing`, `nested-directive`
-and `selection-in-view-cost` (`packages/dispatch/e2e/configurations.ts#clockSpecNames`).
+`chromium-alone` runs all nine wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`,
+`block-places`, `conversation-large`, `heavy-bodies`, `inbox-dismissed-timing`, `nested-directive`,
+`priority-page-lab` and `selection-in-view-cost` (`packages/dispatch/e2e/configurations.ts#clockSpecNames`).
 `firefox-alone` and `webkit-alone` run `heavy-bodies` only.
 The Dismissed focus and row-count spec stays in the regular Chromium project.
 And `packages/dispatch/e2e/harness-pool.ts#stackBucket` makes no bucket at one stack: it
