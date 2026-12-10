@@ -1,11 +1,19 @@
 package contracts
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+)
 
 type issueCommentEvent struct {
 	GithubEventFields
 	Issue   githubIssue   `json:"issue"`
 	Comment githubComment `json:"comment"`
+	// Changes is what an edited delivery says the edit changed: GitHub writes changes.body, the
+	// body before the edit, only when the edit changed the body.
+	Changes struct {
+		Body jsonPresent `json:"body"`
+	} `json:"changes"`
 }
 
 var _ = declareMapper(mapperDecl{Event: "issue_comment", Actions: everyAction(), Text: commentText, Map: envelopeMapper(mapIssueComment), Decode: decodeGithub[issueCommentEvent], Kinds: []string{"issue", "pr", "comment"}})
@@ -30,7 +38,7 @@ func mapIssueComment(d githubDelivery) ([]Envelope, error) {
 	c.author().addTo(data)
 	markLegionFooter(data, c.Body)
 	if e.Action == "edited" {
-		data["body_changed"] = "true"
+		data["body_changed"] = strconv.FormatBool(bool(e.Changes.Body))
 	} else {
 		addCappedBody(data, c.Body)
 	}

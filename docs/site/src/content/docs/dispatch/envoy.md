@@ -61,6 +61,15 @@ notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<eve
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 ```
 
+An agent session is handed less than the stream stores. The listener's relay sends a session a
+pull request event without the pull request's body, and sends it no `dequeued` that followed the
+merge, no `auto_merge_enabled` or `auto_merge_disabled`, no `labeled` and no `converted_to_draft`.
+It sends no comment edit that left the body as it was (`body_changed` is `"false"`), and a workflow
+run only once its action is `completed`, on whichever `workflow` topic the session follows. The
+stream keeps each of these events whole, and Legion's daemon and Dispatch read them there. The
+listener counts each event it withholds from a session in `envoy_session_github_withheld_total`,
+by reason.
+
 The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`.
 `stack_read: "true"` means the listener read stack membership: a stack supplies
 `stack_number`, `stack_base_ref`, `stack_position` and `stack_size`, while absent

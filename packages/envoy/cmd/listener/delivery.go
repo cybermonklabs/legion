@@ -126,6 +126,11 @@ type listenerDeliveryHandlerConfig struct {
 	// session to read when it answers again.
 	fanoutUnresponsiveSkips *metrics.Counter
 	deliveryDuration        *metrics.Histogram
+	// sessionGithubWithheld counts the GitHub events the session relay acknowledged without
+	// sending them to their session (envoy_session_github_withheld_total,
+	// sessionRelays.withholdGithubFrame), by the reason sessionGithubFrame gives: events no agent
+	// session acts on, which the stream keeps whole for every other reader.
+	sessionGithubWithheld *metrics.Counter
 	// roleKeptExpired counts the kept role copies a walk dropped at the end of their keep windows
 	// (envoy_role_kept_expired_total, keptRoleDroppedReport), whether or not a session held the
 	// role, under two labels: kept_by, listener, dispatch_outbox for a copy Dispatch's outbox

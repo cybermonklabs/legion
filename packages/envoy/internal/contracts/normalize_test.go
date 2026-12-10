@@ -2598,6 +2598,7 @@ func TestGithubPayloadFields(t *testing.T) {
 			},
 		},
 		{
+			// GitHub writes changes.body, the body before the edit, only when the edit changed it.
 			name:  "edited comment signals body change without resending it",
 			event: "issue_comment",
 			body: map[string]any{
@@ -2605,8 +2606,49 @@ func TestGithubPayloadFields(t *testing.T) {
 				"repository": map[string]any{"full_name": "example-org/example-repo"},
 				"issue":      map[string]any{"number": 26},
 				"comment":    map[string]any{"body": "Do not resend this", "user": map[string]any{"login": "commenter"}},
+				"changes":    map[string]any{"body": map[string]any{"from": "The body before the edit"}},
 			},
 			want:    map[string]string{"body_changed": "true"},
+			omitted: []string{"body"},
+		},
+		{
+			name:  "edited comment whose body did not change says so",
+			event: "issue_comment",
+			body: map[string]any{
+				"action":     "edited",
+				"repository": map[string]any{"full_name": "example-org/example-repo"},
+				"issue":      map[string]any{"number": 26},
+				"comment":    map[string]any{"body": "Do not resend this", "user": map[string]any{"login": "commenter"}},
+				"changes":    map[string]any{},
+			},
+			want:    map[string]string{"body_changed": "false"},
+			omitted: []string{"body"},
+		},
+		{
+			// A changes.body whose from is empty is still a body the edit changed: an empty body
+			// that the edit filled.
+			name:  "edited review comment signals body change without resending it",
+			event: "pull_request_review_comment",
+			body: map[string]any{
+				"action":       "edited",
+				"repository":   map[string]any{"full_name": "example-org/example-repo"},
+				"pull_request": map[string]any{"number": 27, "head": map[string]any{"sha": "comment-head-sha"}},
+				"comment":      map[string]any{"body": "Use the helper", "path": "internal/contracts/normalize.go"},
+				"changes":      map[string]any{"body": map[string]any{"from": ""}},
+			},
+			want:    map[string]string{"body_changed": "true"},
+			omitted: []string{"body"},
+		},
+		{
+			name:  "edited review comment whose body did not change says so",
+			event: "pull_request_review_comment",
+			body: map[string]any{
+				"action":       "edited",
+				"repository":   map[string]any{"full_name": "example-org/example-repo"},
+				"pull_request": map[string]any{"number": 27, "head": map[string]any{"sha": "comment-head-sha"}},
+				"comment":      map[string]any{"body": "Use the helper", "path": "internal/contracts/normalize.go"},
+			},
+			want:    map[string]string{"body_changed": "false"},
 			omitted: []string{"body"},
 		},
 		{

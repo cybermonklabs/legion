@@ -31,7 +31,8 @@ import (
 
 // The headers of a relay frame, the core message the listener publishes on a session's relay
 // subject (bus.DeliverSubject) for each message of its consumer. The frame's data is the stored
-// message's bytes, unchanged.
+// message's bytes, unchanged, but for a GitHub pull request event, whose frame leaves out the pull
+// request's body (sessionGithubFrame).
 const (
 	// relayHeaderSubject is the subject the stream stored the message on.
 	relayHeaderSubject = "Envoy-Subject"
@@ -225,7 +226,10 @@ const (
 // The relay judges no frame by the listener's caches, with one exception: a frame that is a role
 // message is read against the role's claim, and one whose role another session holds, or none
 // does, is copied to the role's kept lane and acknowledged rather than delivered (takeOverFrame).
-// Every other frame it pulls is published whatever the caches hold.
+// Every other frame it pulls is published whatever the caches hold. A GitHub event is judged by
+// its own envelope too, so a session is sent only the events and the fields an agent session acts
+// on: one it is sent none of is acknowledged rather than delivered, and a pull request event goes
+// out without its pull request's body (sessionGithubFrame).
 //
 // One loop goroutine owns the set of relays (relays) and applies the events it is sent in order;
 // each relay runs on a goroutine of its own.
@@ -1564,7 +1568,16 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 		}
 		m.endGiveBacks(sessionID, verdict)
-		if err := m.publishFrame(ctx, run, msg, streamID, gap, gapReason, owed); err != nil {
+		// A GitHub event goes out only in the shape, and of the actions, an agent session acts on
+		// (sessionGithubFrame). One the session is sent none of is acknowledged and counted; a gap
+		// the restart named, and a repository gap mark the session is owed, stay on the next frame
+		// this run sends, as for a role message takeOverFrame took.
+		frame := sessionGithubFrame(msg.Subject, msg.Data)
+		if frame.withheld != "" {
+			m.withholdGithubFrame(sessionID, msg, frame.withheld)
+			continue
+		}
+		if err := m.publishFrame(ctx, run, msg, frame.data, streamID, gap, gapReason, owed); err != nil {
 			// A frame too large to relay is passed even when the run is ending, so its message is
 			// acknowledged and not left unsettled.
 			if errors.Is(err, bus.ErrTooLarge) {
@@ -1846,8 +1859,9 @@ func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
 	return relayRetry
 }
 
-// publishFrame publishes msg as a frame on the session's relay subject. Its reply subject is one
-// of its own under the listener's reply inbox, or an edge listener's receipt family
+// publishFrame publishes msg as a frame carrying data, the bytes the relay sends of it: the stored
+// message's, or a GitHub pull request event's without its body (sessionGithubFrame). Its reply
+// subject is one of its own under the listener's reply inbox, or an edge listener's receipt family
 // (startSessionRelays), that names the session and ends in a token of 128 random bits from
 // crypto/rand (bus.SessionReplySubject: crypto/rand.Text, 26 base32 characters, one NATS subject
 // token). A token tells nothing of any other frame's token, so a session that reads only its own
@@ -1861,7 +1875,7 @@ func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
 // reply can name it: it is dropped from the frames the relay awaits and marked answered, so the
 // receipt wait passes over it (receiptDeadline), and the error is returned for the caller to
 // acknowledge the message (passTooLarge).
-func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, owed string) error {
+func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, data []byte, streamID string, gap bool, gapReason, owed string) error {
 	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed}
@@ -1891,7 +1905,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 		Subject: bus.DeliverSubject(run.sessionID),
 		Reply:   reply,
 		Header:  header,
-		Data:    msg.Data,
+		Data:    data,
 	})
 	if errors.Is(err, bus.ErrTooLarge) {
 		m.framesMu.Lock()
