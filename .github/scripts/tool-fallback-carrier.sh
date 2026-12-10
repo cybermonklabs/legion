@@ -154,7 +154,11 @@ carrier_fault() {
 
 carrier_curl() {
   mkdir -p "$work/bin"
-  ln -s "$CI_TOOLS_WORKFLOW_TEST" "$work/bin/curl"
+  # GO_TEST_WRAP=0 turns rules_go's wrapper off for this start alone: curl keeps stdin and args.
+  # exec -a curl keeps argv0 curl, the role marker TestMain reads.
+  printf '#!/usr/bin/env bash\nGO_TEST_WRAP=0 exec -a curl %q "$@"\n' "$CI_TOOLS_WORKFLOW_TEST" \
+    > "$work/bin/curl"
+  chmod +x "$work/bin/curl"
   export PATH="$work/bin:$PATH"
 }
 

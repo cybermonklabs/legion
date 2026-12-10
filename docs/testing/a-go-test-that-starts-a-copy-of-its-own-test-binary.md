@@ -16,3 +16,14 @@ in a build without `TestMain` that copy prints the testing package's flag usage 
 That covers a role chosen by an environment variable alone:
 Go stops reading flags at the first argument that is not one, so a copy whose role is its first argument (the launcher's `worker-shim` stand-in) never reads a `-h` after it, and for such a role the unit test, with `os.Args` set, is the only test.
 A copy started with `-test.run=^Name$`, whose named test reads its marker, is not of this kind: without `TestMain` it still runs that one test.
+
+Under Bazel, rules_go's generated `main` runs before `TestMain`.
+That `main` wraps the binary when its environment holds `XML_OUTPUT_FILE`.
+`GO_TEST_WRAP`, where set, overrides this.
+Bazel sets `XML_OUTPUT_FILE` for a test, and the processes the test starts inherit it.
+The wrapper starts the binary again under `GO_TEST_WRAP=0`, and does not forward its stdin.
+With `GO_TEST_WRAP_TESTV=1`, as `.bazelrc`'s `ci` configuration sets it, the wrapper also puts `-test.v=test2json` before the arguments.
+If a helper role needs stdin or unchanged arguments, set `GO_TEST_WRAP=0` for that start alone.
+Keep the marker that selects the helper role.
+`carrier_curl` in `.github/scripts/tool-fallback-carrier.sh` is the existing example: its launcher runs the test binary with `GO_TEST_WRAP=0 exec -a curl`, so argv0 stays `curl`.
+A reading of one named test keeps the wrapper, which writes that test's JUnit `test.xml`.
