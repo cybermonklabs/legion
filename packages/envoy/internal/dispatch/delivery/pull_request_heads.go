@@ -190,7 +190,7 @@ func markHeadNotStored(err error) error {
 //
 // Only a write that read every attribution source may replace the row's issue
 // (AttributionComplete); an incomplete one leaves issue_key and attribution_source exactly as
-// they stand. Three writes are incomplete: one whose payload named no head repository, which
+// they stand. Three writes are incomplete: one whose envelope named no head repository, which
 // cannot tell a branch of this repository from a fork's and so attributes nobody; one whose
 // commit-message read failed, which for an envelope includes a rate limit (recordPullRequestHead)
 // and for the reconcile's refresh does not, since a rate limit stops its batch and writes nothing

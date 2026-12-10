@@ -94,7 +94,7 @@ type BranchCommit struct {
 // Verification tab: the tab refetches an issue's results on every result.recorded, and a
 // branch is rewritten far more rarely than its results are read. A repository's default branch,
 // and the answer that the App cannot see the repository, are believed for the same span; a read
-// of the repository that failed holds no later read off GitHub (branchOf).
+// of the repository that failed holds no later read of the repository off GitHub (branchOf).
 const BranchCommitStaleAfter = 5 * time.Minute
 
 // Branches holds, across reads, each repository's default branch and what the compare reads of
@@ -200,7 +200,8 @@ func (r RepositoryRead) String() string {
 // go on answering while the App cannot be read (ApplyCommitOnBranch), which is what it did
 // before an answer was keyed by a branch at all. The entry is held as long as any other answer,
 // so a repository the App cannot see is not asked about on every read; a read that failed is
-// believed by the steps of the read that met it alone (branchOf).
+// believed by the branch steps of a read while it is fresh, the read that met it among them, and
+// never by a later read of the repository (branchOf).
 type cachedBranch struct {
 	branch string
 	read   RepositoryRead
@@ -224,8 +225,8 @@ type cachedBranch struct {
 //
 // It is the read of a repository a results read makes before it asks about any branch of it
 // (api's comparisonReader.defaultBranchIn), so where the newest read failed it asks GitHub again
-// however fresh that failure is: a failure is believed by the steps of the read that met it
-// alone (branchOf), and the next read asks the repository again.
+// however fresh that failure is: a failure is believed by the branch steps of a read while it is
+// fresh, the read that met it among them (branchOf), and the next read asks the repository again.
 func (c *Branches) DefaultBranchOf(
 	ctx context.Context, client *githubapp.Client, repoFull string, now time.Time,
 ) (string, RepositoryRead) {
@@ -521,7 +522,9 @@ func branchAnswerOf(onBranch bool) BranchAnswer {
 // (DefaultBranchOf, ReadDefaultBranchOf), and the steps after it believe it (readCommitOnBranch):
 // a results read reads the repository before it asks about any branch of it
 // (api/results_comparison.go, comparisonReader.defaultBranchIn), so it asks the repository once,
-// and the failure it met holds no later read off GitHub.
+// and the failure it met holds no later read of the repository off GitHub. A writer's failure is
+// in the process's cache, so the branch steps of another writer's read made while it is fresh
+// believe it too, and answer unknown rather than ask GitHub.
 //
 // carry is a read-only read's (ReadDefaultBranchOf, ApplyCommitOnBranch), and nil for a
 // writer's: what it carries for the repository is read before what this process holds, and what

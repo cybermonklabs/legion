@@ -6,7 +6,7 @@
 --
 --   attribution_complete  true where the write the row holds read every source
 --                         (delivery.PullRequestHead.AttributionComplete), false where it did not:
---                         a payload that named no head repository, a commit-message read that
+--                         an envelope that named no head repository, a commit-message read that
 --                         failed, or an envelope the listener cut. Such a write keeps the row's
 --                         issue_key and attribution_source as they stand (UpsertPullRequestHead),
 --                         and false says that a read of every source may credit another issue. A

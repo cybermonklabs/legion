@@ -1381,11 +1381,12 @@ func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*
 // results: nothingReason and readThroughRepository name the repository the check's issue resolves
 // to, once its resolve has answered, and commitRepositoryOf and onNamedBranch name the repository
 // a result's row takes its commit to be of. The memo is the same for all of them, so a repository
-// that is both is read once, and a read of it that failed is the answer of this read alone:
-// delivery asks the repository again at the next read. A writer's read puts what GitHub answered
-// in the process's cache (delivery.Branches.DefaultBranchOf); a read-only caller's read carries it
-// for the rest of its own request instead (carried, delivery.Branches.ReadDefaultBranchOf), where
-// its branch reads read it as a writer's read their cache entry.
+// that is both is read once, and a read of it that failed holds no later read of the repository
+// off GitHub: delivery asks the repository again at the next read. A writer's read puts what
+// GitHub answered in the process's cache (delivery.Branches.DefaultBranchOf); a read-only
+// caller's read carries it for the rest of its own request instead (carried,
+// delivery.Branches.ReadDefaultBranchOf), where its branch reads read it as a writer's read their
+// cache entry.
 func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
 	if answer, memoized := c.defaults[repo]; memoized {
 		return answer.branch, answer.read

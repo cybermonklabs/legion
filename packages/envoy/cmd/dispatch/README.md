@@ -9771,7 +9771,7 @@ Each item below names a path with its method and identity, then its purpose.
     A pull request whose full read names no head repository, as a deleted fork's does, has no commit messages to read, so that read's attribution is complete; a `pull_request` envelope that names no head repository is not.
     Each result at a commit no basis names then reads `unknown` for `read_failed`, naming the linked repository it is of only where the discovery that failed was of that repository, and each `before_merge` check whose heads that discovery could add to (a check that names no `ci_repo`, or one that names the repository the discovery read) reads `pass_stands` `unknown` for `read_failed`, a yes and a no alike, while each subject keeps the state its own results give it.
     A result of a linked repository the App cannot see reads `unknown` for `repository_unreadable` instead, and names that repository.
-    A failed read of a repository is not kept past the read that met it, so the next read asks again; a repository the App cannot see is held unreadable for `delivery.BranchCommitStaleAfter`.
+    A failed read of a repository holds no later read of that repository off GitHub, so the next read asks again, while the branch steps of a writer's read made while it is fresh take it for their own; a repository the App cannot see is held unreadable for `delivery.BranchCommitStaleAfter`.
     The exception is a check whose subject holds a pass and a fail at one commit, which stays `unknown` for `pass_and_fail`.
     A cancelled request is no failed discovery.
 
