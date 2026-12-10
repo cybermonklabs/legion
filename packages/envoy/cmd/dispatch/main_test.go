@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -570,6 +571,111 @@ func lastSequence(t *testing.T, js natsgo.JetStreamContext, bucket string) uint6
 		t.Fatalf("read the stream of %s: %v", bucket, err)
 	}
 	return info.State.LastSeq
+}
+
+// The delivery reconcile reads a CI-results run that no event brought. The real binary starts with
+// a GitHub App whose every call goes to a loopback GitHub, no NATS, so no intake hears of any run,
+// no delivery settings, and a delivery reconcile every second. A project defaults to acme/results,
+// where GitHub lists one completed scheduled run of ci-results.yaml at main whose commit holds no
+// spec directory and whose attempt ran no job, so a read of the run records it with no result.
+// duty.Exclusive writes a delivery reconcile pass's line only once the whole pass has run, so when
+// the first such line is written, that pass's repair of the CI-results runs is over and its read of
+// the run is recorded: spec_check_run_reads holds the read of that run's attempt, for the project,
+// with the run's workflow, event and commit. No other part of the server lists the runs of the
+// CI-results workflows, so a pass without that repair records no read and fails the test.
+func TestTheDeliveryReconcileStillRecordsACIResultsRunOnceCIReconcileIsGone(t *testing.T) {
+	t.Parallel()
+	const (
+		project    = "CIR"
+		repository = "acme/results"
+		runID      = 9001
+		attempt    = 1
+	)
+	headSHA := strings.Repeat("c", 40)
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, default_repo)
+		values ($1, 'CI results', 'alice', $2)`, project, repository); err != nil {
+		t.Fatalf("seed the project that defaults to %s: %v", repository, err)
+	}
+
+	// Created before the process starts, so both the process's first listing of recent runs and its
+	// sweep list the run.
+	created := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+	run, err := json.Marshal(map[string]any{
+		"id": runID, "run_attempt": attempt, "head_sha": headSHA, "head_branch": "main", "event": "schedule",
+		"path": contracts.CIResultsPath, "status": "completed", "conclusion": "success",
+		"created_at": created, "updated_at": created.Add(5 * time.Minute),
+		"repository": map[string]any{"full_name": repository},
+	})
+	if err != nil {
+		t.Fatalf("encode the run: %v", err)
+	}
+	listing := "/repos/" + repository + "/actions/workflows/" + contracts.CIResultsPath + "/runs"
+	runRead := fmt.Sprintf("/repos/%s/actions/runs/%d", repository, runID)
+	var (
+		mu    sync.Mutex
+		asked []string
+	)
+	// GitHub as githubFakeAnswer gives it, with the run in the listing of ci-results.yaml's runs
+	// created in a window that holds it, and the run's own read. The listing of
+	// ci-results-push.yaml's runs is empty, the commit's spec directory GitHub's 404 and the
+	// attempt's jobs an empty listing.
+	github := githubtest.Server(t, githubtest.Spec{
+		Record: func(r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			asked = append(asked, r.Method+" "+r.URL.Path)
+		},
+		Handle: func(w http.ResponseWriter, r *http.Request) {
+			status, body := githubFakeAnswer(r)
+			switch r.URL.Path {
+			case listing:
+				window := r.URL.Query().Get("created")
+				since, until, cut := strings.Cut(window, "..")
+				from, fromErr := time.Parse(time.RFC3339, since)
+				to, toErr := time.Parse(time.RFC3339, until)
+				if !cut || fromErr != nil || toErr != nil {
+					t.Errorf("GitHub was asked for the runs of %s created in %q, which is no window of two moments", contracts.CIResultsPath, window)
+					status, body = http.StatusUnprocessableEntity, `{"message":"Validation Failed"}`
+					break
+				}
+				status, body = http.StatusOK, `{"total_count":0,"workflow_runs":[]}`
+				if !created.Before(from) && !created.After(to) {
+					body = `{"total_count":1,"workflow_runs":[` + string(run) + `]}`
+				}
+			case runRead:
+				status, body = http.StatusOK, string(run)
+			}
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
+		},
+	})
+	env := githubAppEnv(t, github)
+	env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "1s"
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: env})
+	process.waitHealthy(t)
+	process.awaitLog(t, deliveryReconcileRan...)
+
+	type storedRead struct{ project, workflowPath, event, headSHA, outcome string }
+	var stored storedRead
+	err = database.Pool.QueryRow(t.Context(), `
+		select project_key, workflow_path, event, head_sha, outcome
+		from spec_check_run_reads where repository = $1 and run_id = $2 and attempt = $3`,
+		repository, runID, attempt).Scan(&stored.project, &stored.workflowPath, &stored.event, &stored.headSHA, &stored.outcome)
+	if errors.Is(err, pgx.ErrNoRows) {
+		mu.Lock()
+		sent := slices.Clone(asked)
+		mu.Unlock()
+		t.Fatalf("no read of run %d attempt %d of %s is recorded after a delivery reconcile pass; GitHub was asked %q\n%s",
+			runID, attempt, repository, sent, process.Output.String())
+	}
+	if err != nil {
+		t.Fatalf("read the record of the read of run %d attempt %d of %s: %v", runID, attempt, repository, err)
+	}
+	want := storedRead{project: project, workflowPath: contracts.CIResultsPath, event: "schedule", headSHA: headSHA, outcome: "recorded"}
+	if stored != want {
+		t.Errorf("the record of the read of run %d attempt %d of %s = %+v, want %+v", runID, attempt, repository, stored, want)
+	}
 }
 
 // Every row this server writes in github_rate_limits is under a scope of Dispatch's own: app,
