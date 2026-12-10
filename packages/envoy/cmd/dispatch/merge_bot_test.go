@@ -2,6 +2,8 @@ package main
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The boot's merge window evaluator (mergeWindowEvaluator) hands each evaluation of a pass that
@@ -91,13 +94,21 @@ func TestMergeBotLoopStartsOnlyForConfiguredPrintRepos(t *testing.T) {
 
 type mergeableBootTransport struct {
 	graphQL atomic.Int32
+	base    *http.Transport
+}
+
+func newMergeableBootTransport(t *testing.T) *mergeableBootTransport {
+	t.Helper()
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(base.CloseIdleConnections)
+	return &mergeableBootTransport{base: base}
 }
 
 func (r *mergeableBootTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Path == "/graphql" {
 		r.graphQL.Add(1)
 	}
-	return http.DefaultTransport.RoundTrip(req)
+	return r.base.RoundTrip(req)
 }
 
 func TestMergeBotBootBarrierIsScopedToPrint(t *testing.T) {
@@ -132,7 +143,7 @@ func TestMergeBotBootBarrierIsScopedToPrint(t *testing.T) {
 			if err != nil || len(before.PullRequests) != 1 {
 				t.Fatalf("before refresh: snapshot=%+v error=%v", before, err)
 			}
-			transport := &mergeableBootTransport{}
+			transport := newMergeableBootTransport(t)
 			client := h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}))
 			reconcile := delivery.NewWindowReconcile(database.Pool, client, h.CI, repos, nil).WithMergeableReadSince(since, processes.LiveWindow)
 			if err := reconcile.Refresh(t.Context()); err != nil {
@@ -153,5 +164,43 @@ func TestMergeBotBootBarrierIsScopedToPrint(t *testing.T) {
 					row.print, before.PullRequests[0].Mergeable, after.PullRequests[0].Mergeable, reads, since, wantBefore, wantReads)
 			}
 		})
+	}
+}
+
+func TestMergeableBootTransportKeepsIdleConnectionsWhenAnotherServerCloses(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	client := &http.Client{Transport: newMergeableBootTransport(t)}
+	send := func() bool {
+		t.Helper()
+		var reused atomic.Bool
+		ctx := httptrace.WithClientTrace(testwait.Context(t), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) },
+		})
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := response.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != http.StatusNoContent {
+			t.Fatalf("request status=%d, want 204", response.StatusCode)
+		}
+		return reused.Load()
+	}
+	send()
+	other := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(other.Close)
+	other.Close()
+	if !send() {
+		t.Fatal("another server's Close discarded this client's idle connection")
 	}
 }
