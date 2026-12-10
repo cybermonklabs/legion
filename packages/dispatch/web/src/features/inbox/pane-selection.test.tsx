@@ -57,8 +57,8 @@ function pickedBy(): string | null {
   return screen.getByTestId("default-pick").textContent;
 }
 
-/** The width the Inbox shows its reading column from (`READING_PANE_QUERY`, 1280 px). happy-dom
- *  answers `matchMedia` from the window it is given, so the window is the whole fixture. */
+/** A window wide enough for the Inbox's reading column (`INBOX_PHONE_VIEWPORT_QUERY` does not
+ *  match). happy-dom answers `matchMedia` from the window it is given, so it is the whole fixture. */
 function widenToReadingPane(): () => void {
   const window_ = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };

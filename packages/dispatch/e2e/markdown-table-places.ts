@@ -58,8 +58,8 @@ const QUESTION = "Which checks should run first?";
 const FOOTER_ASK = "release-check-order";
 const HANDOFF_SUMMARY = '[data-handoff-field="summary"]';
 const AGENT = asSession(referenceSession);
-// At or above PHONE_WIDTH (768 px) to keep the desktop layout, but narrow enough for a
-// table with 12-glyph cells to overflow the Referenced by panel.
+// At or above the issue page's phone boundary (768 px, `issuePagePhone`) to keep its desktop
+// layout, but narrow enough for a table with 12-glyph cells to overflow the Referenced by panel.
 const BACKLINK_DESKTOP_WIDTH = 800;
 export const POST_TABLE = "div.dispatch-markdown table";
 export const SPEC_TABLE_PLACE = "spec on its own page";
