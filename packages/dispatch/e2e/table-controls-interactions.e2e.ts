@@ -508,15 +508,15 @@ test("Clear filters stays in view in the Inbox's bar however many narrowings are
   expect(hidden, hidden.join("; ")).toEqual([]);
 });
 
-/** Sixteen narrowings over the long Inbox that keep all twenty-two of its items: its four
- *  priorities and four urgencies, four kinds, and four projects of which CORE holds them all (the
+/** Seventeen narrowings over the long Inbox that keep all twenty-two of its items: its four
+ *  priorities and four urgencies, five types, and four projects of which CORE holds them all (the
  *  address keeps three project keys no project has, EDGE, MESH and PIER, which match no row).
  *  Their chips are more than the chips line holds at any of `READING_WIDTHS`, so each width
  *  draws `+N more`. */
-const SIXTEEN_NARROWINGS = `/?${[
+const SEVENTEEN_NARROWINGS = `/?${[
   "priority=P0,P1,P2,P3",
   "urgency=blocking,high,med,low",
-  "type=question,decision,approval,reply",
+  "type=question,decision,approval,comment,message",
   "project=CORE,EDGE,MESH,PIER",
 ].join("&")}`;
 
@@ -543,8 +543,8 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
     ).toBeVisible();
     await expect(more, `${where}: one chip, which the line holds, draws +N more`).toHaveCount(0);
 
-    await page.goto(SIXTEEN_NARROWINGS);
-    await expect(more, `${where}: sixteen chips draw no +N more`).toBeVisible();
+    await page.goto(SEVENTEEN_NARROWINGS);
+    await expect(more, `${where}: seventeen chips draw no +N more`).toBeVisible();
     // `+N more` was waited for above, and the row draws it in the commit that draws the chips
     // beside it, so its name and the line's chips are read from one settled line.
     const name = (await more.getAttribute("aria-label")) ?? "";
@@ -564,7 +564,7 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
     expect(
       `${line.length + listed.length} chips, ${new Set([...line, ...listed]).size} of them named once, ${listed.length} in the panel`,
       `${where}: the line draws ${line.join(", ")} and the panel of ${name} lists ${listed.join(", ")}`
-    ).toBe(`16 chips, 16 of them named once, ${name.split(" ")[0]} in the panel`);
+    ).toBe(`17 chips, 17 of them named once, ${name.split(" ")[0]} in the panel`);
     // Escape closes it, and hands the focus back to `+N more`.
     await page.keyboard.press("Escape");
     await expect(panel, `${where}: Escape left the panel of ${name} open`).toHaveCount(0);
@@ -574,8 +574,8 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
 
   // And a chip the panel lists is one a pointer takes off there, in place.
   await page.setViewportSize({ height: 800, width: 1280 });
-  await page.goto(SIXTEEN_NARROWINGS);
-  await expect(more, "1280x800: sixteen chips draw no +N more").toBeVisible();
+  await page.goto(SEVENTEEN_NARROWINGS);
+  await expect(more, "1280x800: seventeen chips draw no +N more").toBeVisible();
   await more.click();
   const panel = page.getByRole("dialog", { name: MORE_CHIPS });
   const last = panel.getByRole("button", { exact: true, name: "Remove Project: PIER filter" });
@@ -1456,9 +1456,9 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     // the panel's chip now at its place. Below 640 px of the bar's width no chip stands in its
     // line and no `+N more` is drawn (R8), so this is read in the wide bar alone.
     if (!narrowAt) {
-      await page.goto(SIXTEEN_NARROWINGS);
+      await page.goto(SEVENTEEN_NARROWINGS);
       const more = row.getByRole("button", { name: MORE_CHIPS });
-      await expect(more, `${where}: sixteen narrowings draw no +N more`).toBeVisible();
+      await expect(more, `${where}: seventeen narrowings draw no +N more`).toBeVisible();
       const morePanel = page.getByRole("dialog", { name: MORE_CHIPS });
       const firstInPanel = morePanel.getByRole("button").first();
       await more.focus();
@@ -4086,11 +4086,11 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
   const wrong: string[] = [];
   for (const [name, address, narrowed, rows] of [
     // Every value of the Inbox's four fields that a seeded row holds, and some it does not, so
-    // every row stays listed under 17 narrowings.
+    // every row stays listed under 18 narrowings.
     [
       "Inbox",
       "/",
-      "/?priority=P0,P1,P2,P3,none&urgency=blocking,high,med,low,none&type=question,decision,approval,reply,agent&project=CORE,none",
+      "/?priority=P0,P1,P2,P3,none&urgency=blocking,high,med,low,none&type=question,decision,approval,comment,message,agent&project=CORE,none",
       "[data-inbox-row]",
     ],
     // Six labels every seeded issue carries, and three narrowings every one of them passes.
@@ -4112,7 +4112,7 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
     await expect(firstRow).toBeVisible();
     if (name === "Inbox") {
       const options = page.getByRole("button", { exact: true, name: "Inbox options" });
-      await expect(options).toHaveAccessibleDescription("17 active filters");
+      await expect(options).toHaveAccessibleDescription("18 active filters");
       await showPhoneOptions(page);
     }
     // The List's bar and the Inbox's are on the slots (R8): below 640 px of the bar's width no
@@ -4120,7 +4120,7 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
     await expect(
       control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger),
       `${at}: the trigger does not count the narrowings`
-    ).toHaveAccessibleName(name === "Inbox" ? "Filter · 17" : "Filters · 9");
+    ).toHaveAccessibleName(name === "Inbox" ? "Filter · 18" : "Filters · 9");
     if (name === "Inbox") await hidePhoneOptions(page);
     await expect(
       control(row, CONTROL.chip),
