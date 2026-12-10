@@ -985,7 +985,7 @@ answers a repeat from that run without running it again
 A `GET`, `PUT`, `DELETE` or the read-only `deliveryRank` POST carries none, the `DELETE` of
 `deleteComment` and `deleteMessage` included, and is sent
 again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
-runs, and a `GET` also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, each time once the
+runs, and a `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the
 answer's `Retry-After` passes, three sends at most.
 No Dispatch request follows a redirect
 (`redirect: "manual"`): Dispatch's API
@@ -1993,7 +1993,7 @@ would send percent-encoded, and one with a `.` or `..` segment, plain or percent
 URL parser would resolve any of those out of `/api/v1`; each refusal names the path, so the
 credential goes to no other server and no other route. It sends the request again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
-GET also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, each time once the answer's
+GET also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the answer's
 `Retry-After` passes (1 s where it names none), at most three sends and no wait past the
 command's deadline; and once more after Dispatch answers that the token it presented is not live
 (Dispatch authenticated nothing, so nothing ran). It follows no redirect and sends no
@@ -2017,7 +2017,9 @@ something in Dispatch's place echoed the request, so the command exits 1 with
 whether it took effect before sending it again, and naming nothing of the body. Any other answer
 exits 1 with its code: a refusal is Dispatch's error with its code and, where Dispatch gives one,
 its hint
-(`NOT_FOUND: no route for GET /api/v1/x; GET /api/v1 lists every route`), and an answer that is
+(`NOT_FOUND: no route for GET /api/v1/x; GET /api/v1 lists every route`), but a GET refused with
+`503 SEARCH_BUSY` or `503 SEARCH_TIMEOUT` prints, in place of Dispatch's error, the advice
+`dispatch search` prints: do not run or reword the search now, and continue without it. An answer that is
 neither a 2xx nor Dispatch's JSON, such as a proxy's page or a redirect, is named by its status. A
 usage error, such as a path outside `/api/v1` or a body with no method, exits 2. Under Claude
 Code, a JSON answer longer than the output limit is written to a file the output names; a body
