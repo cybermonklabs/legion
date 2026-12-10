@@ -3,7 +3,7 @@
 # app, its `dispatch` command, and the test data the two-build test (cmd/dispatch/twobuild_*_test.go,
 # `go test -tags twobuild`) reads from it. It builds from `git archive` of the commit, so it makes
 # no worktree, branch or checkout. The server and its web app take the steps the commit's image
-# build takes (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile`, the contracts'
+# build takes (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, the contracts'
 # Go codegen, `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
 # builds the same web app wherever it runs), and `go build` of ./cmd/dispatch with
 # `-X main.buildCommit`.
@@ -174,7 +174,7 @@ readonly src=$out/src
 # The JavaScript parts: the install, the Go contracts the server compiles (regenerated, never the
 # copy in the tree) and the contracts bundle, then the web app and the command. The install, the
 # codegen and the web app are in the order the commit's image build makes them.
-(cd -- "$src" && bun install --frozen-lockfile) || fail "bun install --frozen-lockfile failed in the archive of $sha."
+(cd -- "$src" && bun install --frozen-lockfile --ignore-scripts) || fail "bun install --frozen-lockfile --ignore-scripts failed in the archive of $sha."
 (cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
   fail "the contracts build (gen:go, build) of $sha failed."
 # The web app is stamped with the commit it builds from (`__DISPATCH_BUILD__` in
