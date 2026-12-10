@@ -333,7 +333,8 @@ function shiftLines(
     const at = lineStart;
     lineStart += source.length + 1;
     const indent = indentation(source, quotes);
-    if (source.slice(indent.indentEnd).trim() === "") continue;
+    // A CR can end a source line; Unicode spaces on that line are content, not Markdown blanks.
+    if (/^[ \t]*\r?$/.test(source.slice(indent.indentEnd))) continue;
     const left = Math.min(excess, Math.max(0, indent.indent - column));
     const width = Math.max(0, indent.indent + shift - left);
     const extra = indent.needsQuoteSpace && width > 0 ? 1 : 0;
@@ -488,7 +489,7 @@ function lineContinuesParagraph(
 /** A blank line inside the quotes of the line that starts at `start`, whose marker `head` reads:
  *  the line's quotes, with no blank after the last, and a line break. */
 function quotedBlankLine(text: string, start: number, head: ListMarker): string {
-  return `${text.slice(start, start + head.prefixEnd).trimEnd()}\n`;
+  return `${text.slice(start, start + head.prefixEnd).replace(/[ \t]+$/, "")}\n`;
 }
 
 /** Shift+Tab on the items of `list` at the indexes `lifted`, in order: each moves out to the
@@ -1194,7 +1195,7 @@ function shiftLaterLines(
     const indent = indentation(line, quotes);
     // A line holds every quote when reading them all goes further than reading one fewer.
     const quoted = quotes === 0 || indent.prefixEnd > quotePrefixLength(line, quotes - 1);
-    if (line.slice(indent.indentEnd).trim() === "") lazy = false;
+    if (/^[ \t]*\r?$/.test(line.slice(indent.indentEnd))) lazy = false;
     else if (lazy && (!quoted || indent.indent < content)) {
       const needsQuoteSpace = quoted ? indent.needsQuoteSpace : head.needsQuoteSpace;
       const spaces = " ".repeat(content + shift + (needsQuoteSpace ? 1 : 0));
@@ -1267,7 +1268,7 @@ function sublistAt(item: Item, at: number, original: (offset: number) => number)
 function holdsWords(text: string, at: number, quotes: number): boolean {
   const newline = text.indexOf("\n", at);
   const line = text.slice(at, newline === -1 ? text.length : newline);
-  return line.slice(indentation(line, quotes).indentEnd).trim() !== "";
+  return !/^[ \t]*\r?$/.test(line.slice(indentation(line, quotes).indentEnd));
 }
 
 /** The newline key on an empty item, one that holds nothing beyond its marker line, whose line
@@ -1310,7 +1311,7 @@ function emptyItemEdit(
       };
     }
   }
-  if (text.slice(start + head.prefixEnd, head.at).trim() !== "") {
+  if (/[^ \t]/.test(text.slice(start + head.prefixEnd, head.at))) {
     return { caret: head.at, end: head.end, start: head.at, text: "" };
   }
   const from = start + head.prefixEnd;
@@ -1544,7 +1545,11 @@ function codeReads(mark: Mark, words: string): boolean {
  *  keeps that line break in the code, which the line after a new marker would not start with. */
 function codeSplitChanges(text: string, mark: Mark, offset: number): boolean {
   const lineEnd = text.indexOf("\n", offset);
-  if (lineEnd !== -1 && lineEnd < mark.wordsEnd && text.slice(offset, lineEnd).trim() === "") {
+  if (
+    lineEnd !== -1 &&
+    lineEnd < mark.wordsEnd &&
+    /^[ \t]*\r?$/.test(text.slice(offset, lineEnd))
+  ) {
     return true;
   }
   const before = text.slice(mark.wordsStart, offset);
@@ -1661,10 +1666,7 @@ function wordsAt(nodes: readonly Block[], offset: number): readonly Inline[] {
  *  break and not as list items. Undefined where the line reads as items. */
 function otherBullet(text: string, start: number, head: ListMarker): string | undefined {
   if (head.token !== "-" && head.token !== "*") return undefined;
-  const markers = text
-    .slice(start + head.prefixEnd, head.at + head.token.length)
-    .trim()
-    .split(/[ \t]+/);
+  const markers = text.slice(start + head.prefixEnd, head.at + head.token.length).split(/[ \t]+/);
   let run = 0;
   while (markers.at(-1 - run) === head.token) run++;
   if (run < 3) return undefined;
@@ -1681,11 +1683,11 @@ function otherBullet(text: string, start: number, head: ListMarker): string | un
  *  numbered item counts on. After a task's words, or inside them, the new item gets an empty
  *  box. Inside marked words, each mark the caret stands in closes before the new line and opens
  *  again after the new marker (`splitMarks`); outside a code span, which keeps its blanks, the
- *  marks close before the blanks at the split and open again after the blanks after the caret.
- *  Those blanks, as between plain words, start the new item's words, after a task's new box, and
- *  the caret ends before them; after the marker they widen its padding, and where padding and
- *  blanks reach five columns, which CommonMark reads as one, they go. Where no blank comes first,
- *  the caret ends past the opening delimiters of the marks the new item's words open with
+ *  marks close before GFM's Unicode whitespace before the caret and open again after it after
+ *  the caret. That whitespace starts the new item's words, after a task's new box, and the caret
+ *  ends before it. Only leading spaces and tabs after the marker widen its padding; where padding
+ *  reaches five columns, which CommonMark reads as one, those spaces and tabs go. Where no
+ *  whitespace comes first, the caret ends past the opening delimiters of the new item's marks
  *  (`afterOpeners`), so the words typed there take those marks, as in the editor, but before a
  *  code span's, which the editor does not extend to words typed before it. At the start of the
  *  words, the new item takes all of them, a task's box with them, and the item left before the
@@ -1759,7 +1761,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     .reverse()
     .join("");
   const openers = marks.map((mark) => mark.open).join("");
-  const atEnd = text.slice(place, head.end).trim() === "";
+  const atEnd = /^[ \t]*$/.test(text.slice(place, head.end));
   // A split at the start of the words leaves the marker line with no words, which can read as a
   // thematic break (`otherBullet`); the list then takes the other bullet.
   const bullet =
@@ -1774,12 +1776,13 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   // Where the new marker line has taken the first marker of a sublist, where that sublist ends:
   // the item's later lines are those after it.
   let joinedEnd: number | undefined;
+  let reopenLater = atEnd;
   let lineCaret: number;
   if (atEnd) {
     let closed = 0;
     if (inner !== undefined) {
       const before = text.slice(inner.wordsStart, place);
-      const cut = place - (before.length - before.trimEnd().length);
+      const cut = inner.wordsStart + before.replace(/[\p{Zs}\t\n\f\r]+$/u, "").length;
       if (cut === inner.wordsStart) return undefined;
       edits.push({ end: cut, start: cut, text: closers });
       closed = closers.length;
@@ -1856,33 +1859,39 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   } else {
     // The editor's caret stands before the blanks after it, at the start of the new item's
     // words, so the blanks go after the new marker, and after a task's new box, and the caret
-    // ends before them. Strong, emphasis and strikethrough cannot close after a blank or open
-    // before one, so the marks the caret stands in, a link too, close before the blanks at the
-    // split, which stay at the end of the line, and open again after the blanks after it; a code
-    // span keeps its blanks. After a task's new box GFM reads the blanks as the task's words, and
-    // they move nothing. After the marker they widen its padding (`markerWidth`), so the item's
-    // later lines move right as far, below, and stay in the new item. Padding that reaches five
-    // columns is one column to CommonMark, and the rest of it code, so there the blanks go and
-    // nothing moves.
+    // ends before them. GFM's flanking rules use Unicode whitespace, unlike list padding, which
+    // uses only spaces and tabs. Non-code marks close before the whitespace before the caret and
+    // reopen after the whitespace after it; a code span keeps it. After a task's new box all of
+    // it is words and moves nothing. After a marker only the leading spaces and tabs widen its
+    // padding (`markerWidth`), so later lines move right as far. Padding that reaches five columns
+    // is one column to CommonMark, and the rest code, so there only those spaces and tabs go;
+    // Unicode whitespace after them stays as words before the reopened marks.
     let cut = place;
-    const blanks = inner?.code ? "" : (/^[ \t]*/.exec(text.slice(place, head.end))?.[0] ?? "");
+    const blanks = inner?.code
+      ? ""
+      : ((inner === undefined ? /^[ \t]*/ : /^[\p{Zs}\t\f\r]*/u).exec(
+          text.slice(place, head.end)
+        )?.[0] ?? "");
     const resume = place + blanks.length;
     if (inner !== undefined && !inner.code) {
       const before = text.slice(inner.wordsStart, place);
-      cut -= before.length - before.trimEnd().length;
+      cut = inner.wordsStart + before.replace(/[\p{Zs}\t\n\f\r]+$/u, "").length;
       if (cut === inner.wordsStart || resume === inner.wordsEnd) return undefined;
     }
-    const widened = `${padding}${blanks}`;
+    const paddingEnd = /^[ \t]*/.exec(blanks)?.[0].length ?? 0;
+    const widened = `${padding}${blanks.slice(0, paddingEnd)}`;
     const widens =
       box === null && markerWidth(token, widened, column) > markerWidth(token, padding, column);
     if (widens) newPadding = widened;
-    const kept = box !== null || widens ? blanks : "";
+    const kept = box !== null || widens ? blanks : blanks.slice(paddingEnd);
     const line = `${closers}${text.slice(cut, place)}${newMarker}${emptyBox}`;
-    edits.push({ end: resume, start: cut, text: `${line}${kept}${openers}` });
+    // A non-code mark cannot open immediately before the remaining whitespace's line break.
+    reopenLater = inner !== undefined && !inner.code && resume === head.end;
+    edits.push({ end: resume, start: cut, text: `${line}${kept}${reopenLater ? "" : openers}` });
     lineCaret = cut + line.length;
     // With no blank first, the words typed there take the marks the new item's words open with,
     // but the editor's code mark does not reach words typed right before the code.
-    if (kept === "") {
+    if (kept === "" && !reopenLater) {
       const reopened = openers.length - (inner?.code ? inner.open.length : 0);
       lineCaret += reopened + afterOpeners(text, nodes, resume) - resume;
     }
@@ -1899,13 +1908,21 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       edits.push({ end: later.at + later.token.length, start: later.at, text: bullet });
     }
   }
-  if (atEnd && inner !== undefined) {
-    // The new item's words start on the line after its marker line, after its indent and any
-    // move of that indent.
-    const next = text.indexOf("\n", head.end) + 1;
-    const nextEnd = text.indexOf("\n", next);
-    const line = text.slice(next, nextEnd === -1 ? text.length : nextEnd);
-    const at = next + indentation(line, found.quotes).indentEnd;
+  if (reopenLater && inner !== undefined) {
+    // Reopen at the next words, after each line's indent, any move of it, and non-code whitespace.
+    let next = text.indexOf("\n", head.end) + 1;
+    let at = next;
+    while (next > 0 && next < inner.wordsEnd) {
+      const nextEnd = text.indexOf("\n", next);
+      const line = text.slice(next, nextEnd === -1 ? text.length : nextEnd);
+      const indent = indentation(line, found.quotes).indentEnd;
+      const blanks = inner.code
+        ? 0
+        : (/^[\p{Zs}\t\f\r]*/u.exec(line.slice(indent))?.[0].length ?? 0);
+      at = next + indent + blanks;
+      if (nextEnd === -1 || at < nextEnd) break;
+      next = nextEnd + 1;
+    }
     edits.push({ end: at, start: at, text: openers });
     edits.sort((a, b) => a.start - b.start);
   }
@@ -2024,7 +2041,7 @@ export function listTypingEdit(text: string, caret: number, data: string): Newli
   const blankLine = quotedBlankLine(text, start, inner);
   const [first, ...later] = data.slice(wordsStart).split(/\r\n?|\n/);
   const words = later.reduce(
-    (lines, line) => `${lines}\n${line === "" ? blankLine.trimEnd() : lead + line}`,
+    (lines, line) => `${lines}\n${line === "" ? blankLine.slice(0, -1) : lead + line}`,
     first
   );
   const blank = interruptsParagraph(inner) ? "" : blankLine;

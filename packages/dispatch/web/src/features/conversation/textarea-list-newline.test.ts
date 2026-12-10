@@ -98,6 +98,8 @@ for (const [before, caret, after] of [
   });
 }
 
+// CommonMark's structural blanks are spaces and tabs. A Unicode space remains words on either
+// side of the caret, even when it alone ends the line or stands on a later lazy line.
 // Inside an item's words the newline key splits the item there, as the editor's Enter does: the
 // next item of the same list, with the same indent and kind of marker, takes the rest of the line
 // and the item's later lines. A number counts on, a wider one moving the later lines at the
@@ -181,6 +183,70 @@ for (const [before, at, after, caret, items, typed] of [
       ["Zedne", null, 1, null],
     ],
   ],
+  ...(["\u00a0", "\u3000"] as const).flatMap(
+    (space) =>
+      [
+        [
+          `- A${space}B`,
+          4,
+          `- A${space}\n- B`,
+          7,
+          [
+            [`A${space}`, null, 1, null],
+            ["B", null, 1, null],
+          ],
+          [
+            [`A${space}`, null, 1, null],
+            ["ZedB", null, 1, null],
+          ],
+        ],
+        [
+          `- A${space}B`,
+          3,
+          `- A\n- ${space}B`,
+          6,
+          [
+            ["A", null, 1, null],
+            [`${space}B`, null, 1, null],
+          ],
+          [
+            ["A", null, 1, null],
+            [`Zed${space}B`, null, 1, null],
+          ],
+        ],
+        [
+          `- A${space}`,
+          3,
+          `- A\n- ${space}`,
+          6,
+          [
+            ["A", null, 1, null],
+            [space, null, 1, null],
+          ],
+          [
+            ["A", null, 1, null],
+            [`Zed${space}`, null, 1, null],
+          ],
+        ],
+      ] as const
+  ),
+  ...(["\u00a0", "\u3000"] as const).map(
+    (space) =>
+      [
+        `- A\n${space}\nlazy`,
+        3,
+        `- A\n- \n  ${space}\n  lazy`,
+        6,
+        [
+          ["A", null, 1, null],
+          [`${space}\nlazy`, null, 1, null],
+        ],
+        [
+          ["A", null, 1, null],
+          [`Zed\n${space}\nlazy`, null, 1, null],
+        ],
+      ] as const
+  ),
   [
     "9. Nine\n   1. Child",
     5,
@@ -1269,6 +1335,10 @@ for (const [before, at, after, caret, items, typed] of [
   });
 }
 
+// GFM's mark flanking uses Unicode whitespace too: it stays outside the closed and reopened
+// marks, but only leading ASCII spaces and tabs widen marker padding. A Unicode space starts the
+// new item's words and moves no later line; an ASCII blank after it is words too. A code span
+// keeps both kinds of whitespace inside the code.
 // The spaces after the caret in marked words go after the new marker and before the marks opened
 // again, and the caret ends before them, as between plain words: they widen the marker's padding,
 // so the item's child list moves right as far and stays in the new item, before and after typing,
@@ -1311,6 +1381,87 @@ for (const [before, at, after, caret, items, runs, typed, typedRuns] of [
       [null, [["Kid", ""]]],
     ],
   ],
+  ...(["\u00a0", "\u3000"] as const).flatMap(
+    (space) =>
+      [
+        [
+          `- **Bold${space}text**\n  - Kid`,
+          8,
+          `- **Bold**\n- ${space}**text**\n  - Kid`,
+          13,
+          [
+            ["", null, 1, null],
+            [space, null, 1, null],
+            ["Kid", space, 2, null],
+          ],
+          [
+            [null, [["Bold", "strong"]]],
+            [
+              null,
+              [
+                [space, ""],
+                ["text", "strong"],
+              ],
+            ],
+            [null, [["Kid", ""]]],
+          ],
+          [
+            ["", null, 1, null],
+            [`Zed${space}`, null, 1, null],
+            ["Kid", `Zed${space}`, 2, null],
+          ],
+          [
+            [null, [["Bold", "strong"]]],
+            [
+              null,
+              [
+                [`Zed${space}`, ""],
+                ["text", "strong"],
+              ],
+            ],
+            [null, [["Kid", ""]]],
+          ],
+        ],
+        [
+          `- **Bold${space}text**\n  - Kid`,
+          9,
+          `- **Bold**${space}\n- **text**\n  - Kid`,
+          16,
+          [
+            [space, null, 1, null],
+            ["", null, 1, null],
+            ["Kid", "", 2, null],
+          ],
+          [
+            [
+              null,
+              [
+                ["Bold", "strong"],
+                [space, ""],
+              ],
+            ],
+            [null, [["text", "strong"]]],
+            [null, [["Kid", ""]]],
+          ],
+          [
+            [space, null, 1, null],
+            ["", null, 1, null],
+            ["Kid", "", 2, null],
+          ],
+          [
+            [
+              null,
+              [
+                ["Bold", "strong"],
+                [space, ""],
+              ],
+            ],
+            [null, [["Zedtext", "strong"]]],
+            [null, [["Kid", ""]]],
+          ],
+        ],
+      ] as const
+  ),
   [
     "- *em text*\n  - Kid",
     5,
@@ -1343,6 +1494,87 @@ for (const [before, at, after, caret, items, runs, typed, typedRuns] of [
       [null, [["Kid", ""]]],
     ],
   ],
+  ...(["\u00a0", "\u3000"] as const).flatMap(
+    (space) =>
+      [
+        [
+          `- *em${space}text*\n  - Kid`,
+          5,
+          `- *em*\n- ${space}*text*\n  - Kid`,
+          9,
+          [
+            ["", null, 1, null],
+            [space, null, 1, null],
+            ["Kid", space, 2, null],
+          ],
+          [
+            [null, [["em", "emphasis"]]],
+            [
+              null,
+              [
+                [space, ""],
+                ["text", "emphasis"],
+              ],
+            ],
+            [null, [["Kid", ""]]],
+          ],
+          [
+            ["", null, 1, null],
+            [`Zed${space}`, null, 1, null],
+            ["Kid", `Zed${space}`, 2, null],
+          ],
+          [
+            [null, [["em", "emphasis"]]],
+            [
+              null,
+              [
+                [`Zed${space}`, ""],
+                ["text", "emphasis"],
+              ],
+            ],
+            [null, [["Kid", ""]]],
+          ],
+        ],
+        [
+          `- *em${space}text*\n  - Kid`,
+          6,
+          `- *em*${space}\n- *text*\n  - Kid`,
+          11,
+          [
+            [space, null, 1, null],
+            ["", null, 1, null],
+            ["Kid", "", 2, null],
+          ],
+          [
+            [
+              null,
+              [
+                ["em", "emphasis"],
+                [space, ""],
+              ],
+            ],
+            [null, [["text", "emphasis"]]],
+            [null, [["Kid", ""]]],
+          ],
+          [
+            [space, null, 1, null],
+            ["", null, 1, null],
+            ["Kid", "", 2, null],
+          ],
+          [
+            [
+              null,
+              [
+                ["em", "emphasis"],
+                [space, ""],
+              ],
+            ],
+            [null, [["Zedtext", "emphasis"]]],
+            [null, [["Kid", ""]]],
+          ],
+        ],
+      ] as const
+  ),
   [
     "- ~~del text~~\n  - Kid",
     7,
@@ -1375,6 +1607,87 @@ for (const [before, at, after, caret, items, runs, typed, typedRuns] of [
       [null, [["Kid", ""]]],
     ],
   ],
+  ...(["\u00a0", "\u3000"] as const).flatMap(
+    (space) =>
+      [
+        [
+          `- ~~del${space}text~~\n  - Kid`,
+          7,
+          `- ~~del~~\n- ${space}~~text~~\n  - Kid`,
+          12,
+          [
+            ["~~del~~", null, 1, null],
+            [`${space}~~text~~`, null, 1, null],
+            ["Kid", `${space}~~text~~`, 2, null],
+          ],
+          [
+            [null, [["del", "delete"]]],
+            [
+              null,
+              [
+                [space, ""],
+                ["text", "delete"],
+              ],
+            ],
+            [null, [["Kid", ""]]],
+          ],
+          [
+            ["~~del~~", null, 1, null],
+            [`Zed${space}~~text~~`, null, 1, null],
+            ["Kid", `Zed${space}~~text~~`, 2, null],
+          ],
+          [
+            [null, [["del", "delete"]]],
+            [
+              null,
+              [
+                [`Zed${space}`, ""],
+                ["text", "delete"],
+              ],
+            ],
+            [null, [["Kid", ""]]],
+          ],
+        ],
+        [
+          `- ~~del${space}text~~\n  - Kid`,
+          8,
+          `- ~~del~~${space}\n- ~~text~~\n  - Kid`,
+          15,
+          [
+            [`~~del~~${space}`, null, 1, null],
+            ["~~text~~", null, 1, null],
+            ["Kid", "~~text~~", 2, null],
+          ],
+          [
+            [
+              null,
+              [
+                ["del", "delete"],
+                [space, ""],
+              ],
+            ],
+            [null, [["text", "delete"]]],
+            [null, [["Kid", ""]]],
+          ],
+          [
+            [`~~del~~${space}`, null, 1, null],
+            ["~~Zedtext~~", null, 1, null],
+            ["Kid", "~~Zedtext~~", 2, null],
+          ],
+          [
+            [
+              null,
+              [
+                ["del", "delete"],
+                [space, ""],
+              ],
+            ],
+            [null, [["Zedtext", "delete"]]],
+            [null, [["Kid", ""]]],
+          ],
+        ],
+      ] as const
+  ),
   [
     "- [link text](https://example.com)\n  - Kid",
     7,
@@ -1509,6 +1822,153 @@ for (const [before, at, after, caret, items, runs, typed, typedRuns] of [
       [null, [["Kid", ""]]],
     ],
   ],
+  ...(["\u00a0", "\u3000"] as const).flatMap(
+    (space) =>
+      [
+        [
+          `- **Bold ${space}text**\n  - Kid`,
+          8,
+          `- **Bold**\n-  ${space}**text**\n   - Kid`,
+          13,
+          [
+            ["", null, 1, null],
+            [space, null, 1, null],
+            ["Kid", space, 2, null],
+          ],
+          [
+            [null, [["Bold", "strong"]]],
+            [
+              null,
+              [
+                [space, ""],
+                ["text", "strong"],
+              ],
+            ],
+            [null, [["Kid", ""]]],
+          ],
+          [
+            ["", null, 1, null],
+            [`Zed ${space}`, null, 1, null],
+            ["Kid", `Zed ${space}`, 2, null],
+          ],
+          [
+            [null, [["Bold", "strong"]]],
+            [
+              null,
+              [
+                [`Zed ${space}`, ""],
+                ["text", "strong"],
+              ],
+            ],
+            [null, [["Kid", ""]]],
+          ],
+        ],
+        [
+          `- **Bold${space} text**\n  - Kid`,
+          8,
+          `- **Bold**\n- ${space} **text**\n  - Kid`,
+          13,
+          [
+            ["", null, 1, null],
+            [`${space} `, null, 1, null],
+            ["Kid", `${space} `, 2, null],
+          ],
+          [
+            [null, [["Bold", "strong"]]],
+            [
+              null,
+              [
+                [`${space} `, ""],
+                ["text", "strong"],
+              ],
+            ],
+            [null, [["Kid", ""]]],
+          ],
+          [
+            ["", null, 1, null],
+            [`Zed${space} `, null, 1, null],
+            ["Kid", `Zed${space} `, 2, null],
+          ],
+          [
+            [null, [["Bold", "strong"]]],
+            [
+              null,
+              [
+                [`Zed${space} `, ""],
+                ["text", "strong"],
+              ],
+            ],
+            [null, [["Kid", ""]]],
+          ],
+        ],
+        [
+          `- **Bold${space}\n  text**`,
+          8,
+          `- **Bold**\n- ${space}\n  **text**`,
+          13,
+          [
+            ["", null, 1, null],
+            [`${space}\n`, null, 1, null],
+          ],
+          [
+            [null, [["Bold", "strong"]]],
+            [
+              null,
+              [
+                [`${space}\n`, ""],
+                ["text", "strong"],
+              ],
+            ],
+          ],
+          [
+            ["", null, 1, null],
+            [`Zed${space}\n`, null, 1, null],
+          ],
+          [
+            [null, [["Bold", "strong"]]],
+            [
+              null,
+              [
+                [`Zed${space}\n`, ""],
+                ["text", "strong"],
+              ],
+            ],
+          ],
+        ],
+        [
+          `- \`code${space}text\`\n  - Kid`,
+          7,
+          `- \`code\`\n- \`${space}text\`\n  - Kid`,
+          11,
+          [
+            ["code", null, 1, null],
+            [`${space}text`, null, 1, null],
+            ["Kid", `${space}text`, 2, null],
+          ],
+          [
+            [null, [["code", "inlineCode"]]],
+            [null, [[`${space}text`, "inlineCode"]]],
+            [null, [["Kid", ""]]],
+          ],
+          [
+            ["code", null, 1, null],
+            [`Zed${space}text`, null, 1, null],
+            ["Kid", `Zed${space}text`, 2, null],
+          ],
+          [
+            [null, [["code", "inlineCode"]]],
+            [
+              null,
+              [
+                ["Zed", ""],
+                [`${space}text`, "inlineCode"],
+              ],
+            ],
+            [null, [["Kid", ""]]],
+          ],
+        ],
+      ] as const
+  ),
   [
     "- **Bold    text**\n  - Kid",
     8,
