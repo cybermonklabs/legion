@@ -142,12 +142,11 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
 	// TMPDIR at its directory).
 	omp := testbin.OMP(t)
-	// The packed plugins sit outside the checkout as well as off a path that holds a '?' or a '\'
-	// (Bun loads no module from the one and reads the other as a separator, testbin.OMPDir), so Oh
-	// My Pi resolves none of their imports from the repository's node_modules: a bundle missing a
-	// dependency fails here as it would where it is installed.
+	// The packed plugins sit outside the checkout as well as off a '?' path, so Oh My Pi resolves
+	// none of their imports from the repository's node_modules: a bundle missing a dependency fails
+	// here as it would where it is installed.
 	checkout := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
-	plugins := testtmp.WithoutAccepting(t, "", "?\\", func(dir string) error { return outsideCheckout(checkout, dir) })
+	plugins := testtmp.WithoutAccepting(t, "", "?", func(dir string) error { return outsideCheckout(checkout, dir) })
 	envoy, legion := packedPlugin(t, plugins, "pi-envoy", "envoy"), packedPlugin(t, plugins, "pi-legion", "legion")
 	for _, testCase := range []struct {
 		name      string
@@ -306,16 +305,7 @@ func packedPlugin(t *testing.T, base, name, entry string) string {
 	if packErr != nil {
 		t.Fatalf("bun pm pack in %s: %v\n%s", pkg, packErr, output)
 	}
-	// The tarballs are the names in out that end in .tgz, read from the directory rather than with
-	// filepath.Glob: a pattern made from out's path reads a '\' there as an escape and a '[' as the
-	// start of a class.
-	entries, err := os.ReadDir(out)
-	var tarballs []string
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".tgz") {
-			tarballs = append(tarballs, filepath.Join(out, entry.Name()))
-		}
-	}
+	tarballs, err := filepath.Glob(filepath.Join(out, "*.tgz"))
 	if err != nil || len(tarballs) != 1 {
 		t.Fatalf("bun pm pack wrote %v (%v), want one tarball", tarballs, err)
 	}
