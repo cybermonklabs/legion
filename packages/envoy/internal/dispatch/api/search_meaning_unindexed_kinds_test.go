@@ -176,8 +176,8 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 // route for a search of the present naming comments, documents or both and no other kind
 // (takeMeaningSlot) while every meaning slot is held by a search waiting in the embedder
 // (startHeldSearches): it takes no slot, makes no embedding call, and answers its kinds' keyword
-// hits by the keyword statement, unmarked, naming no block, its record naming the keyword shape,
-// as the stopgap answered it. With a slot free it runs its meaning statement
+// hits by the keyword statement, unmarked, naming no block, its record naming the keyword shape.
+// With a slot free it runs its meaning statement
 // (TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWindows). The corpus is
 // written through a server of its own over the same database, since an issue create runs the
 // related-item check, which waits on the held server's embedder. The control is a search naming
