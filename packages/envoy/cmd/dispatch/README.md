@@ -875,10 +875,14 @@ Land also posts the `merge-bot` tested-tree check and starts required CI when a 
 Candidate exclusions use `StagingSelectionReader.ExcludedHeads(ctx, repo, candidates []Member)`, inherited by `StagingStore`, with only current `mergebot.Member` candidates ([selection contract](../../internal/dispatch/mergebot/staging_selection.go), [`mergebotstore.Store.ExcludedHeads`](../../internal/dispatch/mergebot/mergebotstore/staging_exclusions.go)).
 An unchanged head that left for `own_failure`, `conflict` or `stale_stack` stays excluded until that head changes, without an age expiry.
 
-[`ReadStagingSelection` and `SelectStagingCandidates`](../../internal/dispatch/mergebot/staging_selection.go) share the stored-data eligibility rule between the store and the bot: recorded admission, exact heads, exclusions, stack closure and holds.
-A matching split half emptied by those filters is consumed through `StagingStore.ConsumeStagingHalf`, and the bounded step considers later halves.
-If required fresh head reads fail or cannot confirm the half's heads, the half remains pending while the bot considers the latest group's ready members instead ([`Bot.startStaging`](../../internal/dispatch/mergebot/staging.go), [`Store.NextHalf` and `Store.ConsumeStagingHalf`](../../internal/dispatch/mergebot/mergebotstore/staging_halves.go)).
-No empty staging or fallback CI is needed merely to consume an emptied half.
+[`ReadStagingSelection` and `SelectStagingCandidates`](../../internal/dispatch/mergebot/staging_selection.go) share stored admission, exact heads, exclusions, stack closure, unknown holds and infrastructure cooldowns between the store and bot.
+[`Store.NextHalf`](../../internal/dispatch/mergebot/mergebotstore/staging_halves.go) walks pending halves in bounded pages, with a database cursor preserved by `readHalfCursor` and `saveHalfCursor` ([cursor](../../internal/dispatch/mergebot/mergebotstore/staging_half_cursor.go)).
+It retires obsolete work only when [`StagingHalfObsolete`](../../internal/dispatch/mergebot/staging_half_facts.go) has current facts for every original member: closed, merged, or at a different nonempty head.
+An unreadable fact or an unchanged open head keeps the half pending, including a member held or marked draft at that head.
+[`Store.RetireStagingHalf`](../../internal/dispatch/mergebot/mergebotstore/staging_half_facts.go) rechecks those row versions under the head-publication locks before recording consumption.
+If required fresh head reads fail, the half remains pending while [`Bot.startStaging`](../../internal/dispatch/mergebot/staging.go) considers the latest group's ready members.
+Starting a child consumes its source half in the same transaction through `consumeStartedHalfTx` ([half state](../../internal/dispatch/mergebot/mergebotstore/staging_halves.go)).
+No empty staging or fallback CI is needed merely to retire obsolete work.
 
 Tested-content deduplication uses `StagingStore.LastAuthoritativeStaging`: only `passed`, `lands`, `leaves`, `splits` and `conflict` endings can suppress an identical base and ordered member heads ([store read](../../internal/dispatch/mergebot/mergebotstore/staging_authority.go)).
 Operational endings do not become tested-content authority; their selection holds are checked separately.
@@ -905,23 +909,43 @@ The selected attempt-one run must be observed completed, not merely have complet
 `mergebot.StagingStallAfter` gives each applicable phase 30 database-time minutes.
 The initial build and first push use `Staging.StartedAt`; each later push's send budget starts at its own `StagingPush.IntendedAt`.
 A concluded run awaiting a verdict uses its persisted `StagingPush.CompletedAt`, not GitHub's wall-clock completion time.
-An exhausted phase ends `stalled` (`mergebot.StagingStalled`), so a fresh recovery push is not charged for the age of its preceding CI run ([`stagingStallReason`](../../internal/dispatch/mergebot/staging_errors.go)).
-That ending also excludes nobody and permits no landing.
-For `unknown`, `stalled` and `cancelled_three_times`, the selection hold lasts while `main` matches the recorded base.
-After the third such ending for the same exact member numbers and heads, the hold lasts until a member head changes, even if `main` moves.
+[`Bot.advanceStaging`](../../internal/dispatch/mergebot/staging.go) first calls `Bot.tryStagingTransition`, even when the current phase's deadline has expired.
+An available build, push, observation or verdict gets its attempt before a stall decision.
+If no transition moves, `Bot.advanceStaging` uses [`stagingStallReason`](../../internal/dispatch/mergebot/staging_errors.go) to end an exhausted phase as `stalled` (`mergebot.StagingStalled`).
+That ending excludes nobody and permits no landing.
+
+Only `unknown` uses the base-sensitive selection hold.
+The first two unknown endings hold while `main` matches the recorded base.
+The third unknown ending for the same exact member numbers and heads holds until a member head changes, even if `main` moves.
 A new staging ID never resets this bound.
-A hold from a one-unit staging applies per unit: every `unknown`, and a one-unit `stalled` or `cancelled_three_times`.
-`(*mergebotstore.Store).StagingUnitHold` holds any candidate unit whose stacked prefix equals that held unit's exact numbers and heads.
-The selector omits that prefix and all its upper layers while other ready units proceed.
-A candidate unit that is a strict part of the held unit is not held.
-A hold from a multi-unit staging, read by `(*mergebotstore.Store).StagingHold`, applies only to the exact whole candidate's member numbers and heads.
-Both [store reads](../../internal/dispatch/mergebot/mergebotstore) return `mergebot.StagingHold`, whose `Holds(base)` applies the base and third-ending bounds.
-[`Bot.advanceStaging`](../../internal/dispatch/mergebot/staging.go) calls `StagingStore.EndUnknownStaging` for the unsplittable unknown result.
+`(*mergebotstore.Store).StagingUnitHold` applies one-unit unknown history to any stacked unit with that exact prefix.
+The selector omits the held prefix and its upper layers while other ready units proceed.
+A strict part of the held chain is different work and is not held by that history.
+`(*mergebotstore.Store).StagingHold` applies multi-unit unknown history only to the exact whole candidate's ordered numbers and heads.
+Both [store reads](../../internal/dispatch/mergebot/mergebotstore/unknown_stagings.go) return `mergebot.StagingHold`, whose `Holds(base)` applies these bounds.
+`Bot.advanceStaging` calls `StagingStore.EndUnknownStaging` for the unsplittable unknown result.
+
+`stalled` and `cancelled_three_times` instead use exact-head infrastructure cooldowns, not unknown holds.
+Consecutive infrastructure endings for the same ordered member numbers and heads wait 30 minutes, 1 hour, 2 hours, then 4 hours.
+Further consecutive endings stay capped at 4 hours.
+A non-infrastructure ending resets the sequence.
+The deadline comes from the recorded database ending, and eligibility compares it with database time.
+It is independent of `main`: a new base does not release an active cooldown, and an unchanged base does not prevent retry after expiry.
+[`Store.StagingCooldown`, `Store.StagingUnitCooldown` and `nextStagingCooldownCount`](../../internal/dispatch/mergebot/mergebotstore/staging_cooldowns.go) implement the whole-group and one-unit history.
+[`ReadStagingHolds` and `EligibleAfterStagingHolds`](../../internal/dispatch/mergebot/staging_holds.go) apply the same whole-group and stacked-prefix matching to active cooldowns.
 A typed `stale_stack` refusal removes the upper member with reason `mergebot.LeftStaleStack` and holds it until its head changes.
 
 If a member becomes held or draft, the staging ends `not_ready` (`mergebot.StagingNotReady`), excludes nobody and lets the next step select current ready members.
 A run cancelled by the bot for `not_ready` does not count as an outside cancellation.
 [`Bot.advanceStaging`](../../internal/dispatch/mergebot/staging.go) applies the terminal verdict.
+
+[`Store.UntoldLeft`](../../internal/dispatch/mergebot/mergebotstore/tells.go) starts from partial indexes of unacknowledged work, not a scan of all tell history.
+`merge_bot_staging_left.told_at` marks departure notices, and `merge_bot_stagings.told_members` contains the member numbers already acknowledged for `unknown` and `stalled` notices.
+[`mergebotstore.InsertTellTx`](../../internal/dispatch/mergebot/mergebotstore/tells.go) inserts the receipt in the transaction owned by [`MergeBotTeller.Tell`](../../internal/dispatch/api/merge_bot_tell.go).
+The `merge_bot_notice_told` trigger calls the [`merge_bot_mark_notice_told` trigger function](../../internal/dispatch/store/migrations/20261210195108_merge_bot_pending_walk_and_told_markers.up.sql) to mark the departure or member when that receipt is inserted.
+A failed comment rolls back both receipt and markers.
+A notice without a linked issue still commits its receipt and markers, with no comment.
+The schema backfills both marker forms from existing receipts.
 
 The tested-tree check fails an earlier merge group at once and starts no CI for it.
 Only the final group can reuse a passed staging tree; a different final tree runs its own required CI.
