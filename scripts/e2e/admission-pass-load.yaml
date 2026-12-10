@@ -19,9 +19,9 @@
 # refuses any variable unset. PATCH_GENERATION and PATCH_SHA256 are `none` for a run with no patch;
 # DELAY_MS is the round-trip delay, 1 for every run; SLEEP is the sleep each live records read takes
 # after its query in both arms' rig builds (scripts/e2e/admission-pass-load-live-issues-sleep.patch),
-# a Go duration: 0s for a smoke or a calibration, which runs its own, and the calibration's choice
-# for a measured check; SCALE is the seed's share of INFRA's size (0.05 for a smoke); WINDOW is a Go
-# duration replacing each mode's own load window, or `mode` for the mode's own; BASE_REPORTS is
+# a Go duration: 0s for a smoke, and the sleep the calibration chose for a measured check; SCALE
+# is the seed's share of INFRA's size (0.05 for a smoke); WINDOW is a Go duration replacing each
+# mode's own load window, or `mode` for the mode's own; BASE_REPORTS is
 # `none`, or the object name, under the output prefix, of an earlier two-arm run's base reports,
 # `<RUN>/base-reports.tgz`, which that run uploads, for a run of the head arm alone.
 #   export RUN=<project>/<run> MODE=smoke BASE=<base commit> HEAD=<head commit> \

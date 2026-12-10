@@ -9,7 +9,6 @@ package daemon
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -41,10 +40,9 @@ const (
 	// loadListenerOldMsg is the idle release's refusal for an old listener report (wake.go's
 	// listenerLive).
 	loadListenerOldMsg = "idle release: the Envoy listener's newest report is too old to release a pod on; a released pod would not be woken by a role or agent message"
-	// loadStageMsg is the intake stage sample's line for one sampled fact (intake's stage_timing.go).
-	loadStageMsg = "intake: fact stage timing"
-	// Keep the reader's message independent of the temporary production instrumentation, so a
-	// final-head-only run still reads the measurement commit and base logs after its removal.
+	// loadRefreshMsg is the line of each timed read of the live records, which only a tree with
+	// temporary instrumentation writes (a base through LOAD_BASE_PATCH); a head without it writes
+	// none, and its run reads no refresh.
 	loadRefreshMsg = "daemon: live records refresh timing (temporary)"
 	// loadWaitsMsg is admission's line naming what one issue waits on (admit's logWaits).
 	loadWaitsMsg = "admission waits for what this issue waits on"
@@ -240,36 +238,6 @@ func (l loadLine) listenerOld() (loadListenerOld, error) {
 	return o, nil
 }
 
-// loadStage is one sampled fact of the intake stage sample: its consumer, class and fact type, the
-// hash of its event id, its outcome, and the time each stage took.
-type loadStage struct {
-	At             time.Time
-	Consumer       string
-	SubjectClass   string
-	Fact           string
-	EventKey       string
-	Outcome        string
-	Delivered      int
-	Prepare        time.Duration
-	TurnWait       time.Duration
-	LockWait       time.Duration
-	Handler        time.Duration
-	Commit         time.Duration
-	AfterCommit    time.Duration
-	Total          time.Duration
-	LastStage      string
-	CommitObserved bool
-}
-
-func (l loadLine) stage() (loadStage, error) {
-	s := loadStage{At: l.Time}
-	err := l.fields(map[string]any{"consumer": &s.Consumer, "subject_class": &s.SubjectClass, "fact": &s.Fact,
-		"event_key": &s.EventKey, "outcome": &s.Outcome, "delivered": &s.Delivered, "prepare": &s.Prepare,
-		"turn_wait": &s.TurnWait, "lock_wait": &s.LockWait, "handler": &s.Handler, "commit": &s.Commit,
-		"after_commit": &s.AfterCommit, "total": &s.Total, "last_stage": &s.LastStage, "commit_observed": &s.CommitObserved})
-	return s, err
-}
-
 // loadRefresh is one timed read of the live records (loadRefreshMsg): the wait for the fact
 // lock, the read, and the time the lock was held.
 type loadRefresh struct {
@@ -333,7 +301,6 @@ type loadLog struct {
 	Completions   []loadCompletion
 	Behind        []loadBehind
 	ListenerOld   []loadListenerOld
-	Stages        []loadStage
 	Refreshes     []loadRefresh
 	Waits         []loadWaits
 	OpenedRuns    []loadOpenedRuns
@@ -372,11 +339,6 @@ func (g *loadLog) add(line loadLine) error {
 		var o loadListenerOld
 		if o, err = line.listenerOld(); err == nil {
 			g.ListenerOld = append(g.ListenerOld, o)
-		}
-	case loadStageMsg:
-		var s loadStage
-		if s, err = line.stage(); err == nil {
-			g.Stages = append(g.Stages, s)
 		}
 	case loadRefreshMsg:
 		var r loadRefresh
@@ -526,37 +488,6 @@ func liveIssuesStatement(rows []loadStatement) (loadStatement, error) {
 	return found[0], nil
 }
 
-// loadCalibrationTarget is the median handler stage, in seconds, of the record-writing Dispatch
-// facts a calibrated sleep must give the base: at least 2.0 s, production's 2.3 s pass (the
-// spec's Problem) less the rest of a fact's handler.
-const loadCalibrationTarget = 2.0
-
-// loadSleepReading is the base's calibration run at one sleep inside the live records read: the
-// sleep, why the run cannot be judged ("" where it can: the base booted, the run wrote its report,
-// at the full seed, the 5-minute window and every publisher's rate), and its median handler stage
-// in seconds.
-type loadSleepReading struct {
-	Sleep         time.Duration
-	NotRun        string
-	MedianHandler float64
-}
-
-// chooseSleep is the calibration's choice over readings, in any order: the smallest sleep whose
-// median handler stage is at least loadCalibrationTarget, where every smaller sleep was judged.
-// Where no sleep reached it, or a sleep below the first that did was not run, it chooses none and
-// says why, naming that sleep.
-func chooseSleep(readings []loadSleepReading) (time.Duration, bool, string) {
-	for _, r := range slices.SortedFunc(slices.Values(readings), func(a, b loadSleepReading) int { return cmp.Compare(a.Sleep, b.Sleep) }) {
-		if r.NotRun != "" {
-			return 0, false, fmt.Sprintf("the base was not run at a sleep of %s: %s", r.Sleep, r.NotRun)
-		}
-		if r.MedianHandler >= loadCalibrationTarget {
-			return r.Sleep, true, ""
-		}
-	}
-	return 0, false, fmt.Sprintf("no sleep reached a median handler stage of %.1f s", loadCalibrationTarget)
-}
-
 // loadMix is event-mix.json's reading of one hour of a project's Dispatch events: the share of the
 // events on each class of issue, which the rig's Dispatch publisher draws each event's issue by,
 // and the hour's rate.
@@ -612,7 +543,7 @@ func readEveryLine(t *testing.T, name string) loadLog {
 		}
 	}
 	read := len(log.Passes) + len(log.OwedFailures) + len(log.Completions) + len(log.Behind) + len(log.ListenerOld) +
-		len(log.Stages) + len(log.Refreshes) + len(log.Waits) + len(log.OpenedRuns) + len(log.Repairs)
+		len(log.Refreshes) + len(log.Waits) + len(log.OpenedRuns) + len(log.Repairs)
 	if log.Other != 0 || log.RankFallbacks != 0 || read != lines {
 		t.Fatalf("%s: read %d of its %d lines (%d of another kind, %d rank fallbacks)", name, read, lines, log.Other, log.RankFallbacks)
 	}
@@ -678,14 +609,6 @@ func TestTheLoadRigReadsEveryLineItsFixturesHold(t *testing.T) {
 		}
 		if c := log.Completions[0]; c.Status != 200 || !c.HasTook || c.Took <= 0 || !c.HasStarted || c.Started != "implementer" {
 			t.Errorf("completion = %+v, want status 200 with took and started implementer", c)
-		}
-		if len(log.Stages) != 1 {
-			t.Fatalf("stage lines = %+v, want one", log.Stages)
-		}
-		s := log.Stages[0]
-		if s.Consumer != "legion-go-ACME-dispatch" || s.Fact != "intake.DispatchIssue" || s.Outcome != "applied" || len(s.EventKey) != 64 ||
-			s.Total < s.Handler || s.Handler <= 0 || !s.CommitObserved {
-			t.Errorf("stage line = %+v, want an applied Dispatch issue fact with its stages", s)
 		}
 		if len(log.Refreshes) != 1 || log.Refreshes[0].Held < log.Refreshes[0].Read || log.Refreshes[0].Read <= 0 || log.Refreshes[0].Failed {
 			t.Errorf("refresh lines = %+v, want one read held under the lock", log.Refreshes)
@@ -764,40 +687,6 @@ func TestTheLoadRigFindsTheLiveIssuesStatement(t *testing.T) {
 			}
 			if _, err := liveIssuesStatement(append(slices.Clone(rows), found)); err == nil {
 				t.Error("a reading with the live records read twice found one")
-			}
-		})
-	}
-}
-
-// The calibration chooses the smallest sleep inside the live records read at which the base's
-// median handler stage reaches 2.0 s, reads its runs in any order, and chooses none where no sleep
-// reached it or a sleep below the first that did was not run, naming that sleep.
-func TestTheLoadRigChoosesTheSmallestSleepThatReachesTheTarget(t *testing.T) {
-	t.Parallel()
-	reading := func(sleep time.Duration, median float64) loadSleepReading {
-		return loadSleepReading{Sleep: sleep, MedianHandler: median}
-	}
-	notRun := loadSleepReading{Sleep: 500 * time.Millisecond, NotRun: "legion start: timeout"}
-	for _, row := range []struct {
-		name     string
-		readings []loadSleepReading
-		chosen   time.Duration
-		ok       bool
-		why      string
-	}{
-		{"the smallest that reached it", []loadSleepReading{reading(500*time.Millisecond, 1.2), reading(time.Second, 1.9), reading(1500*time.Millisecond, 2.1), reading(2*time.Second, 2.6)}, 1500 * time.Millisecond, true, ""},
-		{"read in any order", []loadSleepReading{reading(3*time.Second, 3.4), reading(time.Second, 2.2), reading(500*time.Millisecond, 1.5)}, time.Second, true, ""},
-		{"exactly the target", []loadSleepReading{reading(500*time.Millisecond, 1.0), reading(time.Second, 2.0)}, time.Second, true, ""},
-		{"none reached it", []loadSleepReading{reading(500*time.Millisecond, 0.6), reading(3*time.Second, 1.99)}, 0, false, "no sleep reached a median handler stage of 2.0 s"},
-		{"a smaller sleep not run", []loadSleepReading{notRun, reading(time.Second, 2.5)}, 0, false, "the base was not run at a sleep of 500ms: legion start: timeout"},
-		{"a larger sleep not run", []loadSleepReading{reading(250*time.Millisecond, 2.1), notRun}, 250 * time.Millisecond, true, ""},
-		{"no run", nil, 0, false, "no sleep reached a median handler stage of 2.0 s"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			chosen, ok, why := chooseSleep(row.readings)
-			if chosen != row.chosen || ok != row.ok || why != row.why {
-				t.Errorf("chooseSleep = %s, %t, %q; want %s, %t, %q", chosen, ok, why, row.chosen, row.ok, row.why)
 			}
 		})
 	}

@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+    An ordinary fact that writes records no longer runs the whole-project admission pass under the
+    fact lock: it owes the pass instead. One timed pass pays what is owed, at most once per rest,
+    `max(2 s, the last pass's duration)` after the last pass of any kind ended, and admission decides
+    as before, only later. The facts admission must decide at once, such as a boot, a controller
+    tick, a change of the P0 bound, a rank read or a parent change, keep their own pass. Every pass
+    writes an `admission: pass` line, and an owed pass that fails writes the warning `admission: the
+    owed pass failed; the pass stays owed` and is paid by a later pass. The `api: handoff completion
+    answered` line gains `took`, from the request's arrival to its answer, and `started`, the next
+    step's worker the completion queued. The bounded per-consumer intake stage sample (#7901) is
+    removed.
+time: 2026-12-10T05:09:20.677035681Z
+custom:
+    Issue: INFRA-8673

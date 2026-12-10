@@ -11,7 +11,6 @@ The rig itself runs as project `ACME`; its smoke captures retain the generated `
 ## production-lines.jsonl
 
 One line of each of these, from a production daemon's JSON log, at 2026-12-09T15:35:42Z: `intake: a durable consumer is behind its stream`, `idle release: the Envoy listener's newest report is too old…`, `api: handoff completion answered`, and `admission waits for what this issue waits on`.
-The log held no `intake: fact stage timing` line, since that daemon's release predates the stage sample.
 
 ```sh
 kubectl -n legion logs <the pod of app=legion-<project>-daemon> -c legion --since=15m
@@ -65,7 +64,7 @@ tar -xzf "$CAPTURE/run.tgz" -C "$CAPTURE"
 
 Selected from the head arm's `smoke/head/daemon.log`, whose selected lines span 2026-12-09T22:10:08.717549041Z through 22:12:17.065095831Z.
 For each distinct `fact` on an `admission: pass` line, the first such line was kept.
-The first owed-pass failure Warn line, the first status-200 completion line naming `started: implementer` with positive `took`, the first applied Dispatch stage sample, and the first successful refresh timing line were also kept.
+The first owed-pass failure Warn line, the first status-200 completion line naming `started: implementer` with positive `took`, and the first successful refresh timing line were also kept.
 The driver actually ended the backend running the live-records query at 22:11:44.184146541Z and observed its failure and retry.
 No line was synthesized.
 
@@ -73,7 +72,6 @@ No line was synthesized.
 jq -c 'select(.msg == "admission: pass")' "$CAPTURE/smoke/head/daemon.log"
 jq -c 'select(.msg == "admission: the owed pass failed; the pass stays owed")' "$CAPTURE/smoke/head/daemon.log"
 jq -c 'select(.msg == "api: handoff completion answered" and .status == 200 and .started == "implementer" and .took > 0)' "$CAPTURE/smoke/head/daemon.log"
-jq -c 'select(.msg == "intake: fact stage timing" and .fact == "intake.DispatchIssue" and .outcome == "applied")' "$CAPTURE/smoke/head/daemon.log"
 jq -c 'select(.msg == "daemon: live records refresh timing (temporary)" and .failed == false and .read > 0)' "$CAPTURE/smoke/head/daemon.log"
 ```
 

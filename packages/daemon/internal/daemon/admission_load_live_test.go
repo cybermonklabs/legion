@@ -12,9 +12,6 @@
 //   - TestAdmissionPassLoadSmoke, both arms at a small seed: every part of the rig once, the
 //     owed pass's planted failure and its retry, a few completions, a short load, and the daemon's
 //     account of a consumer whose nats-server stopped.
-//   - TestAdmissionPassLoadCalibration, the base arm at the c-keeps-up load for 5 minutes at one
-//     sleep inside each live records read: the median handler stage of the record-writing Dispatch
-//     facts.
 //   - TestAdmissionPassLoadCoalesce (c-coalesce): 50 Dispatch issue events in 2 s, the listed
 //     facts, then 10 minutes of Dispatch events at 1/s.
 //   - TestAdmissionPassLoadSameDecisions (c-same-decisions): the scripted steps, each settled for
@@ -62,10 +59,9 @@ var loadListedFacts = []string{
 const loadSettle = 15 * time.Second
 
 // loadRun is what every mode's report starts with: the arm, its binary, the rig's model of
-// production's pass (the round-trip delay, the sleep inside each live records read and the sha256
-// of the patch that adds it, and the median handler stage of the run's record-writing Dispatch
-// facts), the seed, and the boots, launches and rank fallbacks of the run, with the rates its
-// publishers reached over its load window.
+// production's pass (the round-trip delay, and the sleep inside each live records read and the
+// sha256 of the patch that adds it), the seed, and the boots, launches and rank fallbacks of the
+// run, with the rates its publishers reached over its load window.
 type loadRun struct {
 	Arm           string            `json:"arm"`
 	Legion        string            `json:"legion"`
@@ -73,7 +69,6 @@ type loadRun struct {
 	DelayMs       int64             `json:"delayMs"`
 	Sleep         float64           `json:"liveIssuesSleepSeconds"`
 	SleepPatch    string            `json:"liveIssuesSleepPatch"`
-	MedianHandler float64           `json:"medianHandlerSeconds"`
 	Scale         float64           `json:"scale"`
 	Shape         map[string]int    `json:"shape"`
 	Boots         int               `json:"boots"`
@@ -84,7 +79,6 @@ type loadRun struct {
 	Ended         time.Time         `json:"ended"`
 	SchemaVersion []int64           `json:"schemaVersions"`
 	LiveReads     loadStatementSum  `json:"liveReads"`
-	StageLines    int               `json:"stageLines"`
 	RefreshLines  int               `json:"refreshLines"`
 	// BootFree is the free slots the state route showed at the first boot's settle, which the
 	// seed's free must equal (freeAtBoot).
@@ -190,8 +184,7 @@ func (r *loadRig) finish(run *loadRun) {
 	r.stop()
 	log := r.readLog()
 	run.Ended, run.Boots, run.Launched, run.RankFallbacks = time.Now(), r.boots, r.launched(), log.RankFallbacks
-	run.StageLines, run.RefreshLines = len(log.Stages), len(log.Refreshes)
-	run.MedianHandler = medianOf(dispatchStages(log, nil), func(s loadStage) time.Duration { return s.Handler })
+	run.RefreshLines = len(log.Refreshes)
 	calls, total := r.liveIssueCalls()
 	run.LiveReads = loadStatementSum{Calls: calls, TotalMs: float64(total) / float64(time.Millisecond)}
 	rows, err := r.pool.Query(r.t.Context(), "select version::bigint from schema_version order by version")
@@ -610,82 +603,16 @@ func (r *loadRig) readUnavailable() json.RawMessage {
 	return found
 }
 
-// ---- calibration --------------------------------------------------------------------------------
-
-// loadCalibrationReport is the median stage times of the record-writing Dispatch facts at one
-// delay and sleep; the median handler stage is its loadRun's.
-type loadCalibrationReport struct {
-	loadRun
-	Window         float64 `json:"windowSeconds"`
-	Facts          int     `json:"facts"`
-	MedianLockWait float64 `json:"medianLockWaitSeconds"`
-	MedianTotal    float64 `json:"medianTotalSeconds"`
-}
-
-// TestAdmissionPassLoadCalibration runs the base arm at the c-keeps-up load for 5 minutes and
-// reads the median stages of its record-writing Dispatch facts from the stage sample.
-func TestAdmissionPassLoadCalibration(t *testing.T) {
-	// Not parallel: it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
-	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 0) })
-	mix := loadMixOf(t)
-	report := loadCalibrationReport{}
-	r.step("load", func() {
-		window := cmp.Or(r.in.window, 5*time.Minute)
-		report.Window = window.Seconds()
-		r.resetRates()
-		r.load(window, mix, r.completionRoots(), time.Minute, func() { r.readConsumers() })
-		run.Rates = r.rates(window)
-	})
-	stages := dispatchStages(r.readLog(), nil)
-	report.Facts = len(stages)
-	report.MedianLockWait = medianOf(stages, func(s loadStage) time.Duration { return s.LockWait })
-	report.MedianTotal = medianOf(stages, func(s loadStage) time.Duration { return s.Total })
-	r.note("delay %s, sleep %s: %d record-writing Dispatch facts sampled, median handler %.3fs", r.in.delay, r.in.sleep, report.Facts,
-		medianOf(stages, func(s loadStage) time.Duration { return s.Handler }))
-	r.finish(run)
-	report.loadRun = *run
-	r.writeReport("calibration", report)
-}
-
-// dispatchStages is the stage sample's lines of applied Dispatch issue facts, those whose event
-// key keys names where keys is not nil.
-func dispatchStages(log loadLog, keys map[string]bool) []loadStage {
-	var found []loadStage
-	for _, s := range log.Stages {
-		if s.Consumer == loadConsumers[0] && s.Fact == loadDispatchFact && s.Outcome == "applied" && (keys == nil || keys[s.EventKey]) {
-			found = append(found, s)
-		}
-	}
-	return found
-}
-
-// medianOf is the median of of's durations over items, in seconds, 0 for none.
-func medianOf[T any](items []T, of func(T) time.Duration) float64 {
-	if len(items) == 0 {
-		return 0
-	}
-	values := make([]float64, len(items))
-	for n, item := range items {
-		values[n] = of(item).Seconds()
-	}
-	sort.Float64s(values)
-	if len(values)%2 == 1 {
-		return values[len(values)/2]
-	}
-	return (values[len(values)/2-1] + values[len(values)/2]) / 2
-}
-
 // ---- c-coalesce ---------------------------------------------------------------------------------
 
 // loadCoalesceReport is what c-coalesce's run read of one arm.
 type loadCoalesceReport struct {
 	loadRun
-	Burst        loadBurst    `json:"burst"`
-	BurstHandler []float64    `json:"burstHandlerSeconds"`
-	Listed       []loadListed `json:"listed"`
-	SeriesStart  time.Time    `json:"seriesStart"`
-	SeriesEnd    time.Time    `json:"seriesEnd"`
-	Passes       []loadPass   `json:"passes"`
+	Burst       loadBurst    `json:"burst"`
+	Listed      []loadListed `json:"listed"`
+	SeriesStart time.Time    `json:"seriesStart"`
+	SeriesEnd   time.Time    `json:"seriesEnd"`
+	Passes      []loadPass   `json:"passes"`
 }
 
 // TestAdmissionPassLoadCoalesce drives c-coalesce: the burst of 50 events across every branch of
@@ -713,15 +640,7 @@ func TestAdmissionPassLoadCoalesce(t *testing.T) {
 		run.Rates = r.rates(window)[:1]
 		time.Sleep(loadSettle)
 	})
-	log := r.readLog()
-	report.Passes = log.Passes
-	keys := map[string]bool{}
-	for _, e := range report.Burst.Events {
-		keys[stageKey(e.ID)] = true
-	}
-	for _, s := range dispatchStages(log, keys) {
-		report.BurstHandler = append(report.BurstHandler, s.Handler.Seconds())
-	}
+	report.Passes = r.readLog().Passes
 	r.finish(run)
 	report.loadRun = *run
 	r.writeReport("c-coalesce", report)
@@ -1063,15 +982,14 @@ func holdsTime(text string) bool {
 // ---- c-keeps-up ---------------------------------------------------------------------------------
 
 // loadKeepsUpReport is what c-keeps-up read of one arm: each minute's consumer readings, the
-// completions and their starts, the stage sample's medians, and the live records refresher's
-// medians from its temporary timing line (the head's own, the base's through LOAD_BASE_PATCH).
+// completions and their starts, and the live records refresher's medians from its temporary
+// timing line, where the arm's tree writes it (a base through LOAD_BASE_PATCH).
 type loadKeepsUpReport struct {
 	loadRun
 	Window         float64                 `json:"windowSeconds"`
 	LoadStarted    time.Time               `json:"loadStarted"`
 	Readings       [][]loadConsumerReading `json:"readings"`
 	Completions    []loadCompletionTiming  `json:"completions"`
-	StageMedians   map[string]float64      `json:"stageMedians"`
 	Refreshes      int                     `json:"refreshes"`
 	RefreshMedians map[string]float64      `json:"refreshMedians"`
 	Passes         int                     `json:"passes"`
@@ -1095,13 +1013,6 @@ func TestAdmissionPassLoadKeepsUp(t *testing.T) {
 		run.Rates = r.rates(window)
 	})
 	log := r.readLog()
-	stages := dispatchStages(log, nil)
-	report.StageMedians = map[string]float64{
-		"handler":   medianOf(stages, func(s loadStage) time.Duration { return s.Handler }),
-		"lock_wait": medianOf(stages, func(s loadStage) time.Duration { return s.LockWait }),
-		"turn_wait": medianOf(stages, func(s loadStage) time.Duration { return s.TurnWait }),
-		"total":     medianOf(stages, func(s loadStage) time.Duration { return s.Total }),
-	}
 	report.Refreshes = len(log.Refreshes)
 	report.RefreshMedians = map[string]float64{
 		"lock_wait": medianOf(log.Refreshes, func(f loadRefresh) time.Duration { return f.LockWait }),
@@ -1117,6 +1028,22 @@ func TestAdmissionPassLoadKeepsUp(t *testing.T) {
 	r.finish(run)
 	report.loadRun = *run
 	r.writeReport("c-keeps-up", report)
+}
+
+// medianOf is the median of of's durations over items, in seconds, 0 for none.
+func medianOf[T any](items []T, of func(T) time.Duration) float64 {
+	if len(items) == 0 {
+		return 0
+	}
+	values := make([]float64, len(items))
+	for n, item := range items {
+		values[n] = of(item).Seconds()
+	}
+	sort.Float64s(values)
+	if len(values)%2 == 1 {
+		return values[len(values)/2]
+	}
+	return (values[len(values)/2-1] + values[len(values)/2]) / 2
 }
 
 // ---- the judge ----------------------------------------------------------------------------------
@@ -1146,25 +1073,15 @@ func readReport[T any](t *testing.T, dir, arm, mode string) (T, bool) {
 	return report, true
 }
 
-// TestAdmissionPassLoadJudge reads the reports under ADMISSION_LOAD_REPORTS (base/ and head/, or one
-// directory per delay for a calibration) and prints one RESULT line per check and arm, then the
-// VERDICT: pass where every check run passed at the head and every base control failed as its
-// negative control says; not-run where a check could not be judged (a rate under 95%, a rank
-// fallback, a base that kept up); fail otherwise.
+// TestAdmissionPassLoadJudge reads the reports under ADMISSION_LOAD_REPORTS (base/ and head/) and
+// prints one RESULT line per check and arm, then the VERDICT: pass where every check run passed at
+// the head and every base control failed as its negative control says; not-run where a check
+// could not be judged (a rate under 95%, a rank fallback, a base that kept up); fail otherwise.
 func TestAdmissionPassLoadJudge(t *testing.T) {
 	// Not parallel: it prints the run's RESULT lines and VERDICT in one order, after both arms ran.
 	dir := os.Getenv(loadReportsEnv)
 	if dir == "" {
 		t.Skipf("%s is unset; scripts/e2e/admission-pass-load.sh runs the judge over both arms' reports", loadReportsEnv)
-	}
-	if calibration, verdict := judgeCalibration(t, dir); calibration != nil {
-		// A calibration's verdict is whether a sleep reached production's pass time: each sleep
-		// below it is a reading, not a failure.
-		for _, result := range calibration {
-			fmt.Println(result)
-		}
-		fmt.Println("VERDICT " + verdict)
-		return
 	}
 	var results []loadResult
 	results = append(results, judgeSmoke(t, dir)...)
@@ -1253,9 +1170,10 @@ func notRun(run loadRun) string {
 }
 
 // judgeSmoke holds each arm's smoke to the parts it ran: the boots, the burst applied, the
-// completions answered with their next start queued, the rates, the rank route, the stage sample,
-// the refresh timing, the consumer read unavailable, and, on the head, the owed pass, the listed
-// facts' own passes, and the planted failure's line and retry.
+// completions answered with their next start queued, the rates, the rank route, the consumer read
+// unavailable, and, on the head, the owed pass, the listed facts' own passes, and the planted
+// failure's line and retry. It counts the refresh timing lines and needs none, since a tree
+// without the temporary instrumentation writes none.
 func judgeSmoke(t *testing.T, dir string) []loadResult {
 	var results []loadResult
 	for _, arm := range []string{"base", "head"} {
@@ -1277,8 +1195,6 @@ func judgeSmoke(t *testing.T, dir string) []loadResult {
 		}
 		need(report.RankFallbacks == 0, "no rank fallback")
 		need(report.Unavailable != nil, "a consumer read unavailable")
-		need(report.StageLines > 0, "stage sample lines")
-		need(report.RefreshLines > 0, "refresh timing lines")
 		need(report.Failure.Ended > 0, "a backend ended by the planted failure")
 		need(report.Failure.Applied, "the failed event applied in the end")
 		if arm == "head" {
@@ -1299,8 +1215,8 @@ func judgeSmoke(t *testing.T, dir string) []loadResult {
 			}
 			need(took, "a completion line with took and started")
 		}
-		reason := fmt.Sprintf("boots=%d launched=%d passes=%d owed=%d completions=%d live-reads=%d stage=%d refresh=%d", report.Boots, report.Launched,
-			sumValues(report.Passes), report.OwedPasses, len(report.Completions), report.LiveReads.Calls, report.StageLines, report.RefreshLines)
+		reason := fmt.Sprintf("boots=%d launched=%d passes=%d owed=%d completions=%d live-reads=%d refresh=%d", report.Boots, report.Launched,
+			sumValues(report.Passes), report.OwedPasses, len(report.Completions), report.LiveReads.Calls, report.RefreshLines)
 		outcome := "pass"
 		if why := notRun(report.loadRun); why != "" {
 			outcome, reason = "not-run", why+"; "+reason
@@ -1320,124 +1236,15 @@ func sumValues(counts map[string]int) int {
 	return n
 }
 
-// judgeCalibration reads every calibration report under dir, one directory per sleep inside the
-// live records read, named by its Go duration (0.5s), prints each sleep's model, median stages
-// and boot outcome, and chooses the smallest sleep whose median handler stage reached
-// loadCalibrationTarget (chooseSleep). It answers nil where dir holds no calibration, and the
-// verdict: pass where a sleep was chosen, else not-run with the reason. A sleep whose run wrote no
-// report is not-run, with its boot's last error line as the reason.
-func judgeCalibration(t *testing.T, dir string) ([]loadResult, string) {
-	entries, _ := os.ReadDir(dir)
-	type row struct {
-		reading loadSleepReading
-		result  loadResult
-	}
-	var rows []row
-	for _, entry := range entries {
-		sleep, err := time.ParseDuration(entry.Name())
-		if !entry.IsDir() || err != nil {
-			continue
-		}
-		reading := loadSleepReading{Sleep: sleep}
-		report, ok := readReport[loadCalibrationReport](t, filepath.Join(dir, entry.Name()), "base", "calibration")
-		if !ok {
-			reading.NotRun = "the base did not boot or wrote no report: " + lastBootError(filepath.Join(dir, entry.Name(), "base"))
-			rows = append(rows, row{reading, loadResult{"calibration", "base", "not-run", fmt.Sprintf("sleep=%s boot=failed %s", sleep, reading.NotRun)}})
-			continue
-		}
-		reading.MedianHandler = report.MedianHandler
-		reading.NotRun = notRun(report.loadRun)
-		switch {
-		case report.Sleep != sleep.Seconds():
-			reading.NotRun = fmt.Sprintf("the report's sleep %gs is not its directory's", report.Sleep)
-		case report.Scale != 1 || report.Window != (5*time.Minute).Seconds():
-			reading.NotRun = "calibration requires the full seed and a 5-minute load"
-		}
-		outcome := "pass"
-		switch {
-		case reading.NotRun != "":
-			outcome = "not-run"
-		case report.MedianHandler < loadCalibrationTarget:
-			outcome = "fail"
-		}
-		rows = append(rows, row{reading, loadResult{"calibration", "base", outcome,
-			strings.TrimSpace(fmt.Sprintf("base=%.12s sleep=%s delay=%dms median-handler=%.3fs facts=%d median-lock-wait=%.3fs boot=ok patch=%.12s %s", report.Commit,
-				sleep, report.DelayMs, report.MedianHandler, report.Facts, report.MedianLockWait, report.SleepPatch, reading.NotRun))}})
-	}
-	if len(rows) == 0 {
-		return nil, ""
-	}
-	slices.SortFunc(rows, func(a, b row) int { return cmp.Compare(a.reading.Sleep, b.reading.Sleep) })
-	var results []loadResult
-	var readings []loadSleepReading
-	var medians []string
-	for _, r := range rows {
-		results, readings = append(results, r.result), append(readings, r.reading)
-		if r.result.outcome == "not-run" {
-			medians = append(medians, fmt.Sprintf("%s=not-run", r.reading.Sleep))
-		} else {
-			medians = append(medians, fmt.Sprintf("%s=%.3fs", r.reading.Sleep, r.reading.MedianHandler))
-		}
-	}
-	chosen, ok, why := chooseSleep(readings)
-	if !ok {
-		fmt.Printf("CALIBRATION none medians=%s\n", strings.Join(medians, ","))
-		return results, "not-run " + why
-	}
-	fmt.Printf("CALIBRATION sleep=%s medians=%s\n", chosen, strings.Join(medians, ","))
-	return results, "pass"
-}
-
 // modelOf names the rig's model of production's pass that run was read under: its round-trip
-// delay, the sleep inside each live records read and the patch that adds it, and the base's commit
-// and median handler stage of the record-writing Dispatch facts, from base's report where there is
-// one.
+// delay, the sleep inside each live records read and the patch that adds it, and the base's commit,
+// from base's report where there is one.
 func modelOf(run loadRun, base *loadRun) string {
-	median := "no base report"
+	compared := "no base report"
 	if base != nil {
-		median = fmt.Sprintf("base %.12s median handler %.3fs", base.Commit, base.MedianHandler)
+		compared = fmt.Sprintf("base %.12s", base.Commit)
 	}
-	return fmt.Sprintf("model: delay %dms, sleep %gs (patch %.12s), %s", run.DelayMs, run.Sleep, run.SleepPatch, median)
-}
-
-// lastBootError is the last error line of the run whose output is dir: the line `legion start`
-// writes to the daemon's log as it exits, else the driver's own failure in proof.log (a boot that
-// opened runs, say), else the last Error line of the daemon's JSON log (readLoadLine), else its
-// last line.
-func lastBootError(dir string) string {
-	raw, err := os.ReadFile(filepath.Join(dir, "daemon.log"))
-	if err != nil {
-		return "the driver wrote no report and no daemon log: " + err.Error()
-	}
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	for n := len(lines) - 1; n >= 0; n-- {
-		if strings.HasPrefix(lines[n], "legion start: ") {
-			return lines[n]
-		}
-	}
-	if proof, err := os.ReadFile(filepath.Join(dir, "proof.log")); err == nil {
-		failures := strings.Split(strings.TrimSpace(string(proof)), "\n")
-		for n := len(failures) - 1; n >= 0; n-- {
-			if line := strings.TrimSpace(failures[n]); strings.Contains(line, "_test.go:") {
-				return "the driver failed: " + line
-			}
-		}
-	}
-	for n := len(lines) - 1; n >= 0; n-- {
-		line, err := readLoadLine([]byte(lines[n]))
-		if err != nil || line.Level != "ERROR" {
-			continue
-		}
-		var failure string
-		if line.has("error") && line.field("error", &failure) == nil {
-			return line.Msg + ": " + failure
-		}
-		return line.Msg
-	}
-	if last := lines[len(lines)-1]; last != "" {
-		return "the driver wrote no report; the daemon log ends: " + last
-	}
-	return "the driver wrote no report and the daemon log is empty"
+	return fmt.Sprintf("model: delay %dms, sleep %gs (patch %.12s), %s", run.DelayMs, run.Sleep, run.SleepPatch, compared)
 }
 
 // judgeCoalesce applies c-coalesce's pass rule to the head, and its negative control to the base.
@@ -1491,30 +1298,6 @@ func judgeCoalesce(t *testing.T, dir string) []loadResult {
 	if owedAfter > 2 {
 		failed = append(failed, fmt.Sprintf("%d timed passes followed the burst before the series, more than 2", owedAfter))
 	}
-	stage := "no stage sample at this head"
-	if len(head.BurstHandler) > 0 {
-		baseMedian := 0.0
-		if haveBase {
-			sorted := slices.Clone(base.BurstHandler)
-			sort.Float64s(sorted)
-			if len(sorted) > 0 {
-				baseMedian = sorted[len(sorted)/2]
-				if len(sorted)%2 == 0 {
-					baseMedian = (sorted[len(sorted)/2-1] + baseMedian) / 2
-				}
-			}
-		}
-		over := 0
-		for _, h := range head.BurstHandler {
-			if baseMedian == 0 || h >= baseMedian/10 {
-				over++
-			}
-		}
-		stage = fmt.Sprintf("%d of %d burst handlers at or above a tenth of the base's median %.3fs", over, len(head.BurstHandler), baseMedian)
-		if over > 0 || len(head.BurstHandler) < len(head.Burst.Events) {
-			failed = append(failed, stage)
-		}
-	}
 	violations := restViolations(head.Passes, head.SeriesStart, head.SeriesEnd)
 	if len(violations) > 0 {
 		failed = append(failed, fmt.Sprintf("%d owed pass(es) of the series began before the rest: %s", len(violations), strings.Join(violations, "; ")))
@@ -1525,8 +1308,8 @@ func judgeCoalesce(t *testing.T, dir string) []loadResult {
 		}
 	}
 	outcome := "pass"
-	reason := fmt.Sprintf("no Dispatch issue pass in the burst, %d timed passes before the series, %s, the rest kept over %d owed passes, %d listed facts in their own passes",
-		owedAfter, stage, countOwed(head.Passes, head.SeriesStart, head.SeriesEnd), len(head.Listed))
+	reason := fmt.Sprintf("no Dispatch issue pass in the burst, %d timed passes before the series, the rest kept over %d owed passes, %d listed facts in their own passes",
+		owedAfter, countOwed(head.Passes, head.SeriesStart, head.SeriesEnd), len(head.Listed))
 	if len(failed) > 0 {
 		outcome, reason = "fail", strings.Join(failed, "; ")
 	}

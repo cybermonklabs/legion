@@ -1212,7 +1212,7 @@ func (w *workflowRuntime) rereadHeldBranches(ctx context.Context, now time.Time)
 func (w *workflowRuntime) refreshLive(ctx context.Context) error {
 	before := w.repositories.liveNames()
 	read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-	err := timedLiveRefresh(read, w.pool, w.log, func(ctx context.Context, tx pgx.Tx) error {
+	err := serializedTx(read, w.pool, "serialize the read of the live records with admission", func(ctx context.Context, tx pgx.Tx) error {
 		return w.refreshCacheRepositories(ctx, tx)
 	})
 	cancel()

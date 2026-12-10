@@ -18,8 +18,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,7 +52,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -1915,12 +1912,6 @@ func (r *loadRig) slotted(key string) bool {
 		r.t.Fatal(err)
 	}
 	return held
-}
-
-// stageKey is the stage sample's event_key of an event id (intake's consumerSample.finish).
-func stageKey(eventID string) string {
-	sum := sha256.Sum256([]byte(storetext.Text(eventID)))
-	return hex.EncodeToString(sum[:])
 }
 
 // terminatePasses ends, until stop says to (given the backends ended so far) or bound has passed,

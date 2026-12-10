@@ -77,7 +77,6 @@ go_library(
         "pull_request_reads.go",
         "rate_reading.go",
         "readiness.go",
-        "refresh_timing.go",
         "registrations.go",
         "rename_pass.go",
         "repositories.go",

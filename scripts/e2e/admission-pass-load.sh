@@ -6,9 +6,6 @@
 #
 # usage: admission-pass-load.sh <mode>
 #   smoke             both arms at a small seed: every part of the rig once
-#   calibration       the base arm at the c-keeps-up load for 5 minutes at each sleep of 0.5, 1, 1.5,
-#                     2 and 3 s inside the live records read, up to the first whose median handler
-#                     stage reached 2.0 s
 #   c-coalesce | c-same-decisions | c-keeps-up
 #                     one check, both arms
 #   measure           the three checks, both arms
@@ -36,8 +33,8 @@
 #   LOAD_DELAY_MS      the round-trip delay between each daemon and its PostgreSQL (1, the rig's
 #                      model, for every run)
 #   LOAD_SLEEP         the sleep each live records read of each arm's daemon takes after its query,
-#                      a Go duration (0s, which sleeps nothing; a measured check runs at the
-#                      calibration's choice; a calibration runs its own)
+#                      a Go duration (0s, which sleeps nothing; a measured check runs at the sleep
+#                      the calibration chose)
 #   LOAD_SLEEP_PATCH   the rig-only patch that adds that sleep to both arms' trees (`git apply`;
 #                      scripts/e2e/admission-pass-load-live-issues-sleep.patch of this checkout by
 #                      default); its sha256 is printed on each ARM line, and an arm it does not
@@ -57,7 +54,7 @@ usage() {
 [ "$#" -eq 1 ] || usage
 mode=$1
 case "$mode" in
-  smoke | calibration | c-coalesce | c-same-decisions | c-keeps-up | measure) ;;
+  smoke | c-coalesce | c-same-decisions | c-keeps-up | measure) ;;
   *) usage ;;
 esac
 
@@ -264,8 +261,8 @@ run_arm() {
 # judge runs the driver's judge over the reports under DIR and prints its lines.
 judge() {
   (cd "$work/head/packages/daemon/internal/daemon" &&
-    ADMISSION_LOAD_REPORTS="$1" ADMISSION_LOAD_CHECKS="${checks[*]:-}" "$work/bin/driver.test" -test.count=1 -test.run '^TestAdmissionPassLoadJudge$') |
-    grep -E '^(RESULT|VERDICT|CALIBRATION|FAIL|---)' | tee -a "$out/judge.log" || true
+    ADMISSION_LOAD_REPORTS="$1" ADMISSION_LOAD_CHECKS="${checks[*]}" "$work/bin/driver.test" -test.count=1 -test.run '^TestAdmissionPassLoadJudge$') |
+    grep -E '^(RESULT|VERDICT|FAIL|---)' | tee -a "$out/judge.log" || true
 }
 
 test_of() {
@@ -277,42 +274,28 @@ test_of() {
   esac
 }
 
-if [ "$mode" = calibration ]; then
-  [ -z "$base_reports" ] || fail "prerequisites: a calibration runs the base arm, so LOAD_BASE_REPORTS names nothing for it"
-  # Each sleep runs until one reaches the target or one is not run: the judge then chooses the
-  # smallest that reached it, and no larger sleep can change its verdict.
-  for x in 0.5s 1s 1.5s 2s 3s; do
-    sleep_x=$x run_arm base TestAdmissionPassLoadCalibration "$out/calibration/$x/base"
-    : >"$out/judge.log"
-    judge "$out/calibration"
-    if grep -qE '^(CALIBRATION sleep=|RESULT calibration base not-run)' "$out/judge.log"; then
-      break
+checks=("$mode")
+[ "$mode" != measure ] || checks=(c-coalesce c-same-decisions c-keeps-up)
+# Each check's run keeps its own directory (its daemon's log, its series, its statements); the
+# judge reads every report of an arm from one directory, reports/<arm>/.
+for arm in "${arms[@]}"; do
+  mkdir -p "$out/reports/$arm"
+  for check in "${checks[@]}"; do
+    run_arm "$arm" "$(test_of "$check")" "$out/$check/$arm"
+    if [ -f "$out/$check/$arm/$check.json" ]; then
+      cp "$out/$check/$arm/$check.json" "$out/reports/$arm/"
     fi
   done
+done
+if [ -n "$base_reports" ]; then
+  mkdir -p "$out/reports/base"
+  cp -R "$base_reports/." "$out/reports/base/"
 else
-  checks=("$mode")
-  [ "$mode" != measure ] || checks=(c-coalesce c-same-decisions c-keeps-up)
-  # Each check's run keeps its own directory (its daemon's log, its series, its statements); the
-  # judge reads every report of an arm from one directory, reports/<arm>/.
-  for arm in "${arms[@]}"; do
-    mkdir -p "$out/reports/$arm"
-    for check in "${checks[@]}"; do
-      run_arm "$arm" "$(test_of "$check")" "$out/$check/$arm"
-      if [ -f "$out/$check/$arm/$check.json" ]; then
-        cp "$out/$check/$arm/$check.json" "$out/reports/$arm/"
-      fi
-    done
-  done
-  if [ -n "$base_reports" ]; then
-    mkdir -p "$out/reports/base"
-    cp -R "$base_reports/." "$out/reports/base/"
-  else
-    # The base's reports alone, each <check>.json at the tar's root, for a later run of the head
-    # arm alone (LOAD_BASE_REPORTS, the Job's BASE_REPORTS=<RUN>/base-reports.tgz).
-    upload "$out/reports/base" base-reports
-  fi
-  : >"$out/judge.log"
-  judge "$out/reports"
+  # The base's reports alone, each <check>.json at the tar's root, for a later run of the head
+  # arm alone (LOAD_BASE_REPORTS, the Job's BASE_REPORTS=<RUN>/base-reports.tgz).
+  upload "$out/reports/base" base-reports
 fi
+: >"$out/judge.log"
+judge "$out/reports"
 upload "$out" run
 grep -q '^VERDICT ' "$out/judge.log" || fail "the judge printed no verdict; see $out/judge.log"

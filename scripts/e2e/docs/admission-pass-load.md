@@ -46,7 +46,7 @@ The driver (`packages/daemon/internal/daemon/admission_load_live_test.go` and `a
 
 - completes a phase as a planner does, with a grant and `POST /legion/v1/handoff/complete`, as the session and secret the stand-in wrote into its `standin-<pid>.json` report;
 
-- reads the daemon's JSON log (`admission: pass`, the owed pass's failure line, `api: handoff completion answered`, the intake stage sample's `intake: fact stage timing`, the temporary `daemon: live records refresh timing (temporary)`, and each boot's `opened the runs a start of an earlier release began` and cutover merger repair line), `GET /legion/v1/state`, each consumer's pending count and next message from JetStream, `pg_stat_statements`, and the database's `processed_events`, outbox and slots, and writes each arm's report and raw series as it goes.
+- reads the daemon's JSON log (`admission: pass`, the owed pass's failure line, `api: handoff completion answered`, the temporary `daemon: live records refresh timing (temporary)` where the arm's tree writes it, and each boot's `opened the runs a start of an earlier release began` and cutover merger repair line), `GET /legion/v1/state`, each consumer's pending count and next message from JetStream, `pg_stat_statements`, and the database's `processed_events`, outbox and slots, and writes each arm's report and raw series as it goes.
   It reads the log from where its last read ended, and the live records read's counter by its `queryid`, found once, so its own reads add little to the database it measures.
 
 The readers of those lines and reads carry no build tag (`admission_load_readers_test.go`), and their unit tests hold them to the lines under `packages/daemon/internal/daemon/testdata/admission-load/`, each captured from a real run.
@@ -67,18 +67,15 @@ The rig models the cost of a whole read of the live records at INFRA's size, not
 - The daemon's pool holds 32 connections on both arms, as INFRA's deployment builds its DSN with `pool_max_conns=32`, where pgxpool's default is the machine's CPU count.
 
 The sleep and the delay are a departure from the Verification document, which names neither; it changes no check's pass rule.
-Each arm's `ARM` line names the patch's sha256, and every `RESULT` line and report names the model it was read under: the delay, the sleep, the patch and the base's median `handler` for the record-writing Dispatch facts.
+Each arm's `ARM` line names the patch's sha256, and every `RESULT` line and report names the model it was read under: the delay, the sleep, the patch and the base's commit.
+The calibration that chose the sleep, and the criteria read from intake's stage sample, ran at the measurement commit `e4c19f783a022392e5bebf7b51a6f0cbaec45cd5`, whose daemon still wrote that sample, and are recorded with its measured results.
+Every later run takes the chosen sleep as `LOAD_SLEEP`.
 
 ## The modes
 
 - `smoke`: both arms at a seed of 5% of INFRA's size.
   A burst of ten Dispatch events, the listed facts of `c-coalesce`, a planted failure of a pass, every completion, two minutes of load, and, last, the arm's nats-server stopped while the daemon serves, so its state route names the consumer it could not read.
   Its `RESULT smoke <arm>` line names each part a pass needs that the arm did not show.
-
-- `calibration`: the base arm at the `c-keeps-up` load for 5 minutes at each sleep of 0.5, 1, 1.5, 2 and 3 s, in that order, up to the first whose median `handler` stage for the record-writing Dispatch facts reached 2.0 s (production's 2.3 s pass) or whose base did not run.
-  Its `RESULT calibration base` line for each sleep names the sleep, the delay, the median `handler`, the facts sampled, the median lock wait, the boot's outcome and the patch; a sleep whose base did not boot or wrote no report is `not-run`, with the boot's last error line as the reason.
-  It prints `CALIBRATION sleep=<x>`, the smallest sleep that reached the median with every smaller sleep run, or `CALIBRATION none`, with every sleep's median, and its verdict is `pass`, or `not-run` with the reason: no sleep reached the median, or the base was not run at a sleep below the first that did.
-  The rule is the judge's `chooseSleep`, whose unit rows are in `admission_load_readers_test.go`.
 
 - `c-coalesce`: 50 Dispatch issue events in 2 s across every branch of the Dispatch path, then the listed facts in their order (the operator's P0 bound, a controller tick, a root of the line moved under a running tree, `project.updated`, a restart whose boot holds a root its listing shows ahead of its record, the rank read, and the consumer position that releases the hold), then 10 minutes of Dispatch events at 1/s.
 
@@ -92,7 +89,6 @@ With `LOAD_HEAD`, `LOAD_BASE` and a new `LOAD_WORK` set for each run:
 
 ```sh
 bash scripts/e2e/admission-pass-load.sh smoke
-bash scripts/e2e/admission-pass-load.sh calibration
 LOAD_SLEEP=<chosen sleep> bash scripts/e2e/admission-pass-load.sh c-coalesce
 LOAD_SLEEP=<chosen sleep> bash scripts/e2e/admission-pass-load.sh c-same-decisions
 LOAD_SLEEP=<chosen sleep> bash scripts/e2e/admission-pass-load.sh c-keeps-up
@@ -106,13 +102,13 @@ The arms must have the same schema, seed, delay, sleep and patch.
 Shortened load windows cannot produce an accepted measured result.
 
 `c-coalesce` uses the base's SQL-call counter for its negative control, never the waits log as a pass count.
-The head uses pass lines for the burst and rest rule, and checks each measured burst handler against a tenth of the base median while the stage sample is present.
+The head uses pass lines for the burst and rest rule.
 `c-same-decisions` compares each settled dump, holds the planted failure to R2's retry, and permits only a boot or rank-read pass to admit the root after the restart.
 The retry is the timer's own owed pass, which pays the owe the failure left and begins at least `max(2 s, the failed pass's read)` after the failure; both it and the failure line are required, in `c-same-decisions` and in the smoke.
 The head plants the failure only once its launches have settled (no claim mid-launch, each completion root's planner's task confirmation applied since the boot, none in the last 5 s) and publishes nothing else until the retry is read.
 A listed fact's own pass that pays the owe first, such as a task confirmation or a controller tick, is right but exercises no retry: the step plants again, up to 3 times, naming that fact for each attempt, and fails where no attempt shows the timer's retry.
 `c-keeps-up` reads lag and pending over the last 20 minutes and the 19th of the 20 next-start latencies.
-Its report keeps the stage medians and the refresher's read, lock-wait and lock-held medians; the base's refresher source is the instrumentation patch named on its `ARM` line.
+Its report keeps the refresher's read, lock-wait and lock-held medians where the arm's tree writes the temporary refresh timing line, as the base does through the instrumentation patch named on its `ARM` line; the `ARM` line's `instrumented` says whether it does.
 
 ## Inputs
 
@@ -127,7 +123,7 @@ Its report keeps the stage medians and the refresher's read, lock-wait and lock-
 - `LOAD_BASE_PATCH`: an instrumentation-only patch the base tree takes before its build.
   The base's `ARM` line prints its sha256 and whether each arm's tree writes the refresh timing line, read from its non-test Go sources.
 
-- `LOAD_SLEEP`: the sleep inside each live records read of both arms, a Go duration, `0s` when unset; required for a measured check, which runs at the calibration's choice, and set by the calibration itself for each of its runs.
+- `LOAD_SLEEP`: the sleep inside each live records read of both arms, a Go duration, `0s` when unset; required for a measured check, which runs at the sleep the calibration chose.
 
 - `LOAD_SLEEP_PATCH`: the patch that adds that sleep, `scripts/e2e/admission-pass-load-live-issues-sleep.patch` of the checkout when unset.
 
@@ -168,7 +164,7 @@ The log is the evidence, never the Job's phase.
 
 - `== <step>` and `ok <step> (<s>s)`: each step of a driver's run, with what it drove or read on the lines between.
 
-- `RESULT <check> <arm> pass|fail|not-run <reason>; model: delay <n>ms, sleep <x>s (patch <sha256 prefix>), base <commit prefix> median handler <s>s`: the check's rule at that arm, and the base commit it was compared with.
+- `RESULT <check> <arm> pass|fail|not-run <reason>; model: delay <n>ms, sleep <x>s (patch <sha256 prefix>), base <commit prefix>`: the check's rule at that arm, and the base commit it was compared with.
   For `c-coalesce` and `c-keeps-up` the base arm is the negative control, which must fail; a base that passes makes the check `not-run`, as a base that keeps up at the chosen sleep does `c-keeps-up`.
   `c-same-decisions` compares the head's dump after each step with the base's.
 
