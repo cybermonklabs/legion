@@ -120,9 +120,9 @@ type SessionPull struct {
 	remaining int
 	// heartbeat is the pull requests' idle heartbeat (sessionPullHeartbeat).
 	heartbeat time.Duration
-	// clock is what heard is read on, the stall timed by (take) and the minute of the line for a
-	// dropped message read on (drop): SessionConsumers.pullClock, or the real clock where that is
-	// nil.
+	// clock is what heard and heardServer are read on, the stall timed by (take), the span
+	// HeardServer answers measured on and the minute of the line for a dropped message read on
+	// (drop): SessionConsumers.pullClock, or the real clock where that is nil.
 	clock clock.Clock
 	// wake holds a token once receive has queued a message for Next.
 	wake chan struct{}
@@ -144,13 +144,18 @@ type SessionPull struct {
 	detachBegan      time.Time
 	detachErr        error
 
-	// mu guards queue, heard, droppedLoggedAt and droppedHeld.
+	// mu guards queue, heard, heardServer, serverHeard, droppedLoggedAt and droppedHeld.
 	mu sync.Mutex
 	// queue holds what the server sent on the inbox, heartbeats aside, until Next reads it.
 	queue []*nats.Msg
 	// heard is when the server last sent anything on the inbox, or the pull last sent a request,
 	// on clock.
 	heard time.Time
+	// heardServer is when the server last sent anything on the inbox, on clock, the pull's own
+	// requests aside, and serverHeard whether it has sent anything there yet (HeardServer). A
+	// clock may read any moment, the zero time among them, so heardServer's value cannot tell.
+	heardServer time.Time
+	serverHeard bool
 	// droppedLoggedAt is when receive last wrote its line for a message it dropped, on clock, and
 	// droppedHeld how many it has dropped since without one (sessionPullDroppedLogEvery).
 	droppedLoggedAt time.Time
@@ -198,15 +203,17 @@ func (e SessionPullFlushEnd) String() string {
 	return "unknown"
 }
 
-// Pull starts pulling sessionID's consumer on the connection, without reading it first: the first
-// Next returns ErrSessionConsumerNotFound when the stream holds no such consumer. Pulled messages
-// wait in the pull for Next. Release ends it and hands every one of them back to the server at
-// once; Stop ends it and leaves them, so the server delivers each message it delivered and was
-// not acked for again only once its ack wait has passed, or at a restart (RestartAtFloor).
-func (s *SessionConsumers) Pull(ctx context.Context, sessionID string) (*SessionPull, error) {
-	name, err := sessionConsumerNameOf(sessionID)
-	if err != nil {
-		return nil, err
+// Pull starts pulling consumer name, sessionID's, on the connection, without reading it first: the
+// first Next returns ErrSessionConsumerNotFound when the stream holds no such consumer. name is the
+// one a consumer call answered (SessionConsumerStart.Name): s-<session id> in the fixed mode, the
+// session's current session~<random> in the fresh mode, which carries no session id, so the caller
+// names the session for the pull's lines. Pulled messages wait in the pull for Next. Release ends
+// it and hands every one of them back to the server at once; Stop ends it and leaves them, so the
+// server delivers each message it delivered and was not acked for again only once its ack wait
+// has passed, or at a restart (RestartAtFloor).
+func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*SessionPull, error) {
+	if !consumerNameToken(name) {
+		return nil, fmt.Errorf("%w: consumer %q", ErrNoSessionConsumerName, name)
 	}
 	if err := s.client.ensureConnWithContext(ctx); err != nil {
 		return nil, err
@@ -274,6 +281,7 @@ func (p *SessionPull) receive(msg *nats.Msg) {
 	}
 	p.mu.Lock()
 	p.heard = p.clock.Now()
+	p.heardServer, p.serverHeard = p.heard, true
 	if status != pullStatusHeartbeat {
 		p.queue = append(p.queue, msg)
 	}
@@ -463,6 +471,25 @@ func (p *SessionPull) Stop() {
 
 // sessionPullStopFlush bounds Stop's wait for the server to confirm a pull's unsubscribe.
 const sessionPullStopFlush = 2 * time.Second
+
+// HeardServer reports how long before now, on the pull's clock, the server last sent anything on
+// the pull's inbox: a message its consumer delivered, a heartbeat or another status. It reports
+// false while the server has sent nothing. Unlike the stall (take), it does not count the pull's
+// own requests, which say only that the pull asked, not that the server answers. Detach's drain
+// hands receive what nats.go still held, which marks the pull heard as it drains, so a caller that
+// wants when the server last spoke before it gave the pull up asks before it detaches. The answer
+// is a span on the pull's clock (SessionConsumers.pullClock), not a moment: a caller that reads
+// another clock subtracts it from that clock's now, and never compares a moment of one clock with
+// a moment of the other.
+func (p *SessionPull) HeardServer() (time.Duration, bool) {
+	p.mu.Lock()
+	heard, ok := p.heardServer, p.serverHeard
+	p.mu.Unlock()
+	if !ok {
+		return 0, false
+	}
+	return p.clock.Now().Sub(heard), true
+}
 
 // Connected reports whether the connection the pull's requests go out on is connected now. A
 // caller asks before it detaches the pull (Detach): while nats.go reconnects that connection it

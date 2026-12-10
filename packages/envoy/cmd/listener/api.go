@@ -4349,8 +4349,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// words and not the interest row's: the row is stored, and nothing tells another reader
 		// the session is here (sessionEntryWriteError). It is answered before the ordinary store
 		// error below, and nothing past here reads a registration whose entry was never written.
-		// A consumer call that failed because NATS is reconnecting is answered as that ordinary
-		// store error, since the bus did not answer it either (registerSession).
+		// A consumer call that brought no answer because NATS is reconnecting or its request was
+		// lost with the connection is answered as that ordinary store error, since the bus did not
+		// answer it either (registerSession).
 		//
 		// Each of those failures ends the registration before its renewal, so no claim the
 		// session holds is renewed by this heartbeat. Each is recorded as a failed renewal of

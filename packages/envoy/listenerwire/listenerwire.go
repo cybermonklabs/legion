@@ -1039,6 +1039,9 @@ func LegionHandoffSubject(project, session string) string {
 const (
 	// HealthStarting: the pod does not serve yet.
 	HealthStarting = "starting"
+	// HealthNotReady (503): the pod has not bound its durable because its selection state refuses
+	// every call.
+	HealthNotReady = "not_ready"
 	// HealthHealthy (200): every dependency answers.
 	HealthHealthy = "healthy"
 	// HealthDegraded (200): the pod serves, and Error names what it reports.
@@ -1048,28 +1051,47 @@ const (
 )
 
 // Health is the body of every GET /healthz answer. Every answer carries Google and OIDC, which
-// report and never decide its status. A starting answer carries Status beside them alone, and an
-// answer about one failed dependency Status and Error beside them alone; every other answer
+// report and never decide its status. A starting answer carries Status beside them alone; an
+// answer about one failed dependency carries Status and Error beside them, and only the fields
+// that name that dependency further (Bucket and Key, or ConsumerNames and ConsumerNamesUnknown);
+// a not_ready answer carries Status, Error, Bucket, ConsumerNames, Reason and, where they apply,
+// Key and Cutover; every other answer
 // carries the fields below that apply to it. The fields are declared in the alphabetical order of
 // their JSON names; a new field keeps that order. A group of fields some answers carry at their
 // zero values is an embedded pointer, set on every answer that carries the group.
 type Health struct {
+	// Bucket names the selection bucket on a not_ready start answer or a stalled cutover marker
+	// read.
+	Bucket string `json:"bucket,omitempty"`
 	// CICache is not_applicable on a listener that mounts no GitHub webhook route, which keeps no
 	// CI cache.
 	CICache string `json:"ci_cache,omitempty"`
-	// Error names what made the answer degraded or unhealthy, each report a degraded answer
-	// carries after the one before it.
+	// ConsumerNames is the session consumer naming mode ("fixed", "fresh", or "UNKNOWN" when the
+	// durable consumer read failed and left the mode unconfirmed on the server).
+	ConsumerNames string `json:"consumer_names,omitempty"`
+	// ConsumerNamesUnknown explains why ConsumerNames is "UNKNOWN".
+	ConsumerNamesUnknown string `json:"consumer_names_unknown,omitempty"`
+	// Cutover is the selection sentinel's cutover marker on a not_ready start answer whose cutover
+	// is not done, including an empty string when the sentinel carries no cutover marker yet.
+	Cutover *string `json:"cutover,omitempty"`
+	// Error names what made the answer degraded, unhealthy or not_ready, each report a degraded
+	// answer carries after the one before it.
 	Error string `json:"error,omitempty"`
 	// Google is whether the listener has read the discovery document of Google's issuer, which its
 	// Google identity tokens are checked against: false until it has, when it answers each of them
 	// 503, true after, and null on a listener that takes no Google identity token.
 	Google *bool `json:"google"`
+	// Key names the selection bucket's sentinel key on a not_ready start answer or a stalled
+	// cutover marker read.
+	Key string `json:"key,omitempty"`
 	// DurableLag is the durable consumer's lag, on the healthy answer and every degraded one that
 	// keeps its fields.
 	*DurableLag
 	// OIDC is the same for the issuer of the ENVOY_OIDC_ISSUER pair, which the listener's projected
 	// service-account tokens are checked against: null on a listener that takes none.
 	OIDC *bool `json:"oidc"`
+	// Reason names why a fresh start's selection state is not_ready.
+	Reason string `json:"reason,omitempty"`
 	// RoleClaimRepair is the role claim copy's last whole read, on the healthy answer and every
 	// degraded one that keeps its fields.
 	RoleClaimRepair *RoleClaimRepair `json:"role_claim_repair,omitempty"`

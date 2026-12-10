@@ -691,9 +691,12 @@ async function theReaderClicksIn(view: EditorView): Promise<Text> {
 /** The first block's text on the page. */
 function firstBlocksText(view: EditorView): Text {
   const block = view.dom.querySelector("[data-block-id]");
-  const text = block?.firstChild?.firstChild ?? block?.firstChild ?? null;
-  expect(text?.nodeType, "the first block holds no text").toBe(3);
-  return text as Text;
+  if (!block) throw new Error("the editor holds no first block");
+  const walker = view.dom.ownerDocument.createTreeWalker(block, window.NodeFilter.SHOW_TEXT);
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    if (text.parentElement?.isContentEditable === true) return text as Text;
+  }
+  throw new Error("the first block holds no text a caret can enter");
 }
 
 /** The browser's reports of a selection change, which a row holds back until the write it
