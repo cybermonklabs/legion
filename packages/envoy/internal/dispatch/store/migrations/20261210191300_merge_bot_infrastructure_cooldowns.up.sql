@@ -1,4 +1,14 @@
 -- census: 20261210191300_merge_bot_infrastructure_cooldowns.census.sql
+-- Persist consecutive infrastructure-ending levels for exact ordered member
+-- numbers and heads. mergebotstore.nextStagingCooldownCount caps the level at
+-- four. Store.EndStaging and Store.EndStalledStaging save it with the ending.
+-- Store.StagingCooldown and Store.StagingUnitCooldown read database-time retry
+-- deadlines, independent of main. A non-infrastructure ending resets the level.
+-- Backfill existing ending levels and rebuild unknown-hold indexes for unknown
+-- results only. The cooldown indexes serve exact-head ending and reset lookups.
+-- Rollout: add a defaulted column before the new cooldown readers and writers run.
+-- Keep stage/land inactive while upgrading writers that do not maintain this
+-- count. Production stays off/print until cutover approval.
 alter table merge_bot_stagings add column cooldown_count integer not null default 0;
 
 -- Preserve consecutive ending levels for any existing exact-head history.

@@ -1,4 +1,15 @@
 -- census: 20261210195108_merge_bot_pending_walk_and_told_markers.census.sql
+-- Persist each repository's bounded pending-half walk and acknowledgement state
+-- for departure and whole-unit notices. mergebotstore.Store.NextHalf uses
+-- Store.readHalfCursor and Store.saveHalfCursor to resume the walk across steps.
+-- Store.UntoldLeft reads partial indexes of untold departures and member numbers.
+-- mergebotstore.InsertTellTx inserts receipts in merge_bot_tells. The
+-- merge_bot_mark_notice_told trigger updates told_at and told_members in that
+-- transaction, including receipts from older writers and notices without issues.
+-- Rollout: add nullable cursor/told columns and a defaulted member array, then
+-- backfill markers from existing receipts. Apply before readers use the markers.
+-- The trigger keeps earlier receipt writers compatible. Production stays
+-- off/print until cutover approval.
 alter table merge_bot_staging_claims
     add column half_cursor_at timestamptz,
     add column half_cursor_id uuid,
