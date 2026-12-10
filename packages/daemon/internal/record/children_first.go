@@ -307,16 +307,21 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 }
 
 // closedByRecord says whether the daemon's own record of a child closes it before ChildOpen reads
-// the status that the mirror shows (childWaits). The record closes a child that is outside the
-// workflow (InWorkflow). The mirror can lag the daemon's own close of a child and still show an
-// active status. That close changes neither the record's Dispatch status (Issue.DispatchStatus)
-// nor its sequence (Issue.LastDispatchSeq). A mirror row that is ahead of the record
-// (Issue.Behind) and shows another status can be a reopen that intake has not applied yet. The
-// boot listing or the controller tick's re-read can write such a row before intake applies the
-// event. So the record does not close that child, and ChildOpen judges it. A row ahead of the
-// record with the same status carries no newer status, so the record still closes the child.
+// the status that the mirror shows (childWaits). The record closes a child whose own status is out
+// of the workflow (OutOfWorkflow): the daemon's own close writes done, and a park writes backlog.
+// The record's phase alone does not close the child. Once the record applies a person's move of a
+// closed child back to a status in the workflow, the record can still stand at phase done, and
+// that child is reopened. So the record does not close that child, and ChildOpen judges it.
+//
+// The mirror can lag the daemon's own close of a child and still show an active status. That
+// close changes neither the record's Dispatch status (Issue.DispatchStatus) nor its sequence
+// (Issue.LastDispatchSeq). A mirror row that is ahead of the record (Issue.Behind) and shows
+// another status can be a reopen that intake has not applied yet. The boot listing or the
+// controller tick's re-read can write such a row before intake applies the event. So the record
+// does not close that child either, and ChildOpen judges it. A row ahead of the record with the
+// same status carries no newer status, so the record still closes the child.
 func closedByRecord(row DispatchIssueRow, child *Issue) bool {
-	return child != nil && !InWorkflow(*child) && !(child.Behind(row.Seq) && row.Status != child.DispatchStatus)
+	return child != nil && OutOfWorkflow(child.Status) && !(child.Behind(row.Seq) && row.Status != child.DispatchStatus)
 }
 
 // childWaits is the children-first judgement of one admission pass: for each parent of children,
