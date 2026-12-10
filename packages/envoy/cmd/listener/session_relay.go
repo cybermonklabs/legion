@@ -1706,14 +1706,7 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 // is acknowledged (acknowledgeWithheld) or given back (giveBackWithheld) by the relay loop, which
 // decides which.
 func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
-	if m.repositories == nil {
-		return framePasses()
-	}
-	projects, admitted := m.delivery.admissions.of(sessionID)
-	if !admitted {
-		return frameHolds()
-	}
-	return edgeFrameVerdict(m.repositories, sessionID, projects, msg.Subject, msg.Data)
+	return framePasses()
 }
 
 // acknowledgeWithheld acknowledges msg, a frame the edge withholds from sessionID for
