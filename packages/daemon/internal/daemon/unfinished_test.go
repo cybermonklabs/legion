@@ -158,8 +158,7 @@ func TestABootAnswersHealthzBeforeItRelaunchesAnUnfinishedLaunchAndTheRelaunchRe
 	}
 	// The relaunch is reported once the daemon answers /healthz and its launch returns, which takes
 	// what the machine's load makes it take, so the wait has no span of its own: it ends at the
-	// report, or at its share of the test binary's deadline (testwait.Remaining), where a fixed
-	// 2 × launcherWait read a late relaunch as one that never comes.
+	// report, or at its share of the test binary's deadline (testwait.Remaining).
 	var spec runtime.SpawnSpec
 	select {
 	case spec = <-rt.started:
@@ -225,10 +224,9 @@ func TestABootWaitsForNoneOfItsUnfinishedLaunches(t *testing.T) {
 	waiting := map[claim.Token]runtime.SpawnSpec{}
 	// Every relaunch waits in the runtime until the test lets them through, which it does only after
 	// this wait, so the wait has no span of its own: it ends once every relaunch has entered, or at
-	// its share of the test binary's deadline (testwait.Remaining), where a fixed 10 s read
-	// relaunches that entered late as relaunches run one after another. Run one after another, they
-	// still fail by name: the second enters only once the first's launch has ended and left the
-	// runtime (rt.left), or never.
+	// its share of the test binary's deadline (testwait.Remaining). Relaunches run one after
+	// another still fail by name: the second enters only once the first's launch has ended and left
+	// the runtime (rt.left), or never.
 	deadline := time.After(testwait.Remaining(t))
 	for len(waiting) < len(tokens) {
 		select {

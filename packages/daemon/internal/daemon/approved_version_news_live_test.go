@@ -614,8 +614,6 @@ type versionNewsPrompt struct {
 // serve reads every frame the daemon sends the shim until the connection closes. It answers
 // protocol negotiation and state probes and keeps every prompt. Between turns it starts work
 // on a prompt separately, so state probes still receive answers while the turn reports activity.
-// The prompt turns' waits and activity reports run under replyContext, cancelled once the
-// connection closes.
 func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
 	ctx, cancel := replyContext(d.t)
 	defer cancel()
@@ -787,8 +785,7 @@ func (c *versionNewsClaimant) startTurn() {
 }
 
 // endTurn reports activity while the agent's own turn is still open, then sends AgentEnd and
-// waits for the daemon to record the claim out of the turn. The report's reply is waited for
-// under replyContext, cancelled once the report returns.
+// waits for the daemon to record the claim out of the turn.
 func (c *versionNewsClaimant) endTurn() {
 	c.r.t.Helper()
 	replies, cancel := replyContext(c.r.t)

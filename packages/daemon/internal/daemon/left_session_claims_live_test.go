@@ -661,8 +661,7 @@ func (r *leftSessionClaimsLive) dispatchHolder(key string) *scratchActor {
 // stating contract in leftClaimsContractHeader (0 states none, and is served the daemon's own
 // contract), decoded as a role's read_record reads the body: plain JSON. It answers the entry, nil
 // where the record names none, what the read saw (the status and the claimLeft text, or the whole
-// answer when it is no record), and whether the route answered a record at all. The reply, its body
-// included, is waited for under replyContext.
+// answer when it is no record), and whether the route answered a record at all.
 func (r *leftSessionClaimsLive) claimLeftServed(key string, contract int) (map[string]any, string, bool) {
 	t := r.t
 	t.Helper()

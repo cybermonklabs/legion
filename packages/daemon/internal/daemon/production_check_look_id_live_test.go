@@ -1168,8 +1168,7 @@ func (a *lookIDAgent) begin(prompt string) {
 }
 
 // finish attempts the agent's activity report and logs any failure to post it. It sends
-// agent_end and any prompt result without waiting for the daemon to record the end. The report's
-// reply is waited for under replyContext, cancelled once the body is closed.
+// agent_end and any prompt result without waiting for the daemon to record the end.
 func (a *lookIDAgent) finish() {
 	a.f.t.Helper()
 	d := a.f.d

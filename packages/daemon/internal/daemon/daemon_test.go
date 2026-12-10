@@ -1446,8 +1446,7 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	// no timeout of its own: each request waits for its reply under replies (replyContext), which
 	// ends replySpare before the test binary's deadline and is cancelled after the daemon's stop,
 	// or under a bound of its caller's own. How long a reply takes is no subject of the tests that
-	// share this client, and a timeout of 10 s read a reply the machine's load made slow as a failed
-	// request.
+	// share this client.
 	replies, cancelReplies := replyContext(t)
 	t.Cleanup(cancelReplies)
 	transport := &http.Transport{}
@@ -1554,27 +1553,27 @@ func (d *daemon) stop() {
 }
 
 // replySpare is how long before the test binary's deadline a reply waited for under replyContext
-// stops being waited for: half of testwait's largest margin, 30 s. Every testwait wait gives up
-// testwait's margin, the smaller of 30 s and a quarter of -timeout, before the deadline, and asks
-// its question once more as it does, so a question that is a request must still be answered then:
-// a request that ended with the waits would fail its test as a request error from inside the
-// wait, and the wait's own failure, which names what it waited for, would never be written. A
-// reply ends after every testwait wait has given up only when the test binary's -timeout is more
+// stops being waited for: half of testwait's largest margin, 30 s. Eventually, Until, Context and
+// a wait bounded by Remaining give up testwait's margin, 30 s, before the deadline, and a poll
+// among them asks its question once more as it does, so a question that is a request must still
+// be answered then: a request that ended with the waits would fail its test as a request error
+// from inside the wait, and the wait's own failure, which names what it waited for, would never be
+// written. Receive gives up the smaller of 30 s and a quarter of -timeout before the deadline, so
+// a reply ends after every testwait wait has given up only when the test binary's -timeout is more
 // than 60 s. Ending 15 s before the deadline still leaves the failure and the cleanups time to run
 // before Go's alarm.
 const replySpare = 15 * time.Second
 
 // replyContext is the context one request or read a test makes of a server it started (a daemon,
 // an Envoy listener, a scratch Dispatch, a database) waits for its reply under: until replySpare
-// before the test binary's deadline, at no span of its own, and with no end under -timeout 0. When
-// the test binary's -timeout is more than 60 s, that is after every testwait wait has given up at
-// testwait's margin, the smaller of 30 s and a quarter of -timeout, so the last question of a poll
-// that gives up is still answered, and the poll fails with its own line. How long a reply takes is
-// no subject of the tests that send them; a reply that never comes still fails the test by name
-// before Go's alarm. It reads only t's deadline and fails nothing itself, so a goroutine other than
-// the test's may call it. The reply's body is read under it too, so the caller cancels it once the
-// body is read; a context a rig keeps for every request it sends (daemon.ctx, idleRigListener.ctx)
-// is cancelled by the test's cleanup instead.
+// before the test binary's deadline, at no span of its own, and with no end under -timeout 0. That
+// is after a poll has given up at testwait's margin, 30 s before the deadline, under any -timeout,
+// so the last question of a poll that gives up is still answered, and the poll fails with its own
+// line. How long a reply takes is no subject of the tests that send them; a reply that never comes
+// still fails the test by name before Go's alarm. It reads only t's deadline and fails nothing
+// itself, so a goroutine other than the test's may call it. The reply's body is read under it too,
+// so the caller cancels it once the body is read; a context a rig keeps for every request it sends
+// (daemon.ctx, idleRigListener.ctx) is cancelled by the test's cleanup instead.
 func replyContext(t *testing.T) (context.Context, context.CancelFunc) {
 	if deadline, bounded := t.Deadline(); bounded {
 		return context.WithDeadline(context.Background(), deadline.Add(-replySpare))
@@ -1627,8 +1626,7 @@ func (d *daemon) requestUnder(ctx context.Context, method, path string, body any
 // reportActivity posts the activity a worker's plugin reports at the end of each turn. It
 // returns an error if encoding or transport fails or if the daemon answers with anything but
 // 204. Posting before agent_end lets the daemon use the report without holding a task that
-// adopts the shared working copy while it waits for the finished turn's report. The reply is
-// waited for under replyContext, cancelled once the body is closed.
+// adopts the shared working copy while it waits for the finished turn's report.
 func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: token,

@@ -372,8 +372,6 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 	// (testwait.Receive) gives up only at its margin before the test binary's deadline, after
 	// answerBy. So a hello the daemon never answers fails the test by the shim's own error, a shim
 	// that never started fails it by that wait's name, and the two bounds never end at one moment.
-	// A fixed 60 s for the address and 45 s for the answer read a stream built late, or a hello_ack
-	// a loaded machine made late, as one that never comes.
 	rem := testwait.Remaining(t)
 	answerBy := time.Now().Add(rem / 2)
 	var said sync.WaitGroup

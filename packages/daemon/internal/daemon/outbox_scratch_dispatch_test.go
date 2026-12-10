@@ -479,8 +479,7 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 }
 
 // messageCreatedEvent is the issue's message.created event as Dispatch serves it: the body the
-// event carries, and whether Dispatch says that body is only the first part of the message's. The
-// reply, its body included, is waited for under replyContext.
+// event carries, and whether Dispatch says that body is only the first part of the message's.
 func messageCreatedEvent(t *testing.T, baseURL, token, issue string) (string, bool) {
 	t.Helper()
 	replies, cancel := replyContext(t)
@@ -842,12 +841,11 @@ func ownPortSocket(t *testing.T, what string) *os.File {
 // socket is closed already (below). It answers whether it reported no error, which the template's
 // boot reads (scratchDispatchTemplate.build). How long the server takes to stop is no subject of
 // these tests, and Dispatch's own stop may take up to its stopGrace (30 s,
-// packages/envoy/cmd/dispatch's shutdown.go), so the wait sets no span of its own, where a fixed
-// 10 s read a stop the machine's load made slow as one that never ends: it ends on the exit, or
-// testwait.Receive gives up its margin before the test binary's deadline and fails the test by
-// name, and the server is killed then, so no Dispatch outlives its test. It returns true at once
-// when d.command is nil: before a start set it, after a start whose server exited before it was
-// ready, and after a stop.
+// packages/envoy/cmd/dispatch's shutdown.go), so the wait sets no span of its own: it ends on the
+// exit, or testwait.Receive gives up its margin before the test binary's deadline and fails the
+// test by name, and the server is killed then, so no Dispatch outlives its test. It returns true
+// at once when d.command is nil: before a start set it, after a start whose server exited before
+// it was ready, and after a stop.
 func (d *scratchDispatch) stop() bool {
 	if d.command == nil {
 		return true
