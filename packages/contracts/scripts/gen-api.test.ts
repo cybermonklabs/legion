@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import type { Method, OpenAPI3, PathItemObject } from "openapi-typescript";
 import ts from "typescript";
+import { renderModuleSource } from "./gen-api";
 
 const generator = resolve(import.meta.dir, "gen-api.ts");
 const repoRoot = resolve(import.meta.dir, "../../..");
@@ -141,6 +143,35 @@ async function render(module: Module): Promise<string> {
 async function documentOf(module: Module): Promise<Document> {
   return (await Bun.file(resolve(import.meta.dir, "..", module.document)).json()) as Document;
 }
+
+// The Go emitter writes this fixture. Plant its exact extensions on the corresponding
+// operations to check that the generator can still render every path and type unchanged.
+test("a document whose operations carry x-cli and x-data-checks renders the module of the same document without them", async () => {
+  const module = { ...MODULES[1], split: false };
+  const document = (await documentOf(module)) as Document & OpenAPI3;
+  const annotated = structuredClone(document);
+  const fixture = (await Bun.file(
+    resolve(import.meta.dir, "../fixtures/dispatch-openapi-v2-cli-members.json")
+  ).json()) as Record<string, Record<string, unknown>>;
+
+  for (const [operation, extensions] of Object.entries(fixture)) {
+    const [method, path] = operation.split(" ");
+    const pathItem = annotated.paths[path] as PathItemObject | undefined;
+    const target = pathItem?.[method.toLowerCase() as Method];
+    if (!target) {
+      throw new Error(`The fixture names an operation the document does not hold: ${operation}`);
+    }
+    Object.assign(target, extensions);
+  }
+  expect(Object.values(fixture).some((extensions) => "x-cli" in extensions)).toBe(true);
+  expect(Object.values(fixture).some((extensions) => "x-data-checks" in extensions)).toBe(true);
+
+  const plainSource = await renderModuleSource(document, module);
+  const annotatedSource = await renderModuleSource(annotated, module);
+  expect(shortfalls(document, plainSource)).toEqual([]);
+  expect(shortfalls(annotated, annotatedSource)).toEqual([]);
+  expect(annotatedSource).toBe(plainSource);
+}, 120_000);
 
 /** The real jj on PATH, and whether this run is on GitHub Actions (`GITHUB_ACTIONS`, not `CI`,
  * which agent harnesses on the devbox export), as adopt-api-layout.test.ts reads them. */
