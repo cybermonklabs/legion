@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -171,7 +172,7 @@ func dialReplayAgentStream(t *testing.T, url string) *natsgo.Conn {
 	if err != nil {
 		t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
 	}
-	t.Cleanup(conn.Close)
+	testcleanup.Add(t, conn.Close)
 	testwait.Eventually(t, "Dispatch's agent-stream connection to connect", conn.IsConnected)
 	return conn
 }

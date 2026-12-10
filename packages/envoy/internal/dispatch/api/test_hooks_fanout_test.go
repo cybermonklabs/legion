@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -33,7 +34,7 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	second := storetest.SecondProcess(t, database)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
 		Store:            second,
 		Identity:         headerIdentity(second),
@@ -49,11 +50,11 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	if _, err := served.testHooks.awaitOwnLock(testwait.Context(t)); err != nil {
 		t.Fatalf("the second process's test-hook listener did not take its lock: %v", err)
 	}
 	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server
 }

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -166,7 +168,7 @@ func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	logger := logging.NewWithWriter("ci-reconcile", &logged)
 	requests := cistore.NewVerifyWatch(logger)
-	writer, err := cistore.OpenWriter(conn, start.client.JS(), logger, requests)
+	writer, err := cistore.OpenWriter(conn, start.client.JS(), logger, requests, cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI writer on Dispatch's publisher: %v", err)
 	}

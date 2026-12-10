@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -44,7 +45,7 @@ func TestAMarksTimeIsItsWebhooksWriteAndNoWriteOfDispatchsMovesIt(t *testing.T) 
 	defer client.Close()
 	store := openListener(t, client.Conn)
 	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")),
-		cistore.WithWriterClock(aheadClock{Clock: clock.Real(), by: 2 * time.Hour}))
+		cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, aheadClock{Clock: clock.Real(), by: 2 * time.Hour})))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -626,7 +627,7 @@ func (stream *gatedStream) feedNext(t *testing.T, database *store.Store, what st
 // shared wait for its goroutine to return, whose text names the subscription by kind.
 func stopOnCleanup(t *testing.T, kind string, running liveSubscription) {
 	t.Helper()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		testwait.Returns(t, "the "+kind+" subscription's goroutine to return once stopped", running.stop)
 	})
 }
@@ -872,7 +873,7 @@ type catchUpHold struct {
 func newCatchUpHold(t *testing.T) *catchUpHold {
 	gone := make(chan struct{})
 	h := &catchUpHold{held: make(chan struct{}), gone: gone, release: sync.OnceFunc(func() { close(gone) })}
-	t.Cleanup(h.release)
+	testcleanup.Add(t, h.release)
 	return h
 }
 
