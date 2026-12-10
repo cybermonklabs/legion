@@ -6773,6 +6773,16 @@ A search carrying `number_project`, `status`, `author`, `updated_since` or `keyw
 It has a path of its own because a build released before those members answers it `404 no route`, where it answers `GET /api/v1/search` with the members dropped: unnarrowed rows under the filters a person chose, which is the wrong answer rather than a refusal, and the two builds of a rolling release serve at once.
 `GET /api/v1/search` still reads all nine, so a page served by an earlier release that sends a filter there is still answered narrowed; what moved is the declared contract, and so every generated client, which offers the five on the results route alone.
 
+**A search answers only items of the projects its caller may read.**
+Every arm of every search statement, the keyword arms and the meaning arms, of the present and at a past time alike, holds its rows to the projects the caller's credential may read now: `access.Resolve` over the request's live credential, bound once as the statement's `q.viewer` and tested by `access.ProjectClause` (`searchReadable`, `internal/dispatch/api/search.go`).
+The author rule (`refs.VisibleEnd`) compares a node reserved for its author with the actor a write records, which carries no credential and holds no project, so the two are read apart: the recorded actor for the author rule, the live credential for the projects.
+Each arm tests its own row's project inside its own select, beside its project scope and before its candidate limit, so an item of a project the caller may not read takes no place in a meaning arm's candidates, in a page, in `total` or in `reachable`, and the caller reads what it would read were that project never written.
+A search at a past time reads the caller's access as it stands today, never the access tables at the cut.
+The rarest-words fallback counts the statistics of those projects alone, so the words it broadens by are the ones it would choose were that project never written.
+A row of no project, a comment or an ask on an agent conversation's file, passes the server's own viewer, and an open viewer while no project is private: the rule access keeps for a conversation that names no party (`access.PartyClause`), read from the viewer alone (`searchUnownedReadable`).
+It is narrower than the file's own rule (`access.ItemOwnerClause`): while a project is private no caller but the server finds such a row, the file's own session among them, since the file's rule reads per row what no search statement can read through an index.
+A personal token reads what its own list lets it read, and that list names no project at this release, so it reads no private project, its own person's among them.
+
 Search covers issue titles, the latest settled document text, comments, asks (questions, option labels and descriptions, free-text answers and the options an answer chose), and messages.
 An issue's own vector carries its key and its title at weight `A`, as `0088` left them, and the markdown of the latest version of its primary document at weight `C` (`20261105145242`), so an issue whose title holds none of its spec's words is still found by them, and below every issue whose key or title holds them:
 `ts_rank_cd`, which ranks every keyword arm, scores `A` at 1.0 and `C` at 0.2.
@@ -6885,6 +6895,7 @@ Each step is a statement of at most 500 rows in its own short transaction, repea
 the identity, its place and model (all three null with no embedder), and in total and per kind the searchable items, how many carry a current vector of that identity, how many lack one, how many failed for good, and how long the oldest lacking item has waited.
 The same report names, under `not_indexed`, every kind of node neither leg of search holds a row of — a component, a session, a document version, a result and a handoff — each with how many of it the database holds, read from the table that holds it.
 A kind nothing indexes is named rather than left out, so a reader cannot read it as a kind that is covered with nothing left to embed; it carries no current, lacking or failed count, and it is in no total.
+The report counts the items of every project, so it answers only a caller that may read every project, and `404 NOT_FOUND` to any other (the route, below).
 The report reads counts the writes keep, never the rows it counts, so what one call reads does not grow with the corpus (migration `20261124011834_search_coverage_counts`, `embedqueue`'s `coverageRead`).
 A count is kept for each class, a kind with a model, whether its items are matched (embedded at their current text) and whether they are dead.
 `search_coverage_counts` holds the base, and each write statement on `embeddings`, `issues`, `artifacts`, `artifact_versions`, `components`, `check_results` or `handoffs` inserts, through its table's triggers and in its own transaction, one row into `search_coverage_deltas` for each class it moved, never a counter row that every write would update.
@@ -7143,6 +7154,11 @@ The search leaves out everything the write's owner holds
 — so nothing is ever suggested that the writer already has.
 Up to three open issues take the places before any item of another kind, and everything a `done` issue owns comes last, since an issue is what a filer can act on and keyword search otherwise puts an issue already closed as a duplicate above the open issue it was closed into.
 `GET` and `POST /api/v1/projects/{key}/related` (`dispatch related`) both run the check on a title and a text and write nothing; the `POST` form answers `other_projects` and the `GET` form does not.
+The check offers only items of the projects its caller may read now, every statement of it binding that caller's viewer as search's statements do (A search answers only items of the projects its caller may read, above):
+the writer's for a write's check, read once the write has committed (`relatedCheckOf`, once for all of an edit's blocks), and the reader's for the related routes.
+So `other_projects` offers no answered question of a project the caller may not read, and, as the check's other statements, none reserved for its author (`refs.VisibleKind`, bound as a credential that proves no author).
+`GET` and `POST /api/v1/projects/{key}/related` and `POST /api/v2/projects/{key}/related-searches` answer a private project the caller may not read `404 PROJECT_NOT_FOUND`, with the body a project nobody holds answers, before they read anything of it.
+A write's check whose caller's access cannot be read is not made, and says the search behind it failed.
 
 Every check of a write is recorded in `related_checks` (`0139`):
 its outcome, how it searched, the reason, the words, and its keyword, meaning and total milliseconds.
@@ -7181,6 +7197,7 @@ no reader of such a run could ever be served it.
 
 What the model is given is what the caller may already read:
 the hits of the server's own search of that project, and each hit's own stored text, at most 2,000 runes a hit and 30,000 in one run, after which a hit is still named to the model with no body and stays something the answer may cite.
+The run's searches read as the credential that asked: the record holds the asker as a row holds an actor, with no credential, so the run keeps the asking request's own credential and reads what it may read again at each of its searches (`goingSearch`, `access.Resolve`), and a run answers no item of a project that credential does not read, nor one its person lost while the run went on.
 The model may search twice more through one tool, the server supplying the project, the limit and the offset so it cannot widen the search, and a fourth search is refused back to the model.
 The citation rule is the server's and not the model's:
 a text frame carries plain text alone, every ASCII punctuation byte of it escaped, which closes markdown's own constructs, and every word a renderer would link on its own
@@ -9090,6 +9107,8 @@ Each item below names a path with its method and identity, then its purpose.
   It runs under a 10 s `statement_timeout`, and a statement past it counts nothing and answers `503 SEARCH_COVERAGE_TIMEOUT`, to be asked again later.
   Until the counts loop's first fill ends after the server listens, it answers `503 SEARCH_COVERAGE_NOT_FILLED` (`the search coverage counts are not filled yet; try again later`).
   With more than 100,000 delta rows not yet folded into the counts it reads no further and answers `503 SEARCH_COVERAGE_FOLD_BEHIND` (`more than 100,000 rows of writes are not folded into the search coverage counts yet; try again later`).
+  The report counts the items of every project, private ones included, so it is answered only to a caller that may read every project now (`access.Resolve`, `access.ProjectClause`); any other caller is answered `404 NOT_FOUND` (`no search coverage report is this credential's to read: …`), as a read nobody holds, before any count is read.
+  While no project is private that refuses only a caller that does not see every public project: a restricted member, or a login no `people` row holds.
 
 - `/api/v1/going/catalogue` (GET; cookie, trusted header, or bearer)
 
@@ -9111,8 +9130,9 @@ Each item below names a path with its method and identity, then its purpose.
   GET takes the fields in the query, `exclude_issues` repeated, title and text together at most 1,000 UTF-16 units (`400 CAP_EXCEEDED` past it);
   POST takes them as a JSON body `{title, text, exclude_issue, exclude_issues, keywords_only}`, a title of at most 1,000 and a text as long as the body's 1 MiB bound.
   It waits at most 5 seconds and answers `200` with the create's `advice.suggestions` shape (`outcome`, `search`, `search_note`, `search_query`, `related`, `missing`), a blank title and text included (`not_made`).
-  The two forms do not answer alike: POST is the check an agent runs to ask a question, so it also answers `other_projects`, at most two answered question asks of other projects, and GET answers none of them, because its caller is the dashboard's new-issue dialog ([Search](#search)).
-  `400 INVALID_PROJECT` for a key that is not a project key, `404 PROJECT_NOT_FOUND` for an unknown one.
+  The two forms do not answer alike: POST is the check an agent runs to ask a question, so it also answers `other_projects`, at most two answered question asks of other projects the caller may read, and GET answers none of them, because its caller is the dashboard's new-issue dialog ([Search](#search)).
+  Neither offers an item of a project the caller may not read now.
+  `400 INVALID_PROJECT` for a key that is not a project key, `404 PROJECT_NOT_FOUND` for an unknown one and for a private project the caller may not read, with one body for both.
   Both forms' `/api/v2` successor is a `POST`, `POST /api/v2/projects/{key}/related-searches`, which takes the fields in its JSON body, so the `Link` a `GET` answer carries names a route that a `GET` does not reach.
 
 - `/api/v1/related-checks?project=&source_kind=&from=&to=` (GET; cookie, trusted header, or bearer)

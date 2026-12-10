@@ -14,8 +14,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -126,7 +129,7 @@ func meaningPlanOf(
 	t.Helper()
 	const q = "index test"
 	return planTreeOf(t, database, statement, searchMeaningQueryArguments(
-		searchParameters{text: q, project: project, limit: searchDefaultLimit},
+		searchParameters{text: q, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer},
 		queryVector(), embedder.Identity()), settings...)
 }
 
@@ -209,10 +212,12 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 		t.Fatalf("the answered question %s of XPLOT holds no embedded window, so the statement has nothing to plan for", offered)
 	}
 
-	// The five parameters relatedOtherProjects binds, in its own order: the question's vector,
-	// the project that asks, the embedder's identity, the floor and the depth.
+	// The seven parameters relatedOtherProjects binds, in its own order: the question's vector,
+	// the project that asks, the embedder's identity, the floor, the depth, the caller's viewer
+	// and the acting credential.
 	root, planJSON := planTreeOf(t, database, relatedOtherProjectsSQL, []any{
 		embed.Literal(queryVector()), "XPLAN", embedder.Identity(), searchMeaningFloor, contracts.SearchKindDepth,
+		access.VisibilityArgument(everyProjectViewer), refs.VisibilityArg(model.Actor{}),
 	}, "set local enable_seqscan = off", "set local enable_sort = off")
 
 	if scan := root.find(func(node planNode) bool { return node.NodeType == "Seq Scan" }); scan != nil {
@@ -427,7 +432,7 @@ func TestASearchAtACutWalksEachArmThroughTheHNSWIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	statement := explaintest.Statement{SQL: bound, Args: searchMeaningQueryArguments(
-		searchParameters{text: "index test", limit: searchDefaultLimit}, queryVector(), embedder.Identity())}
+		searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), embedder.Identity())}
 	plan := explainSearch(t, database, statement,
 		append(slices.Clone(searchMeaningScan), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze", "search at the cut", 1)
 	requireCutWalkPlan(t, database, plan, true)
@@ -613,7 +618,7 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "The astrolabe measures altitude.\n")
 
-	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit}
+	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	plan := planWithoutSeqScans(t, database, searchQuery, searchQueryArguments(parameters)...)
 
 	matched := false
@@ -948,7 +953,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	catalog := newPlanIndexCatalog(fixture.database)
 
 	subject := func(project string) searchParameters {
-		return searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit}
+		return searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
 	}
 	meaning := func(project string) []any {
 		return searchMeaningQueryArguments(subject(project), queryVector(), fixture.embedder.Identity())

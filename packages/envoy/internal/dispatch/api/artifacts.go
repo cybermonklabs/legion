@@ -2218,9 +2218,17 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	// The ask blocks the edit added, read from the documents the batch was applied to: whether an
 	// operation's markdown makes a block depends on where it lands and on the parser's reading of
 	// code and containers, which a caller's own reading of that markdown would only approximate.
+	// Each block's check is held to what the edit's live caller may read, resolved only where the
+	// edit added a block, and on a context the access-log line is masked from, as callerViewer
+	// resolves it; a caller that does not resolve again here carries no credential
+	// (access.ErrUnresolvedActor), and every check then answers that it was not made.
+	var caller model.Actor
+	if len(edit.AddedAskBlocks) > 0 {
+		caller, _, _ = s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
+	}
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
-		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor),
+		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, caller),
 	}
 	if artifact.IssueKey == nil || advice == nil {
 		WriteJSON(w, http.StatusOK, withRawAdvice(responsePayload, documentWriteAdvice{

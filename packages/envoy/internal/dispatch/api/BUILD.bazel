@@ -1596,6 +1596,7 @@ go_test(
         "search_parser_input_test.go",
         "search_pathological_test.go",
         "search_pipeline_test.go",
+        "search_project_access_test.go",
         "search_reach_test.go",
         "search_record_test.go",
         "search_records_callers_test.go",

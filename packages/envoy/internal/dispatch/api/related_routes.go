@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -99,15 +100,24 @@ func (s *server) postRelated(w http.ResponseWriter, r *http.Request) {
 // answerRelated runs the check both forms share against the path's project, recording nothing:
 // it has no source to record, and a reader trying words out must not count as a write's check.
 // question says the form asks a person a question, which the two forms do not do alike
-// (postRelated and getRelated say why).
+// (postRelated and getRelated say why). A project the caller may not read now (callerViewer) is
+// answered as a project nobody holds, 404 PROJECT_NOT_FOUND with the one body for both, before
+// anything of it is read, and the check offers the caller no item of any project it may not read
+// (relatedInput.viewer).
 func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request relatedRequest, question bool) {
 	project := r.PathValue("key")
 	if !projectKeyPattern.MatchString(project) {
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("key", project))
 		return
 	}
-	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, project); err != nil {
+	viewer, err := s.callerViewer(r)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	// Sees holds only projects that exist, so this is the test that the project exists too.
+	if !slices.Contains(viewer.Sees, project) {
+		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
 	request.ExcludeIssue = strings.TrimSpace(request.ExcludeIssue)
@@ -135,6 +145,7 @@ func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request r
 		excludeIssues: excluded,
 		keywordsOnly:  request.KeywordsOnly,
 		question:      question,
+		viewer:        viewer,
 	})
 	WriteJSON(w, http.StatusOK, suggestions)
 }

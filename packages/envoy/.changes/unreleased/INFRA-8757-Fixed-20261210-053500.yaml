@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Search of the present and at a past time, the related-item check (GET and POST, v1 and v2) and
+  the answerer's searches now apply the live caller's readable projects before any candidate
+  limit, count or ranking, so an item of a project the caller may not read is neither returned
+  nor counted nor allowed to move another item's rank. Before, those paths checked only each
+  item's and block's own visibility: the search route dropped the caller's credential and viewer,
+  the answerer searched as the recorded author, and the related-item check excluded only the
+  asking project. A comment or ask on an agent conversation's file, which belongs to no project,
+  is found by the server and, while no project is private, by any open reader.
+  `/api/v1/search/coverage` and `/api/v2/search-coverage` count rows of every project, so they now
+  answer `404 NOT_FOUND` to a caller who may not read every project.
+time: 2026-12-10T05:35:00Z
+custom:
+    Issue: INFRA-8757

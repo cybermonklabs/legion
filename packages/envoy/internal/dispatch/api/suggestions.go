@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -197,14 +199,19 @@ func withSuggestions(payload any, advice *writeAdvice, suggestions *model.Sugges
 // Each check reads and records under a connection mark of its own (store.ForConcurrentRead): on
 // the request's one mark, one check's open cursor would have the pool refuse the others' reads
 // and records (store.ErrNestedAcquire).
+//
+// caller is the edit's live caller, credential and all (optionalActor): every check offers only
+// items of the projects it may read now (access.Resolve, read once for the edit), and where that
+// cannot be read every block's check answers that it was not made.
 func (s *server) decisionBlockChecks(
-	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor,
+	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor, caller model.Actor,
 ) []decisionBlockCheck {
 	if len(blocks) == 0 {
 		return nil
 	}
 	bounded, cancel, _ := s.relatedBounds(ctx)
 	defer cancel()
+	viewer, viewerErr := access.Resolve(bounded, s.deps.Store.Pool, caller)
 	checks := make([]decisionBlockCheck, len(blocks))
 	var overflow []relatedCheckRecord
 	var running sync.WaitGroup
@@ -217,7 +224,7 @@ func (s *server) decisionBlockChecks(
 		}
 		input := relatedInput{
 			project: artifact.Project, text: block.Question, title: block.Question,
-			source: source, question: true, record: true,
+			source: source, question: true, record: true, viewer: viewer,
 		}
 		checks[index] = decisionBlockCheck{BlockID: block.ID, Question: block.Question}
 		if index >= decisionBlockCheckLimit {
@@ -227,6 +234,11 @@ func (s *server) decisionBlockChecks(
 				source: source, suggestions: suggestions,
 				record: relatedRecord{project: artifact.Project, reason: relatedReasonTooManyBlocks, terms: []string{}},
 			})
+			continue
+		}
+		if viewerErr != nil {
+			slog.Warn("dispatch: related-item check not made", "error", viewerErr)
+			checks[index].Suggestions = s.relatedCheckNotRun(ctx, input, relatedReasonSearchFailed, relatedSearchFailedMissing)
 			continue
 		}
 		checkCtx, err := store.ForConcurrentRead(bounded)
@@ -291,6 +303,25 @@ type relatedInput struct {
 	// record writes the check's records: write_suggestions rows for an issue or ask source and one
 	// related_checks row. The no-write route leaves it false.
 	record bool
+	// viewer is what the check's caller - the writer, or the related route's reader - may read
+	// now (access.Resolve over the request's credential): every statement of the check holds its
+	// rows to the projects it sees (searchReadable, relatedOtherProjectsSQL), so a check offers
+	// nobody an item of a project they may not read. Its zero value sees no project.
+	viewer model.Viewer
+}
+
+// relatedCheckOf is relatedCheck for the caller of r, a write whose check rides its answer: the
+// check offers only items of the projects that caller may read now (callerViewer), and a caller
+// whose access cannot be read is answered, and recorded, as a check not made because the search
+// behind it failed.
+func (s *server) relatedCheckOf(r *http.Request, input relatedInput) *model.Suggestions {
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		slog.Warn("dispatch: related-item check not made", "error", err)
+		return s.relatedCheckNotRun(r.Context(), input, relatedReasonSearchFailed, relatedSearchFailedMissing)
+	}
+	input.viewer = viewer
+	return s.relatedCheck(r.Context(), input)
 }
 
 // relatedRecord is what the related_checks row of one check holds besides its source and what
@@ -443,7 +474,7 @@ func (s *server) runRelatedCheck(
 			// keyword matches anything, so there is no query to run.
 			stage.response = model.SearchResponse{Results: []model.SearchResult{}, Limit: suggestionSearchDepth}
 		default:
-			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, pick.terms, excluded)
+			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, input.viewer, pick.terms, excluded)
 		}
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
@@ -503,7 +534,7 @@ func (s *server) runRelatedCheck(
 		// (relatedStage.cross), and the leg runs on until the check's wait for it is over.
 		meaning = make(chan relatedStage, 1)
 		s.goReadWorker(func() {
-			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, pick, excluded)
+			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, input.viewer, pick, excluded)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
 		})
@@ -639,7 +670,7 @@ func (s *server) runRelatedCheck(
 // allowance, the check returns keyword results. decisionBlockChecks describes the
 // queue when one edit contains several questions.
 func (s *server) relatedMeaningStage(
-	ctx, crossRead context.Context, project, text string, pick *relatedPick, excluded []string,
+	ctx, crossRead context.Context, project, text string, viewer model.Viewer, pick *relatedPick, excluded []string,
 ) relatedStage {
 	failed := func(reason string, err error) relatedStage {
 		if ctx.Err() != nil || searchStatementEnded(err) {
@@ -666,7 +697,7 @@ func (s *server) relatedMeaningStage(
 		// back at the grace rather than at the meaning deadline.
 		cross = make(chan []model.SearchResult, 1)
 		s.goReadWorker(func() {
-			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity())
+			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), viewer)
 			if err != nil {
 				slog.Warn("dispatch: the related-item check offers no answered question of another project",
 					"reason", crossProjectDropReason(crossRead, err), "error", err)
@@ -691,7 +722,7 @@ func (s *server) relatedMeaningStage(
 	if err := slot.take(ctx); err != nil {
 		return failed(relatedReasonMeaningTimeout, err)
 	}
-	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, vector, excluded)
+	response, err := s.relatedMeaningSearch(ctx, project, viewer, pick.terms, vector, excluded)
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)
 	}
@@ -746,7 +777,7 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []mo
 // settings, and relatedMeaningStage, the caller, reports a statement that bound ends as the
 // meaning search not answering.
 func (s *server) relatedMeaningSearch(
-	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string,
+	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, vector []float32, excluded []string,
 ) (model.SearchResponse, error) {
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
@@ -756,7 +787,7 @@ func (s *server) relatedMeaningSearch(
 	// The flag is read only where it can change the statement, as search reads it
 	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
 	filled := project != "" && embeddingProjectKeysFilled(ctx, tx)
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, picked, excluded,
+	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded,
 		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 }
 
@@ -789,14 +820,15 @@ func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
 // the meaning query's further three ($9 the vector, $10 searchMeaningFloor, $11 the embedder's
 // identity), none for the keyword query, then the chosen lexemes and their idf, the keyword
 // arms' weights. An empty tsquery (no term chosen) matches nothing, so the meaning query then
-// ranks by meaning alone.
+// ranks by meaning alone. viewer is what the check's caller may read now (relatedInput.viewer),
+// which the statement binds last, as q.viewer.
 //
 // excluded is the owners the check leaves out (relatedInput.excluded). With any, the statement
 // is the one whose kinds CTE filters them (relatedStatement.excluding) and they are its last
-// parameter, which is why that filter reads $11 of the keyword statement and $14 of the meaning
-// one; with none, the statement is the one without the filter.
+// parameter but the two below, which is why that filter reads $11 of the keyword statement and
+// $14 of the meaning one; with none, the statement is the one without the filter.
 func (s *server) relatedSearch(
-	ctx context.Context, q queryer, statement relatedStatement, project string, picked relatedTerms,
+	ctx context.Context, q queryer, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
 	excluded []string, meaning ...any,
 ) (model.SearchResponse, error) {
 	snippetTerm := ""
@@ -815,12 +847,13 @@ func (s *server) relatedSearch(
 	if len(excluded) > 0 {
 		query, args = statement.excluding, append(args, excluded)
 	}
-	// The acting credential, last of the parameters each statement declares. The check runs off
-	// the write that triggered it, on a context of its own and with no credential of that
-	// writer's to hand, so it reads as one that proves no author (graphstore.ProvesAuthor): a
-	// node reserved for its author is suggested to nobody, which is the answer that can mislead
-	// no reader.
-	args = append(args, refs.VisibilityArg(model.Actor{}))
+	// The acting credential, and then the caller's viewer, last of the parameters each statement
+	// declares. The check runs off the write that triggered it, on a context of its own and with no
+	// credential of that writer's to hand, so it reads as one that proves no author
+	// (graphstore.ProvesAuthor): a node reserved for its author is suggested to nobody, which is
+	// the answer that can mislead no reader. The viewer was read from the caller's credential
+	// before the check began, so the check offers no item of a project the caller may not read.
+	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return model.SearchResponse{}, err
