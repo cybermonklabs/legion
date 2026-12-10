@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The plugin's bundle no longer carries the modules of `@legion/contracts` it never reads (the
+  Dispatch text references and reading surfaces among them), so each omp process parses less
+  code at its start.
+time: 2026-12-10T05:11:45Z
+custom:
+    Issue: INFRA-8725
