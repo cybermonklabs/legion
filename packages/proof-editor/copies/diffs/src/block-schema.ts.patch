@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/block-schema.ts
 +++ b/src/block-schema.ts
-@@ -1,27 +1,127 @@
+@@ -1,27 +1,129 @@
 +import { PARENT_ATTRIBUTE } from "@legion/contracts";
 +import type {
 +  BlockAttributeKind,
@@ -29,6 +29,8 @@
 +import { maxDirectiveNesting } from "./directive-container.js";
  import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 +import { withDomAttributes } from "./editor/schema/dom-attributes.js";
++import { lineFeedText, lineNumber } from "./line-feeds.js";
++import { taskContinuationLine } from "./task-continuation-line.js";
 +import { markdownSource } from "./typed-block-drawing.js";
  
 -export type BlockAttributeKind = "string" | "bool" | "enum" | "string[]" | "actor" | "timestamp";
@@ -146,7 +148,16 @@
  }
  
  export type HostBlockRenderer = (node: ProseMirrorNode, type: BlockTypeSchema) => DOMOutputSpec;
-@@ -79,10 +179,55 @@ export function validateBlockSchema(schema: BlockSchema): void {
+@@ -31,6 +133,8 @@ type MarkdownNode = {
+   name?: string;
+   attributes?: Record<string, string>;
+   children?: MarkdownNode[];
++  /** A list item's task state: a boolean where it holds a checkbox. */
++  checked?: boolean | null;
+   position?: {
+     start?: { line?: number; offset?: number };
+     end?: { offset?: number };
+@@ -79,10 +183,55 @@ export function validateBlockSchema(schema: BlockSchema): void {
            `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} enum has no choices`
          );
        }
@@ -202,7 +213,7 @@
  function parseAttribute(
    typeName: string,
    name: string,
-@@ -94,6 +239,14 @@ function parseAttribute(
+@@ -94,6 +243,14 @@ function parseAttribute(
      case "actor":
      case "timestamp":
        return value;
@@ -217,7 +228,7 @@
      case "bool":
        if (value !== "true" && value !== "false")
          throw new Error(
-@@ -123,29 +276,61 @@ function parseAttribute(
+@@ -123,29 +280,61 @@ function parseAttribute(
        }
        return values;
      }
@@ -287,7 +298,7 @@
    }
    for (const name of Object.keys(attrs ?? {})) {
      if (name !== "id" && name !== "className" && !(name in type.attributes)) {
-@@ -163,6 +348,12 @@ function directiveAttrs(
+@@ -163,6 +352,12 @@ function directiveAttrs(
    return parsed;
  }
  
@@ -300,7 +311,7 @@
  function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, string> {
    const attributes: Record<string, string> = {};
    const blockId = node.attrs.blockId;
-@@ -171,74 +362,178 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
+@@ -171,74 +366,178 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
    attributes.id = blockId;
    for (const [name, definition] of Object.entries(type.attributes)) {
      const value = node.attrs[name];
@@ -536,7 +547,7 @@
    }
    for (const child of node.children ?? []) visit(child, schema);
  }
-@@ -246,10 +541,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
+@@ -246,10 +545,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
  /** The document service's reason for refusing a paragraph line that opens with `:`
   *  (pmdoc `unsupportedDirectiveReason`), or undefined when the line is ordinary text. The
   *  parser itself only knows the `:::name{...}` container, so these lines would otherwise
@@ -545,7 +556,7 @@
 + *  parse here as text the server then refuses on settlement. `directives` is how many container
 + *  directives stand around the line: a `:::name{...}` opener inside `maxDirectiveNesting` of them
 + *  does not open (./directive-container) and is read as text, which the server refuses. */
-+function unsupportedDirectiveReason(line: string, directives: number): string | undefined {
++export function unsupportedDirectiveReason(line: string, directives: number): string | undefined {
    if (line.startsWith(":::")) {
 -    if (line === ":::" || /^:::[A-Za-z0-9_-]+\{.*\}$/.test(line)) return undefined;
 +    if (line === ":::") return undefined;
@@ -556,28 +567,54 @@
      return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
    }
    if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
-@@ -259,7 +560,7 @@ function unsupportedDirectiveReason(line: string): string | undefined {
+@@ -259,29 +564,52 @@ function unsupportedDirectiveReason(line: string): string | undefined {
  }
  
  export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
 -  const reject = (node: MarkdownNode): void => {
-+  const reject = (node: MarkdownNode, directives: number): void => {
++  const ancestors: MarkdownNode[] = [];
++  const source = lineFeedText(markdown);
++  const { text } = source;
++  const reject = (node: MarkdownNode, directives: number, opensWithCheckbox = false): void => {
      if (node.type === "paragraph") {
        const start = node.position?.start;
        const end = node.position?.end;
-@@ -268,20 +569,21 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
-           .slice(start.offset, end.offset)
+       if (start?.offset !== undefined && end?.offset !== undefined) {
+-        for (const [index, line] of markdown
+-          .slice(start.offset, end.offset)
++        const taskLine = opensWithCheckbox
++          ? taskContinuationLine(source, start.offset, ancestors)
++          : undefined;
++        let lineOffset = source.at(start.offset);
++        for (const [index, line] of text
++          .slice(lineOffset, source.at(end.offset))
            .split("\n")
            .entries()) {
 -          const reason = unsupportedDirectiveReason(line.trimStart());
+-          if (reason !== undefined) throw new Error(`line ${(start.line ?? 1) + index}: ${reason}`);
++          const offset = lineOffset;
++          lineOffset += line.length + 1;
++          if (index === 0 && opensWithCheckbox && taskLine === undefined) continue;
 +          const reason = unsupportedDirectiveReason(line.trimStart(), directives);
-           if (reason !== undefined) throw new Error(`line ${(start.line ?? 1) + index}: ${reason}`);
++          if (reason !== undefined) throw new Error(`line ${lineNumber(text, offset)}: ${reason}`);
++        }
++        if (taskLine?.line !== undefined) {
++          const reason = unsupportedDirectiveReason(taskLine.line, directives);
++          if (reason !== undefined)
++            throw new Error(`line ${lineNumber(text, taskLine.offset)}: ${reason}`);
          }
        }
      }
 -    for (const child of node.children ?? []) reject(child);
 +    const inner = node.type === "containerDirective" ? directives + 1 : directives;
-+    for (const child of node.children ?? []) reject(child, inner);
++    // A task item's first paragraph holds its checkbox (mdast-util-gfm-task-list-item).
++    const checkboxParagraph =
++      typeof node.checked === "boolean"
++        ? node.children?.find((child) => child.type === "paragraph")
++        : undefined;
++    ancestors.push(node);
++    for (const child of node.children ?? []) reject(child, inner, child === checkboxParagraph);
++    ancestors.pop();
    };
 -  reject(tree);
 +  reject(tree, 0);
