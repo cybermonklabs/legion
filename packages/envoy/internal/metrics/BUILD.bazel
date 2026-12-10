@@ -9,6 +9,7 @@ go_library(
         "max.go",
         "metrics.go",
         "process_identity.go",
+        "whole.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/metrics",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -28,6 +29,7 @@ go_test(
         "metrics_test.go",
         "process_identity_test.go",
         "stalled_scrape_test.go",
+        "whole_test.go",
     ],
     embed = [":metrics"],
     deps = [
