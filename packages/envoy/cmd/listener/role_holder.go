@@ -556,7 +556,7 @@ func roleHolderReadBound() time.Duration {
 // claimReadTimeoutBuild is a test build's bound of a read of a role's claim, as time.ParseDuration
 // reads it: the reads from the role bucket stream's leader that readRoleClaimHolder makes, the
 // session relay's and a kept-lane handover's among them, and the direct gets of the role bucket
-// through roleLaneClaims.RoleClaim, the role lane's and the task relay's. The SIGTERM test
+// through roleLaneClaims.RoleClaim, the role lane's. The SIGTERM test
 // (TestListenerSIGTERMIsAnOrderedShutdown) sets it with -ldflags
 // "-X main.claimReadTimeoutBuild=1000h" (heldWindowsListenerBinary), so the session relay's claim
 // read that test holds across the signal ends when the shutdown stops the relay and not 2 s into a
