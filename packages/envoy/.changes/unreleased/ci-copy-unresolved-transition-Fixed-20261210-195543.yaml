@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch's copy of CI evidence preserves a run becoming unresolved even when its GitHub observation is unchanged, so an earlier success cannot remain usable after intake marks conflicting evidence.
+  The copied source sequence follows that unresolved observation, preserving the boundary a later read must settle.
+time: 2026-12-10T19:55:43Z
+custom:
+    Issue: INFRA-7401

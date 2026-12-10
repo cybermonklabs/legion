@@ -390,18 +390,21 @@ func ciHeadRevisionOf(renames refs.Renames, rev cievidence.Revision, at time.Tim
 	}
 }
 
-// ciCheckByContract is the copy's decision of a check run by the contract's order
-// (cievidence.CompareRun of the stored observation and the incoming one): a newer observation is
-// written as it comes, with its own unresolved state; an equal one is written only where it is a
-// read answer, whose other fields and read point the record takes, and the stored row stays
-// otherwise; an older one leaves the stored row; and two that neither settles keep the stored
-// observation, made unresolved, so the results read derives no pass from it.
+// ciCheckByContract applies the contract's observation order (cievidence.CompareRun) to the copy.
+// A newer observation is written with its own unresolved state.
+// An equal one is written for a read answer, or for an unresolved observation whose unresolved
+// marker or source sequence differs from the stored row.
+// This preserves the incoming source sequence for later read boundaries without letting an equal
+// ordinary observation clear stored unresolved state.
+// An older observation leaves the stored row.
+// Two observations that neither settles keep the stored observation, marked unresolved, so the
+// results read derives no pass from it.
 func ciCheckByContract(stored, incoming CopiedCheck) (CopiedCheck, bool) {
 	switch cievidence.CompareRun(ciRunOfCopy(stored), ciRunOfCopy(incoming)) {
 	case cievidence.Newer:
 		return incoming, true
 	case cievidence.Equal:
-		return incoming, incoming.Read != nil
+		return incoming, incoming.Read != nil || incoming.Unresolved && (!stored.Unresolved || incoming.Seq != stored.Seq)
 	case cievidence.Unresolved:
 		unresolved := !stored.Unresolved
 		stored.Unresolved = true
