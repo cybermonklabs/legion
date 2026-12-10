@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const qualifiedIssuePlan = ":::plan_task{#child steps=\"implementer\" issue=\"dispatch://ACME-2\"}\nBuild the parser.\n:::\n"
@@ -28,7 +29,7 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(restoreWriter)
+	testcleanup.Add(t, restoreWriter)
 	writer, stopWriter := versionBlocksProcess(t, database)
 	issue := createPlainIssue(t, writer, "ACME")
 	if issue != "ACME-1" {
@@ -46,7 +47,7 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(restoreReader)
+	testcleanup.Add(t, restoreReader)
 	reader, stopReader := versionBlocksProcess(t, database)
 	read := dispatchRequest(t, reader, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
 	if read.Code != http.StatusOK {
@@ -72,7 +73,7 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(restoreOlder)
+	testcleanup.Add(t, restoreOlder)
 	older, _ := versionBlocksProcess(t, database)
 	newer := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
 	expectRefusal(t, "older reader", newer, http.StatusConflict, "DOC_NEWER_CONTENT", "issue")
@@ -93,7 +94,7 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(restore)
+	testcleanup.Add(t, restore)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
 update graph_nodes set attributes = jsonb_set(attributes, '{version}', '18') where kind = 'supertag' and attributes->>'block_type' = 'true';
