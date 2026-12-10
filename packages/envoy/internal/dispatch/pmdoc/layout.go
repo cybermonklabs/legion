@@ -1,6 +1,11 @@
 package pmdoc
 
-import "math"
+import (
+	"math"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
 
 // Layout is what one whole render (RenderWithLayout) records of the top level of the markdown it
 // writes, valid only with that markdown. The render writes the document's top-level blocks
@@ -312,14 +317,22 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //     takes no second pass (render);
 //   - G8 each rendered block reads, is a block, validates as Validate validates it under the
 //     document (depth 1; Validate checks nothing across blocks), and renders without error or
-//     panic, leaving the renderer carrying nothing past it (carriesNothingPastABlock).
+//     panic, leaving the renderer carrying nothing past it (carriesNothingPastABlock);
+//   - G9 no kept block whose old bytes start with a U+FEFF of its text moves into the first place
+//     or out of it - an old block other than the first that the change leaves first and whose
+//     bytes start with the character itself, or the old first block, behind a block now, while
+//     markdown starts with the reference `&#xFEFF;` (leadingMarkReference): the renderer writes
+//     that character as the reference where it would be the rendering's first character and as
+//     itself elsewhere (writeInlineText), so such a block's kept bytes are not what a whole render
+//     writes in its new place.
 //
 // Why the rest of what a renderer carries across blocks is exact:
-//   - The bytes of a block do not depend on the bytes of the blocks before it: every read back of
-//     the markdown written stops at the line feed that ends the separator before the block reading
-//     (each inline run's lines start no earlier than its block, and a line's start is found by
-//     scanning back to a line feed), so it reads the separator's line feed whatever block stands
-//     before it, changed, inserted, or the one a deletion left there.
+//   - The bytes of a block do not depend on the bytes of the blocks before it, and depend on
+//     whether any block stands before it only where they start with a U+FEFF of its text (G9):
+//     every read back of the markdown written stops at the line feed that ends the separator
+//     before the block reading (each inline run's lines start no earlier than its block, and a
+//     line's start is found by scanning back to a line feed), so it reads the separator's line
+//     feed whatever block stands before it, changed, inserted, or the one a deletion left there.
 //   - footnoteLineAt and footnoteLabel: a block compares footnoteLineAt with the start of a line it
 //     writes, at or after its own start; a definition before the block began before its separator,
 //     so the comparison fails whatever offset it carries, and no rendered block holds a definition
@@ -398,7 +411,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		return nil, nil
 	}
 	blocks, ok := newBlocks(runs, len(l.ends))
-	if !ok || blocks < 2 {
+	if !ok || blocks < 2 || l.movesALeadingMark(markdown, runs) {
 		return nil, nil
 	}
 	labels, ok := l.labelsAfter(runs, read)
@@ -452,6 +465,38 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		answered = nil
 	}
 	return &splicedRendering{markdown: s.r.b.String(), offsets: answered, layout: s.next}, nil
+}
+
+// movesALeadingMark reports whether runs, a change to the document l records, move a kept block
+// whose old bytes start with a U+FEFF of its text into the first place or out of it (G9): an old
+// block other than the first that the change leaves first and whose bytes in markdown start with
+// the character itself, or the old first block, which the change leaves behind a block, where
+// markdown starts with leadingMarkReference. Only the first block of a kept run can move so, since
+// the first place and the old first block each start a run. It reads markdown and l alone, so a
+// change that declines reads and renders no block.
+func (l *Layout) movesALeadingMark(markdown string, runs []BlockRun) bool {
+	old, index := 0, 0
+	for _, run := range runs {
+		if run.Edit == BlockKept && (index == 0) != (old == 0) {
+			mark := text.ByteOrderMark
+			if old == 0 {
+				mark = leadingMarkReference
+			}
+			if strings.HasPrefix(markdown[l.start(old):], mark) {
+				return true
+			}
+		}
+		switch run.Edit {
+		case BlockKept, BlockChanged:
+			old += run.Blocks
+			index += run.Blocks
+		case BlockDeleted:
+			old += run.Blocks
+		case BlockInserted:
+			index += run.Blocks
+		}
+	}
+	return false
 }
 
 // labelsAfter is the label set of the document after runs, read through read from the kept blocks

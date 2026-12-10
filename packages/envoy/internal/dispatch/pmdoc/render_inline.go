@@ -710,6 +710,11 @@ func (r *renderer) writeText(value string) {
 	r.b.WriteString(value)
 }
 
+// leadingMarkReference is what the renderer writes for a U+FEFF of a text where it would be the
+// rendering's first character (writeInlineText): a character reference, which a whole text's
+// reader reads as the character, where it drops a U+FEFF written as itself.
+const leadingMarkReference = "&#xFEFF;"
+
 func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix string, context escapeContext) {
 	if HasMark(node, "inlineCode") {
 		// A code span's text is written as it is; a line feed in it still ends a line. In a table
@@ -790,7 +795,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			// from the same byte (inlineWithEscapes), so each writes it so, and the run's
 			// read-back, which drops no U+FEFF (readsBackUnder), reads the character too. A U+FEFF
 			// anywhere else is written as it is: no reader drops it there.
-			r.writeSyntax("&#xFEFF;")
+			r.writeSyntax(leadingMarkReference)
 			segmentStart = byteOffset + width
 		} else if char == '<' {
 			r.openers = append(r.openers, angleOpener{at: r.b.Len() + byteOffset - segmentStart, node: node, offset: byteOffset})
