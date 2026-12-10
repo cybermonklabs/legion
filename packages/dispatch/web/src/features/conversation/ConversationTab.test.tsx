@@ -2,12 +2,13 @@ import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
+import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   type Lists,
@@ -64,6 +65,7 @@ import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
+import { conversationCommentsQuery } from "./conversation-comments";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
 import { threadReplySendKey } from "./usePhoneThread";
 
@@ -3545,6 +3547,91 @@ test("read ownership: the Conversation walks its older pages as the person's whi
       firstAnswer.resolve();
     });
     admit?.mockRestore();
+    stub.restore();
+    viewport.restore();
+  }
+});
+
+// TanStack tells the tab of a read on a timer of its own, and a browser can run that timer after
+// the read has answered (`holdNotifications` holds it so). A page whose read starts and answers
+// before the timer runs then draws the tab once, with the page landed and no read of the pages
+// out, as the draw before its read had it, and the walk still reads on to the last page. The
+// first page is in the cache before the mount and never goes stale, so the mount reads nothing:
+// the walk's read of the second page starts in the mount's own effects while the notifications
+// wait, and answers before they are told.
+test("the Conversation reads on to its last page when a page's read starts and answers within one of TanStack's notifications", async () => {
+  const viewport = installIntersectionObserver();
+  /** A thread of one comment, its last activity at minute `minute`. */
+  const written = (id: string, minute: number) =>
+    comment(id, { created_at: `2026-09-20T00:0${minute}:00Z` });
+  // Six threads, two to each of the route's three pages, the newest activity first.
+  const firstPage = [written("newest", 6), written("newer", 5)];
+  const secondPage = [written("older", 4), written("old", 3)];
+  const thirdPage = [written("earlier", 2), written("oldest", 1)];
+  const threads = [...firstPage, ...secondPage, ...thirdPage];
+  /** The threads whose cards the list draws, by id. */
+  const drawn = () =>
+    threads.filter((row) => screen.queryAllByText(row.body).length > 0).map((row) => row.id);
+  // Each read of the pages that reached the network, by the page it names (`before`), each
+  // answered at once: the first page is in the cache before the mount, so each is the walk's.
+  const walk: (string | null)[] = [];
+  answerRequests(
+    http.get("/api/v1/issues/:key/comments", ({ request }) => {
+      const before = new URL(request.url).searchParams.get("before");
+      walk.push(before);
+      return Response.json(
+        before === "older-1"
+          ? { ...commentThreadPage(secondPage), before: "older-2", remaining: 2 }
+          : commentThreadPage(thirdPage)
+      );
+    })
+  );
+  const stub = stubLists();
+  // The pages are read from the network, where the row answers them, not from the stub's page.
+  (api.listCommentThreads as Mock<typeof api.listCommentThreads>).mockRestore();
+  const queryClient = newQueryClient();
+  const pagesKey = conversationCommentsQuery("CORE-1").queryKey;
+  queryClient.setQueryData(pagesKey, {
+    pageParams: [null],
+    pages: [{ ...commentThreadPage(firstPage), before: "older-1", remaining: 4 }],
+  });
+  // From the mount on, the notifications wait until the row tells them.
+  const notifications = holdNotifications();
+
+  try {
+    render(tab({ "CORE-1": issueState() }, true, queryClient));
+    // The second page's read started in the mount's effects and has answered, and the tab was
+    // told of neither.
+    await waitFor(() => {
+      const state = queryClient.getQueryState(pagesKey);
+      expect({
+        held: notifications.held() > 0,
+        pages: state?.data?.pages.length,
+        read: state?.fetchStatus,
+      }).toEqual({ held: true, pages: 2, read: "idle" });
+    });
+
+    // Told now, the tab draws the second page landed and no read out, as the mount drew the
+    // first, and the walk reads the third page: every card draws, and the line under the list
+    // goes.
+    notifications.tell();
+    await waitFor(() =>
+      expect({
+        drawn: drawn(),
+        line: screen.queryByText("Loading older comments…") !== null,
+        walk,
+      }).toEqual({
+        drawn: ["newest", "newer", "older", "old", "earlier", "oldest"],
+        line: false,
+        walk: ["older-1", "older-2"],
+      })
+    );
+  } finally {
+    notifications.tell();
+    await act(async () => {
+      cleanup();
+      queryClient.clear();
+    });
     stub.restore();
     viewport.restore();
   }

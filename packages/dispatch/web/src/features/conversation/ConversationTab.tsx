@@ -166,12 +166,17 @@ export function ConversationTab({
   // The route answers no comment on an ask: the asks read carries those, in each ask's thread.
   const comments = useInfiniteQuery(conversationCommentsQuery(issueKey));
   const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = comments;
+  const nextCursor = comments.data?.pages.at(-1)?.before;
   // The next page while one follows, the last read of one did not fail, and no read of the pages
   // is out: a refetch of the pages (an event's, a write's) is let finish rather than cancelled
-  // by the next page's read, which would start over from the page it stands on.
+  // by the next page's read, which would start over from the page it stands on. One follows while
+  // the last page names a cursor (`before`, the next page's parameter), and each new cursor runs
+  // the effect again: TanStack tells the tab of a read on a timer of its own (`notifyManager`), so
+  // a page whose read starts and answers before that timer runs draws the tab with `isFetching`
+  // false, as the draw before its read had it, and only the cursor tells that the page landed.
   useEffect(() => {
-    if (hasNextPage && !isFetching && !isFetchNextPageError) void fetchNextPage();
-  }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError]);
+    if (nextCursor != null && !isFetching && !isFetchNextPageError) void fetchNextPage();
+  }, [fetchNextPage, isFetching, isFetchNextPageError, nextCursor]);
   const frontier = activityFrontier(comments.data, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
   const messages = useQuery({
