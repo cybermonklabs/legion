@@ -1096,6 +1096,60 @@ func TestAReceiptForAForgottenTokenCountsOnceAndAcksNothing(t *testing.T) {
 	awaitAckState(t, rig.consumers, sessionID, 1, unanswered.seq-1)
 }
 
+// The record keeps the reply tokens of a message's newest four copies a restart's forget dropped,
+// and none older (relayForgottenTokensKept): after five forgets of one message, a done on its
+// oldest copy's token, which would be its receipt and its completion, counts nothing, and a
+// received on its newest forgotten copy's token counts the receipt once. The done after it counts
+// the completion and answers the server nothing.
+func TestAReplyOnACopyOlderThanTheNewestFourForgottenCountsNothing(t *testing.T) {
+	t.Parallel()
+	rig := startOutcomeRig(t)
+	const sessionID = "ses_outcome_forgotten_bound"
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	// Each pause forgets the copy it paused on, and the restart at the ack floor after its backoff,
+	// which doubles while the session answers nothing, sends the message again.
+	unanswered, deadline := rig.pauseOn(t, standIn, sessionID)
+	copies := []relayedFrame{unanswered}
+	backoff := relayPauseFirst
+	for len(copies) < 5 {
+		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+		rig.fake.Set(deadline)
+		again := standIn.receive(t, 1)
+		requireFrames(t, again, unanswered.item)
+		copies = append(copies, again[0])
+		expireReceiptWait(t, rig.fake)
+		backoff = min(2*backoff, relayPauseMax)
+		deadline = rig.fake.Now().Add(backoff)
+		rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
+	}
+	kept := make([]bool, len(copies))
+	rig.relays.framesMu.Lock()
+	for i, copied := range copies {
+		_, kept[i] = rig.relays.forgotten[copied.msg.Reply[strings.LastIndexByte(copied.msg.Reply, '.')+1:]]
+	}
+	rig.relays.framesMu.Unlock()
+	if want := []bool{false, true, true, true, true}; !slices.Equal(kept, want) {
+		t.Fatalf("after five forgets the tokens of the message's copies, oldest first, are kept %v, want %v", kept, want)
+	}
+
+	// A done that counted would count the receipt and the completion in one step under framesMu,
+	// so no receipt would read open after it. The replies leave one connection, which the relay
+	// reads in order, so the open receipt is the newest copy's received, read after the oldest
+	// copy's done. The restarts recreated the consumer, which raised the boundary above the
+	// message: its receipt counts as a receipt after a hand-over.
+	oldest, newest := copies[0], copies[len(copies)-1]
+	standIn.reply(oldest, bus.RelayReplyDone)
+	standIn.reply(newest, bus.RelayReplyReceived)
+	awaitCounts(t, rig.met, outcomeCounts{handoverReceiptsMetric: 1, openReceiptsMetric: 1})
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 0, outcomeSeries(outcomeReceived): 0, awaitingReceiptMetric: 0})
+	standIn.reply(newest, bus.RelayReplyDone)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1, openReceiptsMetric: 0})
+	requireCounts(t, rig.met, outcomeCounts{handoverReceiptsMetric: 1, outcomeSeries(outcomeReceived): 0})
+	awaitAckState(t, rig.consumers, sessionID, 1, unanswered.seq-1)
+}
+
 // The edge answers nak again at each delay for a frame it withholds for want of a fresh
 // repository answer (relaySocket.withhold): the relay counts the message refused once, under its
 // first reason, and none of the marked naks as the session's nak.
@@ -1127,6 +1181,35 @@ func TestARepeatedRefusalOfOneMessageCountsOnce(t *testing.T) {
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeNak): 0, outcomeSeries(outcomeReceived): 0, outcomeSeries(outcomeDone): 0, handoverReceiptsMetric: 0,
 	})
+}
+
+// The socket bridge's withheld answer names its reason in Envoy-Relay-Answer-Reason, the reason
+// the relay counts its refusal under (relayAnswerOf). A reason the refusals' fixed list does not
+// hold, as a replica of another release can write, counts refused once under other, and the
+// refusals serve the series they served before it.
+func TestAWithheldAnswerForAReasonOutsideTheListCountsAsOther(t *testing.T) {
+	t.Parallel()
+	rig, _, frame := sentFrame(t)
+	served := func() []string {
+		var series []string
+		for line := range strings.Lines(string(rig.met.Text(deliveryRefusalsMetric))) {
+			if key, _, ok := strings.Cut(strings.TrimSpace(line), " "); ok && !strings.HasPrefix(key, "#") {
+				series = append(series, key)
+			}
+		}
+		return series
+	}
+	before := served()
+	const unlisted = "reason_of_another_release"
+	socket := socketOver(t, rig.relayRig, "ses_outcome_source", []string{"PRIV"})
+	socket.withhold(frame.msg, frame.msg.Header.Get(relayHeaderSubject), frameDrops(unlisted))
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(metrics.Other): 1})
+	requireCounts(t, rig.met, outcomeCounts{
+		outcomeSeries(outcomeReceived): 0, outcomeSeries(outcomeDone): 0, outcomeSeries(outcomeNak): 0, handoverReceiptsMetric: 0,
+	})
+	if after := served(); !slices.Equal(after, before) {
+		t.Fatalf("after a refusal under %q the relay serves %v, want the series it served before, %v", unlisted, after, before)
+	}
 }
 
 // socketOver is the edge's relay socket of sessionID on rig's connection, judging its frames by
