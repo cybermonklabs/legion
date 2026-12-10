@@ -339,10 +339,13 @@ func correctFreshCurrent(ctx context.Context, client *bus.Client, durable string
 // with one, correctFreshCurrent over info, the current as durableInfo read it, whose metadata names
 // the durable (ownedDurable), read back only when it was updated. info's nats package type is
 // judged as it is (jetstreamInfo), with no second read: of the settings it lacks against the
-// jetstream package's, the pause is kept from the current as it stands (bus.CorrectedConfig), and
-// nats-server refuses a priority policy, priority groups and a pinned TTL on a push consumer
-// (v2.15.1 consumer.go :999-1022), which every durable the listener receives is (Adopt refuses any
-// other), so they are absent from every current.
+// jetstream package's, the pause reads as none on both sides of the comparison, so it is no drift,
+// and an update that carries none changes no pause: nats-server sets an existing consumer's pause
+// back to its own on every update (v2.15.1 jetstream_api.go :5261-5264, jetstream_cluster.go
+// :12678-12680; bus's settingFixed), so no correction unpauses a current. And nats-server refuses
+// a priority policy, priority groups and a pinned TTL on a push consumer (v2.15.1 consumer.go
+// :999-1022), which every durable the listener receives is (Adopt refuses any other), so they are
+// absent from every current.
 func correctFreshDurable(ctx context.Context, client *bus.Client, durable string, info *nats.ConsumerInfo) (*nats.ConsumerInfo, error) {
 	name := ""
 	if info == nil {

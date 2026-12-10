@@ -10,6 +10,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -393,5 +394,58 @@ func TestTheListenersStoredDurableNeedsNoCorrection(t *testing.T) {
 				t.Fatalf("the correction writes max deliver %d, want the listener's 20", next.MaxDeliver)
 			}
 		})
+	}
+}
+
+// The lease holder's correction of a fresh-mode current judges the current as the nats package
+// types it (correctFreshDurable, jetstreamInfo), which carries no pause_until, so the update it
+// sends carries none. nats-server sets an existing consumer's pause back to its own on every
+// update (v2.15.1 jetstream_api.go :5261-5264, jetstream_cluster.go :12678-12680), so the
+// correction leaves a pause an operator set on the current where it stands. The control is the
+// drift the correction repairs, a max deliver of 5, which shows that the correction sent an update.
+func TestTheHoldersFreshCorrectionKeepsAPauseOnTheCurrent(t *testing.T) {
+	t.Parallel()
+	r := newDurableRig(t, consumernames.ModeFresh)
+	ctx := context.Background()
+	r.bind(t)
+	current := r.current(t)
+	js, err := jetstream.New(r.conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pauseUntil := time.Now().Add(time.Hour).UTC()
+	if _, err := js.PauseConsumer(ctx, bus.Stream, current, pauseUntil); err != nil {
+		t.Fatalf("pause %s: %v", current, err)
+	}
+	legacy, err := r.conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	drifted, err := legacy.ConsumerInfo(bus.Stream, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := drifted.Config
+	config.MaxDeliver = 5
+	if _, err := legacy.UpdateConsumer(bus.Stream, &config); err != nil {
+		t.Fatalf("drift %s's max deliver: %v", current, err)
+	}
+	info, err := listenerDurable(ctx, r.client, r.durable)
+	if err != nil || info == nil || info.Name != current || info.Config.MaxDeliver != 5 {
+		t.Fatalf("the holder's read of %s = %+v, %v; want the drifted current", current, info, err)
+	}
+	if _, err := correctListenerDurable(ctx, r.client, r.durable, info); err != nil {
+		t.Fatalf("the holder's correction of %s: %v", current, err)
+	}
+	read, err := r.client.ConsumerInfo(ctx, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := read.Config
+	if after.MaxDeliver != consumerMaxDeliver {
+		t.Fatalf("control: %s's max deliver after the correction = %d, want %d: the correction sent no update", current, after.MaxDeliver, consumerMaxDeliver)
+	}
+	if after.PauseUntil == nil || !after.PauseUntil.Equal(pauseUntil) {
+		t.Fatalf("%s's pause after the correction = %v, want %v: the correction unpaused it", current, after.PauseUntil, pauseUntil)
 	}
 }
