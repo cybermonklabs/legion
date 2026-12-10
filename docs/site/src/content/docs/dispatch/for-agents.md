@@ -540,14 +540,15 @@ the API with its token as `Authorization: Bearer <token>`. A session under
 
 On `/api/v2` every list answers `{items, total, limit, offset}`. A query key the
 route does not declare is refused
-`400 QUERY_KEY_UNKNOWN`, naming the key and every key the route declares, so a misspelt filter is
-never read as no filter,
-and every write takes an `Idempotency-Key`.
+`400 QUERY_KEY_UNKNOWN` when named once, naming the key and every key the route declares, so a
+misspelt filter is never read as no filter, and `400 INVALID_QUERY` when named more than once.
+Every write takes an `Idempotency-Key`.
 `GET /api/v2/delivery/measures`, `GET /api/v2/delivery/pipeline`,
 `GET /api/v2/delivery/timeline`, `GET` and `PUT /api/v2/settings/delivery`,
 `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
-no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and
+no refusal codes for them, a query key they do not declare is not refused when named once but is
+refused `400 INVALID_QUERY` when named more than once, and their `PUT` and
 `DELETE` take no `Idempotency-Key`. The test hooks under `/api/v2/_test/`, which a server serves
 only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
 

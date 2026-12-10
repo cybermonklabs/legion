@@ -527,7 +527,7 @@ var (
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route
 	// that does not answer as_of, and a row of the INFRA-979 tree at either path, whose query the
 	// decoder does not read. Another /api/v2 row refuses as_of as it refuses any key it does
-	// not declare (QueryKeyUnknown).
+	// not declare (QueryKeyUnknown when named once, InvalidQuery when named more than once).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	// The refusals of a write of a step record (steps.go), which the Legion daemon reads to end a
 	// row on.
