@@ -1372,3 +1372,29 @@ func TestOffsetsBackCountTheByteOrderMark(t *testing.T) {
 		}
 	}
 }
+
+// A snippet cut from a later paragraph is a piece of its source. A U+FEFF that opens that
+// paragraph is content, not a byte order mark: the snippet must keep it and must not turn the
+// paragraph's literal heading or emphasis markers into syntax when read alone.
+func TestASearchSnippetKeepsALaterParagraphsLeadingUFEFF(t *testing.T) {
+	t.Parallel()
+	for _, piece := range []string{
+		"\ufeffQuokka words",
+		"\ufeff# Quokka words",
+		"\ufeff_under_ Quokka words",
+	} {
+		t.Run(piece, func(t *testing.T) {
+			source := strings.Repeat("Introduction words before the match. ", 20) + "\n\n" + piece +
+				"\n\n" + strings.Repeat("Tail words after the match. ", 20)
+			headline := strings.Replace(piece, "Quokka", snippetStart+"Quokka"+snippetStop, 1)
+			snippet := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayBody)
+			plain := strings.NewReplacer(snippetStart, "", snippetStop, "").Replace(snippet)
+			shown := ReadForDisplay(plain, DisplayBody)
+			want := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: piece}}}
+			if len(shown.Children) != 1 || !shown.Children[0].Equal(want) {
+				got, _ := shown.JSON()
+				t.Fatalf("the snippet %q draws %s, want one paragraph of literal text %q", snippet, got, piece)
+			}
+		})
+	}
+}
