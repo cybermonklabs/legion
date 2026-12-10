@@ -383,6 +383,7 @@ docs/rollbacks/20261203131223_step_suspension_and_delivery_agent.md	no
 docs/rollbacks/20261203182604_pod_resume_claim.md	no
 docs/rollbacks/20261203182606_release_suspends_claims.md	no
 docs/rollbacks/20261204192929_pull_requests_by_repository_and_number.md	no
+docs/rollbacks/20261205105245_claims_reads.md	no
 docs/rollbacks/20261205154717_claim_starting_since.md	no
 docs/rollbacks/20261205212853_claim_launch_failure_times.md	no
 docs/rollbacks/20261205224500_pod_releases_issue_suspending.md	no
@@ -2083,6 +2084,7 @@ packages/envoy/cmd/cipher/testdata/broker-answers/README.md	no
 packages/envoy/cmd/cipherd/README.md	no
 packages/envoy/cmd/dispatch/AGENTS.md	no
 packages/envoy/cmd/dispatch/README.md	no
+packages/envoy/consumernames/README.md	no
 packages/envoy/deploy/README.md	no
 packages/envoy/infra/AGENTS.md	no
 packages/envoy/infra/README.md	no
