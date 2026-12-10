@@ -12,6 +12,7 @@ import { requestCodeHighlighting } from "../refs/code-highlighting";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { RequirementSlots } from "./ask-block";
+import { editorAttributes } from "./editor-attributes";
 import type { WatchPicture } from "./picture-view";
 import type { AskBlockHost } from "./typed-block-drawing";
 
@@ -60,12 +61,6 @@ export type EditorOptions = CreateProofEditorOptions & {
   watchPicture: WatchPicture;
 };
 export type CreateEditor = (root: HTMLElement, options: EditorOptions) => Promise<EditorHandle>;
-
-export const editorAttributes = {
-  "aria-label": "Document editor",
-  "aria-multiline": "true",
-  role: "textbox",
-} as const;
 
 // The editor library sits behind `import()` so the issue route ships none of it until a
 // document mounts; `importWhenOnline` holds the retry policy for a chunk that fails offline.

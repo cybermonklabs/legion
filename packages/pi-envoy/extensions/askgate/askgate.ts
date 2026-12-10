@@ -50,6 +50,7 @@ import {
   createDecisionRecorder,
   type DecisionRecorder,
   type RecordRequest,
+  type RecordStillRunning,
 } from "./decision-record";
 import type { Usage } from "./rules-check";
 import { fileBackedSchemes, locateBackingPath } from "./url-inputs";
@@ -132,12 +133,14 @@ export interface AskGateRegistration {
    * Publishes one Dispatch decision record for a gated write the CLI logged as unmarked
    * (`decision-record.ts`). The main entry calls this only when `asksCarried` is positive.
    * This covers writes outside the literal grammar and literal writes whose marker the CLI
-   * could not consume, including changed files and expired markers. The record's write runs
-   * until Dispatch answers or shutdown cuts it. The caller awaits it outside its own handler.
-   * Returns the `recordError` text for the `advisor-gate-record` follow-up when the write failed
-   * or was given up, and undefined when it recorded or when the entry is nothing to record.
+   * could not consume, including changed files and expired markers. The record's write ends at
+   * its named minute or the session's shutdown, and the caller awaits it outside its own handler.
+   * Answers the recorder's failure text or `RecordStillRunning` for the caller's log and
+   * `advisor-gate-record` follow-up, and undefined when recorded or when there was nothing to record.
    */
-  readonly recordUnmarked: (request: RecordRequest) => Promise<string | undefined>;
+  readonly recordUnmarked: (
+    request: RecordRequest
+  ) => Promise<string | RecordStillRunning | undefined>;
 }
 
 /**
@@ -154,8 +157,14 @@ export function registerAskGate(pi: PiApi, host: AskGateHost): AskGateRegistrati
   const record = createDecisionRecorder({
     env: process.env,
     now: Date.now,
-    dispatchClient: (directory, signal) =>
-      sessionDispatchClient(host.configFile, directory, { signal }, host.session, host.userAgent),
+    dispatchClient: (directory, signal, deadlineMs) =>
+      sessionDispatchClient(
+        host.configFile,
+        directory,
+        { signal, deadlineMs },
+        host.session,
+        host.userAgent
+      ),
   });
   const loading = loadAskGate(pi, host, record);
   // A rejection is handled here and by the caller's notice; never an unhandled one.
