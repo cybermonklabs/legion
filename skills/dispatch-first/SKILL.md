@@ -16,7 +16,7 @@ dispatch search --query 'reviewer threads OR review comments'
 ```
 
 - No hits: remove a word before adding one. Try two or three wordings before deciding nothing exists.
-- Search fails on Dispatch's side or gets no answer (`SEARCH_BUSY`, `SEARCH_TIMEOUT`, `INTERNAL`, another 5xx, a timeout): do not run this search again or reword it now. Go on without it: `dispatch issue` and `dispatch ask` check for related items on their own. A refusal of your input (exit 2, or a 4xx) is yours to fix and run again.
+- Search fails on Dispatch's side or gets no answer (`SEARCH_BUSY`, `SEARCH_TIMEOUT`, `INTERNAL`, another 5xx, a timeout): do not run this search again or reword it now. Go on without it: `dispatch issue` and `dispatch ask` check for related items on their own. If that check says its search did not answer or failed, do not run the search it offers now either. A refusal of your input (exit 2, or a code that names your input, such as `INVALID_QUERY`) is yours to fix and run again.
 - Open each hit that can be yours with `dispatch read --issue KEY`, then its parent (`child_of` under `Links:`, or a document's `Issue:`), with its status and recent events.
 
 ## What to do with what you find

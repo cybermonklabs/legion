@@ -2049,17 +2049,35 @@ describe("executeDispatchTool", () => {
     ],
     ["SEARCH_BUSY", "Search is busy. Try again in 1 second."],
   ] as const;
+  // A search with a kind filter goes to /api/v1/search/results, which the same rewording covers.
   test.each([
     ...notRun.map(
-      ([code, refusal]) => ["dispatch_search", code, { query: "astrolabe" }, refusal] as const
+      ([code, refusal]) =>
+        ["dispatch_search", code, { query: "astrolabe" }, "/api/v1/search?", refusal] as const
     ),
     ...notRun.map(
       ([code, refusal]) =>
-        ["dispatch_api", code, { path: "/api/v1/search?q=astrolabe" }, refusal] as const
+        [
+          "dispatch_search",
+          code,
+          { query: "astrolabe", kind: ["issue"] },
+          "/api/v1/search/results?",
+          refusal,
+        ] as const
+    ),
+    ...notRun.map(
+      ([code, refusal]) =>
+        [
+          "dispatch_api",
+          code,
+          { path: "/api/v1/search?q=astrolabe" },
+          "/api/v1/search?",
+          refusal,
+        ] as const
     ),
   ])(
     "%s answered 503 %s asks once and does not advise trying again",
-    async (tool, code, args, refusal) => {
+    async (tool, code, args, route, refusal) => {
       const requests: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
@@ -2091,7 +2109,8 @@ describe("executeDispatchTool", () => {
       expect(messageFor(failure)).not.toMatch(/try again/i);
       expect(messageFor(failure)).toMatch(/do not run this search again/i);
       expect(messageFor(failure)).toMatch(/continue without its results/i);
-      expect(requests).toEqual(["/api/v1/search?q=astrolabe"]);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toStartWith(route);
     }
   );
 
