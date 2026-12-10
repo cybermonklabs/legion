@@ -8,7 +8,7 @@
 // route that takes one (internal/dispatch/itemblocks) and returns its refusal unchanged, so a
 // caller refuses exactly what Dispatch refuses rather than approximating it with a reader of its
 // own. NulInJSON is the walk Dispatch's input layer reads every JSON request body with for a
-// U+0000 (internal/dispatch/text), so a caller that stores a body's strings in PostgreSQL finds
+// U+0000, so a caller that stores a body's strings in PostgreSQL finds
 // the string Dispatch would refuse, by the same reading. That splitter and that walk are internal
 // packages, unreachable from another module; this package is the one public door onto them, which
 // is why it exists at all.
