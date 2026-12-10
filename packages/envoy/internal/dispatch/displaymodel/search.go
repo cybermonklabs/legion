@@ -46,11 +46,11 @@ type SearchResult struct {
 	Issue    *model.SearchIssue    `json:"issue,omitempty"`
 	Artifact *model.SearchArtifact `json:"artifact,omitempty"`
 	ID       string                `json:"id"`
-	// BlockID is the block of the hit whose own text matched, read from the window of blocks the
-	// meaning leg found: for a document the block of the document, for a comment or
-	// a message a block of its body, for an ask the part of its question, options or answer. It
-	// is nil on an issue hit, which has no blocks, and on a hit only the keyword list found,
-	// which matched the item's whole text rather than one of its windows.
+	// BlockID is the block of the hit whose own text matched, among the blocks the window the
+	// meaning leg found covers: for a document a block of the document, for a comment or a message
+	// a block of its body, for an ask the part of its question, options or answer. It is nil on an
+	// issue hit, which has no blocks, and on a hit only the keyword list found, which matched the
+	// item's whole text rather than one of its windows.
 	BlockID *string `json:"block_id,omitempty"`
 	Snippet string  `json:"snippet"`
 	// SnippetTree is the ProseMirror tree the snippet is shown as, with the match marked
