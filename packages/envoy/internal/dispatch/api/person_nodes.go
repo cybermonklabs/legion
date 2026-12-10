@@ -316,11 +316,11 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 
 // shapePersonNodeTitles fills each row's TitleTree where the caller asked for the trees, and
 // leaves every row as it stood where it did not. A title is a cut of a stored text - the first
-// line of a comment's, a message's or an ask's text (personNodeTitleRunes) - which no writer
-// stores a tree of, so each is read where it stands (shapeBuilt), neither asked of the table nor
-// stored in it, and in the mode of the node it was cut from, the row's own kind
-// (texttrees.ModeOfKind): a comment's first line draws as that comment draws it, an agent's
-// `<!-- legion: … -->` footer in it as nothing.
+// line of the node's text (personNodeTitleRunes) - which no writer stores a tree of, so each is
+// read where it stands (shapeBuilt), neither asked of the table nor stored in it, and in the mode
+// of the node it was cut from, the row's own kind (texttrees.ModeOfKind): a comment's first line
+// draws as that comment draws it, an agent's `<!-- legion: … -->` footer in it as nothing, and
+// every other kind the page opens (personNodesQuery) in the latest mode.
 func shapePersonNodeTitles(rows []personNode, trees bool) {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {

@@ -595,13 +595,12 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// Each node is read through the one shaping of a graph node (shapeNodeRead). Each excerpt is a
-	// cut of the node's text, which no writer stores a tree of, so it is read where it stands
-	// (shapeBuilt), in the mode of the node it was cut from (graphTextMode), as an edge's excerpt is
-	// (graphEdgeReads): an excerpt cut from a document's block with the footnotes it calls that its
-	// document defines outside the block, its source under its node's target (registerBlockTree),
-	// and every other excerpt from its text alone. The list is made whole before any of its fields
-	// is registered, so no registered field moves as the list grows.
+	// Each excerpt is a cut of the node's text, which no writer stores a tree of, so it is read
+	// where it stands (shapeBuilt), in the mode of the node it was cut from (graphTextMode), as an
+	// edge's excerpt is (graphEdgeReads): an excerpt cut from a document's block with the footnotes
+	// it calls that its document defines outside the block, its source under its node's target
+	// (registerBlockTree), and every other excerpt from its text alone. The list is made whole
+	// before any of its fields is registered, so no registered field moves as the list grows.
 	wantsTrees := wantsDisplayTrees(r)
 	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
 	var listed []refs.Target

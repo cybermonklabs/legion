@@ -1802,12 +1802,11 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	w.seedRelatedQuestions(t, write)
 	w.publishPersonWords(t)
 
-	// The node-model kinds, each holding markdown in every text it carries, as the tree tests of
-	// their own routes write them (writeNodeModelNodes): a lens on the spec with its verdict and a
-	// finding, a pre-mortem on it that the lens triggered, so the two stand in one chain, with a
-	// risk under it, and the issue's two constraints, a standard with its reference and a
-	// measurement with its value and where it was taken. The lens read, the constraints read and
-	// the reference targets reads answer them.
+	// The node-model kinds, each holding markdown in every text it carries: a lens on the spec with
+	// its verdict and a finding, a pre-mortem on it that the lens triggered, so the two stand in one
+	// chain, with a risk under it, and the issue's two constraints, a standard with its reference
+	// and a measurement with its value and where it was taken. The lens read, the constraints read
+	// and the reference targets reads answer them.
 	spec := "dispatch://" + issue + "/spec"
 	lens := decodeBody[lensInvoked](t, write("a lens on the spec, with its verdict and a finding", http.MethodPost,
 		"/api/v1/issues/"+issue+"/lenses", map[string]any{
