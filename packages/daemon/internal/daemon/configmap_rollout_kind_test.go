@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http/httptest"
 	"os"
 	"path"
@@ -31,53 +32,67 @@ import (
 // configmap_rollout_live_test.go, built with -tags e2e) writes every file a stage of its deployment
 // is made of with the functions here: the daemon's legion.yaml, the ConfigMaps its pods mount, the
 // run's own startup configuration bundle (configdigest.ReadBundle's manifest and payloads) and the
-// environment the daemon's container starts with. They are untagged so `go test` holds those files
-// to the loader, to configdigest and to the proof's coverage rules on every run: a change that
-// refuses a stage's file, moves its digest off its data or drops a consumed input fails this
+// environment the daemon's container starts with. It builds the invalid bundles its bundle-refusals
+// check holds configdigest.ReadBundle to here too, from that genuine bundle. They are untagged so
+// `go test` holds those files to the loader, to configdigest and to the proof's coverage and change
+// rules on every run: a change that refuses a stage's file, moves its digest off its data, drops a
+// consumed input, changes a stage beyond its data or lets an invalid bundle through fails this
 // package's tests, not the live proof the next time a kind cluster runs it.
 
-// configMapRolloutProject is the proof's project, and configMapRolloutIssue its one issue: a root
-// handed to Legion, implementing, on burstableLiveRepository, a public repository every pod clones
-// with no credential.
+// configMapRolloutProject is the proof's project, and configMapRolloutMutantProject the fresh
+// project its mutant case runs on in the same cluster, with a store, a Dispatch stand-in,
+// ConfigMaps and pods of its own. Each has one issue, its key and "-1" (configMapRolloutRun.issue):
+// a root handed to Legion, implementing, on burstableLiveRepository, a public repository every pod
+// clones with no credential.
 const (
-	configMapRolloutProject   = "CMROLL"
-	configMapRolloutIssue     = configMapRolloutProject + "-1"
-	configMapRolloutNamespace = "legion"
+	configMapRolloutProject       = "CMROLL"
+	configMapRolloutMutantProject = "CMMUT"
+	configMapRolloutNamespace     = "legion"
 )
+
+// configMapRolloutProjects is every project a run can deploy, in the order the stand-ins serve
+// them.
+var configMapRolloutProjects = []string{configMapRolloutProject, configMapRolloutMutantProject}
 
 // The ports of the services every pod and the daemon reach, each on the run's one services address
 // (configMapRolloutRun.Host): the script puts every service of the run in one network namespace on
 // the kind network, so every daemon container it starts on a stage's file finds each at the
 // address the last one did, and no pod's recorded address moves under a restart. The worker stream
-// is the daemon's port plus one, the default.
+// is the daemon's port plus one, the default. Each project has a Dispatch stand-in of its own, since
+// a board answers one project's boot (configMapRolloutRun.dispatchPort).
 const (
-	configMapRolloutAPIPort      = "13370"
-	configMapRolloutListenerPort = "9020"
-	configMapRolloutNATSPort     = "4222"
-	configMapRolloutPostgresPort = "5432"
-	configMapRolloutDispatchPort = "8090"
-	configMapRolloutModelPort    = "8091"
-	configMapRolloutProxyPort    = "3128"
+	configMapRolloutAPIPort            = "13370"
+	configMapRolloutListenerPort       = "9020"
+	configMapRolloutNATSPort           = "4222"
+	configMapRolloutPostgresPort       = "5432"
+	configMapRolloutDispatchPort       = "8090"
+	configMapRolloutMutantDispatchPort = "8092"
+	configMapRolloutModelPort          = "8091"
+	configMapRolloutProxyPort          = "3128"
 )
 
 // configMapRolloutModelProvider is the operator route's one provider, the scripted model the run
-// serves, and configMapRolloutModelID its one model, which the route's overlay selects for every
-// model role: the model a request Oh My Pi makes of the stand-in names (live_agent_proof_test.go's
-// standinModel spells the same pair).
+// serves. The model it serves is the project's and the stage's own (configMapRolloutRun.model), so
+// a Messages request at the stand-in names the stage whose operator route the role that sent it
+// read: a pod that read another stage's route asks for another model.
+const configMapRolloutModelProvider = "cmroll"
+
+// The parts of the names of a project's ConfigMaps, after its key and a dash
+// (configMapRolloutRun.mapName), all in configMapRolloutNamespace. configMapRolloutNamespaceMap is
+// the name a deployment's namespace ConfigMap has, whose `namespace` key a projected volume
+// carries, the same for every project.
 const (
-	configMapRolloutModelProvider = "cmroll"
-	configMapRolloutModelID       = configMapRolloutModelProvider + "-model"
+	configMapRolloutRoutePart    = "operator-route"
+	configMapRolloutProjectPart  = "project"
+	configMapRolloutWholePart    = "whole"
+	configMapRolloutClusterPart  = "kubeconfigs"
+	configMapRolloutNamespaceMap = "legion-kube-namespace"
 )
 
-// The ConfigMaps a stage applies, all in configMapRolloutNamespace. configMapRolloutNamespaceMap is
-// the name a deployment's namespace ConfigMap has, whose `namespace` key a projected volume carries.
-const (
-	configMapRolloutRouteMap     = "cmroll-operator-route"
-	configMapRolloutProjectMap   = "cmroll-project"
-	configMapRolloutWholeMap     = "cmroll-whole"
-	configMapRolloutNamespaceMap = "legion-kube-namespace"
-	configMapRolloutClusterMap   = "cmroll-kubeconfigs"
-)
+// configMapRolloutModelsKey is the operator route's provider file's key: the file sub_path input
+// whose key is not its projected path (models.yml), which the hold stage changes alone, the exec
+// check reads in each final pod, and the bystanders mount.
+const configMapRolloutModelsKey = "operator-models"
 
 // Where each pod reads each consumed input. The operator route's models.yml is where the image's Oh
 // My Pi profile reads it, and the subagent rules file is that profile's RULES.md, which Oh My Pi
@@ -96,9 +111,53 @@ const (
 	configMapRolloutClusterDir      = "/etc/legion-cluster"
 )
 
-// configMapRolloutStages are the stages the proof writes: one pod configuration, and the ConfigMap
-// data each stage's ConfigMaps hold under it. before is the deployment the run boots on.
-var configMapRolloutStages = []string{"before"}
+// configMapRolloutStages are the stages the proof writes, in the order a run deploys them: one pod
+// configuration, and the ConfigMap data each stage's ConfigMaps hold under it. before is the
+// deployment the run boots on; after changes the data of every family of startup data a pod
+// consumes; hold changes the after stage's operator route models.yml, the file sub_path input,
+// alone (configMapRolloutChanges).
+var configMapRolloutStages = []string{"before", "after", "hold"}
+
+// configMapRolloutEdition is which stage's bytes each group of a stage's ConfigMap values carries,
+// and the model the stage's operator route serves and selects. models is the operator route's
+// provider file, route its settings overlay, project the project's overlays (project, roles,
+// memory, experiment arm), rules the subagent rules, whole the whole-map mount's text and binary
+// keys, and cluster the kubeconfig. model is the model's id after the project's key and a dash.
+type configMapRolloutEdition struct {
+	models, route, project, rules, whole, cluster, model string
+}
+
+// configMapRolloutEditions is each stage's edition. after carries its own bytes in every family a
+// pod consumes, and before's in the two routes that are no family (the whole map and the
+// kubeconfig); its operator route serves and selects a model of its own, so a request at the
+// stand-in tells a role that read after's route from one that read before's. hold is after with
+// the provider file's bytes its own: the same model, so the route after's overlay selects is still
+// served.
+var configMapRolloutEditions = map[string]configMapRolloutEdition{
+	"before": {models: "before", route: "before", project: "before", rules: "before", whole: "before", cluster: "before", model: "model"},
+	"after":  {models: "after", route: "after", project: "after", rules: "after", whole: "before", cluster: "before", model: "model-after"},
+	"hold":   {models: "hold", route: "after", project: "after", rules: "after", whole: "before", cluster: "before", model: "model-after"},
+}
+
+// configMapRolloutChanges is, for each stage a run deploys over another, that stage and every
+// ConfigMap value the stage changes there, each as <part>/<key> (the ConfigMap's name with the
+// project's key and its dash left off): after, every family of startup data the baseline wires,
+// the operator route's provider file and overlay, the project's overlay, both roles' overlays, the
+// memory group's and the experiment arm's overlays and the subagent rules; hold, the operator
+// route's provider file, the file sub_path input, alone. No stage changes the whole map, the
+// kubeconfig or the namespace ConfigMap.
+var configMapRolloutChanges = map[string]struct {
+	over string
+	keys []string
+}{
+	"after": {over: "before", keys: []string{
+		configMapRolloutRoutePart + "/" + configMapRolloutModelsKey, configMapRolloutRoutePart + "/overlay.yml",
+		configMapRolloutProjectPart + "/experiment.arm-a.yml", configMapRolloutProjectPart + "/memory-overlay.yml",
+		configMapRolloutProjectPart + "/project-overlay.yml", configMapRolloutProjectPart + "/role-overlay-controller.yml",
+		configMapRolloutProjectPart + "/role-overlay-implementer.yml", configMapRolloutProjectPart + "/rules.md",
+	}},
+	"hold": {over: "after", keys: []string{configMapRolloutRoutePart + "/" + configMapRolloutModelsKey}},
+}
 
 // The two lines of the receipt the setup hook prints for each start of each role
 // (configMapRolloutSetupScript): one for each consumed input, naming the pod, the role, the
@@ -127,20 +186,21 @@ const configMapRolloutSetupScript = `for f do ` +
 	`printf '%s %s %s %s %s\n' ` + configMapRolloutConfigMark + ` "${POD_UID:--}" "${LEGION_ROLE:--}" "${LEGION_GENERATION:--}" "${files:--}"; ` +
 	`exit 0`
 
-// configMapRolloutPod is the stage's runtime.kubernetes.pod volumes and mounts, the same in every
-// stage. Between them they read ConfigMap data by every route the canonical records cover: a file
-// sub_path mount whose key is not its projected path (the operator route's models.yml), a directory
-// mount with selected items (the project's overlays), a whole-map mount holding a binaryData key,
-// a projected volume of two ConfigMap sources, one the namespace ConfigMap's `namespace` key, and
-// the project rules volume, mounted by sub_path at the profile's RULES.md.
-const configMapRolloutPod = `      volumes:
+// configMapRolloutPod is the project's runtime.kubernetes.pod volumes and mounts, the same in
+// every stage. Between them they read ConfigMap data by every route the canonical records cover: a
+// file sub_path mount whose key is not its projected path (the operator route's models.yml), a
+// directory mount with selected items (the project's overlays), a whole-map mount holding a
+// binaryData key, a projected volume of two ConfigMap sources, one the namespace ConfigMap's
+// `namespace` key, and the project rules volume, mounted by sub_path at the profile's RULES.md.
+func configMapRolloutPod(run configMapRolloutRun) string {
+	return `      volumes:
         - name: cmroll-operator-route
           config_map:
-            name: ` + configMapRolloutRouteMap + `
-            items: [{key: operator-models, path: models.yml}, {key: overlay.yml, path: overlay.yml}]
+            name: ` + run.mapName(configMapRolloutRoutePart) + `
+            items: [{key: ` + configMapRolloutModelsKey + `, path: models.yml}, {key: overlay.yml, path: overlay.yml}]
         - name: cmroll-project
           config_map:
-            name: ` + configMapRolloutProjectMap + `
+            name: ` + run.mapName(configMapRolloutProjectPart) + `
             items:
               - {key: project-overlay.yml, path: project.yml}
               - {key: role-overlay-implementer.yml, path: roles/implementer.yml}
@@ -149,15 +209,15 @@ const configMapRolloutPod = `      volumes:
               - {key: experiment.arm-a.yml, path: experiments/arm-a.yml}
         - name: cmroll-rules
           config_map:
-            name: ` + configMapRolloutProjectMap + `
+            name: ` + run.mapName(configMapRolloutProjectPart) + `
             items: [{key: rules.md, path: rules.md}]
         - name: cmroll-whole
-          config_map: {name: ` + configMapRolloutWholeMap + `}
+          config_map: {name: ` + run.mapName(configMapRolloutWholePart) + `}
         - name: cmroll-cluster
           projected:
             sources:
               - config_map: {name: ` + configMapRolloutNamespaceMap + `, items: [{key: namespace, path: namespace}]}
-              - config_map: {name: ` + configMapRolloutClusterMap + `, items: [{key: central, path: kubeconfigs/central}]}
+              - config_map: {name: ` + run.mapName(configMapRolloutClusterPart) + `, items: [{key: central, path: kubeconfigs/central}]}
       volume_mounts:
         - {volume: cmroll-operator-route, mount_path: ` + configMapRolloutModelsPath + `, sub_path: models.yml}
         - {volume: cmroll-operator-route, mount_path: ` + configMapRolloutOperatorOverlay + `, sub_path: overlay.yml}
@@ -166,20 +226,57 @@ const configMapRolloutPod = `      volumes:
         - {volume: cmroll-whole, mount_path: ` + configMapRolloutWholeDir + `}
         - {volume: cmroll-cluster, mount_path: ` + configMapRolloutClusterDir + `}
 `
-
-// configMapRolloutRun is what one run's files are written from: its work directory, the services
-// address, the worker image, the cluster as the internal kubeconfig's context names it with its
-// node's name, the checkout's commit, which the bundle names as its producer, and the daemon
-// store's URL, which reaches the daemon through its environment and never its file.
-type configMapRolloutRun struct {
-	Work, Host, Image, Kubeconfig, KubeContext, KindNode, Commit, StoreDSN string
 }
 
-func (run configMapRolloutRun) stagesDir() string  { return filepath.Join(run.Work, "stages") }
-func (run configMapRolloutRun) secretsDir() string { return filepath.Join(run.Work, "secrets") }
+// configMapRolloutRun is what one project's files of a run are written from: the run's work
+// directory, the services address, the worker image, the cluster as the internal kubeconfig's
+// context names it with its node's name, the checkout's commit, which the bundle names as its
+// producer, the project, and the project's daemon store's URL, which reaches the daemon through
+// its environment and never its file.
+type configMapRolloutRun struct {
+	Work, Host, Image, Kubeconfig, KubeContext, KindNode, Commit, Project, StoreDSN string
+}
 
-// manifest is the run's own bundle's manifest: the stages directory holds the manifest and each
-// stage's payload, so its paths are the stages' own relative ones.
+// key is the project's key in lower case, which names its ConfigMaps, its directories and its
+// models.
+func (run configMapRolloutRun) key() string { return strings.ToLower(run.Project) }
+
+// issue is the project's one issue.
+func (run configMapRolloutRun) issue() string { return run.Project + "-1" }
+
+// mapName is the name of the project's ConfigMap of part.
+func (run configMapRolloutRun) mapName(part string) string { return run.key() + "-" + part }
+
+// model is the id of the model stage's operator route serves and selects.
+func (run configMapRolloutRun) model(stage string) string {
+	return run.key() + "-" + configMapRolloutEditions[stage].model
+}
+
+// dispatchPort is the port of the project's Dispatch stand-in.
+func (run configMapRolloutRun) dispatchPort() string {
+	if run.Project == configMapRolloutMutantProject {
+		return configMapRolloutMutantDispatchPort
+	}
+	return configMapRolloutDispatchPort
+}
+
+// stagesDir is where the project's stages and its bundle are written, stateDir its daemon's
+// state_dir, and secretsDir the run's token files and daemon environments, which the evidence
+// never copies.
+func (run configMapRolloutRun) stagesDir() string {
+	return filepath.Join(run.Work, "stages", run.key())
+}
+
+func (run configMapRolloutRun) stateDir() string {
+	return filepath.Join(run.Work, "state", run.key())
+}
+
+func (run configMapRolloutRun) secretsDir() string {
+	return filepath.Join(run.Work, "secrets")
+}
+
+// manifest is the project's own bundle's manifest: the stages directory holds the manifest and
+// each stage's payload, so its paths are the stages' own relative ones.
 func (run configMapRolloutRun) manifest() string {
 	return filepath.Join(run.stagesDir(), "manifest.json")
 }
@@ -188,10 +285,10 @@ func (run configMapRolloutRun) legionYAML(stage string) string {
 	return filepath.Join(run.stagesDir(), stage, "legion.yaml")
 }
 
-// daemonEnv is the environment file every daemon container of the run starts with, in the secrets
-// directory, which the evidence never copies: it holds the store's URL.
+// daemonEnv is the environment file every daemon container of the project starts with, in the
+// secrets directory, which the evidence never copies: it holds the store's URL.
 func (run configMapRolloutRun) daemonEnv() string {
-	return filepath.Join(run.secretsDir(), "daemon.env")
+	return filepath.Join(run.secretsDir(), "daemon-"+run.key()+".env")
 }
 
 // gitHubCA is the certificate the stand-in GitHub serves under, which the stand-ins act writes and
@@ -207,10 +304,10 @@ var configMapRolloutTokens = []string{"envoy-token", "operator-token", "dispatch
 
 func (run configMapRolloutRun) url(port string) string { return "http://" + run.Host + ":" + port }
 
-// configMapRolloutDaemonEnv is the environment of every daemon container of the run, as KEY=VALUE
-// lines a `docker run --env-file` reads: the store's URL (LEGION_POSTGRES_DSN, which the file then
-// leaves out), and GitHub's REST root reached through the stand-in's CONNECT proxy under the
-// stand-in's certificate alone, as delivery_rank_base_live_test.go's startBase reaches its
+// configMapRolloutDaemonEnv is the environment of every daemon container of the project, as
+// KEY=VALUE lines a `docker run --env-file` reads: the store's URL (LEGION_POSTGRES_DSN, which the
+// file then leaves out), and GitHub's REST root reached through the stand-in's CONNECT proxy under
+// the stand-in's certificate alone, as delivery_rank_base_live_test.go's startBase reaches its
 // archived daemon's GitHub. NO_PROXY keeps the cluster's API server, which the internal kubeconfig
 // names by the node's name, and every service of the run off the proxy.
 func configMapRolloutDaemonEnv(run configMapRolloutRun) []string {
@@ -244,18 +341,20 @@ func configMapRolloutEnvLookup(path string) (func(string) string, error) {
 	return func(name string) string { return values[name] }, nil
 }
 
-// configMapRolloutConfigMaps is the stage's ConfigMaps, every one of them nonsecret: the operator
-// route (models.yml on the run's scripted model, and the overlay that selects its model for every
-// model role), the project's overlays, role overlays, memory and experiment overlays and its
-// subagent rules, a whole map of a text and a binary key, the namespace ConfigMap, and a kubeconfig
-// ConfigMap. Each value opens with the stage's mark, so another stage's bytes, and so its digest,
-// differ from this one's while every name, key and mount stays.
-func configMapRolloutConfigMaps(stage, host string) ([]corev1.ConfigMap, error) {
-	if !slices.Contains(configMapRolloutStages, stage) {
+// configMapRolloutConfigMaps is the project's ConfigMaps of stage, every one of them nonsecret:
+// the operator route (models.yml on the run's scripted model, and the overlay that selects its
+// model for every model role), the project's overlays, role overlays, memory and experiment
+// overlays and its subagent rules, a whole map of a text and a binary key, the namespace
+// ConfigMap, and a kubeconfig ConfigMap. Each value opens with the mark of the stage whose bytes
+// it carries (configMapRolloutEditions), so a stage's bytes, and so its digest, differ from
+// another's exactly where its edition does, while every name, key and mount stays.
+func configMapRolloutConfigMaps(run configMapRolloutRun, stage string) ([]corev1.ConfigMap, error) {
+	edition, ok := configMapRolloutEditions[stage]
+	if !ok {
 		return nil, fmt.Errorf("the proof writes no stage %q: its stages are %v", stage, configMapRolloutStages)
 	}
-	mark := func(what string) string { return "# configmap-rollout-kind " + stage + ": " + what + "\n" }
-	model := configMapRolloutModelProvider + "/" + configMapRolloutModelID
+	mark := func(of, what string) string { return "# configmap-rollout-kind " + of + ": " + what + "\n" }
+	model := configMapRolloutModelProvider + "/" + run.model(stage)
 	var roles strings.Builder
 	for _, role := range []string{"default", "plan", "slow", "smol", "task", "vision", "commit", "tiny", "advisor", "review", "oracle", "deep"} {
 		fmt.Fprintf(&roles, "  %s: %s\n", role, model)
@@ -269,44 +368,44 @@ func configMapRolloutConfigMaps(stage, host string) ([]corev1.ConfigMap, error) 
 		}
 	}
 	return []corev1.ConfigMap{
-		object(configMapRolloutRouteMap, map[string]string{
-			"operator-models": mark("the operator route's provider file") + "providers:\n" +
+		object(run.mapName(configMapRolloutRoutePart), map[string]string{
+			configMapRolloutModelsKey: mark(edition.models, "the operator route's provider file") + "providers:\n" +
 				"  " + configMapRolloutModelProvider + ":\n" +
-				"    baseUrl: http://" + host + ":" + configMapRolloutModelPort + "\n" +
+				"    baseUrl: http://" + run.Host + ":" + configMapRolloutModelPort + "\n" +
 				"    api: anthropic-messages\n" +
 				"    apiKey: a-literal-key-the-stand-in-never-checks\n" +
 				"    models:\n" +
-				"      - id: " + configMapRolloutModelID + "\n" +
+				"      - id: " + run.model(stage) + "\n" +
 				"        name: ConfigMap rollout stand-in\n" +
 				"        input: [text]\n" +
 				"        contextWindow: 200000\n" +
 				"        maxTokens: 8192\n",
-			"overlay.yml": mark("the operator route's settings overlay") +
+			"overlay.yml": mark(edition.route, "the operator route's settings overlay") +
 				"enabledModels:\n  - " + model + "\n" +
 				"disabledProviders: [amazon-bedrock, bedrock-mantle, google, ollama, llama.cpp, lm-studio, openai]\n" +
 				"modelRoles:\n" + roles.String() +
 				"retry:\n  modelFallback: true\n" +
 				"extensionHandlers:\n  toolCallTimeoutMs: 120000\n",
 		}, nil),
-		object(configMapRolloutProjectMap, map[string]string{
-			"project-overlay.yml":          mark("the project's overlay") + "compaction:\n  keepRecentTokens: 20000\n",
-			"role-overlay-implementer.yml": mark("the implementer's role overlay") + "retry:\n  enabled: true\n",
-			"role-overlay-controller.yml":  mark("the controller's role overlay") + "retry:\n  enabled: true\n",
-			"memory-overlay.yml":           mark("the memory group's overlay") + "task:\n  softRequestBudget: 100\n",
-			"experiment.arm-a.yml":         mark("the rollout experiment's arm-a overlay") + "task:\n  softRequestBudget: 101\n",
-			"rules.md":                     mark("the project's subagent rules") + "\nRun one build at a time.\n",
+		object(run.mapName(configMapRolloutProjectPart), map[string]string{
+			"project-overlay.yml":          mark(edition.project, "the project's overlay") + "compaction:\n  keepRecentTokens: 20000\n",
+			"role-overlay-implementer.yml": mark(edition.project, "the implementer's role overlay") + "retry:\n  enabled: true\n",
+			"role-overlay-controller.yml":  mark(edition.project, "the controller's role overlay") + "retry:\n  enabled: true\n",
+			"memory-overlay.yml":           mark(edition.project, "the memory group's overlay") + "task:\n  softRequestBudget: 100\n",
+			"experiment.arm-a.yml":         mark(edition.project, "the rollout experiment's arm-a overlay") + "task:\n  softRequestBudget: 101\n",
+			"rules.md":                     mark(edition.rules, "the project's subagent rules") + "\nRun one build at a time.\n",
 		}, nil),
-		object(configMapRolloutWholeMap,
-			map[string]string{"notes.txt": mark("a whole-map mount's text key")},
-			map[string][]byte{"blob.bin": append([]byte{0x00, 0x01, 0x02, 0xff}, stage...)}),
+		object(run.mapName(configMapRolloutWholePart),
+			map[string]string{"notes.txt": mark(edition.whole, "a whole-map mount's text key")},
+			map[string][]byte{"blob.bin": append([]byte{0x00, 0x01, 0x02, 0xff}, edition.whole...)}),
 		object(configMapRolloutNamespaceMap, map[string]string{"namespace": configMapRolloutNamespace}, nil),
-		object(configMapRolloutClusterMap, map[string]string{
-			"central": mark("a kubeconfig ConfigMap") + "apiVersion: v1\nkind: Config\nclusters: []\ncontexts: []\nusers: []\n",
+		object(run.mapName(configMapRolloutClusterPart), map[string]string{
+			"central": mark(edition.cluster, "a kubeconfig ConfigMap") + "apiVersion: v1\nkind: Config\nclusters: []\ncontexts: []\nusers: []\n",
 		}, nil),
 	}, nil
 }
 
-// configMapRolloutLegionYAML is a stage's legion.yaml: a `controller: daemon` deployment on the
+// configMapRolloutLegionYAML is the project's legion.yaml: a `controller: daemon` deployment on the
 // run's cluster, its services at the run's address, its App tokens from a token command that
 // prints a fixture installation release on burstableLiveRepository's owner (the stand-in GitHub
 // answers that release's tokens), the project's memory group and experiment on, each role's
@@ -397,12 +496,12 @@ runtime:
         PI_CONFIG_FILES: "%[22]s:%[23]s"
         CLAUDE_CODE_USE_FOUNDRY: "0"
 %[24]s%[25]s`,
-		configMapRolloutProject, filepath.Join(run.Work, "state"), run.Host, run.url(configMapRolloutAPIPort),
+		run.Project, run.stateDir(), run.Host, run.url(configMapRolloutAPIPort),
 		run.url(configMapRolloutListenerPort), secret("envoy-token"), secret("operator-token"),
-		run.url(configMapRolloutDispatchPort), secret("dispatch-token"), configMapRolloutNATSPort,
+		run.url(run.dispatchPort()), secret("dispatch-token"), configMapRolloutNATSPort,
 		configMapRolloutRoleOverlay, configMapRolloutControlOverlay, configMapRolloutMemoryOverlay, configMapRolloutArmOverlay,
 		implement, review, configMapRolloutNamespace, run.Image, run.Kubeconfig, run.KubeContext,
-		setupLine, configMapRolloutOperatorOverlay, configMapRolloutProjectOverlay, digestLine, configMapRolloutPod), nil
+		setupLine, configMapRolloutOperatorOverlay, configMapRolloutProjectOverlay, digestLine, configMapRolloutPod(run)), nil
 }
 
 // configMapRolloutStageFiles is a stage as its write left it: its three payload files, the
@@ -415,15 +514,15 @@ type configMapRolloutStageFiles struct {
 	Digest                                string
 }
 
-// writeConfigMapRolloutStage writes stage's payload under the run's stages directory. It writes the
-// legion.yaml first with neither setup nor digest, reads its kubernetes block back with the
-// daemon's own reader (config.ReadKubernetesFile), resolves the records its pods consume against
-// the stage's ConfigMaps (configdigest.Records) and digests them (configdigest.Digest), then
-// writes the file again with the setup hook reading every one of those destinations and the
+// writeConfigMapRolloutStage writes stage's payload under the project's stages directory. It
+// writes the legion.yaml first with neither setup nor digest, reads its kubernetes block back with
+// the daemon's own reader (config.ReadKubernetesFile), resolves the records its pods consume
+// against the stage's ConfigMaps (configdigest.Records) and digests them (configdigest.Digest),
+// then writes the file again with the setup hook reading every one of those destinations and the
 // digest, and the ConfigMaps and the input references beside it as the bundle's payload files.
 // The records come from what the daemon loads, never from this file's own idea of its mounts.
 func writeConfigMapRolloutStage(run configMapRolloutRun, stage string) (configMapRolloutStageFiles, error) {
-	objects, err := configMapRolloutConfigMaps(stage, run.Host)
+	objects, err := configMapRolloutConfigMaps(run, stage)
 	if err != nil {
 		return configMapRolloutStageFiles{}, err
 	}
@@ -480,7 +579,7 @@ func writeConfigMapRolloutStage(run configMapRolloutRun, stage string) (configMa
 	return files, nil
 }
 
-// writeConfigMapRolloutBundle writes the run's own bundle's manifest over the stages written:
+// writeConfigMapRolloutBundle writes the project's own bundle's manifest over the stages written:
 // before, and each other stage as an after case of the family it is named for.
 func writeConfigMapRolloutBundle(run configMapRolloutRun, stages []string) error {
 	payload := func(stage string) configdigest.Files {
@@ -489,7 +588,7 @@ func writeConfigMapRolloutBundle(run configMapRolloutRun, stages []string) error
 		}
 	}
 	manifest := configdigest.Manifest{
-		SchemaVersion: 1, Project: configMapRolloutProject, ProducerCommit: run.Commit,
+		SchemaVersion: 1, Project: run.Project, ProducerCommit: run.Commit,
 		Before: payload("before"), After: []configdigest.AfterFiles{},
 	}
 	for _, stage := range stages {
@@ -504,8 +603,8 @@ func writeConfigMapRolloutBundle(run configMapRolloutRun, stages []string) error
 	return os.WriteFile(run.manifest(), append(encoded, '\n'), 0o644)
 }
 
-// writeConfigMapRolloutDaemonEnv writes the run's daemon environment (configMapRolloutDaemonEnv),
-// readable by the run's user alone.
+// writeConfigMapRolloutDaemonEnv writes the project's daemon environment
+// (configMapRolloutDaemonEnv), readable by the run's user alone.
 func writeConfigMapRolloutDaemonEnv(run configMapRolloutRun) error {
 	if err := os.MkdirAll(run.secretsDir(), 0o700); err != nil {
 		return err
@@ -693,6 +792,45 @@ func configMapRolloutSameShape(before, other []byte, beforeObjects, otherObjects
 	return errors.Join(refusals...)
 }
 
+// configMapRolloutChanged is every value whose bytes differ between the ConfigMaps from and to of
+// one shape (configMapRolloutSameShape), sorted, each as <part>/<key>: the ConfigMap's name with
+// the project's key and its dash left off, and its key.
+func configMapRolloutChanged(run configMapRolloutRun, from, to []corev1.ConfigMap) []string {
+	value := func(object corev1.ConfigMap, key string) []byte {
+		if text, ok := object.Data[key]; ok {
+			return []byte(text)
+		}
+		return object.BinaryData[key]
+	}
+	var changed []string
+	for _, object := range to {
+		at := slices.IndexFunc(from, func(o corev1.ConfigMap) bool { return o.Namespace == object.Namespace && o.Name == object.Name })
+		keys := slices.Concat(slices.Collect(maps.Keys(object.Data)), slices.Collect(maps.Keys(object.BinaryData)))
+		for _, key := range keys {
+			if at < 0 || !bytes.Equal(value(from[at], key), value(object, key)) {
+				changed = append(changed, strings.TrimPrefix(object.Name, run.key()+"-")+"/"+key)
+			}
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
+
+// configMapRolloutChangesFrom refuses the ConfigMaps objects of stage where they change the
+// ConfigMaps over of the stage it is deployed over (configMapRolloutChanges) in other values than
+// the ones that stage changes, naming each value changed and each one left as it was. A stage
+// deployed over none, before, changes nothing to compare.
+func configMapRolloutChangesFrom(run configMapRolloutRun, stage string, over, objects []corev1.ConfigMap) error {
+	rule, ok := configMapRolloutChanges[stage]
+	if !ok {
+		return nil
+	}
+	if changed := configMapRolloutChanged(run, over, objects); !slices.Equal(changed, rule.keys) {
+		return fmt.Errorf("stage %s changes %v over stage %s, where it changes exactly %v", stage, changed, rule.over, rule.keys)
+	}
+	return nil
+}
+
 // configMapRolloutReceipt is one line the setup hook printed: a consumed input as one start of a
 // role read it (Destination set), or the PI_CONFIG_FILES that start was given (Files set).
 type configMapRolloutReceipt struct {
@@ -745,105 +883,482 @@ func parseConfigMapRolloutReceipts(log []byte) ([]configMapRolloutReceipt, error
 	return receipts, nil
 }
 
+// The canonical vectors the approved contract gives configdigest.Digest: no records, and the three
+// records of configMapRolloutVectorRecords in any order.
+const (
+	configMapRolloutEmptyVector = "e0bdfc8539f6b877208e91f8661cb683f06b09ff75aedc8f7387a0c0a6d1bbf7"
+	configMapRolloutThreeVector = "b52058c35b5e3cf53ac2ced04fa24807860de6d7f0b99a49a07325c4f109972b"
+)
+
+// configMapRolloutVectorRecords is the contract's three-record vector, in an order that is not its
+// sorted one, so Digest's sort is part of what the vector holds.
+func configMapRolloutVectorRecords() []configdigest.Record {
+	file := func(name, key, destination string, value []byte) configdigest.Record {
+		return configdigest.Record{Input: configdigest.Input{Namespace: "legion-acme", ConfigMap: name, Key: key,
+			DestinationKind: configdigest.KindFile, Destination: destination}, Value: value}
+	}
+	return []configdigest.Record{
+		file("operator-route", "models.json", "/etc/legion/route/models.json", []byte("{\"default\":\"m1\"}\n")),
+		file("legion-kubeconfigs", "central", "/etc/legion/kubeconfigs/central", []byte("apiVersion: v1\n")),
+		file("operator-route", "blob.bin", "/etc/legion/route/blob.bin", []byte{0x00, 0x01, 0x02, 0xff}),
+	}
+}
+
+// configMapRolloutVector is one canonical vector as the proof reproduced it.
+type configMapRolloutVector struct {
+	Records int    `json:"records"`
+	Want    string `json:"want"`
+	Digest  string `json:"digest"`
+	Error   string `json:"error,omitempty"`
+}
+
+// configMapRolloutVectors reproduces both canonical vectors with configdigest.Digest.
+func configMapRolloutVectors() []configMapRolloutVector {
+	var vectors []configMapRolloutVector
+	for _, vector := range []struct {
+		records []configdigest.Record
+		want    string
+	}{{nil, configMapRolloutEmptyVector}, {configMapRolloutVectorRecords(), configMapRolloutThreeVector}} {
+		digest, err := configdigest.Digest(vector.records)
+		reproduced := configMapRolloutVector{Records: len(vector.records), Want: vector.want, Digest: digest}
+		if err != nil {
+			reproduced.Error = err.Error()
+		}
+		vectors = append(vectors, reproduced)
+	}
+	return vectors
+}
+
+// configMapRolloutRefusal is one invalid bundle the proof built from the project's own genuine
+// bundle, the cause it carries, the sentinel error of that cause configdigest.ReadBundle must
+// refuse it with, and what ReadBundle answered: Refused is whether that answer is the sentinel
+// (errors.Is). One row checks configdigest.Digest itself, where a duplicate record is refused
+// (Manifest empty).
+type configMapRolloutRefusal struct {
+	Case     string `json:"case"`
+	Cause    string `json:"cause"`
+	Want     string `json:"want"`
+	Manifest string `json:"manifest,omitempty"`
+	Refused  bool   `json:"refused"`
+	Error    string `json:"error"`
+}
+
+// configMapRolloutPayloadEdit is one payload's three files as an invalid bundle's edit changes
+// them: its legion.yaml, its ConfigMaps and its input references. records and digest are the
+// genuine payload's, which an edit that recomputes the claimed digest starts from.
+type configMapRolloutPayloadEdit struct {
+	legionYAML string
+	objects    []corev1.ConfigMap
+	inputs     []configdigest.Input
+	records    []configdigest.Record
+	digest     string
+}
+
+// claim sets the config_digest the payload's legion.yaml configures to the canonical digest of
+// records: the claimed digest of an invalid list, recomputed over it.
+func (p *configMapRolloutPayloadEdit) claim(records []configdigest.Record) error {
+	digest, err := configdigest.Digest(slices.Clone(records))
+	if err != nil {
+		return err
+	}
+	line := "      config_digest: "
+	if strings.Count(p.legionYAML, line+p.digest+"\n") != 1 {
+		return fmt.Errorf("the genuine legion.yaml holds no one line %q", line+p.digest)
+	}
+	p.legionYAML = strings.Replace(p.legionYAML, line+p.digest+"\n", line+digest+"\n", 1)
+	return nil
+}
+
+// object is the payload's ConfigMap named name, or an error naming it.
+func (p *configMapRolloutPayloadEdit) object(name string) (*corev1.ConfigMap, error) {
+	at := slices.IndexFunc(p.objects, func(o corev1.ConfigMap) bool { return o.Name == name })
+	if at < 0 {
+		return nil, fmt.Errorf("the genuine payload holds no ConfigMap %s", name)
+	}
+	return &p.objects[at], nil
+}
+
+// configMapRolloutRefusalCase is one invalid bundle the bundle-refusals check builds: its name, the
+// cause it carries, the sentinel error of that cause, and the edit of the genuine before payload
+// that makes it.
+type configMapRolloutRefusalCase struct {
+	name, cause string
+	want        error
+	edit        func(*configMapRolloutPayloadEdit) error
+}
+
+// configMapRolloutRefusalCases is every invalid bundle the bundle-refusals check builds, each an
+// edit of the genuine before payload and the sentinel of its cause: the consumed
+// legion-kube-namespace/namespace record omitted, with the claimed digest recomputed over the
+// shortened list; the file sub_path record's destination moved to mount_path plus the projected
+// path, and to the bare key, each with its digest recomputed; a referenced ConfigMap missing, and a
+// referenced key; a reference named twice; a key in both data and binaryData; and changed raw bytes
+// under the claimed digest unchanged. subPath is the file sub_path mount the loaded pod
+// configuration names at the operator route's models.yml: its sub_path is the projected path.
+func configMapRolloutRefusalCases(run configMapRolloutRun, subPath corev1.VolumeMount) []configMapRolloutRefusalCase {
+	moveSubPath := func(destination func(configdigest.Record) string) func(*configMapRolloutPayloadEdit) error {
+		return func(p *configMapRolloutPayloadEdit) error {
+			at := slices.IndexFunc(p.records, func(r configdigest.Record) bool { return r.Destination == subPath.MountPath })
+			if at < 0 {
+				return fmt.Errorf("the genuine payload consumes nothing at the sub_path mount %s", subPath.MountPath)
+			}
+			records := slices.Clone(p.records)
+			moved := records[at]
+			moved.Destination = destination(moved)
+			records[at] = moved
+			for i := range p.inputs {
+				if p.inputs[i] == p.records[at].Input {
+					p.inputs[i] = moved.Input
+				}
+			}
+			return p.claim(records)
+		}
+	}
+	return []configMapRolloutRefusalCase{
+		{name: "omitted-namespace-record", want: configdigest.ErrOmittedInput,
+			cause: "the consumed " + configMapRolloutNamespaceMap + "/namespace record omitted, its claimed digest recomputed over the shortened list",
+			edit: func(p *configMapRolloutPayloadEdit) error {
+				omitted := func(in configdigest.Input) bool {
+					return in.ConfigMap == configMapRolloutNamespaceMap && in.Key == "namespace"
+				}
+				if !slices.ContainsFunc(p.inputs, omitted) {
+					return errors.New("the genuine payload names no " + configMapRolloutNamespaceMap + "/namespace input")
+				}
+				p.inputs = slices.DeleteFunc(p.inputs, omitted)
+				return p.claim(slices.DeleteFunc(slices.Clone(p.records), func(r configdigest.Record) bool { return omitted(r.Input) }))
+			}},
+		{name: "sub-path-destination-joined", want: configdigest.ErrUnconsumedInput,
+			cause: "the file sub_path record's destination moved to mount_path plus its projected path, its claimed digest recomputed",
+			edit:  moveSubPath(func(configdigest.Record) string { return path.Join(subPath.MountPath, subPath.SubPath) })},
+		{name: "sub-path-destination-key", want: configdigest.ErrUnconsumedInput,
+			cause: "the file sub_path record's destination moved to its bare key, its claimed digest recomputed",
+			edit:  moveSubPath(func(r configdigest.Record) string { return r.Key })},
+		{name: "missing-configmap", want: configdigest.ErrMissingConfigMap,
+			cause: "the referenced ConfigMap " + run.mapName(configMapRolloutWholePart) + " missing",
+			edit: func(p *configMapRolloutPayloadEdit) error {
+				if _, err := p.object(run.mapName(configMapRolloutWholePart)); err != nil {
+					return err
+				}
+				p.objects = slices.DeleteFunc(p.objects, func(o corev1.ConfigMap) bool { return o.Name == run.mapName(configMapRolloutWholePart) })
+				return nil
+			}},
+		{name: "missing-key", want: configdigest.ErrMissingKey,
+			cause: "the referenced key project-overlay.yml missing from " + run.mapName(configMapRolloutProjectPart),
+			edit: func(p *configMapRolloutPayloadEdit) error {
+				object, err := p.object(run.mapName(configMapRolloutProjectPart))
+				if err != nil {
+					return err
+				}
+				delete(object.Data, "project-overlay.yml")
+				return nil
+			}},
+		{name: "duplicate-record", want: configdigest.ErrDuplicateReference,
+			cause: "one consumed input's record named twice in the inputs",
+			edit: func(p *configMapRolloutPayloadEdit) error {
+				p.inputs = append(p.inputs, p.inputs[0])
+				return nil
+			}},
+		{name: "data-and-binary-data", want: configdigest.ErrDataAndBinaryData,
+			cause: "the key notes.txt of " + run.mapName(configMapRolloutWholePart) + " in both data and binaryData",
+			edit: func(p *configMapRolloutPayloadEdit) error {
+				object, err := p.object(run.mapName(configMapRolloutWholePart))
+				if err != nil {
+					return err
+				}
+				object.BinaryData["notes.txt"] = []byte{0x00}
+				return nil
+			}},
+		{name: "changed-bytes", want: configdigest.ErrDigestMismatch,
+			cause: "the raw bytes of rules.md changed under the claimed digest unchanged",
+			edit: func(p *configMapRolloutPayloadEdit) error {
+				object, err := p.object(run.mapName(configMapRolloutProjectPart))
+				if err != nil {
+					return err
+				}
+				object.Data["rules.md"] += "A changed line.\n"
+				return nil
+			}},
+	}
+}
+
+// configMapRolloutSentinel is the name of err among the sentinels the refusal cases want.
+func configMapRolloutSentinel(err error) string {
+	for name, sentinel := range map[string]error{
+		"ErrOmittedInput": configdigest.ErrOmittedInput, "ErrUnconsumedInput": configdigest.ErrUnconsumedInput,
+		"ErrMissingConfigMap": configdigest.ErrMissingConfigMap, "ErrMissingKey": configdigest.ErrMissingKey,
+		"ErrDuplicateReference": configdigest.ErrDuplicateReference, "ErrDataAndBinaryData": configdigest.ErrDataAndBinaryData,
+		"ErrDigestMismatch": configdigest.ErrDigestMismatch, "ErrDuplicateRecord": configdigest.ErrDuplicateRecord,
+	} {
+		if err == sentinel {
+			return "configdigest." + name
+		}
+	}
+	return err.Error()
+}
+
+// configMapRolloutRefusals builds each invalid bundle of configMapRolloutRefusalCases under dir,
+// one directory a case, from the project's own genuine bundle, which configdigest.ReadBundle must
+// accept first: every payload file the manifest names copied as it is, the manifest as it is, and
+// the before payload's files as the case's edit leaves them. It answers each case with what
+// ReadBundle answered for it, and one row more for configdigest.Digest over the genuine records with
+// one record twice, which must refuse it ErrDuplicateRecord. An error is a bundle the proof could not
+// build, never a refusal.
+func configMapRolloutRefusals(run configMapRolloutRun, dir string) ([]configMapRolloutRefusal, error) {
+	bundle, err := configdigest.ReadBundle(run.manifest())
+	if err != nil {
+		return nil, fmt.Errorf("the run's own bundle: %w", err)
+	}
+	manifest := bundle.Manifest
+	before := filepath.Join(run.stagesDir(), filepath.FromSlash(manifest.Before.LegionYAML))
+	genuine, err := os.ReadFile(before)
+	if err != nil {
+		return nil, err
+	}
+	block, err := config.ReadKubernetesFile(before)
+	if err != nil {
+		return nil, err
+	}
+	at := slices.IndexFunc(block.Pod.VolumeMounts, func(m corev1.VolumeMount) bool { return m.MountPath == configMapRolloutModelsPath })
+	if at < 0 || block.Pod.VolumeMounts[at].SubPath == "" {
+		return nil, fmt.Errorf("%s mounts no file by sub_path at %s", before, configMapRolloutModelsPath)
+	}
+	subPath := block.Pod.VolumeMounts[at]
+	objects, err := readConfigMapRolloutObjects(filepath.Join(run.stagesDir(), filepath.FromSlash(manifest.Before.ConfigMaps)))
+	if err != nil {
+		return nil, err
+	}
+	var inputs []configdigest.Input
+	raw, err := os.ReadFile(filepath.Join(run.stagesDir(), filepath.FromSlash(manifest.Before.Inputs)))
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(raw, &inputs); err != nil {
+		return nil, err
+	}
+	payloads := []configdigest.Files{manifest.Before}
+	for _, after := range manifest.After {
+		payloads = append(payloads, after.Files)
+	}
+	write := func(name string, value []byte) error {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(name, value, 0o644)
+	}
+	encode := func(value any) ([]byte, error) {
+		encoded, err := json.MarshalIndent(value, "", "  ")
+		return append(encoded, '\n'), err
+	}
+	var refusals []configMapRolloutRefusal
+	for _, c := range configMapRolloutRefusalCases(run, subPath) {
+		caseDir := filepath.Join(dir, c.name)
+		for _, files := range payloads {
+			for _, name := range []string{files.LegionYAML, files.ConfigMaps, files.Inputs} {
+				value, err := os.ReadFile(filepath.Join(run.stagesDir(), filepath.FromSlash(name)))
+				if err != nil {
+					return nil, err
+				}
+				if err := write(filepath.Join(caseDir, filepath.FromSlash(name)), value); err != nil {
+					return nil, err
+				}
+			}
+		}
+		encoded, err := encode(manifest)
+		if err != nil {
+			return nil, err
+		}
+		if err := write(filepath.Join(caseDir, "manifest.json"), encoded); err != nil {
+			return nil, err
+		}
+		edit := &configMapRolloutPayloadEdit{legionYAML: string(genuine), inputs: slices.Clone(inputs),
+			records: slices.Clone(bundle.Before.Records), digest: bundle.Before.Digest}
+		for _, object := range objects {
+			edit.objects = append(edit.objects, *object.DeepCopy())
+		}
+		if err := c.edit(edit); err != nil {
+			return nil, fmt.Errorf("build the invalid bundle %s: %w", c.name, err)
+		}
+		edited := map[string]any{manifest.Before.ConfigMaps: edit.objects, manifest.Before.Inputs: edit.inputs}
+		for name, value := range edited {
+			encoded, err := encode(value)
+			if err != nil {
+				return nil, err
+			}
+			if err := write(filepath.Join(caseDir, filepath.FromSlash(name)), encoded); err != nil {
+				return nil, err
+			}
+		}
+		if err := write(filepath.Join(caseDir, filepath.FromSlash(manifest.Before.LegionYAML)), []byte(edit.legionYAML)); err != nil {
+			return nil, err
+		}
+		refusal := configMapRolloutRefusal{Case: c.name, Cause: c.cause, Want: configMapRolloutSentinel(c.want), Manifest: filepath.Join(caseDir, "manifest.json")}
+		if _, err := configdigest.ReadBundle(refusal.Manifest); err != nil {
+			refusal.Refused, refusal.Error = errors.Is(err, c.want), err.Error()
+		}
+		refusals = append(refusals, refusal)
+	}
+	duplicate := configMapRolloutRefusal{Case: "duplicate-record-digest", Want: configMapRolloutSentinel(configdigest.ErrDuplicateRecord),
+		Cause: "configdigest.Digest over the genuine before payload's records with its first record twice"}
+	if _, err := configdigest.Digest(append(slices.Clone(bundle.Before.Records), bundle.Before.Records[0])); err != nil {
+		duplicate.Refused, duplicate.Error = errors.Is(err, configdigest.ErrDuplicateRecord), err.Error()
+	}
+	return append(refusals, duplicate), nil
+}
+
 // The ConfigMap rollout proof's files pass the daemon's loader as a `controller: daemon` deployment
-// with the run's environment, each stage's configured digest is the canonical digest of what its
-// pods consume and its bundle passes configdigest.ReadBundle, the stage's mounts cover every route
-// and every family the proof reads, each stage differs from before in its ConfigMap values and its
-// digest alone, the runtime the file configures builds through sandboxOptions and sandbox.New
-// against an API server standing in for the kind cluster, its launches pass the spawn-spec checks,
-// and a receipt the setup hook prints reads back. Every step is the one the driver's stage act
-// takes before anything reaches the cluster.
+// with the run's environment, for each project a run deploys and each stage, each stage's
+// configured digest is the canonical digest of what its pods consume and its project's bundle
+// passes configdigest.ReadBundle, the stage's mounts cover every route and every family the proof
+// reads, each stage differs from before in its ConfigMap values and its digest alone, after
+// changes every family's values and hold the provider file's alone, each stage's operator route
+// serves the model its overlay selects, every invalid bundle the bundle-refusals check builds is
+// refused with its cause's sentinel, both canonical vectors are reproduced, the runtime the file
+// configures builds through sandboxOptions and sandbox.New against an API server standing in for
+// the kind cluster, its launches pass the spawn-spec checks, and a receipt the setup hook prints
+// reads back. Every step is the one the driver's stage and bundle-refusals acts take before
+// anything reaches the cluster.
 func TestTheConfigMapRolloutKindProofBuildsItsRuntimeFromItsConfiguration(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	server := httptest.NewServer(newIssueSandboxAPI())
 	t.Cleanup(func() { cancel(); server.Close() })
-	run := configMapRolloutRun{
-		Work: t.TempDir(), Host: "192.0.2.10", Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("a", 64),
-		Kubeconfig: writeKubeconfig(t, server.URL, ""), KubeContext: "test", KindNode: "legion-cmroll-1-control-plane",
-		Commit: strings.Repeat("c", 40), StoreDSN: "postgres://postgres@192.0.2.10:5432/legion?sslmode=disable",
-	}
-	if err := writeConfigMapRolloutDaemonEnv(run); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range configMapRolloutTokens {
-		if err := os.WriteFile(filepath.Join(run.secretsDir(), name), []byte("placeholder-"+name+"\n"), 0o600); err != nil {
-			t.Fatal(err)
+	work := t.TempDir()
+	kubeconfig := writeKubeconfig(t, server.URL, "")
+	runOf := func(project string) configMapRolloutRun {
+		return configMapRolloutRun{
+			Work: work, Host: "192.0.2.10", Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("a", 64),
+			Kubeconfig: kubeconfig, KubeContext: "test", KindNode: "legion-cmroll-1-control-plane",
+			Commit: strings.Repeat("c", 40), Project: project,
+			StoreDSN: "postgres://postgres@192.0.2.10:5432/" + strings.ToLower(project) + "?sslmode=disable",
 		}
-	}
-	env, err := configMapRolloutEnvLookup(run.daemonEnv())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := env("LEGION_POSTGRES_DSN"); got != run.StoreDSN {
-		t.Fatalf("the daemon's environment names the store %q, want %q", got, run.StoreDSN)
-	}
-	written := map[string]configMapRolloutStageFiles{}
-	for _, stage := range configMapRolloutStages {
-		files, err := writeConfigMapRolloutStage(run, stage)
-		if err != nil {
-			t.Fatalf("write stage %s: %v", stage, err)
-		}
-		written[stage] = files
-	}
-	if err := writeConfigMapRolloutBundle(run, configMapRolloutStages); err != nil {
-		t.Fatal(err)
-	}
-	beforeFile, err := os.ReadFile(written["before"].LegionYAML)
-	if err != nil {
-		t.Fatal(err)
 	}
 	var cfg config.Config
-	for _, stage := range configMapRolloutStages {
-		files := written[stage]
-		loaded, err := config.Load(files.LegionYAML, env)
-		if err != nil {
-			t.Fatalf("load stage %s's %s: %v", stage, files.LegionYAML, err)
+	digests := map[string]bool{}
+	for _, project := range configMapRolloutProjects {
+		run := runOf(project)
+		if err := writeConfigMapRolloutDaemonEnv(run); err != nil {
+			t.Fatal(err)
 		}
-		if loaded.ControllerLaunch != config.ControllerLaunchDaemon {
-			t.Fatalf("stage %s's file launches the controller as %q, want %q", stage, loaded.ControllerLaunch, config.ControllerLaunchDaemon)
+		for _, name := range configMapRolloutTokens {
+			if err := os.WriteFile(filepath.Join(run.secretsDir(), name), []byte("placeholder-"+name+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
-		k := loaded.Runtime.Kubernetes
-		if k == nil || k.Pod.ConfigDigest == "" {
-			t.Fatalf("stage %s's file sets no runtime.kubernetes.pod.config_digest", stage)
-		}
-		objects, err := readConfigMapRolloutObjects(files.ConfigMaps)
+		env, err := configMapRolloutEnvLookup(run.daemonEnv())
 		if err != nil {
 			t.Fatal(err)
 		}
-		records, err := configdigest.Records(k.Namespace, k.Pod.Volumes, k.Pod.VolumeMounts, objects)
-		if err != nil {
-			t.Fatalf("stage %s's records: %v", stage, err)
+		if got := env("LEGION_POSTGRES_DSN"); got != run.StoreDSN {
+			t.Fatalf("%s's daemon environment names the store %q, want %q", project, got, run.StoreDSN)
 		}
-		digest, err := configdigest.Digest(records)
+		written := map[string]configMapRolloutStageFiles{}
+		for _, stage := range configMapRolloutStages {
+			files, err := writeConfigMapRolloutStage(run, stage)
+			if err != nil {
+				t.Fatalf("write %s's stage %s: %v", project, stage, err)
+			}
+			written[stage] = files
+		}
+		if err := writeConfigMapRolloutBundle(run, configMapRolloutStages); err != nil {
+			t.Fatal(err)
+		}
+		beforeFile, err := os.ReadFile(written["before"].LegionYAML)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if digest != k.Pod.ConfigDigest || digest != files.Digest {
-			t.Fatalf("stage %s's file sets config_digest %s; its records digest to %s, and its write digested %s", stage, k.Pod.ConfigDigest, digest, files.Digest)
+		for _, stage := range configMapRolloutStages {
+			files := written[stage]
+			loaded, err := config.Load(files.LegionYAML, env)
+			if err != nil {
+				t.Fatalf("load %s's stage %s's %s: %v", project, stage, files.LegionYAML, err)
+			}
+			if loaded.Project != project || loaded.DispatchURL != run.url(run.dispatchPort()) {
+				t.Fatalf("%s's stage %s is project %s on Dispatch %s, want %s on %s", project, stage, loaded.Project, loaded.DispatchURL,
+					project, run.url(run.dispatchPort()))
+			}
+			if loaded.ControllerLaunch != config.ControllerLaunchDaemon {
+				t.Fatalf("%s's stage %s launches the controller as %q, want %q", project, stage, loaded.ControllerLaunch, config.ControllerLaunchDaemon)
+			}
+			k := loaded.Runtime.Kubernetes
+			if k == nil || k.Pod.ConfigDigest == "" {
+				t.Fatalf("%s's stage %s sets no runtime.kubernetes.pod.config_digest", project, stage)
+			}
+			objects, err := readConfigMapRolloutObjects(files.ConfigMaps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			records, err := configdigest.Records(k.Namespace, k.Pod.Volumes, k.Pod.VolumeMounts, objects)
+			if err != nil {
+				t.Fatalf("%s's stage %s's records: %v", project, stage, err)
+			}
+			digest, err := configdigest.Digest(records)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if digest != k.Pod.ConfigDigest || digest != files.Digest {
+				t.Fatalf("%s's stage %s sets config_digest %s; its records digest to %s, and its write digested %s", project, stage, k.Pod.ConfigDigest, digest, files.Digest)
+			}
+			if digests[digest] {
+				t.Fatalf("%s's stage %s has the digest %s of another stage", project, stage, digest)
+			}
+			digests[digest] = true
+			if err := configMapRolloutCovers(loaded, objects, records); err != nil {
+				t.Fatalf("%s's stage %s does not cover what the proof reads:\n%v", project, stage, err)
+			}
+			file, err := os.ReadFile(files.LegionYAML)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := configMapRolloutSameShape(beforeFile, file, written["before"].Objects, objects); err != nil {
+				t.Fatalf("%s's stage %s differs from before in more than its ConfigMap values and its config_digest line:\n%v", project, stage, err)
+			}
+			if rule, ok := configMapRolloutChanges[stage]; ok {
+				if err := configMapRolloutChangesFrom(run, stage, written[rule.over].Objects, objects); err != nil {
+					t.Fatal(err)
+				}
+			}
+			route := objects[slices.IndexFunc(objects, func(o corev1.ConfigMap) bool { return o.Name == run.mapName(configMapRolloutRoutePart) })]
+			if !strings.Contains(route.Data[configMapRolloutModelsKey], "- id: "+run.model(stage)+"\n") ||
+				!strings.Contains(route.Data["overlay.yml"], "default: "+configMapRolloutModelProvider+"/"+run.model(stage)+"\n") {
+				t.Fatalf("%s's stage %s's operator route does not serve and select the model %s:\n%s\n%s", project, stage, run.model(stage),
+					route.Data[configMapRolloutModelsKey], route.Data["overlay.yml"])
+			}
+			if project == configMapRolloutProject && stage == "before" {
+				cfg = loaded
+			}
 		}
-		if err := configMapRolloutCovers(loaded, objects, records); err != nil {
-			t.Fatalf("stage %s does not cover what the proof reads:\n%v", stage, err)
+		bundle, err := configdigest.ReadBundle(run.manifest())
+		if err != nil {
+			t.Fatalf("%s's own bundle: %v", project, err)
 		}
-		file, err := os.ReadFile(files.LegionYAML)
+		if bundle.Before.Digest != written["before"].Digest || len(bundle.After) != len(configMapRolloutStages)-1 {
+			t.Fatalf("%s's bundle's before payload digests to %s with %d after cases, want %s with %d",
+				project, bundle.Before.Digest, len(bundle.After), written["before"].Digest, len(configMapRolloutStages)-1)
+		}
+		for i, after := range bundle.Manifest.After {
+			if bundle.After[i].Digest != written[after.Family].Digest {
+				t.Fatalf("%s's bundle reads its after case %s at %s, and the stage's write digested %s", project, after.Family, bundle.After[i].Digest, written[after.Family].Digest)
+			}
+		}
+		refusals, err := configMapRolloutRefusals(run, filepath.Join(work, "refusals", run.key()))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := configMapRolloutSameShape(beforeFile, file, written["before"].Objects, objects); err != nil {
-			t.Fatalf("stage %s differs from before in more than its ConfigMap values and its config_digest line:\n%v", stage, err)
+		if len(refusals) != 9 {
+			t.Fatalf("%s's invalid bundles are %d, want the eight cases and Digest's duplicate record: %+v", project, len(refusals), refusals)
 		}
-		if stage == "before" {
-			cfg = loaded
+		for _, refusal := range refusals {
+			if !refusal.Refused {
+				t.Fatalf("%s's invalid bundle %s (%s) was answered %q, not %s", project, refusal.Case, refusal.Cause, refusal.Error, refusal.Want)
+			}
 		}
 	}
-	bundle, err := configdigest.ReadBundle(run.manifest())
-	if err != nil {
-		t.Fatalf("the run's own bundle: %v", err)
+	for _, vector := range configMapRolloutVectors() {
+		if vector.Error != "" || vector.Digest != vector.Want {
+			t.Fatalf("configdigest.Digest over the %d-record canonical vector is %s (%s), want %s", vector.Records, vector.Digest, vector.Error, vector.Want)
+		}
 	}
-	if bundle.Before.Digest != written["before"].Digest || len(bundle.After) != len(configMapRolloutStages)-1 {
-		t.Fatalf("the bundle's before payload digests to %s with %d after cases, want %s with %d",
-			bundle.Before.Digest, len(bundle.After), written["before"].Digest, len(configMapRolloutStages)-1)
-	}
+	run := runOf(configMapRolloutProject)
 
 	rc, err := kubeClient(*cfg.Runtime.Kubernetes)
 	if err != nil {
@@ -861,12 +1376,12 @@ func TestTheConfigMapRolloutKindProofBuildsItsRuntimeFromItsConfiguration(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	implementer, err := claim.NewToken(project, configMapRolloutIssue, claim.RoleImplementer)
+	implementer, err := claim.NewToken(project, run.issue(), claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	prompt := filepath.Join(run.Work, "role.md")
-	spec := liveRootSpec(project, configMapRolloutIssue, implementer, "boot-token", prompt, burstableLiveRepository, "master")
+	spec := liveRootSpec(project, run.issue(), implementer, "boot-token", prompt, burstableLiveRepository, "master")
 	spec.Role = claim.RoleImplementer
 	for _, launch := range []runtime.SpawnSpec{spec, controllerSweepKindSpec(project, "boot-token", prompt)} {
 		if err := runtime.ValidateSpawnSpec(launch, nil); err != nil {
@@ -874,10 +1389,14 @@ func TestTheConfigMapRolloutKindProofBuildsItsRuntimeFromItsConfiguration(t *tes
 		}
 	}
 
-	value := written["before"].Records[0].Value
+	objects, err := configMapRolloutConfigMaps(run, "before")
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := []byte(objects[0].Data[configMapRolloutModelsKey])
 	sum := sha256.Sum256(value)
 	log := fmt.Sprintf("implementer: %s 0f3c %s 1 %s %s %s\nimplementer: %s 0f3c %s 1 %s\n",
-		configMapRolloutReceiptMark, claim.RoleImplementer, written["before"].Records[0].Destination, hex.EncodeToString(sum[:]),
+		configMapRolloutReceiptMark, claim.RoleImplementer, configMapRolloutModelsPath, hex.EncodeToString(sum[:]),
 		base64.StdEncoding.EncodeToString(value), configMapRolloutConfigMark, claim.RoleImplementer,
 		base64.StdEncoding.EncodeToString([]byte(configMapRolloutOperatorOverlay+":"+configMapRolloutRoleOverlay)))
 	receipts, err := parseConfigMapRolloutReceipts([]byte(log))

@@ -3,30 +3,37 @@
 // The ConfigMap rollout live proof's driver (scripts/e2e/configmap-rollout-kind.sh, which builds it
 // with `-tags e2e` and owns the throwaway kind cluster, the services and the daemon's container).
 // The daemon is no part of this binary: the script runs `legion start` from the daemon image, in a
-// container of its own, on a stage's legion.yaml. This binary makes the acts around it, one act a
-// run, the one LEGION_E2E_PHASE names, each in a container that shares the services' network
-// namespace on the kind network, so every act reaches each service at the run's one address:
+// container of its own, on a stage's legion.yaml, and stops it and starts another on the next
+// stage's file as a Recreate deployment does. This binary makes the acts around it, one act a run,
+// the one LEGION_E2E_PHASE names, each in a container that shares the services' network namespace
+// on the kind network, so every act reaches each service at the run's one address:
 //
-//   - stage writes a stage's legion.yaml, ConfigMaps and the run's own bundle
+//   - stage writes a stage's legion.yaml, ConfigMaps and the project's own bundle
 //     (configmap_rollout_kind_test.go), and holds them to the loader, configdigest.Records,
-//     configdigest.ReadBundle and the proof's coverage before the script applies them;
+//     configdigest.ReadBundle, the proof's coverage and its change rules before the script applies
+//     them;
 //   - seed writes what the daemon's first boot finds: the issue record, its experiment draws, its
 //     admission slot, its tree's lifecycle, its implementer's claim mid-launch with the start's
 //     task pending (rig_live_test.go's rig.seed holds the same shape), the role's prompt, and the
 //     project's providers Secret with the session database's URL;
 //   - stand-ins serves what the daemon and the pods reach beside the real listener, NATS and
-//     Postgres: Dispatch (liveDispatch, behind configMapRolloutDispatch, which answers the reads
-//     the pods' Oh My Pi plugins make that the board does not model), GitHub's REST root behind an
-//     HTTPS CONNECT proxy, and the scripted model the operator route names (paneStandin),
-//     recording every request, until the script asks it to stop;
-//   - observe reads the cluster, the store, the daemon's state route and claim listing, the pods'
-//     container logs and the stand-ins' records for the one check LEGION_E2E_CHECK names, and
-//     prints and keeps one JSON object for it.
+//     Postgres: each project's Dispatch (liveDispatch, behind configMapRolloutDispatch, which
+//     answers the reads the pods' Oh My Pi plugins make that the board does not model), GitHub's
+//     REST root behind an HTTPS CONNECT proxy, and the scripted model the operator route names
+//     (paneStandin), recording every request, until the script asks it to stop;
+//   - observe reads the cluster, the store, the daemon's state route, claim listing and log, the
+//     pods' container logs and the stand-ins' records for the one check LEGION_E2E_CHECK names,
+//     and prints and keeps one JSON object for it. Four of its checks act as well, each through a
+//     route an operator has: bystanders creates the unrelated Pod and Job, hold-suspend and hold
+//     suspend and resume the claims through the daemon's operator routes, and bundle-refusals
+//     writes the invalid bundles it holds configdigest.ReadBundle to.
 //
 // What the proof stands in for: the GitHub Apps (a token command prints a fixture installation
 // release, and the stand-in GitHub answers those tokens), Dispatch, and the model. The setup hook's
 // command is the proof's own reader of what each role starts with. Everything else is production's:
-// the daemon's boot, its image probe, its supervision, the pods, the workers' Oh My Pi and plugins.
+// the daemon's boot, its image probe, its supervision and its rollout, the pods, the workers' Oh My
+// Pi and plugins. Nothing of the proof replaces a pod: every replacement a check reads is one the
+// daemon made on its own.
 package daemon
 
 import (
@@ -62,7 +69,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
@@ -94,21 +104,37 @@ const configMapRolloutPassWitness = `select coalesce(seq_scan, 0) + coalesce(idx
 	where schemaname = 'public' and relname = 'pod_replacements'`
 
 // configMapRolloutHTTP reads the daemon's routes directly: the act's container sets no proxy.
-var configMapRolloutHTTP = &http.Client{Timeout: 20 * time.Second}
+// configMapRolloutOperatorHTTP posts the operator's suspend and resume, which the daemon answers
+// once the claim's machine has taken them: a suspend waits for the role's process to stop.
+var (
+	configMapRolloutHTTP         = &http.Client{Timeout: 20 * time.Second}
+	configMapRolloutOperatorHTTP = &http.Client{Timeout: 5 * time.Minute}
+)
 
-// configMapRolloutLive is one act of the proof against one run's files, cluster and services.
+// configMapRolloutLive is one act of the proof against one run's files, cluster and services: the
+// project's (run.Project), the stage it reads or writes, the case its results are kept under, and,
+// for a check that reads a rollout, the result whose pods it starts from (from, "<case>/<check>"),
+// the stage those pods were built under (fromStage) and the log of the daemon that runs now
+// (daemonLog), which the script follows into the evidence.
 type configMapRolloutLive struct {
-	t        *testing.T
-	ctx      context.Context
-	run      configMapRolloutRun
-	stage    string
-	caseName string
-	evidence string
+	t         *testing.T
+	ctx       context.Context
+	run       configMapRolloutRun
+	stage     string
+	caseName  string
+	evidence  string
+	from      string
+	fromStage string
+	daemonLog string
 }
 
 // TestTheConfigMapRolloutLive makes the one act LEGION_E2E_PHASE names: stage, seed, stand-ins or
-// observe (the file's header says what each does). LEGION_E2E_STAGE names the stage an act reads
-// or writes and LEGION_E2E_CASE the case its results are kept under, before and baseline when unset.
+// observe (the file's header says what each does). LEGION_E2E_PROJECT names the project an act
+// reads or writes, LEGION_E2E_STAGE the stage and LEGION_E2E_CASE the case its results are kept
+// under: CMROLL, before and baseline when unset. A check that reads a rollout reads
+// LEGION_E2E_FROM, the result whose pods it starts from (<case>/pods-ready when unset),
+// LEGION_E2E_FROM_STAGE, the stage they were built under (before when unset), and
+// LEGION_E2E_DAEMON_LOG, the log of the daemon that runs now.
 func TestTheConfigMapRolloutLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -126,7 +152,16 @@ func TestTheConfigMapRolloutLive(t *testing.T) {
 	r := &configMapRolloutLive{
 		t: t, ctx: t.Context(), evidence: common["LEGION_E2E_EVIDENCE"],
 		stage: cmp.Or(os.Getenv("LEGION_E2E_STAGE"), "before"), caseName: cmp.Or(os.Getenv("LEGION_E2E_CASE"), "baseline"),
-		run: configMapRolloutRun{Work: common["LEGION_E2E_WORK"], Host: common["LEGION_E2E_SERVICES_HOST"]},
+		run: configMapRolloutRun{Work: common["LEGION_E2E_WORK"], Host: common["LEGION_E2E_SERVICES_HOST"],
+			Project: cmp.Or(os.Getenv("LEGION_E2E_PROJECT"), configMapRolloutProject)},
+		fromStage: cmp.Or(os.Getenv("LEGION_E2E_FROM_STAGE"), "before"), daemonLog: os.Getenv("LEGION_E2E_DAEMON_LOG"),
+	}
+	r.from = cmp.Or(os.Getenv("LEGION_E2E_FROM"), r.caseName+"/pods-ready")
+	if !slices.Contains(configMapRolloutProjects, r.run.Project) {
+		t.Fatalf("LEGION_E2E_PROJECT is %q, want one of %v", r.run.Project, configMapRolloutProjects)
+	}
+	if _, ok := configMapRolloutEditions[r.stage]; !ok {
+		t.Fatalf("LEGION_E2E_STAGE is %q, want one of %v", r.stage, configMapRolloutStages)
 	}
 	switch act := common["LEGION_E2E_PHASE"]; act {
 	case "stage":
@@ -144,16 +179,16 @@ func TestTheConfigMapRolloutLive(t *testing.T) {
 	case "observe":
 		values := env("LEGION_E2E_STORE_DSN", "LEGION_E2E_CHECK")
 		r.run.StoreDSN = values["LEGION_E2E_STORE_DSN"]
-		switch check := values["LEGION_E2E_CHECK"]; check {
-		case "pods-ready":
-			r.podsReady()
-		case "startup-receipts":
-			r.startupReceipts()
-		case "steady":
-			r.steady()
-		default:
-			t.Fatalf("LEGION_E2E_CHECK is %q, want pods-ready, startup-receipts or steady", check)
+		checks := map[string]func(){
+			"pods-ready": r.podsReady, "startup-receipts": r.startupReceipts, "steady": r.steady,
+			"bundle-refusals": r.bundleRefusals, "bystanders": r.bystanders, "after": r.after, "repeat": r.repeat,
+			"hold-suspend": r.holdSuspend, "hold": r.hold, "bystanders-unchanged": r.bystandersUnchanged,
 		}
+		check, ok := checks[values["LEGION_E2E_CHECK"]]
+		if !ok {
+			t.Fatalf("LEGION_E2E_CHECK is %q, want one of %v", values["LEGION_E2E_CHECK"], slices.Sorted(maps.Keys(checks)))
+		}
+		check()
 	default:
 		t.Fatalf("LEGION_E2E_PHASE is %q, want stage, seed, stand-ins or observe", act)
 	}
@@ -229,8 +264,10 @@ func (r *configMapRolloutLive) kube(cfg config.Config) (kubernetes.Interface, dy
 // writeStage writes the stage's files and holds them to every rule the untagged test holds them to,
 // here on the run's own addresses and image: the loaded file is a `controller: daemon` deployment
 // whose config_digest is the canonical digest of the records its pods consume, as the daemon loads
-// its pods' volumes and mounts, the run's own bundle passes configdigest.ReadBundle at that digest,
-// and the stage covers every route and family the proof reads (configMapRolloutCovers).
+// its pods' volumes and mounts, the project's own bundle passes configdigest.ReadBundle at that
+// digest, the stage covers every route and family the proof reads (configMapRolloutCovers), and a
+// stage after before differs from before in its ConfigMap values and its digest line alone and
+// from the stage it is deployed over in exactly the values configMapRolloutChanges names.
 func (r *configMapRolloutLive) writeStage() {
 	t := r.t
 	for _, name := range configMapRolloutTokens {
@@ -289,6 +326,15 @@ func (r *configMapRolloutLive) writeStage() {
 		if err := configMapRolloutSameShape(before, file, beforeObjects, files.Objects); err != nil {
 			t.Fatalf("stage %s differs from before in more than its ConfigMap values and its config_digest line:\n%v", r.stage, err)
 		}
+		rule := configMapRolloutChanges[r.stage]
+		over, err := readConfigMapRolloutObjects(filepath.Join(r.run.stagesDir(), rule.over, "configmaps.json"))
+		if err != nil {
+			t.Fatalf("stage %s is deployed over stage %s, which is not written: %v", r.stage, rule.over, err)
+		}
+		if err := configMapRolloutChangesFrom(r.run, r.stage, over, files.Objects); err != nil {
+			t.Fatal(err)
+		}
+		r.note("stage %s changes %v over stage %s, and nothing else but its config_digest line", r.stage, rule.keys, rule.over)
 	}
 	bundle, err := configdigest.ReadBundle(r.run.manifest())
 	if err != nil {
@@ -314,7 +360,13 @@ func (r *configMapRolloutLive) writeStage() {
 			record.DestinationKind, record.Destination, len(record.Value), inputs[i].SHA256[:12])
 	}
 	r.note("config_digest %s over %d consumed inputs, from configdigest.Records and configdigest.Digest; configdigest.ReadBundle accepts %s", digest, len(records), r.run.manifest())
-	r.report("stage-files", map[string]any{
+	// The before stage's result is stage-files, and each later stage's stage-files-<stage>, so the
+	// case keeps every stage it wrote.
+	check := "stage-files"
+	if r.stage != "before" {
+		check += "-" + r.stage
+	}
+	r.report(check, map[string]any{
 		"legionYaml": files.LegionYAML, "configMaps": files.ConfigMaps, "inputs": files.Inputs, "manifest": r.run.manifest(),
 		"configDigest": digest, "records": inputs, "setup": k.Setup,
 	})
@@ -360,7 +412,7 @@ func (r *configMapRolloutLive) seed(sessionDSN string) {
 		t.Fatalf("migrate the daemon's store: %v", err)
 	}
 	r.note("the daemon's store migrated: %d migrations applied", applied)
-	key := configMapRolloutIssue
+	key := r.run.issue()
 	token, err := claim.NewToken(project, key, claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -597,15 +649,18 @@ func recordedBy(recorder *configMapRolloutRecorder, model bool, next http.Handle
 // recorded. Each of these answers takes its route's path and query exactly as those clients send
 // them, and every other request is the board's own, so a request neither models still fails the
 // test at the board's default arm. answered counts each route the front answered, for the act's
-// result.
+// result. Each project a run deploys has a board and a front of its own (project, whose one issue
+// the reads name), on a port of its own, since a board answers one project's boot
+// (servedBootCall).
 type configMapRolloutDispatch struct {
 	board    *liveDispatch
+	project  string
 	mu       sync.Mutex
 	answered map[string]int
 }
 
 func (d *configMapRolloutDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	route, answer := configMapRolloutPluginAnswer(req)
+	route, answer := d.pluginAnswer(req)
 	if route == "" {
 		d.board.ServeHTTP(w, req)
 		return
@@ -626,14 +681,15 @@ func (d *configMapRolloutDispatch) reads() map[string]int {
 	return maps.Clone(d.answered)
 }
 
-// configMapRolloutPluginAnswer is the route req reads among configMapRolloutDispatch's, with
-// Dispatch's answer to it, or "" for a request the board answers.
-func configMapRolloutPluginAnswer(req *http.Request) (string, any) {
+// pluginAnswer is the route req reads among configMapRolloutDispatch's, with Dispatch's answer to
+// it, or "" for a request the board answers.
+func (d *configMapRolloutDispatch) pluginAnswer(req *http.Request) (string, any) {
 	if req.Method != http.MethodGet {
 		return "", nil
 	}
+	key := configMapRolloutRun{Project: d.project}.issue()
 	path, raw, query := req.URL.Path, req.URL.RawQuery, req.URL.Query()
-	issue, ref := "/api/v1/issues/"+configMapRolloutIssue, "dispatch://"+configMapRolloutIssue
+	issue, ref := "/api/v1/issues/"+key, "dispatch://"+key
 	rest, agents := strings.CutPrefix(path, "/api/v1/agents/")
 	session, answers := strings.CutSuffix(rest, "/answers")
 	switch {
@@ -662,12 +718,12 @@ func configMapRolloutPluginAnswer(req *http.Request) (string, any) {
 			direction = "from"
 		}
 		return "GET /api/v1/references?" + direction, map[string]any{"edges": []any{}, "node": map[string]any{
-			"kind": "issue", "id": configMapRolloutIssue, "ref": ref, "issue_key": configMapRolloutIssue, "project": configMapRolloutProject,
+			"kind": "issue", "id": key, "ref": ref, "issue_key": key, "project": d.project,
 			"made_by": []any{}, "made_at": nil, "changed_by": []any{}, "changed_at": nil, "parent": nil, "parent_version": nil,
 		}}
 	case path == issue+"/coverage" && raw == "":
 		return "GET /api/v1/issues/{key}/coverage", map[string]any{
-			"issue": configMapRolloutIssue, "spec_artifact_id": "", "has_plan": false, "requirements": []any{},
+			"issue": key, "spec_artifact_id": "", "has_plan": false, "requirements": []any{},
 			"gaps": []string{"the spec marks no requirements"},
 		}
 	}
@@ -675,21 +731,22 @@ func configMapRolloutPluginAnswer(req *http.Request) (string, any) {
 }
 
 // standIns serves the run's stand-ins on the services address until the script writes the stop
-// file: Dispatch, as liveDispatch answers every whole-daemon proof's boot and workflow, holding the
-// issue on the board in progress, behind configMapRolloutDispatch; the scripted model the operator
-// route names, paneStandin, which answers every turn; and GitHub's REST root, served under a
-// certificate of the act's own behind a CONNECT proxy that opens a tunnel to api.github.com and
-// github.com alone, which the daemon's container reaches through HTTPS_PROXY under that
-// certificate alone (configMapRolloutDaemonEnv). It checks the GitHub route through its own proxy
-// before it writes the ready file the script waits on. The pods run the worker image's real Oh My
-// Pi plugins, which read Dispatch for every model request, at each settled turn and in each
-// capability report; liveDispatch, which other proofs share with stub agents that make none of
-// those reads, models none of them, so the front answers them as Dispatch answers a session and an
-// issue with nothing to show. A request neither the front nor the board models fails this test
-// (the board's default arm), so the script's read of this act's --- PASS line is a check that one
-// of them answered every Dispatch request the daemon and the pods made; the result names the
-// front's reads apart, each route with its count (dispatchPluginReads), from the requests the
-// board does not model (dispatchUnmodeled).
+// file: each project's Dispatch, as liveDispatch answers every whole-daemon proof's boot and
+// workflow, holding the project's issue on the board in progress, behind configMapRolloutDispatch,
+// at the project's own port; the scripted model every project's operator route names, paneStandin,
+// which answers every turn; and GitHub's REST root, served under a certificate of the act's own
+// behind a CONNECT proxy that opens a tunnel to api.github.com and github.com alone, which the
+// daemon's container reaches through HTTPS_PROXY under that certificate alone
+// (configMapRolloutDaemonEnv). It checks the GitHub route through its own proxy before it writes
+// the ready file the script waits on. The pods run the worker image's real Oh My Pi plugins, which
+// read Dispatch for every model request, at each settled turn and in each capability report;
+// liveDispatch, which other proofs share with stub agents that make none of those reads, models
+// none of them, so the front answers them as Dispatch answers a session and an issue with nothing
+// to show. A request neither a front nor its board models fails this test (the board's default
+// arm), so the script's read of this act's --- PASS line is a check that one of them answered
+// every Dispatch request the daemons and the pods made; the result names each front's reads
+// apart, by project and each route with its count (dispatchPluginReads), from the requests no
+// board models (dispatchUnmodeled).
 func (r *configMapRolloutLive) standIns() {
 	t := r.t
 	dir := filepath.Dir(r.run.gitHubCA())
@@ -702,18 +759,24 @@ func (r *configMapRolloutLive) standIns() {
 	dispatchLog := newConfigMapRolloutRecorder(t, filepath.Join(records, "dispatch-requests.jsonl"))
 	modelLog := newConfigMapRolloutRecorder(t, filepath.Join(records, "model-requests.jsonl"))
 	githubLog := newConfigMapRolloutRecorder(t, filepath.Join(records, "github-requests.jsonl"))
-	board := newLiveDispatch(t, configMapRolloutProject)
-	board.show(configMapRolloutIssue, "in_progress")
-	front := &configMapRolloutDispatch{board: board, answered: map[string]int{}}
 	model := &paneStandin{modelStandin: &modelStandin{name: configMapRolloutModelProvider}}
 	github, ca := configMapRolloutGitHub(t, githubLog)
 	if err := os.WriteFile(r.run.gitHubCA(), ca, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	servers := []*http.Server{
-		r.serve(configMapRolloutDispatchPort, recordedBy(dispatchLog, false, front)),
 		r.serve(configMapRolloutModelPort, recordedBy(modelLog, true, model)),
 		r.serve(configMapRolloutProxyPort, recordedBy(githubLog, false, configMapRolloutProxy(github.Listener.Addr().String()))),
+	}
+	fronts := map[string]*configMapRolloutDispatch{}
+	var served []string
+	for _, project := range configMapRolloutProjects {
+		run := configMapRolloutRun{Host: r.run.Host, Project: project}
+		board := newLiveDispatch(t, project)
+		board.show(run.issue(), "in_progress")
+		fronts[project] = &configMapRolloutDispatch{board: board, project: project, answered: map[string]int{}}
+		servers = append(servers, r.serve(run.dispatchPort(), recordedBy(dispatchLog, false, fronts[project])))
+		served = append(served, project+" at "+run.url(run.dispatchPort()))
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(ca) {
@@ -733,8 +796,8 @@ func (r *configMapRolloutLive) standIns() {
 		t.Fatalf("GitHub through the stand-in proxy answered %d", response.StatusCode)
 	}
 	client.CloseIdleConnections()
-	r.note("Dispatch at %s, the model at %s, GitHub's REST root through the CONNECT proxy %s under %s",
-		r.run.url(configMapRolloutDispatchPort), r.run.url(configMapRolloutModelPort), proxy, r.run.gitHubCA())
+	r.note("Dispatch of %s, the model at %s, GitHub's REST root through the CONNECT proxy %s under %s",
+		strings.Join(served, " and "), r.run.url(configMapRolloutModelPort), proxy, r.run.gitHubCA())
 	if err := os.WriteFile(filepath.Join(dir, "ready"), []byte("ready\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -758,7 +821,10 @@ func (r *configMapRolloutLive) standIns() {
 		cancel()
 	}
 	unmodeled := dispatchLog.answered(http.StatusServiceUnavailable)
-	pluginReads := front.reads()
+	pluginReads := map[string]map[string]int{}
+	for project, front := range fronts {
+		pluginReads[project] = front.reads()
+	}
 	missing := githubLog.answered(http.StatusNotFound)
 	r.note("Dispatch answered %d requests (the pods' plugin reads the front answered: %v; %d the board does not model: %v), the model %d, GitHub and its proxy %d (%d it does not serve: %v)",
 		dispatchLog.count(), pluginReads, len(unmodeled), unmodeled, modelLog.count(), githubLog.count(), len(missing), missing)
@@ -908,14 +974,17 @@ type configMapRolloutClaims struct {
 	} `json:"pod_update_rounds"`
 }
 
-// configMapRolloutClaim is one claim of that listing, as the proof reads it.
+// configMapRolloutClaim is one claim of that listing, as the proof reads it: its locator, the
+// update round it is in (absent when none is open), and who suspended it while it is suspended.
 type configMapRolloutClaim struct {
-	Token      claim.Token      `json:"token"`
-	Issue      string           `json:"issue"`
-	Role       claim.Role       `json:"role"`
-	Generation uint64           `json:"generation"`
-	State      string           `json:"state"`
-	Locator    *runtime.Locator `json:"locator,omitempty"`
+	Token       claim.Token      `json:"token"`
+	Issue       string           `json:"issue"`
+	Role        claim.Role       `json:"role"`
+	Generation  uint64           `json:"generation"`
+	State       string           `json:"state"`
+	Locator     *runtime.Locator `json:"locator,omitempty"`
+	UpdateRound string           `json:"updateRound,omitempty"`
+	SuspendedBy string           `json:"suspendedBy,omitempty"`
 }
 
 // configMapRolloutState is what the proof reads of the daemon's state route (GET
@@ -1004,7 +1073,7 @@ func (r *configMapRolloutLive) targets(cfg config.Config) []configMapRolloutTarg
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	implementer, err := claim.NewToken(project, configMapRolloutIssue, claim.RoleImplementer)
+	implementer, err := claim.NewToken(project, r.run.issue(), claim.RoleImplementer)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -1059,87 +1128,116 @@ func (r *configMapRolloutLive) podsReady() {
 	r.report("pods-ready", map[string]any{"pods": ready})
 }
 
-// readyPods is both targets as podsReady holds them, or why not yet.
-func (r *configMapRolloutLive) readyPods(cfg config.Config, clients kubernetes.Interface, dyn dynamic.Interface) ([]configMapRolloutReadyPod, string) {
+// reading is one reading of what the proof holds the target pods to: the operator's claim listing,
+// the state route and the pods of the namespace, or why it could not be read.
+func (r *configMapRolloutLive) reading(cfg config.Config, clients kubernetes.Interface) (configMapRolloutClaims, configMapRolloutState, []corev1.Pod, string) {
 	listed, err := r.claims(cfg)
 	if err != nil {
-		return nil, "the operator's claim listing: " + err.Error()
+		return listed, configMapRolloutState{}, nil, "the operator's claim listing: " + err.Error()
 	}
 	state, err := r.state(cfg)
 	if err != nil {
-		return nil, "the state route: " + err.Error()
+		return listed, state, nil, "the state route: " + err.Error()
 	}
-	namespace := cfg.Runtime.Kubernetes.Namespace
-	pods, err := clients.CoreV1().Pods(namespace).List(r.ctx, metav1.ListOptions{})
+	pods, err := clients.CoreV1().Pods(cfg.Runtime.Kubernetes.Namespace).List(r.ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, "the pods: " + err.Error()
+		return listed, state, nil, "the pods: " + err.Error()
+	}
+	return listed, state, pods.Items, ""
+}
+
+// readyPods is both targets as podsReady holds them, or why not yet.
+func (r *configMapRolloutLive) readyPods(cfg config.Config, clients kubernetes.Interface, dyn dynamic.Interface) ([]configMapRolloutReadyPod, string) {
+	listed, state, pods, why := r.reading(cfg, clients)
+	if why != "" {
+		return nil, why
 	}
 	var ready []configMapRolloutReadyPod
 	for _, target := range r.targets(cfg) {
-		at := slices.IndexFunc(listed.Claims, func(c configMapRolloutClaim) bool { return c.Token == target.token })
-		if at < 0 {
-			return nil, fmt.Sprintf("the daemon holds no claim %s", target.token)
+		pod, why := r.readyPod(cfg, dyn, listed, state, pods, target)
+		if why != "" {
+			return nil, why
 		}
-		held := listed.Claims[at]
-		if held.Locator == nil || held.Locator.Sandbox == nil || held.Locator.Sandbox.PodUID == "" {
-			return nil, fmt.Sprintf("claim %s is %s with no pod in its locator", held.Token, held.State)
-		}
-		uid := held.Locator.Sandbox.PodUID
-		var pod *corev1.Pod
-		for i := range pods.Items {
-			if string(pods.Items[i].UID) == uid {
-				pod = &pods.Items[i]
-			}
-		}
-		switch {
-		case pod == nil:
-			return nil, fmt.Sprintf("claim %s names pod uid %s, which the API server does not hold", held.Token, uid)
-		case pod.DeletionTimestamp != nil:
-			return nil, fmt.Sprintf("claim %s's pod %s is terminating", held.Token, pod.Name)
-		case !configMapRolloutPodReady(pod):
-			return nil, fmt.Sprintf("claim %s's pod %s is %s and not Ready", held.Token, pod.Name, pod.Status.Phase)
-		case liveString(pod.Spec.RuntimeClassName) != "gvisor":
-			return nil, fmt.Sprintf("claim %s's pod %s runs under %q, not gvisor", held.Token, pod.Name, liveString(pod.Spec.RuntimeClassName))
-		}
-		sandbox, err := dyn.Resource(controllerSweepLiveSandboxes).Namespace(namespace).Get(r.ctx, held.Locator.Sandbox.Name, metav1.GetOptions{})
-		if err != nil {
-			return nil, fmt.Sprintf("claim %s's Sandbox %s: %v", held.Token, held.Locator.Sandbox.Name, err)
-		}
-		var shown json.RawMessage
-		if target.role == claim.RoleController {
-			if len(state.ControllerLocator) == 0 || string(state.ControllerLocator) == "null" {
-				return nil, "the state route shows no registered controller yet"
-			}
-			shown = state.ControllerLocator
-		} else {
-			worker, ok := state.Issues[configMapRolloutIssue].Workers[target.role]
-			var seen struct {
-				Locator *runtime.Locator `json:"locator"`
-			}
-			if !ok || json.Unmarshal(worker.Claim, &seen) != nil || seen.Locator == nil || seen.Locator.Sandbox == nil || seen.Locator.Sandbox.PodUID != uid {
-				return nil, fmt.Sprintf("the state route does not show %s's %s in pod uid %s", configMapRolloutIssue, target.role, uid)
-			}
-			shown = worker.Claim
-		}
-		started := time.Time{}
-		if pod.Status.StartTime != nil {
-			started = pod.Status.StartTime.Time
-		}
-		ready = append(ready, configMapRolloutReadyPod{
-			Role: target.role, Claim: held.Token, ClaimState: held.State, Generation: held.Generation, Pod: pod.Name, UID: uid,
-			StartTime: started, RuntimeClass: liveString(pod.Spec.RuntimeClassName), Sandbox: sandbox.GetName(),
-			SandboxUID: string(sandbox.GetUID()), Container: target.container, Locator: *held.Locator, StateRoute: shown,
-		})
+		ready = append(ready, pod)
 	}
 	return ready, ""
 }
 
-// baseline is the case's pods as pods-ready kept them.
-func (r *configMapRolloutLive) baseline() []configMapRolloutReadyPod {
-	r.t.Helper()
-	raw, err := os.ReadFile(r.resultPath("pods-ready"))
+// readyPod is target's pod as podsReady holds it, or why not yet, from one reading (reading): the
+// claim's locator names a pod the API server holds Ready and not terminating, with
+// runtimeClassName gvisor, in the Sandbox the locator names; the state route names the
+// implementer's same pod, and shows the controller registered.
+func (r *configMapRolloutLive) readyPod(cfg config.Config, dyn dynamic.Interface, listed configMapRolloutClaims, state configMapRolloutState,
+	pods []corev1.Pod, target configMapRolloutTarget) (configMapRolloutReadyPod, string) {
+	at := slices.IndexFunc(listed.Claims, func(c configMapRolloutClaim) bool { return c.Token == target.token })
+	if at < 0 {
+		return configMapRolloutReadyPod{}, fmt.Sprintf("the daemon holds no claim %s", target.token)
+	}
+	held := listed.Claims[at]
+	if held.Locator == nil || held.Locator.Sandbox == nil || held.Locator.Sandbox.PodUID == "" {
+		return configMapRolloutReadyPod{}, fmt.Sprintf("claim %s is %s with no pod in its locator", held.Token, held.State)
+	}
+	uid := held.Locator.Sandbox.PodUID
+	var pod *corev1.Pod
+	for i := range pods {
+		if string(pods[i].UID) == uid {
+			pod = &pods[i]
+		}
+	}
+	switch {
+	case pod == nil:
+		return configMapRolloutReadyPod{}, fmt.Sprintf("claim %s names pod uid %s, which the API server does not hold", held.Token, uid)
+	case pod.DeletionTimestamp != nil:
+		return configMapRolloutReadyPod{}, fmt.Sprintf("claim %s's pod %s is terminating", held.Token, pod.Name)
+	case !configMapRolloutPodReady(pod):
+		return configMapRolloutReadyPod{}, fmt.Sprintf("claim %s's pod %s is %s and not Ready", held.Token, pod.Name, pod.Status.Phase)
+	case liveString(pod.Spec.RuntimeClassName) != "gvisor":
+		return configMapRolloutReadyPod{}, fmt.Sprintf("claim %s's pod %s runs under %q, not gvisor", held.Token, pod.Name, liveString(pod.Spec.RuntimeClassName))
+	}
+	namespace := cfg.Runtime.Kubernetes.Namespace
+	sandbox, err := dyn.Resource(controllerSweepLiveSandboxes).Namespace(namespace).Get(r.ctx, held.Locator.Sandbox.Name, metav1.GetOptions{})
 	if err != nil {
-		r.t.Fatalf("pods-ready's result: %v; the script runs pods-ready first", err)
+		return configMapRolloutReadyPod{}, fmt.Sprintf("claim %s's Sandbox %s: %v", held.Token, held.Locator.Sandbox.Name, err)
+	}
+	var shown json.RawMessage
+	if target.role == claim.RoleController {
+		if len(state.ControllerLocator) == 0 || string(state.ControllerLocator) == "null" {
+			return configMapRolloutReadyPod{}, "the state route shows no registered controller yet"
+		}
+		shown = state.ControllerLocator
+	} else {
+		worker, ok := state.Issues[r.run.issue()].Workers[target.role]
+		var seen struct {
+			Locator *runtime.Locator `json:"locator"`
+		}
+		if !ok || json.Unmarshal(worker.Claim, &seen) != nil || seen.Locator == nil || seen.Locator.Sandbox == nil || seen.Locator.Sandbox.PodUID != uid {
+			return configMapRolloutReadyPod{}, fmt.Sprintf("the state route does not show %s's %s in pod uid %s", r.run.issue(), target.role, uid)
+		}
+		shown = worker.Claim
+	}
+	started := time.Time{}
+	if pod.Status.StartTime != nil {
+		started = pod.Status.StartTime.Time
+	}
+	return configMapRolloutReadyPod{
+		Role: target.role, Claim: held.Token, ClaimState: held.State, Generation: held.Generation, Pod: pod.Name, UID: uid,
+		StartTime: started, RuntimeClass: liveString(pod.Spec.RuntimeClassName), Sandbox: sandbox.GetName(),
+		SandboxUID: string(sandbox.GetUID()), Container: target.container, Locator: *held.Locator, StateRoute: shown,
+	}, ""
+}
+
+// keptPods is the target pods the result name ("<case>/<check>") kept under `pods`: pods-ready's
+// baseline, or the pods a rollout's check left, which the next check of the case starts from.
+func (r *configMapRolloutLive) keptPods(name string) []configMapRolloutReadyPod {
+	r.t.Helper()
+	caseName, check, ok := strings.Cut(name, "/")
+	if !ok {
+		r.t.Fatalf("the result %q names no <case>/<check>", name)
+	}
+	path := filepath.Join(r.evidence, "results", caseName, check+".json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		r.t.Fatalf("%s's result: %v; the script runs %s before this check", name, err, check)
 	}
 	var kept struct {
 		Observed struct {
@@ -1147,10 +1245,10 @@ func (r *configMapRolloutLive) baseline() []configMapRolloutReadyPod {
 		} `json:"observed"`
 	}
 	if err := json.Unmarshal(raw, &kept); err != nil {
-		r.t.Fatalf("decode %s: %v", r.resultPath("pods-ready"), err)
+		r.t.Fatalf("decode %s: %v", path, err)
 	}
 	if len(kept.Observed.Pods) != 2 {
-		r.t.Fatalf("%s holds %d pods, want the issue pod and the controller's", r.resultPath("pods-ready"), len(kept.Observed.Pods))
+		r.t.Fatalf("%s holds %d pods, want the issue pod and the controller's", path, len(kept.Observed.Pods))
 	}
 	return kept.Observed.Pods
 }
@@ -1198,17 +1296,17 @@ type configMapRolloutReceipts struct {
 
 // startupReceipts waits, up to 15 minutes, for each target pod's role to have printed a receipt
 // (configMapRolloutSetupScript) for every input the stage's pods consume, read from the pod's
-// container log, and holds every receipt of that role in that pod to the stage's data as the run's
-// own bundle carries it (configdigest.ReadBundle): the receipt names the pod's uid and its role, and
-// its sha256 and its bytes are the input's. A receipt that names another pod, another role or other
-// bytes fails at once, since waiting changes none of them. Each start's PI_CONFIG_FILES must name
-// every overlay the configuration wires to that role (configMapRolloutOverlays). Then it waits for
-// a Messages request at the scripted model naming configMapRolloutModelID, the model the operator
-// route's overlay selects.
+// container log, and holds every receipt of that role in that pod to the stage's data as the
+// project's own bundle carries it (configdigest.ReadBundle): the receipt names the pod's uid and
+// its role, and its sha256 and its bytes are the input's. A receipt that names another pod, another
+// role or other bytes fails at once, since waiting changes none of them. Each start's
+// PI_CONFIG_FILES must name every overlay the configuration wires to that role
+// (configMapRolloutOverlays). Then it waits for a Messages request at the scripted model naming the
+// model the stage's operator route serves and selects (configMapRolloutRun.model).
 func (r *configMapRolloutLive) startupReceipts() {
 	t := r.t
 	cfg := r.config()
-	pods := r.baseline()
+	pods := r.keptPods(r.from)
 	bundle, err := configdigest.ReadBundle(r.run.manifest())
 	if err != nil {
 		t.Fatalf("the run's own bundle: %v", err)
@@ -1221,9 +1319,13 @@ func (r *configMapRolloutLive) startupReceipts() {
 	deadline := time.Now().Add(15 * time.Minute)
 	var observed []configMapRolloutReceipts
 	var why, last string
+	var wrong bool
 	for {
-		if observed, why = r.receipts(cfg, clients, pods, payload.Records); why == "" {
+		if observed, why, wrong = r.receipts(cfg, clients, pods, payload.Records); why == "" {
 			break
+		}
+		if wrong {
+			t.Fatal(why)
 		}
 		if why != last {
 			r.note("waiting: %s", why)
@@ -1242,7 +1344,7 @@ func (r *configMapRolloutLive) startupReceipts() {
 	var turns int
 	last = ""
 	for {
-		if models, turns, why = r.modelReached(); why == "" {
+		if models, turns, why = r.modelReached(r.run.model(r.stage)); why == "" {
 			break
 		}
 		if why != last {
@@ -1254,23 +1356,28 @@ func (r *configMapRolloutLive) startupReceipts() {
 		}
 		time.Sleep(10 * time.Second)
 	}
-	selected := configMapRolloutModelProvider + "/" + configMapRolloutModelID
+	selected := configMapRolloutModelProvider + "/" + r.run.model(r.stage)
 	r.note("the scripted model answered %d Messages requests naming %s, the model the operator route selects (%s); requests by model %v",
-		turns, configMapRolloutModelID, selected, models)
+		turns, r.run.model(r.stage), selected, models)
 	r.report("startup-receipts", map[string]any{
 		"pods": observed, "model": map[string]any{"selected": selected, "messagesRequests": turns, "byModel": models},
 	})
 }
 
-// receipts is each target pod's receipts as startupReceipts holds them, or why not yet.
-func (r *configMapRolloutLive) receipts(cfg config.Config, clients kubernetes.Interface, pods []configMapRolloutReadyPod, want []configdigest.Record) ([]configMapRolloutReceipts, string) {
+// receipts is each target pod's receipts as startupReceipts holds them, or why not: wrong is true
+// where a receipt shows other bytes than the stage's, or a start's PI_CONFIG_FILES lacks an
+// overlay wired to its role, which no wait changes for that pod, and false where a receipt is not
+// printed yet. A receipt that names another pod's uid fails the act: the setup hook printed what
+// its own role's environment holds.
+func (r *configMapRolloutLive) receipts(cfg config.Config, clients kubernetes.Interface, pods []configMapRolloutReadyPod,
+	want []configdigest.Record) ([]configMapRolloutReceipts, string, bool) {
 	t := r.t
 	namespace := cfg.Runtime.Kubernetes.Namespace
 	var observed []configMapRolloutReceipts
 	for _, pod := range pods {
 		log, err := clients.CoreV1().Pods(namespace).GetLogs(pod.Pod, &corev1.PodLogOptions{Container: pod.Container}).DoRaw(r.ctx)
 		if err != nil {
-			return nil, fmt.Sprintf("the log of pod %s's %s container: %v", pod.Pod, pod.Container, err)
+			return nil, fmt.Sprintf("the log of pod %s's %s container: %v", pod.Pod, pod.Container, err), false
 		}
 		receipts, err := parseConfigMapRolloutReceipts(log)
 		if err != nil {
@@ -1295,14 +1402,14 @@ func (r *configMapRolloutLive) receipts(cfg config.Config, clients kubernetes.In
 					continue
 				}
 				if receipt.SHA256 != read.SHA256 || !bytes.Equal(receipt.Bytes, record.Value) {
-					t.Fatalf("%s in pod %s read %s at generation %s as sha256 %s (%d bytes); the stage holds %s/%s key %s there as sha256 %s (%d bytes)",
+					return observed, fmt.Sprintf("%s in pod %s read %s at generation %s as sha256 %s (%d bytes); the stage holds %s/%s key %s there as sha256 %s (%d bytes)",
 						pod.Role, pod.Pod, record.Destination, receipt.Generation, receipt.SHA256, len(receipt.Bytes),
-						record.Namespace, record.ConfigMap, record.Key, read.SHA256, read.Bytes)
+						record.Namespace, record.ConfigMap, record.Key, read.SHA256, read.Bytes), true
 				}
 				read.Generations = append(read.Generations, receipt.Generation)
 			}
 			if len(read.Generations) == 0 {
-				return nil, fmt.Sprintf("%s in pod %s has printed no receipt of %s", pod.Role, pod.Pod, record.Destination)
+				return observed, fmt.Sprintf("%s in pod %s has printed no receipt of %s", pod.Role, pod.Pod, record.Destination), false
 			}
 			held.Reads = append(held.Reads, read)
 		}
@@ -1313,23 +1420,25 @@ func (r *configMapRolloutLive) receipts(cfg config.Config, clients kubernetes.In
 			}
 			for _, overlay := range overlays {
 				if !slices.Contains(receipt.Files, overlay) {
-					t.Fatalf("%s in pod %s started at generation %s with PI_CONFIG_FILES %q, which names no %s, an overlay the configuration wires to it",
-						pod.Role, pod.Pod, receipt.Generation, strings.Join(receipt.Files, ":"), overlay)
+					return observed, fmt.Sprintf("%s in pod %s started at generation %s with PI_CONFIG_FILES %q, which names no %s, an overlay the configuration wires to it",
+						pod.Role, pod.Pod, receipt.Generation, strings.Join(receipt.Files, ":"), overlay), true
 				}
 			}
 			held.PIConfigFiles = receipt.Files
 		}
 		if held.PIConfigFiles == nil {
-			return nil, fmt.Sprintf("%s in pod %s has printed no PI_CONFIG_FILES receipt", pod.Role, pod.Pod)
+			return observed, fmt.Sprintf("%s in pod %s has printed no PI_CONFIG_FILES receipt", pod.Role, pod.Pod), false
 		}
 		observed = append(observed, held)
 	}
-	return observed, ""
+	return observed, "", false
 }
 
 // modelReached reads the model stand-in's record: the Messages requests by the model each named,
-// the count of those naming configMapRolloutModelID, and why not yet where none does.
-func (r *configMapRolloutLive) modelReached() (map[string]int, int, string) {
+// the count of those naming model, and why not yet where none does. Each project's stage's model is
+// its own (configMapRolloutRun.model), so a request naming it came from a role that read that
+// stage's operator route.
+func (r *configMapRolloutLive) modelReached(model string) (map[string]int, int, string) {
 	raw, err := os.ReadFile(filepath.Join(r.evidence, "standins", "model-requests.jsonl"))
 	if err != nil {
 		return nil, 0, "the model stand-in has recorded no request: " + err.Error()
@@ -1343,24 +1452,44 @@ func (r *configMapRolloutLive) modelReached() (map[string]int, int, string) {
 		}
 		if request.Method == http.MethodPost && strings.HasSuffix(request.Path, "/v1/messages") {
 			models[request.Model]++
-			if request.Model == configMapRolloutModelID {
+			if request.Model == model {
 				turns++
 			}
 		}
 	}
 	if turns == 0 {
-		return models, 0, fmt.Sprintf("no Messages request at the scripted model names %s yet (Messages requests by model: %v)", configMapRolloutModelID, models)
+		return models, 0, fmt.Sprintf("no Messages request at the scripted model names %s yet (Messages requests by model: %v)", model, models)
 	}
 	return models, turns, ""
 }
 
-// configMapRolloutSample is one read of the steady window: the pass witness's count, and each
-// target pod's uid and its claim's state then.
+// configMapRolloutSample is one read of a window the proof holds pods through: the pass witness's
+// count, and each target pod's uid and its claim's state then.
 type configMapRolloutSample struct {
 	At     time.Time         `json:"at"`
 	Reads  int64             `json:"podReplacementsReads"`
 	Pods   map[string]string `json:"podUids"`
 	Claims map[string]string `json:"claimStates"`
+}
+
+// passWitness opens the project's store and answers a read of the pass witness
+// (configMapRolloutPassWitness), with the close of the store.
+func (r *configMapRolloutLive) passWitness() (func() int64, func()) {
+	t := r.t
+	st, err := store.Open(r.ctx, r.run.StoreDSN)
+	if err != nil {
+		t.Fatalf("open the daemon's store: %v", err)
+	}
+	return func() int64 {
+		var n int64
+		if err := st.Pool().QueryRow(r.ctx, configMapRolloutPassWitness).Scan(&n); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				t.Fatal("the daemon's store has no pod_replacements table to witness its passes by")
+			}
+			t.Fatalf("read the pass witness: %v", err)
+		}
+		return n
+	}, st.Close
 }
 
 // steady holds both baseline pods through at least two of the daemon's own update passes: every 15
@@ -1371,23 +1500,10 @@ type configMapRolloutSample struct {
 func (r *configMapRolloutLive) steady() {
 	t := r.t
 	cfg := r.config()
-	pods := r.baseline()
+	pods := r.keptPods(r.from)
 	clients, _ := r.kube(cfg)
-	st, err := store.Open(r.ctx, r.run.StoreDSN)
-	if err != nil {
-		t.Fatalf("open the daemon's store: %v", err)
-	}
-	defer st.Close()
-	reads := func() int64 {
-		var n int64
-		if err := st.Pool().QueryRow(r.ctx, configMapRolloutPassWitness).Scan(&n); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				t.Fatal("the daemon's store has no pod_replacements table to witness its passes by")
-			}
-			t.Fatalf("read the pass witness: %v", err)
-		}
-		return n
-	}
+	reads, closeStore := r.passWitness()
+	defer closeStore()
 	start := reads()
 	r.note("the pass witness (reads of pod_replacements) stands at %d", start)
 	deadline := time.Now().Add(6 * time.Minute)
@@ -1457,4 +1573,913 @@ func (r *configMapRolloutLive) holdBaseline(cfg config.Config, clients kubernete
 		sample.Pods[string(pod.Role)] = pod.UID
 	}
 	return listed
+}
+
+// ---- the rollout cases ---------------------------------------------------------------------------
+
+// configMapRolloutRepointLine is the line supervise's Machine.repoint (internal/supervise/
+// repoint.go) writes, with the claim and the observation's detail, where the runtime observed a
+// claim's process alive at an address a process launched now is not handed (runtime.StaleAddress)
+// and the supervisor relaunches the claim. A controller pod built under another config_digest is
+// observed so (the sandbox runtime's movedConfigDigest, read in observe.go's evaluate), and the
+// detail names the pod, the moved key, the digest the pod was built under and the one the daemon
+// holds (configMapRolloutDigestKey).
+const configMapRolloutRepointLine = "supervise: the process is alive at a stale address; replacing it with one at the current address"
+
+// configMapRolloutDigestKey is the key a moved config_digest is named under in an observation's
+// detail: the sandbox runtime's configDigestKey, as movedAddress.String names it, `<key> <held>,
+// now <want>`.
+const configMapRolloutDigestKey = "runtime.kubernetes.pod.config_digest"
+
+// configMapRolloutLaunchLines are the lines a launch of a claim's process writes: supervise's
+// launch ("supervise: launched", Machine's launch in internal/supervise/machine.go) and the start
+// of a role's process in its issue pod (internal/supervise/podstart.go's podStartedLine).
+var configMapRolloutLaunchLines = []string{"supervise: launched", "supervise: started a role's process in its issue pod"}
+
+// configMapRolloutRolloutBound is how long a rollout's check waits for every assertion it requires.
+// It is twice the sum of the baseline run's own steps (e2e run 48500532378): the daemon's boot to
+// /readyz (21 s), the first update pass, which the sweep makes once a minute (60 s), the round's
+// bound, pod_update_grace_minutes (60 s), the pass that replaces the pod past it (60 s), a pod's
+// start to its role's registration under gVisor (the baseline's Sandbox to a registered
+// implementer took 22 s; 60 s), and the role's first Messages request (the baseline's came within
+// a second of the controller's registration; 30 s): 291 s, so 10 minutes. The controller's relaunch
+// comes at the boot's first observation of its claim, well inside the issue pod's.
+const configMapRolloutRolloutBound = 10 * time.Minute
+
+// The assertions a rollout's check reads (readRollout), each named as its result names it.
+const (
+	configMapRolloutNewIssuePod       = "new-issue-pod"
+	configMapRolloutNewControllerPod  = "new-controller-pod"
+	configMapRolloutClaimLocators     = "claim-locators"
+	configMapRolloutIssueRound        = "issue-round"
+	configMapRolloutControllerRepoint = "controller-repoint"
+	configMapRolloutReceiptsHeld      = "receipts"
+	configMapRolloutModelHeld         = "model"
+)
+
+var (
+	// configMapRolloutAfterAssertions are the after check's: a new issue pod and a new controller pod,
+	// each Ready under gVisor, the claims' locators naming them, the issue pod's update round opened
+	// over config_digest alone, the controller's relaunch naming the digest key, each new pod's
+	// receipts of the stage's bytes, and Oh My Pi reaching the model the stage's route selects.
+	configMapRolloutAfterAssertions = []string{configMapRolloutNewIssuePod, configMapRolloutNewControllerPod, configMapRolloutClaimLocators,
+		configMapRolloutIssueRound, configMapRolloutControllerRepoint, configMapRolloutReceiptsHeld, configMapRolloutModelHeld}
+	// configMapRolloutHoldAssertions are the hold check's, once the claims are resumed: the two new
+	// pods, the locators naming them and their receipts of the hold stage's bytes. The controller's
+	// claim is suspended when the daemon restarts, so no observation repoints it: its resume's launch
+	// replaces its pod (the sandbox runtime's relaunch, configDigestDrift).
+	configMapRolloutHoldAssertions = []string{configMapRolloutNewIssuePod, configMapRolloutNewControllerPod, configMapRolloutClaimLocators,
+		configMapRolloutReceiptsHeld}
+	// configMapRolloutValueAssertions are the UID and new-value assertions the approved negative
+	// control holds a mutant to: its daemon must fail each.
+	configMapRolloutValueAssertions = []string{configMapRolloutNewIssuePod, configMapRolloutNewControllerPod, configMapRolloutReceiptsHeld}
+)
+
+// configMapRolloutAssertion is one assertion of a rollout as its result keeps it: its name, whether
+// it held at the check's last reading, and what that reading observed.
+type configMapRolloutAssertion struct {
+	Name     string `json:"name"`
+	Held     bool   `json:"held"`
+	Observed any    `json:"observed"`
+}
+
+// configMapRolloutReconciling is the daemon's own evidence that it ran and reconciled over a
+// check's window: the update passes the pass witness counted, its /readyz answer, the controller's
+// registration on its state route, both target claims holding a pod in their locators, and its last
+// pod update sweep having run. Healthy is all of them, with two passes or more.
+type configMapRolloutReconciling struct {
+	Witness              string `json:"witness"`
+	ReadsAtStart         int64  `json:"readsAtStart"`
+	Passes               int64  `json:"passes"`
+	Readyz               string `json:"readyz"`
+	ControllerRegistered bool   `json:"controllerRegistered"`
+	ClaimsLocated        bool   `json:"claimsLocated"`
+	Swept                bool   `json:"swept"`
+	Healthy              bool   `json:"healthy"`
+}
+
+// configMapRolloutRollout is a rollout check's result: the pods it began from (the result from
+// names) under the digest of fromStage, the stage's digest and model, the assertions it required
+// and the UID and new-value ones among every assertion, each assertion as its last reading found
+// it, the required ones that did not hold, its verdict (passed or assertions-failed), how long it
+// took, the new pods where both stand, and the daemon's reconciliation over its window.
+type configMapRolloutRollout struct {
+	From            string                      `json:"from"`
+	FromStage       string                      `json:"fromStage"`
+	FromPods        map[string]string           `json:"fromPods"`
+	FromDigest      string                      `json:"fromDigest"`
+	Digest          string                      `json:"digest"`
+	Model           string                      `json:"model"`
+	DaemonLog       string                      `json:"daemonLog"`
+	Bound           string                      `json:"bound"`
+	Required        []string                    `json:"required"`
+	ValueAssertions []string                    `json:"valueAssertions"`
+	Assertions      []configMapRolloutAssertion `json:"assertions"`
+	Failed          []string                    `json:"failed"`
+	Verdict         string                      `json:"verdict"`
+	Took            string                      `json:"took"`
+	Pods            []configMapRolloutReadyPod  `json:"pods,omitempty"`
+	Reconciling     configMapRolloutReconciling `json:"reconciling"`
+}
+
+// daemonLines is every line of the daemon's log (LEGION_E2E_DAEMON_LOG, which the script follows
+// from the daemon's container into the evidence) that is a JSON object, as the daemon's slog
+// handler writes each; a line still being written is read at the next call.
+func (r *configMapRolloutLive) daemonLines() []map[string]any {
+	r.t.Helper()
+	if r.daemonLog == "" {
+		r.t.Fatal("LEGION_E2E_DAEMON_LOG is unset; scripts/e2e/configmap-rollout-kind.sh names the log of the daemon that runs")
+	}
+	raw, err := os.ReadFile(r.daemonLog)
+	if err != nil {
+		r.t.Fatalf("the daemon's log: %v", err)
+	}
+	var lines []map[string]any
+	for _, line := range strings.Split(string(raw), "\n") {
+		var entry map[string]any
+		if strings.HasPrefix(line, "{") && json.Unmarshal([]byte(line), &entry) == nil {
+			lines = append(lines, entry)
+		}
+	}
+	return lines
+}
+
+// configMapRolloutLogString is the string attribute key of a log line, "" where it has none.
+func configMapRolloutLogString(entry map[string]any, key string) string {
+	value, _ := entry[key].(string)
+	return value
+}
+
+// configMapRolloutLogKinds is the kinds attribute of a round's line (runtime.DriftReasons.Kinds),
+// each kind's word.
+func configMapRolloutLogKinds(entry map[string]any) []string {
+	listed, _ := entry["kinds"].([]any)
+	kinds := []string{}
+	for _, kind := range listed {
+		if word, ok := kind.(string); ok {
+			kinds = append(kinds, word)
+		}
+	}
+	return kinds
+}
+
+// issueRound is the issue-round assertion: the daemon's log holds the line the sweep writes where
+// it opens an update round (podupdate.go's roundOpensLine, written by reconcileIssuePodUpdate) for
+// the project's issue over the pod fromUID, with its reasons' kinds (runtime.DriftReasons.Kinds)
+// config_digest alone (runtime.DriftConfigDigest). It observes every such line of the issue and
+// every other line naming that pod's round (supervise.PodRound), the replacement's among them.
+func (r *configMapRolloutLive) issueRound(lines []map[string]any, fromUID string) configMapRolloutAssertion {
+	round := supervise.PodRound(fromUID)
+	opened, after := []map[string]any{}, []map[string]any{}
+	held := false
+	for _, entry := range lines {
+		msg := configMapRolloutLogString(entry, "msg")
+		switch {
+		case msg == roundOpensLine && configMapRolloutLogString(entry, "issue") == r.run.issue():
+			opened = append(opened, map[string]any{"time": entry["time"], "round": entry["round"], "pod": entry["pod"], "kinds": entry["kinds"], "reasons": entry["reasons"]})
+			if configMapRolloutLogString(entry, "pod") == fromUID && slices.Equal(configMapRolloutLogKinds(entry), []string{string(runtime.DriftConfigDigest)}) {
+				held = true
+			}
+		case configMapRolloutLogString(entry, "round") == round:
+			after = append(after, map[string]any{"time": entry["time"], "msg": msg, "atTheBound": entry["atTheBound"]})
+		}
+	}
+	return configMapRolloutAssertion{Name: configMapRolloutIssueRound, Held: held, Observed: map[string]any{
+		"line": roundOpensLine, "writtenBy": "internal/daemon/podupdate.go reconcileIssuePodUpdate", "round": round,
+		"wantKinds": []string{string(runtime.DriftConfigDigest)}, "opened": opened, "roundLines": after,
+	}}
+}
+
+// controllerRepoint is the controller-repoint assertion: the daemon's log holds the line
+// supervise's Machine.repoint writes for the controller's claim (configMapRolloutRepointLine),
+// whose detail names the pod fromUID and the config_digest key moved from the from stage's digest
+// to the stage's (configMapRolloutDigestKey).
+func (r *configMapRolloutLive) controllerRepoint(lines []map[string]any, token claim.Token, fromUID, fromDigest, digest string) configMapRolloutAssertion {
+	want := configMapRolloutDigestKey + " " + fromDigest + ", now " + digest
+	seen := []map[string]any{}
+	held := false
+	for _, entry := range lines {
+		if configMapRolloutLogString(entry, "msg") != configMapRolloutRepointLine || configMapRolloutLogString(entry, "claim") != string(token) {
+			continue
+		}
+		detail := configMapRolloutLogString(entry, "detail")
+		seen = append(seen, map[string]any{"time": entry["time"], "incarnation": entry["incarnation"], "detail": detail})
+		if strings.Contains(detail, "(uid "+fromUID+")") && strings.Contains(detail, want) {
+			held = true
+		}
+	}
+	return configMapRolloutAssertion{Name: configMapRolloutControllerRepoint, Held: held, Observed: map[string]any{
+		"line": configMapRolloutRepointLine, "writtenBy": "internal/supervise/repoint.go Machine.repoint", "claim": token,
+		"wantDetail": want, "lines": seen,
+	}}
+}
+
+// readRollout is one reading of every assertion of a rollout (configMapRolloutAfterAssertions):
+// for each target, its claim's locator names a pod other than the one from holds for its role,
+// Ready under gVisor with the state route agreeing (readyPod); the locators name both; the
+// receipts of the pods the locators name now show the stage's bytes of every consumed input
+// (receipts, payload); the daemon's log holds the issue's round over config_digest alone and the
+// controller's relaunch naming the digest key moved from fromDigest; and a Messages request names
+// the model the stage's route selects. It answers the assertions and, where both pods are new, the
+// pods.
+func (r *configMapRolloutLive) readRollout(cfg config.Config, clients kubernetes.Interface, dyn dynamic.Interface,
+	from map[claim.Role]configMapRolloutReadyPod, payload configdigest.Payload, fromDigest string) ([]configMapRolloutAssertion, []configMapRolloutReadyPod) {
+	var assertions []configMapRolloutAssertion
+	listed, state, pods, why := r.reading(cfg, clients)
+	var current []configMapRolloutReadyPod
+	fresh := 0
+	locators := map[string]any{}
+	for _, target := range r.targets(cfg) {
+		was := from[target.role]
+		observed := map[string]any{"fromPod": was.Pod, "fromUid": was.UID}
+		held := false
+		if why != "" {
+			observed["why"] = why
+		} else if pod, podWhy := r.readyPod(cfg, dyn, listed, state, pods, target); podWhy != "" {
+			observed["why"] = podWhy
+		} else {
+			current = append(current, pod)
+			observed["pod"], observed["uid"], observed["runtimeClass"], observed["generation"] = pod.Pod, pod.UID, pod.RuntimeClass, pod.Generation
+			if pod.UID == was.UID {
+				observed["why"] = "the claim's locator names the pod the case began from, Ready"
+			} else {
+				held = true
+				fresh++
+			}
+		}
+		name := configMapRolloutNewIssuePod
+		if target.role == claim.RoleController {
+			name = configMapRolloutNewControllerPod
+		}
+		assertions = append(assertions, configMapRolloutAssertion{Name: name, Held: held, Observed: observed})
+		for _, c := range listed.Claims {
+			if c.Token == target.token {
+				locators[string(target.role)] = map[string]any{"claim": c.Token, "state": c.State, "generation": c.Generation,
+					"locator": c.Locator, "updateRound": c.UpdateRound}
+			}
+		}
+	}
+	assertions = append(assertions, configMapRolloutAssertion{Name: configMapRolloutClaimLocators, Held: fresh == 2, Observed: locators})
+	receipts := configMapRolloutAssertion{Name: configMapRolloutReceiptsHeld, Observed: map[string]any{"why": "the target pods do not both stand Ready to be read"}}
+	if len(current) == 2 {
+		read, why, _ := r.receipts(cfg, clients, current, payload.Records)
+		receipts.Held, receipts.Observed = why == "", map[string]any{"pods": read, "why": why}
+	}
+	assertions = append(assertions, receipts)
+	lines := r.daemonLines()
+	assertions = append(assertions, r.issueRound(lines, from[claim.RoleImplementer].UID))
+	assertions = append(assertions, r.controllerRepoint(lines, from[claim.RoleController].Claim, from[claim.RoleController].UID, fromDigest, payload.Digest))
+	models, turns, modelWhy := r.modelReached(r.run.model(r.stage))
+	assertions = append(assertions, configMapRolloutAssertion{Name: configMapRolloutModelHeld, Held: modelWhy == "", Observed: map[string]any{
+		"model": configMapRolloutModelProvider + "/" + r.run.model(r.stage), "messagesRequests": turns, "byModel": models, "why": modelWhy,
+	}})
+	if fresh < 2 {
+		return assertions, nil
+	}
+	return assertions, current
+}
+
+// readyz is the daemon's /readyz answer: its status and its body.
+func (r *configMapRolloutLive) readyz(cfg config.Config) string {
+	request, err := http.NewRequestWithContext(r.ctx, http.MethodGet, cfg.DaemonURL+"/readyz", nil)
+	if err != nil {
+		return err.Error()
+	}
+	response, err := configMapRolloutHTTP.Do(request)
+	if err != nil {
+		return err.Error()
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 300))
+	return fmt.Sprintf("%d %s", response.StatusCode, strings.TrimSpace(string(body)))
+}
+
+// reconciling is the daemon's evidence of reconciling (configMapRolloutReconciling) over a window
+// whose pass witness read start at its start and now at its end.
+func (r *configMapRolloutLive) reconciling(cfg config.Config, start, now int64) configMapRolloutReconciling {
+	seen := configMapRolloutReconciling{Witness: "pg_stat_user_tables reads of public.pod_replacements, which each update pass makes once",
+		ReadsAtStart: start, Passes: now - start, Readyz: r.readyz(cfg)}
+	if listed, err := r.claims(cfg); err == nil {
+		seen.Swept = listed.PodUpdateRounds.Swept
+		located := 0
+		for _, target := range r.targets(cfg) {
+			for _, c := range listed.Claims {
+				if c.Token == target.token && c.Locator != nil && c.Locator.Sandbox != nil && c.Locator.Sandbox.PodUID != "" {
+					located++
+				}
+			}
+		}
+		seen.ClaimsLocated = located == 2
+	}
+	if state, err := r.state(cfg); err == nil {
+		seen.ControllerRegistered = len(state.ControllerLocator) > 0 && string(state.ControllerLocator) != "null"
+	}
+	seen.Healthy = seen.Passes >= 2 && strings.HasPrefix(seen.Readyz, "200 ") && seen.ControllerRegistered && seen.ClaimsLocated && seen.Swept
+	return seen
+}
+
+// awaitRollout reads the rollout of the stage over the pods the result r.from kept, built under
+// r.fromStage, every 10 seconds (readRollout) until every assertion of required holds, or until
+// configMapRolloutRolloutBound has passed, and answers the last reading as the check's result,
+// with the daemon's reconciliation over the window. It fails the act only where something the
+// check needs cannot be read: an assertion that does not hold is the result's to name.
+func (r *configMapRolloutLive) awaitRollout(cfg config.Config, required []string) configMapRolloutRollout {
+	t := r.t
+	result := configMapRolloutRollout{From: r.from, FromStage: r.fromStage, FromPods: map[string]string{},
+		Model: configMapRolloutModelProvider + "/" + r.run.model(r.stage), DaemonLog: r.daemonLog, Bound: configMapRolloutRolloutBound.String(),
+		Required: required, ValueAssertions: configMapRolloutValueAssertions}
+	from := map[claim.Role]configMapRolloutReadyPod{}
+	for _, pod := range r.keptPods(r.from) {
+		from[pod.Role] = pod
+		result.FromPods[string(pod.Role)] = pod.UID
+	}
+	bundle, err := configdigest.ReadBundle(r.run.manifest())
+	if err != nil {
+		t.Fatalf("the run's own bundle: %v", err)
+	}
+	payload, err := configMapRolloutPayload(bundle, r.stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromPayload, err := configMapRolloutPayload(bundle, r.fromStage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result.Digest, result.FromDigest = payload.Digest, fromPayload.Digest
+	r.note("the rollout of stage %s (config_digest %s, model %s) over the pods %v of %s, built under stage %s (config_digest %s), within %s",
+		r.stage, payload.Digest, result.Model, result.FromPods, r.from, r.fromStage, fromPayload.Digest, result.Bound)
+	clients, dyn := r.kube(cfg)
+	reads, closeStore := r.passWitness()
+	defer closeStore()
+	start, began := reads(), time.Now()
+	deadline := began.Add(configMapRolloutRolloutBound)
+	last := ""
+	for {
+		assertions, pods := r.readRollout(cfg, clients, dyn, from, payload, fromPayload.Digest)
+		failed := []string{}
+		for _, assertion := range assertions {
+			if slices.Contains(required, assertion.Name) && !assertion.Held {
+				failed = append(failed, assertion.Name)
+			}
+		}
+		result.Assertions, result.Failed, result.Pods = assertions, failed, pods
+		if len(failed) == 0 {
+			result.Verdict = "passed"
+			break
+		}
+		if time.Now().After(deadline) {
+			result.Verdict = "assertions-failed"
+			break
+		}
+		if waiting := strings.Join(failed, ", "); waiting != last {
+			r.note("%s: waiting on %s", time.Now().UTC().Format(time.TimeOnly), waiting)
+			last = waiting
+		}
+		time.Sleep(10 * time.Second)
+	}
+	result.Took = time.Since(began).Round(time.Second).String()
+	result.Reconciling = r.reconciling(cfg, start, reads())
+	for _, assertion := range result.Assertions {
+		verdict := "held"
+		if !assertion.Held {
+			verdict = "did not hold"
+		}
+		if !slices.Contains(required, assertion.Name) {
+			verdict += " (not required here)"
+		}
+		observed, _ := json.Marshal(assertion.Observed)
+		r.note("%s %s: %.900s", assertion.Name, verdict, observed)
+	}
+	r.note("the daemon over the check's %s: %d update passes, /readyz %q, controller registered %t, both claims located %t, swept %t",
+		result.Took, result.Reconciling.Passes, result.Reconciling.Readyz, result.Reconciling.ControllerRegistered,
+		result.Reconciling.ClaimsLocated, result.Reconciling.Swept)
+	return result
+}
+
+// after is case 2's check, and the mutant's and the restored daemon's: with the stage's
+// ConfigMaps applied and a new daemon started on its legion.yaml, as a Recreate deployment does,
+// the daemon's own reconciliation replaces the issue pod and the controller's pod the case began
+// from (configMapRolloutAfterAssertions), within configMapRolloutRolloutBound. The result is kept
+// before the act fails, so a run whose assertions did not hold still names each one and what it
+// observed, beside the daemon's reconciliation over the window: the evidence the script reads a
+// mutant's run by.
+func (r *configMapRolloutLive) after() {
+	cfg := r.config()
+	result := r.awaitRollout(cfg, configMapRolloutAfterAssertions)
+	r.report("after", result)
+	if result.Verdict != "passed" {
+		r.t.Fatalf("within %s, the rollout of stage %s over the pods of %s did not hold %v", result.Bound, r.stage, r.from, result.Failed)
+	}
+}
+
+// relaunches is every line of the daemon's log that records an update round's opening
+// (roundOpensLine), a repoint (configMapRolloutRepointLine) or a launch of a claim's process
+// (configMapRolloutLaunchLines).
+func (r *configMapRolloutLive) relaunches() []map[string]any {
+	found := []map[string]any{}
+	for _, entry := range r.daemonLines() {
+		if msg := configMapRolloutLogString(entry, "msg"); msg == roundOpensLine || msg == configMapRolloutRepointLine || slices.Contains(configMapRolloutLaunchLines, msg) {
+			found = append(found, map[string]any{"time": entry["time"], "msg": msg, "claim": entry["claim"], "issue": entry["issue"], "detail": entry["detail"]})
+		}
+	}
+	return found
+}
+
+// repeat is case 3's check: a new daemon on the unchanged stage replaces nothing. Every 15
+// seconds it holds both pods the result r.from kept to that result (holdBaseline: the same name
+// and uid, Ready, not terminating, and the claim's locator naming that uid) and each claim to the
+// generation it ran there, and the daemon's log (daemonLines) to no round, repoint or launch
+// (relaunches), until the pass witness has risen by two or more and two of the daemon's probe
+// intervals (probe_interval_seconds, how often it observes every recorded process, the controller's
+// among them) have passed; then its last sweep holds no issue in a round and no claim records one.
+func (r *configMapRolloutLive) repeat() {
+	t := r.t
+	cfg := r.config()
+	pods := r.keptPods(r.from)
+	clients, _ := r.kube(cfg)
+	reads, closeStore := r.passWitness()
+	defer closeStore()
+	start, began := reads(), time.Now()
+	window := 2 * cfg.ProbeInterval
+	deadline := began.Add(8 * time.Minute)
+	r.note("the pods %s and %s of %s, through two update passes and %s (twice probe_interval_seconds); the pass witness stands at %d",
+		pods[0].UID, pods[1].UID, r.from, window, start)
+	var samples []configMapRolloutSample
+	var listed configMapRolloutClaims
+	for {
+		time.Sleep(15 * time.Second)
+		sample := configMapRolloutSample{At: time.Now().UTC(), Reads: reads(), Pods: map[string]string{}, Claims: map[string]string{}}
+		listed = r.holdBaseline(cfg, clients, pods, sample)
+		for _, pod := range pods {
+			for _, c := range listed.Claims {
+				if c.Token == pod.Claim && c.Generation != pod.Generation {
+					t.Fatalf("claim %s runs generation %d, where %s kept generation %d: the daemon launched it again", c.Token, c.Generation, r.from, pod.Generation)
+				}
+			}
+		}
+		if found := r.relaunches(); len(found) > 0 {
+			t.Fatalf("the daemon on the unchanged stage recorded a round, a repoint or a launch: %v", found)
+		}
+		samples = append(samples, sample)
+		r.note("%s: %d passes since the window opened; pods %v unchanged, claims %v", sample.At.Format(time.TimeOnly), sample.Reads-start, sample.Pods, sample.Claims)
+		if sample.Reads-start >= 2 && time.Since(began) >= window {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the daemon made %d update passes in 8 minutes, where its sweep makes one a minute", sample.Reads-start)
+		}
+	}
+	if !listed.PodUpdateRounds.Swept || len(listed.PodUpdateRounds.InRound) > 0 {
+		t.Fatalf("the daemon's last pod update sweep: swept %t, issues in a round %v; want a sweep with none", listed.PodUpdateRounds.Swept, listed.PodUpdateRounds.InRound)
+	}
+	for _, c := range listed.Claims {
+		if c.UpdateRound != "" {
+			t.Fatalf("claim %s records the update round %s", c.Token, c.UpdateRound)
+		}
+	}
+	passes := samples[len(samples)-1].Reads - start
+	r.note("%d update passes and %s on the unchanged stage replaced, relaunched and repointed nothing, and opened no round", passes, time.Since(began).Round(time.Second))
+	r.report("repeat", map[string]any{
+		"from": r.from, "pods": pods, "witness": "pg_stat_user_tables reads of public.pod_replacements, which each update pass makes once",
+		"readsAtStart": start, "passes": passes, "window": window.String(), "probeInterval": cfg.ProbeInterval.String(),
+		"samples": samples, "daemonLog": r.daemonLog, "relaunches": []any{},
+		"forbiddenLines":  append([]string{roundOpensLine, configMapRolloutRepointLine}, configMapRolloutLaunchLines...),
+		"podUpdateRounds": map[string]any{"swept": listed.PodUpdateRounds.Swept, "inRound": listed.PodUpdateRounds.InRound},
+	})
+}
+
+// operatorPost posts to the daemon's operator route path with the operator's token, as `legion
+// claims` does, and answers its status and body.
+func (r *configMapRolloutLive) operatorPost(cfg config.Config, path string) (int, string, error) {
+	token, err := os.ReadFile(cfg.OperatorTokenFile)
+	if err != nil {
+		return 0, "", err
+	}
+	request, err := http.NewRequestWithContext(r.ctx, http.MethodPost, cfg.DaemonURL+path, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	response, err := configMapRolloutOperatorHTTP.Do(request)
+	if err != nil {
+		return 0, "", err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	return response.StatusCode, string(body), err
+}
+
+// operate posts the operator's request (suspend or resume) of each pod's claim
+// (internal/api's `POST /legion/v1/operator/claims/{token}/<request>`) and fails the act unless the
+// daemon took each: 200, or 202 for a request it holds for the agent's turn or a start under way.
+func (r *configMapRolloutLive) operate(cfg config.Config, request string, pods []configMapRolloutReadyPod) map[string]string {
+	answered := map[string]string{}
+	for _, pod := range pods {
+		path := "/legion/v1/operator/claims/" + url.PathEscape(string(pod.Claim)) + "/" + request
+		status, body, err := r.operatorPost(cfg, path)
+		if err != nil {
+			r.t.Fatalf("POST %s: %v", path, err)
+		}
+		if status != http.StatusOK && status != http.StatusAccepted {
+			r.t.Fatalf("POST %s answered %d: %.400s", path, status, body)
+		}
+		answered[string(pod.Role)] = fmt.Sprintf("POST %s %d", path, status)
+		r.note("POST %s answered %d", path, status)
+	}
+	return answered
+}
+
+// configMapRolloutSuspendedWhy is why not every claim of pods stands suspended by the operator in
+// listed, "" once each does.
+func configMapRolloutSuspendedWhy(listed configMapRolloutClaims, pods []configMapRolloutReadyPod) string {
+	for _, pod := range pods {
+		at := slices.IndexFunc(listed.Claims, func(c configMapRolloutClaim) bool { return c.Token == pod.Claim })
+		switch {
+		case at < 0:
+			return fmt.Sprintf("the daemon holds no claim %s", pod.Claim)
+		case listed.Claims[at].State != string(supervise.StateSuspended) || listed.Claims[at].SuspendedBy != string(supervise.SuspendedByOperator):
+			return fmt.Sprintf("claim %s is %s, suspended by %q", pod.Claim, listed.Claims[at].State, listed.Claims[at].SuspendedBy)
+		}
+	}
+	return ""
+}
+
+// holdPods fails unless each pod of pods is the pod of its name the API server holds, at its uid
+// and not terminating, and writes each uid and its claim's state into sample. It reads no
+// readiness and no locator: a suspended claim records no process.
+func (r *configMapRolloutLive) holdPods(cfg config.Config, clients kubernetes.Interface, pods []configMapRolloutReadyPod, sample configMapRolloutSample) configMapRolloutClaims {
+	t := r.t
+	listed, err := r.claims(cfg)
+	if err != nil {
+		t.Fatalf("the operator's claim listing: %v", err)
+	}
+	for _, pod := range pods {
+		held, err := clients.CoreV1().Pods(cfg.Runtime.Kubernetes.Namespace).Get(r.ctx, pod.Pod, metav1.GetOptions{})
+		switch {
+		case err != nil:
+			t.Fatalf("%s's pod %s (uid %s): %v", pod.Role, pod.Pod, pod.UID, err)
+		case string(held.UID) != pod.UID:
+			t.Fatalf("%s's pod %s was replaced while its claim was held: uid %s, the held pod's %s", pod.Role, pod.Pod, held.UID, pod.UID)
+		case held.DeletionTimestamp != nil:
+			t.Fatalf("%s's pod %s (uid %s) is terminating while its claim is held", pod.Role, pod.Pod, pod.UID)
+		}
+		sample.Pods[string(pod.Role)] = pod.UID
+		for _, c := range listed.Claims {
+			if c.Token == pod.Claim {
+				sample.Claims[string(pod.Role)] = c.State
+			}
+		}
+	}
+	return listed
+}
+
+// holdSuspend is the first half of case 4's hold: before the hold stage is deployed, the operator
+// suspends both claims of the pods the result r.from kept, through the routes the daemon serves
+// (operate), and it waits, up to 5 minutes, for both to stand suspended by the operator, with both
+// pods unchanged. It keeps those pods as its own, for hold to start from.
+func (r *configMapRolloutLive) holdSuspend() {
+	t := r.t
+	cfg := r.config()
+	pods := r.keptPods(r.from)
+	clients, _ := r.kube(cfg)
+	answered := r.operate(cfg, "suspend", pods)
+	deadline := time.Now().Add(5 * time.Minute)
+	sample := configMapRolloutSample{Pods: map[string]string{}, Claims: map[string]string{}}
+	for {
+		sample.At = time.Now().UTC()
+		listed := r.holdPods(cfg, clients, pods, sample)
+		why := configMapRolloutSuspendedWhy(listed, pods)
+		if why == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the operator's suspensions did not stand within 5 minutes: %s", why)
+		}
+		time.Sleep(5 * time.Second)
+	}
+	r.note("both claims stand suspended by the operator, their pods %v unchanged", sample.Pods)
+	r.report("hold-suspend", map[string]any{"from": r.from, "suspended": answered, "claims": sample.Claims, "pods": pods})
+}
+
+// hold is the rest of case 4: with both claims suspended (hold-suspend) and the hold stage
+// deployed, both pods the result r.from kept stand unchanged past the round's bound
+// (pod_update_grace_minutes, cfg.PodUpdateGrace) from the act's start plus two update passes past
+// it (the pass witness), every 15 seconds, and both claims stay suspended. Then the operator
+// resumes both claims (operate), and the daemon replaces both pods with pods whose receipts show
+// the hold stage's bytes (configMapRolloutHoldAssertions), within configMapRolloutRolloutBound. It
+// keeps the new pods as its own.
+func (r *configMapRolloutLive) hold() {
+	t := r.t
+	cfg := r.config()
+	pods := r.keptPods(r.from)
+	clients, _ := r.kube(cfg)
+	reads, closeStore := r.passWitness()
+	defer closeStore()
+	start, began := reads(), time.Now()
+	bound := cfg.PodUpdateGrace
+	deadline := began.Add(bound + 8*time.Minute)
+	r.note("the held pods %s and %s, through the round's bound %s and two update passes past it; the pass witness stands at %d",
+		pods[0].UID, pods[1].UID, bound, start)
+	var samples []configMapRolloutSample
+	atBound := int64(-1)
+	for {
+		time.Sleep(15 * time.Second)
+		sample := configMapRolloutSample{At: time.Now().UTC(), Reads: reads(), Pods: map[string]string{}, Claims: map[string]string{}}
+		listed := r.holdPods(cfg, clients, pods, sample)
+		if why := configMapRolloutSuspendedWhy(listed, pods); why != "" {
+			t.Fatalf("the hold did not stand: %s", why)
+		}
+		samples = append(samples, sample)
+		if atBound < 0 && time.Since(began) >= bound {
+			atBound = sample.Reads
+		}
+		r.note("%s: %d passes since the window opened; pods %v unchanged, claims %v", sample.At.Format(time.TimeOnly), sample.Reads-start, sample.Pods, sample.Claims)
+		if atBound >= 0 && sample.Reads-atBound >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the daemon made %d update passes in %s, where its sweep makes one a minute", sample.Reads-start, bound+8*time.Minute)
+		}
+	}
+	held := map[string]any{"bound": bound.String(), "readsAtStart": start, "readsAtBound": atBound,
+		"passesPastBound": samples[len(samples)-1].Reads - atBound, "took": time.Since(began).Round(time.Second).String(), "samples": samples}
+	r.note("both pods stood unchanged and both claims suspended for %s, past the round's bound and two passes", held["took"])
+	resumed := r.operate(cfg, "resume", pods)
+	result := r.awaitRollout(cfg, configMapRolloutHoldAssertions)
+	r.report("hold", map[string]any{"held": held, "resumed": resumed, "replacement": result, "pods": result.Pods})
+	if result.Verdict != "passed" {
+		t.Fatalf("within %s of the resume, the replacement of the pods of %s by pods of stage %s did not hold %v", result.Bound, r.from, r.stage, result.Failed)
+	}
+}
+
+// ---- the bystanders ----------------------------------------------------------------------------
+
+// The bystanders: a bare Pod and a once-only Job in the project's namespace that carry none of
+// the project's labels (legion.dev/*), and mount the operator route's ConfigMap, which the after
+// and hold stages change, through a sub_path at configMapRolloutBystanderPath. Nothing of the
+// daemon's owns or reads them, so nothing it does to the project's pods may change them.
+const (
+	configMapRolloutBystanderPod  = "cmroll-bystander"
+	configMapRolloutBystanderJob  = "cmroll-bystander-once"
+	configMapRolloutBystanderPath = "/etc/bystander/models.yml"
+)
+
+// configMapRolloutJobs is batch/v1 Jobs, read and written through the dynamic client.
+var configMapRolloutJobs = schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}
+
+// configMapRolloutBystanders is the bystanders' snapshot: what bystanders-unchanged requires to be
+// exactly as bystanders found it.
+type configMapRolloutBystanders struct {
+	Pod struct {
+		Name         string            `json:"name"`
+		UID          string            `json:"uid"`
+		Created      string            `json:"creationTimestamp"`
+		StartTime    string            `json:"startTime"`
+		RestartCount int32             `json:"restartCount"`
+		StartedAt    string            `json:"containerStartedAt"`
+		Phase        string            `json:"phase"`
+		Terminating  bool              `json:"terminating"`
+		Labels       map[string]string `json:"labels"`
+	} `json:"pod"`
+	Job struct {
+		Name           string            `json:"name"`
+		UID            string            `json:"uid"`
+		Created        string            `json:"creationTimestamp"`
+		StartTime      string            `json:"startTime"`
+		CompletionTime string            `json:"completionTime"`
+		Succeeded      int64             `json:"succeeded"`
+		Failed         int64             `json:"failed"`
+		Labels         map[string]string `json:"labels"`
+		Pods           []struct {
+			UID          string `json:"uid"`
+			Phase        string `json:"phase"`
+			RestartCount int32  `json:"restartCount"`
+		} `json:"pods"`
+	} `json:"job"`
+}
+
+// configMapRolloutStamp is a timestamp as the snapshot holds it, "" for none.
+func configMapRolloutStamp(at metav1.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	return at.UTC().Format(time.RFC3339)
+}
+
+// bystanderSpec is a bystander's pod: the worker image, which the node holds, running script under
+// restart, with the operator route's provider file mounted by sub_path.
+func (r *configMapRolloutLive) bystanderSpec(cfg config.Config, restart corev1.RestartPolicy, script string) corev1.PodSpec {
+	grace := int64(5)
+	return corev1.PodSpec{
+		RestartPolicy: restart, TerminationGracePeriodSeconds: &grace,
+		Volumes: []corev1.Volume{{Name: "route", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: r.run.mapName(configMapRolloutRoutePart)},
+			Items:                []corev1.KeyToPath{{Key: configMapRolloutModelsKey, Path: "models.yml"}},
+		}}}},
+		Containers: []corev1.Container{{
+			Name: "bystander", Image: cfg.Runtime.Kubernetes.Image, ImagePullPolicy: corev1.PullIfNotPresent,
+			Command:      []string{"/bin/sh", "-c", script},
+			VolumeMounts: []corev1.VolumeMount{{Name: "route", MountPath: configMapRolloutBystanderPath, SubPath: "models.yml"}},
+			Resources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
+				Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi")},
+			},
+		}},
+	}
+}
+
+// bystanderState is the bystanders' snapshot, or why not yet: the Pod running its container, and
+// the Job complete with its one pod succeeded.
+func (r *configMapRolloutLive) bystanderState(clients kubernetes.Interface, dyn dynamic.Interface, namespace string) (configMapRolloutBystanders, string) {
+	var state configMapRolloutBystanders
+	pod, err := clients.CoreV1().Pods(namespace).Get(r.ctx, configMapRolloutBystanderPod, metav1.GetOptions{})
+	if err != nil {
+		return state, "the bystander pod: " + err.Error()
+	}
+	state.Pod.Name, state.Pod.UID, state.Pod.Created = pod.Name, string(pod.UID), configMapRolloutStamp(pod.CreationTimestamp)
+	state.Pod.Phase, state.Pod.Terminating, state.Pod.Labels = string(pod.Status.Phase), pod.DeletionTimestamp != nil, pod.Labels
+	if pod.Status.StartTime != nil {
+		state.Pod.StartTime = configMapRolloutStamp(*pod.Status.StartTime)
+	}
+	if len(pod.Status.ContainerStatuses) != 1 || pod.Status.ContainerStatuses[0].State.Running == nil {
+		return state, fmt.Sprintf("the bystander pod %s is %s, its container not running", pod.Name, pod.Status.Phase)
+	}
+	status := pod.Status.ContainerStatuses[0]
+	state.Pod.RestartCount, state.Pod.StartedAt = status.RestartCount, configMapRolloutStamp(status.State.Running.StartedAt)
+	job, err := dyn.Resource(configMapRolloutJobs).Namespace(namespace).Get(r.ctx, configMapRolloutBystanderJob, metav1.GetOptions{})
+	if err != nil {
+		return state, "the bystander Job: " + err.Error()
+	}
+	state.Job.Name, state.Job.UID, state.Job.Created = job.GetName(), string(job.GetUID()), configMapRolloutStamp(job.GetCreationTimestamp())
+	state.Job.Labels = job.GetLabels()
+	state.Job.StartTime, _, _ = unstructured.NestedString(job.Object, "status", "startTime")
+	state.Job.CompletionTime, _, _ = unstructured.NestedString(job.Object, "status", "completionTime")
+	state.Job.Succeeded, _, _ = unstructured.NestedInt64(job.Object, "status", "succeeded")
+	state.Job.Failed, _, _ = unstructured.NestedInt64(job.Object, "status", "failed")
+	selector, _, _ := unstructured.NestedStringMap(job.Object, "spec", "selector", "matchLabels")
+	var terms []string
+	for key, value := range selector {
+		terms = append(terms, key+"="+value)
+	}
+	if len(terms) == 0 {
+		return state, "the bystander Job names no selector of its pods yet"
+	}
+	slices.Sort(terms)
+	jobPods, err := clients.CoreV1().Pods(namespace).List(r.ctx, metav1.ListOptions{LabelSelector: strings.Join(terms, ",")})
+	if err != nil {
+		return state, "the bystander Job's pods: " + err.Error()
+	}
+	for _, jobPod := range jobPods.Items {
+		restarts := int32(0)
+		for _, status := range jobPod.Status.ContainerStatuses {
+			restarts += status.RestartCount
+		}
+		state.Job.Pods = append(state.Job.Pods, struct {
+			UID          string `json:"uid"`
+			Phase        string `json:"phase"`
+			RestartCount int32  `json:"restartCount"`
+		}{string(jobPod.UID), string(jobPod.Status.Phase), restarts})
+	}
+	if state.Job.CompletionTime == "" || state.Job.Succeeded != 1 {
+		return state, fmt.Sprintf("the bystander Job %s has not completed: succeeded %d, failed %d", state.Job.Name, state.Job.Succeeded, state.Job.Failed)
+	}
+	return state, ""
+}
+
+// bystanders is case 1's check: before any change, it creates a bare Pod that reads the operator
+// route's provider file through its sub_path and then sleeps, and a once-only Job (completions 1,
+// backoffLimit 0, restartPolicy Never) that reads it and exits, neither carrying the project's
+// labels, waits, up to 5 minutes, for the Pod to run and the Job to complete with its one pod, and
+// keeps their snapshot (configMapRolloutBystanders).
+func (r *configMapRolloutLive) bystanders() {
+	t := r.t
+	cfg := r.config()
+	clients, dyn := r.kube(cfg)
+	namespace := cfg.Runtime.Kubernetes.Namespace
+	labels := map[string]string{"app.kubernetes.io/name": "configmap-rollout-bystander"}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: configMapRolloutBystanderPod, Namespace: namespace, Labels: labels},
+		Spec: r.bystanderSpec(cfg, corev1.RestartPolicyAlways, "cat "+configMapRolloutBystanderPath+" >/dev/null && exec sleep infinity")}
+	if _, err := clients.CoreV1().Pods(namespace).Create(r.ctx, pod, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create the bystander pod: %v", err)
+	}
+	encoded, err := json.Marshal(r.bystanderSpec(cfg, corev1.RestartPolicyNever, "cat "+configMapRolloutBystanderPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec map[string]any
+	if err := json.Unmarshal(encoded, &spec); err != nil {
+		t.Fatal(err)
+	}
+	unstructuredLabels := map[string]any{}
+	for key, value := range labels {
+		unstructuredLabels[key] = value
+	}
+	job := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "batch/v1", "kind": "Job",
+		"metadata": map[string]any{"name": configMapRolloutBystanderJob, "namespace": namespace, "labels": unstructuredLabels},
+		"spec": map[string]any{
+			"completions": int64(1), "parallelism": int64(1), "backoffLimit": int64(0),
+			"template": map[string]any{"metadata": map[string]any{"labels": unstructuredLabels}, "spec": spec},
+		},
+	}}
+	if _, err := dyn.Resource(configMapRolloutJobs).Namespace(namespace).Create(r.ctx, job, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create the bystander Job: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Minute)
+	var state configMapRolloutBystanders
+	var why, last string
+	for {
+		if state, why = r.bystanderState(clients, dyn, namespace); why == "" {
+			break
+		}
+		if why != last {
+			r.note("waiting: %s", why)
+			last = why
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the bystanders did not settle within 5 minutes: %s", why)
+		}
+		time.Sleep(5 * time.Second)
+	}
+	if len(state.Job.Pods) != 1 || state.Job.Pods[0].Phase != string(corev1.PodSucceeded) {
+		t.Fatalf("the once-only Job %s ran %+v, not one pod that succeeded", state.Job.Name, state.Job.Pods)
+	}
+	snapshot, _ := json.Marshal(state)
+	r.note("the bystanders, unlabelled for the project, each reading %s/%s by sub_path at %s: %s",
+		r.run.mapName(configMapRolloutRoutePart), configMapRolloutModelsKey, configMapRolloutBystanderPath, snapshot)
+	r.report("bystanders", map[string]any{
+		"snapshot": state, "configMap": r.run.mapName(configMapRolloutRoutePart), "key": configMapRolloutModelsKey,
+		"mountPath": configMapRolloutBystanderPath, "subPath": "models.yml",
+	})
+}
+
+// bystandersUnchanged is case 6's check: the bystanders' snapshot is exactly the one bystanders
+// kept, after every case that changed the project's ConfigMaps and replaced its pods.
+func (r *configMapRolloutLive) bystandersUnchanged() {
+	t := r.t
+	cfg := r.config()
+	clients, dyn := r.kube(cfg)
+	raw, err := os.ReadFile(r.resultPath("bystanders"))
+	if err != nil {
+		t.Fatalf("the bystanders' result: %v; the script runs bystanders first", err)
+	}
+	var kept struct {
+		Observed struct {
+			Snapshot configMapRolloutBystanders `json:"snapshot"`
+		} `json:"observed"`
+	}
+	if err := json.Unmarshal(raw, &kept); err != nil {
+		t.Fatal(err)
+	}
+	now, why := r.bystanderState(clients, dyn, cfg.Runtime.Kubernetes.Namespace)
+	if why != "" {
+		t.Fatalf("the bystanders do not stand as they did: %s", why)
+	}
+	before, err := json.Marshal(kept.Observed.Snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := json.Marshal(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("the bystanders changed:\nkept %s\nnow  %s", before, after)
+	}
+	r.note("the bystanders stand exactly as case 1 kept them: %s", after)
+	r.report("bystanders-unchanged", map[string]any{"kept": kept.Observed.Snapshot, "now": now, "unchanged": true})
+}
+
+// ---- the bundle refusals -----------------------------------------------------------------------
+
+// bundleRefusals is case 7's check, which touches no cluster: each invalid bundle
+// configMapRolloutRefusals builds from the project's own genuine bundle, in the evidence, must be
+// refused by configdigest.ReadBundle with the sentinel error of its cause (errors.Is), Digest must
+// refuse a duplicate record, and configdigest.Digest must reproduce both canonical vectors.
+func (r *configMapRolloutLive) bundleRefusals() {
+	t := r.t
+	refusals, err := configMapRolloutRefusals(r.run, filepath.Join(r.evidence, "refusals", r.run.key()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := []string{}
+	for _, refusal := range refusals {
+		verdict := "refused with " + refusal.Want
+		if !refusal.Refused {
+			verdict = "NOT refused with " + refusal.Want
+			failed = append(failed, refusal.Case)
+		}
+		r.note("%s (%s): %s: %.400s", refusal.Case, refusal.Cause, verdict, refusal.Error)
+	}
+	vectors := configMapRolloutVectors()
+	for _, vector := range vectors {
+		r.note("configdigest.Digest over the %d-record canonical vector: %s, want %s %s", vector.Records, vector.Digest, vector.Want, vector.Error)
+		if vector.Error != "" || vector.Digest != vector.Want {
+			failed = append(failed, fmt.Sprintf("the %d-record vector", vector.Records))
+		}
+	}
+	r.report("bundle-refusals", map[string]any{"genuine": r.run.manifest(), "refusals": refusals, "vectors": vectors, "failed": failed})
+	if len(failed) > 0 {
+		t.Fatalf("not refused or not reproduced: %v", failed)
+	}
 }

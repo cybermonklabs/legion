@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2034  # the sourcing script uses these variables
 # The POSIX sh programs a live proof runs in an issue pod's `roles` container to reach one role.
-# Sourced by share-volumes-kind.sh, shared-clone-kind.sh, issue-pod-start-kind.sh and
-# multi-repo-acceptance.sh.
+# Sourced by share-volumes-kind.sh, shared-clone-kind.sh, issue-pod-start-kind.sh,
+# multi-repo-acceptance.sh and configmap-rollout-kind.sh.
 #
 # These programs are for a gVisor issue pod's roles alone: role_shim_sh finds a role's shim as a
 # child of its PID namespace's PID 1 (PPid 1), and role_enter_sh enters role-init's PID namespace.
