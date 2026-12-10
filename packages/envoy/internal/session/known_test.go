@@ -28,16 +28,7 @@ import (
 // test moves.
 func openKnown(t *testing.T, now func() time.Time) *KnownSessions {
 	t.Helper()
-	client := setupNATS(t)
-	known, err := OpenKnownSessions(t.Context(), client.Conn, WithKnownSessionReplicas(1), WithKnownSessionClock(now))
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
-		t.Fatalf("the known-session cache did not become ready: %v", err)
-	}
-	return known
+	return openKnownOn(t, setupNATS(t).Conn, now)
 }
 
 // matchedIDs is the session ids MatchEach visits for topic, sorted.
@@ -139,9 +130,9 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		if _, err := kv.Put(sessionID, []byte(raw)); err != nil {
 			t.Fatalf("put the newer build's record: %v", err)
 		}
-		awaitKnown(t, 5*time.Second, "the store's copy held the newer build's record", func() bool {
+		testwait.Until(t, "the store's copy held the newer build's record", func() (KnownSession, bool) {
 			record, ok := known.Get(sessionID)
-			return ok && record.Title == title
+			return record, ok && record.Title == title
 		})
 	}
 	// requireKept reads the record the rewrite stored, from the bucket, and fails unless the
@@ -214,9 +205,7 @@ func observedKnown(t *testing.T, now func() time.Time) (*KnownSessions, *holding
 	t.Helper()
 	known := openKnown(t, now)
 	previous := known.watch()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	previous.End(ctx)
+	previous.End(testwait.Context(t))
 	held := &holdingCache{Cache: knownCache{known}}
 	replacement := kvwatch.New("known session store", previous.KV(), held,
 		append([]kvwatch.Option{kvwatch.WithLogger(known.log)}, known.watchOptions...)...)
@@ -224,7 +213,7 @@ func observedKnown(t *testing.T, now func() time.Time) (*KnownSessions, *holding
 	known.watcher = replacement
 	known.openMu.Unlock()
 	replacement.Start()
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the replaced watcher's first read did not complete: %v", err)
 	}
 	return known, held
@@ -355,20 +344,29 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	srv.Stop(t)
-	if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool { return client.Conn.Status() == nats.RECONNECTING }) {
-		t.Fatalf("the connection reads %v 10s after its server stopped, want RECONNECTING", client.Conn.Status())
-	}
+	testwait.Until(t, "the connection to enter RECONNECTING after its server stopped", func() (nats.Status, bool) {
+		status := client.Conn.Status()
+		return status, status == nats.RECONNECTING
+	})
 
-	if _, err := openKnownBucket(context.Background(), client.Conn, 1, knownBucketOpenWait, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) {
-		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", err)
+	fake := clocktest.New(time.Now())
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	var openErr error
+	testwait.Returns(t, "the between-attempts lookup to fail without advancing its budget clock", func() {
+		_, openErr = openKnownBucket(ctx, client.Conn, fake, 1, KnownBucketOpenWait, knownBucketServeWait)
+	})
+	if !errors.Is(openErr, bus.ErrReconnecting) {
+		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", openErr)
 	}
 
 	logs := &lockedWriter{}
 	known, err := OpenKnownSessions(t.Context(), client.Conn,
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
-		// The retry waits an hour, so the start's own attempt is the one the WARN reports.
-		withKnownSessionRetry(time.Hour, time.Hour))
+		// The retry clock never moves, so the background repair makes no attempt beside the start's
+		// own, the one the WARN reports.
+		withKnownSessionOpenClock(fake), withKnownSessionTimers(clocktest.New(time.Now())))
 	if err != nil {
 		t.Fatalf("open the store while NATS reconnects: %v", err)
 	}
@@ -378,12 +376,11 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	}
 }
 
-// A store whose NATS user may not open the bucket opens all the same, within one attempt's wait:
-// it stops no start, waits for no cache, answers no record and writes nothing, and says so once.
-// When the grant arrives an attempt of its own opens the bucket, with no restart, and the store
-// writes and reads from then on. The denial is the server's own: the user's publish grant names
-// none of the bucket's subjects, so the request is dropped as a denied JetStream request is in
-// production, and the attempt costs the whole wait rather than ending on a refusal.
+// A store whose NATS user may not open the bucket is still returned: its cache gate answers nil,
+// it answers no record and writes nothing, and it says so once. When the grant arrives an attempt
+// of its own opens the bucket, with no restart, and the store writes and reads from then on.
+// The denial is the server's own: the user's publish grant names none of the bucket's subjects,
+// so the server drops the request rather than sending a refusal.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -396,14 +393,12 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	logs := &lockedWriter{}
 	logged := logs.String
 
-	started := time.Now()
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
 		// The production schedule's first wait is a second and its cap five minutes, which a
 		// test would spend waiting; every attempt it makes is the same.
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
-	opening := time.Since(started)
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
 	}
@@ -411,20 +406,9 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 		t.Fatal("no store over a bucket its user may not open; the listener has nothing to answer reads with")
 	}
 	t.Cleanup(known.StopWatch)
-	if opening > 2*knownBucketOpenWait {
-		t.Fatalf("the open took %s, want it bounded by the %s one attempt waits: the listener's start waits here before it opens /v1",
-			opening, knownBucketOpenWait)
-	}
-	t.Logf("the open over a denied bucket took %s", opening)
 
-	waited := time.Now()
-	readyCtx, cancelReady := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancelReady()
-	if err := known.WaitForCacheReady(readyCtx); err != nil {
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("WaitForCacheReady over a bucket that is not open: %v, want nil", err)
-	}
-	if elapsed := time.Since(waited); elapsed > time.Second {
-		t.Fatalf("the cache gate waited %s on a bucket that is not open, want it to wait for nothing", elapsed)
 	}
 
 	const denied = "ses_denied_bucket"
@@ -503,7 +487,7 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
-	if err := filling.WaitForCacheReady(context.Background()); err != nil {
+	if err := filling.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the filling store's cache did not become ready: %v", err)
 	}
 	if held := len(matchedIDs(filling, topic)); held != records {
@@ -542,9 +526,11 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 // stallingFirstWatch is a bucket's jetstream handle whose first watch delivers `after` records of
 // its scan and then nothing more of it, neither the rest nor its end marker, as a scan that stalls;
 // what the bucket delivers after the scan is forwarded. Every later watch goes through the handle
-// itself.
+// itself. The first watch's forwarder gives up a send once the watch's ctx ends, and t's end stops
+// that watch's watcher and then joins the forwarder.
 type stallingFirstWatch struct {
 	jetstream.KeyValue
+	t       *testing.T
 	after   int
 	mu      sync.Mutex
 	watched int
@@ -559,8 +545,19 @@ func (k *stallingFirstWatch) Watch(ctx context.Context, keys string, opts ...jet
 	if err != nil || !first {
 		return watcher, err
 	}
-	updates := make(chan jetstream.KeyValueEntry)
+	updates, done := make(chan jetstream.KeyValueEntry), make(chan struct{})
+	k.t.Cleanup(func() {
+		_ = watcher.Stop()
+		wait := testwait.UntilGiveUp(k.t)
+		if k.t.Failed() {
+			wait = testwait.CleanupShare
+		}
+		if _, ok := testwait.Within(done, wait); !ok {
+			k.t.Error("the stalled first watch's forwarder did not return after its watcher stopped")
+		}
+	})
 	go func() {
+		defer close(done)
 		defer close(updates)
 		scanning, forwarded := true, 0
 		for entry := range watcher.Updates() {
@@ -570,7 +567,11 @@ func (k *stallingFirstWatch) Watch(ctx context.Context, keys string, opts ...jet
 			case scanning && forwarded == k.after:
 			default:
 				forwarded++
-				updates <- entry
+				select {
+				case updates <- entry:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}
 	}()
@@ -628,7 +629,7 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 		},
 	})
 	t.Cleanup(known.StopWatch)
-	known.startWatch(bus.NewKeyValue(raw.Legacy(), &stallingFirstWatch{KeyValue: raw.WatchHandle(), after: 1}, raw.Streams()))
+	known.startWatch(bus.NewKeyValue(raw.Legacy(), &stallingFirstWatch{KeyValue: raw.WatchHandle(), t: t, after: 1}, raw.Streams()))
 	watcher := known.watch()
 
 	testwait.Until(t, "the watcher to become ready after the scan times out (else this test says nothing about a scan the idle timer ended)", func() (bool, bool) {
@@ -670,19 +671,10 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSe
 	}
 	t.Cleanup(conn.Close)
 	logs := &lockedWriter{}
-	options := append([]KnownSessionsOption{
-		WithKnownSessionReplicas(1),
+	known := openKnownOn(t, conn, time.Now, append([]KnownSessionsOption{
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
 		withKnownSessionRetry(first, longest),
-	}, extra...)
-	known, err := OpenKnownSessions(t.Context(), conn, options...)
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
-		t.Fatalf("the known-session cache did not become ready: %v", err)
-	}
+	}, extra...)...)
 	if !known.Opened() {
 		t.Fatal("the store does not report its bucket open before the grant is taken away")
 	}

@@ -92,15 +92,15 @@ func (s *SessionConsumers) joinStreamRead() *streamRead {
 }
 
 // wait returns what the read read, once it has answered, or ctx's error if ctx ends first. While
-// nats.go connects or reconnects the client's connection, that error is ErrReconnecting (namedOn),
-// as the read's own error would be: the read is then waiting for the connection
+// nats.go connects or reconnects the client's connection, that error is ErrReconnecting
+// (NameRequestError), as the read's own error would be: the read is then waiting for the connection
 // (Client.requestConfirmed), and a caller whose ctx ends first is told why.
 func (r *streamRead) wait(ctx context.Context) (sessionStreamState, error) {
 	select {
 	case <-r.done:
 		return r.state, r.err
 	case <-ctx.Done():
-		return sessionStreamState{}, namedOn(ctx, r.client.Connection(), ctx.Err())
+		return sessionStreamState{}, NameRequestError(ctx, r.client.Connection(), ctx.Err())
 	}
 }
 

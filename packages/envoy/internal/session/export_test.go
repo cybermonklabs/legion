@@ -33,6 +33,13 @@ func withKnownSessionRetry(first, longest time.Duration) KnownSessionsOption {
 	}
 }
 
+// withKnownSessionOpenClock sets the clock that arms the deadline of each open attempt's first
+// bucket lookup (openKnownBucket), apart from the repair timers and the record timestamps. It is
+// test-only: no deployment sets it.
+func withKnownSessionOpenClock(c envoyclock.Clock) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.openClock = c }
+}
+
 // withKnownSessionWatch adds options to the ones the store's watcher is built with: a clock that
 // moves past the stale bound (kvwatch.WithNow), say. It is test-only: no deployment sets them.
 func withKnownSessionWatch(options ...kvwatch.Option) KnownSessionsOption {

@@ -379,8 +379,8 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*
 // handshake: the wait reads the connection's state within ctx (readWithin), and ends at ctx's
 // end. Any error the request returns once it is made, while the connection reports that state,
 // or while a read of that state within ctx has not answered, is `bus: NATS is reconnecting`
-// (namedOn), with nats.go's error kept in the chain; a request lost with its connection still
-// wraps ErrRequestLostWithConnection there. A ctx with no deadline waits the client's
+// (NameRequestError), with nats.go's error kept in the chain; a request lost with its connection
+// still wraps ErrRequestLostWithConnection there. A ctx with no deadline waits the client's
 // confirmedWait: WithRequestWait's, or storedMessageWait.
 func (c *Client) requestConfirmed(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	return c.requestConfirmedMsg(ctx, &nats.Msg{Subject: subject, Data: data})
@@ -415,7 +415,7 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool) (*nats.
 		return nil, reconnectWaitEnded(ctx)
 	}
 	reply, err := c.requestConfirmedOn(ctx, watch, msg, gated)
-	return reply, namedOn(ctx, watch.conn, err)
+	return reply, NameRequestError(ctx, watch.conn, err)
 }
 
 // requestConfirmedOn is request's request of msg on the connection watch follows, once that

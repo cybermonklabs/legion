@@ -154,6 +154,7 @@ go_test(
         "lost_reply_test.go",
         "main_test.go",
         "marker_gate_test.go",
+        "name_request_error_test.go",
         "name_test.go",
         "narrowed_filter_cluster_test.go",
         "nkey_refusal_test.go",

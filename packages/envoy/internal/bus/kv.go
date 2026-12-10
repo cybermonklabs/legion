@@ -103,13 +103,12 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 
 // OpenKeyValue opens the existing KV bucket named bucket on conn, through js, and creates nothing,
 // as a rebuild does. It raises nothing either: the start that opened the bucket with EnsureKeyValue
-// did that. Both of its requests end when ctx does: the jetstream handle's open is made under ctx,
-// and the legacy lookup (js.KeyValue, whose STREAM.INFO nats.go gives no context: the call takes
-// none and reads js's MaxWait alone) is waited for only until ctx ends, its answer then dropped
-// (Bounded; the lookup changes nothing, so a dropped one leaves nothing behind). A reconnect hook
-// gives it the run's context, so a lookup sent on a connection that then drops ends the hook at
-// the drop. An open while the bus reconnects fails as ErrReconnecting: a wait that ends first
-// (Bounded), or a lookup nats.go refused (namedJetStream).
+// did that. The handle opens under ctx. The legacy lookup (js.KeyValue) has no context argument,
+// so Bounded stops waiting for its read-only answer when ctx ends. The raw lookup can finish
+// later. A reconnect hook supplies its run's context, so a drop ends that wait.
+// Reconnect errors come from the connection wait, the wrapped lookup's returned error, or naming
+// an abandoned lookup. That naming can use the ConnLockWait state-read floor after ctx
+// ends. The name alone does not establish that the request was unsent.
 //
 // A lookup the server refuses under the connection's grant ends with that refusal as soon as the
 // server reports it, as EnsureKeyValue's lookup does (readsRefusals): an error naming
@@ -119,7 +118,10 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 // names the subject the grant is missing.
 func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string) (KeyValue, error) {
 	js = readsRefusals(conn, namedJetStream(conn, js))
-	kv, _, err := Bounded(ctx, conn, func() (nats.KeyValue, error) { return js.KeyValue(bucket) })
+	kv, answered, err := Bounded(ctx, conn, func() (nats.KeyValue, error) { return js.KeyValue(bucket) })
+	if !answered {
+		err = NameRequestError(ctx, conn, err)
+	}
 	if err != nil {
 		return KeyValue{}, err
 	}
@@ -1116,6 +1118,8 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // A stored JetStream publish (sendStored), a legacy JetStream read (namedRead) and the request
 // RequestOnConnection makes pass a nil conn too: nats.go takes its connection lock to remove the
 // request's reply entry when ctx ends.
+// The known-session store's first lookup passes nil too (session.openKnownBucket): waiting for
+// the connection would hide a between-attempts refusal behind its 2 s lookup budget.
 //
 // Once call has started, answered is false when ctx ended first, and err is then ctx's error; the
 // abandoned call runs on to its own end and its answer is dropped. So a write or a delete that was

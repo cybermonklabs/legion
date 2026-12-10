@@ -1,0 +1,5 @@
+kind: Fixed
+body: The first known-session bucket lookup uses its 2 s default budget even while a socket write or reconnect holds the NATS connection lock. An unanswered first lookup or OpenKeyValue lookup retains its original cause. A reconnect or unreadable connection state adds the reconnect diagnosis. Naming can take the existing 100 ms connection-state read floor. Creation retains the same native per-request wait under the original caller context and start guard. Serving calls keep their separate wait. A failed initial open logs the first-lookup budget as `wait`, which is 2 s by default.
+time: 2026-12-08T09:27:02Z
+custom:
+    Issue: pr7975

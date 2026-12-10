@@ -73,7 +73,7 @@ func namedRequest(request string, err error) error {
 // nats.MaxWait(10 * time.Second) (brokerTokens.open in cmd/listener/brokerauth.go, cistore.Open,
 // session.OpenSessionRegistry, store.Open, and the client's own context, Client.install), and
 // legionagents.Open opens its own with nats.MaxWait(openTimeout), the same ten seconds; the
-// known-session bucket's open waits 2 s (internal/session/known.go, knownBucketOpenWait). That
+// known-session bucket's open waits 2 s (internal/session/known.go, KnownBucketOpenWait). That
 // wait bounds one send and not one step of this call: a step is sent again until it is answered,
 // ctx ends or the guard passes, and a send in flight then is abandoned with its answer dropped
 // (Bounded). So where the server answers nothing at all, the call costs its hang guard and ends
@@ -281,8 +281,8 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 
 // createBucket is the create step of ensureKeyValue: the create of the bucket's stream
 // (createBucketStream) through js, whose requests name their errors (namedJetStream), with the
-// create's own check of the server's version named by conn's state as well (namedOn). That check
-// refuses before anything is sent, as nats.go's create does, and a connection that nats.go is
+// create's own check of the server's version named by conn's state as well (NameRequestError). That
+// check refuses before anything is sent, as nats.go's create does, and a connection that nats.go is
 // reconnecting reports no version. So the refusal, "nats: key-value requires at least server
 // version 2.6.2", says nothing true then, and the step answers the ErrReconnecting it is. The check
 // is no request of js, so no method of namedRequests names it. The state is read within ctx, the
@@ -290,7 +290,7 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 func createBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) error {
 	err := createBucketStream(conn, js, config)
 	if errors.Is(err, errKeyValueServerTooOld) {
-		return namedOn(ctx, conn, err)
+		return NameRequestError(ctx, conn, err)
 	}
 	return err
 }
