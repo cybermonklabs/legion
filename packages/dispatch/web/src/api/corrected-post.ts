@@ -872,7 +872,7 @@ function renamedVersionRead(
 
 /** Whether `answer` is an infinite read's (`useInfiniteQuery`): its pages, each one request's
  *  answer. */
-function isPages<P>(answer: unknown): answer is InfiniteData<P> {
+export function isPages<P>(answer: unknown): answer is InfiniteData<P> {
   return (
     typeof answer === "object" &&
     answer !== null &&
