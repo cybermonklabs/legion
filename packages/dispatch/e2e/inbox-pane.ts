@@ -4,7 +4,7 @@ import { hasReadingPane, isPhone } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
 
 /**
- * The Inbox's reading column (INFRA-575) and, below its width, its reading view (INFRA-5200),
+ * The Inbox's reading column and, below its width, its reading view,
  * for the specs that drive the Inbox at whatever width their project gives them.
  *
  * The Inbox page draws short rows in `inbox-list` at every width. A short row keeps every
