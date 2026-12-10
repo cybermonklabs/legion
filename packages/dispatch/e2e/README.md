@@ -974,16 +974,12 @@ Two-process mode's one project: the multiprocess specs, in Chromium, the sign-in
 DISPATCH_E2E_SIGNIN=oidc and every other one without it, the two-builds spec among them only
 where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`), and the two-process witness
 file only where the run names it (`namesTwoProcessWitness`, the paragraph of `twoProcessWitnessSpecs`).
-`retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the
-`-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not
-reach here. This project's argument is that nothing publishes its flaky rows. The jobs that
-run it (.github/workflows/dispatch-browser.yaml's multiprocess and multiprocess-witness jobs) write no blob report,
-and the merge job that reports the run's flake rate reads the shard and alone legs' blobs
-alone, so a row that failed and passed on a retry here would appear in no rate and no list.
-Each job's test-results upload is `if: failure()`, so a retried row would leave no trace either. With
-no retry each job stays what it has always been: a failed row fails it, the upload runs, and
-the trace of that one attempt is kept (`trace: 'retain-on-first-failure'` in `e2e/playwright.config.ts`). A blob leg
-for either job would end the argument, and there is none.
+`retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not reach here.
+This project's argument is that nothing publishes its flaky rows.
+The jobs that run it (.github/workflows/dispatch-browser.yaml's multiprocess and multiprocess-witness jobs) write no blob report, and the merge job that reports the run's flake rate reads the shard and alone legs' blobs alone, so a row that failed and passed on a retry here would appear in no rate and no list.
+Each job's test-results upload is `if: failure()`, so a retried row would leave no trace either.
+With no retry each job stays what it has always been: a failed row fails it, the upload runs, and the trace of that one attempt is kept (`trace: 'retain-on-first-failure'` in `e2e/playwright.config.ts`).
+A blob leg for either job would end the argument, and there is none.
 
 `readersPlaceRows`:
 The three rows of `heavy-bodies.e2e.ts` that read where a reader's place ends up once a long
