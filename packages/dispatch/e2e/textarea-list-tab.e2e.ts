@@ -737,6 +737,52 @@ test("comment: words pasted at the start of a line of two markers or before its 
   }
 });
 
+// SLOW(>=2s): Opens a real spec and a real comment and pastes ` Zed`, words that start with a blank,
+// into the outer item of a line of two markers: in the editor into the item's empty paragraph
+// above Bravo, in the box at the line's start and before the inner marker. The editor keeps Bravo
+// under the outer item, as words typed there key by key do in the box; the box keeps the same
+// items, depths and words, and the focus.
+test("comment: words pasted with a blank before them on a line of two markers keep the inner item, as the editor does", async ({
+  context,
+  page,
+}) => {
+  const { before } = TWO_MARKERS;
+  const world = await seedWritingBoxes();
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const issue = await createIssue({ project: "CORE", spec: `${before}\n`, title: "Paste a blank" });
+  const stored = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+  await openSpec(page, issue.key, "Bravo");
+  const editor = documentEditor(page);
+  await placeCaretIn(editor, "before", "Bravo");
+  await page.keyboard.press("ArrowUp");
+  expect(await selectionInEditor(editor)).toEqual({ anchor: ["", 0], focus: ["", 0] });
+  await page.evaluate(() => navigator.clipboard.writeText(" Zed"));
+  const unpasted = gfmItems(await stored());
+  await page.keyboard.press("ControlOrMeta+V");
+  let editorItems = unpasted;
+  await expect
+    .poll(async () => {
+      editorItems = gfmItems(await stored());
+      return editorItems;
+    })
+    .not.toEqual(unpasted);
+  expect(editorItems).toEqual([
+    ["Alpha", null, 1, null],
+    ["Zed", null, 1, null],
+    ["Bravo", "Zed", 2, null],
+  ]);
+
+  const { field } = await openBox(page, world, "comment");
+  await page.evaluate(() => navigator.clipboard.writeText(" Zed"));
+  for (const at of TWO_MARKERS.places) {
+    await field.fill(before);
+    await caret(field, at);
+    await field.press("ControlOrMeta+V");
+    expect(gfmItems(await field.inputValue())).toEqual(editorItems);
+    await expect(field).toBeFocused();
+  }
+});
+
 // SLOW(>=2s): Opens a real comment and drags the word of a comment on the page, selected, with the
 // mouse to the start of a line of two markers and to the place before its inner marker. Dropped
 // words are words put in at the caret too, so they go on the outer item's line as typed words do.
