@@ -203,13 +203,6 @@ jobs:
       # `ci` is a throwaway password, the one every `postgres:` service of this repository's
       # workflows uses. It opens a database on this runner that nothing else reaches: the server
       # listens on the loopback alone, and the runner is discarded after the job.
-      #
-      # e2e/__tests__/second-global-setup.test.ts stays skipped, as it is in CI. It starts two
-      # whole stacks, each a Postgres with the pgvector extension that migration 0072 needs
-      # (e2e/harness-postgres.ts), a Go server and the fakes, and the hook it drives refuses a
-      # run without Chromium. It runs only where DISPATCH_E2E_PG_BIN or DISPATCH_E2E_PG_IMAGE
-      # names a Postgres, and this job sets neither: the runner's PostgreSQL has no pgvector, and
-      # the job builds no server and installs no browser.
       - name: Start PostgreSQL for the harness rows that need a database
         if: matrix.lane == 'harness'
         run: |
