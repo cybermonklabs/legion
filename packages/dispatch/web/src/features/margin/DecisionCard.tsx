@@ -1,3 +1,4 @@
+import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { type ReactNode, useMemo } from "react";
 
 import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
@@ -6,7 +7,6 @@ import {
   cardPaths,
   fromEntry,
   type StatementWords,
-  textBelowHeading,
   withStatementTexts,
 } from "../decision-card/adapters";
 import {
@@ -16,6 +16,7 @@ import {
 } from "../decision-card/DecisionCard";
 import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
+import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
@@ -41,8 +42,7 @@ function MarginDecisionText({
   readonly source: TextSource | undefined;
   readonly text: DecisionText;
 }): ReactNode {
-  const { markdown, tree } = text;
-  const body = useMemo(() => textBelowHeading({ markdown, tree }, name), [markdown, tree, name]);
+  const body = useTextBelowHeading(text, name);
   return (
     <MarkdownBody
       markdown={body.markdown}
@@ -82,9 +82,14 @@ export function DecisionCard({
   statementExcerpt: (reference: string) => StatementWords;
 }): ReactNode {
   const { decision } = item;
+  // Two memos, as `fromEntry` copies a decision block's reading on each call (`ownTree`): the
+  // reading is made again only when the decision changes, so a new lookup of the statements'
+  // names keeps it, and with it the nodes the passage was painted into (`MarginDecisionText`).
+  // `withStatementTexts` keeps the card's text and its reading.
+  const cardDecision = useMemo(() => fromEntry(decision), [decision]);
   const shown = useMemo(
-    () => withStatementTexts(fromEntry(decision), statementExcerpt),
-    [decision, statementExcerpt]
+    () => withStatementTexts(cardDecision, statementExcerpt),
+    [cardDecision, statementExcerpt]
   );
   const route = parseDispatchReference(decision.ref);
   // A decision names the record it was made in; one naming no page of this dashboard - a
@@ -175,6 +180,13 @@ function decisionElementFor(item: DecisionMarginItem): HTMLElement | null {
   );
 }
 
+/** The element whose box places a decision's card: its block, or the outermost block of the fold
+ *  that hides it (`foldAnchor`), so that no read lays out what the fold hides. */
+function decisionAnchorFor(item: DecisionMarginItem): HTMLElement | null {
+  const block = decisionElementFor(item);
+  return block === null ? null : (foldAnchor(block) as HTMLElement);
+}
+
 /**
  * The decision cards, each beside the spec block it shaped: placed at that block's height in the
  * document, below the card before it where two would overlap, as the anchored comments are
@@ -207,14 +219,14 @@ export function DecisionList({
 }): ReactNode {
   const drawn = useMemo(() => decisions.map((item) => item.decision), [decisions]);
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(drawn);
-  // A card wants its block's height in the document; one whose block has no placement yet
-  // stacks below the card before it.
+  // A card wants its block's height in the document; one whose block a fold hides wants its
+  // fold's place, and one whose block has no placement yet stacks below the card before it.
   const placementOf = (item: DecisionMarginItem) => blockPlacements.get(item.blockId);
   const { cardRef, height, region, topOf } = useCardStack(
     decisions,
     decisionKey,
     placementOf,
-    decisionElementFor
+    decisionAnchorFor
   );
   if (decisions.length === 0) {
     return null;
