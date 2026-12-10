@@ -490,7 +490,11 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 // give-up (bus.MovedAtTheGiveUp), so the timer Drain arms from it does not end before the give-up,
 // however long the row's own work takes on the wall clock: no verdict reads it, and its end on the
 // real clock, while the delivery is still held, would fail a drain that a loaded runner had only
-// slowed.
+// slowed. The forced reconnect's handshake waits until the test's give-up
+// (testnats.OwnConnectTimeout), not the client's 5 s connect timeout: nats.go counts a reconnect as
+// its dial connects, before the handshake (nats.go v1.55.0 doReconnect), so an attempt that timeout
+// ended would leave the count at two by the time the connection reads CONNECTED, and the wait for
+// the one in-place reconnect would never pass.
 func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 	t.Parallel()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
@@ -529,6 +533,7 @@ func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 	}
 	testwait.Receive(t, "the delivery to reach its handler", inHandler)
 
+	testnats.OwnConnectTimeout(t, conn)
 	if err := conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect: %v", err)
 	}

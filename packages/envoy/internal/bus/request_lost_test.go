@@ -68,8 +68,15 @@ type reconnectMoments struct {
 // row times what follows the reconnect from notYet, as the answer's lostRequestAfterReconnect, and
 // the reconnect itself to seen, as a quarter of a read's bound: neither bound is looser for the
 // wait's pace than one read at the reconnect itself, and each is at most one pace stricter.
+//
+// The wait reads the reconnect as the first rise of conn's reconnect count, which nats.go makes as
+// an attempt's dial connects, before its handshake (nats.go v1.55.0 doReconnect). So before the cut
+// it gives conn's handshakes a bound of the test's own (testnats.OwnConnectTimeout) in place of the
+// client's 5 s connect timeout: the attempt whose dial it reads then ends at its handshake's
+// answer, never at that timeout with the reconnect left to a later attempt the count does not show.
 func cutAndAwaitReconnect(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn) reconnectMoments {
 	t.Helper()
+	testnats.OwnConnectTimeout(t, conn)
 	before := conn.Stats().Reconnects
 	read := reconnectMoments{notYet: time.Now()}
 	relay.Drop()

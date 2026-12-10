@@ -30,8 +30,11 @@ import (
 // once the server is back, is the only one: nats.go counts as a reconnect each dial the stopped
 // server's relay accepts and closes, so a redial of its own during the outage would add to the
 // count of one restart this test reads, and one that restored the connection before the call would
-// have ForceReconnect start a second reconnect. No verdict depends on the hour: it only stops the
-// client's own redial.
+// have ForceReconnect start a second reconnect. The connection's handshake waits until the test's
+// give-up (testnats.OwnConnectTimeout), not the client's 5 s connect timeout: nats.go counts a
+// reconnect as its dial connects, before the handshake (nats.go v1.55.0 doReconnect), so an attempt
+// that timeout ended would be counted and leave the connection waiting out its hour. No verdict
+// depends on the hour: it only stops the client's own redial.
 func TestRewatchRetryAfterAReconnectLogsNoError(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -41,6 +44,7 @@ func TestRewatchRetryAfterAReconnectLogsNoError(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	testnats.OwnConnectTimeout(t, client.Conn)
 	var runs atomic.Int32
 	hooked := make(chan struct{}, 8)
 	client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {

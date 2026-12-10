@@ -600,6 +600,12 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 // reason to start one, so without it a failed run stayed failed, the state the hooks move left on
 // what it last followed, until the next connection event. Here the hooks fail once after an
 // in-place reconnect and run again with no other connection event.
+//
+// The in-place reconnect's handshake waits until the test's give-up (testnats.OwnConnectTimeout),
+// not the client's 5 s connect timeout: nats.go counts a reconnect as its dial connects, before
+// the handshake (nats.go v1.55.0 doReconnect), so an attempt that timeout ended would be counted,
+// the attempt after it counted again, and the row, which reads exactly the one reconnect, would
+// fail on correct code.
 func TestAFailedRunOfTheReconnectHooksRunsAgainWithoutAnotherConnectionEvent(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
@@ -622,6 +628,7 @@ func TestAFailedRunOfTheReconnectHooksRunsAgainWithoutAnotherConnectionEvent(t *
 		return nil
 	})
 
+	testnats.OwnConnectTimeout(t, client.Conn)
 	if err := client.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
