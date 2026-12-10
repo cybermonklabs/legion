@@ -110,6 +110,7 @@ go_test(
         "embedded_migrations_test.go",
         "embedding_project_key_fill_test.go",
         "embedding_project_key_label_test.go",
+        "embeddings_issue_owed_migration_test.go",
         "embeddings_migrations_lock_test.go",
         "embeddings_pending_since_migration_test.go",
         "event_write_ids_migration_test.go",

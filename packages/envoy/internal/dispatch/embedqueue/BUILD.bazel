@@ -34,6 +34,7 @@ go_library(
         "//packages/envoy/internal/pgmigrate",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
     ],
 )
 
@@ -59,6 +60,7 @@ go_test(
         "coverage_window_walk_test.go",
         "limits_test.go",
         "nothingtoembed_test.go",
+        "owed_test.go",
         "pace_claim_test.go",
         "queue_test.go",
         "recount_gap_draw_test.go",

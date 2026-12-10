@@ -19,6 +19,7 @@ go_library(
         "send_request_key_column.go",
         "sent.go",
         "server_template.go",
+        "statement_failure.go",
         "storetest.go",
         "traced.go",
         "xidwindow.go",
