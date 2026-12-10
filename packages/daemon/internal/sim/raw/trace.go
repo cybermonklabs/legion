@@ -33,36 +33,49 @@ var (
 )
 
 // ruleSpec holds the slot-keeping properties of a recorded release rule needed during trace
-// building (slot inference and worker start determination).
+// building (slot inference and worker start determination). personWaitGivesBack: a root waiting
+// on a person gives its slot back even where every other phase keeps one.
 type ruleSpec struct {
 	keepsAllPhases        bool
 	readsReadyMark        bool
 	linkWaitGivesBack     bool
 	childrenWaitGivesBack bool
+	personWaitGivesBack   bool
 }
 
-// ruleSpecFor is the slot-keeping properties of the release rule name. Each named release is as
-// its own tag ran; every other name, `main` among them, is the daemon's own rule, whose phases
-// are record.MainRule.KeepsSlotIn: admitted, awaiting_person, the worker phases through
-// reviewing, step, and held.
+var (
+	// keptToReadyMark is legion-v19.57.3's: an issue keeps its slot in every phase until the
+	// merger's ready mark, which no wait gives back (record.KeepsSlot, 9542c6fb
+	// record/project.go:564-566).
+	keptToReadyMark = ruleSpec{keepsAllPhases: true, readsReadyMark: true}
+	// keptThroughReview is every other name's, `main` among them: the daemon's own rule, whose
+	// phases are record.MainRule.KeepsSlotIn: admitted, awaiting_person, the worker phases through
+	// reviewing, step, and held.
+	keptThroughReview = ruleSpec{linkWaitGivesBack: true, childrenWaitGivesBack: true}
+	// keptUntilDone is untagged 9689e2c5's, read from its source: its one slot release
+	// (admit/admit.go:1033-1047, releaseSlots :1059-1078, the only caller of ReleaseSlot,
+	// record/store.go:1465-1470) gives a slot back at done, out of the workflow, or for a root in
+	// awaiting_person (record/record.go:268), and in no other phase or wait, so the ready mark and
+	// a link or children wait give nothing back. Only a root enters awaiting_person
+	// (workflow/awaiting_reconcile.go:46,139,387), and no source of the build names
+	// awaiting_children.
+	keptUntilDone = ruleSpec{keepsAllPhases: true, personWaitGivesBack: true}
+)
+
+// ruleSpecFor is the slot-keeping properties of the release rule name, with any `+` parameters.
+// Each named release is as its own tag ran; every other name, `main` among them, is the daemon's
+// own rule (keptThroughReview).
 func ruleSpecFor(name string) ruleSpec {
-	if name == "legion-v19.57.3" {
-		return ruleSpec{
-			keepsAllPhases:        true,
-			readsReadyMark:        true,
-			linkWaitGivesBack:     false,
-			childrenWaitGivesBack: false,
-		}
+	if name, _, _ = strings.Cut(name, "+"); name == "legion-v19.57.3" {
+		return keptToReadyMark
 	}
-	return ruleSpec{
-		keepsAllPhases:        false,
-		readsReadyMark:        false,
-		linkWaitGivesBack:     true,
-		childrenWaitGivesBack: true,
-	}
+	return keptThroughReview
 }
 
 func (r ruleSpec) phaseKeepsSlot(p Phase) bool {
+	if p == PhaseAwaitingPerson && r.personWaitGivesBack {
+		return false
+	}
 	if r.keepsAllPhases {
 		return p != PhaseDone && p != PhaseAwaitingChildren
 	}
@@ -90,6 +103,9 @@ type visit struct {
 	in, out     *move
 	left        bool
 	workerStart time.Time
+	// startUnread is why no build in force can say whether the run had started by workerStart,
+	// "" where one can (workerStart): the segment stays, and its start is an unreadable input.
+	startUnread string
 	segment     *window.WorkSegment
 	workerless  bool
 	merge       *move
@@ -152,6 +168,11 @@ type issueTrace struct {
 	// the issue's tree then. It is kept apart from the entries' trees, which Dispatch parents can
 	// give, and serves only as a later orphan's former tree (leftTree).
 	leftTrees []window.TreeAt
+	// carriedWork is each instant the history carry shows physical work of the issue before the
+	// reach: a phase move that proves its run had started (startRule.provesStart) or a first-phase
+	// grant (readHistoryLine). It bounds a run's start from above (workflowHistory); it is no visit
+	// and no first-run anchor.
+	carriedWork []time.Time
 	// Slot evidence is kept per issue so admission notices never scan the project's history.
 	slotObservedAt time.Time
 }
@@ -160,7 +181,6 @@ type traceResult struct {
 	project   string
 	from      time.Time
 	start     time.Time
-	parts     []window.Part
 	gateLines bool
 	gateSteps []string
 	issues    map[string]*issueTrace
@@ -172,17 +192,95 @@ type traceResult struct {
 	unplaced  []window.UnreadableInput
 }
 
-func (t *traceResult) ruleAt(at time.Time) ruleSpec {
-	if len(t.parts) == 0 {
-		return ruleSpecFor("main")
+// ruleAt is the slot rule in force at at, and why it cannot be read, "" where it can. From the
+// window's first part on it is the part's rule by name; before that part, before the reach or
+// inside it, it is the slot rule of each build the release record names in force there
+// (inForceAt), which must all agree. The first part is never extended back.
+func (b *traceBuilder) ruleAt(at time.Time) (ruleSpec, string) {
+	builds, part, reason := b.history.inForceAt(at)
+	switch {
+	case part != nil:
+		return ruleSpecFor(part.Rule), ""
+	case reason != "":
+		return ruleSpec{}, reason
 	}
-	held := 0
-	for i, part := range t.parts {
-		if !part.From.After(at) {
-			held = i
+	for _, build := range builds {
+		if build.rule.slot == nil {
+			return ruleSpec{}, "no frozen slot rule reads build " + build.name + " in force at " + at.Format(time.RFC3339Nano)
+		}
+		if *build.rule.slot != *builds[0].rule.slot {
+			return ruleSpec{}, "candidate builds disagree on the slot rule in force at " + at.Format(time.RFC3339Nano) + ": " + inForceNames(builds)
 		}
 	}
-	return ruleSpecFor(t.parts[held].Rule)
+	return *builds[0].rule.slot, ""
+}
+
+// slotRuleAt is ruleAt for a slot reading of iss, which records a rule it cannot read as one
+// unreadable input of iss naming the instant and why, and returns that reason, "" where it read one.
+func (b *traceBuilder) slotRuleAt(iss *issueTrace, at time.Time) (ruleSpec, string) {
+	rule, reason := b.ruleAt(at)
+	if reason == "" {
+		return rule, ""
+	}
+	reason = "slot rule unread: " + reason
+	if seen := [2]string{iss.key, reason}; !b.slotUnread[seen] {
+		b.slotUnread[seen] = true
+		b.unplaced("slot", iss.key, "%s", reason)
+	}
+	return ruleSpec{}, reason
+}
+
+// anySlot is what some frozen slot rule keeps: a slot in every phase one of them keeps it in, given
+// back for no wait and at no ready mark. So a slot reading that reads it where a rule cannot be read
+// infers each slot some rule would infer, and gives it back only where every rule would (slotReading).
+var anySlot = ruleSpec{keepsAllPhases: true}
+
+// slotReading reads the slot rule at each instant one inference of iss's slot needs: the rule in
+// force there wherever the reader reads one (slotRuleAt), and anySlot wherever it cannot, with
+// unread the reason the first such rule cannot be read. A give-back under a rule the reader reads
+// ends the slot whatever it held before, so the slot's end is decided wherever such a rule or
+// anySlot gives it back. A slot inferred with unread set is one no rule the reader reads decides
+// (unknownSlot).
+type slotReading struct {
+	b      *traceBuilder
+	iss    *issueTrace
+	unread string
+}
+
+func (r *slotReading) at(at time.Time) ruleSpec {
+	rule, reason := r.b.slotRuleAt(r.iss, at)
+	if reason == "" {
+		return rule
+	}
+	if r.unread == "" {
+		r.unread = reason
+	}
+	return anySlot
+}
+
+// unknownSlot is span, inferred under a reading that could not read every rule it needed, as a
+// slot no rule the reader reads decides (window.SlotSpan.Unknown): from its start until the end the
+// reading gave it (slotEnd), where it gave one, or the issue's next slot line, leave or move into
+// done, whichever comes first, open where none comes, with reason naming the instant and why.
+func unknownSlot(iss *issueTrace, span window.SlotSpan, reason string) window.SlotSpan {
+	span.Unknown, span.Reason = true, reason
+	end := func(at time.Time) {
+		if at.After(span.Start) && (span.End.IsZero() || at.Before(span.End)) {
+			span.End = at
+		}
+	}
+	for _, s := range iss.slots {
+		end(s.Start)
+	}
+	for _, leave := range iss.leaves {
+		end(leave.At)
+	}
+	for _, v := range iss.visits {
+		if v.out != nil && v.out.to == PhaseDone {
+			end(v.out.at)
+		}
+	}
+	return span
 }
 
 type readEvent struct {
@@ -275,19 +373,21 @@ type traceBuilder struct {
 	// unknown end (window.Turn.EndUnknown), kept until the trace's end: the turn's own end line
 	// shows its end, and drops its entry (turnEnds).
 	unknownEnds map[turnAt]window.UnreadableInput
+	// slotUnread is each issue and reason slotRuleAt has reported, so each unread slot rule is one
+	// unreadable input of its issue.
+	slotUnread map[[2]string]bool
 }
 
-// buildTrace reads the window's parts, the daemon's lines and each issue's Dispatch events into
-// one trace, in the order of time. rawEvents is the trace's to take: the events of each issue
-// are merged into one list and the issue's own list is released as it is merged, so that the
-// events of a window of any size are held once and not twice.
-func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogLine, slots []carriedSlot, phases []PhaseChanged, rawEvents map[string][]readEvent, releaseRecord ...[]ReleaseSpan) traceResult {
+// buildTrace reads the window's parts, data's daemon lines, carries and each issue's Dispatch
+// events into one trace, in the order of time, reading the release record's builds before the
+// window's first part. data's events are the trace's to take: the events of each issue are merged
+// into one list and the issue's own list is released as it is merged, so that the events of a
+// window of any size are held once and not twice.
+func buildTrace(data *rawDirData, parts []window.Part, releaseRecord []ReleaseSpan) traceResult {
+	manifest, lines, carried, slots, phases, carry, rawEvents := data.manifest, data.logLines, data.carriedGates,
+		data.carriedSlots, data.carriedPhases, data.history, data.events
 	start := manifest.From.Add(-time.Duration(manifest.Before))
-	var spans []ReleaseSpan
-	if len(releaseRecord) > 0 {
-		spans = releaseRecord[0]
-	}
-	history := newReentryHistory(manifest, parts, rawEvents, lines, carried, slots, phases, spans)
+	history := newReentryHistory(manifest, parts, rawEvents, lines, carried, slots, phases, carry, releaseRecord)
 	// Catch-up can defer an issue's first saved observation until after the
 	// reach. It still identifies the issue whose earlier physical state is
 	// carried; deferring its status must not discard that state.
@@ -360,7 +460,6 @@ func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogL
 			project:   manifest.Project,
 			from:      manifest.From.UTC(),
 			start:     start.UTC(),
-			parts:     parts,
 			gateLines: held[gateOpenedMsg] || held[gateClosedMsg],
 			gateSteps: manifest.GateSteps,
 			issues:    make(map[string]*issueTrace),
@@ -376,6 +475,7 @@ func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogL
 		posts:         make(map[string][]time.Time),
 		history:       history,
 		unknownEnds:   make(map[turnAt]window.UnreadableInput),
+		slotUnread:    make(map[[2]string]bool),
 	}
 	for key, project := range deferredPhaseProjects {
 		b.issue(key).project = project
@@ -387,7 +487,17 @@ func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogL
 	}
 
 	seeded := len(phases) == 0
-	for i, j := 0, 0; i < len(events) || j < len(filteredLines); {
+	for i, j, k := 0, 0, 0; i < len(events) || j < len(filteredLines) || k < len(carry.lines); {
+		// A carried line before the reach falls among the saved Dispatch events in time order,
+		// after an event of its own instant: a leave follows the status write it applies.
+		if k < len(carry.lines) {
+			at := carry.lines[k].Head().Time
+			if (i == len(events) || at.Before(events[i].at())) && (j == len(filteredLines) || at.Before(filteredLines[j].Head().Time)) {
+				b.readHistoryLine(carry.lines[k])
+				k++
+				continue
+			}
+		}
 		if !seeded && (i == len(events) || events[i].at().After(start)) &&
 			(j == len(filteredLines) || !filteredLines[j].Head().Time.Before(start)) {
 			b.seedCarriedPhases(phases)
@@ -762,10 +872,23 @@ func (iss *issueTrace) nextWaitStart(w *window.Wait) time.Time {
 	return time.Time{}
 }
 
+// holdsSlotAt says whether a slot the record establishes stands at at: a slot no rule decides
+// (window.SlotSpan.Unknown) is not held.
 func (iss *issueTrace) holdsSlotAt(at time.Time) bool {
 	return slices.ContainsFunc(iss.slots, func(s window.SlotSpan) bool {
-		return !s.Start.After(at) && (s.End.IsZero() || s.End.After(at))
+		return !s.Unknown && !s.Start.After(at) && (s.End.IsZero() || s.End.After(at))
 	})
+}
+
+// unknownSlotIn is where a slot no rule decides (window.SlotSpan.Unknown) first stands in v, at
+// its entry or from inside it, and why no rule decides it; the zero time where none does.
+func (iss *issueTrace) unknownSlotIn(v *visit) (time.Time, string) {
+	for _, s := range iss.slots {
+		if s.Unknown && (s.End.IsZero() || s.End.After(v.enter)) && (v.exit.IsZero() || s.Start.Before(v.exit)) {
+			return maxTime(s.Start, v.enter), s.Reason
+		}
+	}
+	return time.Time{}, ""
 }
 
 // openPod is the lifetime of the issue's pod that stands open, nil where none does.
@@ -841,7 +964,7 @@ func (b *traceBuilder) workFlight(iss *issueTrace) [][2]time.Time {
 	var first time.Time
 	entry := 0
 	for i := range iss.visits {
-		start := b.workerStart(iss, &iss.visits[i])
+		start, _ := b.workerStart(iss, &iss.visits[i])
 		if start.IsZero() {
 			continue
 		}
@@ -1260,7 +1383,7 @@ func (b *traceBuilder) onLine(line LogLine) {
 	case SlotBackWaitEnded:
 		b.backKind[l.Issue] = "waiting_on_issue"
 	case RootJoined:
-		b.adopted(l, at)
+		b.adopted(l, at, false)
 	case RootHandedOver:
 		b.handedOver(b.issue(l.Issue), l, at)
 	case QueuedDecision:
@@ -1805,9 +1928,11 @@ func (b *traceBuilder) spans() {
 	}
 }
 
-// inferSlots reconstructs slot holdings at the reach when no slot lines exist.
-// Ready marks can end these spans only from the window's start, where the part's
-// rule is known to be in force.
+// inferSlots reconstructs slot holdings at the reach when no slot lines exist,
+// under the slot rule in force at each visit (ruleAt). Ready marks can end these
+// spans only from the window's start. Where a slot rule cannot be read, the slot
+// some rule would infer is kept unknown (unknownSlot), with an unreadable input
+// (slotRuleAt).
 func (b *traceBuilder) inferSlots() {
 	for _, key := range slices.Sorted(maps.Keys(b.t.issues)) {
 		iss := b.t.issues[key]
@@ -1818,26 +1943,42 @@ func (b *traceBuilder) inferSlots() {
 			continue
 		}
 		standing := iss.visits[first]
-		shown := standing.before || standing.out != nil
-		if !shown || standing.phase == PhaseAdmitted || !b.t.ruleAt(standing.enter).phaseKeepsSlot(standing.phase) {
+		if shown := standing.before || standing.out != nil; !shown || standing.phase == PhaseAdmitted {
 			continue
 		}
-		span := window.SlotSpan{Start: b.t.start, Before: true, Inferred: true, End: b.slotKeptUntil(iss, first)}
-		if mark, ready := b.readyMarkAfter(iss, b.t.from, span.End); ready {
-			span.End = mark
+		read := slotReading{b: b, iss: iss}
+		if !read.at(standing.enter).phaseKeepsSlot(standing.phase) {
+			continue
+		}
+		span := window.SlotSpan{Start: b.t.start, Before: true, Inferred: true, End: b.slotEnd(&read, first)}
+		if read.unread != "" {
+			span = unknownSlot(iss, span, read.unread)
 		}
 		iss.slots = append(iss.slots, span)
 	}
 }
 
-func (b *traceBuilder) slotKeptUntil(iss *issueTrace, from int) time.Time {
+// slotEnd is where the slot its issue holds in its visit at from goes back: where the rule in
+// force gives it back (slotKeptUntil), or the first merger's ready mark before then where the rule
+// at the mark gives it back there (readyMarkAfter), if the mark comes first.
+func (b *traceBuilder) slotEnd(read *slotReading, from int) time.Time {
+	end := b.slotKeptUntil(read, from)
+	if mark, ready := b.readyMarkAfter(read, end); ready {
+		return mark
+	}
+	return end
+}
+
+// slotKeptUntil is where the slot the issue holds in its visit at from goes back under the rule in
+// force at each visit of that run of moves.
+func (b *traceBuilder) slotKeptUntil(read *slotReading, from int) time.Time {
 	var end time.Time
-	for i := from; i < len(iss.visits); i++ {
-		v := iss.visits[i]
+	for i := from; i < len(read.iss.visits); i++ {
+		v := read.iss.visits[i]
 		if i > from && v.in == nil {
 			break
 		}
-		if !b.t.ruleAt(v.enter).phaseKeepsSlot(v.phase) {
+		if !read.at(v.enter).phaseKeepsSlot(v.phase) {
 			return v.enter
 		}
 		if end = v.exit; end.IsZero() {
@@ -1860,30 +2001,38 @@ func (b *traceBuilder) slotKeptUntil(iss *issueTrace, from int) time.Time {
 // no slot, so it gives none. The slot runs from the later of the run's entry and the end of the
 // issue's last slot until the rule gives it back (slotKeptUntil), or until the first merger's
 // ready mark at or after the start in a visit to merging of that run, where the rule in force at
-// the mark gives the slot back there (readyMarkAfter), if the mark comes first. Both inference
-// paths apply readyMarkAfter only from the start, where the part's rule is known to be in force;
-// slotKeptUntil reads no ready mark. A slot line after the start that gives the issue a slot before
-// the slot's end shows it held none, and leaves it without. An issue whose flight the slot changes
-// has its link waits read again, since they are read in flight alone, and one of them that stands
-// at the start, which would have given the slot back, takes it away again.
+// the mark gives the slot back there (readyMarkAfter), if the mark comes first (slotEnd). Both
+// inference paths apply readyMarkAfter only from the start; slotKeptUntil reads no ready mark.
+// Where a slot rule it needs cannot be read, it reads anySlot there, and the slot some rule would
+// infer is kept unknown (unknownSlot), with an unreadable input (slotRuleAt). A slot line after the
+// start that gives the issue a slot before the slot's end, the end the reading gives it, shows it
+// held none, and leaves it without, known or unknown. An issue whose flight the slot changes has
+// its link waits read again, since they are read in flight alone, and one of them that stands at
+// the start, which would have given the slot back, takes it away again.
 func (b *traceBuilder) inferStartSlots() {
 	from := b.t.from
-	rule := b.t.ruleAt(from)
 	for _, key := range slices.Sorted(maps.Keys(b.t.issues)) {
 		iss := b.t.issues[key]
 		at := slices.IndexFunc(iss.visits, func(v visit) bool { return standsAt(v.enter, v.exit, from) })
-		if at < 0 || !b.t.ruleAt(iss.visits[at].enter).phaseKeepsSlot(iss.visits[at].phase) ||
-			slotStandsAt(iss, from) || waitGivesBackAt(iss, from, rule) {
+		if at < 0 || slotStandsAt(iss, from) {
 			continue
 		}
-		if mark, ready := readyMarkAt(iss, from); ready && b.t.ruleAt(mark).readsReadyMark {
+		read := slotReading{b: b, iss: iss}
+		if !read.at(iss.visits[at].enter).phaseKeepsSlot(iss.visits[at].phase) {
+			continue
+		}
+		rule := read.at(from)
+		if waitGivesBackAt(iss, from, rule) {
+			continue
+		}
+		if mark, ready := readyMarkAt(iss, from); ready && read.at(mark).readsReadyMark {
 			continue
 		}
 		first := at
 		for first > 0 {
 			v, before := iss.visits[first], iss.visits[first-1]
 			if v.in == nil || !before.exit.Equal(v.enter) || before.phase == PhaseAdmitted ||
-				!b.t.ruleAt(before.enter).phaseKeepsSlot(before.phase) {
+				!read.at(before.enter).phaseKeepsSlot(before.phase) {
 				break
 			}
 			first--
@@ -1904,14 +2053,14 @@ func (b *traceBuilder) inferStartSlots() {
 		if !started {
 			continue
 		}
-		span := window.SlotSpan{Start: start, Inferred: true, End: b.slotKeptUntil(iss, at)}
-		if mark, ready := b.readyMarkAfter(iss, from, span.End); ready {
-			span.End = mark
-		}
+		span := window.SlotSpan{Start: start, Inferred: true, End: b.slotEnd(&read, at)}
 		if slices.ContainsFunc(iss.slots, func(given window.SlotSpan) bool {
 			return given.Start.After(from) && (span.End.IsZero() || given.Start.Before(span.End))
 		}) {
 			continue
+		}
+		if read.unread != "" {
+			span = unknownSlot(iss, span, read.unread)
 		}
 		before := b.workFlight(iss)
 		place := len(iss.slots)
@@ -1947,18 +2096,18 @@ func readyMarkAt(iss *issueTrace, at time.Time) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// readyMarkAfter is the first merger's ready mark (issueTrace.ready) at or after from, and before
-// end where end is set, that falls in a visit of iss to merging where the rule in force at the mark
-// gives the slot back there (ruleSpec.readsReadyMark), and whether there is one. With end the one
-// slotKeptUntil gives from the visit that stands at from, or at the reach before it (inferSlots),
-// the visits it walks cover every moment from from until end, so such a mark falls in a visit of
-// that run.
-func (b *traceBuilder) readyMarkAfter(iss *issueTrace, from, end time.Time) (time.Time, bool) {
-	for _, mark := range iss.ready {
-		if !standsAt(from, end, mark) {
+// readyMarkAfter is the first merger's ready mark (issueTrace.ready) at or after the window's
+// start, and before end where end is set, that falls in a visit of the issue to merging where the
+// rule in force at the mark gives the slot back there (ruleSpec.readsReadyMark), and whether there
+// is one. With end the one slotKeptUntil gives from the visit that stands at the start, or at the
+// reach before it (inferSlots), the visits it walks cover every moment from the start until end,
+// so such a mark falls in a visit of that run.
+func (b *traceBuilder) readyMarkAfter(read *slotReading, end time.Time) (time.Time, bool) {
+	for _, mark := range read.iss.ready {
+		if !standsAt(b.t.from, end, mark) {
 			continue
 		}
-		if v := iss.visitAt(mark); v != nil && v.phase == PhaseMerging && b.t.ruleAt(mark).readsReadyMark {
+		if v := read.iss.visitAt(mark); v != nil && v.phase == PhaseMerging && read.at(mark).readsReadyMark {
 			return mark, true
 		}
 	}
@@ -2245,7 +2394,11 @@ func (b *traceBuilder) forWait(iss *issueTrace) {
 func (b *traceBuilder) segments(iss *issueTrace) {
 	for i := range iss.visits {
 		v := &iss.visits[i]
-		v.workerStart = b.workerStart(iss, v)
+		v.workerStart, v.startUnread = b.workerStart(iss, v)
+		if v.startUnread != "" {
+			b.t.unplaced = append(b.t.unplaced, window.UnreadableInput{Kind: "workflow-start", Subject: iss.key, Reason: "unread-build",
+				Detail: fmt.Sprintf("whether the run had started by the %s work at %s: %s", v.phase, v.workerStart.Format(time.RFC3339Nano), v.startUnread)})
+		}
 		if v.workerStart.IsZero() {
 			continue
 		}
@@ -2331,21 +2484,89 @@ func (b *traceBuilder) memberLeftAt(iss *issueTrace, at time.Time) bool {
 	return false
 }
 
-func (b *traceBuilder) workerStart(iss *issueTrace, v *visit) time.Time {
+// workerStart is the instant v's work begins, and why no build can say whether its run had
+// started by then, "" where one can: a work start under an unreadable build keeps its segment,
+// and its start is an unreadable input (visit.startUnread), neither dropped nor proved. A slot no
+// rule decides (window.SlotSpan.Unknown) starts no work of its own, but where it stands in v and
+// nothing else starts v's work, the work a held slot would start there is kept, its start unread
+// for the slot's reason.
+func (b *traceBuilder) workerStart(iss *issueTrace, v *visit) (time.Time, string) {
 	if iss.holdsSlotAt(v.enter) {
-		return v.enter
+		return v.enter, ""
 	}
 	for _, s := range iss.slots {
-		if s.Start.After(v.enter) && (v.exit.IsZero() || s.Start.Before(v.exit)) {
-			return s.Start
+		if !s.Unknown && s.Start.After(v.enter) && (v.exit.IsZero() || s.Start.Before(v.exit)) {
+			return s.Start, ""
 		}
 	}
-	// A native phase transition establishes work at its own instant, not at an
-	// earlier architect turn. A carried physical phase is established initial state.
-	if v.in != nil || v.phase != PhaseAdmitted && (v.before || v.out != nil) {
-		return v.enter
+	// A native move into the visit is work at its own instant, not at an earlier architect turn,
+	// and a phase the visit stands in from the reach on, or leaves with no move into it, is work
+	// from its entry: each only where its run is shown to have started by then, by this visit or
+	// an earlier one of the same run (provesStarted, runFrom). So a move into awaiting_children, or
+	// back out of it, is work only after the run's start shows, and a move out of admitted only
+	// where it is that start.
+	if v.in == nil && !v.before && v.out == nil {
+		return iss.unknownSlotIn(v)
 	}
-	return time.Time{}
+	since, unread := runFrom(iss, v.enter), ""
+	for i := range iss.visits {
+		u := &iss.visits[i]
+		if !u.enter.Before(since) {
+			proved, reason := b.provesStarted(u)
+			if proved {
+				return v.enter, ""
+			}
+			if unread == "" {
+				unread = reason
+			}
+		}
+		if u == v {
+			break
+		}
+	}
+	if unread != "" {
+		return v.enter, unread
+	}
+	return iss.unknownSlotIn(v)
+}
+
+// runFrom is where the run open at at began inside its entry: the entry's own moment, or the last
+// move into a new generation the entry records at or before at (window.TreeAt.Generation, an
+// adoption), so an earlier generation's start proves nothing of a later one's.
+func runFrom(iss *issueTrace, at time.Time) time.Time {
+	entry := iss.entryAt(at)
+	if entry == nil {
+		return time.Time{}
+	}
+	from := entry.At
+	for _, moved := range entry.Trees {
+		if !moved.At.After(at) && (moved.Generation != 0 || moved.GenerationState != "") {
+			from = maxTime(from, moved.At)
+		}
+	}
+	return from
+}
+
+// provesStarted says whether v shows its run started by its entry, under the build in force there
+// (startRule.provesStart), the rule a carried move bounds the start by: the native move into it
+// does, or, with none, the phase it stands in from the reach on or leaves, read as recorded on the
+// move out of it, as a move out of that phase would. Where no build can be read there it proves
+// nothing and says why, unless no build at all would prove it (anyStart).
+func (b *traceBuilder) provesStarted(v *visit) (bool, string) {
+	from, to, at := v.phase, Phase(""), maxTime(v.enter, b.t.start)
+	switch {
+	case v.in != nil:
+		from, to, at = v.in.recordedFrom, v.in.recordedTo, v.in.at
+	case v.out != nil:
+		from = v.out.recordedFrom
+	case !v.before:
+		return false, ""
+	}
+	rule, reason := b.history.startRuleAt(at)
+	if reason != "" && !anyStart.provesStart(from, to) {
+		return false, ""
+	}
+	return rule.provesStart(from, to), reason
 }
 
 // workflowHistory keeps evidence gaps separate from executable phase visits. A
@@ -2391,9 +2612,26 @@ func (b *traceBuilder) workflowHistory(iss *issueTrace) {
 				until = v.out.at
 			}
 		}
+		// A work start no build in force could decide (visit.startUnread) establishes nothing: it
+		// is activity before the run's known start, which stays unknown.
 		for _, v := range iss.visits {
-			if !v.workerStart.IsZero() && inside(v.workerStart) && (first.IsZero() || v.workerStart.Before(first)) {
+			if !v.workerStart.IsZero() && v.startUnread == "" && inside(v.workerStart) && (first.IsZero() || v.workerStart.Before(first)) {
 				first = v.workerStart
+			}
+		}
+		// Established initial work supplies the fixed reach anchor; no earlier design
+		// activity can turn it into an unknown within-reach start.
+		if !first.IsZero() && !first.After(maxTime(entry.At, b.t.start)) {
+			continue
+		}
+		// Physical work the history carry shows before the reach bounds the start from above: the
+		// run started by then. It is no exact first-run anchor, so the start before it stays
+		// unknown, and it establishes nothing at the reach: gate, phase and lifecycle evidence
+		// stay distinct.
+		carried := false
+		for _, at := range iss.carriedWork {
+			if inside(at) && (first.IsZero() || at.Before(first)) {
+				first, carried = at, true
 			}
 		}
 		queued := slices.ContainsFunc(iss.queued, func(at time.Time) bool {
@@ -2414,10 +2652,10 @@ func (b *traceBuilder) workflowHistory(iss *issueTrace) {
 			return early(pod.Start)
 		}) || slices.ContainsFunc(iss.gates, func(gate window.GateEvent) bool {
 			return daemonGate(gate) && early(gate.At)
+		}) || slices.ContainsFunc(iss.visits, func(v visit) bool {
+			return v.startUnread != "" && early(v.workerStart)
 		})
-		// Established initial work supplies the fixed reach anchor; no earlier design
-		// activity can turn it into an unknown within-reach start.
-		if !queued && !activity || !first.IsZero() && !first.After(maxTime(entry.At, b.t.start)) {
+		if !queued && !activity && !carried {
 			continue
 		}
 		lifecycleEnd := until

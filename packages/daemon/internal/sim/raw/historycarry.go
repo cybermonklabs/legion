@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // RawCarriedHistoryFile holds bounded pre-reach observations, not work to replay into the trace.
@@ -20,6 +22,133 @@ const HistoryCoverageLimit = "Each kind's coverage starts where the retained fil
 
 // HistoryKinds are the kinds HistoryFact selects. A scope record covers each of them for each issue.
 var HistoryKinds = [...]string{"admission", "adoption", "phase", "gate", "leave"}
+
+// historyLine is one line of the history carry as the loader holds it until the scope record binds
+// it (finishHistory): the line read as the trace reads a log line (parseTraceLogLine), so a
+// run-number line the collector's reading keeps no struct for keeps its number; its subjects
+// (HistoryFact); and its identity, its source digest and exact payload, the one native line
+// however many carried files hold it.
+type historyLine struct {
+	line     LogLine
+	issues   []string
+	identity string
+	lineNo   int
+}
+
+// historyCarry is the history carry's lines with the issues its scope record names. A line is
+// evidence of those issues only, and only of what it shows: the scope counts retained lines and
+// marks no boundary of complete coverage (HistoryCoverageLimit), so no line's absence proves
+// anything.
+type historyCarry struct {
+	lines  []LogLine
+	scoped map[string]bool
+}
+
+// sourcedIdentity names one native line by its source digest and exact payload bytes.
+func sourcedIdentity(held SourcedLine) string {
+	return held.SourceSHA256 + "\x00" + string(held.Line)
+}
+
+// readHistoryLine reads one line of the history carry before the reach, for its scoped subjects
+// only, in time order among the saved Dispatch events (buildTrace). It deliberately bypasses
+// onLine: a pre-reach line moves no boot, last line or down span, and nothing it shows is replayed
+// as work (no visit, segment, slot, turn or wait). Each kind supplies only what its native writer
+// defines:
+//   - a leave is the native leave of the run it ends, at its own time (leave's logOnCommit, v20.42.5
+//     workflow/linger.go:66, v22.14.1 :71), with the tree it names kept apart (leftTrees), as a leave
+//     line inside the reach is read (onLine, LeftWorkflow);
+//   - a gate line is a gate event, as the gate carry's (gateLine): a registration is `ran` only;
+//   - a phase move is native membership and promotion proof (observePhase), and it shows the run
+//     started by its instant (carriedWork) only where the build in force at it says so
+//     (startRule.provesStart); it is never a visit or an anchor;
+//   - a pass's first-phase grant is physical work at its instant (StartFirstPhase from the line's
+//     LineFirstPhase, v20.42.5 workflow/engine.go:1761-1801, admit/admit.go:2021); any other grant
+//     is no worker-start observation;
+//   - a run-number line (runGenerationAttrs) and a children wait number the issue's own run, as
+//     inside the reach; an adoption numbers the issue's run from its move (Adopt and AdoptMember,
+//     v20.42.5 workflow/adopt.go:231, :341), and moves only the scoped members of its tree;
+//   - an accepted hand-over (admit/admit.go:1163-1164, :1205-1207) or orphan (:1179-1180) shows a
+//     readmission and no run number: `linger` is the lingering tree's generation it was fenced on,
+//     and the orphan line carries none. Where the run open at the line is not the one its
+//     handing-over observation opened, the saved events miss that readmission, which stays
+//     undecided; readmit itself writes no line.
+func (b *traceBuilder) readHistoryLine(line LogLine) {
+	at := line.Head().Time
+	scoped := func(key string) (*issueTrace, bool) {
+		if !b.history.scoped[key] {
+			return nil, false
+		}
+		iss := b.t.issues[key]
+		return iss, iss != nil
+	}
+	switch l := line.(type) {
+	case LeftWorkflow:
+		iss, ok := scoped(l.Issue)
+		if !ok {
+			return
+		}
+		iss.noteTree(l.Tree, at)
+		if b.history.unappliedLeave[leaveRef{l.Issue, at.UnixNano()}] {
+			// A later exit's re-leave of an issue already out, or a leave of a run whose end stays
+			// incomplete (pairCarriedLeaves): the tree is still the record's at the line, but no
+			// settled leave fences it.
+			return
+		}
+		if l.Tree != "" {
+			iss.leftTrees = append(iss.leftTrees, window.TreeAt{At: at, Tree: l.Tree})
+		}
+		b.exitRun(iss, at, l.Status).Source = "carried"
+	case GateRegistered, GateOpened, GateClosed:
+		key, event, _ := GateFact(line)
+		if iss, ok := scoped(key); ok {
+			iss.gates = append(iss.gates, event)
+		}
+	case PhaseChanged:
+		iss, ok := scoped(l.Issue)
+		if !ok {
+			return
+		}
+		iss.observePhase(l)
+		if rule, _ := b.history.startRuleAt(at); rule.provesStart(l.From, l.To) {
+			iss.carriedWork = append(iss.carriedWork, at)
+		}
+	case PassMovedSlots:
+		for _, given := range l.Given {
+			if iss, ok := scoped(given.Issue); ok && given.Kind == "first_phase" {
+				iss.carriedWork = append(iss.carriedWork, at)
+			}
+		}
+	case NativeRunObservation:
+		if iss, ok := scoped(l.Issue); ok {
+			b.numberRun(iss, l.Generation, at)
+		}
+	case WaitsForChildren:
+		iss, ok := scoped(l.Issue)
+		if !ok {
+			return
+		}
+		if e := iss.entryAt(at); e == nil || l.Generation > 0 && l.Generation < e.Generation && l.Tree != e.TreeAt(at) {
+			return
+		}
+		b.numberRun(iss, l.Generation, at)
+		iss.movedInto(l.Tree, at)
+	case RootJoined:
+		if _, ok := scoped(l.Issue); ok {
+			b.adopted(l, at, true)
+		}
+	case RootHandedOver:
+		iss, ok := scoped(l.Issue)
+		if !ok {
+			return
+		}
+		entry, back := iss.entryAt(at), handedAt(iss, at)
+		if entry != nil && !back.IsZero() && entry.At.Equal(back) ||
+			slices.ContainsFunc(b.history.uncertain[iss.key], func(t time.Time) bool { return !t.After(at) && !t.Before(back) }) {
+			return
+		}
+		b.unreadReentry(iss, at, "native "+l.Msg+" shows a readmission no saved Dispatch observation opens")
+	}
+}
 
 // HistoryCoverage is the count and extent of retained lines of one kind naming one issue.
 // Zero lines have zero First and Last instants. A shared pass counts once for each subject.
@@ -107,28 +236,33 @@ func HistoryFact(content []byte, parsed LogLine) (kind string, head LineHead, is
 }
 
 // ParseCarriedHistoryLine validates the source digest and refuses any other line kind or a line
-// with no subject. Admission and adoption lines ParseLogLine does not read retain their head
-// without joining the trace.
+// with no subject. An admission or adoption line ParseLogLine does not read keeps its head.
 func ParseCarriedHistoryLine(content []byte) (SourcedLine, LogLine, error) {
+	held, parsed, _, err := parseCarriedHistory(content)
+	return held, parsed, err
+}
+
+// parseCarriedHistory is ParseCarriedHistoryLine with the line's subjects (HistoryFact).
+func parseCarriedHistory(content []byte) (SourcedLine, LogLine, []string, error) {
 	var held SourcedLine
 	if err := decodeStrict(content, &held); err != nil {
-		return held, nil, err
+		return held, nil, nil, err
 	}
 	parsed, err := held.parse()
 	if err != nil {
-		return held, nil, err
+		return held, nil, nil, err
 	}
 	kind, head, issues, err := HistoryFact(held.Line, parsed)
 	if err != nil {
-		return held, nil, err
+		return held, nil, nil, err
 	}
 	if kind == "" || len(issues) == 0 {
-		return held, nil, fmt.Errorf("carried input is no admission, adoption, phase, gate or leave observation with a subject")
+		return held, nil, nil, fmt.Errorf("carried input is no admission, adoption, phase, gate or leave observation with a subject")
 	}
 	if parsed == nil {
 		parsed = head
 	}
-	return held, parsed, nil
+	return held, parsed, issues, nil
 }
 
 // ParseHistoryScopeRecord refuses a malformed scope record beside a history carry.

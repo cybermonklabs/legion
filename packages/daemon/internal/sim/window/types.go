@@ -482,7 +482,19 @@ type SlotSpan struct {
 	Kind     string    `json:"kind,omitempty"`
 	Reason   string    `json:"reason,omitempty"`
 	ForWait  bool      `json:"forWait,omitempty"`
+	// Unknown says the reader cannot establish whether the issue held a slot from Start to End:
+	// no slot rule it can read decides the slot it would infer there. The span is no held slot and
+	// no missing one. Reason names the instant and why. End is where a rule the reader reads, or
+	// every rule, gives the slot back, or the issue's next slot line, leave or move into done,
+	// whichever comes first, zero where none comes; every reader of slot holdings withholds or
+	// refuses what needs that time (UnplacedSlotInput). False in a window built before the field.
+	Unknown bool `json:"unknown,omitempty"`
 }
+
+// UnplacedSlotInput is the input kind of a slot the reader cannot place: a slot line it cannot
+// read in order, or a holding it cannot establish (SlotSpan.Unknown), which the measures withhold
+// and a run refuses under where it needs that holding.
+const UnplacedSlotInput = "unplaced-slot"
 
 // PhaseMove is one recorded phase move of an issue, with its send-back cause where it moves back.
 type PhaseMove struct {
@@ -582,7 +594,9 @@ type PodSpan struct {
 	Released bool      `json:"released,omitempty"`
 }
 
-// Leave is an issue leaving the workflow at Status.
+// Leave is an issue leaving the workflow at Status. Source is "" for a native leave line inside
+// the reach, "carried" for one the history carry holds from before it, and "dispatch" for a
+// Dispatch exit the reader applied before the reach, with the Rule and EventSeq that applied it.
 type Leave struct {
 	At       time.Time `json:"at"`
 	Status   string    `json:"status"`

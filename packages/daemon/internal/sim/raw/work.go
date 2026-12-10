@@ -15,14 +15,18 @@ import (
 // holds: the issue each pull request is of, and the end of each stretch of each issue's
 // recorded work (StretchEnds), by the issue's key.
 //
-// Two readings take it, so that neither holds a reading the other lacks: a collection, at the
-// start of its git phase, from the directory it has written so far (ReadWork), and Build, from
-// the directory it has read whole, which takes the issue of each pull request from the same
-// reading (pullIssues) and the ends from the issues it builds of the same trace, whose moves and
-// segments are this reading's own (issueWork). The collector merges with the base commits the
-// head standing at each of those ends, of the pull request this reading gives the issue, and
-// Build's reader builds that window's reads of a merge state at the very same ends, of the very
-// same pull requests.
+// Two readings take it: a collection, at the start of its git phase, from the directory it has
+// written so far (ReadWork), and Build, from the directory it has read whole, which takes the issue
+// of each pull request from the same reading (pullIssues) and the ends from the issues it builds of
+// the same trace, whose moves and segments are this reading's own (issueWork). The collector merges
+// with the base commits the head standing at each end ReadWork gives, of the pull request this
+// reading gives the issue, and Build's reader builds that window's reads of a merge state at the
+// ends Build gives, of the very same pull requests. ReadWork reads no release record, so before the
+// window's first part it reads no build: it keeps each work start some build would read as work,
+// its start unread (anyStart), and the slot some rule would infer as unknown, keeping the work such
+// a slot would start (workerStart). So it gives every end Build gives, and where the record's build
+// reads no work at a move another build would, an end more: a merge no read needs, never a read
+// with no merge.
 type RecordedWork struct {
 	Issues map[PullKey]string
 	Ends   map[string][]StretchEnd
@@ -54,7 +58,7 @@ func ReadWork(dir string, manifest RawManifest) (RecordedWork, error) {
 	if err != nil {
 		return RecordedWork{}, fmt.Errorf("raw.ReadWork: %w", err)
 	}
-	trace := buildTrace(manifest, parts, data.logLines, data.carriedGates, data.carriedSlots, data.carriedPhases, data.events)
+	trace := buildTrace(data, parts, nil)
 	renames := renamedRepositories(manifest.Renamed, folds)
 	trace.canonicalRepos(renames)
 	return recordedWork(manifest.Project, &trace, renames, headRefs(data)), nil

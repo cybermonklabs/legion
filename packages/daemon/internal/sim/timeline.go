@@ -212,6 +212,9 @@ func recordTimeline(w window.Window) Timeline {
 
 // recordCourse is one issue's course as its record shows it: flights and slots each
 // keep their own boundaries, including a slot held after the issue leaves the workflow.
+// A slot the reader cannot establish (window.SlotSpan.Unknown) is no held slot: every
+// measure that reads slot holdings is withheld over the time it covers, flight or not,
+// since a held slot counts its slot-hours and stands in the line's pairs outside flight too.
 func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map[string]slotRule) (*Course, []ProjectionGap) {
 	course := &Course{Todo: arrivalOf(in)}
 	stages := stagesOf(in, course.Todo, end, nil)
@@ -219,14 +222,27 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 	course.Loops = recordLoops(in, end)
 	course.Waits = recordWaits(in)
 	course.LineWaits = recordLineWaits(in, course.Todo, stages, flights)
-	for _, slot := range in.Timeline.Slots {
+	slots := in.Timeline.Slots
+	var unknown []ProjectionGap
+	if slices.ContainsFunc(slots, func(s window.SlotSpan) bool { return s.Unknown }) {
+		slots = slices.DeleteFunc(slices.Clone(slots), func(s window.SlotSpan) bool { return s.Unknown })
+		for at := range in.Timeline.Slots {
+			slot := &in.Timeline.Slots[at]
+			from, to := maxTime(slot.Start, w.From), minTime(orEnd(slot.End, end), end)
+			if slot.Unknown && to.After(from) {
+				unknown = append(unknown, ProjectionGap{Input: unknownSlotInput(in.Key, slot, "every measure that reads slot holdings"), From: from, To: to,
+					Measures: []string{"waitOnlyForSlot", "startedWithoutSlot", "pastReview", "priorityTaken", "waitingPods", "slotHours"}})
+			}
+		}
+	}
+	for _, slot := range slots {
 		course.Slots = append(course.Slots, slot.Start)
 	}
 	slices.SortFunc(course.Slots, time.Time.Compare)
 	course.Done, course.InLine = recordedDone(in), stoodInLine(w, in)
 	course.Priority = urgentPriority(in, course.Todo, firstOf(course.Slots, end))
-	if len(flights) == 0 && len(in.Timeline.Slots) == 0 {
-		return course, nil
+	if len(flights) == 0 && len(slots) == 0 {
+		return course, unknown
 	}
 
 	stood := phaseCourse(in)
@@ -267,7 +283,7 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 	for _, flight := range flights {
 		moments = append(moments, flight.From, flight.To)
 	}
-	for _, slot := range in.Timeline.Slots {
+	for _, slot := range slots {
 		moments = append(moments, slot.Start, orEnd(slot.End, end))
 	}
 	for _, turn := range in.Timeline.Turns {
@@ -310,7 +326,7 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 		stand := Stand{
 			InFlight:   inSpans(flights, at, func(f window.Span) (time.Time, time.Time) { return f.From, f.To }),
 			InTurn:     inSpans(turns, at, func(t window.Turn) (time.Time, time.Time) { return t.Start, t.End }),
-			Holds:      inSpans(in.Timeline.Slots, at, func(s window.SlotSpan) (time.Time, time.Time) { return s.Start, s.End }),
+			Holds:      inSpans(slots, at, func(s window.SlotSpan) (time.Time, time.Time) { return s.Start, s.End }),
 			Blocked:    inSpans(in.Timeline.Waits, at, func(w window.Wait) (time.Time, time.Time) { return w.Start, w.End }),
 			Pod:        inSpans(in.Timeline.Pods, at, func(p window.PodSpan) (time.Time, time.Time) { return p.Start, p.End }),
 			PastReview: pastReview(inPhase),
@@ -345,7 +361,15 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 			}
 		}
 	}
-	return course, gaps
+	return course, append(gaps, unknown...)
+}
+
+// unknownSlotInput is the input of slot, a slot of key's the reader cannot establish
+// (window.SlotSpan.Unknown), which needs reads: the reader's reason, and from when.
+func unknownSlotInput(key string, slot *window.SlotSpan, needs string) window.UnreadableInput {
+	return window.UnreadableInput{Kind: window.UnplacedSlotInput, Subject: key, Reason: slot.Reason,
+		Detail: fmt.Sprintf("no slot rule the reader reads establishes whether it holds a slot from %s, and %s needs it",
+			slot.Start.Format(time.RFC3339Nano), needs)}
 }
 
 // slotReadiness is evidence for the current recorded visit, not the next

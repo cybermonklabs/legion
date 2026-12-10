@@ -70,7 +70,8 @@ func TestACarriedPhysicalPhaseStartsAtReachWithoutReplayingTheMove(t *testing.T)
 // merging visit. So a carried ready move seeds its mark at the reach, where the seeded merging
 // visit starts. Under legion-v19.57.3, which gives the slot back at the ready mark, the merger's
 // turns after the issue's pre-reach slot went back and before the window's start are then no
-// sight of a slot at the start.
+// sight of a slot at the start. The reach opens before the first part's boot, so the release
+// record names that build in force from the reach to the boot.
 func TestACarriedReadyMoveSeedsItsReadyMarkAtTheReach(t *testing.T) {
 	t.Parallel()
 	for _, carriedSlot := range []bool{false, true} {
@@ -89,7 +90,7 @@ func TestACarriedReadyMoveSeedsItsReadyMarkAtTheReach(t *testing.T) {
 			if carriedSlot {
 				files[slotCarryTestFile] = jsonLines(slotCarryRecord(t, []string{"ACME-1"}, `{"time":"2001-03-05T08:20:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`))
 			}
-			w, err := Build(writeRawDir(t, manifest, files), BuildOptions{})
+			w, err := Build(writeRawDir(t, manifest, files), recordOf(t, []string{"09:00:00", "09:00:05", reentryCommits["legion-v19.57.3"]}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -262,6 +263,9 @@ func TestCarriedMultilinePhaseIsReadableByBuildAndReadWork(t *testing.T) {
 	}
 }
 
+// The reach opens before the first part's boot at 09:00:05, so the release record names the build
+// in force at the reach (958173da, legion-v20.42.5's tag), whose rule keeps implementing's slot: the
+// first part is never extended back.
 func TestACarriedOwnTreePhaseProvesPromotionWithoutInventingAHandover(t *testing.T) {
 	t.Parallel()
 	for _, carriedSlot := range []bool{false, true} {
@@ -278,7 +282,7 @@ func TestACarriedOwnTreePhaseProvesPromotionWithoutInventingAHandover(t *testing
 				files[slotCarryTestFile] = jsonLines(slotCarryRecord(t, []string{"ACME-1"}, `{"time":"2001-03-05T08:30:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`))
 			}
 			dir := writeRawDir(t, manifest, files)
-			w, err := Build(dir, BuildOptions{})
+			w, err := Build(dir, recordOf(t, []string{"09:00:00", "09:00:05", reentryCommits["legion-v20.42.5"]}))
 			if err != nil {
 				t.Fatal(err)
 			}

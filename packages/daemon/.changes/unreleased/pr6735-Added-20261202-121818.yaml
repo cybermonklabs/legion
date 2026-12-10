@@ -274,7 +274,34 @@ body: |-
     Otherwise the orphan remains incomplete. Handover sources distinguish native leaves, other
     native membership, the stored tree and explicit hand-over lines; an unreadable orphan's reason
     starts with `orphan former tree incomplete`, and a hand-over line with no generation entry's
-    with `hand-over incomplete`, so the census can count each outcome.
+    with `hand-over incomplete`, so the census can count each outcome. `build` reads the bounded
+    history carry as native evidence before the reach for its scoped issues alone, and refuses a
+    carry without its scope record or with a line naming no scoped issue; a carried adoption moves
+    only the scoped members of its tree. A carried leave ends its run at its own time, over the
+    Dispatch write, and its tree serves a later orphan; each carried leave is the leave of the exit
+    of its own status, a later exit's being a re-leave that changes nothing. In a run with a
+    Dispatch exit, a leave of no exit or two leaves of one exit leave the run's end incomplete; in
+    a run with none, the carried leave is its native leave. Another carried line of the issue after
+    a Dispatch exit contradicts that exit. A registration
+    supplies `ran` only; a phase move that the build in force proves its run started by (out of a
+    phase that build's run stands in only after its start, or out of `admitted` into `planning`,
+    or into any first step under `main`), or a first-phase grant, ends the unknown start there with
+    no anchor and no replayed work, and the same rule decides whether a native move inside the
+    reach is work at its instant, within the run's own generation. Run numbers come only from lines
+    whose writer defines them as the issue's run, adoption among them; hand-over and orphan lines
+    number nothing. No line's absence proves anything, and a line also in the gate or phase carry
+    is read once. Every instant before the window's first part reads its build from the release
+    record, never from the first part extended back: the slot rule, check role, stored-tree path
+    and start rule all read it, a record build's slot rule is the frozen rule that reads its
+    admission code (untagged 9689e2c5 its own), and where no build can be read each such reading
+    is an unreadable input, a work start keeping its segment with its start unread. A slot some
+    rule would infer there stays an `unknown` slot span with an `unplaced-slot` input until a rule
+    the reader reads gives it back or a slot line, leave or move into done ends it, and none is
+    kept where a later slot line grants one before that give-back. It is no held slot and no
+    missing one, so the score withholds every measure that reads slot holdings over its time, a
+    run that enters its issue with it standing refuses, and the work it would start
+    keeps its segment, its start unread. The collector's work reader reads no release record, so
+    it keeps every stretch end `build` reads and may merge a head no run reads.
 time: 2026-12-02T12:18:18.246887294Z
 custom:
     Issue: pr6735

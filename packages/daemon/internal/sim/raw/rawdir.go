@@ -55,11 +55,53 @@ type rawDirData struct {
 	carriedGates  []LogLine
 	carriedSlots  []carriedSlot
 	carriedPhases []PhaseChanged
-	launcher      []LauncherLine
-	events        map[string][]readEvent
-	settings      []SettingsEvent
-	provider      []ProviderMinute
-	repos         map[string]*rawRepoData
+	history       historyCarry
+	historyLines  []historyLine
+	historyScope  *HistoryScopeRecord
+	// carriedLines is the identity (sourcedIdentity) of each line the gate and phase carries
+	// hold, which the history carry reads through them, once.
+	carriedLines map[string]bool
+	launcher     []LauncherLine
+	events       map[string][]readEvent
+	settings     []SettingsEvent
+	provider     []ProviderMinute
+	repos        map[string]*rawRepoData
+}
+
+// noteCarried records the identity of one line of the gate or phase carry.
+func (d *rawDirData) noteCarried(held SourcedLine) {
+	if d.carriedLines == nil {
+		d.carriedLines = make(map[string]bool)
+	}
+	d.carriedLines[sourcedIdentity(held)] = true
+}
+
+// finishHistory binds the history carry to its scope record once every file is read: a carry
+// without its record has no bounds, and a line that names no issue of the scope is outside the
+// carry. A line the gate or phase carry also holds is read once, through that carry, which keeps
+// its own meaning and fences.
+func (d *rawDirData) finishHistory() error {
+	if len(d.historyLines) == 0 {
+		return nil
+	}
+	if d.historyScope == nil {
+		return fmt.Errorf("parse %s: no %s bounds it", RawCarriedHistoryFile, RawHistoryScopeFile)
+	}
+	d.history.scoped = make(map[string]bool, len(d.historyScope.Issues))
+	for _, issue := range d.historyScope.Issues {
+		d.history.scoped[issue] = true
+	}
+	d.history.lines = make([]LogLine, 0, len(d.historyLines))
+	for _, held := range d.historyLines {
+		if !slices.ContainsFunc(held.issues, func(issue string) bool { return d.history.scoped[issue] }) {
+			return fmt.Errorf("parse %s: line %d names no issue of its scope", RawCarriedHistoryFile, held.lineNo)
+		}
+		if !d.carriedLines[held.identity] {
+			d.history.lines = append(d.history.lines, held.line)
+		}
+	}
+	d.historyLines = nil
+	return nil
 }
 
 func (d *rawDirData) repo(name string) *rawRepoData {
@@ -290,6 +332,9 @@ func readRawDir(dir string) (*rawDirData, error) {
 			return nil, err
 		}
 	}
+	if err := data.finishHistory(); err != nil {
+		return nil, err
+	}
 	return data, nil
 }
 
@@ -446,7 +491,7 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 	case RawCarriedGatesFile:
 		reach := d.manifest.From.Add(-time.Duration(d.manifest.Before))
 		return scanJSONLines(source, func(lineNo int, line []byte) error {
-			_, parsed, err := ParseCarriedGateLine(line)
+			held, parsed, err := ParseCarriedGateLine(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
 			}
@@ -454,6 +499,7 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 				return fmt.Errorf("line %d: carried gate is not before log reach %s", lineNo, reach)
 			}
 			d.carriedGates = append(d.carriedGates, parsed)
+			d.noteCarried(held)
 			return nil
 		})
 	case RawCarriedSlotsFile:
@@ -484,7 +530,7 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 		reach := d.manifest.From.Add(-time.Duration(d.manifest.Before))
 		seen := map[string]bool{}
 		return scanJSONLines(source, func(lineNo int, line []byte) error {
-			_, phase, err := ParseCarriedPhaseLine(line)
+			held, phase, err := ParseCarriedPhaseLine(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
 			}
@@ -496,13 +542,14 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 			}
 			seen[phase.Issue] = true
 			d.carriedPhases = append(d.carriedPhases, phase)
+			d.noteCarried(held)
 			return nil
 		})
 	case RawCarriedHistoryFile:
 		reach := d.manifest.From.Add(-time.Duration(d.manifest.Before))
 		var previous time.Time
 		return scanJSONLines(source, func(lineNo int, line []byte) error {
-			_, parsed, err := ParseCarriedHistoryLine(line)
+			held, parsed, issues, err := parseCarriedHistory(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
 			}
@@ -514,6 +561,15 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 				return fmt.Errorf("line %d: carried history is not in time order", lineNo)
 			}
 			previous = at
+			// The trace's reading keeps the run number of a line the collector's reading drops.
+			traced, err := parseTraceLogLine(held.Line)
+			if err != nil {
+				return fmt.Errorf("line %d: %w", lineNo, err)
+			}
+			if traced == nil {
+				traced = parsed
+			}
+			d.historyLines = append(d.historyLines, historyLine{line: traced, issues: issues, identity: sourcedIdentity(held), lineNo: lineNo})
 			return nil
 		})
 	case RawHistoryScopeFile:
@@ -521,8 +577,12 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 		if err != nil {
 			return err
 		}
-		_, err = ParseHistoryScopeRecord(content)
-		return err
+		record, err := ParseHistoryScopeRecord(content)
+		if err != nil {
+			return err
+		}
+		d.historyScope = &record
+		return nil
 	case RawLauncherFile:
 		return scanJSONLines(source, func(lineNo int, line []byte) error {
 			parsed, err := ParseLauncherEntry(line)

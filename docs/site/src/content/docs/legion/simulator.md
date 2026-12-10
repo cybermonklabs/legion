@@ -78,7 +78,7 @@ An own-tree physical phase proves promotion by that observation, not the time of
 The initial work segment still begins at the reach.
 A carried ready move, one whose recorded phases fold to the same phase as the merger's `merging` to `awaiting_merge` do, also seeds its ready mark at the reach, where the seeded visit starts, since the reader reads that move in the log as a ready mark and every reader of ready marks counts one from the start of the current visit.
 Beyond a ready move's mark at the reach, the retained pre-reach observation creates no ready mark, turn, slot grant, send-back round or earlier work stretch, and cannot clear a later native handover.
-`build` and the collector's work reader use the same phase state and stretch ends.
+`build` and the collector's work reader use the same phase state, and the work reader's stretch ends hold every one `build` reads, as the git phase below says.
 The work reader still excludes slot carry.
 No other work before the reach enters the window, and no carry changes caps, parts, boots, down spans or kept-message types.
 
@@ -98,7 +98,7 @@ A tree, an adoption's former tree (`from`), a blocker or a claim naming an issue
 Its `coverage` maps each kind (`admission`, `adoption`, `phase`, `gate`, `leave`) and issue to `lines`, `first` and `last`; an empty pair has zero lines and zero instants.
 A shared admission pass counts once for each scoped subject it names.
 Each kind's coverage starts where the retained files start: a first kept line is not the first historical occurrence.
-Both files belong to `collect.json` and `raw.json`; `build` validates them, but does not use this history in its trace yet.
+Both files belong to `collect.json` and `raw.json`; `build` refuses a history carry without its scope record or with a line that names no scoped issue, and reads it as native evidence before the reach for the scoped issues alone, as section 7 says.
 The option sends no request, changes no window boundary, and leaves the other three carries' rules unchanged.
 Without it, collection output is unchanged; a resume or refresh keeps an existing history carry and scope record byte for byte.
 Keep original collections immutable and run collection on copies when adding this evidence.
@@ -425,7 +425,8 @@ This limit does not prevent reading issues whose events still need collecting, o
 
 A repository's git phase is the longest stretch of a collection of a busy one: one `git merge-tree` for each head a run reads the merge state at against each base commit it meets, and one for each pair of pull requests whose stretches and paths meet, hours of them for a repository of a few hundred pull requests.
 A head is one a run reads where a read of a merge state in the window's log names it, and, for a window whose log holds no such read at all, where the head stood at the end of a stretch of an issue's recorded work in which its pull request could conflict with its base, which the reader of the raw directory builds that window's reads at; those heads are merged with every base commit of their chains that touches them, up to the tip of the base branch.
-The git phase reads the stretches of each issue's work, and the issue each pull request is of, from the directory the collection has written by then — the daemon's log, each issue's Dispatch events and each pull request — through the very trace and the very attribution the reader of a raw directory builds its window with, so that the heads this phase merges are the heads that window's runs read and no others.
+The git phase reads the stretches of each issue's work, and the issue each pull request is of, from the directory the collection has written by then — the daemon's log, each issue's Dispatch events and each pull request — through the very trace and the very attribution the reader of a raw directory builds its window with, so that every head that window's runs read is one this phase merges.
+The collection reads no release record, so before the window's first part it reads no build: it keeps as work each start some build would read and each slot some rule would infer, and so it may merge a head where the record's build reads no work, but misses none a run reads.
 A window whose parts stand at no `legion daemon started` line of its reach is one no reading can place, and the collection stops there with that error rather than merging for hours under a rule it read wrong.
 A run decides each read of a merge state on the head of the read itself, so the verdicts of any other head are ones no run reads: such a head's reading in `git/<owner>__<repo>.jsonl` holds its tip, its merge base and the paths the pair verdicts are chosen by, with an empty list of verdicts, and no merge is made for it.
 The collection writes each block of that work into a record of its own as it finishes it, and a resume writes those blocks into the files and carries on after them, so a stop costs at most the block it cut.
@@ -715,6 +716,24 @@ Native adoption records the member's new generation beside the tree move in `tim
 A root's promotion re-enters each recorded `todo` member of its tree that stands done, with no Dispatch event of its own.
 Inside the reach the root's `admission: slot taken` line shows that promotion when the root's run began after the reach opened, rather than standing at it, and the line is the run's first grant with no phase move of the root before it, since a promotion comes before every phase move of its run; the member re-enters there when its own history shows where it stood.
 Otherwise the member's state is unknown from that line, or from the root's readmission or undecided `todo` when that falls before the reach.
+With a history carry, `build` reads its lines among the saved Dispatch observations in time order, for the scoped issues that have saved Dispatch events; every other issue reads as without the carry.
+A carried `workflow: issue left the workflow` line is the native leave of the run it ends: the run exits at its time, not at the Dispatch write of the same status, whatever the release, actor or claim that write alone would need, and the leave's `source` is `carried`.
+The daemon writes a leave for every status out of the workflow that differs from the one it holds, so each carried leave is the leave of the Dispatch exit of its own status between the observation before that exit and the next status change: the first exit's leave ends the run, and a later exit's leave is a re-leave of an issue already out, which changes nothing.
+In a run with a Dispatch exit before the reach, a leave of another status, a leave outside every exit's interval, or two leaves in one exit's interval leave the run's end incomplete, and neither its exits nor those leaves are applied.
+A carried leave of a run no Dispatch exit before the reach ends, such as an operator's leave, which writes no status, is that run's native leave.
+Its tree serves a later orphan's former tree under the fences above.
+A carried line of the issue between a Dispatch exit and the next status change, with no carried leave, contradicts that exit as other retained activity does.
+A carried gate line is a gate event, so a registration supplies `ran` and nothing of the lifecycle or of a first-run anchor.
+A carried phase move that proves its run had started, or a pass's `first_phase` grant, shows physical work at its instant: the run's unknown start ends there, and a `first workflow-run start anchor` span begins there; no visit, segment or slot is replayed.
+A move proves the start under the build in force at it where it leaves a phase that build's run stands in only after its start, or where it is that build's start, its move out of `admitted`: into `planning` under every read build, and into any first step under `main`.
+A move out of `held`, `awaiting_person` or `awaiting_children`, a move out of `admitted` into any other phase, and a move under no build the release record names and the reader reads prove nothing.
+The same rule decides whether a native move inside the reach, or a phase that a visit stands in from the reach on, is work at its instant: it is where that move or an earlier one of the same run proves the start, so a move into or back out of `awaiting_children` is work only once the run's start shows, and a start from an earlier generation of the entry, before a native adoption, proves nothing of the later one.
+Where no build can be read there, the move keeps its work segment, and its start is a `workflow-start` unreadable input with reason `unread-build`, naming the instant and why: the run's start before it stays unknown, and a run refuses where it needs that start.
+Another grant is no worker-start observation, and a phase move also records native membership and promotion proof.
+A carried line numbers the issue's run only where its writer defines the field as that run: a `runGenerationAttrs` message, a children wait, or an adoption, which numbers the run from its move.
+An accepted hand-over or an orphan line numbers nothing, since `linger` is the lingering tree's generation and the orphan line carries none; where the run open at it is not the one its handing-over observation opened, the readmission it shows stays undecided.
+The scope's coverage counts retained lines and marks no boundary of complete coverage, so a line missing from the carry proves nothing.
+A line the gate or phase carry also holds, with the same source digest and payload, is read once, through that carry.
 
 Supply the independent release record with both flags:
 
@@ -754,6 +773,16 @@ The SHA-256 is checked before the file is decoded and retained as `rawFiles["rel
 The record changes no window part, manifest or saved event.
 Without the record, historical releases remain unknown; the first window part is never extended backward to fill them.
 
+Every instant before the window's first part, before the reach or inside it, reads its build from the record, and every instant from the first part on reads the part in force: its commit where the reader reads it, else its release's tag, else HEAD where its rule is `main`, with or without parameters.
+The production check's role, the stored-tree record path and the start rule read that one build.
+From the first part on, the slot rule is the part's own rule; before it, it is the frozen rule that reads the record build's admission code: 9542c6fb and e9be5bb3 under `legion-v19.57.3`, 52b3cf5c and 958173da under `legion-v20.42.5`, and bafd3618 and 2d3d7333 under `legion-v22.14.1`.
+Untagged 9689e2c5 keeps its own rule: the slot stays in every phase but `done`, the merger's ready mark and a link or children wait give nothing back, and a root gives its slot back while it waits on a person.
+Where no build can be read, from a missing span, an unknown or stopped daemon, an unread build, a build no frozen slot rule reads, or candidate builds that disagree, each reading that needs it is an unreadable input naming the instant and why.
+A slot the reader would infer there under some rule is kept as a slot span marked `unknown`, with that reason and an `unplaced-slot` input, from where the slot would start until a rule the reader reads, or every rule, gives it back, or the issue's next slot line, leave or move into `done`, whichever comes first.
+A slot line that grants the issue a slot before that give-back shows it held none, so no slot is kept there, known or unknown.
+It is no held slot and no missing one: the record's measures that read slot holdings, `waitOnlyForSlot`, `startedWithoutSlot`, `pastReview`, `priorityTaken`, `waitingPods` and `slotHours`, are withheld over its time, a run that enters the issue with it standing at the window's start refuses, and work such a slot would start keeps its segment with its start unread.
+A production check's open turns are marked `endUnknown`, an orphan's former tree stays incomplete, and a work start keeps its segment with its start unread, as above.
+
 Missing labels, tree liveness, actors, session claims, historical releases or catch-up paths remain unreadable inputs, as do candidate-build disagreements.
 A native generation belongs only to the issue named by its `issue` field, apart from the tree's own linger lines, which number that root.
 A member's `tree` field does not number the root, and a supervisor's generation counts launches rather than issue runs.
@@ -761,7 +790,7 @@ Counting between numbered runs requires complete status, observation, hand-over,
 Otherwise the generation is `0` with `generationState: "unanchored"`; conflicting native numbers or counts use `"error"` and choose no number.
 A change of tree after a run's first native sighting of one breaks that counting, since an adoption whose line no collection keeps can raise the generation there; the first sighting only corrects the tree inferred from Dispatch.
 A native leave that names another tree than its run stands in, after an earlier native sighting of that run, breaks it the same way, though the leave's tree changes none of the run's trees.
-Reconstructed entries and leaves retain their source, `dispatch` with its event sequence or `promotion` for a member its root's promotion re-entered; entries also count the native generation lines that confirm them.
+Reconstructed entries and leaves retain their source: `dispatch` with its event sequence, `promotion` for a member its root's promotion re-entered, or `carried` for a leave the history carry holds; entries also count the native generation lines that confirm them.
 
 Where a tree predates the reach and the supplied history holds no registration, the window lists its gate history as unread.
 An approval alone never becomes a registration.

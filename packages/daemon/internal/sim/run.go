@@ -1654,6 +1654,8 @@ func (r *run) rootHandover(iss *issueRun) (window.RootHandover, bool) {
 		return window.RootHandover{}, true
 	}
 	if evidenced && !handover.At.Before(r.w.From.Add(-time.Duration(r.w.Before))) {
+		// A slot that stands from the hand-over to the window's start leaves the mark's state
+		// unknown, and so does one the reader cannot establish (window.SlotSpan.Unknown) there.
 		for _, slot := range iss.in.Timeline.Slots {
 			if !slot.Start.After(r.w.From) && (slot.End.IsZero() || !slot.End.Before(handover.At)) {
 				return handover, false

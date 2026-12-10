@@ -238,7 +238,10 @@ func stretchOf(pieces []piece, last int) time.Time {
 // enterSlot gives the issue the slot the record shows it holding at the window's start, taken
 // when the record shows it taken, which the run answers from the start; or, where it holds none,
 // stands it released for a wait at the moment its last slot was taken back, where the record
-// shows that slot taken back for a wait (record.Issue.ReleasedForWaitAt).
+// shows that slot taken back for a wait (record.Issue.ReleasedForWaitAt). A slot the reader cannot
+// establish (window.SlotSpan.Unknown) that stands at the start may be held or not, so the run
+// refuses, naming it, rather than start the issue either way. One that ended before the start
+// ended at a slot line, a leave or a move into done, none of them a release for a wait.
 func (r *run) enterSlot(iss *issueRun) {
 	var given *window.SlotSpan
 	for place := range iss.in.Timeline.Slots {
@@ -247,6 +250,13 @@ func (r *run) enterSlot(iss *issueRun) {
 			continue
 		}
 		if slot.End.IsZero() || slot.End.After(r.now) {
+			if slot.Unknown {
+				if r.incomplete == nil {
+					input := unknownSlotInput(iss.key, slot, "the slot the run enters it holding at the window's start")
+					r.incomplete = &input
+				}
+				return
+			}
 			iss.slot, iss.slotSince = true, slot.Start
 			iss.slots = append(iss.slots, SlotSpan{Taken: r.now})
 			r.holders.add(iss.place)

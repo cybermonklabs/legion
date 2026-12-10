@@ -299,9 +299,11 @@ func TestASlotInferredAtTheStartEndsAtALaterReadyMarkItsRuleReads(t *testing.T) 
 
 // Under a rule that gives the slot back at the merger's ready mark (legion-v19.57.3), an issue
 // whose carried phase keeps a slot at the reach and that no slot line names holds the slot the
-// reader infers from the reach. From the window's start that rule is known to be in force, so the
-// merger's ready mark after the start, in the visit to merging its run of phases reached before
-// the start, ends that slot.
+// reader infers from the reach. The reach opens before the first part's boot at 09:00:05, so the
+// release record names the build in force there (9542c6fb, legion-v19.57.3's tag): the first part
+// is never extended back. From the window's start that rule is known to be in force, so the
+// merger's ready mark after the start, in the visit to merging its run of phases reached before the
+// start, ends that slot.
 func TestASlotInferredInTheReachEndsAtALaterReadyMarkItsRuleReads(t *testing.T) {
 	t.Parallel()
 	manifest := shortWindow(t)
@@ -319,7 +321,7 @@ func TestASlotInferredInTheReachEndsAtALaterReadyMarkItsRuleReads(t *testing.T) 
 		phaseCarryTestFile:             jsonLines(phaseCarryRecord(`{"time":"2001-03-05T08:40:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"implementing","to":"testing","trigger":"implementation_ready","status":"in_progress"}`)),
 	})
 
-	w, err := Build(dir, BuildOptions{})
+	w, err := Build(dir, recordOf(t, []string{"09:00:00", "09:00:05", reentryCommits["legion-v19.57.3"]}))
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}

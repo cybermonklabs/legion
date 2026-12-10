@@ -188,7 +188,7 @@ func TestPreReachPhasesUseRecordedTimeAndStableDuplicateOrder(t *testing.T) {
 			if _, err := Collect(context.Background(), f.cfg); err != nil {
 				t.Fatal(err)
 			}
-			w, err := raw.Build(out, raw.BuildOptions{})
+			w, err := raw.Build(out, stretchRecord(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -217,9 +217,7 @@ func TestARootTodoOverAnActiveStatusKeepsItsCarriedPhysicalPhase(t *testing.T) {
 	if _, err := Collect(context.Background(), f.cfg); err != nil {
 		t.Fatal(err)
 	}
-	record := []raw.ReleaseSpan{{From: at(t, "2001-03-05T06:00:00Z"), To: at(t, "2001-03-05T12:00:00Z"), Daemon: "running",
-		Builds: []raw.ReleaseBuild{{Commit: "958173da0ea4cd03290a1964edf9eb92e6685200"}}, Evidence: []string{"synthetic deployment record"}}}
-	w, err := raw.Build(out, raw.BuildOptions{ReleaseRecord: record})
+	w, err := raw.Build(out, stretchRecord(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +243,7 @@ func TestAResumeRecomputesPhysicalPhaseWithoutRewritingTheKeptLog(t *testing.T) 
 	if !bytes.Equal(log, readRaw(t, out, raw.RawLogFile)) {
 		t.Error("resume rewrote ordinary input")
 	}
-	w, err := raw.Build(out, raw.BuildOptions{})
+	w, err := raw.Build(out, stretchRecord(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,11 +337,21 @@ func TestCarriedPhysicalPhaseBytesSurviveMultilineCollectionAndRefresh(t *testin
 		if record.Line != phase || record.SourceSHA256 != fmt.Sprintf("%x", sum) {
 			t.Errorf("multiline phase payload or source digest changed: %+v", record)
 		}
-		w, err := raw.Build(out, raw.BuildOptions{})
+		w, err := raw.Build(out, stretchRecord(t))
 		if err != nil {
 			t.Fatal(err)
 		}
 		requireInitialPhysicalPhase(t, w, "ACME-1", "implementing", phase)
 		f.cfg.Resume, f.cfg.RefreshLogs = true, true
 	}
+}
+
+// stretchRecord is a release record of the fixtures' build, 958173da, over the day: the reach opens
+// before the first part's boot, so the record names the build in force until that boot, never the
+// first part extended back.
+func stretchRecord(t *testing.T) raw.BuildOptions {
+	t.Helper()
+	return raw.BuildOptions{ReleaseRecord: []raw.ReleaseSpan{{From: at(t, "2001-03-05T06:00:00Z"), To: at(t, "2001-03-05T12:00:00Z"),
+		Daemon: "running", Builds: []raw.ReleaseBuild{{Commit: "958173da0ea4cd03290a1964edf9eb92e6685200"}},
+		Evidence: []string{"synthetic deployment record"}}}}
 }

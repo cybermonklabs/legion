@@ -1660,3 +1660,362 @@ func TestAnEarlyBuildDecidesAnOrphanOnItsStoredTree(t *testing.T) {
 		})
 	}
 }
+
+// A native move into a visit is work at its instant only where the run is shown to have started by
+// then: the build in force proves it by the move (startRule.provesStart, workerStart), the rule a
+// carried move bounds the start by, or by an earlier move of the same run. Under main, HEAD starts
+// a run at arrive's move out of admitted (workflow/engine.go:4251-4252) into whatever first step
+// its line holds (table.go:144), while a move into awaiting_children, or back out of it, goes
+// through no arrive and marks no start (awaiting_children.go:18-26, 184-253, 1005-1019). Every read
+// build's one move out of admitted goes to planning (v20.42.5 workflow/table.go:66), and the builds
+// differ in the rows they leave: awaiting_merge at v19.49.1 and not at v20.42.5, production_check
+// with no accepting at e614c109.
+func TestANativeMoveIsWorkAtItsInstantWhereItsBuildProvesTheRunStarted(t *testing.T) {
+	t.Parallel()
+	waits := func(clock, from string) string {
+		return fmt.Sprintf(`{"time":"2001-03-05T%sZ","msg":"workflow: a parent waits on its open children","issue":"ACME-1","tree":"ACME-1","from":%q,"holds":"planning","children":"ACME-2"}`, clock, from)
+	}
+	back := `{"time":"2001-03-05T10:00:00Z","msg":"workflow: a parent's open children are finished, so it goes back to the step its return takes","issue":"ACME-1","tree":"ACME-1","held":"planning","to":"planning","merged":false}`
+	const (
+		head = "0123456789abcdef0123456789abcdef01234567"
+		v19  = "e9be5bb3107353332a0e10aa504a1638e8be8448"
+		v20  = "958173da0ea4cd03290a1964edf9eb92e6685200"
+		v13  = "e614c109000b3bf0239611d341fa3a0d5175ced7"
+	)
+	for _, row := range []struct {
+		name, rule, commit, phase string
+		lines                     []string
+		work                      bool
+	}{
+		{name: "main: out of admitted into awaiting_children", rule: "main", commit: head, phase: "awaiting_children",
+			lines: []string{waits("10:00:00", "admitted")}},
+		{name: "main: out of planning into awaiting_children", rule: "main", commit: head, phase: "awaiting_children",
+			lines: []string{moved("09:45:00", "admitted", "planning", "gate_opened"), waits("10:00:00", "planning")}, work: true},
+		{name: "main: back out of awaiting_children with no start shown", rule: "main", commit: head, phase: "planning",
+			lines: []string{waits("09:50:00", "admitted"), back}},
+		{name: "main: back out of awaiting_children after its run started", rule: "main", commit: head, phase: "planning",
+			lines: []string{moved("09:45:00", "admitted", "planning", "gate_opened"), waits("09:50:00", "planning"), back}, work: true},
+		{name: "main: out of admitted into a first step past planning", rule: "main", commit: head, phase: "implementing",
+			lines: []string{moved("10:00:00", "admitted", "implementing", "gate_opened")}, work: true},
+		{name: "v20.42.5: out of admitted into implementing", rule: "legion-v20.42.5", commit: v20, phase: "implementing",
+			lines: []string{moved("10:00:00", "admitted", "implementing", "gate_opened")}},
+		{name: "v19.49.1: out of awaiting_merge", rule: "legion-v19.49.1", commit: v19, phase: "implementing",
+			lines: []string{moved("10:00:00", "awaiting_merge", "implementing", "conflict")}, work: true},
+		{name: "v20.42.5: out of awaiting_merge", rule: "legion-v20.42.5", commit: v20, phase: "implementing",
+			lines: []string{moved("10:00:00", "awaiting_merge", "implementing", "conflict")}},
+		{name: "e614c109: out of production_check", rule: "legion-v13.17.0", commit: v13, phase: "implementing",
+			lines: []string{moved("10:00:00", "production_check", "implementing", "backward")}, work: true},
+		{name: "v20.42.5: out of production_check", rule: "legion-v20.42.5", commit: v20, phase: "implementing",
+			lines: []string{moved("10:00:00", "production_check", "implementing", "backward")}},
+		{name: "e614c109: out of accepting", rule: "legion-v13.17.0", commit: v13, phase: "retro",
+			lines: []string{moved("10:00:00", "accepting", "retro", "sign_off")}},
+		{name: "v20.42.5: out of accepting", rule: "legion-v20.42.5", commit: v20, phase: "retro",
+			lines: []string{moved("10:00:00", "accepting", "retro", "sign_off")}, work: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m := shortWindow(t)
+			m.Parts[0].Release, m.Parts[0].Rule, m.Parts[0].Commit = row.rule, row.rule, row.commit
+			w, err := Build(writeRawDir(t, m, map[string]string{
+				RawLogFile:                     jsonLines(append([]string{bootLine}, row.lines...)...),
+				RawEventsDir + "/ACME-1.jsonl": reentryState(1, "09:30:00", "todo"),
+			}), BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			iss := w.Issues["ACME-1"]
+			if iss == nil {
+				t.Fatalf("issues = %v; want ACME-1", w.Issues)
+			}
+			work := slices.ContainsFunc(iss.Timeline.Segments, func(seg window.WorkSegment) bool {
+				return seg.Phase == row.phase && seg.Start.Equal(mustAt(t, "2001-03-05T10:00:00Z"))
+			})
+			if work != row.work {
+				t.Fatalf("segments = %+v; want work in %s at the 10:00 move %t", iss.Timeline.Segments, row.phase, row.work)
+			}
+		})
+	}
+}
+
+// lateFirstPart is the short window whose first part boots at clock under rule at commit, after the
+// reach opens at 09:00, with that boot line: before it, the release record names the build in
+// force.
+func lateFirstPart(t *testing.T, rule, commit, clock string) (RawManifest, string) {
+	t.Helper()
+	m := shortWindow(t)
+	m.Parts[0].Start = mustAt(t, "2001-03-05T"+clock+"Z")
+	m.Parts[0].Release, m.Parts[0].Commit, m.Parts[0].Rule = rule, commit, rule
+	return m, fmt.Sprintf(`{"time":"2001-03-05T%sZ","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`, clock)
+}
+
+// recordOf is a release record of running spans, each from, to and its candidate commits.
+func recordOf(t *testing.T, spans ...[]string) BuildOptions {
+	t.Helper()
+	encoded := make([]string, len(spans))
+	for i, span := range spans {
+		builds := make([]string, len(span)-2)
+		for j, commit := range span[2:] {
+			builds[j] = fmt.Sprintf(`{"commit":%q}`, commit)
+		}
+		encoded[i] = fmt.Sprintf(`{"from":"2001-03-05T%sZ","to":"2001-03-05T%sZ","daemon":"running","builds":[%s],"evidence":["synthetic deployment record"]}`,
+			span[0], span[1], strings.Join(builds, ","))
+	}
+	return reentryOptions(t, "["+strings.Join(encoded, ",")+"]")
+}
+
+func lateBuild(t *testing.T, m RawManifest, opts BuildOptions, files map[string]string) window.Window {
+	t.Helper()
+	w, err := Build(writeRawDir(t, m, files), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+const untagged9689 = "9689e2c547a23abe6d5794ef46c7630a639e5db8"
+
+// moved is ACME-1's `workflow: phase changed` line at clock from from to to by trigger.
+func moved(clock, from, to, trigger string) string {
+	return fmt.Sprintf(`{"time":"2001-03-05T%sZ","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":%q,"to":%q,"trigger":%q,"status":"in_progress"}`,
+		clock, from, to, trigger)
+}
+
+// Before the window's first part, a native move is work at its instant by the start rule of the
+// build the release record names in force there, not by the first part extended back: a slotless
+// move out of reviewing into accepting keeps its segment. Where no record span covers that instant
+// the segment stays too, and its start is an unreadable input naming the instant and why: it is
+// neither dropped nor proved.
+func TestAWorkStartBeforeTheFirstPartReadsTheRecordedBuild(t *testing.T) {
+	t.Parallel()
+	v20 := reentryCommits["legion-v20.42.5"]
+	for _, row := range []struct {
+		name   string
+		record BuildOptions
+		unread bool
+	}{
+		{name: "under a recorded build", record: recordOf(t, []string{"06:00:00", "09:30:00", v20})},
+		{name: "under no record of the stretch", record: recordOf(t, []string{"06:00:00", "09:00:00", v20}), unread: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, boot := lateFirstPart(t, "legion-v20.42.5", v20, "09:30:00")
+			w := lateBuild(t, m, row.record, map[string]string{
+				RawLogFile: jsonLines(boot,
+					`{"time":"2001-03-05T09:10:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"reviewing","to":"accepting","trigger":"review_approved","status":"in_progress"}`),
+				RawEventsDir + "/ACME-1.jsonl": reentryState(1, "08:00:00", "todo"),
+			})
+			seg := segmentOf(w.Issues["ACME-1"], "accepting")
+			unread := slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
+				return u.Kind == "workflow-start" && u.Subject == "ACME-1" && u.Reason == "unread-build" &&
+					strings.Contains(u.Detail, "accepting work at 2001-03-05T09:10:00Z") && strings.Contains(u.Detail, "missing release in force")
+			})
+			if seg == nil || !seg.Start.Equal(mustAt(t, "2001-03-05T09:10:00Z")) || unread != row.unread {
+				t.Fatalf("segments = %+v, unreadable = %+v; want accepting from 09:10, its start unread %t",
+					w.Issues["ACME-1"].Timeline.Segments, w.Unreadable, row.unread)
+			}
+		})
+	}
+}
+
+// ReadWork reads no release record, so before the window's first part it reads no build: it keeps
+// each work start some build would read as work (anyStart), and a slot its rule would infer stays
+// unknown and keeps the work it would start. So it reads every stretch end Build reads under a
+// record, the moves the collector merges heads at, and only where the record's build proves no work
+// at a move another build would, one end more: an extra merge, never a missing one.
+func TestReadWorkReadsEveryStretchEndBuildReadsBeforeTheFirstPart(t *testing.T) {
+	t.Parallel()
+	v20 := reentryCommits["legion-v20.42.5"]
+	for _, row := range []struct {
+		name        string
+		lines       []string
+		built, work []string
+	}{
+		{name: "a slotless move that ends a stretch", lines: []string{moved("09:20:00", "testing", "implementing", "tester_failed")},
+			built: []string{"09:20:00"}, work: []string{"09:20:00"}},
+		{name: "a slotless move that ends none", lines: []string{moved("09:20:00", "testing", "reviewing", "tester_passed"),
+			moved("10:30:00", "reviewing", "implementing", "review_rejected")},
+			built: []string{"10:30:00"}, work: []string{"10:30:00"}},
+		{name: "work the record's build starts by a slot it keeps", lines: []string{moved("09:20:00", "held", "merging", "released"),
+			moved("09:40:00", "merging", "done", "merged")},
+			built: []string{"09:40:00"}, work: []string{"09:40:00"}},
+		{name: "work another build would read before the record's build reads any", lines: []string{
+			moved("09:20:00", "awaiting_merge", "implementing", "checks_red")},
+			work: []string{"09:20:00"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, boot := lateFirstPart(t, "legion-v20.42.5", v20, "10:00:00")
+			dir := writeRawDir(t, m, map[string]string{
+				RawLogFile:                     jsonLines(append([]string{boot}, row.lines...)...),
+				RawEventsDir + "/ACME-1.jsonl": reentryState(1, "08:00:00", "todo"),
+			})
+			w, err := Build(dir, recordOf(t, []string{"06:00:00", "10:00:00", v20}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			work, err := ReadWork(dir, m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := func(ends []StretchEnd) []string {
+				var clocks []string
+				for _, end := range ends {
+					clocks = append(clocks, end.Move.At.Format("15:04:05"))
+				}
+				return clocks
+			}
+			if built, read := at(StretchEnds(w.Issues["ACME-1"])), at(work.Ends["ACME-1"]); !slices.Equal(built, row.built) || !slices.Equal(read, row.work) {
+				t.Fatalf("stretch ends: built %v, work %v; want %v and %v (segments %+v)", built, read, row.built, row.work,
+					w.Issues["ACME-1"].Timeline.Segments)
+			}
+		})
+	}
+}
+
+// A production check's close before the window's first part retires the check's turn by the role
+// of the build the release record names in force there (checkRoleAt), and the turn ends normally.
+func TestAProductionCheckCloseBeforeTheFirstPartReadsTheRecordedRole(t *testing.T) {
+	t.Parallel()
+	v20 := reentryCommits["legion-v20.42.5"]
+	m, boot := lateFirstPart(t, "legion-v20.42.5", v20, "09:50:00")
+	w := lateBuild(t, m, recordOf(t, []string{"06:00:00", "09:50:00", v20}), map[string]string{
+		RawEventsDir + "/ACME-1.jsonl": reentryState(1, "09:10:00", "todo") + reentryState(2, "09:20:00", "done"),
+		RawLogFile: jsonLines(boot,
+			`{"time":"2001-03-05T09:20:05Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"done"}`,
+			`{"time":"2001-03-05T09:25:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-tester","generation":1}`,
+			`{"time":"2001-03-05T09:30:00Z","msg":"workflow: production check closed","issue":"ACME-1","mergeCommit":"abc","outcome":"recorded","looks":1}`),
+	})
+	turns := w.Issues["ACME-1"].Timeline.Turns
+	if len(turns) == 0 || turns[0].EndedBy != "retired" || !turns[0].End.Equal(mustAt(t, "2001-03-05T09:30:00Z")) || turns[0].EndUnknown ||
+		slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool { return u.Kind == "turn-end" }) {
+		t.Fatalf("turns = %+v, unreadable = %+v; want the tester turn retired at the 09:30 close", turns, w.Unreadable)
+	}
+}
+
+// The stored-tree record path before the window's first part is read under the build the release
+// record names in force there (membershipRuleAt), so a native orphan line resolves its former tree
+// from the recording observation inside that stretch: the unlabelled child recorded under ACME-9
+// at 09:40 is handed over from that tree at 09:45.
+func TestAStoredTreeBeforeTheFirstPartReadsTheRecordedBuild(t *testing.T) {
+	t.Parallel()
+	v20 := reentryCommits["legion-v20.42.5"]
+	m, boot := lateFirstPart(t, "legion-v20.42.5", v20, "10:00:00")
+	w := lateBuild(t, m, recordOf(t, []string{"06:00:00", "10:00:00", v20}), map[string]string{
+		RawLogFile: jsonLines(boot,
+			`{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"admission: an issue waits for the Dispatch children under it","issue":"ACME-9","tree":"ACME-9","generation":5,"children":1}`,
+			`{"time":"2001-03-05T09:45:00Z","level":"INFO","msg":"admission orphan","issue":"ACME-1","parent":"ACME-9"}`,
+			`{"time":"2001-03-05T09:50:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`),
+		RawEventsDir + "/ACME-9.jsonl": stateEvent("ACME-9", 1, "09:00:00", "todo", "", nil),
+		RawEventsDir + "/ACME-1.jsonl": reentryEvent("ACME-1", 1, "09:40:00", "todo", "ACME-9", reentryPerson, `[]`) +
+			reentryEvent("ACME-1", 2, "09:42:00", "todo", "ACME-9", reentryPerson, `["legion"]`),
+	})
+	in := w.Issues["ACME-1"].Timeline
+	incomplete := slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
+		return u.Subject == "ACME-1" && strings.Contains(u.Reason, "orphan former tree incomplete")
+	})
+	want := []handoverProjection{{At: mustAt(t, "2001-03-05T09:45:00Z"), From: "ACME-9"}}
+	if got := projectHandovers(t, in); !reflect.DeepEqual(got, want) || incomplete {
+		t.Fatalf("handovers = %+v, unreadable = %+v; want ACME-9 as the former tree at 09:45", got, w.Unreadable)
+	}
+}
+
+// Before the window's first part the slot rule is the one that reads each build the release record
+// names in force there (ruleAt), whatever rule the first part runs: 9542c6fb under legion-v19.57.3
+// keeps accepting's slot where the first part's legion-v20.42.5 would not; untagged 9689e2c5
+// (keptUntilDone) keeps a slot through awaiting_merge, where its ready mark gives nothing back,
+// and gives a root's slot back while it waits on a person. Candidate builds whose slot rules
+// disagree leave the slot unknown from the reach until a rule the reader reads gives it back, or a
+// slot line, leave or move into done ends it, and the reading an unreadable input naming both. A
+// slot line that grants a slot before the slot would have gone back shows the issue held none, so
+// no slot is inferred, known or unknown.
+func TestASlotRuleBeforeTheFirstPartIsTheRecordedBuilds(t *testing.T) {
+	t.Parallel()
+	v20, v19, e9be := reentryCommits["legion-v20.42.5"], reentryCommits["legion-v19.57.3"], reentryCommits["legion-v19.49.1"]
+	for _, row := range []struct {
+		name, rule, commit, boot string
+		record                   BuildOptions
+		lines                    []string
+		slots                    []window.SlotSpan
+		unread                   string
+	}{
+		{name: "a record build another rule reads", rule: "legion-v20.42.5", commit: v20, boot: "09:30:00",
+			record: recordOf(t, []string{"06:00:00", "09:30:00", v19}),
+			lines:  []string{moved("09:45:00", "accepting", "retro", "sign_off")},
+			slots:  []window.SlotSpan{{Start: mustAt(t, "2001-03-05T09:00:00Z"), End: mustAt(t, "2001-03-05T09:45:00Z"), Before: true, Inferred: true}}},
+		{name: "a slot held through awaiting_merge under 9689e2c5", rule: "legion-v19.57.3", commit: v19, boot: "10:30:00",
+			record: recordOf(t, []string{"06:00:00", "10:30:00", untagged9689}),
+			lines:  []string{moved("09:20:00", "retro", "merging", "retro_completed"), moved("10:15:00", "merging", "awaiting_merge", "ready")},
+			slots:  []window.SlotSpan{{Start: mustAt(t, "2001-03-05T09:00:00Z"), Before: true, Inferred: true}}},
+		{name: "a root waiting on a person under 9689e2c5", rule: "legion-v19.57.3", commit: v19, boot: "10:30:00",
+			record: recordOf(t, []string{"06:00:00", "10:30:00", untagged9689}),
+			lines: []string{moved("09:30:00", "admitted", "planning", "gate_opened"),
+				`{"time":"2001-03-05T09:35:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-planner","generation":1}`,
+				`{"time":"2001-03-05T09:40:00Z","msg":"workflow: root waits on a person and keeps its admission slot","issue":"ACME-1","tree":"ACME-1","reason":"question q-1 is awaiting an answer","since_seq":1}`}},
+		{name: "candidate builds that disagree", rule: "legion-v20.42.5", commit: v20, boot: "09:30:00",
+			record: recordOf(t, []string{"06:00:00", "09:00:00", v20}, []string{"09:00:00", "09:30:00", untagged9689, e9be}),
+			lines:  []string{moved("09:45:00", "implementing", "testing", "implementation_ready")},
+			slots: []window.SlotSpan{{Start: mustAt(t, "2001-03-05T09:00:00Z"), Before: true, Inferred: true, Unknown: true,
+				Reason: "slot rule unread: candidate builds disagree on the slot rule in force at 2001-03-05T09:00:00Z: " + untagged9689 + ", " + e9be}},
+			unread: "candidate builds disagree on the slot rule in force at 2001-03-05T09:00:00Z: " + untagged9689 + ", " + e9be},
+		{name: "candidate builds that disagree, until a leave", rule: "legion-v20.42.5", commit: v20, boot: "09:30:00",
+			record: recordOf(t, []string{"06:00:00", "09:00:00", v20}, []string{"09:00:00", "09:30:00", untagged9689, e9be}),
+			lines: []string{moved("09:45:00", "implementing", "testing", "implementation_ready"),
+				`{"time":"2001-03-05T09:50:00Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"backlog"}`},
+			slots: []window.SlotSpan{{Start: mustAt(t, "2001-03-05T09:00:00Z"), End: mustAt(t, "2001-03-05T09:50:00Z"), Before: true, Inferred: true, Unknown: true,
+				Reason: "slot rule unread: candidate builds disagree on the slot rule in force at 2001-03-05T09:00:00Z: " + untagged9689 + ", " + e9be}},
+			unread: "candidate builds disagree on the slot rule in force at 2001-03-05T09:00:00Z: " + untagged9689 + ", " + e9be},
+		{name: "candidate builds that disagree, until a rule the reader reads gives the slot back", rule: "legion-v20.42.5", commit: v20, boot: "09:40:00",
+			record: recordOf(t, []string{"06:00:00", "09:40:00", untagged9689, e9be}),
+			lines:  []string{moved("09:20:00", "implementing", "reviewing", "implementation_ready"), moved("09:45:00", "reviewing", "accepting", "review_approved")},
+			slots: []window.SlotSpan{{Start: mustAt(t, "2001-03-05T09:00:00Z"), End: mustAt(t, "2001-03-05T09:45:00Z"), Before: true, Inferred: true, Unknown: true,
+				Reason: "slot rule unread: candidate builds disagree on the slot rule in force at 2001-03-05T09:00:00Z: " + untagged9689 + ", " + e9be}},
+			unread: "candidate builds disagree on the slot rule in force at 2001-03-05T09:00:00Z: " + untagged9689 + ", " + e9be},
+		{name: "candidate builds that disagree, then a slot line that grants one", rule: "legion-v20.42.5", commit: v20, boot: "10:30:00",
+			record: recordOf(t, []string{"06:00:00", "10:30:00", untagged9689, e9be}),
+			lines: []string{
+				`{"time":"2001-03-05T09:05:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
+				`{"time":"2001-03-05T09:15:00Z","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`,
+				moved("09:20:00", "planning", "implementing", "planner_completed"),
+				`{"time":"2001-03-05T09:30:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":1}`,
+				`{"time":"2001-03-05T10:40:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`},
+			slots:  []window.SlotSpan{{Start: mustAt(t, "2001-03-05T09:05:00Z"), End: mustAt(t, "2001-03-05T09:15:00Z")}, {Start: mustAt(t, "2001-03-05T10:40:00Z")}},
+			unread: "candidate builds disagree on the slot rule in force at 2001-03-05T09:20:00Z: " + untagged9689 + ", " + e9be},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, boot := lateFirstPart(t, row.rule, row.commit, row.boot)
+			w := lateBuild(t, m, row.record, map[string]string{
+				RawLogFile:                     jsonLines(append([]string{boot}, row.lines...)...),
+				RawEventsDir + "/ACME-1.jsonl": reentryState(1, "08:00:00", "todo"),
+			})
+			slots := w.Issues["ACME-1"].Timeline.Slots
+			unread := row.unread != "" && slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
+				return u.Kind == "unplaced-slot" && u.Subject == "ACME-1" && strings.Contains(u.Reason, row.unread)
+			})
+			if len(slots) != len(row.slots) || len(slots) > 0 && !reflect.DeepEqual(slots, row.slots) || unread != (row.unread != "") {
+				t.Fatalf("slots = %+v, unreadable = %+v; want %+v, unread %q", slots, w.Unreadable, row.slots, row.unread)
+			}
+		})
+	}
+}
+
+// One reader entry can hold two generations after a native adoption (window.TreeAt.Generation), so
+// a move inside the later one is work at its instant only where that run's own start shows
+// (runFrom): the earlier generation's start proves nothing of it.
+func TestAnEarlierGenerationsStartProvesNothingOfALaterOnes(t *testing.T) {
+	t.Parallel()
+	w := reentryFiles(t, map[string]string{
+		RawLogFile: jsonLines(bootLine,
+			`{"time":"2001-03-05T09:40:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+			`{"time":"2001-03-05T09:45:00Z","msg":"workflow: a parent waits on its open children","issue":"ACME-1","tree":"ACME-1","from":"planning","holds":"planning","children":"ACME-2"}`,
+			`{"time":"2001-03-05T09:50:00Z","msg":"workflow: a queued root joined a live tree","issue":"ACME-1","tree":"ACME-9","generation":2}`,
+			`{"time":"2001-03-05T10:00:00Z","msg":"workflow: a parent's open children are finished, so it goes back to the step its return takes","issue":"ACME-1","tree":"ACME-9","held":"planning","to":"planning","merged":false}`),
+		RawEventsDir + "/ACME-1.jsonl": reentryState(1, "09:30:00", "todo"),
+	})
+	if slices.ContainsFunc(w.Issues["ACME-1"].Timeline.Segments, func(seg window.WorkSegment) bool {
+		return seg.Phase == "planning" && seg.Start.Equal(mustAt(t, "2001-03-05T10:00:00Z"))
+	}) {
+		t.Fatalf("segments = %+v, entries = %+v; want no work at 10:00 from the earlier generation's start",
+			w.Issues["ACME-1"].Timeline.Segments, w.Issues["ACME-1"].Timeline.Entries)
+	}
+}
