@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createHash, type Hash } from "node:crypto"
 import { constants, type Stats } from "node:fs"
 import { type FileHandle, lstat, open, readdir, stat, unlink } from "node:fs/promises"
 import { join } from "node:path"
@@ -75,6 +75,11 @@ interface ByteAnchor {
 interface FileVersion {
   readonly stamp: Stats
   readonly anchors: readonly ByteAnchor[]
+  readonly prefixDigest: string
+  readonly prefixHash: Hash
+  /** A later stat at the captured size whose whole prefix matched `prefixDigest`. Checks accept
+   * an identical stat as they accept `stamp`, which never changes. */
+  validated?: Stats
 }
 
 interface JsonlIndex<Row> extends FileVersion {
@@ -129,26 +134,74 @@ function sameSizeAndTimes(left: Stats, right: Stats): boolean {
   )
 }
 
-/** A snapshot stays readable during an append, but not after replacement or truncation. */
+/** Whether `current` is exactly the stat this version last validated in full. */
+function sameAsValidated({ validated }: FileVersion, current: Stats): boolean {
+  return (
+    validated !== undefined && sameFile(current, validated) && sameSizeAndTimes(current, validated)
+  )
+}
+
+/** Hash the captured prefix through `handle` and compare it with the version's fixed digest, then
+ * accept growth since `before` or an unchanged stat. An unchanged stat at the captured size
+ * becomes the version's validated stat. */
+async function validatePrefix(
+  path: string,
+  version: FileVersion,
+  handle: FileHandle,
+  before: Stats,
+): Promise<boolean> {
+  const { stamp, prefixDigest } = version
+  if (!sameFile(await handle.stat(), stamp)) return false
+  const hash = createHash("sha256")
+  const buffer = Buffer.allocUnsafe(Math.min(256 * 1024, stamp.size))
+  let offset = 0
+  while (offset < stamp.size) {
+    const { bytesRead } = await handle.read(
+      buffer,
+      0,
+      Math.min(buffer.length, stamp.size - offset),
+      offset,
+    )
+    if (bytesRead === 0) return false
+    hash.update(buffer.subarray(0, bytesRead))
+    offset += bytesRead
+  }
+  if (hash.digest("base64") !== prefixDigest) return false
+  const after = await stat(path)
+  if (!sameFile(after, before)) return false
+  if (after.size > before.size) return true
+  if (!sameSizeAndTimes(after, before)) return false
+  // A validated stat past the cutoff would let refreshIndex reuse an index that lacks later rows.
+  if (after.size === stamp.size) version.validated = after
+  return true
+}
+
+/** Reject replacement and shrinkage. Sample the captured prefix during growth, and validate
+ * the whole prefix when equal sizes have changed times, since times alone cannot distinguish
+ * unchanged bytes from a rewrite. A stat identical to the stamp or to the version's validated
+ * stat needs no read. Selected row bodies keep their own digest checks. */
 async function stillCurrent(
   path: string,
-  { stamp, anchors }: FileVersion,
+  version: FileVersion,
   file?: FileHandle,
   previous?: FileVersion,
 ): Promise<boolean> {
+  const { stamp, anchors } = version
   const current = await stat(path)
   if (!sameFile(current, stamp)) return false
-  if (sameSizeAndTimes(current, stamp)) return true
-  if (current.size <= stamp.size) return false
+  if (sameSizeAndTimes(current, stamp) || sameAsValidated(version, current)) return true
+  if (current.size < stamp.size) return false
   const handle = file ?? (await open(path, READ_FLAGS))
   try {
+    if (current.size === stamp.size) return await validatePrefix(path, version, handle, current)
     if (file === undefined && !sameFile(await handle.stat(), stamp)) return false
     if (!(await matchesAnchors(handle, anchors))) return false
     if (previous !== undefined && !(await matchesAnchors(handle, previous.anchors))) return false
     const after = await stat(path)
     // The anchors are within the captured cutoff, so growth during the check is fine.
-    if (!sameFile(after, current)) return false
-    return after.size > current.size || sameSizeAndTimes(after, current)
+    if (!sameFile(after, current) || after.size < current.size) return false
+    if (after.size > current.size || sameSizeAndTimes(after, current)) return true
+    return await validatePrefix(path, version, handle, after)
   } finally {
     if (file === undefined) await handle.close()
   }
@@ -176,7 +229,7 @@ async function refreshIndex<Row>(
     if (!stamp.isFile()) throw new Error("the transcript is not a regular file")
     let previous: JsonlIndex<Row> | undefined
     if (cached !== undefined && sameFile(stamp, cached.stamp)) {
-      if (sameSizeAndTimes(stamp, cached.stamp)) {
+      if (sameSizeAndTimes(stamp, cached.stamp) || sameAsValidated(cached, stamp)) {
         if (await stillCurrent(path, cached, file)) return cached
         throw new Error("the transcript changed during indexing")
       }
@@ -185,6 +238,7 @@ async function refreshIndex<Row>(
       }
     }
     const anchors = await captureAnchors(file, stamp.size)
+    const prefixHash = previous?.prefixHash.copy() ?? createHash("sha256")
     const updates = new Map<string, Row>()
     let leaf = previous?.leaf
     let complete = previous?.complete ?? 0
@@ -200,6 +254,7 @@ async function refreshIndex<Row>(
         )
         if (bytesRead === 0) break
         const chunk = buffer.subarray(0, bytesRead)
+        prefixHash.update(chunk)
         let from = 0
         for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, from)) {
           const range = { bytes: offset + end - complete, start: complete }
@@ -218,7 +273,7 @@ async function refreshIndex<Row>(
         offset += bytesRead
       }
     }
-    const version = { anchors, stamp }
+    const version = { anchors, prefixDigest: prefixHash.copy().digest("base64"), prefixHash, stamp }
     if (offset !== stamp.size || !(await stillCurrent(path, version, file, previous))) {
       throw new Error("the transcript changed during indexing")
     }

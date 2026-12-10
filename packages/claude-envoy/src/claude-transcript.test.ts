@@ -669,3 +669,137 @@ test("a warm history page from a 512 MiB Claude transcript meets the replay dead
     await writer
   }
 }, 120_000)
+
+// The reader samples this many bytes at the head, the middle and the old end of a prefix.
+const ANCHOR_BYTES = 4 * 1024
+
+/** A native transcript larger than the three sampled ranges, read once by a reader that
+ * records each row it indexes. */
+async function sampledTranscript() {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  const first = `${JSON.stringify(user("first", null, "original body"))}\n`
+  const filler = `${JSON.stringify({ type: "api-request", synthetic: "x".repeat(16_000) })}\n`
+  await writeFile(path, `${first}${filler.repeat(4)}`)
+  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, publisher })
+  const indexed: string[] = []
+  const source = createClaudeTranscript({
+    appendMessages: (...args) => {
+      if (args[2] === "metadata") indexed.push(args[0].uuid)
+      return stream.appendMessages(...args)
+    },
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  })
+  const snapshot = await source.read()
+  if (snapshot === undefined) throw new Error("Expected the native transcript")
+  expect([...snapshot.messages]).toMatchObject([{ tag: "first" }])
+  const captured = await fs.stat(path)
+  expect(captured.size).toBeGreaterThan(3 * ANCHOR_BYTES)
+  return { captured, indexed, path, snapshot, source }
+}
+
+/** Set the file's times whole seconds after a captured modification time, so that the file
+ * keeps the captured size while its times cannot match. */
+async function touch(
+  path: string,
+  captured: { readonly size: number; readonly mtimeMs: number },
+): Promise<void> {
+  const later = new Date(Math.floor(captured.mtimeMs / 1_000) * 1_000 + 5_000)
+  await fs.utimes(path, later, later)
+  const touched = await fs.stat(path)
+  expect(touched.size).toBe(captured.size)
+  expect(touched.mtimeMs).not.toBe(captured.mtimeMs)
+}
+
+test("a same-size rewrite outside the sampled ranges invalidates a snapshot that reads no body", async () => {
+  const { captured, path, snapshot } = await sampledTranscript()
+  // A filler byte after the head sample and before the middle one: no sample and no row digest
+  // covers it, so only the whole-prefix digest can see the rewrite.
+  const position = 2 * ANCHOR_BYTES
+  expect(position + 1).toBeLessThanOrEqual(Math.floor((captured.size - ANCHOR_BYTES) / 2))
+  const file = await fs.open(path, "r+")
+  try {
+    const { buffer } = await file.read(Buffer.alloc(1), 0, 1, position)
+    expect(buffer.toString()).toBe("x")
+    await file.write("y", position)
+  } finally {
+    await file.close()
+  }
+  await touch(path, captured)
+  expect(await snapshot.withMessageBodies(async () => "stale")).toBeUndefined()
+})
+
+test("a touch that keeps every byte keeps a snapshot readable", async () => {
+  const { captured, path, snapshot } = await sampledTranscript()
+  const [first] = [...snapshot.messages]
+  if (first === undefined) throw new Error("Expected the indexed row")
+  await touch(path, captured)
+  expect(await snapshot.withMessageBodies((body) => body(first))).toMatchObject({
+    content: [text("original body")],
+    tag: "first",
+  })
+})
+
+test("extending a snapshot leaves the older snapshot's whole-prefix check intact", async () => {
+  const { captured, indexed, path, snapshot: older, source } = await sampledTranscript()
+  await appendFile(path, `${JSON.stringify(user("next", "first", "appended"))}\n`)
+  const newer = await source.read()
+  if (newer === undefined) throw new Error("Expected the extended transcript")
+  expect([...newer.messages]).toMatchObject([{ tag: "first" }, { tag: "next" }])
+  // The newer index extends the older one rather than indexing the file again.
+  expect(indexed).toEqual(["first", "next"])
+  await touch(path, await fs.stat(path))
+  expect(await newer.withMessageBodies(async () => "newer")).toBe("newer")
+  // Back at the older cutoff with the same bytes and other times, only a whole-prefix check of
+  // the older snapshot can accept the file, and the newer snapshot sees a shrink.
+  await fs.truncate(path, captured.size)
+  await touch(path, captured)
+  expect(await older.withMessageBodies(async () => "older")).toBe("older")
+  expect(await newer.withMessageBodies(async () => "newer")).toBeUndefined()
+})
+
+test("after a validated touch the same snapshot and the next read skip the prefix, and an append is still indexed", async () => {
+  const { captured, indexed, path, snapshot, source } = await sampledTranscript()
+  await touch(path, captured)
+  let readBytes = 0
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const opened = await realOpen(...args)
+    if (args[0] !== path) return opened
+    const read = opened.read.bind(opened)
+    opened.read = (async (buffer: Buffer, offset: number, length: number, position: number) => {
+      const result = await read(buffer, offset, length, position)
+      readBytes += result.bytesRead
+      return result
+    }) as typeof opened.read
+    return opened
+  })
+  try {
+    expect(await snapshot.withMessageBodies(async () => true)).toBe(true)
+    // One read of the prefix: the request's closing check accepts the stat it validated.
+    expect(readBytes).toBe(captured.size)
+    readBytes = 0
+    expect(await snapshot.withMessageBodies(async () => true)).toBe(true)
+    expect(readBytes).toBe(0)
+    // The next read keeps the index without reading or indexing a row again.
+    expect(Array.from((await source.read())?.messages ?? [])).toMatchObject([{ tag: "first" }])
+    expect(readBytes).toBe(0)
+    expect(indexed).toEqual(["first"])
+    await appendFile(path, `${JSON.stringify(user("next", "first", "appended"))}\n`)
+    expect(Array.from((await source.read())?.messages ?? [])).toMatchObject([
+      { tag: "first" },
+      { tag: "next" },
+    ])
+    expect(indexed).toEqual(["first", "next"])
+  } finally {
+    opens.mockRestore()
+  }
+})
