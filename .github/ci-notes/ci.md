@@ -656,7 +656,7 @@ Such a dispatch finds its base as any dispatch does (the commit `migration-base`
 
 So such a dispatch does what that pull request's run does:
 
-- it holds back each slow suite whose `lane:<output>` label the list does not carry (#how-a-slow-suite-is-held-back-on-a-pull-request);
+- it holds back each slow suite whose `lane:<output>` label the list does not carry, and attempt-orders, which no label turns on, whatever the list holds (#how-a-slow-suite-is-held-back-on-a-pull-request);
 
 - it starts the jobs only a pull request runs exactly where that pull request would: `dispatch-browser-pr`, whose legs run the reference rows the answer lists, and `changelog-fragments`, which reads the fragments added since the base the changes job found; `worker-image`, which runs on a merge group's first attempt alone, starts on neither (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only);
 
@@ -670,14 +670,14 @@ Three things a pull request's run does need the pull request itself, so such a d
 The step that posts the `quality-report` check reads the pull request's head repository, so it is skipped, while the report itself runs and is kept in the job summary and the artifact.
 
 The limit: a value the event step accepts only holds slow suites back and adds the jobs only a pull request runs.
-It never starts a slow suite its labels do not start, and a dispatch with it never runs a slow suite the same dispatch without it would not, since each label term only narrows the tool's answer, which the input does not move (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+It never starts a slow suite its labels do not start, and a dispatch with it never runs a slow suite the same dispatch without it would not, since each label term, and attempt_orders' pull-request term, only narrows the tool's answer, which the input does not move (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 The event step refuses the input beside `every-job` or `two-builds-previous`, on a dispatch of main, and on a ref that is no branch, each of which selects every job or the two-build job alone, which no pull request does.
 It refuses a value that is no JSON array of label names too.
 A refused value fails the run's first job, `changes`, so the fail-open jobs run whole (#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken), `test`, `daemon-go` and `step-models-chain` among them, where the same dispatch without the input runs only what the tool reaches, and `ci-ok` fails the run.
 Those jobs are a strict subset of what an `every-job` dispatch runs, so the input opens no new way to start a held-back suite by hand.
 
 `.github/scripts/ci-router-outputs.test.sh` runs the event step over the payload each case's event carries and holds this: `["lane:envoy_go"]` runs envoy-go's lane alone of the slow suites, `[]` holds them all back, and an empty value selects what the same dispatch without the input selects.
-Over four answers of the tool and seven label lists, no list makes the dispatch run a slow suite the plain dispatch would not, change any other output, or start a job but the two only a pull request runs, and each selection is that pull request's.
+Over four answers of the tool and seven label lists, `lane:attempt_orders` in one of them, no list makes the dispatch run a slow suite the plain dispatch would not, change any output but the slow suites', or start a job but the two only a pull request runs; every list holds attempt_orders off, and each selection is that pull request's.
 It also holds the refusals, the two jobs' starts, the base step's sole event-only condition, the six conditions that pair the event with the changes job's `pull_request` output, and the absence of direct event-label reads by gates.
 `bazel/bazel-select.test.sh` holds the event fields and the refusals, and holds the plan and the answer of such a dispatch equal to a pull request's of the same change.
 `.github/scripts/ci-ok.test.sh` holds its verdict equal to the pull request's.
@@ -926,20 +926,26 @@ ci-ok.jq say how a class decides a job's verdict.
 The ci-ok job's "Read ci-ok's classes off each job's condition" step reads them out of this file
 (.github/scripts/ci-ok-classes.sh) and hands them to its verdict; ci-ok-report.sh, which runs from
 a composite action this file hands its job's own inputs alone, reads them the same way out of
-this file at the commit the run checked out. `.github/scripts/ci_router_outputs.py#held_back`
-reads them through the same program (.github/scripts/ci_ok_classes.py): a job ci-ok reads as pull
-request only holds nothing back, though its output may read the labels, so the outputs of those
-jobs are left out of the slow suites it lists. lane-verdicts.py, which prints a line for each of
-those suites, reads the classes through it too, to name each one's job
-(.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
-`bazel/bazel-select.sh answer` reads them through it as well: a job's output is the one
+this file at the commit the run checked out. The same program lists the outputs a `lane:<output>`
+label turns on (`.github/scripts/ci-ok-classes.jq#label_gated`): each output of `changes` whose
+expression reads the labels the run selects with, found in its text, but the output of a job ci-ok
+reads as pull request only, which holds nothing back though its output may read the labels.
+`.github/scripts/ci_router_outputs.py#held_back` is that list, read through
+.github/scripts/ci_ok_classes.py, and lane-verdicts.py, which prints a line for each of those
+suites, reads the classes through it too, to name each one's job
+(.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). The ci-ok job hands
+the same list to its verdict as `LABEL_GATED`, which decides nothing and only words ci-ok.sh's
+not-run line (#the-selectors-own-verdict-for-every-output-before-the-label-term), so that line
+names a lane label for exactly the suites a label turns on.
+`bazel/bazel-select.sh answer` reads the classes through ci_ok_classes.py as well: a job's output is the one
 `selected_by` maps the job to, true when a unit of that job runs, so the answer and ci-ok's verdict
 hold a job to the same output.
 No reader works a job's class out a second way: rule 16 of check-workflow-files.sh
 (`.github/scripts/ci_workflow_rules.py#check_ci_ok`) refuses each job the program leaves in no
 class (one whose `if:` tests two outputs or one for not 'true') and refuses an env that still
 binds `CI_OK_SELECTED_BY`, `CI_OK_PULL_REQUEST_ONLY`, `CI_OK_MERGE_GROUP_ONLY` or `CI_OK_ALWAYS_RUN`, and
-`ci-ok-report.test.sh` holds the program to each shape of `if:`.
+`ci-ok-report.test.sh` holds the program to each shape of `if:` and to the outputs it lists as
+label-gated.
 ## The jobs that run on every change
 
 The jobs that run on every change: no `changes` output gates one, so ci-ok-classes.jq reads each
@@ -1233,7 +1239,8 @@ leg's start to its last leg's end; the numbers below are one day's):
   against the queue's base, and a pull request runs it only under its `lane:<output>` label, for a
   need the pull request names
   (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request says what the
-  label is for, and that no label runs them all). A slow suite is held back through its job's
+  label is for, and that no label runs them all), except attempt-orders, which no label turns on
+  and no push of a pull request runs (below). A slow suite is held back through its job's
   `changes` output
   (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request). No job runs in part:
   a job that held a slow suite beside steps a pull request runs is split in two, the slow half
@@ -1249,8 +1256,10 @@ What that gives, with each job's 90th percentile in minutes:
   it was; its script tests 17.4), pi-legion (14.8 as one job), envoy-infra-go (14.0 as one
   job), test (12.3 as one job), dispatch-browser (the full lane), dispatch-two-builds 13.7,
   envoy-smoke 11.4 and step-models-chain (unmeasured when it joined; its step's own -timeout is
-  40 minutes), and attempt-orders (`attempt_orders`; legs 1.4 to 2.0 at 16 shares of the earlier,
-  smaller covers; 25 shares now, not yet measured);
+  40 minutes), and attempt-orders (`attempt_orders`; three runs under its label on one pull
+  request rather than a 90th percentile: 11.6 minutes and 97 runner-minutes on 25 shares at
+  d41e9ab8, 13.3 minutes and 98 runner-minutes on 23 shares at a5bf7b3c, and 11.8 minutes and
+  125 runner-minutes on 47 shares at 66ac5b92);
 - on the pull request: envoy-go-build 6.8 and the halves split off the jobs above -
   tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 3.0 - dispatch-browser-pr 14.2,
   and every other job, each at 9.8 or less.
@@ -1265,6 +1274,15 @@ queue alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-g
 dispatch-browser-pr's legs and so on a pull request alone too, never in the queue, whose full lane
 already runs every row of them
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs).
+
+attempt-orders is a slow suite by those runs, and it takes no second exception on the pull request,
+which would run it on about three times as many runs as the queue does (10.98 pull-request runs
+against 3.75 merge-group runs per merged pull request, below). So its output reads no label
+(`!steps.event.outputs.pull_request && steps.select.outputs.attempt_orders`): a pull request's own
+pushes never run it, and nor does a dispatch that selects as a pull request; a merge group, a
+dispatch of a branch or of a train, and a large pull request's approval-time run take Bazel's
+answer for it; and the daily run runs it whole
+(.github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each).
 
 What this accepts: a slow test that would have failed the pull request now fails first in the
 queue, where the failure takes the entry out and the queue rebuilds the groups behind it. Every
@@ -1295,10 +1313,20 @@ its targets against the queue's base, and that is where its result normally come
 request runs it only when it carries its `lane:<output>` label
 (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request). Each such output
 is false on a pull-request run without the label, so the skip is one `changes` chose: ci-ok reads
-it as it reads any other output, and no job's `if:` knows about the label. The run says so where a
-reader looks: the changes job's log names each suite it held back and why
+it as it reads any other output, and no job's `if:` knows about the label.
+attempt-orders is the one slow suite no label turns on: its output, `attempt_orders`, is false on
+every run that selects as a pull request, a dispatch naming `as-pull-request-labels` among them,
+whatever labels the run carries, so a pull request's own pushes never run it. A large pull request's
+approval-time run does run it where Bazel reaches it, since its `pull_request_review` event selects
+as a merge group does
+(.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head); a
+merge group and a dispatch of a branch take Bazel's answer for it too, and the daily run runs it
+whole.
+The run says so where a reader looks: the changes job's log names each suite a label turns on
+that it held back, and why
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite), and ci-ok's notice on
-the pull request's checks names them again
+the pull request's checks names every suite the tool reached that did not run, attempt-orders
+among them, with the label that runs it where one does
 (.github/ci-notes/ci.md#the-selectors-own-verdict-for-every-output-before-the-label-term). The
 label is read from the pull request the run's own event carries, so it takes effect at the next
 push, reopen or ready-for-review, not when it is added: this workflow takes no `labeled` trigger,
@@ -1325,6 +1353,8 @@ for each output `.github/scripts/ci_router_outputs.py#held_back` lists, its actu
 graph reach and any whole-job reason from `answer.json`, or complete native execution, and the PR's lane label.
 For a held-back native suite, it says that the merge queue runs the complete suite.
 For a modelled suite, it says the merge queue runs reached targets from its own base.
+`held_back` does not list `attempt_orders`, since no label turns attempt-orders on, so the step
+prints no line for it; ci-ok's notice names it on a pull request whose change the tool reached it on.
 Whether a line says its suite runs is the output's own expression, evaluated by `ci_router_outputs.py`'s
 evaluator over what the step is handed. `ci-router-outputs.test.sh` hands the script the env
 `ci.yaml`'s step evaluates to on pull requests with and without a label, a merge group, and
@@ -1409,14 +1439,16 @@ version the root package.json and bun.lock give.
 ## A lane label turns on one slow suite on a pull request
 
 A pull request label `lane:<output>` turns on that one slow suite. `<output>` is one of the
-seventeen outputs the lane terms gate.
+sixteen outputs the lane terms gate.
 A modelled output also requires the selector to reach its job; native fallback outputs do not.
-The seventeen are `attempt_orders`, `daemon_go_tests`, `dispatch_browser`,
+The sixteen are `daemon_go_tests`, `dispatch_browser`,
 `dispatch_memory`, `dispatch_multiprocess`, `dispatch_two_builds`, `envoy_go`,
 `envoy_go_checks`, `envoy_go_claim_model`, `envoy_go_race`, `envoy_go_race_api`,
 `envoy_go_race_docs`, `envoy_infra_go`, `envoy_smoke`, `pi_legion`, `step_models_chain` and
-`test`. The label is for a pull request that needs one slow suite's result at its head, without
-running the others. The result it needs is that of a test that only that suite runs, or of a
+`test`. attempt-orders is a slow suite no label turns on
+(#how-a-slow-suite-is-held-back-on-a-pull-request). The label is for a pull request that needs
+one slow suite's result at its head, without running the others. The result it needs is that of
+a test that only that suite runs, or of a
 `ci_check` naming that job; the pull request's body names that need. Each term names its own
 label, so the label that turns a job on is written beside it and nowhere else.
 Only modelled suites retain the graph-reach conjunct.
@@ -1432,10 +1464,11 @@ On 2026-11-30 the sixteen suites took 82,746 of the 172,422 pull-request runner-
 of them under `full-ci` on heads a later push replaced, and 57 open pull requests carried the
 label.
 A label that names no such output - a misspelling, a job id such as `lane:envoy-go` instead of
-`lane:envoy_go`, or an output that is not held back - turns on nothing and fails
-nothing. The label decides only what runs, never the verdict, and ci-ok's report names each job
-a pull request held back with the label that would run it, so a misspelt label shows as its
-job not run. Failing the run on such a label would fail every check of it for a typo and need a
+`lane:envoy_go`, an output that is not held back, or `lane:attempt_orders`, whose suite no label
+turns on - turns on nothing and fails nothing. The label decides only what runs, never the
+verdict, and ci-ok's report names each job a pull request held back, with the label that would
+run it where one does, so a misspelt label shows as its job not run, and attempt-orders shows
+with no label. Failing the run on such a label would fail every check of it for a typo and need a
 step of its own that reads the labels. GitHub compares the label without regard to case.
 
 A lane label is read from the pull request the run's own event carries: it
@@ -1449,7 +1482,7 @@ A dispatch that selects as a pull request reads its labels from `as-pull-request
 its own output, and every other output stays as an unlabelled pull request has it, but for
 dispatch_browser_pr: `lane:dispatch_browser` turns it off when Bazel selects the full lane,
 since the full lane covers that subset. Bazel's selection still holds under a label. A label
-naming no such output, `full-ci` among them, turns on nothing.
+naming no such output, `full-ci` and `lane:attempt_orders` among them, turns on nothing.
 
 ## A large pull request runs its slow suites once, at the approved head
 
@@ -1458,6 +1491,8 @@ deletions) or more, runs every slow suite Bazel's selection reaches once before 
 queue: at the head a trusted reviewer approves. Its pushes run what every pull request's pushes
 run, the fast lane and any lane label's suite. A push after an approval runs it again only once
 the new head is approved. A smaller pull request is not changed, and its approval starts no job.
+That approval-time run runs attempt-orders, where Bazel reaches it, though none of the pull
+request's own pushes does (#how-a-slow-suite-is-held-back-on-a-pull-request).
 
 Why: a pull request's run holds the slow suites back for the queue
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), so a
@@ -1546,7 +1581,8 @@ Two workflows make it:
     following does the same work with no second run of the suites at all.
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
     called workflow runs under its caller's event, and on pull_request_review the lane term
-    of every held-back output (`!steps.event.outputs.pull_request || …`) is true, so each takes its
+    of every held-back output (`!steps.event.outputs.pull_request || …`) is true, and so is
+    attempt_orders' term, `!steps.event.outputs.pull_request` alone, so each takes its
     selector's verdict (its unit in `bazel_units`), as on a merge group. ci-router-outputs.test.sh holds a review run's
     outputs equal to a merge group's for the same selection. This file's own ci-ok judges
     that run as `approval / ci-ok`, a name no ruleset reads.
@@ -1765,9 +1801,11 @@ and so reads the same files.
 
 `bazel_units` is the selector's own answer before the label terms
 (`(!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:<output>'))`)
-rewrite the outputs the slow suites run behind. On a pull request without that label each of those
-is `false` whether Bazel reached its targets or not, so a reader of the boolean outputs alone
-cannot tell "Bazel did not reach it" from "the label is absent"; with `bazel_units` beside them
+rewrite the outputs the slow suites run behind, and attempt_orders' term,
+`!steps.event.outputs.pull_request` with no label, rewrites its own. On a pull request without
+that label each of those is `false` whether Bazel reached its targets or not, and attempt_orders
+is `false` on every pull request, so a reader of the boolean outputs alone
+cannot tell "Bazel did not reach it" from "the pull request held it back"; with `bazel_units` beside them
 ci-ok's report tells the two apart and says which (`.github/scripts/ci-ok.jq#selection`). No gate
 of ci.yaml reads it, but the called workflows' jobs and steps gate on their units in it, and it
 needs no plumbing of its own: `toJSON(needs.changes)` carries every output of
@@ -1775,8 +1813,11 @@ needs no plumbing of its own: `toJSON(needs.changes)` carries every output of
 
 A job a pull request held back did not run at this head, and ci-ok passes over its skip, so
 ci-ok.sh names it once more after its verdict, pass or fail, on a line of its own, naming the
-`lane:<output>` label that runs it on a pull request
-(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request). The same lines
+`lane:<output>` label that runs it on a pull request where its output reads one
+(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request) and no label for
+attempt-orders, which none runs: the verdict step hands ci-ok.sh the outputs a label turns on as
+`LABEL_GATED` (.github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if), which moves no
+verdict, and the line names a label only for an output it lists. The same lines
 go to the ci-ok job's summary, apart from the jobs that ran and passed, and all of them to one
 notice annotation, which GitHub shows on the pull request's checks beside ci-ok, so a green ci-ok
 on a pull request without the label is not read as those jobs passing, whether its reader opens
@@ -2644,13 +2685,13 @@ Each Bazel order target runs one shard of one host. The partition is fixed and p
 `<index>/<count>`, holds each order of the cover and of the seed's orders whose index leaves
 `<index>` when divided by `<count>`, so a shard always holds the same orders, and the shards of a
 count hold each order once. A file started without that variable does not load, and its error
-names it and `ATTEMPT_ORDERS_SEED`. The merge group, a train's group and a labelled pull request
-run the fixed seed 2471 alone, so a shard holds the same seeded orders on every run there as well
-as the same cover orders. The daily run runs it too, then, in a second step that runs even when
-the first failed, the shard's seeded orders alone (`ATTEMPT_ORDERS_SELECTION=random`) under a new
-seed the test draws and prints, which reaches orders the fixed seed never does; the cover is the
-same on every run, so that step leaves it out and adds to the leg only its seeded orders' time
-again. A local run draws a seed unless `ATTEMPT_ORDERS_SEED` names one. A failure names
+names it and `ATTEMPT_ORDERS_SEED`. The merge group, a train's group and a large pull request's
+approval-time run each run the fixed seed 2471 alone, so a shard holds the same seeded orders on
+every run there as well as the same cover orders. The daily run runs it too, then, in a second step that
+runs even when the first failed, the shard's seeded orders alone (`ATTEMPT_ORDERS_SELECTION=random`)
+under a new seed the test draws and prints, which reaches orders the fixed seed never does; the
+cover is the same on every run, so that step leaves it out and adds to the leg only its seeded
+orders' time again. A local run draws a seed unless `ATTEMPT_ORDERS_SEED` names one. A failure names
 its order, its seed and the call that rebuilds the order
 (`packages/pi-shared/test/attempt-orders.ts#formatSelectedOrder`), and
 `ATTEMPT_ORDERS_SHARD=<index>/<count> ATTEMPT_ORDERS_SEED=<seed> bun run test:orders:<host>`, in
@@ -2662,11 +2703,17 @@ contracts' source and split OpenAPI entries (`api_documents`), the fixtures' and
 sources, the Bun install inputs, and `//skills:tree`, which includes the dispatch-first skill the
 Oh My Pi extension reads when it loads. Reaching this target makes the caller run whole, so a
 change to any of these inputs runs all three hosts, not just one host's reached targets.
-The `attempt_orders` output reads Bazel's selection and carries a `lane:attempt_orders` term
-(#how-a-slow-suite-is-held-back-on-a-pull-request): a pull request runs it only under that label
-and when the graph reaches it. A merge group and a dispatched train group run the reached job;
-the daily run runs it whole with every other job
-(#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
+The `attempt_orders` output reads Bazel's selection and no label
+(`steps.scope.outputs.every_job && 'true' || !steps.event.outputs.pull_request && steps.select.outputs.attempt_orders || 'false'`;
+#how-a-slow-suite-is-held-back-on-a-pull-request): it is false on every run that selects as a pull
+request, so a pull request's own pushes never run the job, `lane:attempt_orders` or not. A merge
+group, a dispatched train group, a dispatch of a branch and a large pull request's approval-time
+run each run the job where the graph reaches it, and the daily run runs it whole with every other
+job (#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job). So, beside a
+dispatch by hand, it runs in the merge groups that reach it, once a day whole on the schedule, and
+in the approval-time run of a large pull request that reaches it
+(#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head says which pull requests are
+large and how many a day are).
 The job shares ci-job-pi-shared.yaml (#two-jobs-that-call-one-file) and runs on ubuntu-24.04-arm.
 No leg installs Oh My Pi or Claude Code, since the drivers stand in for each host process.
 

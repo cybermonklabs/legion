@@ -184,9 +184,9 @@ def known(value):
 # supply `github.repository` and `github.event.pull_request.head.repo.full_name`. A read of anything
 # else, `github.event.pull_request` or `github.event`
 # as a whole among them, is refused. The pull request's labels are refused too: an output reads
-# them only from the event step (LABELS_READ), which reads them, or a dispatch's
-# as-pull-request-labels, off the payload, so no expression decides a second way which labels a
-# run selects with.
+# them only from the event step's `labels` output (`.github/scripts/ci-ok-classes.jq#labels_read`),
+# which reads them, or a dispatch's as-pull-request-labels, off the payload, so no expression
+# decides a second way which labels a run selects with.
 MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id|github\.run_attempt"
                       r"|github\.repository|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
                       r"|github\.event\.pull_request\.base\.sha|github\.event\.pull_request\.head\.repo\.full_name"
@@ -194,9 +194,6 @@ MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_i
                       r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
                       r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
-# The one read of the labels a run selects with: the event step's output, which
-# bazel/bazel-select.sh event-fields writes. held_back finds the slow suites' outputs by it.
-LABELS_READ = "steps.event.outputs.labels"
 # An `inputs.<name>` read, and a value naming the changes job: what makes a step's `if:` one --steps
 # reads. GitHub reads
 # context and property names in any case, so these do too: an `INPUTS.x` is the same read.
@@ -839,18 +836,16 @@ def verdict_event(document, event, outputs):
     return text_of(Evaluator(context).evaluate(text))
 
 
-def held_back(document, read):
+def held_back(read):
     """The outputs of the changes job that a pull request holds back without a label: the slow
-    suites'. Each reads the labels the run selects with (LABELS_READ), found in its text rather than
-    by evaluating it, so a broken label term cannot drop it from the list. The output of a job ci-ok
-    reads as pull request only (`read`, the caller's reading of ci-ok's classes through
-    ci_ok_classes.py, off each job's own `if:`) is left out: dispatch_browser_pr reads the labels
-    too, to give way to the full browser lane, but holds nothing back. --held-back prints them, and
-    lane-verdicts.py reads them."""
-    outputs = document["jobs"]["changes"]["outputs"]
-    pr_only = {read["selected_by"][job] for job in read["pull_request_only"]}
-    return [name for name, expression in outputs.items()
-            if name not in pr_only and LABELS_READ in str(expression)]
+    suites a `lane:<output>` label turns on. They are `label_gated` of `read`, the caller's reading
+    of ci-ok's classes through ci_ok_classes.py: each output whose text reads the labels the run
+    selects with, found in its text rather than by evaluating it, so a broken label term cannot
+    drop it from the list, but the output of a job ci-ok reads as pull request only
+    (dispatch_browser_pr reads the labels too, to give way to the full browser lane, but holds
+    nothing back). It is ci-ok's own reading, so ci-ok's not-run lines name a lane label for these
+    outputs and no other. --held-back prints them, and lane-verdicts.py reads them."""
+    return list(read["label_gated"])
 
 
 def main():
@@ -891,7 +886,7 @@ def main():
         return 0
     outputs = document["jobs"]["changes"]["outputs"]
     if args.held_back:
-        for name in held_back(document, classes(document)):
+        for name in held_back(classes(document)):
             print(name)
         return 0
     if not args.event:

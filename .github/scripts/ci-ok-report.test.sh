@@ -621,6 +621,40 @@ check "names the ones no output gates, changes among them" "$(is "$(jq -c .alway
 check "leaves the exempt job out of every class" \
   "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[], .pull_request_only[], .merge_group_only[]] | index("ci-ok")' <<<"$classes")" null)"
 check "and names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
+check "and lists no output a lane label gates, since its changes job writes none" \
+  "$(is "$(jq -c .label_gated <<<"$classes")" '[]')"
+
+echo "case: ci-ok-classes.sh lists the outputs a lane label turns on, off each output's expression"
+# An output whose expression reads the labels the run selects with is one a lane label turns on,
+# whatever label its term names, a misspelt one among them, so a broken term cannot drop it. The
+# output of a job only a pull request runs reads them to give way to another lane, and is left
+# out; so is an output that reads no label, though a pull request holds it false.
+cat > "$work/labelled.yaml" <<'YAML'
+jobs:
+  changes:
+    outputs:
+      slow: ${{ (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:slow')) && steps.select.outputs.slow || 'false' }}
+      queue_only: ${{ !steps.event.outputs.pull_request && steps.select.outputs.queue_only || 'false' }}
+      fast: ${{ steps.select.outputs.fast }}
+      subset: ${{ !(steps.event.outputs.pull_request && contains(fromJSON(steps.event.outputs.labels), 'lane:slow')) && 'true' || 'false' }}
+      misspelt: ${{ (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:misspel')) && steps.select.outputs.misspelt || 'false' }}
+  slow:
+    if: needs.changes.outputs.slow == 'true'
+  queue-only:
+    if: needs.changes.outputs.queue_only == 'true'
+  fast:
+    if: needs.changes.outputs.fast == 'true'
+  subset:
+    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.subset == 'true'
+  misspelt:
+    if: needs.changes.outputs.misspelt == 'true'
+YAML
+classes=$("$script_dir/ci-ok-classes.sh" "$work/labelled.yaml")
+check "lists each output that reads the labels, in the file's order, but the pull-request-only job's" \
+  "$(is "$(jq -c .label_gated <<<"$classes")" '["slow","misspelt"]')"
+check "and reads each job's class off its if: as before" \
+  "$(is "$(jq -c '[.selected_by, .pull_request_only, .always_run]' <<<"$classes")" \
+    '[{"slow":"slow","queue-only":"queue_only","fast":"fast","subset":"subset","misspelt":"misspelt"},["subset"],["changes"]]')"
 
 echo "case: a test that an output is not 'true' counts"
 # A job shaped so: its own output selects it, and another output, tested for not 'true', skips it
@@ -930,7 +964,7 @@ check "with the group's base, head and branches" \
 check "and a job that may read its run's creation" \
   "$(is "$(jq -r '.permissions.actions' <<<"$ci_ok_job")" read)"
 check "and --outputs writes every class as a step output, one line each" \
-  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | sort | tr '\n' ' ')" 'always_run merge_group_only pull_request_only selected_by unclassified ')"
+  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | sort | tr '\n' ' ')" 'always_run label_gated merge_group_only pull_request_only selected_by unclassified ')"
 age=$(jq -r .env.CI_OK_HOLD_AGE_SECONDS <<<"$hold")
 # The last pause (30 s), the last read's three 30-second attempts and their pauses (10 s and 20 s)
 # and a minute for the job to end, inside the queue's 180-minute check timeout.

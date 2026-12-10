@@ -18,10 +18,14 @@
 # answered: seven cases hand the run the tool's own answer beside the outputs, bazel_units
 # (with_units below), and hold the report to telling that skip from a job the change never
 # reached, and to naming such a job as not run at this head, with its own lane label, in its log
-# and its job summary, only where the pull request held it back. One case hands it a `changes`
-# that wrote selector_failed=true, which fails the run on that output alone, and one a `changes`
-# that wrote it false. One case evaluates the EVENT ci.yaml's verdict step hands the script and
-# holds a dispatch naming as-pull-request-labels to the verdict a pull request gets.
+# and its job summary, only where the pull request held it back. LABEL_GATED, the outputs a lane
+# label turns on, which ci-ok-classes.sh reads off ci.yaml's outputs, lists docs and envoy_client;
+# three cases hold the not-run line of a job whose output it does not list, and of every job when
+# it is unset or malformed, to naming no label, and the verdict to what it is with the list. One
+# case hands it a `changes` that wrote selector_failed=true, which fails the run on that output
+# alone, and one a `changes` that wrote it false. One case evaluates the EVENT ci.yaml's verdict
+# step hands the script and holds a dispatch naming as-pull-request-labels to the verdict a pull
+# request gets.
 #
 # A job that ends `failure` is asked about: ci-ok.sh reads the check runs on this run's head to
 # tell a job the platform killed from one the change broke (runner-shutdown.sh), so each case
@@ -106,6 +110,9 @@ merge_group_only='["worker-image"]'
 always_run='["changes", "lint"]'
 # The same list with a third always-run job, which ci-ok.sh must judge as it judges lint.
 three_always='["changes", "lint", "smoke-gate"]'
+# The outputs a lane label turns on, as ci-ok-classes.sh reads them off ci.yaml's outputs: docs and
+# envoy_client stand for two slow suites whose outputs read the labels.
+label_gated='["envoy_client", "docs"]'
 
 # needs <changes result> <changes outputs> <lint result> [<job>=<result>]...: the NEEDS
 # ci-ok-report.sh hands ci-ok.sh, every other job with no outputs. A case that names no result for
@@ -149,19 +156,21 @@ unmatched_selects=$(with_units "$selects" typecheck worker-image)
 
 # run_ci_ok <needs> [<event>] [<always run>]: sets out, status and step_summary. The event
 # defaults to pull_request and the always-run list to ci.yaml's own two jobs. MERGE_GROUP_ONLY is
-# $merge_group_only, and is left out of the environment while merge_group_only is unset. The
+# $merge_group_only, and is left out of the environment while merge_group_only is unset, and
+# LABEL_GATED is $label_gated, left out the same way. The
 # GitHub half of the environment is the ci-ok job's own, pointed at the stand-in above: the head
 # its check runs are on, the run they must belong to, and gh-read.sh's retry delay turned off.
 # GITHUB_STEP_SUMMARY is a fresh file of each case, never the summary of the job running this
 # harness, and step_summary is what ci-ok.sh wrote to it.
 run_ci_ok() {
-  local merge_group=()
+  local merge_group=() labelled=()
   [ -z "${merge_group_only+set}" ] || merge_group=("MERGE_GROUP_ONLY=$merge_group_only")
+  [ -z "${label_gated+set}" ] || labelled=("LABEL_GATED=$label_gated")
   : > "$work/step-summary"
   set +e
   out=$(env PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
     GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS="$1" EVENT="${2:-pull_request}" SELECTED_BY="$selected_by" \
-    PULL_REQUEST_ONLY="$pull_request_only" "${merge_group[@]}" ALWAYS_RUN="${3:-$always_run}" \
+    PULL_REQUEST_ONLY="$pull_request_only" "${merge_group[@]}" "${labelled[@]}" ALWAYS_RUN="${3:-$always_run}" \
     GITHUB_STEP_SUMMARY="$work/step-summary" "$script_dir/ci-ok.sh" 2>&1)
   status=$?
   set -e
@@ -385,6 +394,49 @@ check "writes exactly one notice" "$(is "$(grep -c '^::notice' <<<"$out")" 1)"
 not_run_envoy="not run at this head: envoy-client (reached by the tool, held back on a pull request; the merge queue runs the suites bazel-diff reaches from its own base, which may be fewer than this head's selection, and lane:envoy_client runs it here only for a need the pull request names)"
 check "whose data is the two not-run lines joined by %0A, in NEEDS order" \
   "$(is "$(grep '^::notice' <<<"$out")" "::notice title=ci-ok did not run every job the tool reached at this head::$not_run_envoy%0A$not_run_docs")"
+
+echo "case: a held-back job whose output no lane label turns on is sent to the merge queue alone"
+# A pull request can hold a job back through an output that reads no label: false on every pull
+# request, whatever its labels, so no label runs the job there. LABEL_GATED leaves such an output
+# out, and the job's not-run line must ask for no label, while a job whose output a label turns on
+# keeps its own.
+saved_label_gated=$label_gated
+label_gated='["docs"]'
+run_ci_ok "$(needs success "$both_gated" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
+check "passes, as it does with envoy_client listed" "$(is "$status" 0)"
+not_run_envoy_queue="not run at this head: envoy-client (reached by the tool, held back on a pull request; the merge queue runs the suites bazel-diff reaches from its own base, which may be fewer than this head's selection)"
+check "names envoy-client as not run, with the merge queue and no label" "$(contains "$out" "^$not_run_envoy_queue\$")"
+check "  and so does the job summary" "$(contains "$step_summary" "^- $not_run_envoy_queue\$")"
+check "  and lane:envoy_client is asked for nowhere" "$(is "$(contains "$out$step_summary" 'lane:envoy_client')" false)"
+check "docs, whose output a label turns on, keeps its lane label" "$(contains "$out" "^$not_run_docs\$")"
+check "and the one notice carries both lines as worded" \
+  "$(is "$(grep '^::notice' <<<"$out")" "::notice title=ci-ok did not run every job the tool reached at this head::$not_run_envoy_queue%0A$not_run_docs")"
+
+echo "case: with LABEL_GATED unset no not-run line names a lane label, and the verdict is unchanged"
+# The ci-ok job hands the list. A caller that does not, ci-ok-report.sh among them, gets no label
+# at all rather than one for an output no label turns on.
+unset label_gated
+run_ci_ok "$(needs success "$both_gated" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
+check "passes" "$(is "$status" 0)"
+check "names docs as not run, with the merge queue and no label" \
+  "$(contains "$out" "^not run at this head: docs (reached by the tool, held back on a pull request; the merge queue runs the suites bazel-diff reaches from its own base, which may be fewer than this head's selection)\$")"
+check "  names no lane label at all" "$(is "$(contains "$out$step_summary" 'lane:')" false)"
+check "  and warns of nothing" "$(is "$(contains "$out" '^::warning::')" false)"
+run_ci_ok "$(needs success "$both_gated" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
+check "a selected job that failed still fails the run" "$(is "$status" 1)"
+check "  naming it" "$(contains "$out" '^::error::typecheck ended failure, but changes selected it')"
+
+echo "case: a LABEL_GATED that is not one JSON array of names is read as the empty list, with a warning"
+for bad in 'docs' '{"docs": true}' '[1]' '["docs"] ["envoy_client"]'; do
+  label_gated=$bad
+  run_ci_ok "$(needs success "$both_gated" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
+  check "$bad: passes, as it does with the list" "$(is "$status" 0)"
+  check "$bad:   warns that no not-run line names a lane label" \
+    "$(contains "$out" '^::warning::LABEL_GATED is not a JSON array of changes outputs, so no not-run line below names a lane label: ')"
+  check "$bad:   names none" "$(is "$(contains "$out$step_summary" 'lane:')" false)"
+  check "$bad:   and still names both jobs as not run" "$(is "$(grep -c '^not run at this head: ' <<<"$out")" 2)"
+done
+label_gated=$saved_label_gated
 
 echo "case: the tool did not reach docs on a pull request, where the label would have changed nothing"
 run_ci_ok "$(needs success "$unmatched_selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"

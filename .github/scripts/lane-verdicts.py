@@ -137,7 +137,7 @@ def main():
                   "select": {"outputs": select_outputs}},
     }
     decided = {}
-    for name in held_back(document, read):
+    for name in held_back(read):
         try:
             decided[name] = text_of(Evaluator(context).evaluate(expression_of(outputs[name]))) == "true"
         except Refused as refusal:

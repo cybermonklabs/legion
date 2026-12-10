@@ -80,18 +80,29 @@
 #                      ci-ok-classes.sh reads it off ci.yaml's jobs. No pull request runs such a
 #                      job, so none holds it back, and its skip there gets no not-run line.
 #                      (A job an event must hold back in any other way needs no list: `changes`
-#                      sets its output false there, as it does
-#                      for the slow suites on a pull request without the job's own
-#                      lane:<output> label, whose skip this verdict accepts and whose line
-#                      says the pull request held it back. It also sets dispatch-browser-pr's
-#                      output false on a pull request whose run selects the full dispatch-browser
-#                      lane, which runs the subset's rows on the same head: that skip's line names
-#                      the full lane's coverage, and it gets no not-run line.)
+#                      sets its output false there, as it does for the slow suites on a pull
+#                      request, without the job's own lane:<output> label where the output reads
+#                      the labels and always where it reads none, whose skip this verdict accepts
+#                      and whose line says the pull request held it back. It also sets
+#                      dispatch-browser-pr's output false on a pull request whose run selects the
+#                      full dispatch-browser lane, which runs the subset's rows on the same head:
+#                      that skip's line names the full lane's coverage, and it gets no not-run
+#                      line.)
 #   ALWAYS_RUN         a JSON array of the jobs no `changes` output gates, `changes` among them:
 #                      each runs on every change, so ci-ok passes only when it succeeded, and a
 #                      skip, a cancellation or an absence fails. ci-ok-classes.sh reads it off
 #                      ci.yaml's jobs too, and check-workflow-files.sh (rule 16) refuses a job of that
 #                      file, but those CI_OK_EXEMPT names, that falls in none of the four classes.
+#   LABEL_GATED        optional: a JSON array of the `changes` outputs a lane:<output> label turns
+#                      on, which ci-ok-classes.sh reads off each output's own expression
+#                      (`.github/scripts/ci-ok-classes.jq#label_gated`). It decides no verdict:
+#                      it only words the not-run line of a job a pull request held back (below),
+#                      which names the job's lane label where its output is listed and none where
+#                      it is not, since no label runs an output that reads none. Unset or empty,
+#                      it is the empty list, so no line names a label at all; a value that is not
+#                      one JSON array of names is read as the empty list too, with a warning, and
+#                      fails nothing. The ci-ok job hands it; ci-ok-report.sh does not, since only
+#                      a pull request holds a job back.
 #   GH_TOKEN           the job's github.token, with `checks: write` (or `checks: read`): a job
 #                      that ends `failure` is asked about on the commit's check runs, where the
 #                      runner's shutdown annotation tells a platform kill from a fault of the
@@ -114,7 +125,9 @@
 # <job> (reached by the tool, held back on a pull request; the merge queue runs the suites
 # bazel-diff reaches from its own base, which may be fewer than this head's selection, and
 # lane:<output> runs it here only for a need the pull request names)`, naming the job's
-# own `changes` output, the job summary lists those lines apart from the jobs that ran and passed,
+# own `changes` output, and without the part from `, and lane:` where LABEL_GATED does not list
+# that output, so the line asks for no label that would run nothing. The job summary lists those
+# lines apart from the jobs that ran and passed,
 # and one notice annotation carries them all, which GitHub shows on the pull request's checks, so
 # the pull request's page says what a green ci-ok did not run. A job that runs runs the units and
 # legs whose targets the tool reached, and a unit it skips is one the change does not reach, so a
@@ -124,7 +137,7 @@
 #
 # Run from anywhere:
 #   NEEDS=... EVENT=... SELECTED_BY=... PULL_REQUEST_ONLY=... MERGE_GROUP_ONLY=... ALWAYS_RUN=... \
-#     GH_TOKEN=... HEAD_SHA=... .github/scripts/ci-ok.sh
+#     [LABEL_GATED=...] GH_TOKEN=... HEAD_SHA=... .github/scripts/ci-ok.sh
 # ci.yaml's ci-ok job runs it over every job's result, and ci-ok-report.sh over the results it
 # reads for the failing ci-ok it posts at once on a decided merge-group run; its tests are in
 # ci-ok.test.sh, which ci.yaml's test job runs.
@@ -160,6 +173,16 @@ if ! jq -e 'type == "array" and all(.[]; type == "string") and any(. == "changes
   <<<"$ALWAYS_RUN" >/dev/null 2>&1; then
   echo "::error::ALWAYS_RUN is not a JSON array of job names naming changes, whose outputs every other job is judged by: $ALWAYS_RUN"
   exit 1
+fi
+# LABEL_GATED only words the not-run lines (the header says how), so a fault of it changes no
+# verdict: unset or empty, it is the empty list, and a value that is not one JSON array of names is
+# read as the empty list too, with a warning. Either way no line names a lane label.
+label_gated='[]'
+if [ -n "${LABEL_GATED:-}" ] &&
+  ! label_gated=$(jq -c -s 'if length == 1 and (.[0] | type == "array" and all(.[]; type == "string")) then .[0] else error("") end' \
+    <<<"$LABEL_GATED" 2>/dev/null); then
+  label_gated='[]'
+  echo "::warning::LABEL_GATED is not a JSON array of changes outputs, so no not-run line below names a lane label: $LABEL_GATED"
 fi
 
 # Which of this run's failures were a runner shutdown rather than a fault of the change: the
@@ -220,7 +243,7 @@ include "ci-ok";
       selection($job) as $s
       | ["info", "\($job): \($result) (\(if $s.selected then "selected" else "not selected" end): \($s.why))"],
         (select($s.gated and $result == "skipped")
-         | ["not_run", "not run at this head: \($job) (reached by the tool, held back on a pull request; \(queue_runs), and lane:\($map[$job]) runs it here only for a need the pull request names)"]),
+         | ["not_run", "not run at this head: \($job) (reached by the tool, held back on a pull request; \(queue_runs)\(if $labelled | any(. == $map[$job]) then ", and lane:\($map[$job]) runs it here only for a need the pull request names" else "" end))"]),
         if $result == "absent" then
           ["error", "\($job) is absent from NEEDS, but SELECTED_BY maps it to needs.changes.outputs.\($map[$job]); the ci-ok job's toJSON(needs) and ci-ok-report.sh both give every SELECTED_BY job a result, so this is a defect of whichever of them built NEEDS"]
         elif $s.selected and $result != "success" then
@@ -239,7 +262,8 @@ include "ci-ok";
 | @tsv
 JQ
 rows=$(jq -L "$script_dir" -r --arg event "$EVENT" --argjson map "$SELECTED_BY" --argjson pr "$PULL_REQUEST_ONLY" \
-  --argjson mg "$MERGE_GROUP_ONLY" --argjson always "$ALWAYS_RUN" --argjson shutdown "$shutdown" "$program" <<<"$NEEDS")
+  --argjson mg "$MERGE_GROUP_ONLY" --argjson always "$ALWAYS_RUN" --argjson shutdown "$shutdown" \
+  --argjson labelled "$label_gated" "$program" <<<"$NEEDS")
 
 errors=()
 passed=()

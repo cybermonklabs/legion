@@ -126,7 +126,7 @@ jobs:
       broker_client: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.broker_client }}
       envoy_client: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_client }}
       pi_shared: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.pi_shared }}
-      attempt_orders: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:attempt_orders')) && steps.select.outputs.attempt_orders || 'false' }}
+      attempt_orders: ${{ steps.scope.outputs.every_job && 'true' || !steps.event.outputs.pull_request && steps.select.outputs.attempt_orders || 'false' }}
       pi_envoy: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.pi_envoy }}
       pi_legion: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:pi_legion')) && steps.select.outputs.pi_legion || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
@@ -1243,6 +1243,7 @@ jobs:
           PULL_REQUEST_ONLY: ${{ steps.classes.outputs.pull_request_only }}
           MERGE_GROUP_ONLY: ${{ steps.classes.outputs.merge_group_only }}
           ALWAYS_RUN: ${{ steps.classes.outputs.always_run }}
+          LABEL_GATED: ${{ steps.classes.outputs.label_gated }}
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: .github/scripts/ci-ok.sh

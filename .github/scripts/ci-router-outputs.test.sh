@@ -9,6 +9,11 @@
 # approval's pull_request_review run, the event .github/workflows/large-pr-lanes.yaml calls
 # ci.yaml under, every output reads as a merge group's with the same answer, whatever the labels
 # (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
+# attempt_orders carries no label term: it is off on every run that selects as a pull request,
+# lane:attempt_orders or not, takes the tool's answer on an approval's run, a merge group and a
+# dispatch of a branch, and is on on the daily run whatever the tool answers
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request), and ci-ok's not-run
+# line for it, on a pull request the tool reached it on, names no label.
 #
 # The held-back set is read from each output's text, by the label read in its term (held_of,
 # ci_router_outputs.py --held-back), so a broken term cannot drop an output from it.
@@ -43,7 +48,8 @@
 # event step, which these cases run (it runs bazel/bazel-select.sh event-fields over the payload
 # the evaluator writes): ["lane:envoy_go"] runs envoy-go's lane alone of the slow suites, [] holds
 # them all back, an empty input selects what the dispatch without it does, and no label list makes
-# the dispatch run a slow suite the plain dispatch would not, change any other output, or start any
+# the dispatch run a slow suite the plain dispatch would not, change any other output but
+# attempt_orders, which every list holds off, or start any
 # job but the three only a pull request runs, each of which starts as on that pull request (with
 # dispatch-browser-pr's reference rows), and lint runs the pull request's steps there. The input
 # is refused where no pull request selects so. Job and step comparisons evaluate the gates
@@ -176,7 +182,9 @@ got=$(outputs --event pull_request --label "lane:$graph_held" --verdict "$graph_
 check "$graph_held stays false when the tool reached none of its targets" "$(is "$(value "$got" "$graph_held")" false)"
 
 echo "case: a label that names no held-back output turns on nothing"
-for label in lane:no_such_output lane:typecheck lane:envoy-go "lane:${held[0]}x" "${held[0]}" lane: full-ci; do
+# lane:attempt_orders among them: attempt_orders reads no label.
+for label in lane:no_such_output lane:typecheck lane:envoy-go "lane:${held[0]}x" "${held[0]}" lane: full-ci \
+  lane:attempt_orders; do
   got=$(outputs --event pull_request --label "$label")
   check "$label leaves every output as an unlabelled pull request has it" "$(is "$got" "$baseline")"
 done
@@ -1262,6 +1270,35 @@ check "a merge group still turns it on" "$(is "$(not_value "$broken" true --even
 check "an approval's run differs from the merge group's on exactly pi_legion" \
   "$(is "$(review_differs "$broken" --verdicts true)" "pi_legion=false ")"
 
+echo "case: attempt_orders is off on a pull request, the tool's answer where a merge group selects, and on on the daily run"
+# .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request: no label turns
+# attempt-orders on, so neither a pull request's own pushes nor a dispatch that selects as a pull
+# request run it, while a large pull request's approval-time run (pull_request_review), a merge
+# group and a dispatch of a branch take the tool's answer, and the daily run runs it whatever the
+# tool answers.
+check "it is no output a lane label gates" "$(is "$(printf '%s\n' "${held[@]}" | grep -cx attempt_orders || true)" 0)"
+check "a pull request the tool reached it on: off" \
+  "$(is "$(value "$(outputs --event pull_request --verdicts true)" attempt_orders)" false)"
+check "  and off under lane:attempt_orders" \
+  "$(is "$(value "$(outputs --event pull_request --verdicts true --label lane:attempt_orders)" attempt_orders)" false)"
+check "a dispatch naming as-pull-request-labels [\"lane:attempt_orders\"] the tool reached it on: off" \
+  "$(is "$(value "$(outputs --event workflow_dispatch --ref refs/heads/feature \
+    --input 'as-pull-request-labels=["lane:attempt_orders"]' --verdicts true)" attempt_orders)" false)"
+for run in pull_request_review merge_group "workflow_dispatch --ref refs/heads/feature"; do
+  for reach in true false; do
+    # shellcheck disable=SC2086 # $run is the argument list, split on purpose
+    check "$run, the tool answering $reach: $reach" \
+      "$(is "$(value "$(outputs --event $run --verdicts "$reach")" attempt_orders)" "$reach")"
+  done
+done
+check "the daily run, the tool answering false: on" \
+  "$(is "$(value "$(outputs --event schedule --verdicts false)" attempt_orders)" true)"
+broken=$(copy_with "$work/attempt-orders-label" ci.yaml \
+  "'true' || !steps.event.outputs.pull_request && steps.select.outputs.attempt_orders" \
+  "'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:attempt_orders')) && steps.select.outputs.attempt_orders")
+check "a copy whose output reads lane:attempt_orders turns it on under that label, which the case above fails" \
+  "$(is "$(value "$(outputs_of "$broken" --event pull_request --verdicts true --label lane:attempt_orders)" attempt_orders)" true)"
+
 # .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request: a dispatch of a branch that
 # names as-pull-request-labels selects as a pull request of that branch with those labels, which
 # only holds slow suites back and adds the jobs only a pull request runs.
@@ -1301,7 +1338,9 @@ echo "case: no label list makes a dispatch run a slow suite the same dispatch wi
 # The input holds suites back and adds the jobs only a pull request runs, and nothing else.
 # limit_breaches <workflow> <mode>...: for each answer (true, false, or half0 and half1, every
 # other output true) and each label list, a line for each breach: `widened` a slow suite on under
-# the input that is off without it, `others` an output but the slow suites, the pull-request
+# the input that is off without it, attempt_orders among them, `queued` an attempt_orders that is
+# not off under the input, since no label turns it on and every run that selects as a pull request
+# holds it off, `others` an output but the slow suites, attempt_orders, the pull-request
 # subset's and pull_request that reads otherwise than without it, `extra` a job it starts that the
 # plain dispatch does not and that is none of the three only a pull request runs, and `unlike` a
 # selection that is not what a pull request with those labels selects.
@@ -1320,16 +1359,17 @@ limit_breaches() {
     plain=$(outputs_of "$workflow" "${plain_args[@]}" "${answer_args[@]}")
     plain_jobs=$("$script_dir/ci_router_outputs.py" "$workflow" "${plain_args[@]}" "${answer_args[@]}" --ci-jobs)
     for list in '[]' '["lane:envoy_go"]' '["full-ci"]' '["LANE:ENVOY_GO_RACE","lane:test"]' "$all_lanes" \
-      '["lane:dispatch_browser","lane:dispatch_browser_pr","large-pr","lane:no_such_output"]' '["lane:envoy_smoke"]'; do
+      '["lane:dispatch_browser","lane:dispatch_browser_pr","large-pr","lane:no_such_output","lane:attempt_orders"]' '["lane:envoy_smoke"]'; do
       mapfile -t args < <(as_pr_args "$list")
       mapfile -t pr < <(pr_args "$list")
       got=$(outputs_of "$workflow" "${args[@]}" "${answer_args[@]}")
-      for name in "${held[@]}"; do
+      for name in "${held[@]}" attempt_orders; do
         if [ "$(value "$got" "$name")" = true ] && [ "$(value "$plain" "$name")" != true ]; then
           echo "widened $mode $list: $name"
         fi
       done
-      [ "$(others_equal "$got" "$plain" "${held[@]}" dispatch_browser_pr pull_request)" = true ] || echo "others $mode $list"
+      [ "$(value "$got" attempt_orders)" = false ] || echo "queued $mode $list"
+      [ "$(others_equal "$got" "$plain" "${held[@]}" attempt_orders dispatch_browser_pr pull_request)" = true ] || echo "others $mode $list"
       added=$(comm -23 <("$script_dir/ci_router_outputs.py" "$workflow" "${args[@]}" "${answer_args[@]}" --ci-jobs | sed -n 's/=true$//p' | sort) \
         <(sed -n 's/=true$//p' <<<"$plain_jobs" | sort) | tr '\n' ' ')
       [ -z "$(comm -23 <(tr ' ' '\n' <<<"$added" | grep . | sort) <(tr ' ' '\n' <<<"$pull_request_jobs" | grep . | sort))" ] ||
@@ -1341,7 +1381,9 @@ limit_breaches() {
 breaches=$(limit_breaches "$ci" true false half0 half1)
 check "no slow suite is on under a label list where the plain dispatch leaves it off" \
   "$(is "$(grep '^widened' <<<"$breaches" || true)" "")"
-check "  every other output but the pull-request subset's reads as on the plain dispatch" \
+check "  attempt_orders is off under every label list, lane:attempt_orders among them" \
+  "$(is "$(grep '^queued' <<<"$breaches" || true)" "")"
+check "  every other output but attempt_orders and the pull-request subset's reads as on the plain dispatch" \
   "$(is "$(grep '^others' <<<"$breaches" || true)" "")"
 check "  the jobs it adds are among the three only a pull request runs" "$(is "$(grep '^extra' <<<"$breaches" || true)" "")"
 check "  and it selects what a pull request with those labels selects" "$(is "$(grep '^unlike' <<<"$breaches" || true)" "")"
@@ -1503,19 +1545,23 @@ case "$*" in
 esac
 GH
 chmod +x "$work/verdict-bin/gh"
-# image_verdict <EVENT> <outputs JSON> <image result> [job]: ci-ok.sh run as ci.yaml's verdict
-# step runs it with that EVENT (verdict_event's for the run), over verdict_needs; sets verdict_out
-# and verdict_status. The job defaults to worker-image.
-image_verdict() {
-  local needs_json
-  needs_json=$(verdict_needs "$2" "$3" "${4:-worker-image}")
+# needs_verdict <EVENT> <NEEDS>: ci-ok.sh run as ci.yaml's verdict step runs it with that EVENT
+# over that NEEDS; sets verdict_out and verdict_status.
+needs_verdict() {
   : > "$work/verdict-summary"
   set +e
-  verdict_out=$(env "${verdict_env[@]}" PATH="$work/verdict-bin:$PATH" NEEDS="$needs_json" \
+  verdict_out=$(env "${verdict_env[@]}" PATH="$work/verdict-bin:$PATH" NEEDS="$2" \
     EVENT="$1" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \
     HEAD_SHA=abc123 GITHUB_STEP_SUMMARY="$work/verdict-summary" "$script_dir/ci-ok.sh" 2>&1)
   verdict_status=$?
   set -e
+}
+# image_verdict <EVENT> <outputs JSON> <image result> [job]: needs_verdict with that EVENT
+# (verdict_event's for the run) over verdict_needs. The job defaults to worker-image.
+image_verdict() {
+  local needs_json
+  needs_json=$(verdict_needs "$2" "$3" "${4:-worker-image}")
+  needs_verdict "$1" "$needs_json"
 }
 
 echo "case: on a merge group, worker-image's build and report step run, and its Bazel steps where the answer lists its unit"
@@ -1676,4 +1722,25 @@ done
 image_verdict merge_group "$(outputs_json "$ci" "$(raw_outputs --event merge_group --verdicts false)")" skipped dispatch-browser-pr
 check "ci-ok accepts its non-PR event skip" "$(is "$verdict_status" 0)"
 
-summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"
+echo "case: on a pull request, ci-ok names a lane label on a not-run line only for a suite a label turns on"
+# attempt_orders reads no label, so a pull request holds attempt-orders back whatever its labels and
+# the merge queue alone runs it there, while daemon_go_tests reads lane:daemon_go_tests. With the
+# tool reaching both and both skipped, ci-ok.sh run as ci.yaml's verdict step runs it, with the
+# classes that step hands it, names each as not run at this head and names lane:daemon_go_tests
+# alone.
+reached_units='bazel_units={"attempt-orders": {"orders": [1]}, "daemon-go": {"daemon-go": [1]}}'
+got=$(outputs --event pull_request --verdicts true --label lane:attempt_orders --verdict "$reached_units")
+got_json=$(outputs_json "$got")
+check "under lane:attempt_orders both outputs are off" \
+  "$(is "$(value "$got" attempt_orders)/$(value "$got" "$graph_held")" false/false)"
+held_needs=$(verdict_needs "$got_json" skipped attempt-orders | jq -c '.["daemon-go"].result = "skipped"')
+needs_verdict "$(verdict_event pull_request "$got_json")" "$held_needs"
+check "ci-ok passes" "$(is "$verdict_status" 0)"
+check "  naming attempt-orders as not run, with the merge queue and no label" \
+  "$(contains "$verdict_out" "^not run at this head: attempt-orders (reached by the tool, held back on a pull request; the merge queue runs the suites bazel-diff reaches from its own base, which may be fewer than this head's selection)\$")"
+check "  asking for lane:attempt_orders nowhere" \
+  "$(is "$(contains "$verdict_out$(cat "$work/verdict-summary")" 'lane:attempt_orders')" false)"
+check "  and naming daemon-go as not run with its own lane label" \
+  "$(contains "$verdict_out" "^not run at this head: daemon-go (reached by the tool, held back on a pull request; the merge queue runs the suites bazel-diff reaches from its own base, which may be fewer than this head's selection, and lane:daemon_go_tests runs it here only for a need the pull request names)\$")"
+
+summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, attempt_orders is off on every run that selects as a pull request and ci-ok's not-run line names no label for it, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"
