@@ -283,6 +283,7 @@ export function AskBody({
     sendClarification,
     setAnswerText,
     setQuestionChoice,
+    sharedDraft,
     startChanging,
     submit,
     takeChangeFocus,
@@ -562,6 +563,7 @@ export function AskBody({
           pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
           placeholder={menu.askingBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
           project={askDocumentProject(displayedAsk, askOwner)}
+          sharedDraft={sharedDraft}
           writing={dispatchWritingBox("ask-answer", "ask-answer")}
         />
       )}

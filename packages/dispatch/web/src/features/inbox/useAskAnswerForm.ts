@@ -41,6 +41,7 @@ import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/Ar
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import type { MentionFieldHandle } from "../conversation/MentionField";
+import type { SharedDraft } from "../conversation/shared-draft-guard";
 import { appendInFocusedTextarea } from "../conversation/textarea-edit";
 import {
   type FormRefusalPress,
@@ -225,6 +226,10 @@ export interface AskAnswerForm {
   readonly sendClarification: () => void;
   readonly setAnswerText: Dispatch<SetStateAction<string>>;
   readonly setQuestionChoice: Dispatch<SetStateAction<boolean>>;
+  /** The ask's answer draft, which every other answer box of the ask mounted beside this one
+   *  shows too (`useAnswerDraft(ask.id)`); none while the reader changes a recorded answer, whose
+   *  text is this form's own. */
+  readonly sharedDraft: SharedDraft | undefined;
   readonly startChanging: () => void;
   readonly submit: (event: FormEvent<HTMLFormElement>, press?: Event) => void;
   readonly submitGuard: SubmitGuard;
@@ -997,6 +1002,7 @@ export function useAskAnswerForm({
     sendClarification,
     setAnswerText,
     setQuestionChoice,
+    sharedDraft: changing ? undefined : { askId: ask.id, store: "answer" },
     startChanging: () => startChanging(() => true),
     submitGuard,
     submit,

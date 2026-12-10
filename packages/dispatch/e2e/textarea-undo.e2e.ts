@@ -1,9 +1,10 @@
 /** @stack real a run of typing in a Dispatch box comes back in one step of the browser's own
  *  undo, as in a plain textarea in the same browser, also while a list beside the box changes,
  *  closes or opens again: the reference and slash lists it types through, and who its mentions
- *  name. A picked reference, slash command, focused attachment append or Quote reply is a step
- *  of its own, and undo updates the saved draft. An attachment that arrives without focus leaves
- *  focus and native history alone. */
+ *  name, and while another box showing the same ask draft follows it. A picked reference, slash
+ *  command, focused attachment append or Quote reply is a step of its own, and undo updates the
+ *  saved draft. An attachment that arrives without focus leaves focus and native history alone. */
+import { SHARED_DRAFT_GUARD_ATTRIBUTE } from "../web/src/features/conversation/shared-draft-guard";
 import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
 import { setLiveSessions } from "./agents";
 import {
@@ -28,6 +29,7 @@ import {
   seedAskThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { viewportAt } from "./issue-page";
 import { composerField, composerForm } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { pickerRows, refPicker } from "./ref-picker";
@@ -490,6 +492,93 @@ test("ask answer: a typed run that ends a free-text Answer's refusal is one undo
   const { button, field, reason } = await askSend(page, "free-text Answer");
   await expect(button).toHaveAccessibleDescription(reason);
   await expectPlainUndo(browser, field);
+});
+
+/** Undo, in either platform's chord. */
+const UNDO = "ControlOrMeta+z";
+
+/** The plain run of the shared-draft row: `abc` a key at a time, End, `Ze`, then two undos. */
+const TYPED_RUN = [..."abc", "End", ..."Ze", UNDO, UNDO];
+
+/** The run after it, which its deletions empty before typing resumes: `abc`, a Backspace for each
+ *  letter, `x`, then four undos. Each deletion empties the draft's other box before it runs, and
+ *  the last one empties the box typed in as well. */
+const EMPTIED_RUN = [..."abc", "Backspace", "Backspace", "Backspace", "x", UNDO, UNDO, UNDO, UNDO];
+
+/** Presses `key` in whatever holds the page's focus, moving no focus first: a character as typed,
+ *  any other key as pressed. */
+async function pressKey(page: Page, key: string): Promise<void> {
+  if (key.length === 1) await page.keyboard.type(key);
+  else await page.keyboard.press(key);
+}
+
+/** `keys` in a plain textarea, on a page no script touches, in the same browser, the box read
+ *  after each key. */
+async function plainKeys(browser: Browser, keys: readonly string[]): Promise<Reading[]> {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.setContent('<!doctype html><textarea id="plain"></textarea>');
+    const field = page.locator("#plain");
+    await field.focus();
+    const readings: Reading[] = [];
+    for (const key of keys) {
+      await pressKey(page, key);
+      readings.push(await reading(field));
+    }
+    return readings;
+  } finally {
+    await context.close();
+  }
+}
+
+// Each key typed in one box of an ask's draft wrote the value of the draft's other box, and
+// Chromium ended the run of typing there; Firefox and WebKit keep the run, and their startup
+// probe leaves the guard off, so this row is Chromium's alone. The guard (`shared-draft-guard.ts`)
+// writes the other box inside a selection the box typed in cancels, and empties it before a
+// deletion: a Chromium release that stops honoring either fails this row.
+// SLOW(>=2s): opens the issue's Conversation beside its margin, then types, deletes and undoes a
+// key at a time in the card's box and in a plain textarea.
+test("ask answer shared with the margin: a typed run and a deletion to empty undo as in a plain textarea while the margin's box follows", async ({
+  browser,
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  await page.setViewportSize(viewportAt(1440));
+  await page.goto(`/issues/${world.host}/conversation`);
+  const typed = page
+    .locator(`[data-turn="ask:${world.ask}"]`)
+    .getByTestId(`ask-${world.ask}`)
+    .locator("[data-ask-answer]");
+  const other = page
+    .getByTestId("margin-sheet")
+    .locator(`[data-margin-item="${world.ask}"][data-margin-section="needs-you"]`)
+    .getByTestId(`ask-${world.ask}`)
+    .locator("[data-ask-answer]");
+  // One box on the Conversation's card and one on the margin's Needs you card, both shown and
+  // empty, each registered under the ask's answer draft with the guard on.
+  for (const box of [typed, other]) {
+    await expect(box).toHaveCount(1);
+    await expect(box).toBeVisible();
+    await expect(box).toHaveValue("");
+    await expect(box).toHaveAttribute(SHARED_DRAFT_GUARD_ATTRIBUTE, "on");
+  }
+  const keys = [...TYPED_RUN, ...EMPTIED_RUN];
+  const plain = await plainKeys(browser, keys);
+  await typed.focus();
+  const steps: { focused: boolean; key: string; other: string; typed: Reading }[] = [];
+  for (const key of keys) {
+    await pressKey(page, key);
+    steps.push({
+      focused: await typed.evaluate((node) => node.ownerDocument.activeElement === node),
+      key,
+      other: (await reading(other)).value,
+      typed: await reading(typed),
+    });
+  }
+  expect(steps.map((step) => step.typed)).toEqual(plain);
+  // The margin's box held the draft after every key, and the focus never left the card's box.
+  expect(steps.filter((step) => !step.focused || step.other !== step.typed.value)).toEqual([]);
 });
 
 for (const box of ["comment", "agent live composer"] as const) {

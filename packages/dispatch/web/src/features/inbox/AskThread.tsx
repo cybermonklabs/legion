@@ -506,6 +506,7 @@ export function AskReplyComposer({
             labelClassName={
               tooltips ? `block text-sm font-medium ${textSecondaryOnCanvas}` : undefined
             }
+            sharedDraft={{ askId: ask.id, store: "reply" }}
             writing={dispatchWritingBox("ask-thread-reply", "comment")}
           />
         )}

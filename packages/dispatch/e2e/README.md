@@ -409,6 +409,10 @@ last two projects of the list run.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
 The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read and an open Reply displaced to the next page.
 
+`e2e/textarea-undo.e2e.ts`'s row "ask answer shared with the margin: a typed run and a deletion to empty undo as in a plain textarea while the margin's box follows" carries no engine tag, so `chromium` alone runs it.
+Chromium ends a box's run of typing when a script writes another textarea of the page, which the startup probe of `web/src/features/conversation/shared-draft-guard.ts` finds, and the row holds Chromium to the guard that keeps the run where two boxes show one ask's draft.
+Firefox and WebKit keep the run, and their probe leaves the guard off.
+
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
 only where the phone can change what it asserts: its layout, touch (`e2e/touch.ts`), a surface

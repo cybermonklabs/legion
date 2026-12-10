@@ -15,6 +15,28 @@ export function refusesTyping(field: HTMLTextAreaElement): boolean {
   return field.disabled || field.readOnly || field.closest('[aria-disabled="true"]') !== null;
 }
 
+/** How many of the app's own native edits are running now (`insertTextCommand`). */
+let nativeEdits = 0;
+
+/** Whether one of the app's own native edits is running now: a write the edit's `input` makes
+ *  is part of that command, and no other command may start inside it, which Chromium refuses
+ *  with a warning (`shared-draft-guard.ts`). */
+export function nativeEditInProgress(): boolean {
+  return nativeEdits > 0;
+}
+
+/** The browser's `insertText` of `text` over the selection of the box that holds `owner`'s
+ *  focus, run as one of the app's own native edits (`nativeEditInProgress`): every such edit
+ *  the app makes in a textarea goes through here. */
+export function insertTextCommand(owner: Document, text: string): boolean {
+  nativeEdits++;
+  try {
+    return owner.execCommand("insertText", false, text);
+  } finally {
+    nativeEdits--;
+  }
+}
+
 /**
  * Replaces `[start, end)` of `field`'s text with `text` as an edit of the browser's own
  * (`insertText`), so the browser's undo takes it back in one step, as it takes back a paste: a
@@ -47,7 +69,7 @@ export function replaceInTextarea(
   let made = false;
   try {
     field.setSelectionRange(start, end);
-    made = owner.execCommand("insertText", false, text);
+    made = insertTextCommand(owner, text);
   } finally {
     if (bound !== null) field.setAttribute("maxlength", bound);
   }

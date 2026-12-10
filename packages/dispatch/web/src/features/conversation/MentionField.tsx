@@ -37,6 +37,7 @@ import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
+import { registerSharedDraftField, type SharedDraft } from "./shared-draft-guard";
 import { replaceInTextarea } from "./textarea-edit";
 import { textareaListKey } from "./textarea-list-tab";
 
@@ -153,6 +154,7 @@ export function MentionField({
   project,
   readOnly = false,
   rows = 1,
+  sharedDraft,
   targets,
   writing,
 }: {
@@ -243,6 +245,11 @@ export function MentionField({
   readonly readOnly?: boolean;
   /** How tall the box starts, in lines. */
   readonly rows?: number;
+  /** The ask draft the box shows where other mounted boxes may show it too: the ask's unsent
+   *  answer or reply, by its store and its ask. The box is registered with the shared-draft guard
+   *  under it while it shows it (`shared-draft-guard.ts`). None for a box whose text is its own,
+   *  a recorded answer being changed included. */
+  readonly sharedDraft?: SharedDraft;
   /** How the list of who this box's write is delivered to names itself and each of them, where
    *  the host has words of its own (the issue page's box): its accessible name, and each target
    *  by its name rather than its address. With none, the list is "Mention targets" and each
@@ -394,6 +401,17 @@ export function MentionField({
       element.current = null;
     };
   }, []);
+
+  // The box is registered under its draft from its mount, or from the render that gives it the
+  // draft, until it unmounts or shows another draft, so every box mounted with a peer is in the
+  // guard's group whenever the draft changes.
+  const sharedStore = sharedDraft?.store;
+  const sharedAsk = sharedDraft?.askId;
+  useLayoutEffect(() => {
+    const node = element.current;
+    if (node === null || sharedStore === undefined || sharedAsk === undefined) return;
+    return registerSharedDraftField(node, { askId: sharedAsk, store: sharedStore });
+  }, [sharedAsk, sharedStore]);
 
   // A box in a host's look grows with what is typed and shrinks back once a send or a discard
   // empties it, so it is measured whenever the draft changes, the host's own writes included,

@@ -15,6 +15,9 @@ body: |-
   `New` marks and unread counts that a read mark clears stay on the page, hidden.
   Rich copies omit hidden retained parts.
   A pick is written as the browser's own edit.
+  Where two boxes show one ask's unsent answer or reply, the box being typed in keeps its run
+  while the other box follows it live: a startup check turns this on only in a browser that
+  splits the run there, which is Chromium.
   Firefox keeps native undo while floating controls take or release room beneath a box:
   scrollers that need a spacer keep it mounted, and other scrollers use padding.
 time: 2026-12-09T16:30:48Z
