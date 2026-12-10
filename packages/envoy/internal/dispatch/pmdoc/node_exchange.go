@@ -48,12 +48,13 @@ import (
 // So an exchange carries every block, its id and every attribute as its typed attributes hold it,
 // a null apart from an attribute left out, and code and front matter byte for byte, but a
 // paragraph's or a heading's inline content only as its canonical inline projection: what the
-// canonical rendering writes of it (asWritten), which is all ParseExchange reads back. Four
+// canonical rendering writes of it (asWritten), which is all ParseExchange reads back. Five
 // distinctions inside such a block do not survive it: a hard break marked isInline, written as a
 // space; a line feed inside a text node, written as a hard break, or as nothing where only white
-// space follows it in its block; adjacent text runs under the same marks, written as one run; and
-// the anchor and record marks, which the rendering does not write (renderedMarkTypes). A tree
-// holding any of them reads back as its projection, which is then written again to the same bytes.
+// space follows it in its block; a paragraph's final run of hard breaks, written as nothing;
+// adjacent text runs under the same marks, written as one run; and the anchor and record marks,
+// which the rendering does not write (renderedMarkTypes). A tree holding any of them reads back as
+// its projection, which is then written again to the same bytes.
 //
 // Canonical JSON writes object keys in byte order and escapes a string as encoding/json does with
 // HTML escaping off. A reader takes a header only in that spelling, so one exchange has one
