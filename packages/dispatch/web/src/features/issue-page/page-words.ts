@@ -1512,6 +1512,20 @@ export const GLYPH_TOKENS = joinWords("GLYPH_TOKENS", {
   readonly types: Record<NodeType, string>;
 };
 
+/** Neutral outline kinds and life marks added beyond the legacy tree's type vocabulary. */
+export const OUTLINE_GLYPH_NAMES = joinWords("OUTLINE_GLYPH_NAMES", {
+  block: "Text",
+  criterion: "Criterion",
+  lens: "Lens",
+  finding: "Finding",
+  risk: "Risk",
+  constraint: "Constraint",
+  proposed: "Proposed",
+  overtaken: "Overtaken",
+  "only-you": "Only you",
+  gone: "Gone",
+} as const);
+
 /** Every type whose state the page draws, which is every key of `NODE_STATE_WORDS`. */
 const STATE_TYPES = freeze(keysOf(NODE_STATE_WORDS));
 
@@ -1554,7 +1568,7 @@ function glyphNames(): Readonly<Record<string, string>> {
   for (const kind of keysOf(GLYPH_TOKENS.authors)) {
     names[GLYPH_TOKENS.authors[kind]] = `${CONTROL_LABELS.written_by} ${AUTHOR_KIND_WORDS[kind]}`;
   }
-  return names;
+  return { ...names, ...OUTLINE_GLYPH_NAMES };
 }
 
 /**
@@ -1595,6 +1609,7 @@ export const UNASKED_SOURCES: readonly unknown[] = freeze([
   NODE_TYPE_NAMES,
   BLOCK_TYPE_NAMES,
   NODE_STATE_WORDS,
+  OUTLINE_GLYPH_NAMES,
   PRESET_NAMES,
   FILTER_SIGNAL_WORDS,
   CONTENTS_MARK_WORDS,

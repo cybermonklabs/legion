@@ -59,6 +59,12 @@ import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { chipWords, documentWord } from "./node-row-chip";
 import { shortDay } from "./node-time";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
+import {
+  type NeutralKindMark,
+  type NodeMark,
+  type NodeMarkPlace,
+  usesReservedLines,
+} from "./outline/node-marks";
 import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
 import { authorText, freeze, pageChrome } from "./page-structure";
 import {
@@ -1638,4 +1644,145 @@ export function useClamp(
     if (!same && cuttable && element !== null) clampRedrawn(element);
   }, [cuttable, drawnFrom, words]);
   return cuttable ? clamp : undefined;
+}
+
+export interface SharedNodeRowProps {
+  readonly nodeId: string;
+  readonly allocatedFrameWidthPx: number;
+  readonly kind: NeutralKindMark;
+  readonly marks: readonly NodeMark[];
+  readonly words: ReactNode;
+  readonly attribution?: ReactNode;
+  readonly contextLines?: ReactNode;
+  readonly status?: ReactNode;
+  readonly actions?: ReactNode;
+  readonly level?: number;
+  readonly focused?: boolean;
+  readonly tabStop?: boolean;
+  readonly onFocus?: () => void;
+  readonly fold?: {
+    readonly folded: boolean;
+    readonly summary: string;
+    readonly onToggle: () => void;
+  };
+}
+
+/** Marks belong to status, reference chips or parent lines, never the bullet-to-words gap. */
+export function NodeMarks({
+  marks,
+  place,
+}: {
+  readonly marks: readonly NodeMark[];
+  readonly place: NodeMarkPlace;
+}): ReactNode {
+  return marks.map((mark) => (
+    <span
+      className={`inline-flex items-center gap-1 ${mark.className}`}
+      data-node-mark-place={place}
+      key={mark.glyph}
+      {...pageChrome}
+    >
+      <NodeGlyph token={mark.glyph} />
+      {mark.word}
+    </span>
+  ));
+}
+
+/**
+ * The canonical outline's row composition, beside the legacy TreeNode adapter above.
+ * Callers supply complete card/text content, held attribution and focused actions.
+ * The allocated frame selects reserved lines; no viewport query or text clamp participates.
+ * Keep this composition in NodeRow so replacing its foundation changes no view adapter.
+ */
+export function SharedNodeRow({
+  nodeId,
+  allocatedFrameWidthPx,
+  kind,
+  marks,
+  words,
+  attribution,
+  contextLines,
+  status,
+  actions,
+  level = 1,
+  focused = false,
+  tabStop = false,
+  onFocus,
+  fold,
+}: SharedNodeRowProps): ReactNode {
+  const row = useRef<HTMLDivElement | null>(null);
+  const press = useRowOnScreen(row, focused);
+  const reserved = usesReservedLines(allocatedFrameWidthPx);
+  const bullet = <span aria-hidden="true" className={`size-1.5 rounded-full bg-current ${pageMutedText}`} />;
+  return (
+    <div
+      aria-expanded={fold === undefined ? undefined : !fold.folded}
+      aria-level={level}
+      className="relative grid min-w-0 grid-cols-[24px_minmax(0,1fr)_auto] gap-x-2 pb-4 outline-none [overflow-wrap:anywhere]"
+      data-node-id={nodeId}
+      data-node-layout={reserved ? "reserved-lines" : "inline-attribution"}
+      data-node-row=""
+      onFocus={onFocus}
+      onPointerDown={press}
+      ref={row}
+      role="treeitem"
+      style={{ paddingInlineStart: Math.min(Math.max(level - 1, 0), 6) * 28 }}
+      tabIndex={tabStop ? 0 : -1}
+    >
+      {fold === undefined ? (
+        <span className="col-start-1 row-start-1 flex size-6 items-center justify-center" data-node-bullet="">
+          {bullet}
+        </span>
+      ) : (
+        <button
+          aria-expanded={!fold.folded}
+          aria-label={fold.folded ? CONTROL_LABELS.unfold : CONTROL_LABELS.fold}
+          className="col-start-1 row-start-1 flex size-6 items-center justify-center"
+          data-node-bullet=""
+          onClick={fold.onToggle}
+          onMouseDown={(event) => event.preventDefault()}
+          tabIndex={-1}
+          type="button"
+        >
+          {bullet}
+        </button>
+      )}
+      <div
+        className={`col-start-2 row-start-1 min-w-0 ${reserved ? "flex flex-col" : "grid grid-cols-[minmax(0,1fr)_auto] gap-x-3"}`}
+        data-node-content=""
+      >
+        <div className={`min-w-0 ${reserved ? "" : "col-start-1 row-start-1"}`} data-node-words="">
+          {words}
+        </div>
+        <div
+          className={`m-0 flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs leading-4 ${reserved ? "" : "col-start-2 row-start-1 self-start"} ${pageMutedText}`}
+          data-node-attribution=""
+        >
+          <span className={`inline-flex items-center gap-1 ${kind.className}`} data-node-kind="" {...pageChrome}>
+            <NodeGlyph token={kind.glyph} />
+            {kind.word}
+          </span>
+          {attribution}
+        </div>
+        <div
+          className={`min-w-0 text-xs leading-4 ${reserved ? "" : "col-span-2 row-start-2"}`}
+          data-node-context-lines=""
+        >
+          {contextLines}
+          {fold?.folded === true ? <span data-node-count="" {...pageChrome}>{fold.summary}</span> : null}
+        </div>
+        <div
+          className={`flex min-w-0 flex-wrap items-start gap-x-2 text-xs leading-4 ${reserved ? "min-h-10" : "col-span-2 row-start-3"}`}
+          data-node-status=""
+          role="status"
+        >
+          <NodeMarks marks={marks} place="state-line" />
+          {status}
+        </div>
+      </div>
+      <div className="col-start-3 row-start-1 flex flex-wrap items-start gap-2 self-start" data-node-actions="">
+        {actions}
+      </div>
+    </div>
+  );
 }

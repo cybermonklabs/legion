@@ -27,6 +27,12 @@ const SIGNALS: Readonly<Record<Filter, PresetSignal>> = {
   verification: { count: 1 },
 };
 
+const CANONICAL = {
+  source: { counts: { decisions: 0, plan: 0, spec: 2, verification: 1 } },
+  supportedViews: ["spec", "verification", "plan", "decisions"],
+} as const;
+const WITHOUT_PLAN = PRESET_ORDER.filter((preset) => preset !== "plan");
+
 /** The address the row moved to, which a chosen view changes. */
 function Address(): ReactNode {
   return <output aria-label="address">{useLocation().pathname}</output>;
@@ -58,7 +64,7 @@ test("the one control opens on the view that is on by Enter, Space, Down and Up,
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
-      <IssuePresets active="spec" issueKey="CORE-1" signals={SIGNALS} />
+      <IssuePresets {...CANONICAL} active="spec" issueKey="CORE-1" signals={SIGNALS} />
       <button type="button">after the row</button>
       <Address />
     </MemoryRouter>
@@ -127,7 +133,7 @@ test("the one control opens on the view that is on by Enter, Space, Down and Up,
   const restoreConversation = stubViewport(PHONE_WIDTH);
   const conversation = render(
     <MemoryRouter initialEntries={["/issues/CORE-1/collaborators"]}>
-      <IssuePresets active="conversation" issueKey="CORE-1" signals={SIGNALS} />
+      <IssuePresets {...CANONICAL} active="conversation" issueKey="CORE-1" signals={SIGNALS} />
       <Address />
     </MemoryRouter>
   );
@@ -160,7 +166,7 @@ test("a press on a view control leaves the focus where it is, and moves to the v
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1#b-r1"]}>
       <button type="button">a row of the outline</button>
-      <IssuePresets active="conversation" issueKey="CORE-1" signals={SIGNALS} />
+      <IssuePresets {...CANONICAL} active="conversation" issueKey="CORE-1" signals={SIGNALS} />
       <Address />
     </MemoryRouter>
   );
@@ -189,7 +195,7 @@ test("a press on a view control's count leaves the focus where it is, and moves 
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1#b-r1"]}>
       <button type="button">a row of the outline</button>
-      <IssuePresets active="conversation" issueKey="CORE-1" signals={SIGNALS} />
+      <IssuePresets {...CANONICAL} active="conversation" issueKey="CORE-1" signals={SIGNALS} />
       <Address />
     </MemoryRouter>
   );
@@ -219,7 +225,7 @@ test("a press on the one control leaves the focus where it is, then opens its me
   const view = render(
     <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
       <button type="button">a row of the outline</button>
-      <IssuePresets active="spec" issueKey="CORE-1" signals={SIGNALS} />
+      <IssuePresets {...CANONICAL} active="spec" issueKey="CORE-1" signals={SIGNALS} />
     </MemoryRouter>
   );
   try {
@@ -276,7 +282,7 @@ test("below 1280 px, a dialog opened over the menu closes the menu first, and Es
   const view = render(
     <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
       <KeymapProvider>
-        <IssuePresets active="spec" issueKey="CORE-1" signals={SIGNALS} />
+        <IssuePresets {...CANONICAL} active="spec" issueKey="CORE-1" signals={SIGNALS} />
         <DialogOverTheRow />
       </KeymapProvider>
     </MemoryRouter>
@@ -351,7 +357,7 @@ test("below 1280 px, an input method's Escape in a field leaves the menu open, a
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
-      <IssuePresets active="spec" issueKey="CORE-1" signals={SIGNALS} />
+      <IssuePresets {...CANONICAL} active="spec" issueKey="CORE-1" signals={SIGNALS} />
       <textarea aria-label="Issue title" />
     </MemoryRouter>
   );
@@ -403,7 +409,7 @@ test("with no signals the row of six draws every view's control with its name al
     </MemoryRouter>
   );
   try {
-    for (const preset of PRESET_ORDER) {
+    for (const preset of WITHOUT_PLAN) {
       expect(
         screen.getByRole("button", { name: PRESET_NAMES[preset], pressed: preset === "spec" }),
         `${PRESET_NAMES[preset]} drew no control`
@@ -416,7 +422,7 @@ test("with no signals the row of six draws every view's control with its name al
     expect(
       screen.getByRole("toolbar").textContent,
       "a control drew more than its name with no signals"
-    ).toBe(PRESET_ORDER.map((preset) => PRESET_NAMES[preset]).join(""));
+    ).toBe(WITHOUT_PLAN.map((preset) => PRESET_NAMES[preset]).join(""));
     expect(
       missingReferences(view.container),
       "a control points at an element that is not drawn"
@@ -441,7 +447,7 @@ test("with no signals the one control and its menu draw every view named alone, 
   );
   try {
     await user.click(screen.getByRole("button", { name: PRESET_NAMES.spec }));
-    for (const preset of PRESET_ORDER) {
+    for (const preset of WITHOUT_PLAN) {
       expect(
         screen.getByRole("radio", { name: PRESET_NAMES[preset] }),
         `the menu drew no item for ${PRESET_NAMES[preset]}`
@@ -495,7 +501,12 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
     const restoreMatchMedia = stubViewport(width);
     const drawn = (signals?: Readonly<Record<Filter, PresetSignal>>): ReactNode => (
       <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
-        <IssuePresets active="spec" issueKey="CORE-1" signals={signals} />
+        <IssuePresets
+          active="spec"
+          issueKey="CORE-1"
+          signals={signals}
+          source={signals === undefined ? undefined : CANONICAL.source}
+        />
       </MemoryRouter>
     );
     const view = render(drawn());
@@ -509,7 +520,7 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
         named: (preset: Preset) => RegExp | string
       ): (readonly [string, Preset, Element])[] =>
         row
-          ? PRESET_ORDER.map((preset) => {
+          ? WITHOUT_PLAN.map((preset) => {
               const toggle = screen.getByRole("button", {
                 name: named(preset),
                 pressed: preset === "spec",
@@ -522,7 +533,7 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
             })
           : [
               ["the one control", "spec", screen.getByRole("button", { name: named("spec") })],
-              ...PRESET_ORDER.map(
+              ...WITHOUT_PLAN.map(
                 (preset) =>
                   [`the menu's ${PRESET_NAMES[preset]}`, preset, menuChoice(named(preset))] as const
               ),
@@ -582,7 +593,7 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
     const restoreMatchMedia = stubViewport(width);
     const view = render(
       <MemoryRouter initialEntries={[presetPath("CORE-1", "conversation")]}>
-        <IssuePresets active="conversation" issueKey="CORE-1" signals={SIGNALS} />
+        <IssuePresets {...CANONICAL} active="conversation" issueKey="CORE-1" signals={SIGNALS} />
       </MemoryRouter>
     );
     try {
@@ -619,7 +630,7 @@ test("Dashboard is the first control, draws no count, and a press of it while it
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
-      <IssuePresets active="dashboard" issueKey="CORE-1" signals={SIGNALS} />
+      <IssuePresets {...CANONICAL} active="dashboard" issueKey="CORE-1" signals={SIGNALS} />
       <Address />
     </MemoryRouter>
   );
@@ -648,7 +659,7 @@ test("Dashboard is the first control, draws no count, and a press of it while it
   const restorePhone = stubViewport(PHONE_WIDTH);
   const phone = render(
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
-      <IssuePresets active="dashboard" issueKey="CORE-1" signals={SIGNALS} />
+      <IssuePresets {...CANONICAL} active="dashboard" issueKey="CORE-1" signals={SIGNALS} />
       <Address />
     </MemoryRouter>
   );

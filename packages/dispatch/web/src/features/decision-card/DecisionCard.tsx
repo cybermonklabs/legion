@@ -225,6 +225,8 @@ export interface CardHeading {
 export interface DecisionCardProps {
   /** The author setting: on, the card draws the author and the level word the read holds. */
   readonly authorLine: boolean;
+  /** A neutral word and shape from the host's kind vocabulary; other hosts keep their mark. */
+  readonly kindMark?: { readonly word: string; readonly shape: ReactNode };
   /** Change, on a decision that waits for review; none where the caller writes none. */
   readonly change?: CardChangeAct;
   readonly decision: CardDecision;
@@ -339,6 +341,7 @@ export function DecisionCard({
   decision,
   heading,
   issueKey,
+  kindMark,
   keep,
   marks,
   palette = "main",
@@ -401,7 +404,10 @@ export function DecisionCard({
     // The bullet hangs left of the heading, and everything under it stands at the heading's left
     // edge: an 18 px column, its 7 px dot centred on the first line.
     <div className="@container/decision-card flex gap-x-2" data-decision-card="">
-      <KindBullet colour={pageKindBullet.decision} mark="data-decision-bullet" />
+      <KindBullet
+        colour={kindMark === undefined ? pageKindBullet.decision : `bg-current ${pageMutedText}`}
+        mark="data-decision-bullet"
+      />
       <div className="min-w-0 flex-1 space-y-2">
         <div className="flex flex-wrap items-start justify-start gap-x-3">
           <h3
@@ -420,10 +426,14 @@ export function DecisionCard({
             className={`flex min-w-0 max-w-[75%] shrink-0 items-center justify-end gap-x-1.5 text-xs leading-6 whitespace-nowrap @max-[32rem]/decision-card:max-w-full @max-[32rem]/decision-card:basis-full @max-[32rem]/decision-card:flex-wrap @max-[32rem]/decision-card:justify-start ${tones.meta}`}
           >
             <span
-              className={`shrink-0 font-semibold ${pageKindTag.decision}`}
+              className={`shrink-0 font-semibold ${kindMark === undefined ? pageKindTag.decision : `inline-flex items-center gap-1 ${pageMutedText}`}`}
               {...marks?.pageChrome}
             >
-              {decision.kind === "person" ? DECISION_KIND_WORDS.person : DECISION_KIND_WORDS.agent}
+              {kindMark === undefined ? (
+                decision.kind === "person" ? DECISION_KIND_WORDS.person : DECISION_KIND_WORDS.agent
+              ) : (
+                <>{kindMark.shape}{kindMark.word}</>
+              )}
             </span>
             {author === undefined ? null : (
               <>
