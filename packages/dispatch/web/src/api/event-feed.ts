@@ -15,6 +15,7 @@ import { liveSocketFor } from "./live-socket";
 import { inboxQuery } from "./queries";
 import { hearLiveEvent } from "./query-client";
 import { type RefreshTarget, refreshQueries, trackQueryFetches } from "./query-refresh";
+import { BATCH_WINDOW_MS } from "./timing";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 const inboxQueryKey = inboxQuery().queryKey;
@@ -64,11 +65,6 @@ export function prependEventToLog(queryClient: QueryClient, event: DispatchEvent
     };
   });
 }
-
-// Leading window for a burst: a cold-start replay or a flurry of events on one issue is handed to
-// the refresh scheduler (`api/query-refresh.ts`) as one batch, 100ms after the first event of the
-// burst - later events join the pending batch but do not extend the window.
-export const BATCH_WINDOW_MS = 100;
 
 // Only an incomplete replay refreshes the whole cache, including backlink reads but not GitHub's
 // own answers (`query-refresh.ts`). Repeated gaps share one leading/trailing throttle so a rolling

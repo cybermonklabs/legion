@@ -6,7 +6,7 @@ import { createElement, type ReactNode } from "react";
 import { useEventFeed } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
 import { whoAmIQuery } from "../api/queries";
-import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS } from "../api/timing";
 import type { DispatchEvent } from "../api/types";
 import { tick } from "./fake-clock";
 import { type FakeLiveSocket, installFakeLiveSockets } from "./live-socket-harness";

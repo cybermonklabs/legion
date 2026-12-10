@@ -85,9 +85,11 @@
 
 import type { EventType, LiveView } from "@legion/contracts";
 
-import { BATCH_WINDOW_MS } from "../../web/src/api/event-feed";
-import { LIVE_SOCKET_SILENT_MS } from "../../web/src/api/live-socket";
-import { MIN_REFETCH_INTERVAL_MS } from "../../web/src/api/query-refresh";
+import {
+  BATCH_WINDOW_MS,
+  LIVE_SOCKET_SILENT_MS,
+  MIN_REFETCH_INTERVAL_MS,
+} from "../../web/src/api/timing";
 import { isLiveSocketUrl } from "../live-socket-watch";
 import { isTabWorkPage, type TabWorkPage } from "./pages";
 import { plainObject, type RequestKind, readKey, requestKind } from "./reads";

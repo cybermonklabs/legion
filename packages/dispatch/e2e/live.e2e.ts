@@ -2,7 +2,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/timing";
 import {
   createAsk,
   createIssue,

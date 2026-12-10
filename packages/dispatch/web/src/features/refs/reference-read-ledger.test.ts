@@ -14,7 +14,8 @@ import { appQueryClient } from "../../__tests__/app-query-client";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import { refreshQueries } from "../../api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS } from "../../api/timing";
 import type {
   ArtifactText,
   AskRead,

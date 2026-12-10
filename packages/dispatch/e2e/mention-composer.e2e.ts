@@ -1,5 +1,5 @@
 /** @stack real delivery through the fake Envoy and the listener's own refusals */
-import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/timing";
 
 import {
   type FakeSession,

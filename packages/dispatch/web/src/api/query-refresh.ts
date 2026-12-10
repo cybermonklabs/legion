@@ -8,6 +8,7 @@ import {
 
 import { ApiError } from "./client";
 import { heldAfterSearchTimeout } from "./query-client";
+import { MIN_REFETCH_INTERVAL_MS } from "./timing";
 
 /** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
  *  by events. */
@@ -57,9 +58,6 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  * first page can read it. The live-owned queries
  * (`meta.live`, `api/live-socket.ts`) are never touched: their subscription keeps them current.
  */
-
-/** The shortest gap between the starts of two fetches of one query that this scheduler starts. */
-export const MIN_REFETCH_INTERVAL_MS = 1_000;
 
 /**
  * Which queries a refresh reaches: every query `queryKey` matches (by prefix unless `exact`), and,

@@ -30,6 +30,7 @@ import { ApiError } from "./client";
 import { requireBuildReload } from "./event-compatibility";
 import { askSignInAgain } from "./query-client";
 import { reachable, unreachable } from "./reachability";
+import { LIVE_SOCKET_SILENT_MS } from "./timing";
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
@@ -43,11 +44,6 @@ import type {
   LiveServerFrame,
   LiveSubscribe,
 } from "./types";
-
-/** A socket that has carried no frame for this long, three of the server's 15 s heartbeats
- *  (`StreamHeartbeat`), is replaced. Any frame counts, `heartbeat` included: a browser never shows
- *  the page the socket's own pings. */
-export const LIVE_SOCKET_SILENT_MS = 45_000;
 
 /** Reconnecting this long reads as stuck: the page says live updates are not reaching it. */
 export const LIVE_SOCKET_STUCK_MS = 120_000;

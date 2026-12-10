@@ -1,5 +1,5 @@
 /** @stack real the backlink index the server rebuilds after each write */
-import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/timing";
 
 import {
   createAsk,

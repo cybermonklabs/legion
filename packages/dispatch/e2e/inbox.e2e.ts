@@ -1,7 +1,7 @@
 /** @stack real writes a reply and re-reads the thread; live event feed; lands in the document's
  *  live room */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/timing";
 import { agentRow, setInterests, setLiveSessions } from "./agents";
 import {
   createArtifactAsk,
@@ -1081,7 +1081,7 @@ test.describe("credential record path", () => {
 // that one is gone, from the credential list's own poll (`CREDENTIAL_POLL_INTERVAL_MS`,
 // `features/credentials/pending.ts`).
 // `page.clock` fast-forwards past that interval without disturbing the event feed: its socket is
-// replaced only after 45 s with no frame (`LIVE_SOCKET_SILENT_MS`, `api/live-socket.ts`), well
+// replaced only after 45 s with no frame (`LIVE_SOCKET_SILENT_MS`, `api/timing.ts`), well
 // past the 15.5 s advanced here, so the feed never has a gap and the poll is the only thing that
 // could have surfaced the change. This repeats the test above's setup rather than sharing a
 // helper: this file's own convention is self-contained tests, and the two prove different
@@ -1720,7 +1720,7 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
       session
     );
     // ... and the pre-event body lands before the 100 ms flush. This hold is shorter than the
-    // batch window (`BATCH_WINDOW_MS` in `web/src/api/event-feed.ts`) by design and has no client-visible
+    // batch window (`BATCH_WINDOW_MS` in `web/src/api/timing.ts`) by design and has no client-visible
     // signal to wait on: a failure here means the window slipped, not that the marker regressed.
     await page.waitForTimeout(30);
     releaseSecond.resolve();

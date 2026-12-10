@@ -55,8 +55,7 @@
  */
 
 import { setTimeout as delay } from "node:timers/promises";
-import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
-import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { BATCH_WINDOW_MS, MIN_REFETCH_INTERVAL_MS } from "../web/src/api/timing";
 import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
 import {
   answerAsk,

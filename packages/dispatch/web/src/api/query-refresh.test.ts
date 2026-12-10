@@ -10,12 +10,8 @@ import {
 import { ApiError } from "./client";
 import { GITHUB } from "./queries";
 import { replaceQueryData } from "./query-client";
-import {
-  MIN_REFETCH_INTERVAL_MS,
-  ownQuery,
-  refreshQueries,
-  trackQueryFetches,
-} from "./query-refresh";
+import { ownQuery, refreshQueries, trackQueryFetches } from "./query-refresh";
+import { MIN_REFETCH_INTERVAL_MS } from "./timing";
 
 // The scheduler runs on the clock: every test drives fake timers, and each answer from the server
 // is a timer too, so a fetch takes exactly as long as the test says.

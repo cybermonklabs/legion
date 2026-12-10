@@ -1,6 +1,6 @@
 /** @stack real asserts the fake Envoy's state across resets; status writes re-read; writes
  *  persisted and re-read */
-import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/timing";
 import { getUnsubscribeCalls, setInterests, setLiveSessions } from "./agents";
 import {
   createAsk,

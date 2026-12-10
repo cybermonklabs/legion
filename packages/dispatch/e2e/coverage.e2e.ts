@@ -176,7 +176,7 @@ test("the Spec tab draws each requirement's words once, each block with its own 
 // SLOW(>=2s): one sign-in, three documents seeded, one load of the Spec tab, then a second version
 // of the Verification document written under that open page and its mark watched going there. The
 // live refresh of the coverage read is held to the start of its first fetch plus a second
-// (MIN_REFETCH_INTERVAL_MS, web/src/api/query-refresh.ts).
+// (MIN_REFETCH_INTERVAL_MS, web/src/api/timing.ts).
 test("a check written under the open page takes the gap it fills off its requirement's block, and leaves every other mark", async ({
   browser,
 }) => {

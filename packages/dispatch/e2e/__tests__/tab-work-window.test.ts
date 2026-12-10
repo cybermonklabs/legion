@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { DISPATCH_EVENT_TYPES } from "@legion/contracts";
 
-import { LIVE_SOCKET_SILENT_MS } from "../../web/src/api/live-socket";
+import { LIVE_SOCKET_SILENT_MS } from "../../web/src/api/timing";
 import { CREDENTIAL_POLL_INTERVAL_MS } from "../../web/src/features/credentials/pending";
 import { AGENT_REGISTRY_POLL_MS } from "../../web/src/features/refs/agent-registry";
 import { SILENCE_WAITS } from "../tab-work/bounds";
