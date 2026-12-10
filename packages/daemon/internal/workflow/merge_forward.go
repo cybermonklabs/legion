@@ -887,9 +887,40 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.
 	if err := e.tellRole(ctx, tx, issue, pr, worker, record.MergeForwardHold, workers); err != nil {
 		return err
 	}
+	if err := e.recordHoldTold(ctx, tx, issue, pr, worker); err != nil {
+		return err
+	}
 	e.logOnCommit(ctx, "workflow: a worker waits for a merge forward another role was asked", "issue", issue.Key, "tree", issue.Tree,
 		"role", worker, "phase", record.StandsAt(issue), "pullRequest", pr.Number, "head", asked.Head, "asked", asked.Asked(), "askedIn", asked.Phase)
 	return nil
+}
+
+// recordHoldTold records on pr's ask that its hold reached worker (record.MergeForward.HoldTold),
+// where the ask was never sent (record.MergeForward.Unsent) and worker pushes: the one case the
+// landing reads it in (mergeForwardLanded), which tells the landed message to the worker the hold
+// told to wait for it and to no other pushing worker the ask never reached. The wait's end can hold
+// a worker while the ask itself reaches no launch (askAtWaitEnd), and a hold of a later start can
+// reach a worker of a later phase. The callers' pull request can be a row read alone, which no
+// write may keep, so the mark is written on the pull request of the same repository and number
+// read whole (record.Store.PullRequestByNumber), with the store's own write, as queueAsk clears
+// Unsent: it changes the merge forward alone. pr's copy takes the mark too.
+func (e *Engine) recordHoldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, worker claim.Role) error {
+	asked := pr.MergeForward
+	if asked == nil || !asked.Unsent || !pushesTo(worker) || asked.HoldTold == worker {
+		return nil
+	}
+	told := *asked
+	told.HoldTold = worker
+	pr.MergeForward = &told
+	whole, err := e.store.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
+	if err != nil || whole == nil || whole.Issue != issue.Key || whole.MergeForward == nil || !whole.MergeForward.Unsent ||
+		whole.MergeForward.Head != asked.Head {
+		return err
+	}
+	written := *whole.MergeForward
+	written.HoldTold = worker
+	whole.MergeForward = &written
+	return e.store.PutPullRequest(ctx, tx, *whole)
 }
 
 // oneAgent says whether one agent works the steps of the roles a and b of an issue now: the claim
@@ -965,13 +996,16 @@ func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // (record.TreeLingers, where every role is suspended) records and tells nothing.
 //
 // A worker that pushes is told no landing of an ask the record marks never sent
-// (record.MergeForward.Unsent): the tree waited on a person when the ask was made, so neither the
-// ask nor the hold reached it (mergeForward), and a landing at a head someone else pushed would ask
-// it to go on at, or in merging to merge or enqueue, a head it never heard of while the wait holds
-// its CI news. The record keeps the landed head all the same, and the daemon logs the landed
-// message it dropped. The worker learns the new head from its settlement, which the wait holds
-// until its end (tellHeldChecks). A worker told the hold before the wait (Unsent false) still gets
-// the landed message the hold has it wait for, and so does the reviewer, which pushes nothing.
+// (record.MergeForward.Unsent) unless the hold of that ask reached it (record.MergeForward.HoldTold):
+// the tree waited on a person when the ask was made, so neither the ask nor the hold reached it
+// (mergeForward), and a landing at a head someone else pushed would ask it to go on at, or in
+// merging to merge or enqueue, a head it never heard of while the wait holds its CI news. The
+// record keeps the landed head all the same, and the daemon logs the landed message it dropped.
+// The worker learns the new head from its settlement, which the wait holds until its end
+// (tellHeldChecks). A worker told the hold before the wait (Unsent false), and one the wait's end
+// held while the ask itself reached no launch (HoldTold, askAtWaitEnd), still gets the landed
+// message the hold has it wait for, and so does the reviewer, which pushes nothing. A hold that
+// reached another pushing worker, of an earlier phase, unlocks nothing for this one.
 func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	asked := pr.MergeForward
@@ -985,7 +1019,7 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 	var recipients []roleRecipient
 	worker, told := e.mergeForwardWorker(issue, at, record.MergeForwardLanded)
 	if told && record.MergeForwardOwedAt(*asked, at) {
-		if asked.Unsent && pushesTo(worker) {
+		if asked.Unsent && pushesTo(worker) && asked.HoldTold != worker {
 			e.logOnCommit(ctx, "workflow: a landed merge forward is told to no worker its ask never reached", "issue", issue.Key,
 				"tree", issue.Tree, "role", worker, "phase", at, "pullRequest", pr.Number, "head", asked.Head, "landed", pr.HeadSHA)
 		} else {

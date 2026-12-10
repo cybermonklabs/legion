@@ -66,12 +66,13 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 				return intake.Result{}, err
 			}
 		}
-		// The write above is one of the four pull-request writes of this package that mark no
+		// The write above is one of the five pull-request writes of this package that mark no
 		// movement of the issue (record.Issue.MovedAt, the rule in engine.go's dispatchIssue),
 		// the others being a push onto the base branch, which is no news of the pull request
-		// either (base_push.go's basePush, record.Store.SetPullRequestBaseMoved), and the launch
-		// a merge forward's ask was last told and the first row of an ask queued
-		// (merge_forward.go's recordAskEnd and queueAsk), which change the merge forward alone.
+		// either (base_push.go's basePush, record.Store.SetPullRequestBaseMoved), the launch
+		// a merge forward's ask was last told, the first row of an ask queued and the hold of an
+		// ask never sent (merge_forward.go's recordAskEnd, queueAsk and recordHoldTold), which
+		// change the merge forward alone.
 		// It records the fence the daemon read and decides nothing — no
 		// run and no outcome changed — so it is the daemon learning what it already knew, which
 		// is never a movement. Marking it would refresh a stopped tree's quiet time at every

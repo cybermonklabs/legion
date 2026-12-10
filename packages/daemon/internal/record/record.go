@@ -2471,12 +2471,17 @@ type ConflictRead struct {
 // never sent is withdrawn on the record alone, with no withdrawal sent (workflow's withdrawUnowed
 // and mergeForward's replacement of the implementer's ask by the merger's): its role was never
 // told to merge. Unsent changes nothing of who the ask holds (MergeForwardHolds). A record with no
-// mark reads as sent, as every ask of a release before it was. It is stored as the jsonb of
-// pull_requests.merge_forward (migration 20261119003157), null for nil;
-// the jsonb takes Earlier, Role, Withdrawn, SentLaunch, Checks and Unsent with no migration of
-// their own, and leaves each out while it is empty. scanPullRequest reads the jsonb with
-// json.Unmarshal, which refuses no key it does not know, so a release before them reads the jsonb
-// without them.
+// mark reads as sent, as every ask of a release before it was. HoldTold is the role that pushes
+// whose hold of an ask never sent reached it (workflow's holdStartedWorker, recordHoldTold): the
+// wait's end can hold a worker while the ask reaches no launch, and the landing of the merge is
+// told to that worker, which the hold told to wait for it, and to no other worker that pushes and
+// that no message of the ask reached (workflow's mergeForwardLanded). "" is no such worker, as a
+// record without the key reads. It is stored as the jsonb of pull_requests.merge_forward
+// (migration 20261119003157), null for nil;
+// the jsonb takes Earlier, Role, Withdrawn, SentLaunch, Checks, Unsent and HoldTold with no
+// migration of their own, and leaves each out while it is empty. scanPullRequest reads the jsonb
+// with json.Unmarshal, which refuses no key it does not know, so a release before them reads the
+// jsonb without them.
 type MergeForward struct {
 	Head       string               `json:"head"`
 	Base       string               `json:"base"`
@@ -2490,6 +2495,7 @@ type MergeForward struct {
 	Withdrawn  bool                 `json:"withdrawn,omitempty"`
 	SentLaunch uint64               `json:"sentLaunch,omitempty"`
 	Unsent     bool                 `json:"unsent,omitempty"`
+	HoldTold   claim.Role           `json:"holdTold,omitempty"`
 }
 
 // Asked is the role the ask names: Role, or the implementer for an ask that names none, which a

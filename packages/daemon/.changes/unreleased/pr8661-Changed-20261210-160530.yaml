@@ -13,7 +13,8 @@ body: |-
     and sent to no one. A CI settlement held from a role is marked on the pull request by its head
     (`pull_requests.held_checks`), so a restart keeps it, and a new generation of the issue clears
     it with the rest of the old run. A merge forward that lands during the wait is told to no worker
-    that pushes and that its ask never reached. The architect and the reviewer, which push nothing,
+    that pushes and that neither its ask nor its hold reached; a worker the wait's end held while
+    the ask reached no launch still gets it. The architect and the reviewer, which push nothing,
     are told and woken as before. When the wait ends, by the person's answer or the approval, the
     daemon brings each open pull request of the tree current once, each task's and each linked one
     in any repository: it sends a merge-forward ask still owed to the asked role's current launch,
