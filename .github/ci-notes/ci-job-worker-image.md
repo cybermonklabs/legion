@@ -155,9 +155,12 @@ That is the merge group's commit for `ci.yaml`'s call and the triggering commit 
 The build job's `concurrency` is `group: worker-image-${{ github.sha }}` with
 `cancel-in-progress: false`: one group per built commit. A run of one commit shares no group with
 another commit's, so a pending run of one commit never drops another's, and no run cancels a build
-that has started. While each pull request called the file, its builds shared one group per pull
-request number, with cancel-in-progress on pull_request, so a newer head's build cancelled an
-older head's; no pull request calls the file now.
+that has started. A build of the same commit that is still pending is cancelled, though, when the
+next one is queued, and `.github/scripts/dispatch-worker-image.sh` then waits instead on a
+dispatched run of the commit that is queued, in progress or a success, such as the one that took
+its place. While each pull request called the file, its builds shared one group per pull request
+number, with cancel-in-progress on pull_request, so a newer head's build cancelled an older
+head's; no pull request calls the file now.
 
 Two runs of one commit do share a group. A merge group's commit is the one main gets when the
 group merges, so its build and the build of release.yaml's run on that push to main share one, and

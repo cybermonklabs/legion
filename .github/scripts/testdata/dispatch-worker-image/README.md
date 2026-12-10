@@ -77,12 +77,14 @@ runs-list-success.json is the list of a0cbcf0fde5ac203a00f6d768b640f6591987774, 
 gh api --paginate 'repos/cybermonklabs/legion/actions/workflows/worker-image.yaml/runs?event=workflow_dispatch&head_sha=a0cbcf0fde5ac203a00f6d768b640f6591987774&per_page=100'
 ```
 
-The other two lists are runs-list-success.json with its run's `status` and `conclusion` taken from a read of a run above, so that the stand-in lists the run in that state; every other field is the captured list's:
+The other lists are runs-list-success.json with its run's `status` and `conclusion` taken from a read of a run above, so that the stand-in lists the run in that state, and a hand-made one also lists before that run, in the same state, the runs its row names (dispatched runs of worker-image.yaml at another commit, of which it keeps the `id` and `html_url` and takes every other field from that run), with a `total_count` that counts them too; every other field is the captured list's:
 
 | File | Its run's status and conclusion from |
 | --- | --- |
 | runs-list-in-progress.json | run-in-progress.json, in_progress and null |
 | runs-list-failure.json | run-failure.json, completed and failure |
+| runs-list-newer-in-progress.hand-made.json | run-in-progress.json, in_progress and null; before it, run 48520315144 |
+| runs-list-three-newer-in-progress.hand-made.json | run-in-progress.json, in_progress and null; before it, runs 48520315144, 48520251307 and 48520149222 |
 
 ## The jobs of a run
 
@@ -111,4 +113,5 @@ jobs-none.hand-made.json mirrors no read: it is the capture with every job taken
 | jobs-build-queued.hand-made.json | the read at 00:54:42Z | `build` queued, null; no `attest` listed | the `build` job of jobs-47589722506.json |
 | jobs-build-in-progress.hand-made.json | none: the `build` job from 01:03:29Z to 01:11:39Z | `build` in_progress, null; no `attest` listed | the `build` job of jobs-47589722506.json |
 | jobs-build-success-attest-queued.hand-made.json | the read at 01:21:35Z | `build` completed, success; `attest` queued, null | the `build` and `attest` jobs of jobs-47589722506.json |
+| jobs-build-cancelled.hand-made.json | none: the `build` job as GitHub ends one it cancelled while pending, when a newer run of its commit queued its own | `build` completed, cancelled; no `attest` listed | the `build` job of jobs-47589722506.json |
 | jobs-none.hand-made.json | none | no job | jobs-47589722506.json's keys, with no job in its list |
