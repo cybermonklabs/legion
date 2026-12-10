@@ -19,10 +19,10 @@ over the rest, and the first one under which the file compiles is added as a set
 file compiles is never decided here: `go list -find`, run with the module's own toolchain for
 the target platform and the set, says so, so Go's own constraint grammar, file-name suffixes
 and toolchain names decide every answer. This script only reads which names a constraint uses
-(constraint_names) and which of those are tags (is_tag). The vets of bazel/go/defs.bzl (the
-go_vet_darwin targets of packages/daemon, packages/envoy and packages/envoy/infra) and the linux
-vet that .github/workflows/ci-caches.yaml's envoy-linux-vet fill runs loop over the sets it
-prints, so a tag a file is built under is a set they vet.
+(constraint_names) and which of those are tags (is_tag). The vets that loop over the sets it
+prints, so that a tag a file is built under is a set they vet, are the go_vet_darwin targets of
+bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra) and the
+envoy-darwin-vet, envoy-infra and envoy-linux-vet fills of .github/workflows/ci-caches.yaml.
 
 With --race first, it prints instead the -race vets the module needs beside those of the sets:
 race is the toolchain's to set (NOT_TAGS), so no set compiles a file only a -race build compiles,
@@ -188,7 +188,7 @@ def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, *, ra
     environment, as CGO_ENABLED=1 does for a listing of a native runner's build from a machine of
     another GOARCH, where go would otherwise turn cgo off."""
     base = module.resolve()
-    patterns = ["." if d.resolve() == base else f"./{d.resolve().relative_to(base).as_posix()}" for d in dirs]
+    patterns = [_pattern(base, d) for d in dirs]
     out = go(module, ["list", "-e", "-find", *(["-race"] if race else []), f"-json=Dir,{','.join(LISTED)}",
                       "-tags", ",".join(tags), *patterns],
              GOOS=goos, GOARCH=goarch, GOPROXY="off", **env)
@@ -196,19 +196,34 @@ def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, *, ra
             for package in decode_stream(out) for field in LISTED for name in package.get(field) or []}
 
 
-def _choices(path: Path, tags: list, every: list):
-    """The sets a search for one that compiles `path` tries, in order: each choice of the file's
-    own `tags`, over the rest of `every`. A file that names more than MAX_FILE_TAGS tags is refused
-    rather than searched."""
+def _pattern(base: Path, directory: Path) -> str:
+    """The go list pattern of `directory`, a directory of the module whose resolved root is
+    `base`: `.` for the root, else `./<dir>`."""
+    resolved = directory.resolve()
+    return "." if resolved == base else f"./{resolved.relative_to(base).as_posix()}"
+
+
+def _first_set(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, *, race: bool = False,
+               **env):
+    """The first choice of `path`'s own `tags`, each over the rest of `sets[0]` (every tag the
+    files name), that is no set of `sets` yet and under which go list of the file's directory
+    alone, as a -race build where race is set, lists the file; None when no choice does. A file
+    that names more than MAX_FILE_TAGS tags is refused rather than searched."""
     if len(tags) > MAX_FILE_TAGS:
         raise SystemExit(f"go_build_tags.py: {path} names {len(tags)} tags, more than the "
                          f"{MAX_FILE_TAGS} this script tries to find a set that builds it")
+    resolved = str(path.resolve())
     for bits in itertools.product((True, False), repeat=len(tags)):
-        yield sorted((set(every) - set(tags)) | {tag for tag, on in zip(tags, bits) if on})
+        chosen = sorted((set(sets[0]) - set(tags)) | {tag for tag, on in zip(tags, bits) if on})
+        if chosen not in sets and resolved in compiled(module, goos, goarch, chosen, [path.parent], race=race,
+                                                       **env):
+            return chosen
+    return None
 
 
 def _cover(module: Path, goos: str, goarch: str, files: list, **env) -> tuple:
-    """(tag sets that cover `files`, the resolved paths compiled under them) for goos/goarch."""
+    """(tag sets that cover `files`, the resolved paths compiled under them, each file's own tags,
+    the files' directories) for goos/goarch."""
     known = platforms(module)
     own = {path: sorted(n for n in constraint_names(path) if is_tag(n, known)) for path in files}
     every = sorted(set().union(*own.values()))
@@ -218,14 +233,11 @@ def _cover(module: Path, goos: str, goarch: str, files: list, **env) -> tuple:
     for path, tags in own.items():
         if not tags or str(path.resolve()) in covered:
             continue
-        for chosen in _choices(path, tags, every):
-            if chosen in sets:
-                continue
-            if str(path.resolve()) in compiled(module, goos, goarch, chosen, [path.parent], **env):
-                sets.append(chosen)
-                covered |= compiled(module, goos, goarch, chosen, dirs, **env)
-                break
-    return sets, covered
+        chosen = _first_set(module, goos, goarch, path, tags, sets, **env)
+        if chosen is not None:
+            sets.append(chosen)
+            covered |= compiled(module, goos, goarch, chosen, dirs, **env)
+    return sets, covered, own, dirs
 
 
 def _module_files(module: Path) -> list:
@@ -240,7 +252,7 @@ def _module_files(module: Path) -> list:
 
 
 def tag_sets(module: Path, goos: str, goarch: str) -> list:
-    sets, _ = _cover(module, goos, goarch, _module_files(module))
+    sets, _, _, _ = _cover(module, goos, goarch, _module_files(module))
     return sets
 
 
@@ -249,17 +261,10 @@ def tags_flag(tags: list) -> str:
 
 
 def race_vets(module: Path, goos: str, goarch: str) -> list:
-    """(flag, packages) for each -race vet the module needs (the header's --race): for each tag
-    set in order, then for each set the search below adds, the files compiled with -race and not
-    without that no earlier vet took, and the packages that hold them, as `./<dir>` patterns (`.`
-    for the module's root). The search is _cover's under -race: for each file whose constraint
-    names race, which no set compiles and no vet took, the first of its choices (_choices) that is
-    no set yet and under which a -race build compiles it. Only a module that holds such a file
-    reads its platforms again."""
-    files = _module_files(module)
-    sets, covered = _cover(module, goos, goarch, files)
+    """(flag, packages) for each -race vet the module needs, as the header's --race paragraph
+    says: the flag as tags_flag writes it, the packages as go list patterns (_pattern)."""
+    sets, covered, own, dirs = _cover(module, goos, goarch, _module_files(module))
     base = module.resolve()
-    dirs = sorted({path.parent for path in files})
     vets, taken = [], set()
 
     def vet(tags: list) -> None:
@@ -267,23 +272,19 @@ def race_vets(module: Path, goos: str, goarch: str) -> list:
                 - compiled(module, goos, goarch, tags, dirs, CGO_ENABLED="1") - taken)
         if only:
             taken.update(only)
-            packages = sorted({Path(path).parent.relative_to(base).as_posix() for path in only})
-            vets.append((tags_flag(tags), ["." if package == "." else f"./{package}" for package in packages]))
+            packages = sorted({Path(path).parent for path in only}, key=lambda d: d.relative_to(base).as_posix())
+            vets.append((tags_flag(tags), [_pattern(base, package) for package in packages]))
 
     for tags in sets:
         vet(tags)
-    known = None
-    for path in files:
-        resolved, names = str(path.resolve()), constraint_names(path)
-        if "race" not in names or resolved in covered or resolved in taken:
+    for path, tags in own.items():
+        resolved = str(path.resolve())
+        if "race" not in constraint_names(path) or resolved in covered or resolved in taken:
             continue
-        known = known or platforms(module)
-        for chosen in _choices(path, sorted(n for n in names if is_tag(n, known)), sets[0]):
-            if chosen not in sets and resolved in compiled(module, goos, goarch, chosen, [path.parent],
-                                                           race=True, CGO_ENABLED="1"):
-                sets.append(chosen)
-                vet(chosen)
-                break
+        chosen = _first_set(module, goos, goarch, path, tags, sets, race=True, CGO_ENABLED="1")
+        if chosen is not None:
+            sets.append(chosen)
+            vet(chosen)
     return vets
 
 
@@ -297,7 +298,7 @@ def compiled_files(module: Path, goos: str, goarch: str, dirs: list, **env) -> s
              if not path.name.startswith(("_", "."))]
     if not files:
         return set()
-    _, covered = _cover(module, goos, goarch, files, **env)
+    _, covered, _, _ = _cover(module, goos, goarch, files, **env)
     return covered
 
 

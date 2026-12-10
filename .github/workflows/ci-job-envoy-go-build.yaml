@@ -197,10 +197,8 @@ jobs:
           path: ${{ runner.temp }}/go-build-darwin
           key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-darwin-vet-{0}-{1}-', runner.os, runner.arch) }}
-      # Restore the linux vet build cache, which ci-caches.yaml's envoy-linux-vet fills, before any
-      # Bazel step runs. No step of this job reads it: the linux vet step that sets it as its
-      # GOCACHE comes with that vet's Bazel unit, in a change of its own.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # No step of this job reads the linux vet build cache yet.
+      # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-linux-vet-fill-builds
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/go-build-linux-vet

@@ -584,11 +584,11 @@ jobs:
   envoy-linux-vet:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04
-    # From nothing its vet took 1,467 s in a 4-CPU build Job; a fill past its limit saves
-    # nothing, so every later fill would start from nothing too.
+    # In builds Job fill-proof-843acbaa181a-20261210-005156-7c7710 a cold vet took 1,467 s, and
+    # the checkout, Go setup and two restores also count against the limit. A first fill past it
+    # saves nothing, and each later fill would start cold again.
     timeout-minutes: 45
     outputs:
-      # Named as the other fills' are.
       go-envoy-linux-vet-x64: ${{ steps.saved.outputs.go-envoy-linux-vet-x64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -627,8 +627,6 @@ jobs:
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-linux-vet-working-set"
 
       # The step sets GOCACHE alone: Go reuses an entry only where an action's inputs are the same.
-      # The vet computes analyzer facts for the whole dependency graph under each tag set and under
-      # -race, and go-envoy's fill holds none.
       - name: Vet the envoy module for linux, its tagged and race files included
         env:
           GOCACHE: ${{ runner.temp }}/go-build-linux-vet
