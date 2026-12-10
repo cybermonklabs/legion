@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/censusstate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -60,7 +61,8 @@ var censusSubjects = []string{
 // writes nothing.
 var measureCensusReads = []string{"$JS.API.STREAM.INFO.KV_envoy_census"}
 
-// Census is what Listener lists after the task bucket's reads, and nothing else lists it: no other
+// Census is what Listener lists after the task bucket's reads, followed only by the selection
+// bucket's calls (KVRecordStore of consumernames.SessionBucket), and nothing else lists it: no other
 // set's publish list collides, by nats-server's own rule for two subjects one literal subject could
 // match (SubjectsCollide), with a call on the bucket, but Measure's account-wide stream info
 // (measureCensusReads), which reads no record and writes nothing.
@@ -68,7 +70,9 @@ func TestOnlyTheListenersSetsHoldTheCensusBucket(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, listenerCensusCalls, natsgrant.Census())
 	listener := natsgrant.Listener("example-host-a").Publish
-	require.Equal(t, listenerCensusCalls, listener[len(listener)-len(listenerCensusCalls):], "Listener's publish list ends with the census bucket's calls")
+	selection := natsgrant.KVRecordStore(consumernames.SessionBucket)
+	require.Equal(t, selection, listener[len(listener)-len(selection):], "Listener's publish list ends with the selection bucket's calls")
+	require.Equal(t, listenerCensusCalls, listener[len(listener)-len(selection)-len(listenerCensusCalls):len(listener)-len(selection)], "Listener's publish list holds the census bucket's calls just before the selection bucket's")
 	session, err := natsgrant.Session("ses_census")
 	require.NoError(t, err)
 	for name, grant := range map[string]natsgrant.Permissions{

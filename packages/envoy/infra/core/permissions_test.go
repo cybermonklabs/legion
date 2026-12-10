@@ -169,10 +169,19 @@ var censusPublish = []string{
 	"$JS.API.STREAM.PURGE.KV_envoy_census",
 }
 
+// selectionBucketPublish are the session consumers' selection bucket's calls, which the fresh
+// consumer naming mode keeps and the operator alone creates: the record store's leader read and
+// key writes (natsgrant.KVRecordStore), which ListenerPermissions adds after the census bucket's
+// calls.
+var selectionBucketPublish = []string{
+	"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
+	"$KV.envoy_session_consumers.>",
+}
+
 // listenerPublish is the listener's own publish grant: the base grant, then the session consumers'
 // calls, then the read of the stream's consumer names, then the task bucket's reads, then the
-// census bucket's calls.
-var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish, []string{namesRead}, taskBucketReadPublish, censusPublish)
+// census bucket's calls, then the selection bucket's.
+var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish, []string{namesRead}, taskBucketReadPublish, censusPublish, selectionBucketPublish)
 
 // listenerSubscribe is the listener's subscribe grant for example-host-a: reply inboxes, then the
 // role lanes in the machine's queue group and in the one every listener shares.

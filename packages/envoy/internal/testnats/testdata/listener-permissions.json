@@ -112,7 +112,9 @@
       "$JS.API.CONSUMER.CREATE.KV_envoy_census.>",
       "$JS.API.CONSUMER.DELETE.KV_envoy_census.>",
       "$JS.FC.KV_envoy_census.>",
-      "$JS.API.STREAM.PURGE.KV_envoy_census"
+      "$JS.API.STREAM.PURGE.KV_envoy_census",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
+      "$KV.envoy_session_consumers.>"
     ],
     "deny": [
       "notifications.dispatch.>",

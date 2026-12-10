@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/jsapitap"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -477,6 +478,47 @@ func TestEveryLibraryMethodThatSendsAnAPIRequestIsCounted(t *testing.T) {
 			t.Fatalf("read a session's consumer the stream does not hold: %v, want %v", err, ErrSessionConsumerNotFound)
 		}
 	})
+	rig.row(t, "ConsumerAdoptable reads the candidate raw", countsOf(rawAnswered("CONSUMER.INFO", "durable", "10014", 1), operation("durable", "api", "coded_error", "10014", 1)), func(t *testing.T) {
+		if err := rig.client.ConsumerAdoptable(ctx, "jsapi-candidate", jetstream.ConsumerConfig{Durable: "jsapi-candidate"}); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+			t.Fatalf("judge a candidate the stream does not hold: %v, want %v", err, jetstream.ErrConsumerNotFound)
+		}
+	})
+	var adopted *jetstream.ConsumerInfo
+	rig.row(t, "Client.ConsumerInfo reads an adopted durable raw", countsOf(rawAnswered("CONSUMER.INFO", "durable", "none", 1), operation("durable", "api", "success", "none", 1)), func(t *testing.T) {
+		var err error
+		if adopted, err = rig.client.ConsumerInfo(ctx, keptDurable.Durable); err != nil {
+			t.Fatalf("read the durable: %v", err)
+		}
+	})
+	rig.row(t, "Client.UpdateConsumer corrects it with a raw create", countsOf(rawAnswered("CONSUMER.CREATE", "durable", "none", 1), operation("durable", "api", "success", "none", 1)), func(t *testing.T) {
+		if adopted == nil {
+			t.Fatal("no durable read to correct")
+		}
+		corrected := adopted.Config
+		corrected.Description = "corrected"
+		if err := rig.client.UpdateConsumer(ctx, corrected); err != nil {
+			t.Fatalf("correct the durable: %v", err)
+		}
+	})
+	if _, err := consumernames.CreateSessionBucket(ctx, testnats.Connect(t, testnats.URL(t)), 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		t.Fatalf("create the selection bucket: %v", err)
+	}
+	selection := rig.client.SelectionStore()
+	rig.row(t, "a selection record's write is a publish of kv and no API request", operation("kv", "publish", "success", "none", 1), func(t *testing.T) {
+		if _, err := selection.Write(ctx, "jsapi-session", consumernames.Record{Start: 1}, 0); err != nil {
+			t.Fatalf("write the selection record: %v", err)
+		}
+	})
+	rig.row(t, "a selection record's read is a raw read of kv", countsOf(rawAnswered("STREAM.MSG.GET", "kv", "none", 1), operation("kv", "api", "success", "none", 1)), func(t *testing.T) {
+		if record, _, err := selection.Read(ctx, "jsapi-session"); err != nil || record.Start != 1 {
+			t.Fatalf("read the selection record: %+v, %v", record, err)
+		}
+	})
+	rig.row(t, "a selection key never written is a coded raw read of kv", countsOf(rawAnswered("STREAM.MSG.GET", "kv", "10037", 1), operation("kv", "api", "coded_error", "10037", 1)), func(t *testing.T) {
+		if _, _, err := selection.Read(ctx, "jsapi-none"); !errors.Is(err, consumernames.ErrNoRecord) {
+			t.Fatalf("read a key never written: %v, want %v", err, consumernames.ErrNoRecord)
+		}
+	})
 	rig.row(t, "MakeCensusConsumer creates the census durable raw", countsOf(rawAnswered("CONSUMER.CREATE", "census", "none", 1), operation("census", "api", "success", "none", 1)), func(t *testing.T) {
 		if err := consumers.MakeCensusConsumer(ctx, CensusMinPinnedTTL); err != nil {
 			t.Fatalf("make the census durable: %v", err)
@@ -644,6 +686,14 @@ func TestSDKAndRawRequestsHaveDistinctAccountingSources(t *testing.T) {
 			t.Fatalf("update a consumer with no name: %v, want %v", err, nats.ErrConsumerNameRequired)
 		}
 		sameAsTwin(t, "an update of a consumer with no name", err, uncounted)
+	})
+	gated := newAPIRig(t, uri, false, false)
+	gated.client.GateOnMarker(nil)
+	gatedConsumers := sessionConsumersOn(gated.client, 0, nil)
+	gated.row(t, "a consumer call the marker gate refuses unsent is its operation alone", operation("session_consumers", "api", "returned_error", "none", 1), func(t *testing.T) {
+		if _, err := gatedConsumers.Info(ctx, "jsapi-gated"); !errors.Is(err, ErrMarkerUnread) {
+			t.Fatalf("read a consumer while the marker gate is shut: %v, want %v", err, ErrMarkerUnread)
+		}
 	})
 	rig.row(t, "a legacy request over the max payload is an attempt and no refusal", countsOf(sdkUnanswered("STREAM.CREATE", 1), operation("stream_subjects", "api", "returned_error", "none", 1)), func(t *testing.T) {
 		_, err := rig.client.JS().AddStream(&nats.StreamConfig{Name: "JSAPI_BIG", Subjects: []string{"jsapi.big"}, Description: big})
