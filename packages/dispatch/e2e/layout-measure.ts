@@ -343,8 +343,14 @@ export function measureWidths({
   }
   if (column === null || columnBox === undefined) return { ...reading, panelOverlaps };
 
+  // A rail or pane takes its width from the page whatever its height: the sticky Contents pane is
+  // as tall as the window less the band and the columns' drop (`--issue-columns-drop`), which is
+  // 0 px while a sidebar fold taller than the window stands above the columns, and it still holds
+  // its width beside the column then.
+  const roomOf = (el: Element): number =>
+    el.checkVisibility({ visibilityProperty: true }) ? el.getBoundingClientRect().width : 0;
   const totalWidth = (selectors: string): number =>
-    [...document.querySelectorAll(selectors)].reduce((sum, el) => sum + (boxOf(el)?.width ?? 0), 0);
+    [...document.querySelectorAll(selectors)].reduce((sum, el) => sum + roomOf(el), 0);
   let space = {
     left: totalWidth(
       '[data-testid="app-shell"] > aside[aria-label="Navigation"]:not([role="dialog"]), ' +
