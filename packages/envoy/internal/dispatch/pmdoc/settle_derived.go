@@ -3,8 +3,14 @@ package pmdoc
 import "slices"
 
 // SettleDerived gives changed lists their read-back spreads and changed table cells
-// their column's alignment before an edit's stored text is judged.
-// An unchanged identified block keeps a derived value its prior text already misread.
+// their column's alignment before an edit's stored text is judged. It also clears the checkbox
+// of each task item in a changed block that holds another block after its empty first paragraph
+// (emptiedTask): the renderer writes that item as the plain item, the same list with its box
+// removed (renderer.list), so the tree returned holds the item its stored text reads back as.
+// The items under that item and beside it keep their boxes. A task item emptied of its only
+// paragraph keeps its box, and the stored text's judgement (RefuseMisreadStored) still refuses it.
+// An unchanged identified block keeps a derived value its prior text already misread, and a
+// document-level block the edit left unchanged keeps every box, an emptied task item's included.
 // Both input trees remain unchanged. readBack is the read-back of a document-level block
 // that the batch's checks already made (docs' blockReadBacks), taken rather than rendering
 // and parsing the block again; nil reads each block back here (ReadBackBlock).
@@ -22,24 +28,22 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 		if previous := tops[block.ID()]; previous == block || previous.Equal(block) {
 			continue
 		}
-		back := readBack(block).Block
-		if back == nil {
-			continue
-		}
 		var settled map[*Node]*Node
-		blockDerivedDifferences(block, back, func(node, read *Node, _ string) {
-			if held == nil {
-				held = newHeldDerived(before, readBack)
-			}
-			if held.kept(node) {
-				return
-			}
-			if settled == nil {
-				settled = map[*Node]*Node{}
-			}
-			settled[node] = read
-		})
-		if len(settled) == 0 {
+		if back := readBack(block).Block; back != nil {
+			blockDerivedDifferences(block, back, func(node, read *Node, _ string) {
+				if held == nil {
+					held = newHeldDerived(before, readBack)
+				}
+				if held.kept(node) {
+					return
+				}
+				if settled == nil {
+					settled = map[*Node]*Node{}
+				}
+				settled[node] = read
+			})
+		}
+		if len(settled) == 0 && !holdsEmptiedTask(block) {
 			continue
 		}
 		if out == doc {
@@ -48,6 +52,25 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 		out.Children[index] = withDerived(block, settled)
 	}
 	return out
+}
+
+// emptiedTask reports whether node is a task item that holds another block after its empty first
+// paragraph (opensWithUnwrittenParagraph), which the renderer writes as the plain item.
+func emptiedTask(node *Node) bool {
+	if node.Type != "list_item" || !opensWithUnwrittenParagraph(node) {
+		return false
+	}
+	_, task := attrsOf[ListItemAttrs](node.Attrs.Core).Checked.Get()
+	return task
+}
+
+func holdsEmptiedTask(block *Node) bool {
+	found := false
+	Walk(block, func(node *Node) bool {
+		found = emptiedTask(node)
+		return !found
+	})
+	return found
 }
 
 func derivedAttribute(nodeType string) string {
@@ -106,6 +129,9 @@ func withDerived(node *Node, settled map[*Node]*Node) *Node {
 			out.Attrs.Core = cell
 			out.Attrs = out.Attrs.withoutCarried("alignment")
 		}
+	}
+	if emptiedTask(node) {
+		out.Attrs = out.Attrs.WithoutTaskChecked()
 	}
 	if len(node.Children) > 0 {
 		out.Children = make([]*Node, len(node.Children))

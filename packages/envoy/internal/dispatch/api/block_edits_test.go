@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -507,30 +508,122 @@ func TestDocumentEditsEmptyingAContainersParagraphIsTaken(t *testing.T) {
 // A list item whose first paragraph is empty is written with its next block on the marker's line,
 // so a rule there is written `***`: `- ---` would be a thematic break at the list's level, and the
 // item and the list around it would be lost, here and in the browser editor. An edit that empties
-// a task item's first paragraph beside another block is taken, the item written as the plain item:
-// the same list with the emptied item's box removed.
+// a task item's first paragraph beside another block is taken, checked or not, the item written as
+// the plain item: the same list with the emptied item's box removed. The room's live tree holds
+// that plain item too, so a browser holds the list items the stored text reads back as, and every
+// other item, under the emptied one or beside it, keeps the box it had before the edit. An edit
+// that empties a task item holding no other block is still refused as reading back otherwise, and
+// the document is stored as it was.
 func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
-	for index, test := range []struct{ name, spec, with, want string }{
-		{"a rule after it", "- Body.\n\n  ***\n- two\n", "", "- ***\n- two\n"},
-		{"a rule an edit does not touch", "- ***\n\nBody.\n", "x", "- ***\n\nx\n"},
-		{"a task over a sublist", "- [ ] Body.\n  - sub\n", "", "- - sub\n"},
-		{"a task over a code block", "- [ ] Body.\n\n  ```\n  code\n  ```\n", "", "- ```\n  code\n  ```\n"},
+	documentService, handler, _ := browserDocumentService(t)
+	for index, test := range []struct {
+		name, spec, with, want string
+		// items is each list item the edit leaves, in document order, as listItemBoxes writes it.
+		items []string
+	}{
+		{"a rule after it", "- Body.\n\n  ***\n- two\n", "", "- ***\n- two\n", []string{"", "two"}},
+		{"a rule an edit does not touch", "- ***\n\nBody.\n", "x", "- ***\n\nx\n", []string{""}},
+		{"a task over a sublist", "- [ ] Body.\n  - sub\n", "", "- - sub\n", []string{"", "sub"}},
+		{"a task over a code block", "- [ ] Body.\n\n  ```\n  code\n  ```\n", "", "- ```\n  code\n  ```\n", []string{""}},
+		{"a checked task over a sublist", "- [x] Body.\n  - [ ] sub\n", "", "- - [ ] sub\n", []string{"", "[ ] sub"}},
+		{"a task over a checked sublist beside a checked task", "- [ ] Body.\n  - [x] sub\n- [x] Sibling\n", "", "- - [x] sub\n- [x] Sibling\n",
+			[]string{"", "[x] sub", "[x] Sibling"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			issue := createInteractionIssue(t, handler, "L"+string(rune('A'+index)), test.name, test.spec)
-			response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
+			testcleanup.Add(t, peer.close)
+			response := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": test.with}},
-			}, "alice")
+			})
 			if response.Code != http.StatusOK {
 				t.Fatalf("replace: status=%d body=%s", response.Code, response.Body.String())
 			}
-			if markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID); markdown != test.want {
+			markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID)
+			if markdown != test.want {
 				t.Fatalf("stored %q, want %q", markdown, test.want)
+			}
+			stored, err := pmdoc.Parse(markdown)
+			if err != nil {
+				t.Fatalf("stored %q does not read back: %v", markdown, err)
+			}
+			peer.barrier(t)
+			live, err := pmdoc.Read(peer.doc.GetXmlFragment("prosemirror"))
+			if err != nil {
+				t.Fatalf("read the browser peer's tree: %v", err)
+			}
+			for name, tree := range map[string]*pmdoc.Node{"the stored text": stored, "the live tree": live} {
+				if items := listItemBoxes(tree); !slices.Equal(items, test.items) {
+					t.Errorf("%s holds the list items %q, want %q", name, items, test.items)
+				}
+			}
+			storedRendering, storedErr := pmdoc.Render(stored)
+			liveRendering, liveErr := pmdoc.Render(live)
+			if storedErr != nil || liveErr != nil || liveRendering != storedRendering {
+				t.Errorf("the live tree renders as %q (%v), the stored text's tree as %q (%v)", liveRendering, liveErr, storedRendering, storedErr)
 			}
 		})
 	}
+	issue := createInteractionIssue(t, handler, "LZ", "a task holding no other block", "- [ ] Body.\n- [x] two\n")
+	before := documentMarkdown(t, handler, issue.PrimaryArtifactID)
+	emptied := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
+		"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": ""}},
+	})
+	requireRefusal(t, "emptying a task holding no other block", emptied, "INVALID_OP",
+		"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
+	if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
+		t.Fatalf("the refused edit left %q, want %q", after, before)
+	}
+}
+
+// A document whose stored tree already holds a task item emptied above a list of its own, as the
+// test hook writes one with no editor, takes an edit of a paragraph outside that list: the list is
+// stored as it was, the plain item over the task under it, which keeps its box.
+func TestDocumentEditsBesideAStoredEmptiedTaskAreTaken(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestHandlerWithTestHooks(t)
+	issue := createInteractionIssue(t, handler, "TEST", "A stored emptied task", "Intro.\n")
+	hook := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/_test/emptied-task"
+	if injected := dispatchRequest(t, handler, http.MethodPost, hook, nil, "alice"); injected.Code != http.StatusNoContent {
+		t.Fatalf("the emptied-task hook: status=%d body=%s, want 204", injected.Code, injected.Body.String())
+	}
+	const list = "- - [ ] B\n"
+	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), "Intro.\n\n"+list; stored != want {
+		t.Fatalf("after the hook the document is stored as %q, want %q", stored, want)
+	}
+	edited := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
+		"ops": []map[string]any{{"op": "replace", "find": "Intro.", "with": "Changed."}},
+	})
+	if edited.Code != http.StatusOK {
+		t.Fatalf("replace beside the stored emptied task: status=%d body=%s, want 200", edited.Code, edited.Body.String())
+	}
+	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), "Changed.\n\n"+list; stored != want {
+		t.Fatalf("the edit stored %q, want %q", stored, want)
+	}
+}
+
+// listItemBoxes is each list item of tree in document order: its box, `[ ] ` or `[x] `, where it
+// is a task item, then its first paragraph's text.
+func listItemBoxes(tree *pmdoc.Node) []string {
+	var items []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type != "list_item" {
+			return true
+		}
+		item := pmdoc.TextContent(node.Children[0])
+		attrs, _ := node.Attrs.Core.(pmdoc.ListItemAttrs)
+		if checked, task := attrs.Checked.Get(); task {
+			box := "[ ] "
+			if checked {
+				box = "[x] "
+			}
+			item = box + item
+		}
+		items = append(items, item)
+		return true
+	})
+	return items
 }
 
 // The browser editor's parser ends a typed block at a line of at least its fence's colons starting
