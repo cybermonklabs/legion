@@ -13,6 +13,9 @@
 /** A line that opens or closes a document's front matter. */
 const FRONT_MATTER_FENCE = /^---[ \t]*$/;
 
+/** U+FEFF, the byte order mark that a reader of a whole text drops where the text starts with it. */
+const BYTE_ORDER_MARK = "\uFEFF";
+
 /** The frame of a typed block's opening line: how many colons its fence holds, and the block's name. */
 export interface TypedOpenerFrame {
   readonly colons: number;
@@ -24,6 +27,15 @@ export interface TypedOpenerFrame {
 export interface BlockReading<F extends TypedOpenerFrame> {
   /** Whether a front matter that the first line opens is read as front matter (frontMatterEnd). */
   readonly frontMatter: boolean;
+  /**
+   * Whether `lines` are a whole text read from its start, as a stored version or a write of a
+   * whole document is: one U+FEFF, a byte order mark, that the first line starts with is dropped
+   * before the line is read, as pmdoc's parse of a whole text drops it (dropLeadingMark) and the
+   * browser's reader does. A second mark after it is the first line's text. A piece of a text (an
+   * insert, a replacement, one block) keeps a U+FEFF it starts with as its first character, as
+   * pmdoc.ParseFragment does, so a reader of a piece leaves this unset.
+   */
+  readonly wholeText: boolean;
   /** Whether the reader collects each ask block's lines (AskBlockLines.body). */
   readonly bodies: boolean;
   /**
@@ -76,6 +88,9 @@ export interface AskBlockLines<F extends TypedOpenerFrame> {
  *   in that container (a lazy line), and the container stays open.
  * - After a front-matter opener that no later line closes, no quote, list, footnote definition or
  *   typed block opens at the document's level (frontMatterEnd).
+ * - Where `reading.wholeText` is set, one byte order mark that the first line starts with is
+ *   dropped before the line is read, so front matter behind it is front matter, and a block opened
+ *   behind it opens. A second mark is the first line's first character.
  *
  * HTML blocks, which the server refuses in a write, are not read.
  */
@@ -83,9 +98,10 @@ export function readAskBlocks<F extends TypedOpenerFrame>(
   lines: readonly string[],
   reading: BlockReading<F>
 ): AskBlockLines<F>[] {
-  const frontMatter = reading.frontMatter ? frontMatterEnd(lines) : { end: 0, unclosed: false };
+  const text = reading.wholeText ? withoutLeadingMark(lines) : lines;
+  const frontMatter = reading.frontMatter ? frontMatterEnd(text) : { end: 0, unclosed: false };
   const scan: BlockScan<F> = {
-    lines: lines.slice(frontMatter.end),
+    lines: text.slice(frontMatter.end),
     index: 0,
     opened: [],
     typedOpener: reading.typedOpener,
@@ -107,6 +123,15 @@ export function readAskBlocks<F extends TypedOpenerFrame>(
     readScanLine(scan, document, new ScanLine(text));
   }
   return scan.asks;
+}
+
+/** `lines` without the one byte order mark their first line starts with, as pmdoc's
+ *  withoutLeadingMark drops it from a whole text. Lines without it are answered as they came. */
+function withoutLeadingMark(lines: readonly string[]): readonly string[] {
+  const first = lines[0];
+  return first?.startsWith(BYTE_ORDER_MARK) === true
+    ? [first.slice(BYTE_ORDER_MARK.length), ...lines.slice(1)]
+    : lines;
 }
 
 /**

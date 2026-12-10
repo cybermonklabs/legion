@@ -339,5 +339,61 @@
       ""
     ],
     "ids": []
+  },
+  {
+    "name": "an ask block on the first line behind one byte order mark",
+    "why": "A reader of a whole text drops one byte order mark the text starts with before it reads the first line, as the parser does, so an ask block opened behind it opens.",
+    "pmdoc": true,
+    "lines": [
+      "\ufeff:::ask{#q copied_from=\"0b9f3c2e-6a1d-4d3b-9e8f-2c7a5b1d4e6f\"}",
+      "Ship it?",
+      ":::",
+      ""
+    ],
+    "ids": ["q"]
+  },
+  {
+    "name": "front matter behind one byte order mark",
+    "why": "Behind the one byte order mark a whole text starts with, a first line of `---` opens front matter, so an opener among its lines opens nothing.",
+    "pmdoc": true,
+    "lines": [
+      "\ufeff---",
+      ":::ask{#fm}",
+      "---",
+      "",
+      ":::ask{#q}",
+      "Ship it?",
+      ":::",
+      ""
+    ],
+    "ids": ["q"]
+  },
+  {
+    "name": "an ask block behind two byte order marks",
+    "why": "A reader drops one byte order mark and no more: a second is the first line's first character, so the line behind two marks is a paragraph's and opens no block.",
+    "pmdoc": true,
+    "lines": [
+      "\ufeff\ufeff:::ask{#q}",
+      "Ship it?",
+      ":::",
+      ""
+    ],
+    "ids": []
+  },
+  {
+    "name": "a `---` line behind two byte order marks",
+    "why": "Behind two byte order marks the first line is not `---`, so it opens no front matter and the ask block among the lines that follow opens.",
+    "pmdoc": true,
+    "lines": [
+      "\ufeff\ufeff---",
+      "",
+      ":::ask{#fm}",
+      "Ship it?",
+      ":::",
+      "",
+      "---",
+      ""
+    ],
+    "ids": ["fm"]
   }
 ]

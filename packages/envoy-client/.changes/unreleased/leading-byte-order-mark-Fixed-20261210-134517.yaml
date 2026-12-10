@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The ask gate (`askgate-new-asks`) reads U+FEFF, a byte order mark, as the Dispatch server does:
+  an ask block behind the one mark an issue's spec or an artifact's content starts with counts as
+  a new ask, and one behind two marks does not, the second being the first line's text. An
+  insert's markdown and a replace's `with` keep a mark they start with as their first character,
+  as the server keeps it in a piece of a document, so a line behind it opens no ask. The
+  `dispatch` command reads the ask block openers of a version or a live text behind its mark too.
+time: 2026-12-10T13:45:17Z
+custom:
+    Issue: leading-byte-order-mark

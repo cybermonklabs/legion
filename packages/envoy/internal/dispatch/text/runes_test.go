@@ -31,7 +31,9 @@ var linkTails = strings.Repeat("](dispatch://CORE-1)", (1<<20)/len("](dispatch:/
 // row alike: a reference or a code span that crosses the cut moves the cut back to its start, and
 // so does a reference the head would read that the text does not write, while a text with no
 // reference at the cut, a URL of anywhere else, and a reference no cut can keep whole are cut as
-// HeadRunes cuts them, with the link or the code span that cut lands in closed after it.
+// HeadRunes cuts them, with the link or the code span that cut lands in closed after it. A text
+// that starts with a byte order mark is cut as the text without it, behind the mark, and one that
+// starts with two is cut as a text whose first character is the second mark.
 func TestHeadRefsMatchesTheSharedHeadTable(t *testing.T) {
 	raw, err := os.ReadFile("testdata/head-refs.json")
 	if err != nil {
@@ -83,35 +85,11 @@ func TestHeadRefsReadsAWindowOfTheText(t *testing.T) {
 	}
 }
 
-// A text that starts with a byte order mark is cut as the text without it, its head the same cut
-// behind the mark: a link on an indented line behind the mark is indented code, which holds no
-// link, so the cut in its address moves back to the address alone, as at the start of a text; a
-// reference that opens the text and runs past the bound is cut by length, since a head of the mark
-// alone tells a reader nothing; and a key right after the mark is a reference the cut keeps whole.
-// The texts are this reader's own: the shared table (`testdata/head-refs.json`) holds the rows the
-// dashboard's headRefs cuts too.
-func TestHeadRefsCutsATextBehindAByteOrderMarkAsTheTextWithoutIt(t *testing.T) {
-	origins := NewOrigins("https://dispatch.example")
-	for _, row := range []struct {
-		text  string
-		limit int
-	}{
-		{"    [a](dispatch://CORE-1234) and more words follow here", 20},
-		{"dispatch://CORE-1/artifact/" + strings.Repeat("x", 40) + " rest", 20},
-		{"CORE-12 CORE-1234 more words to fill", 12},
-	} {
-		want := "\ufeff" + HeadRefs(row.text, row.limit, "…", origins)
-		marked := "\ufeff" + row.text
-		if got := HeadRefs(marked, row.limit+1, "…", origins); got != want {
-			t.Errorf("HeadRefs(%q, %d) = %q, want %q, the cut of %q behind the mark", marked, row.limit+1, got, want, row.text)
-		}
-	}
-}
-
 // linkRanges reads a text behind a byte order mark as the text without it, each link three bytes
 // on: the reference definition on the line behind the mark defines `[w]`, so `[w]` below it is a
 // link. Behind two marks the line is a paragraph, which defines nothing, so `[w]` is text and the
-// one link is the inline one, six bytes on.
+// one link is the inline one, six bytes on. The dashboard's link reader reads no reference
+// definition, so no shared table holds this text.
 func TestLinkRangesDropOneLeadingByteOrderMark(t *testing.T) {
 	const text = "[w]: https://x\n\n[w] and [v](dispatch://CORE-1)"
 	plain := linkRanges(text)

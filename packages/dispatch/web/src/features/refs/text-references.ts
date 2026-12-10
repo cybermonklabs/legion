@@ -226,9 +226,13 @@ function endsWithWhitespaceReference(prefix: string): boolean {
 }
 
 /** Whether a bare key or `#id` may start at `at`: the start of the text, whitespace, a numeric
- *  character reference to whitespace, or one of the marks a mention may open against. */
+ *  character reference to whitespace, or one of the marks a mention may open against. A text that
+ *  starts with a byte order mark starts past it, as a reader of the whole text drops the mark and
+ *  as the server's `mentionStart` reads it, so a candidate right after the mark stands at the
+ *  start; a second mark is text, and no candidate starts after it. Positions are still offsets
+ *  into `text` as given. */
 function isMentionStart(text: string, at: number): boolean {
-  if (at === 0) {
+  if (at === 0 || (at === 1 && text.charCodeAt(0) === 0xfeff)) {
     return true;
   }
   const before = characterBefore(text, at);

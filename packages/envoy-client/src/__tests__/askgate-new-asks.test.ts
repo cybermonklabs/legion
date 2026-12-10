@@ -351,6 +351,44 @@ describe("a document's front matter is no markdown", () => {
   });
 });
 
+// The server drops the one byte order mark a whole text starts with before it reads the first
+// line, as the browser's reader does, and reads a second as that line's text: an issue's spec and
+// an artifact's content are whole texts (pmdoc's ParseWritten). A piece written into a document,
+// an insert's markdown or a replace's `with`, keeps a mark it starts with as its first character
+// wherever it lands (pmdoc.ParseFragmentHolding), so a line behind it opens no block.
+describe("a byte order mark is read as the server reads it", () => {
+  const block = ":::ask{#window}\nWhich deployment window?\n:::";
+
+  test("a spec's ask block behind one mark counts one new ask", () => {
+    const input = { project: "DSP", title: "Spec", spec: `\uFEFF${block}` };
+    expect(ids(newAsks("dispatch_issue", input))).toEqual(["window"]);
+    expect(newAskCount("dispatch_issue", input)).toBe(1);
+  });
+
+  test("a spec's ask block behind two marks counts none", () => {
+    const input = { project: "DSP", title: "Spec", spec: `\uFEFF\uFEFF${block}` };
+    expect(newAsks("dispatch_issue", input)).toEqual([]);
+    expect(newAskCount("dispatch_issue", input)).toBe(0);
+  });
+
+  test("an upload's ask block behind one mark counts one new ask", () => {
+    const input = { issue: "DSP-1", name: "brief.md", content: `\uFEFF${block}\n` };
+    expect(newAskCount("dispatch_artifact", input)).toBe(1);
+  });
+
+  test("a replace's with that starts with one mark and an ask block counts none", () => {
+    const ops = [{ op: "replace", find: "a", with: `\uFEFF${block}` }];
+    const input = { issue: "DSP-1", artifact: "spec", ops };
+    expect(newAsks("dispatch_doc_edit", input)).toEqual([]);
+    expect(newAskCount("dispatch_doc_edit", input)).toBe(0);
+  });
+
+  test("an insert at the document's start keeps the mark it starts with", () => {
+    const ops = [{ op: "insert", markdown: `\uFEFF${block}`, before: "start" }];
+    expect(newAskCount("dispatch_doc_edit", { issue: "DSP-1", artifact: "spec", ops })).toBe(0);
+  });
+});
+
 describe("an id is read as the server reads attributes", () => {
   test("a # inside a quoted value is no id", () => {
     expect(askBlocks(':::ask{answer="see #12"}\nWhich?\n:::')).toEqual([

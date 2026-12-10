@@ -557,6 +557,11 @@ const TYPED_OPENER = /^(:{3,})([A-Za-z0-9_-]+)\{.*\}$/s;
  * blocks, which follows goldmark and pmdoc. packages/envoy-client's askgate-new-asks.ts reads its
  * ask blocks with the same reader.
  *
+ * `markdown` is a whole text, a version or a live text read from its start, so one byte order mark
+ * it starts with is dropped before its first line is read, as pmdoc's parse of a whole text drops
+ * it (BlockReading.wholeText): an ask block opened behind the mark opens, and front matter behind
+ * it is front matter. A second mark is the first line's text.
+ *
  * The web's reader of a live text of the release before, and the CLI's reader of a live text and
  * its check of a version for open ask blocks before an approval request, all read openers here.
  * So none takes a line that a document's writer quoted for a state or an answer that Dispatch
@@ -569,9 +574,12 @@ export function askOpenerLines(markdown: string): string[] {
     const [, colons, name] = TYPED_OPENER.exec(text) ?? [];
     return colons === undefined || name === undefined ? undefined : { colons: colons.length, name };
   };
-  return readAskBlocks(lines, { frontMatter: true, bodies: false, typedOpener }).map(
-    (block) => block.opener
-  );
+  return readAskBlocks(lines, {
+    frontMatter: true,
+    wholeText: true,
+    bodies: false,
+    typedOpener,
+  }).map((block) => block.opener);
 }
 
 /**

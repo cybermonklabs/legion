@@ -35,6 +35,9 @@ const BACKTICK_RUN = /`+/gu;
  *  copies read the same window of a text and agree on a reference that runs past it. */
 const LONGEST_WHOLE_REFERENCE = 1024;
 
+/** U+FEFF, the byte order mark a reader of a whole text drops where the text starts with it. */
+const BYTE_ORDER_MARK = 0xfeff;
+
 /**
  * `text` cut to at most `limit` characters, `ellipsis` included, at a place no reference crosses:
  * the twin of the server's `text.HeadRefs` (`packages/envoy/internal/dispatch/text/runes.go`),
@@ -84,6 +87,13 @@ const LONGEST_WHOLE_REFERENCE = 1024;
  * past it, may run further, so it is none the cut keeps whole, and is cut by length. A code span
  * that runs to that edge, or that the window opens and does not close in the paragraph it ends in,
  * may close past it, so it counts as crossing the cut (`windowSpans`).
+ *
+ * `text` is read from the start of the text it opens: a byte order mark it starts with is dropped
+ * before its links, its code and its bare candidates are read (`inlineLinks`, `codeRanges`,
+ * `readTextReferences`), as the browser's reader drops it, so the cut keeps whole what that reader
+ * draws. The head is still a cut of `text`, the mark included, and a head of the mark alone is a
+ * head of nothing, which the cut by length stands in for as it does at the start of a text without
+ * the mark.
  */
 export function headRefs(
   text: string,
@@ -108,14 +118,15 @@ export function headRefs(
     at += character.length;
   }
   if (!over) return text;
-  return `${headOf(text.slice(0, windowEnd), windowEnd < text.length, cut, 0, ellipsis, origins)}${ellipsis}`;
+  const floor = text.charCodeAt(0) === BYTE_ORDER_MARK ? 1 : 0;
+  return `${headOf(text.slice(0, windowEnd), windowEnd < text.length, cut, floor, ellipsis, origins)}${ellipsis}`;
 }
 
 /** The head of `windowed`, the text's first characters, cut at `cut` (`headRefs`), without its
  *  ellipsis: `windowed` up to where the walk back ends (`headEnd`), or, where that leaves nothing
- *  past `floor`, the cut by length with what it leaves open closed (`closeCut`). `floor` is 0 for
- *  a whole head, and the first character of a link's words where those words are cut to leave
- *  room for the rest of the link. */
+ *  past `floor`, the cut by length with what it leaves open closed (`closeCut`). `floor` is where a
+ *  whole head's text starts, past the byte order mark the text may start with, and the first
+ *  character of a link's words where those words are cut to leave room for the rest of the link. */
 function headOf(
   windowed: string,
   truncated: boolean,

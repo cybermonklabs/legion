@@ -1219,6 +1219,68 @@
     "refs": []
   },
   {
+    "body": "﻿CORE-1 is next, then #q2.",
+    "issues": [
+      "CORE-1"
+    ],
+    "questions": {
+      "q2": "dispatch://CORE-1/ask/33333333-3333-4333-8333-333333333333",
+      "q3": "dispatch://CORE-1/ask/55555555-5555-4555-8555-555555555555",
+      "7b2c9d04-5e6f-4a71-8b92-c3d4e5f60718": "dispatch://CORE-1/ask/66666666-6666-4666-8666-666666666666"
+    },
+    "refs": [
+      "dispatch://CORE-1",
+      "dispatch://CORE-1/ask/33333333-3333-4333-8333-333333333333"
+    ],
+    "grammar": true
+  },
+  {
+    "body": "﻿#q2 first, then CORE-1.",
+    "issues": [
+      "CORE-1"
+    ],
+    "questions": {
+      "q2": "dispatch://CORE-1/ask/33333333-3333-4333-8333-333333333333",
+      "q3": "dispatch://CORE-1/ask/55555555-5555-4555-8555-555555555555",
+      "7b2c9d04-5e6f-4a71-8b92-c3d4e5f60718": "dispatch://CORE-1/ask/66666666-6666-4666-8666-666666666666"
+    },
+    "refs": [
+      "dispatch://CORE-1/ask/33333333-3333-4333-8333-333333333333",
+      "dispatch://CORE-1"
+    ],
+    "grammar": true
+  },
+  {
+    "body": "﻿﻿CORE-1 is next, then #q2.",
+    "issues": [
+      "CORE-1"
+    ],
+    "questions": {
+      "q2": "dispatch://CORE-1/ask/33333333-3333-4333-8333-333333333333",
+      "q3": "dispatch://CORE-1/ask/55555555-5555-4555-8555-555555555555",
+      "7b2c9d04-5e6f-4a71-8b92-c3d4e5f60718": "dispatch://CORE-1/ask/66666666-6666-4666-8666-666666666666"
+    },
+    "refs": [
+      "dispatch://CORE-1/ask/33333333-3333-4333-8333-333333333333"
+    ],
+    "grammar": true
+  },
+  {
+    "body": "﻿﻿#q2 first, then CORE-1.",
+    "issues": [
+      "CORE-1"
+    ],
+    "questions": {
+      "q2": "dispatch://CORE-1/ask/33333333-3333-4333-8333-333333333333",
+      "q3": "dispatch://CORE-1/ask/55555555-5555-4555-8555-555555555555",
+      "7b2c9d04-5e6f-4a71-8b92-c3d4e5f60718": "dispatch://CORE-1/ask/66666666-6666-4666-8666-666666666666"
+    },
+    "refs": [
+      "dispatch://CORE-1"
+    ],
+    "grammar": true
+  },
+  {
     "body": "See dispatch://CORE-1/ask/2a7f1c90 here.",
     "items": {
       "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b": "dispatch://CORE-1/ask/2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b",
@@ -2125,6 +2187,22 @@
     "links": [],
     "inCode": [
       "dispatch://CORE-1"
+    ]
+  },
+  {
+    "body": "﻿```\ndispatch://role/reviewer\n```\n",
+    "refs": [
+      "dispatch://role/reviewer"
+    ],
+    "links": [],
+    "inCode": [
+      "dispatch://role/reviewer"
+    ]
+  },
+  {
+    "body": "﻿﻿```\ndispatch://role/reviewer\n```\n",
+    "refs": [
+      "dispatch://role/reviewer"
     ]
   },
   {

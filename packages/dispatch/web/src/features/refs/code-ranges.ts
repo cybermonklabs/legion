@@ -181,6 +181,7 @@ const QUOTATION_MARK = 0x22;
 const APOSTROPHE = 0x27;
 const AT_SIGN = 0x40;
 const DELETE = 0x7f;
+const BYTE_ORDER_MARK = 0xfeff;
 
 /** The stop a tab advances the column to, as CommonMark measures indentation. */
 const TAB_WIDTH = 4;
@@ -1283,8 +1284,28 @@ function appendCodeSpans(
 /** Every code context of `text`, in order and never overlapping: the fenced and indented blocks,
  *  and the code spans of the text they leave. It is read once per reading of a text, by the one
  *  pass that reading already makes (`readTextReferences`), and every reference is marked from it
- *  with `isInCode`. */
+ *  with `isInCode`.
+ *
+ *  `text` is read from its start, as the browser's reader reads a whole text and as the server's
+ *  `codeRanges` reads every text it is given: the one U+FEFF, a byte order mark, it may start with
+ *  is dropped before its first line is read, so a fence, an indented line or a container's marker
+ *  on the line behind the mark opens what it opens at the text's start. Each range is still an
+ *  offset into `text` as given, the mark's one code unit past where it stands in the text without
+ *  it. A second mark after it, and one anywhere else, is text. */
 export function codeRanges(text: string): CodeRange[] {
+  if (text.charCodeAt(0) !== BYTE_ORDER_MARK) {
+    return readCodeRanges(text);
+  }
+  return readCodeRanges(text.slice(1)).map((range) => ({
+    block: range.block,
+    end: range.end + 1,
+    start: range.start + 1,
+  }));
+}
+
+/** `codeRanges` of `text`, a text that starts with no byte order mark, each range an offset into
+ *  `text`. */
+function readCodeRanges(text: string): CodeRange[] {
   const { blocks, breaks, quoted } = codeBlocks(text);
   const html: HTMLReader = {
     found: HTML_CLOSERS.map(() => -1),

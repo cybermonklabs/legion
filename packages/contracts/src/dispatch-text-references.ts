@@ -783,6 +783,38 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     questions: QUESTIONS,
     refs: [],
   },
+  // A text that starts with a byte order mark starts past it, as a reader of the whole text drops
+  // the mark: a key or a `#id` right after the mark stands at the text's start. A second mark is
+  // text, so a key or a `#id` right after two marks stands against it and is none, though the issue
+  // and the question it would name exist.
+  {
+    body: "\uFEFFCORE-1 is next, then #q2.",
+    issues: ["CORE-1"],
+    questions: QUESTIONS,
+    refs: ["dispatch://CORE-1", QUESTIONS.q2],
+    grammar: true,
+  },
+  {
+    body: "\uFEFF#q2 first, then CORE-1.",
+    issues: ["CORE-1"],
+    questions: QUESTIONS,
+    refs: [QUESTIONS.q2, "dispatch://CORE-1"],
+    grammar: true,
+  },
+  {
+    body: "\uFEFF\uFEFFCORE-1 is next, then #q2.",
+    issues: ["CORE-1"],
+    questions: QUESTIONS,
+    refs: [QUESTIONS.q2],
+    grammar: true,
+  },
+  {
+    body: "\uFEFF\uFEFF#q2 first, then CORE-1.",
+    issues: ["CORE-1"],
+    questions: QUESTIONS,
+    refs: ["dispatch://CORE-1"],
+    grammar: true,
+  },
   { body: "See dispatch://CORE-1/ask/2a7f1c90 here.", items: ITEMS, refs: [ASK], grammar: true },
   {
     body: "See dispatch://CORE-1/ask/2a7f1c90-1f4e here.",
@@ -1004,9 +1036,11 @@ function inCodeRow(written: string, body: string): DispatchTextReferenceRow {
  *
  * A text also cites what it writes bare: an issue key (`CORE-12`) that names an existing issue,
  * as `dispatch://CORE-12`, and `#` with the id of a question block of the text's document, as
- * that question's ask. Either stands alone: after the start of the text, whitespace (or a
- * numeric reference to whitespace, such as the `&#32;` stored markdown writes a space at a
- * mark's edge as), or one of ( [ " ' * _ > ` ~ |. A key ends at the end of the text or at a
+ * that question's ask. Either stands alone: at the start of the text, past the one byte order
+ * mark (U+FEFF) the text may start with, which a reader of the whole text drops; after whitespace
+ * (or a numeric reference to whitespace, such as the `&#32;` stored markdown writes a space at a
+ * mark's edge as); or after one of ( [ " ' * _ > ` ~ |. A second byte order mark is text, so a
+ * candidate right after two stands alone nowhere. A key ends at the end of the text or at a
  * character that is not a letter, a digit, `-`, `/`, `#` or `@`, and the sentence punctuation
  * and delimiters `.` `,` `:` `;` `_` `*` `~` end it only when no letter or digit follows them. A
  * `#id` is `#` and the longest run of `[A-Za-z0-9_-]`, or that run without its trailing `_` and
@@ -1026,10 +1060,11 @@ function inCodeRow(written: string, body: string): DispatchTextReferenceRow {
  * a code span, the three `inCode` names - is read and indexed as every other is and names
  * nobody: a party written there is delivered to no one, where the same party written as a
  * worded link's address is the ordinary mention and is delivered to. Each of the three is read
- * inside the containers the body holds, as CommonMark reads it: a fence or an indented block
- * written in a block quote or a list item is code there, and the indentation an ordinary nested
- * item carries is that item's own text. Those rows, and the edges of each of the three rules,
- * are `CODE_CONTEXT` (`dispatch-text-references-code.ts`): the two deciders of where code
+ * inside the containers the body holds, as CommonMark reads it, and from the text's start past
+ * the byte order mark it may start with: a fence or an indented block written in a block quote or
+ * a list item, or on the line behind that mark, is code there, and the indentation an ordinary
+ * nested item carries is that item's own text. Those rows, and the edges of each of the three
+ * rules, are `CODE_CONTEXT` (`dispatch-text-references-code.ts`): the two deciders of where code
  * begins and ends are held to them, and to nothing either language keeps on its own.
  */
 export const DISPATCH_TEXT_REFERENCES: readonly DispatchTextReferenceRow[] = [

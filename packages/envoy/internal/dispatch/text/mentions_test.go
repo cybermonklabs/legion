@@ -308,34 +308,6 @@ func TestMentionsWithoutAResolverIsExtractAt(t *testing.T) {
 	}
 }
 
-// A text that starts with a byte order mark starts past it, as a reader of the whole text drops
-// the mark: a key or a `#id` right after the mark stands at the text's start and is a mention, as
-// at the start of the text without the mark, and every mention stands three bytes further on. A
-// second mark is text, so a key or a `#id` right after two marks is none.
-func TestMentionsReadACandidateRightAfterTheByteOrderMark(t *testing.T) {
-	origins := NewOrigins("https://dispatch.test")
-	for _, body := range []string{"CORE-1 is next, then #q2.", "#q2 first, then CORE-1."} {
-		plain, err := Mentions(body, origins, grammarResolver())
-		if err != nil || len(plain) != 2 || plain[0].Offset != 0 {
-			t.Fatalf("Mentions(%q) = %#v, %v, want two mentions, the first at 0", body, plain, err)
-		}
-		want := make([]Located, len(plain))
-		for index, item := range plain {
-			item.Offset += 3
-			want[index] = item
-		}
-		marked := "\ufeff" + body
-		if got, err := Mentions(marked, origins, grammarResolver()); err != nil || !reflect.DeepEqual(got, want) {
-			t.Errorf("Mentions(%q) = %#v, %v, want %#v, the mentions of %q three bytes on", marked, got, err, want, body)
-		}
-		twice := "\ufeff\ufeff" + body
-		got, err := Mentions(twice, origins, grammarResolver())
-		if err != nil || len(got) != 1 || got[0].Ref != plain[1].Ref || got[0].Offset != plain[1].Offset+6 {
-			t.Errorf("Mentions(%q) = %#v, %v, want the second mention alone, at %d", twice, got, err, plain[1].Offset+6)
-		}
-	}
-}
-
 func TestMentionsAsksTheResolverOnceForEachKind(t *testing.T) {
 	resolver := &countingResolver{mapResolver: grammarResolver()}
 	body := "CORE-1, CORE-2 and CORE-1 again; #q1, #q2 and #q1_; " +
