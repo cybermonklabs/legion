@@ -33,11 +33,19 @@ import (
 )
 
 // idleRigURLVariable names the rig's own service in the environment of every process the rig's
-// launchers start. It is the one variable a role process needs that the pod's own environment
-// does not carry: everything else it reads — LEGION_ISSUE, LEGION_ROLE, LEGION_GENERATION,
-// LEGION_DAEMON_URL, ENVOY_URL and ENVOY_NATS_URL — is the environment the Sandbox runtime
-// builds for a role (internal/runtime/sandbox's mainEnvironment).
+// launchers start. It and idleRigDeadlineVariable are the variables a role process needs that the
+// pod's own environment does not carry: everything else it reads — LEGION_ISSUE, LEGION_ROLE,
+// LEGION_GENERATION, LEGION_DAEMON_URL, ENVOY_URL and ENVOY_NATS_URL — is the environment the
+// Sandbox runtime builds for a role (internal/runtime/sandbox's mainEnvironment).
 const idleRigURLVariable = "LEGION_IDLE_RIG_URL"
+
+// idleRigDeadlineVariable names, in the same environment, the moment a role process's requests to
+// the daemon's API end (postDaemon), in RFC 3339 with nanoseconds: idleRigRequestSpare before the
+// test binary's deadline. The rig's own requests end at that moment, and when the test binary's
+// -timeout is more than 60 s, that is after every wait of the rig has given up. The process
+// re-enters the test binary with -test.timeout=0, so it has no deadline of its own to read that
+// from. Under -timeout 0 the variable is unset, and those requests end only with the process.
+const idleRigDeadlineVariable = "LEGION_IDLE_RIG_DEADLINE"
 
 // idleRigRole is one role process the rig has seen: the claim it registered, the session it
 // became, every message it was given — the daemon's prompts over the worker stream, and the
@@ -472,6 +480,9 @@ type idleRigRoleProcess struct {
 	connect    string
 	tokenFile  string
 	resume     string
+	// daemonDeadline is when each request to the daemon's API ends (idleRigDeadlineVariable),
+	// zero when the rig set none.
+	daemonDeadline time.Time
 
 	conn   net.Conn
 	lines  *bufio.Reader
@@ -521,11 +532,14 @@ type idleRigRoleProcess struct {
 // newIdleRigRoleProcess builds the role process from its pod's environment and from argv, the
 // command line its launcher gave it (os.Args), so a test builds one as the process builds itself.
 func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, error) {
-	// The client sets no timeout of its own: a request ends when it is answered or when this
-	// process does, which the rig's launcher ends when the test ends, so no bound of the rig's
-	// decides a request a loaded machine answers late. A fixed 20 s here once ended the process
-	// before it registered: on a machine at load5 1,100 to 2,000 the listener answered
-	// POST /v1/interests/subscribe later, and the pod was never ready.
+	// The client sets no timeout of its own: a request to the Envoy listener or to the rig's
+	// service ends when it is answered or when this process does, which the rig's launcher ends
+	// when the test ends, so no bound of the rig's decides a request a loaded machine answers
+	// late. A request to the daemon's API ends there too, and also at daemonDeadline (postDaemon),
+	// before Go's alarm, at no span of its own; when the test binary's -timeout is more than 60 s,
+	// that is after every wait of the rig has given up. A fixed 20 s timeout is too short here: on
+	// a machine at load5 1,100 to 2,000 the listener answers POST /v1/interests/subscribe later
+	// than that, and the process ends before it registers, so the pod never becomes ready.
 	p := &idleRigRoleProcess{rig: rig, client: &http.Client{}, recorded: map[uint64]bool{}}
 	p.pod = os.Getenv("LEGION_SANDBOX")
 	if p.pod == "" {
@@ -540,6 +554,11 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 		return nil, fmt.Errorf("LEGION_GENERATION %q: %w", os.Getenv("LEGION_GENERATION"), err)
 	}
 	p.generation = generation
+	if deadline := os.Getenv(idleRigDeadlineVariable); deadline != "" {
+		if p.daemonDeadline, err = time.Parse(time.RFC3339Nano, deadline); err != nil {
+			return nil, fmt.Errorf("%s %q: %w", idleRigDeadlineVariable, deadline, err)
+		}
+	}
 	for i, arg := range argv {
 		if strings.HasPrefix(arg, "--resume=") {
 			p.resume = strings.TrimPrefix(arg, "--resume=")
@@ -883,7 +902,7 @@ func (p *idleRigRoleProcess) reply(msg *nats.Msg, word string) {
 func (p *idleRigRoleProcess) register(bootToken string) error {
 	sessionFile := idleRigSessionFile(p.pod, p.role)
 	var answer claim.RegisterResponse
-	if err := p.post(p.daemon+"/legion/v1/claims/register", claim.RegisterRequest{
+	if err := p.postDaemon(p.daemon+"/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: bootToken, SessionID: p.session, OmpSessionFile: sessionFile,
 		AgentID: "idle-rig-agent", PluginContract: api.DaemonAPIVersion(),
 	}, &answer); err != nil {
@@ -948,7 +967,7 @@ func (p *idleRigRoleProcess) claimRole() error {
 }
 
 func (p *idleRigRoleProcess) ready() error {
-	return p.post(p.daemon+"/legion/v1/claims/ready", claim.ReadyRequest{
+	return p.postDaemon(p.daemon+"/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: p.claimToken, SessionID: p.session, Secret: p.secret, Generation: p.generation,
 	}, nil)
 }
@@ -996,7 +1015,7 @@ func (p *idleRigRoleProcess) watchActivity() {
 // report posts one activity report through the daemon's own route, naming kinds as the
 // background work running, and records whether the daemon took it. The caller holds reportMu.
 func (p *idleRigRoleProcess) report(kinds []string) error {
-	err := p.post(p.daemon+"/legion/v1/claims/activity", claim.ActivityRequest{
+	err := p.postDaemon(p.daemon+"/legion/v1/claims/activity", claim.ActivityRequest{
 		ClaimToken: p.claimToken, SessionID: p.session, Secret: p.secret,
 		Activity: claim.SessionActivity{At: time.Now().UTC(),
 			BackgroundWork: claim.BackgroundWork{Running: len(kinds) > 0, Kinds: kinds}},
@@ -1031,7 +1050,7 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 				p.turnMu.Lock()
 				turn := p.turn
 				p.turnMu.Unlock()
-				if err := p.postContext(ctx, p.rig+"/agent/record", map[string]any{
+				if err := p.postUnder(ctx, p.rig+"/agent/record", map[string]any{
 					"pod": p.pod, "role": p.role, "kind": "wire_prompt", "id": prompt.ID,
 					"delivery": prompt.DeliveryID, "text": prompt.Message, "duringTurn": turn,
 				}, nil); err != nil {
@@ -1241,10 +1260,23 @@ func (e idleRigUnanswered) Error() string { return e.err.Error() }
 func (e idleRigUnanswered) Unwrap() error { return e.err }
 
 func (p *idleRigRoleProcess) post(url string, body, answer any) error {
-	return p.postContext(context.Background(), url, body, answer)
+	return p.postUnder(context.Background(), url, body, answer)
 }
 
-func (p *idleRigRoleProcess) postContext(ctx context.Context, url string, body, answer any) error {
+// postDaemon is post for a request to the daemon's API: it ends at daemonDeadline when the rig set
+// one, under a context cancelled once do has read and closed the answer's body, and otherwise it
+// is post, which ends only when it is answered or the process ends.
+func (p *idleRigRoleProcess) postDaemon(url string, body, answer any) error {
+	if p.daemonDeadline.IsZero() {
+		return p.post(url, body, answer)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), p.daemonDeadline)
+	defer cancel()
+	return p.postUnder(ctx, url, body, answer)
+}
+
+// postUnder is post under ctx, which the request and the read of its answer's body end with.
+func (p *idleRigRoleProcess) postUnder(ctx context.Context, url string, body, answer any) error {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return err
