@@ -155,7 +155,13 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 	if start.Gate.Rows, err = store.GatesOf(ctx, tx, root.Key); err != nil {
 		return ArchitectStart{}, err
 	}
-	if start.Served, start.ServedEntry, err = store.ArchitectServed(ctx, tx, root.Tree); err != nil {
+	// The root is the reading daemon's own record, so its key's project is the daemon's, whose
+	// claim answers where two claim projects hold a root architect claim of it.
+	project, err := claim.ProjectToken(claim.ProjectOfKey(root.Key))
+	if err != nil {
+		return ArchitectStart{}, err
+	}
+	if start.Served, start.ServedEntry, err = store.ArchitectServed(ctx, tx, project, root.Tree); err != nil {
 		return ArchitectStart{}, err
 	}
 	if start.Resting, err = restingRootsTask(ctx, tx, store, root.Key); err != nil {
