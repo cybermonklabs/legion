@@ -772,11 +772,13 @@ func (l *RevisionLoop) keepPublishing(ctx context.Context) {
 // revisionIndex is the loop as the cache its watch feeds (kvwatch.Cache).
 type revisionIndex struct{ l *RevisionLoop }
 
-// indexedValue is what the index reads of a value of a head's state: its ledger's owed ranges, in a
-// source series' record, decompressed (inflateSource), or in a sending state's JSON.
+// indexedValue is what the index reads of a value of a head's state: its ledger's transition and
+// owed ranges, in a source series' record and in the sending state it carries, each decompressed
+// (inflateSource), the newer transition of the two, or in a sending state's JSON.
 type indexedValue struct {
 	Ledger struct {
-		Owed []owedRange `json:"owed"`
+		Transition uint64      `json:"transition"`
+		Owed       []owedRange `json:"owed"`
 	} `json:"ledger"`
 }
 
@@ -806,12 +808,19 @@ func (x revisionIndex) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	var value indexedValue
 	if entry.Op == kvwatch.OpPut {
 		data := entry.Value
+		var sending []byte
 		var err error
 		if source {
-			data, _, err = inflateSource(data)
+			data, sending, _, err = inflateSource(data)
 		}
 		if err == nil {
 			err = json.Unmarshal(data, &value)
+		}
+		if err == nil && sending != nil {
+			var sent indexedValue
+			if err = json.Unmarshal(sending, &sent); err == nil && sent.Ledger.Transition > value.Ledger.Transition {
+				value = sent
+			}
 		}
 		if err != nil {
 			l.log.Warn("ci revisions index passed over a value", "key", entry.Key, "revision", entry.Revision, "error", err.Error())

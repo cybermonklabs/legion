@@ -17,13 +17,15 @@ const evidenceKind = "ci-source"
 
 // evidenceValue is one source series of a head, at its key src.<series> (D3): the head's current
 // evidence, the current revision it owes (Seq, LowestSeq, Complete and AnswersRead, with the
-// record), at most one kept revision's frozen text (Kept) and the head's transition ledger as of
-// the transition that wrote it. The current revision's text is the encoding of this value's
-// revision (evidenceValue.revision), fixed once its first send begins, since from then on a change
-// keeps it in the kept slot before it replaces it (sourceTransition). The value is stored framed in
-// its parts (frameSource): its JSON without the kept text, compressed, and the kept text as it was
-// sent. The value is never shared with an older settlement-record reader. No source payload is kept
-// in Store: each mutation reads the leader afresh.
+// record), at most one kept revision's frozen text (Kept), the current revision's frozen text once
+// its first send began (SentText), with the sending state that first send began (Sent), and the
+// head's transition ledger as of the source change that wrote it. A revision's text is encoded once,
+// at the first of its first send (Store.freezeSend) and its move to the kept slot
+// (sourceTransition), and from then on every send publishes those bytes and the kept slot takes
+// them as they are. The value is stored framed in its parts (frameSource): its JSON without the
+// sending state and the texts, compressed, the kept text as sent, the sending state compressed, and
+// the first-send text as sent. The value is never shared with an older settlement-record reader. No
+// source payload is kept in Store: each mutation reads the leader afresh.
 type evidenceValue struct {
 	Kind   string `json:"kind"`
 	Series string `json:"series"`
@@ -60,14 +62,27 @@ type evidenceValue struct {
 	// frozen when a change replaced it as the current revision (D3, healthy changes). It is kept
 	// until a change finds it acknowledged.
 	Kept *keptRevision `json:"kept,omitempty"`
-	// Ledger is the head's ledger as of the transition that wrote this value (headLedger).
+	// Ledger is the head's ledger as of the source change that wrote this value (headLedger); a
+	// first send that wrote it carries its own in Sent.
 	Ledger headLedger `json:"ledger"`
+	// Sent is the head's sending state as a transition that wrote this value left it, nil where the
+	// sending key holds the newest: the first send of the current revision commits it here, beside
+	// the revision's frozen text, under the head fence, and a source change carries it on while no
+	// write of the sending key followed (headSnapshot.carriedSent). The value stores it as a part
+	// of its own, not in its JSON (frameSource).
+	Sent *sentValue `json:"-"`
+	// SentText is the current revision's text once its first send began: the exact bytes the
+	// store's encoder wrote at that first send, compressed, which it and every send again publish
+	// and which the kept slot takes as they are when a change replaces the revision. The value
+	// stores it beside its record, not in its JSON (frameSource).
+	SentText []byte `json:"-"`
 }
 
 // keptRevision is a revision a source series keeps besides its current one: its inclusive range
-// and its text, which no later change rewrites. The text is the exact bytes cievidence.EncodeRevision
-// wrote, compressed, which each send of the revision publishes; the value stores it beside its
-// record, not in its JSON (frameSource).
+// and its text, which no later change rewrites. The text is the exact bytes the store's encoder
+// wrote, compressed, once, at the revision's first send or its move to the kept slot, whichever came
+// first, which each send of the revision publishes; the value stores it beside its record, not in
+// its JSON (frameSource).
 type keptRevision struct {
 	Seq       uint64 `json:"seq"`
 	LowestSeq uint64 `json:"lowest_seq"`
@@ -170,34 +185,52 @@ func (s *Store) readEvidence(ctx context.Context, head cievidence.Head) (evidenc
 	if err != nil || !ok {
 		return evidenceValue{}, 0, err
 	}
-	value, err := decodeSource(head, msg)
+	value, _, err := decodeSource(head, msg)
 	if err != nil {
 		return evidenceValue{}, 0, err
 	}
 	return value, msg.Sequence, nil
 }
 
-// decodeSource is msg, a message of head's source keys, as its source series: its record
-// decompressed and its kept text as stored (inflateSource). A value that is not the frame this build
-// writes, or whose record does not decompress within cievidence.DecodedRevisionBytes, is refused with
-// a *valueError.
-func decodeSource(head cievidence.Head, msg leaderMessage) (evidenceValue, error) {
-	record, kept, err := inflateSource(msg.Data)
+// decodeSource is msg, a message of head's source keys, as its source series: its record and its
+// sending state decompressed and its texts as stored (inflateSource), and its compressed record as
+// stored. A value that is not the frame this build writes, or whose record or sending state does not
+// decompress within cievidence.DecodedRevisionBytes, is refused with a *valueError; one whose parts
+// do not agree with its record (a kept text where it keeps no revision, a first-send text where its
+// sending state began no send of its current revision, or the other way about) is refused too.
+func decodeSource(head cievidence.Head, msg leaderMessage) (evidenceValue, []byte, error) {
+	record, sending, frame, err := inflateSource(msg.Data)
 	if err != nil {
-		return evidenceValue{}, fmt.Errorf("cistore: decode evidence of %s at %s: %w", head, msg.Subject, err)
+		return evidenceValue{}, nil, fmt.Errorf("cistore: decode evidence of %s at %s: %w", head, msg.Subject, err)
 	}
 	var value evidenceValue
 	if err := json.Unmarshal(record, &value); err != nil {
-		return evidenceValue{}, fmt.Errorf("cistore: decode evidence of %s: %w", head, err)
+		return evidenceValue{}, nil, fmt.Errorf("cistore: decode evidence of %s: %w", head, err)
+	}
+	if sending != nil {
+		var sent sentValue
+		if err := json.Unmarshal(sending, &sent); err != nil || sent.Kind != sentKind || sent.Series != value.Series {
+			return evidenceValue{}, nil, fmt.Errorf("cistore: invalid sending state in the source evidence of %s at %s", head, msg.Subject)
+		}
+		value.Sent = &sent
 	}
 	if value.Kind != evidenceKind || value.Series == "" || value.Record.Head != head || msg.Subject != evidenceSubject(head, sourceKeyPrefix+value.Series) ||
-		(value.Kept != nil) != (len(kept) > 0) {
-		return evidenceValue{}, fmt.Errorf("cistore: invalid source evidence of %s at %s", head, msg.Subject)
+		(value.Kept != nil) != (len(frame.kept) > 0) || value.sendBegun() != (len(frame.sent) > 0) {
+		return evidenceValue{}, nil, fmt.Errorf("cistore: invalid source evidence of %s at %s", head, msg.Subject)
 	}
 	if value.Kept != nil {
-		value.Kept.Text = kept
+		value.Kept.Text = frame.kept
 	}
-	return value, nil
+	if len(frame.sent) > 0 {
+		value.SentText = frame.sent
+	}
+	return value, frame.record, nil
+}
+
+// sendBegun reports whether the sending state value carries began the first send of its current
+// revision: the state the first-send transition wrote beside the revision's text (Store.freezeSend).
+func (value evidenceValue) sendBegun() bool {
+	return value.Sent != nil && value.Sent.Sending != nil && *value.Sent.Sending == owedRange{value.LowestSeq, value.Seq}
 }
 
 // RecordAnswer folds a whole GitHub read, including its source boundary and read

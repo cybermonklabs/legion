@@ -628,6 +628,12 @@ type Store struct {
 	// place of the state the stream's leader answered (readPublishing): a test plants an old read
 	// there. Nil in every store but a test's.
 	publishingHook func(publishingState) publishingState
+	// encodeRevision is the store's one encoder of a revision's text, cievidence.EncodeRevision
+	// in every store: the first send of a current revision (freezeSend) and a revision's move to
+	// the kept slot before any send of it (sourceTransition) encode through it, once each, and the
+	// revision check of a source change (encodeEvidence) too. A test replaces it with an encoder
+	// that writes other compressed bytes for the same JSON; no production caller sets it.
+	encodeRevision func(cievidence.Revision) ([]byte, error)
 
 	// The change feed, guarded by mu. feedAttached says a summary loop consumes it
 	// (attachSummary). While it is set, changed holds the keys whose cached record changed since
@@ -797,6 +803,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		summaryObserver: o.summaryObserver,
 		ttl:             o.ttl,
 		evidence:        o.evidence,
+		encodeRevision:  cievidence.EncodeRevision,
 	}
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
@@ -885,11 +892,12 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 		return nil, fmt.Errorf("cistore: evidence handle names bucket %q, want %q", o.evidence.Bucket(), cievidence.EvidenceBucketName)
 	}
 	s := &Store{
-		combiners: map[string]*keyCombiner{},
-		rewatched: make(chan struct{}),
-		logger:    logger,
-		clock:     o.clock,
-		evidence:  o.evidence,
+		combiners:      map[string]*keyCombiner{},
+		rewatched:      make(chan struct{}),
+		logger:         logger,
+		clock:          o.clock,
+		evidence:       o.evidence,
+		encodeRevision: cievidence.EncodeRevision,
 	}
 	// One handle for the store's life: nothing moves it, since a writer has no watcher to
 	// rewatch. The cache stays its zero value, since nothing a writer calls reads or writes it.

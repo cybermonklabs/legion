@@ -30,13 +30,14 @@ const (
 )
 
 // maxEvidenceValueBytes bounds the message of a source series' write as the stream takes it: its
-// stored value (frameSource), its current evidence, compressed, at most maxRecordBytes, and the
-// frozen text of the revision it keeps, compressed as it was sent, with their frame (D7, D16), and
+// stored value (frameSource), its current evidence, compressed, at most maxRecordBytes, the frozen
+// text of the revision it keeps and the frozen text of its current revision's first send, each
+// compressed as it was sent, and the sending state it carries, with their frame (D7, D16), and
 // beside it the header block of the fenced write that carries it (headWriteHeaderBytes). The server
 // holds a message's headers and data together to the bucket's stored-value bound, which
 // EvidenceBucketConfig sets to this, so a change the store takes is never one the server refuses for
-// its size. A change whose write would pass it is refused before commit; no frozen text is trimmed
-// to fit.
+// its size. A change or a first send whose write would pass it is refused before commit; no frozen
+// text is trimmed to fit.
 const maxEvidenceValueBytes = 960 << 10
 
 // headPublishWait bounds the wait for the acknowledgement of one write of a head's state. A write
@@ -76,7 +77,8 @@ const (
 // The reasons the store refuses a source change before it commits it, leaving its input pending
 // (refuseChange): its evidence above maxRecordBytes compressed once output gave way, its evidence
 // decompressing to more than cievidence.DecodedRevisionBytes once output gave way, its stored value
-// with the revision it keeps and its write's headers above maxEvidenceValueBytes, a revision no
+// with every frozen text and sending state it holds and its write's headers above
+// maxEvidenceValueBytes (also the refusal of a first send whose write would pass it), a revision no
 // reader would take, and no revision slot within the write's deadline.
 const (
 	refusedRecordBound  = "record bound"
@@ -235,19 +237,23 @@ type headWrite struct {
 	data []byte
 }
 
-// headSnapshot is one consistent read of a head's state (readHead): its source series and its
-// sending state, each with the stream sequence of its message; the head's frontier, the stream
-// sequence of the newest write of any of its keys, which the head's next write names (changeHead);
-// and the publishing state as the stream's leader held it after the head's values, under which a
-// transition of the head decides (D3).
+// headSnapshot is one consistent read of a head's state (readHead): its source series, with its
+// record compressed as stored, and its sending state, each with the stream sequence of its message;
+// the head's frontier, the stream sequence of the newest write of any of its keys, which the head's
+// next write names (changeHead); and the publishing state as the stream's leader held it after the
+// head's values, under which a transition of the head decides (D3). The sending state is the head's
+// newest (settle): the sending key's, or the one the source series carries where it was written
+// after the key (sentInSource).
 type headSnapshot struct {
-	head       cievidence.Head
-	frontier   uint64
-	source     evidenceValue
-	sourceAt   uint64
-	sent       sentValue
-	sentAt     uint64
-	publishing publishingState
+	head         cievidence.Head
+	frontier     uint64
+	source       evidenceValue
+	sourceRecord []byte
+	sourceAt     uint64
+	sent         sentValue
+	sentAt       uint64
+	sentInSource bool
+	publishing   publishingState
 }
 
 // take places msg, a message of a key of the head, in the snapshot. A message with no data, a marker
@@ -266,24 +272,49 @@ func (snap *headSnapshot) take(msg leaderMessage) error {
 		}
 		snap.sent, snap.sentAt = sent, msg.Sequence
 	case strings.HasPrefix(key, sourceKeyPrefix):
-		value, err := decodeSource(snap.head, msg)
+		value, record, err := decodeSource(snap.head, msg)
 		if err != nil {
 			return err
 		}
-		snap.source, snap.sourceAt = value, msg.Sequence
+		snap.source, snap.sourceRecord, snap.sourceAt = value, record, msg.Sequence
 	default:
 		return fmt.Errorf("cistore: the key %s of %s is no key of a head's state", key, snap.head)
 	}
 	return nil
 }
 
+// settle makes the snapshot's sending state the head's newest once its values are read: the sending
+// state the source series carries (evidenceValue.Sent), where the source was written after the
+// sending key, which a first send of the current revision and the source changes after it leave so
+// until the sending key's next write; else the sending key's.
+func (snap *headSnapshot) settle() {
+	if sent := snap.source.Sent; sent != nil && snap.sourceAt > snap.sentAt {
+		snap.sent, snap.sentInSource = *sent, true
+	}
+}
+
 // ledger is the head's newest ledger: the sending state's where it is of the source series and was
-// written after it, the source series' otherwise.
+// written after it, or where the source series carries it and it is the newer transition of the two
+// (a first send that wrote the source series); the source series' otherwise.
 func (snap *headSnapshot) ledger() headLedger {
 	if snap.sent.Series == snap.source.Series && snap.sentAt > snap.sourceAt || snap.sourceAt == 0 {
 		return snap.sent.Ledger
 	}
+	if snap.sentInSource && snap.sent.Ledger.Transition > snap.source.Ledger.Transition {
+		return snap.sent.Ledger
+	}
 	return snap.source.Ledger
+}
+
+// carriedSent is the sending state a source change writes in its value: the head's newest where the
+// source series carries it (sentInSource), so the change keeps what the first send of its current
+// revision began; nil where the sending key holds it.
+func (snap *headSnapshot) carriedSent() *sentValue {
+	if !snap.sentInSource {
+		return nil
+	}
+	sent := snap.sentFor(snap.source.Series)
+	return &sent
 }
 
 // acked is the sequence of the source series' newest acknowledged revision, 0 for none.
@@ -385,14 +416,18 @@ func owedRanges(value evidenceValue, acked uint64) []owedRange {
 	return owed
 }
 
-// text is rev's text: the kept slot's frozen text as the source series stores it, the compressed
-// bytes its first send published, or the encoding of the source series' current revision, which no
-// change rewrites once its first send began.
+// text is the stored text of rev, a revision whose first send began: the kept slot's frozen text, or
+// the current revision's first-send text (evidenceValue.SentText), each the compressed bytes its
+// first send published. Nothing encodes a revision whose send began, so a revision whose send began
+// with no stored text is refused.
 func (snap *headSnapshot) text(rev owedRevision) ([]byte, error) {
 	if rev.kept {
 		return snap.source.Kept.Text, nil
 	}
-	return cievidence.EncodeRevision(snap.source.revision())
+	if len(snap.source.SentText) == 0 {
+		return nil, fmt.Errorf("cistore: the revision %d of %s began its send with no stored text", rev.Seq, snap.head)
+	}
+	return snap.source.SentText, nil
 }
 
 // nextSeq is the sequence of the head's next change: past every sequence the head's state names,
@@ -507,6 +542,7 @@ func (s *Store) readHead(ctx context.Context, head cievidence.Head) (headSnapsho
 			return snap, err
 		}
 		if again.Sequence == front.Sequence {
+			snap.settle()
 			return snap, nil
 		}
 		if err := s.clock.Sleep(ctx, casBackoff(attempt)); err != nil {
@@ -678,8 +714,12 @@ func (s *Store) changeEvidence(ctx context.Context, head cievidence.Head, apply 
 // series where the head has none, and apply's change at that sequence. Where the change goes
 // depends on the head's slots (headSnapshot.slot): it starts the current revision, joins it, or
 // keeps the current revision's text in the kept slot first; with both slots owed it waits
-// (errSlotWait). The value carries the ledger moved on by the change, and is checked against its
-// bounds before it is written (encodeEvidence). out is the value as apply left it, written or not.
+// (errSlotWait). The kept slot takes the text the current revision's first send stored, as it is,
+// where that send began, and otherwise the revision's encoding, made here, its one. The value
+// carries the sending state the head's newest first send left in the source series, while no write
+// of the sending key followed (headSnapshot.carriedSent), and the ledger moved on by the change, and
+// is checked against its bounds before it is written (encodeEvidence). out is the value as apply
+// left it, written or not.
 func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evidenceValue, uint64) bool, out *evidenceValue) (*headWrite, error) {
 	value := snap.source
 	next := snap.nextSeq(s.clock.Now())
@@ -689,9 +729,15 @@ func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evid
 	slot := snap.slot()
 	var kept *keptRevision
 	if slot == slotKeep {
-		text, err := cievidence.EncodeRevision(snap.source.revision())
+		var text []byte
+		var err error
+		if snap.collecting() {
+			text, err = s.encodeRevision(snap.source.revision())
+		} else {
+			text, err = snap.text(owedRevision{owedRange: owedRange{snap.source.LowestSeq, snap.source.Seq}})
+		}
 		if err != nil {
-			return nil, fmt.Errorf("cistore: the revision %d of %s does not encode: %w", snap.source.Seq, snap.head, err)
+			return nil, fmt.Errorf("cistore: the revision %d of %s has no text for the kept slot: %w", snap.source.Seq, snap.head, err)
 		}
 		kept = &keptRevision{Seq: snap.source.Seq, LowestSeq: snap.source.LowestSeq, Text: text}
 	}
@@ -713,6 +759,7 @@ func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evid
 	if kept != nil {
 		value.Kept = kept
 	}
+	value.Sent, value.SentText = snap.carriedSent(), nil
 	if slot != slotJoin {
 		value.LowestSeq = next
 	}
@@ -738,15 +785,13 @@ func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evid
 }
 
 // encodeEvidence is value's stored value (frameSource), checked against its bounds before commit
-// (D7, D16), each on its bytes as stored or sent: its record, the value without the kept revision's
-// text, at most maxRecordBytes compressed and decompressing to at most
+// (D7, D16), each on its bytes as stored or sent: its record, the value without its sending state
+// and its texts, at most maxRecordBytes compressed and decompressing to at most
 // cievidence.DecodedRevisionBytes, run output giving way first (logged), identity and status never;
-// its current revision one a reader takes (cievidence.EncodeRevision, which writes no text that
-// decompresses to more); and the framed value, with the kept revision's frozen text as it was sent,
-// within maxEvidenceValueBytes together with the header block of the write that carries it
-// (headWriteHeaderBytes), as the server counts it. A value that passes a bound is refused with its
-// reason (refuseChange) and nothing is written: no frozen text is trimmed and no accepted run
-// dropped.
+// its current revision one a reader takes (the store's encoder, cievidence.EncodeRevision, which
+// writes no text that decompresses to more); and the framed value within its bound (frameEvidence).
+// A value that passes a bound is refused with its reason (refuseChange) and nothing is written: no
+// frozen text is trimmed and no accepted run dropped.
 func (s *Store) encodeEvidence(value *evidenceValue) ([]byte, error) {
 	head := value.Record.Head
 	record, decoded, err := recordBytes(value)
@@ -775,26 +820,47 @@ func (s *Store) encodeEvidence(value *evidenceValue) ([]byte, error) {
 		s.logger.Slog().Warn("ci evidence output dropped at record bound", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA,
 			"bytes", len(record), "decoded_bytes", decoded, "bound", maxRecordBytes)
 	}
-	if _, err := cievidence.EncodeRevision(value.revision()); err != nil {
+	if _, err := s.encodeRevision(value.revision()); err != nil {
 		err = fmt.Errorf("cistore: the change %d of %s makes no revision a reader takes: %w", value.Seq, head, err)
 		s.refuseChange(head, refusedRevision, err)
 		return nil, err
 	}
-	var kept []byte
+	return s.frameEvidence(value, record)
+}
+
+// frameEvidence is value's stored value, record its record compressed as stored: framed with the
+// kept revision's frozen text, the sending state it carries, compressed, and its current revision's
+// first-send text (frameSource), and checked, every part counted, within maxEvidenceValueBytes
+// together with the header block of the write that carries it (headWriteHeaderBytes), as the server
+// counts it. Its fullest is a value that keeps a revision while its current revision's send began:
+// the record and two frozen texts. A value that passes the bound is refused with its reason
+// (refuseChange) and nothing is written: no frozen text is trimmed.
+func (s *Store) frameEvidence(value *evidenceValue, record []byte) ([]byte, error) {
+	head := value.Record.Head
+	frame := sourceFrame{record: record, sent: value.SentText}
 	if value.Kept != nil {
-		kept = value.Kept.Text
+		frame.kept = value.Kept.Text
 	}
-	stored := frameSource(record, kept)
-	if headers := headWriteHeaderBytes(head); len(stored)+headers > maxEvidenceValueBytes {
-		err := fmt.Errorf("%w: evidence of %s is %d bytes stored with the revision it keeps and %d of its write's headers, bound %d", bus.ErrTooLarge, head, len(stored), headers, maxEvidenceValueBytes)
+	if value.Sent != nil {
+		sending, err := json.Marshal(value.Sent)
+		if err != nil {
+			return nil, err
+		}
+		if frame.sending, err = deflateValue(sending); err != nil {
+			return nil, err
+		}
+	}
+	if headers := headWriteHeaderBytes(head); frame.size()+headers > maxEvidenceValueBytes {
+		err := fmt.Errorf("%w: evidence of %s is %d bytes stored with the revision it keeps and %d of its write's headers, bound %d: its record %d bytes, its kept text %d, its sending state %d and its current revision's first-send text %d",
+			bus.ErrTooLarge, head, frame.size(), headers, maxEvidenceValueBytes, len(frame.record), len(frame.kept), len(frame.sending), len(frame.sent))
 		s.refuseChange(head, refusedValueBound, err)
 		return nil, err
 	}
-	return stored, nil
+	return frameSource(frame), nil
 }
 
-// recordBytes is value's record as stored: its JSON, which leaves out the kept revision's text,
-// compressed (deflateValue), and the size of that JSON. A JSON of more than
+// recordBytes is value's record as stored: its JSON, which leaves out its sending state and its
+// texts, compressed (deflateValue), and the size of that JSON. A JSON of more than
 // cievidence.DecodedRevisionBytes, which no reader takes, it does not compress, and answers nil.
 func recordBytes(value *evidenceValue) ([]byte, int, error) {
 	plain, err := json.Marshal(value)
@@ -852,9 +918,12 @@ type pendingRevision struct {
 // first send under the head fence before the caller publishes it (D3, the join and send start race):
 // a change that commits first moves the frontier, and the send reads again; a send whose first
 // send began already (a send again, after a failure, a lost acknowledgement or a crash) commits
-// nothing and keeps the revision's sequence and text. A first send committed while the setting is
-// on activates the head in the current epoch (sentValue.Activated), where its own first frozen send
-// of the epoch did not already; one committed while the setting is off activates nothing. It answers
+// nothing and keeps the revision's sequence and the text its first send stored. The first send of a
+// kept revision publishes the text the kept slot holds and writes the sending state; the first send
+// of the current revision encodes its text, the revision's one encoding, and commits it in the source
+// series beside the sending state (freezeSend). A first send committed while the setting is on
+// activates the head in the current epoch (sentValue.Activated), where its own first frozen send of
+// the epoch did not already; one committed while the setting is off activates nothing. It answers
 // false where the head owes nothing.
 func (s *Store) startSend(ctx context.Context, head cievidence.Head) (pendingRevision, bool, error) {
 	if s.sendHook != nil {
@@ -867,13 +936,11 @@ func (s *Store) startSend(ctx context.Context, head cievidence.Head) (pendingRev
 		if len(owed) == 0 {
 			return nil, nil
 		}
-		text, err := snap.text(owed[0])
-		if err != nil {
-			return nil, fmt.Errorf("cistore: the revision %d of %s does not encode: %w", owed[0].Seq, head, err)
-		}
-		next = pendingRevision{series: snap.source.Series, owedRevision: owed[0], text: text}
+		next = pendingRevision{series: snap.source.Series, owedRevision: owed[0]}
 		if sending := snap.sending(); sending != nil && *sending == owed[0].owedRange {
-			return nil, nil
+			text, err := snap.text(owed[0])
+			next.text = text
+			return nil, err
 		}
 		sent := snap.sentFor(snap.source.Series)
 		sending := owed[0].owedRange
@@ -884,12 +951,51 @@ func (s *Store) startSend(ctx context.Context, head cievidence.Head) (pendingRev
 		sent.Ledger = snap.follow(sent.Series, ledgerDelta{Kind: transitionSend, Seq: sending.Seq, Op: op})
 		sent.Ledger.Owed = owedRanges(snap.source, snap.acked())
 		sent.Ledger.Mode = snap.modeOf(sent, sent.Series)
-		return sent.write()
+		if owed[0].kept {
+			next.text = snap.source.Kept.Text
+			return sent.write()
+		}
+		return s.freezeSend(snap, sent, &next)
 	})
 	if err != nil {
 		return pendingRevision{}, false, err
 	}
 	return next, next.Seq != 0, nil
+}
+
+// freezeSend is the write of the first send of snap's current revision (D3, D7): the revision's
+// text, encoded here through the store's encoder, the one encoding the revision ever has, stored in
+// the source series as the exact bytes next's publish sends, with sent, the sending state the send
+// begins, beside it, so the text and the state commit together under the head fence before the
+// publish. The record is the one the snapshot read, written as its stored bytes, not compressed
+// again, save that the text of a kept revision the stream acknowledged, which nothing sends again, is
+// let go with it, and the framed value is held to its bound (frameEvidence).
+func (s *Store) freezeSend(snap *headSnapshot, sent sentValue, next *pendingRevision) (*headWrite, error) {
+	text, err := s.encodeRevision(snap.source.revision())
+	if err != nil {
+		return nil, fmt.Errorf("cistore: the revision %d of %s does not encode: %w", snap.source.Seq, snap.head, err)
+	}
+	value := snap.source
+	record := snap.sourceRecord
+	if value.Kept != nil && value.Kept.Seq <= snap.acked() {
+		// The record without the kept revision is shorter than the one the store took, so it is
+		// within the decoded bound that one was.
+		value.Kept = nil
+		var decoded int
+		if record, decoded, err = recordBytes(&value); err != nil {
+			return nil, err
+		}
+		if record == nil {
+			return nil, fmt.Errorf("%w: evidence of %s decompresses to %d bytes, bound %d", bus.ErrTooLarge, snap.head, decoded, cievidence.DecodedRevisionBytes)
+		}
+	}
+	value.Sent, value.SentText = &sent, text
+	data, err := s.frameEvidence(&value, record)
+	if err != nil {
+		return nil, err
+	}
+	next.text = text
+	return &headWrite{key: sourceKeyPrefix + value.Series, data: data}, nil
 }
 
 // ackSend marks rev acknowledged under the head fence and counts it published once, by its flags,

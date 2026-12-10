@@ -469,12 +469,12 @@ func TestAHeadRecordAtItsBoundDropsOutputBeforeARun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, _, err := sourceParts(entry.Value())
+	frame, err := sourceParts(entry.Value())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(record) > maxRecordBytes || len(v.Record.CheckRuns) != len(runs) {
-		t.Fatalf("compressed bytes=%d runs=%d", len(record), len(v.Record.CheckRuns))
+	if len(frame.record) > maxRecordBytes || len(v.Record.CheckRuns) != len(runs) {
+		t.Fatalf("compressed bytes=%d runs=%d", len(frame.record), len(v.Record.CheckRuns))
 	}
 	for _, run := range v.Record.CheckRuns {
 		if run.Output.Title != "" || run.Output.Summary != "" {

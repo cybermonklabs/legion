@@ -225,9 +225,11 @@ type evidenceSource struct {
 
 // evidenceOf is head's current source series as the evidence bucket's stream holds it, and false
 // where it holds none. The stream holds it framed as internal/cistore writes it
-// (evidence_value.go): a format byte, the big-endian length of its record compressed with deflate,
-// that record, and the text of the revision it keeps; the test reads the record, decompressed
-// through a reader bounded at 16 MiB plus one byte, and refuses any byte after its stream.
+// (evidence_value.go): a format byte, 2, the big-endian lengths of its record compressed with
+// deflate, of the text of the revision it keeps and of the sending state it carries, then those
+// parts and the text of its current revision's first send; the test reads the record,
+// decompressed through a reader bounded at 16 MiB plus one byte, and refuses any byte after its
+// stream.
 func (h *harness) evidenceOf(head cievidence.Head) (evidenceSource, bool) {
 	h.t.Helper()
 	stream, err := h.jetStream().Stream(h.giveUp, "KV_"+cievidence.EvidenceBucketName)
@@ -243,11 +245,15 @@ func (h *harness) evidenceOf(head cievidence.Head) (evidenceSource, bool) {
 	if err != nil {
 		h.t.Fatalf("read the evidence of %s: %v", head, err)
 	}
-	const header = 1 + 4
-	if len(msg.Data) < header || msg.Data[0] != 1 || int(binary.BigEndian.Uint32(msg.Data[1:header])) > len(msg.Data)-header {
+	const header = 1 + 3*4
+	if len(msg.Data) < header || msg.Data[0] != 2 {
 		h.t.Fatalf("the evidence of %s is not framed as a source series: % x", head, msg.Data[:min(len(msg.Data), header)])
 	}
-	compressed := bytes.NewReader(msg.Data[header : header+int(binary.BigEndian.Uint32(msg.Data[1:header]))])
+	parts := uint64(binary.BigEndian.Uint32(msg.Data[1:])) + uint64(binary.BigEndian.Uint32(msg.Data[5:])) + uint64(binary.BigEndian.Uint32(msg.Data[9:]))
+	if parts > uint64(len(msg.Data)-header) {
+		h.t.Fatalf("the evidence of %s names parts of %d bytes in its %d", head, parts, len(msg.Data)-header)
+	}
+	compressed := bytes.NewReader(msg.Data[header : header+int(binary.BigEndian.Uint32(msg.Data[1:]))])
 	record, err := io.ReadAll(io.LimitReader(flate.NewReader(compressed), cievidence.DecodedRevisionBytes+1))
 	if err != nil || len(record) > cievidence.DecodedRevisionBytes || compressed.Len() > 0 {
 		h.t.Fatalf("the evidence of %s decompresses to %d bytes with %d after its stream: %v", head, len(record), compressed.Len(), err)
