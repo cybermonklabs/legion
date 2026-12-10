@@ -136,14 +136,17 @@ Checkpoint requests come from each ordered attrs.statements entry, never the hel
 attempts attribute. A successful file_copy CREATE requests two, wal_log zero; it opens a
 lifetime even when migration or JIT later fails. Each successful DROP that ends that lifetime
 requests one. A successful DROP of a named database with no current established lifetime in the
-job, on its established server, requests 0 or 1, since dropdb's one return before its RequestCheckpoint is
-IF EXISTS of a database that does not exist: it reads `0–1 (bound: a successful drop of a name
-with no lifetime in the job)`, and the name is absent after it. Here no lifetime means no current
+job, on its established server, requests 0 or 1, since dropdb's one return before its
+RequestCheckpoint is IF EXISTS of a database that does not exist: it reads `0–1 (bound: a
+successful drop of a name with no lifetime in the job)`. Here no lifetime means no current
 established lifetime on that server, not that no CREATE was attempted; an earlier unknown-outcome
-operation keeps its own gap. A DROP after a CREATE of its name
-refused at the verified source site createdb-55006-source-in-use counts 0, since createdb raises
-55006 only after its duplicate-name check passed. A CREATE refused at the verified source site
-createdb-42P04-database-exists shows the name existed: it clears an absent mark, so a later
+operation keeps its own gap. A successful DROP ends any lifetime of its name and establishes no
+absence, since SQL that no span records may create the name again: a later successful DROP of it
+with no recorded CREATE between reads the bound again. A DROP after a CREATE of its name refused at
+the verified source site createdb-55006-source-in-use counts 0, since createdb raises 55006 only
+after its duplicate-name check passed; that is the one absence the reader keeps, and the next
+successful DROP of the name ends it. A CREATE refused at the verified source site
+createdb-42P04-database-exists shows the name existed: it clears that absence, so a later
 successful DROP of the name reads the bound, while a live lifetime stays live and its DROP counts
 one. A 55006 or 42P04 SQLSTATE without its verified site is a gap, as every unverified failure is.
 A count or sum that holds a bound reads as its labelled range, each reason named once
@@ -2534,8 +2537,10 @@ def compute_job_lifetimes(executions: list[Execution]) -> None:
                 events.append((span_end(span), span["_index"], -1, execution,
                                {"span": span, "kind": "rename", "server": servers[span["_index"]]}))
     events.sort(key=lambda event: event[:3])
-    # True means a live database, False an established absent name. Uncertain outcomes erase
-    # either fact. Never move a lifetime to another server just because its name is unique.
+    # True means a live database; False an absent name that a CREATE refused at the verified 55006
+    # site established for that name alone, until a successful DROP or a rename of it. Uncertain
+    # outcomes erase either fact. Never move a lifetime to another server just because its name is
+    # unique.
     lifetimes: dict[tuple[str, str], bool] = {}
     for _, _, _, execution, operation in events:
         span = operation["span"]
@@ -2544,8 +2549,9 @@ def compute_job_lifetimes(executions: list[Execution]) -> None:
         if operation["kind"] == "rename":
             old, new = (server_instance(server), attrs.get("old_db")), (server_instance(server), attrs.get("new_db"))
             live = lifetimes.pop(old, None)
-            if span.get("error") is False and live is not None and not server.startswith("not read"):
-                lifetimes[new] = live
+            # Only a live lifetime moves to the new name; a 55006 absence never does.
+            if span.get("error") is False and live is True and not server.startswith("not read"):
+                lifetimes[new] = True
             else:
                 lifetimes.pop(new, None)
             continue
@@ -2584,10 +2590,12 @@ def compute_job_lifetimes(executions: list[Execution]) -> None:
             # established lifetime in the job takes the bound below.
             operation["requests"] = operation_gap(operation, "successful drop has no established lifetime or absent name")
         else:
-            # A name with no current established lifetime in the job requested 0 or 1 (UNLIVED_DROP);
-            # either way the drop leaves it absent, so a later drop of it on this server counts 0.
-            operation["requests"] = int(lifetimes[key]) if key in lifetimes else UNLIVED_DROP_BOUND
-            lifetimes[key] = False
+            # A DROP that ends a live lifetime requests one, and one after a verified 55006 refusal
+            # none. Any other name with no current established lifetime requested 0 or 1
+            # (UNLIVED_DROP). The DROP leaves no lifetime and no absence: SQL that no span records
+            # may create the name again, so a later successful DROP of it reads the bound again.
+            live = lifetimes.pop(key, None)
+            operation["requests"] = UNLIVED_DROP_BOUND if live is None else int(live)
 
 
 def compute_figures(execution: Execution, users: Users, has_server: bool) -> None:

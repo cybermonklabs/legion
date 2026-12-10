@@ -261,10 +261,11 @@ A CREATE span of a retained pre-cutover run with no `strategy` attribute is a fi
 One of a current-source run records the strategy of the SQL its emitter ran, and with none its requests read `not read`.
 Renames and drops follow that lifetime only on its established server.
 A successful DROP of a named database with no current established lifetime in the job, on its established server, requests 0 or 1, since `dropdb`'s one return before its `RequestCheckpoint` is `IF EXISTS` of a database that does not exist.
-It reads `0–1 (bound: a successful drop of a name with no lifetime in the job)`, and the name is absent after it.
+It reads `0–1 (bound: a successful drop of a name with no lifetime in the job)`.
 Here no lifetime means no current established lifetime on that server, not that no CREATE was attempted; an earlier unknown-outcome operation keeps its own gap.
-A DROP after a CREATE of its name refused at the verified source site `createdb-55006-source-in-use` counts 0, since `createdb` raises `55006` only after its duplicate-name check passed.
-A CREATE refused at the verified source site `createdb-42P04-database-exists` shows the name existed, so it clears an absent mark and a later successful DROP of the name reads the bound.
+A successful DROP ends any lifetime of its name and establishes no absence, since SQL that no span records may create the name again, so a later successful DROP of it with no recorded CREATE between reads the bound again.
+A DROP after a CREATE of its name refused at the verified source site `createdb-55006-source-in-use` counts 0, since `createdb` raises `55006` only after its duplicate-name check passed; that is the one absence the reader keeps, and the next successful DROP of the name ends it.
+A CREATE refused at the verified source site `createdb-42P04-database-exists` shows the name existed, so it clears that absence and a later successful DROP of the name reads the bound.
 A live lifetime stays live through that refusal, and its DROP counts 1.
 A `55006` or `42P04` SQLSTATE without its verified site is a gap, as every unverified failure is.
 A count or sum that holds a bound reads as its labelled range, each reason named once, and a gap in it still makes it a gap.
