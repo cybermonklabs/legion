@@ -67,7 +67,9 @@ const pageAttempts = 3
 // keys it.
 var dependencyKeys = []dependencyRow{
 	// Keyed by the canonical repository and the commit: delivery.commitPullKey, and the reader's
-	// askedPulls and readThroughs.
+	// askedPulls. The reader's walk memo, readThroughs, adds the result's issue to that pair, the
+	// repository named as the one the result's commit is of, "" for the issue's own
+	// (readThroughKey).
 	{
 		name: commitPullsRow, route: parityPulls,
 		pages: 1, attempts: pageAttempts,

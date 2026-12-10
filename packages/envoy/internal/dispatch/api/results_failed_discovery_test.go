@@ -27,9 +27,11 @@ import (
 // failing the read of the commit's pull requests, GitHub failing the read of a pull request's
 // commit messages, so that its head, at the commit or past it, is stored without its attribution,
 // and Dispatch's own read of the heads it stores at the commit failing each leave open whether
-// that commit heads a pull request of the issue. So the result is not known, and neither is the
-// answer of each `before_merge` check whose heads that read could have added to, while each head
-// the check already names keeps the state its own results give it. The pull request the read
+// that commit heads a pull request of the issue. A commit the issue's own repository and a linked
+// one share is discovered in each, so a failed read of either leaves it open, whichever result at
+// it a read walks first. So the result is not known, and neither is the answer of each
+// `before_merge` check whose heads that read could have added to, while each head the check
+// already names keeps the state its own results give it. The pull request the read
 // missed may also be the issue's merge, so an `after_merge` or `default_branch` check of an issue
 // with no known merge reads every result and its pass not known, keeping each basis it names, and
 // one of an issue with a known merge reads not known each result of the repository whose read
@@ -912,6 +914,98 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			rig.wantStands(t, read, "k1", passAtLinked, model.CommitOtherCommit+" of "+parityLinkedRepo)
 			keptAnswer(t, rig, read, head)
 		})
+	})
+
+	// sharedCommit is a commit the issue's own repository and parityLinkedRepo share, as a fork and
+	// its upstream do, and ownAtShared and linkedAtShared are k1's passes there, one of each
+	// repository.
+	const (
+		sharedCommit   = "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7"
+		ownAtShared    = "k1's pass at the shared commit, of the issue's own repository"
+		linkedAtShared = "k1's pass at the shared commit, of the linked repository"
+	)
+	// sharedCommitRig is newDiscoveryIssue's issue, linked to pull request 7 of parityLinkedRepo,
+	// with ownAtShared and linkedAtShared recorded, the one recorded last the newer, which a read
+	// walks first (results_rows.go): ownAtShared where ownFirst. The stand-in holds a commit in one
+	// repository at a time (parityGitHub.holds), so each is recorded while the repository it is of
+	// holds the commit. GitHub answers the own repository's discovery of the commit naming no pull
+	// request.
+	sharedCommitRig := func(t *testing.T, ownFirst bool) (*discoveryRig, string) {
+		t.Helper()
+		rig, head := newDiscoveryIssue(t, appKey, false)
+		ownHolds := parityLinked{states: map[int]string{7: "open"}}
+		rig.stack.github.linksTo(ownHolds)
+		linkPullRequests(t, rig.stack.rig.handler, rig.issue, "https://github.com/"+parityLinkedRepo+"/pull/7")
+		recordOwn := func() {
+			rig.stack.github.linksTo(ownHolds)
+			rig.record(t, ownAtShared, "k1", "pass", sharedCommit)
+			if repo := storedCommitRepo(t, rig.stack.rig.database, model.CheckResult{ID: rig.ids[ownAtShared]}); repo != nil {
+				t.Fatalf("%s is stored as of %s, want the issue's own repository", ownAtShared, *repo)
+			}
+		}
+		recordLinked := func() {
+			rig.stack.github.linksTo(parityLinked{held: []string{sharedCommit}, states: map[int]string{7: "open"}})
+			rig.recordOfLinked(t, linkedAtShared, "k1", sharedCommit)
+		}
+		if ownFirst {
+			recordLinked()
+			recordOwn()
+		} else {
+			recordOwn()
+			recordLinked()
+		}
+		rig.github.answer(pullsKey(parityRepo, sharedCommit), discoveryAnswered("[]"))
+		return rig, head
+	}
+	sharedCommitOrders := []struct {
+		name     string
+		ownFirst bool
+	}{
+		{"the own result walked first", true},
+		{"the linked result walked first", false},
+	}
+
+	t.Run("an own and a linked result at one commit, the linked repository's read answering 500 and the own discovery answering: each repository's discovery of the commit runs, so the linked result reads unknown for read_failed naming that repository, and so does each check whose heads its discovery could add to, in either walk order", func(t *testing.T) {
+		t.Parallel()
+		for _, order := range sharedCommitOrders {
+			t.Run(order.name, func(t *testing.T) {
+				t.Parallel()
+				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+					rig, head := sharedCommitRig(t, order.ownFirst)
+					repository := parityLinkedCall(parityRepository)
+					rig.github.answer(repository, discoveryServerError)
+					read, asked := rig.read(t, caller, "the read whose read of the linked repository GitHub answers 500")
+					wantAsked(t, asked, pullsKey(parityRepo, sharedCommit), 1)
+					wantAsked(t, asked, repository, 1)
+					wantAsked(t, asked, pullsKey(parityLinkedRepo, sharedCommit), 0)
+					rig.wantStands(t, read, "k1", linkedAtShared, notKnownResult+" of "+parityLinkedRepo)
+					rig.wantStands(t, read, "k1", ownAtShared, notKnownResult)
+					rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
+					rig.wantStands(t, read, "k3", failAtHead, model.CommitAtBasis+" "+head)
+					wantPass(t, read, "k1", notKnownPass, head+": yes")
+					wantPass(t, read, "k3", notKnownPass, head+": no (fail)")
+				})
+			})
+		}
+	})
+
+	t.Run("control: an own and a linked result at one commit, with the linked repository's read answering, each stand at another commit and each check keeps its answer, in either walk order", func(t *testing.T) {
+		t.Parallel()
+		for _, order := range sharedCommitOrders {
+			t.Run(order.name, func(t *testing.T) {
+				t.Parallel()
+				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+					rig, head := sharedCommitRig(t, order.ownFirst)
+					read, _ := rig.read(t, caller, "the read whose discoveries answer")
+					rig.wantStands(t, read, "k1", linkedAtShared, model.CommitOtherCommit+" of "+parityLinkedRepo)
+					rig.wantStands(t, read, "k1", ownAtShared, model.CommitOtherCommit)
+					rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
+					rig.wantStands(t, read, "k3", failAtHead, model.CommitAtBasis+" "+head)
+					wantPass(t, read, "k1", model.PassStandsYes, head+": yes")
+					wantPass(t, read, "k3", model.PassStandsNo, head+": no (fail)")
+				})
+			})
+		}
 	})
 
 	t.Run("the read of a linked repository answers 500, so a default_branch result at a commit of it reads unknown for read_failed naming it, not repository_unreadable, and the read after GitHub recovers places it at another commit of that repository", func(t *testing.T) {

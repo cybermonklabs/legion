@@ -3,6 +3,7 @@ package delivery
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -193,5 +194,63 @@ func TestAGitHubReadOfADeletedForksPullRequestIsComplete(t *testing.T) {
 			t.Errorf("#%d stores complete %v, read %v, issue %v; want complete, read and credited to nobody: "+
 				"GitHub's read of a deleted fork's pull request holds every source its attribution will have", number, complete, checked, credited)
 		}
+	}
+}
+
+// TestACutEnvelopeOfAForksPullRequestIsComplete: a `pull_request` envelope carries at most 2048
+// runes of the body and says so in body_truncated, and a cut body attributes nothing
+// (recordPullRequestHead). A head outside the pull request's own repository attributes nobody
+// whatever its title, body or branch say (headAttribution), so the cut hides no source from a
+// fork's pull request: its envelope stores the row complete and read, credited to nobody, although
+// its title and branch name an issue of this repository. The control is the same envelope from a
+// branch of the repository itself, whose cut body may hide the trailer that names its issue: it
+// stores the row incomplete and unread, for the reconcile's read of the whole body to decide.
+func TestACutEnvelopeOfAForksPullRequestIsComplete(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 84)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("#%s's commit messages were paged; a cut envelope reads none", r.PathValue("number"))
+		mustEncode(t, w, []any{})
+	})
+	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, unrenamed())
+	for _, row := range []struct {
+		name     string
+		number   int
+		headRepo string
+		// complete is whether the row stores its attribution complete, and so read.
+		complete bool
+	}{
+		{"a fork's pull request", 185, "stranger/widgets", true},
+		{"control: a pull request from a branch of the repository itself", 186, "acme/widgets", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			// Not parallel: the rows share the test's one database and its one issue.
+			if _, err := intake.recordPullRequestHead(ctx, map[string]string{
+				"kind": "pr", "action": "opened", "merged": "false", "repo": "acme/widgets",
+				"number": strconv.Itoa(row.number), "title": issue + " the work",
+				"body": "The work, described at length.", "body_truncated": "true",
+				"head_ref": "legion/" + issue, "head_repo": row.headRepo,
+				"head_sha": "8484848484848484848484848484848484848484", "base_ref": "main",
+				"url":        fmt.Sprintf("https://github.com/acme/widgets/pull/%d", row.number),
+				"updated_at": "2026-03-01T00:00:00Z",
+			}, row.number); err != nil {
+				t.Fatalf("record the cut envelope of #%d: %v", row.number, err)
+			}
+			var complete, checked bool
+			var credited *string
+			var source string
+			if err := pool.QueryRow(ctx, `
+				select attribution_complete, checked_at is not null, issue_key, attribution_source
+				from pull_request_heads where repo = 'acme/widgets' and number = $1
+			`, row.number).Scan(&complete, &checked, &credited, &source); err != nil {
+				t.Fatalf("read #%d: %v", row.number, err)
+			}
+			if complete != row.complete || checked != row.complete || credited != nil || source != string(sourceNone) {
+				t.Errorf("#%d, headed in %s, stores complete %v, read %v, issue %v, source %q; want complete and read %v, credited to nobody from %q",
+					row.number, row.headRepo, complete, checked, creditedTo(credited), source, row.complete, sourceNone)
+			}
+		})
 	}
 }
