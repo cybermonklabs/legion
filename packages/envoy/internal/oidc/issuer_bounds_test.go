@@ -317,6 +317,26 @@ func TestALazyVerifiersKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	}
 }
 
+// An issuer set's reads and Boot's tries use their production bounds unless an arm replaces them.
+func TestAnIssuerSetReadsUnderItsBoundsOrItsArm(t *testing.T) {
+	if NewIssuerSet([]NamedIssuer{{URL: "https://issuer.example"}}, 0).entries[0].keys.arm != nil {
+		t.Fatal("an issuer set with no arm has an arm, want discoveryAttemptTimeout and FetchTimeout")
+	}
+	issuer := oidctest.New(t)
+	issuer.PublishKey(t, "signing-key")
+	var arms recordingArm
+	set := NewIssuerSet([]NamedIssuer{{URL: issuer.URL()}}, 0, WithWaitArm(arms.arm))
+	if got, want := set.Boot(context.Background()), []IssuerRead{{Issuer: NamedIssuer{URL: issuer.URL()}, Read: true}}; !slices.Equal(got, want) {
+		t.Fatalf("Boot = %+v, want %+v", got, want)
+	}
+	if _, err := set.Key(context.Background(), issuer.URL(), "signing-key", testAlgorithm); err != nil {
+		t.Fatalf("Key: %v", err)
+	}
+	if got, want := arms.bounds(), []time.Duration{discoveryAttemptTimeout, discoveryAttemptTimeout, DefaultKeysFetchTimeout}; !slices.Equal(got, want) {
+		t.Fatalf("the arm was given %v, want %v: Boot's try, the discovery read, then the key-set read", got, want)
+	}
+}
+
 func TestALazyVerifiersCallerWaitsWithinItsBoundOrTheArm(t *testing.T) {
 	const bound = 4 * time.Second
 	fake := clocktest.New(time.Now())
