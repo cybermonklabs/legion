@@ -55,8 +55,9 @@ body: |-
   document.
   Tab keeps an item and the box's focus unchanged when nesting it would exceed the shared limit.
   When Shift+Tab puts later items under a moved item, and the first of them has nothing after its
-  marker, or holds a list numbered past 1 on its line, and comes straight after the moved item's
-  last paragraph, Dispatch writes a blank line before it so the Markdown keeps that item.
+  marker, or holds a marker after its own that cannot start a list there, an empty one or one
+  numbered past 1, and comes straight after the moved item's last paragraph, Dispatch writes a
+  blank line before it so the Markdown keeps that item.
   Shift+Tab on the inner item of a line of markers, such as Bravo in `- - Bravo`, also writes a
   blank line before that line, which keeps the markers before Bravo's, where it comes straight
   after a paragraph, so the Markdown keeps the paragraph and the emptied items, where the bare

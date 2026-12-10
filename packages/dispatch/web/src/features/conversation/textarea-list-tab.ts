@@ -461,9 +461,10 @@ function continuesParagraph(
 /** Whether the line of the item whose marker is `head`, right after a paragraph that ends at
  *  `paragraphEnd`, holds a marker that cannot interrupt that paragraph: `head` with nothing after
  *  it (`continuesParagraph`), or a marker after it on the line, after any that can, that cannot
- *  (`interruptsParagraph`), with words after it or none. CommonMark reads the line's first marker
- *  as an item and such a marker after it, with what follows it, as that item's words: `Para\n- - `
- *  as a list whose item holds `-`, and `Para\n- 2. x` as one whose item holds `2. x`. */
+ *  (`interruptsParagraph`), with words after it or none. CommonMark reads each marker before it as
+ *  an item, each in the one before, and it, with what follows it, as the words of the last of
+ *  them: `Para\n- - ` as a list whose item holds `-`, and `Para\n- 2. x` as one whose item holds
+ *  `2. x`. */
 function lineContinuesParagraph(
   text: string,
   head: ListMarker,

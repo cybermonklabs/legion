@@ -1025,8 +1025,10 @@ for (const { text, first, last, presses } of [
 
 // Tab over numbered items under an item with no numbered sublist opens one at 1. An empty item
 // there cannot interrupt the item's paragraph and becomes more of its words, so the next item
-// opens the list at 1 too; an item whose words open with a bullet, `1. - `, can interrupt it and
-// opens the list, so the next item joins it and keeps its number.
+// opens the list at 1 too; an item that opens with a bullet, `1. - `, can interrupt it and opens
+// the list, so the next item joins it and keeps its number. The rows pin the numbering, read with
+// GFM: until words are typed, GFM reads the moved empty items under Alpha's words otherwise than
+// the editor, which writes a blank line before them, R7's difference (2).
 for (const [before, after, items] of [
   [
     "1. Alpha\n2. - \n3. Charlie",
