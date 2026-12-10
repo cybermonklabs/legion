@@ -1729,8 +1729,8 @@ echo "case: on a pull request, ci-ok names a lane label on a not-run line only f
 # classes that step hands it, names each as not run at this head and names lane:daemon_go_tests
 # alone.
 reached_units='bazel_units={"attempt-orders": {"orders": [1]}, "daemon-go": {"daemon-go": [1]}}'
-got=$(outputs --event pull_request --verdicts true --label lane:attempt_orders --verdict "$reached_units")
-got_json=$(outputs_json "$got")
+got=$(raw_outputs --event pull_request --verdicts true --label lane:attempt_orders --verdict "$reached_units")
+got_json=$(outputs_json "$ci" "$got")
 check "under lane:attempt_orders both outputs are off" \
   "$(is "$(value "$got" attempt_orders)/$(value "$got" "$graph_held")" false/false)"
 held_needs=$(verdict_needs "$got_json" skipped attempt-orders | jq -c '.["daemon-go"].result = "skipped"')
