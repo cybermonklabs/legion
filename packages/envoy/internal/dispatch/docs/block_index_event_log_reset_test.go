@@ -248,9 +248,12 @@ func TestAProcessForgetsItsOldHorizonAfterAPeerRecoversTheCursor(t *testing.T) {
 	requireCursorTimestampMatches(t, database)
 }
 
-// The event read keeps the generation stable while the tick waits at an owner, but it must not
-// assign an XID before that wait. Both are observable in the blocked tick's own backend.
-func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *testing.T) {
+// The tick waits for the owners of the comments its events name before its transaction begins
+// (readEventsHolding, store.Pool.BeginHolding), so while it waits it holds neither an XID nor the
+// event log's ACCESS SHARE lock, which its transaction takes only after the owners are held: a
+// queued reset is not held behind an owner wait, and the transaction that follows reads the log
+// again under its own lock. Both are observable in the blocked tick's own backend.
+func TestTheBlockIndexTickWaitsForAnOwnerHoldingNeitherTheEventLogNorAnXID(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := testwait.Context(t)
@@ -289,8 +292,8 @@ func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *
 	`, holder.Conn().PgConn().PID()).Scan(&holdsLog); err != nil {
 		t.Fatalf("read the waiting tick's event log lock: %v", err)
 	}
-	if !holdsLog {
-		t.Error("the owner-blocked tick holds no ACCESS SHARE lock on events")
+	if holdsLog {
+		t.Error("the owner-blocked tick holds an ACCESS SHARE lock on events; want its owner wait before its transaction takes the event log")
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the owner: %v", err)

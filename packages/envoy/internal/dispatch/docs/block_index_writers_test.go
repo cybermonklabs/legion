@@ -618,7 +618,7 @@ var indexPasses = map[string]string{
 	"api/reviews.go#openApprovalAsk":             "the approval request the request opens and the ask.opened it appended",
 	"docs/ask_blocks.go#createAskBlock":          "the ask block the settlement opens and the document that holds it",
 	"docs/new_document.go#QueueNewArtifact":      "the document the write creates, the node the store holds at its address, and the event its caller appends",
-	"api/messages.go#createStoredMessage":        "the message the request stores and the event it appended",
+	"api/messages.go#storeMessage":               "the message the request stores and the event it appended",
 	"api/message_delivery.go#insertSessionReply": "the session's reply the request stores and the event it appended",
 	"api/broadcasts.go#writeBroadcast":           "each copy the broadcast stores and the event it appended for it",
 	// The nodes of the reasoning kinds - a lens, its findings, a risk and a
@@ -709,7 +709,7 @@ var indexPasses = map[string]string{
 	"api/artifacts.go#commitArtifactVersionEvent":   "the facts the version's index pass stated and the event that recorded the version",
 	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
-	"docs/block_index.go#indexOwedDocument":         "the facts the tick's index pass stated and the event that recorded the version",
+	"docs/block_index.go#indexOwedDocumentOnce":     "the facts the tick's index pass stated and the event that recorded the version",
 	// The seed's comments: their nodes, their author's person node and each comment's
 	// authored_by tuple, all drawn from the plan before any row is written (commentStoreWrite).
 	"cmd/dispatch-seed/write_items.go#writeComments": "the seed's own plan",
@@ -766,7 +766,7 @@ var indexPasses = map[string]string{
 	// under, and the sentinel where there is none, as this build's removal does. It states nothing
 	// beneath the node gone: the stale lenses on the document are StateStaleLensesGone's. It reads
 	// no projected table, and the store only to state the store's own next fact, so it is no repair.
-	"graphcensus/orphans.go#StateOrphanedGone": "each document node not gone at an issue's address that no artifacts row stands behind, the store's row of that node, and the artifact.removed event naming the address as its cause",
+	"graphcensus/orphans.go#stateOrphanedGoneOnce": "each document node not gone at an issue's address that no artifacts row stands behind, the store's row of that node, and the artifact.removed event naming the address as its cause",
 	// The block-index tick's sweep that states every stale lens gone, after its orphan sweep: what
 	// decides is the lens's own recorded row (graphstore.AttributeArtifactID) against the artifacts
 	// row at its document's address (refs.StaleSQL), the lens's own fact and the address's own row,
