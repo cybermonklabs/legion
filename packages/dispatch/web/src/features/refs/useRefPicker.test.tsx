@@ -526,14 +526,14 @@ test("a whole answer that names no document block, as a present search's does, k
   await waitFor(() => expect(drawnRows()).toEqual(["Issues: Notes", "Documents: notes.md"]));
   await user.keyboard("{ArrowDown}");
   await waitFor(() =>
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("notes.md")
+    expect(screen.getByRole("row", { selected: true })).toHaveTextContent("notes.md")
   );
 
   whole.resolve();
   // The whole answer's order is drawn, so the list is the whole answer's, and it holds the
   // document's row alone: no block row, since the hit names no block.
   await waitFor(() => expect(drawnRows()).toEqual(["Documents: notes.md", "Issues: Notes"]));
-  expect(screen.getByRole("option", { selected: true })).toHaveTextContent("notes.md");
+  expect(screen.getByRole("row", { selected: true })).toHaveTextContent("notes.md");
   await user.keyboard("{Enter}");
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/artifact/notes-md"));
 });
