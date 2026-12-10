@@ -350,7 +350,10 @@ func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 // update on the client's request wait would wait to the test's give-up.
 // After the relay drops the update, the row moves the start's fake clock to the earliest pending
 // deadline, the update's own RequestTimeout. If the update waits on the JetStream context instead,
-// the earliest deadline is the start's hang guard. Then the row waits for the stream to serve.
+// the earliest deadline is the start's hang guard. The row reads that deadline, so it takes the
+// real-clock bound off the raise's sends (withoutRealClockBound): a stall of the wall clock past
+// the update's wait cannot end the dropped try before the row moves its fake.
+// Then the row waits for the stream to serve.
 // It advances fake once before the guard to retry any pending reads the group may have left
 // unanswered during its election (retryReadsOnceServing).
 // The move fires every wait pending before the guard, including any resent write's wait.
@@ -381,7 +384,7 @@ func checkDroppedRaiseIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
 		Replicas: 3,
 	}
 	raised := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(t.Context(), client.Conn, client.JS(), cfg)
+		return EnsureKeyValue(withoutRealClockBound(t.Context()), client.Conn, client.JS(), cfg)
 	})
 	awaitSent(t, relay, 1, "the start's first raise, which the relay drops")
 	deadline := moveToEarliest(t, fake, "the start's fake clock has no pending deadline after the relay dropped the first raise")

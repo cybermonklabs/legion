@@ -375,12 +375,14 @@ func WithResentWriteWait(ctx context.Context, d time.Duration) context.Context {
 }
 
 // realClockBoundOffKey is the context key a test sets (withoutRealClockBound, in this package's
-// tests) for a row on a fake clock it moves that requires an exact number of sends of a write the
-// bus sends again. Under it, resentWriteWait arms no real-clock bound on a clock other than
-// clock.Real(), so only the row's moves of its fake end a try: it moves the real-clock bound out
-// of the row's reach, and a stall of the machine between a send and the row's move cannot end the
-// try and add a send to the count. A row on a held clock, or on a clock it never moves, must not
-// set it: the real-clock bound is what sends its write again. Nothing outside the tests sets it.
+// tests) for a row whose verdict the real-clock bound of a write the bus sends again could
+// change, whether the row moves its clock or not: a row that counts tries, reads a deadline,
+// moves its fake only after another fact, or drops no write and compares its requests exactly.
+// Under it, resentWriteWait arms no real-clock bound on a clock other than clock.Real(), so a try
+// ends only with its answer, with ctx, or where ctx's clock passes its wait, and a stall of the
+// machine between a send and the row's move cannot end the try. A row that drops a write and
+// needs the real-clock bound to send it again must not set it, whatever its clock: that bound is
+// what sends its write again. Nothing outside the tests sets it.
 type realClockBoundOffKey struct{}
 
 // resentWriteWait is the wait of one send of a write the bus sends again: the bucket's create

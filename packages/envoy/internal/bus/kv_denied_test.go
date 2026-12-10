@@ -63,10 +63,11 @@ func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 // grantedClient is a client of a single server whose one user may publish only to allow, the
 // connection a start opens its buckets on (a client's, so the server's refusals are recorded),
 // with the user's seed handed to the client alone (WithEnvironment) and the client's own timers on
-// fake (WithClock), and the client's own JetStream context, on which a start's create step and
-// updates each wait RequestTimeout on fake (resentWriteWait) and every other request waits to the
-// test's give-up (answered). A
-// row that never moves fake sees a request end only on an answer or a refusal.
+// fake (WithClock), and the client's own JetStream context. On it, each send of a start's create
+// step and of an update ends at RequestTimeout on fake or on the real clock, whichever comes first
+// (resentWriteWait), and every other request waits to the test's give-up (answered). A send that
+// ends with no answer is sent again, so in a row that never moves fake the step ends only on an
+// answer or a refusal.
 func grantedClient(t *testing.T, fake *clocktest.Fake, allow ...string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -81,8 +82,10 @@ func grantedClient(t *testing.T, fake *clocktest.Fake, allow ...string) (*nats.C
 
 // A start that raises a bucket the grant does not let it update ends at once, with the server's
 // refusal of the update and the setting it asked for, rather than after the update's own ten
-// second wait with a bare "context deadline exceeded" that names neither. Every wait of the raise
-// runs on a clock the row never moves (grantedClient), so the raise ends, if at all, on the refusal.
+// second wait with a bare "context deadline exceeded" that names neither. Each send of the raise
+// ends at RequestTimeout on a clock the row never moves or on the real clock, whichever comes
+// first, and the raise ends only on an answer or a refusal (grantedClient), so it ends, if at all,
+// on the refusal.
 func TestARaiseTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_denied_raise"
@@ -106,8 +109,10 @@ func TestARaiseTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 }
 
 // A start that creates a bucket the grant does not let it create ends at once, with the server's
-// refusal of the create, rather than after the create's own wait. Every wait of the create runs on
-// a clock the row never moves (grantedClient), so the create ends, if at all, on the refusal.
+// refusal of the create, rather than after the create's own wait. Each send of the create step
+// ends at RequestTimeout on a clock the row never moves or on the real clock, whichever comes
+// first, and the step ends only on an answer or a refusal (grantedClient), so the create ends, if
+// at all, on the refusal.
 func TestACreateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_denied_create"

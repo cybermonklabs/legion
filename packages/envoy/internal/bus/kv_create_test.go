@@ -145,13 +145,17 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	})
 }
 
-// answeredSends is the context the row calls createBucketStream under. Each send of the create
-// step waits the bus's RequestTimeout on the start's clock (resentWriteWait); here that clock is a
-// fake whose Now stands still (clocktest.New), moved only at the test's give-up
-// (movedAtTheGiveUp), so each send ends only with its answer or at that give-up
-// (testwait.Context): the row calls the step once and needs every send answered.
+// answeredSends is the context the rows call createBucketStream under. Each send of the create
+// step waits the bus's RequestTimeout on the start's clock and on the real clock, whichever comes
+// first (resentWriteWait); here that clock is a fake whose Now stands still (clocktest.New), moved
+// only at the test's give-up (movedAtTheGiveUp), and the real-clock bound is off
+// (withoutRealClockBound), so each send ends only with its answer or at that give-up
+// (testwait.Context). The rows drop no write, and each row on a server compares its requests with
+// nats.go's exactly (requireSameRequests), so a send the real-clock bound ended before its slow
+// answer came would fail the row on correct code: each row calls the step once and needs every
+// send answered.
 func answeredSends(t *testing.T) context.Context {
-	return withWaitClock(testwait.Context(t), movedAtTheGiveUp(t, clocktest.New(time.Now())))
+	return withoutRealClockBound(withWaitClock(testwait.Context(t), movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 }
 
 // The stream configuration of a bucket takes DiscardNew only from a server that reports 2.7.2 or
@@ -184,7 +188,10 @@ func TestABucketStreamDiscardsNewOnlyFromServersThatTakeIt(t *testing.T) {
 // The client is answered, so the read on its own request wait would wait until the test's
 // give-up. Once the relay has seen the read, the row moves the start's fake clock once, to the
 // earliest pending deadline: the read's own RequestTimeout, or the start's hang guard where the
-// read waits on the JetStream context instead. No verdict reads how long anything took.
+// read waits on the JetStream context instead. The row reads that deadline, so it takes the
+// real-clock bound off the create step's sends (withoutRealClockBound): a stall of the wall clock
+// past the read's wait cannot end the dropped read before the row moves its fake. No verdict reads
+// how long anything took.
 func TestACreateStepWhoseStreamReadDrawsNoAnswerGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_create_unanswered_stream_read"
@@ -207,7 +214,7 @@ func TestACreateStepWhoseStreamReadDrawsNoAnswerGoesOn(t *testing.T) {
 	relay.PassThenDrop(0, 1)
 	opened := runCall(func() (KeyValue, error) {
 		js := &missingOnceJetStream{JetStreamContext: client.JS()}
-		return EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, History: 1})
+		return EnsureKeyValue(withoutRealClockBound(t.Context()), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, History: 1})
 	})
 	awaitSent(t, relay, 1, "the create step's stream read, which the relay drops")
 	deadline := moveToEarliest(t, fake, "the relay dropped the create step's stream read, but the start's clock has no pending deadline")

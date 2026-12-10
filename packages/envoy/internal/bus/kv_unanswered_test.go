@@ -77,8 +77,10 @@ func awaitSent(t *testing.T, relay *testnats.UnansweredRelay, n int, what string
 // timers run on fake (WithClock): a start's read limits and hang guard, and the RequestTimeout of a
 // handle's open. The start's create, raise and new age wait RequestTimeout, the MaxWait the listener
 // and Dispatch open their contexts with, on fake too (resentWriteWait), and on the real clock as
-// well unless the row's ctx turns that bound off (withoutRealClockBound), as each row that counts
-// those sends does. Every other request of the client's context, a start's reads among them, waits
+// well unless the row's ctx turns that bound off (withoutRealClockBound). Each row whose verdict
+// that bound could change turns it off, whether it moves fake or not, as each row that counts
+// those sends does; a row that drops a write and needs that bound to send it again keeps it,
+// whatever its clock. Every other request of the client's context, a start's reads among them, waits
 // to the test's give-up (answered), and a read is given up first at its read limit, on fake. So,
 // with the real-clock bound off, no wait of a start on this connection ends but where the row moves
 // fake past it, and a request that is answered is never sent again. A single server
@@ -120,12 +122,15 @@ func fakeWait(rowEnded context.Context, fake *clocktest.Fake) (nats.JSOpt, conte
 }
 
 // withoutRealClockBound is ctx with the real-clock bound of each send of a write the bus sends
-// again turned off (realClockBoundOffKey), for a row on a fake it moves that requires an exact
-// number of such sends. It moves that bound out of the row's reach: only the row's moves of its
-// fake end a try, still at RequestTimeout or a shorter WithResentWriteWait, so a stall of the
-// machine between a send and the row's move cannot end the try and add a send to the count. A
-// row on a held clock, or on a clock it never moves, must not set it: the real-clock bound is
-// what sends its write again, and such a row requires at least one resend, not an exact number.
+// again turned off (realClockBoundOffKey) on a clock other than the real one. Only an answer, the
+// give-up, or the row's own move of its fake past the send's wait (RequestTimeout or a shorter
+// WithResentWriteWait) then ends a try, so a stall of the machine between a send and the row's
+// move cannot end the try. Every row whose verdict that bound could change sets it, whether it
+// moves its clock or not: a row that counts tries, reads a deadline, moves its fake only after
+// another fact, or drops no write and compares its requests exactly. A row that drops a write and
+// needs the real-clock bound to send it again keeps that bound, a shorter WithResentWriteWait
+// included, and must not set it, whatever its clock: such a row requires at least one resend and
+// no exact number.
 func withoutRealClockBound(ctx context.Context) context.Context {
 	return context.WithValue(ctx, realClockBoundOffKey{}, true)
 }

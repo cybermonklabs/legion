@@ -486,7 +486,10 @@ func TestAnAddConsumerTakesOnlyTheRefusalOfTheRequestItIsOn(t *testing.T) {
 // lost its answer. The start sends its create again, as it sends any request the server left
 // unanswered, and goes on. The start's waits run on a clock of the row's own (WithClock,
 // resentWriteWait), which the row moves to the end of the lost request's wait once the
-// refusals are in the record.
+// refusals are in the record. The row moves its fake only after that fact and counts the lost
+// request's sends, so it takes the real-clock bound off the create step's sends
+// (withoutRealClockBound): a stall of the wall clock past the lost request's wait cannot end that
+// try before the refusals are in the record and the row moves its fake.
 func TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -506,7 +509,7 @@ func TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn(t *testing.T) {
 
 			relay.Arm(1)
 			requireLeft, err := besideRefusal(t, relay, client, update, lostWaitEnds(t, fake, start.Add(RequestTimeout)), func() error {
-				_, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.MemoryStorage})
+				_, err := EnsureKeyValue(withoutRealClockBound(t.Context()), client.Conn, js, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.MemoryStorage})
 				return err
 			})
 			if err != nil {

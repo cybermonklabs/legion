@@ -15,8 +15,10 @@ import (
 // A create that a relay drops is sent again once its own wait ends, and that wait is the shorter
 // of the caller's WithResentWriteWait and RequestTimeout, or RequestTimeout where the caller set
 // none or zero. Each case moves the start's fake clock once, to the earliest pending deadline, and
-// reads that deadline. The longer case, twice RequestTimeout, gives way to RequestTimeout, so the bus
-// still sends the create again. No verdict reads how long anything took.
+// reads that deadline. It takes the real-clock bound off the create's sends (withoutRealClockBound),
+// so a stall of the wall clock past the send's wait cannot end the dropped try before the case
+// reads that deadline. The longer case, twice RequestTimeout, gives way to RequestTimeout, so the
+// bus still sends the create again. No verdict reads how long anything took.
 func TestAResentBucketCreateWaitsAtMostRequestTimeout(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -41,7 +43,7 @@ func TestAResentBucketCreateWaitsAtMostRequestTimeout(t *testing.T) {
 			t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 			relay.Arm(1)
 
-			ctx := t.Context()
+			ctx := withoutRealClockBound(t.Context())
 			if tc.setWait {
 				ctx = WithResentWriteWait(ctx, tc.wait)
 			}
