@@ -1974,6 +1974,11 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 	}
 
 	t.Run("a run of holds is logged once and ended by a verified notice", func(t *testing.T) {
+		// A socket that passed the altered notice fails here, not in enqueue, which panics on a socket with no caller.
+		msg := &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: honest, Data: altered}
+		if verdict, cause := socket.frameVerdict(agent, msg); verdict != uncanonical {
+			t.Fatalf("the socket's verdict on the altered notice = {action %d, reason %q} (%v), want {action %d, reason %q}", verdict.action, verdict.reason, cause, uncanonical.action, uncanonical.reason)
+		}
 		answers, err := client.Conn.SubscribeSync(bus.RelayReplyPrefix + ">")
 		if err != nil {
 			t.Fatalf("watch the receipts: %v", err)
@@ -2118,16 +2123,18 @@ func (rig *noticeIsolationRig) requireNotice(t *testing.T, frame relayFrameRead,
 }
 
 // requireMarkerNext stores a marker on session's own agent subject and fails the test unless it is
-// the next frame the socket's client receives: nothing of an earlier message reached it.
-func (rig *noticeIsolationRig) requireMarkerNext(t *testing.T, client *relaySocketClient, session string) {
+// the next frame the socket's client receives: nothing of an earlier message reached it. The client
+// answers the marker done, and requireMarkerNext returns the marker's stream sequence.
+func (rig *noticeIsolationRig) requireMarkerNext(t *testing.T, client *relaySocketClient, session string) uint64 {
 	t.Helper()
-	marker, _ := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
+	marker, seq := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
 	frame := client.next(listenerWaitBound(t))
 	var item contracts.Envelope
 	if frame.Op != "msg" || json.Unmarshal(frame.data(t), &item) != nil || item.EventID != marker.EventID {
 		t.Fatalf("the socket sent %.300s before the marker %s, want nothing before it", frame.raw, marker.EventID)
 	}
 	client.pub(frame.Reply, relayReplyDone)
+	return seq
 }
 
 // nextRelayed is the next message the relay published on a relay subject sub watches, passing over
@@ -2298,8 +2305,8 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					client, item, subject := begin(t, session, "OTHER", row)
 					before := counted(func() int64 { return withheldOn(t, rig.met, row.reason) })
 					_, _, seq := rig.store(t, subject, item)
-					rig.requireMarkerNext(t, client, session)
-					awaitAcked(t, rig.owner.consumers, session, seq)
+					markerSeq := rig.requireMarkerNext(t, client, session)
+					requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
 					if after := counted(func() int64 { return withheldOn(t, rig.met, row.reason) }); after != before+1 {
 						t.Errorf("the socket counted %d frames withheld under %s, want %d", after, row.reason, before+1)
 					}
