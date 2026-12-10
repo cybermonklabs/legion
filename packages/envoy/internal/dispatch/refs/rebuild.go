@@ -15,7 +15,7 @@ import (
 
 // Pool is the part of the Dispatch connection pool a rebuild uses. BeginHolding is
 // store.Pool.BeginHolding, which a drain that reads a source under its owner's lock begins on
-// (beginUnderSourceOwner).
+// (BeginUnderSourceOwner).
 type Pool interface {
 	store.Queryer
 	Begin(ctx context.Context) (pgx.Tx, error)
@@ -399,7 +399,7 @@ func sourceText(ctx context.Context, q store.Queryer, kind, id string) (string, 
 // It is how a background pass reads a source it is about to re-index (replaceInTx, ReindexOwed,
 // ReindexScopeSource, IndexOwedItemBlocks): the lock excludes every writer of that source, and the
 // read sees what the lock's previous holder committed. A drain of the serving process holds that
-// owner before its transaction begins (beginUnderSourceOwner), so the lock taken here is granted
+// owner before its transaction begins (BeginUnderSourceOwner), so the lock taken here is granted
 // at once. A source whose owner is nil - a direct message, whose conversation is no owner - is read
 // with no lock, since nothing rewrites a direct message's body: only an issue message is edited or
 // deleted.
@@ -427,17 +427,16 @@ func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string,
 	return true, nil
 }
 
-// beginUnderSourceOwner begins the transaction of a drain that reads reference source kind id
-// under its owner's lock (readSourceUnderOwner), holding that owner before the transaction begins
-// (store.Pool.BeginHolding): the drain waits for a writer of the source in tries outside any
-// transaction, and its transaction's own lock of the owner, its first lock, is granted at once.
-// The owner is read on pool as readSourceUnderOwner reads it again inside, and no source moves
-// between owners, so both reads name one owner. A source gone between the two reads leaves a
-// hold the transaction takes no lock of, and the drain then locks no other owner. A source with
-// no owner - a direct message, or one gone before the read - holds nothing, and the transaction
-// reads it as it does with no hold. A read of the owner that fails answers its error and begins
-// nothing, so no drain waits for its owner inside its transaction for want of that read.
-func beginUnderSourceOwner(ctx context.Context, pool Pool, kind, id string) (pgx.Tx, error) {
+// BeginUnderSourceOwner begins a transaction that reads reference source kind id under its owner's
+// lock (readSourceUnderOwner, LockItemOwner), holding that owner before the transaction begins
+// (store.Pool.BeginHolding): it waits for a writer of the source in tries outside any transaction,
+// and its transaction's own first lock of the owner is granted at once. The owner is read on pool
+// and again inside the transaction, and no source moves between owners, so both reads name one
+// owner. A source gone between the reads leaves a hold the transaction takes no lock of, and the
+// transaction then locks no other owner. A source with no owner - a direct message, or one gone
+// before the read - holds nothing. A read of the owner that fails begins nothing, so no transaction
+// waits for its owner inside for want of that read.
+func BeginUnderSourceOwner(ctx context.Context, pool Pool, kind, id string) (pgx.Tx, error) {
 	owner, found, err := sourceOwner(ctx, pool, kind, id)
 	if err != nil {
 		return nil, err
@@ -759,7 +758,7 @@ func QueueSettleOwed(b *store.WriteBatch, source Owed) {
 // takes the source's owner lock (sourceOwner), the lock every writer of that text takes, and
 // reads the text in the statement after it (readSourceUnderOwner, sourceRead), so a write
 // committed while it waited is the text it indexes; it waits for that lock before its transaction
-// begins (beginUnderSourceOwner), so no transaction of it is open while a writer holds the owner.
+// begins (BeginUnderSourceOwner), so no transaction of it is open while a writer holds the owner.
 // A direct message, whose conversation is no owner, has no such lock and needs none, since nothing
 // rewrites a direct message's body: only an issue message is edited or deleted. It takes no source
 // row: a row lock would assign the transaction a transaction id to hold through everything it
@@ -805,7 +804,7 @@ func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origi
 	if err != nil {
 		return false, err
 	}
-	tx, err := beginUnderSourceOwner(ctx, pool, source.Kind, source.ID)
+	tx, err := BeginUnderSourceOwner(ctx, pool, source.Kind, source.ID)
 	if err != nil {
 		return false, err
 	}
@@ -945,7 +944,7 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 // The text is read twice: once with no lock (SourceText), which decides only whether this source
 // is worth a transaction, and again inside the transaction under the source's owner lock
 // (readSourceUnderOwner), which is the text the index is written from; that lock is waited for
-// before the transaction begins (beginUnderSourceOwner). Locking first would take the lock every
+// before the transaction begins (BeginUnderSourceOwner). Locking first would take the lock every
 // writer of that text takes on every source of the scope before throwing most of them away, and
 // a concurrent write of each would wait behind it; the artifact branch of docs.Service.reindexScope
 // already reads first and owes the work after. Everything the write needs is read and planned
@@ -966,7 +965,7 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 	if err != nil {
 		return false, err
 	}
-	tx, err := beginUnderSourceOwner(ctx, pool, kind, id)
+	tx, err := BeginUnderSourceOwner(ctx, pool, kind, id)
 	if err != nil {
 		return false, err
 	}

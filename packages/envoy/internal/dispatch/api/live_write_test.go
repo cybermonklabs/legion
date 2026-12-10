@@ -39,11 +39,9 @@ func TestEditArtifactRollbackNeverReachesTheRoom(t *testing.T) {
 	t.Parallel()
 	f := newHeldWriteFixture(t, 50*time.Millisecond)
 	f.connectPlainSocket(t)
-	responses := f.startFailingEdit(t)
-	waitForBeforeApply(t, f.failure)
-	// A browser's typing reaches the room while the edit's transaction is held - every server
-	// write would wait for that transaction - here a character typed and taken back, which leaves
-	// the text as it was.
+	// Arm the browser's settlement before the edit reserves the room lock. Its durable
+	// append would wait for that reservation; the settlement below must already be armed
+	// when the edit reaches its pre-apply gate.
 	peer := f.connectPeer(t)
 	for _, text := range []string{"before!", "before"} {
 		peer.edit(t, func(tree *pmdoc.Node) error {
@@ -56,6 +54,8 @@ func TestEditArtifactRollbackNeverReachesTheRoom(t *testing.T) {
 	// of the settlement is done: a move made between that re-arm's stop of the first timer and its
 	// arm of the next would fire nothing.
 	peer.barrier(t)
+	responses := f.startFailingEdit(t)
+	waitForBeforeApply(t, f.failure)
 	// The document's settlement, armed on the fixture's clock, runs as the row moves the clock to
 	// it, and queues behind the held edit's transaction for the issue's owner lock.
 	joinSettlement := f.startArmedSettlement(t)

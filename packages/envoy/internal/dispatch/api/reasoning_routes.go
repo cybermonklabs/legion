@@ -418,8 +418,20 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
-	// The issue's owner lock is the first lock the write takes (lockIssueOwner, after plain reads),
-	// so it is held before the transaction begins.
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// Resolve the addressed node before the owner wait. A removal that commits while this
+	// write waits must refuse that node as gone, not resolve its address as a missing node.
+	on, onEnd, err := findWrittenNode(ctx, pool, reader, key, input.On)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// The issue's owner lock is held before the transaction begins; the store checks the
+	// resolved parent again under it (refuseGoneParents and graphstore.NoDocumentRowError).
 	tx, err := s.beginHolding(ctx, issueOwner(key).hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -427,11 +439,6 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 	at, err := transactionNow(ctx, tx)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	on, onEnd, err := findWrittenNode(ctx, tx, reader, key, input.On)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

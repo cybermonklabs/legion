@@ -443,6 +443,10 @@ func readyResultRecord(t *testing.T, base routeFixture, heldOnTheChecksIssue boo
 	verification := uploadDocument(t, fixture.handler, "/api/v1/issues/"+fixture.issueKey, "verification.md", twoChecks)
 	child := decodeBody[model.Issue](t, dispatchRequest(t, fixture.handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "LOCK", "title": "Child", "parent": fixture.issueKey, "force": true}, "alice"))
+	// Publish the recorder's role during setup: recordResult's convenience helper would do
+	// that write first, and the waiter would be the single-owner role publication rather
+	// than the result writer's multi-owner hold.
+	holdRole(t, fixture.handler, child.Key, "implementer", "ses-implementer")
 	var reworded int
 	write := fixture.routeWrite(t, "the result it records",
 		func(handler http.Handler) *httptest.ResponseRecorder {

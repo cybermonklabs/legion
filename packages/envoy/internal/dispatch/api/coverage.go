@@ -452,11 +452,7 @@ var servingBlockCountsQuery = `
 // recorded as it was before the answer carried any coverage at all, and unread says the answer
 // could not count the gaps rather than that it found none. Reading the document itself is the
 // request's error, as it is inside the transaction.
-func (s *server) approvalCoverage(ctx context.Context, q queryer, who model.Actor, id string) (gaps []string, unread bool, err error) {
-	artifact, err := s.loadArtifact(ctx, q, id)
-	if err != nil {
-		return nil, false, err
-	}
+func (s *server) approvalCoverage(ctx context.Context, q queryer, who model.Actor, artifact model.Artifact) (gaps []string, unread bool, err error) {
 	if !isSpecDocument(artifact) {
 		return []string{}, false, nil
 	}

@@ -448,6 +448,17 @@ func (s *server) createStoredMessage(
 	connectedOnly bool,
 	actor model.Actor,
 ) (model.Message, *writeAdvice, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return model.Message{}, nil, err
+	}
+	// The thread trigger uses the message's time as its writer's read mark. Capture it
+	// before the owner wait so a reply committed during that wait stays unread.
+	var messageID string
+	var createdAt time.Time
+	if err := pool.QueryRow(ctx, `select coalesce(nullif($1, ''), gen_random_uuid()::text), now()`, chosenID).Scan(&messageID, &createdAt); err != nil {
+		return model.Message{}, nil, err
+	}
 	tx, err := s.beginHolding(ctx, ownerOf(issueKey, nil).hold())
 	if err != nil {
 		return model.Message{}, nil, err
@@ -516,14 +527,8 @@ func (s *server) createStoredMessage(
 	}
 	// The message's index, its references and the advice are read here, before its first write, so
 	// none holds a transaction id (INFRA-636). Its id, which both are planned for, and its
-	// created_at, the transaction's now() its column defaults to, are taken before the insert
-	// (neither assigns one), and the advice counts the message.created this write appends after it
-	// (writeAdvice).
-	var messageID string
-	var createdAt time.Time
-	if err := tx.QueryRow(ctx, `select coalesce(nullif($1, ''), gen_random_uuid()::text), now()`, chosenID).Scan(&messageID, &createdAt); err != nil {
-		return model.Message{}, nil, err
-	}
+	// created_at were captured before the owner wait, as the thread's read mark requires;
+	// the advice counts the message.created this write appends after it (writeAdvice).
 	eventType := "message.created"
 	if input.InReplyTo != nil {
 		eventType = "message.answered"

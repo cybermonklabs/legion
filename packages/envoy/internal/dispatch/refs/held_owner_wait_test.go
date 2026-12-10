@@ -14,7 +14,7 @@ import (
 // The drains of the serving process that re-index one comment, ask or issue message under its
 // owner's lock - the forms queue's and the whole grammar's (ReindexOwed), a document scope's
 // (ReindexScopeSource) and the block index's (IndexOwedItemBlocks) - wait for that lock before
-// their transaction begins (beginUnderSourceOwner). Each row holds the comment's owner, the issue
+// their transaction begins (BeginUnderSourceOwner). Each row holds the comment's owner, the issue
 // CORE-1, in a transaction of another session for storetest.HeldWaitSpan once the drain's backend
 // queues behind it, and requires every sample of that backend to show no transaction older than
 // storetest.HeldWaitTransactionBound, its wait to be on the hold's statement
@@ -103,7 +103,7 @@ func holdDrainBehindTheComment(t *testing.T, database *store.Store, drain func()
 }
 
 // commentOwnerRead is the statement sourceOwner reads a comment's owner with: on the pool before a
-// drain's transaction begins (beginUnderSourceOwner), and again in that transaction
+// drain's transaction begins (BeginUnderSourceOwner), and again in that transaction
 // (readSourceUnderOwner).
 const commentOwnerRead = `select issue_key, artifact_id::text from comments where id = $1::uuid`
 

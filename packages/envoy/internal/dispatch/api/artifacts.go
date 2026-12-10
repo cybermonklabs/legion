@@ -867,7 +867,7 @@ func (s *server) storeArtifactIn(
 	personScoped bool,
 ) (stale error) {
 	actor := writer.actor
-	tx, err := s.beginHolding(r.Context(), target.firstLock())
+	tx, err := s.beginUploadHolding(r.Context(), target, input.name)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -2894,7 +2894,7 @@ func (s *server) findArtifactByNameOrSlug(ctx context.Context, q queryer, target
 }
 
 // lookupArtifactByNameOrSlug reads the artifact name finds under target's owner, without its versions.
-func lookupArtifactByNameOrSlug(ctx context.Context, q queryer, target artifactTarget, name string) (model.Artifact, error) {
+func lookupArtifactByNameOrSlug(ctx context.Context, q store.Queryer, target artifactTarget, name string) (model.Artifact, error) {
 	query, owner := target.ownerLookup(artifactByNameOrSlugSQL, agentArtifactByNameOrSlugSQL)
 	return docs.ScanArtifact(q.QueryRow(ctx, query, owner, name))
 }
@@ -3431,6 +3431,46 @@ func (target artifactTarget) firstLock() store.HoldStep {
 		return issueOwner(*target.IssueKey).hold()
 	default:
 		return store.HoldKeys(store.ProjectArtifactsKey(target.Project))
+	}
+}
+
+// beginUploadHolding holds the upload's lock and, for an existing project artifact, its owner
+// before BEGIN. The project upload lock prevents the resolved name moving while the owner is
+// held; a name that moved before that first lock was granted is resolved again, before any
+// transaction starts. The transaction still reads the artifact under those locks.
+func (s *server) beginUploadHolding(ctx context.Context, target artifactTarget, name string) (pgx.Tx, error) {
+	if target.Project == "" {
+		return s.beginHolding(ctx, target.firstLock())
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, err
+	}
+	const attempts = 3
+	for attempt := 1; ; attempt++ {
+		prior, err := lookupArtifactByNameOrSlug(ctx, pool, target, name)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		first := target.firstLock().Then(func(ctx context.Context, q store.Queryer) error {
+			current, err := lookupArtifactByNameOrSlug(ctx, q, target, name)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if current.ID != prior.ID {
+				return store.ErrHoldStale
+			}
+			return nil
+		})
+		steps := make([]store.HoldStep, 1, 2)
+		steps[0] = first
+		if prior.ID != "" {
+			steps = append(steps, store.HoldOwners(store.ArtifactOwner(prior.ID)))
+		}
+		tx, err := s.beginHolding(ctx, steps...)
+		if attempt == attempts || !errors.Is(err, store.ErrHoldStale) {
+			return tx, err
+		}
 	}
 }
 

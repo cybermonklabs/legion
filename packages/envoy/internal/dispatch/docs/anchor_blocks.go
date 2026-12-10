@@ -106,8 +106,9 @@ func (s *Service) anchorBlockCandidates(ctx context.Context, table string) ([]st
 // backfillAnchorBlock pins the block of one legacy quote anchor in a transaction of its own, and
 // reports whether it updated the row and whether it skipped it.
 //
-// The order of the transaction's statements is this command's requirement, not its style, and a
-// window test declares it (TestXidWindowAnchorBlockBackfill):
+// The owner is first resolved and held outside the transaction (refs.BeginUnderSourceOwner),
+// so a wait for another writer spans none of the transaction below. The transaction's statement
+// order is declared by TestXidWindowAnchorBlockBackfill:
 //
 //   - the row's owner lock, which every writer of a comment or an ask row takes before it
 //     writes that row (refs.LockItemOwner). It is advisory, so it assigns no transaction id;
@@ -129,7 +130,7 @@ func (s *Service) anchorBlockCandidates(ctx context.Context, table string) ([]st
 // this row off while the quote is resolved - the owner lock above it is - and it does not stand
 // in for that lock.
 func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind refs.ItemKind, id string) (bool, bool, error) {
-	tx, err := s.store.Pool.Begin(ctx)
+	tx, err := refs.BeginUnderSourceOwner(ctx, s.store.Pool, string(kind), id)
 	if err != nil {
 		return false, false, fmt.Errorf("begin the %s anchor %s backfill: %w", table, id, err)
 	}

@@ -66,6 +66,9 @@ type answerOptions struct {
 	ReplacesAnswer *time.Time
 	WriteBlock     func(context.Context, pgx.Tx, model.Ask, model.AskAnswer) error
 	NamedTargets   []string
+	// At is captured before an answer waits for its owner. A review already inside its
+	// transaction leaves it zero and uses that transaction's clock.
+	At time.Time
 }
 
 // answerTransition records a human answer. Approval asks have their review options and always name
@@ -124,14 +127,14 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 			if selected == nil {
 				selected = []string{}
 			}
-			// The transaction's now(), read under the ask's owner lock, which this route took
-			// before its reads (transitionAskTx), so it is the created_at of this answer's
-			// ask.answered event too. Each process's host keeps its own clock, and this `at` is
-			// compared with times the database stamped: the carry rule holds it against an
-			// approval's created_at (docs.carryVerdict).
-			var answeredAt time.Time
-			if err := tx.QueryRow(ctx, `select now()`).Scan(&answeredAt); err != nil {
-				return model.Ask{}, err
+			// A person's answer keeps the database time captured before its owner wait:
+			// the thread trigger must not mark replies committed during that wait read.
+			// Reviews that already hold their owner use their transaction's now().
+			answeredAt := options.At
+			if answeredAt.IsZero() {
+				if err := tx.QueryRow(ctx, `select now()`).Scan(&answeredAt); err != nil {
+					return model.Ask{}, err
+				}
 			}
 			// Act comes from the actor actingPerson handed the handler: the answer is the
 			// person's, and the agent that made it for them is named beside it. A browser's
@@ -278,10 +281,21 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if input.Text != nil && !approveOnly {
 		named = answerPartiesOf(pmdoc.LineFeeds(*input.Text), s.deps.Origins)
 	}
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
+	var answeredAt time.Time
+	if err := pool.QueryRow(r.Context(), `select now()`).Scan(&answeredAt); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
 		ReplacesAnswer: replacesAnswer,
 		NamedTargets:   named,
+		At:             answeredAt,
 		WriteBlock: func(ctx context.Context, tx pgx.Tx, ask model.Ask, answer model.AskAnswer) error {
 			if ask.BlockID == nil {
 				return nil

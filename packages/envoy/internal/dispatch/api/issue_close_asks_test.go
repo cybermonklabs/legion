@@ -1212,6 +1212,12 @@ func TestACloseAndAReopenOfAnIssueWithAColdDocumentWriteItsAskStatesInOneAttempt
 	})
 	registerTwoBuilds(t, database)
 	issue := createInteractionIssue(t, handler, "COLD", "Closed and reopened cold", closeDecision)
+	// The one-hour timer keeps background settlements out of the measured close and reopen.
+	// Settle the seed explicitly, as newCloseAsksFixtureSettlingAfter does, before waiting
+	// for its ask and then evicting the room.
+	if err := service.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
+		t.Fatalf("settle the spec before the cold writes: %v", err)
+	}
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
 	for _, step := range []struct{ name, status string }{{"close", "done"}, {"reopen", "todo"}} {
 		if err := service.Evict(context.Background(), issue.PrimaryArtifactID); err != nil {

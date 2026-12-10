@@ -14,8 +14,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -734,25 +732,24 @@ func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(
 	}
 }
 
-// closeCommitHold is the document service with a pause between a close's commit and its sweep: the
-// sweep's own Join, the first document call it makes, which comes once the close's transaction has
-// committed and before the sweep takes the issue's owner lock (sweepClosedIssueAsksTx), closes committed
-// and returns only once release is closed. The close's own transaction joins first, and that join
-// passes straight through: the count of joins since the hold was installed is what tells the two
-// apart, and only the sweep's pauses.
+// closeCommitHold pauses the sweep's preparation after the close has committed, before the
+// sweep takes its owner hold. The close prepares first and passes straight through; the second
+// preparation closes committed and waits until release is closed.
 type closeCommitHold struct {
 	docs.API
-	joins     atomic.Int32
-	committed chan struct{}
-	release   chan struct{}
+	preparations atomic.Int32
+	committed    chan struct{}
+	release      chan struct{}
 }
 
-func (h *closeCommitHold) Join(ctx context.Context, tx pgx.Tx) (context.Context, *docs.Ledger) {
-	if h.joins.Add(1) == 2 {
+func (h *closeCommitHold) WithPrepared(ctx context.Context, artifactIDs []string, run func(context.Context) error) error {
+	// The sweep holds its owner before BEGIN and Join. Pause before that hold so the
+	// test can put another writer between the close's commit and the sweep.
+	if h.preparations.Add(1) == 2 {
 		close(h.committed)
 		<-h.release
 	}
-	return h.API.Join(ctx, tx)
+	return h.API.WithPrepared(ctx, artifactIDs, run)
 }
 
 // A keyed close whose sweep, after its commit, waits on the issue's owner lock ends at the keyed
@@ -767,8 +764,8 @@ func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *te
 	issue := createInteractionIssue(t, handler, "TEST", "Swept while its row is held", "Context\n")
 	settleDocumentNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
 	ctx := context.Background()
-	// Installed once the issue is seeded and settled, so the close's own transaction is the first
-	// write to join the document service through the hold and its sweep the second.
+	// Installed after setup: the close prepares its documents first, then its post-commit sweep
+	// prepares them again. The second preparation is before the sweep takes its owner hold.
 	hold := &closeCommitHold{API: deps.Docs, committed: make(chan struct{}), release: make(chan struct{})}
 	served.deps.Docs = hold
 	// Registered after the server's cleanups, so it runs before them: a failure below lets the held
