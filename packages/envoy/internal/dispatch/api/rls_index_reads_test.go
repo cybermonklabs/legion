@@ -124,6 +124,12 @@ type indexExplain struct {
 	// searched, and outside the subplan whose subtree is passed over. The plan must hold each one
 	// set; an empty one narrows nothing.
 	within, outside string
+	// reads, set for a statement of group I whose entry names the reads of base tables its plan
+	// makes, is each of them (planRead): the statement is explained as the owner too, in the same
+	// transaction over the same fixture (explainUnderRequestRole), and each named read under
+	// dispatch_app is held to that read as the owner makes it (requireNamedReadsKept), in place
+	// of the plan's use of any index anywhere.
+	reads []planRead
 }
 
 // indexUse is what indexDisposition holds of one index: its group and every
@@ -1726,16 +1732,125 @@ var groupIYourOpenAsks = &indexExplain{viewer: groupCViewer, statement: yourOpen
 // groupDFixture, which holds an ask.edited of each fixture ask.
 var groupIAskRewrites = groupDStatement(askRewritesStatement, []string{groupCAsk}, intervalOf(askRewriteBound()))
 
+// planRead is one read of a base table that a statement of group I names in its plan
+// (indexExplain.reads), by the identity EXPLAIN gives it: the relation it scans; the alias the plan
+// prints for it, which EXPLAIN makes unique across the whole plan, numbering a repeated alias (m,
+// m_1, m_2) in the order of the plan's range table; and the CTE whose plan holds it, as the plan
+// names it ("CTE <name>"), empty for the statement's own plan. PostgreSQL folds a WITH query that
+// is not recursive, calls no volatile function and is referenced once into the query that
+// references it (the documentation of WITH queries, "Common Table Expression Materialization"),
+// so the read of such a CTE is in the plan of the query it is folded into. what says which read of
+// the statement it is.
+type planRead struct {
+	what, relation, alias, cte string
+	// sameAsOwner holds the read under dispatch_app to the read the owner makes: the same node
+	// through the same indexes, or the same full read where the owner reads its table whole. Unset,
+	// the owner must read it through an index with an Index Cond, which its fixture is sized for,
+	// and dispatch_app must read it through each such index with an Index Cond too.
+	sameAsOwner bool
+}
+
+// groupIThreadReplies is how many replies groupIUserAgentStatesFixture writes under each fixture
+// person's direct message, and groupIPersonRows how many read marks, Clears and pins it writes of
+// each fixture person.
+const (
+	groupIThreadReplies = 20
+	groupIPersonRows    = 10
+)
+
+// groupIUserAgentStatesFixture is groupDFixture, in which each fixture person sent a direct message
+// to the session of its own number (a root dispatch_person_direct_roots answers), with a thread of
+// groupIThreadReplies replies by that session under each such message, each reply answering the
+// one before it and the first the message itself; groupIPersonRows read marks, Clears and pins of
+// each fixture person, the first of each for that session; and a read by id of the first half of
+// each thread's replies. So each read of groupIUserAgentStatesReads finds rows of the person of
+// groupCRead's number, a few of the many its table holds - messages holds 44,000 rows, and each of
+// user_agent_read, user_agent_state, user_agent_pin and user_agent_reply_read 20,000 - and a read
+// that no index serves reads them all.
+var groupIUserAgentStatesFixture = append(slices.Clone(groupDFixture[:len(groupDFixture)-1]),
+	fmt.Sprintf(`insert into messages (id, author, body, target, in_reply_to)
+		select ('00000000-0000-4000-7000-' || lpad((n * 100 + j)::text, 12, '0'))::uuid,
+		       jsonb_build_object('kind', 'session', 'id', 'agent-' || n), 'Answer ' || j, 'session:agent-' || n,
+		       case when j = 1 then ('00000000-0000-4000-9000-' || lpad(n::text, 12, '0'))::uuid
+		            else ('00000000-0000-4000-7000-' || lpad((n * 100 + j - 1)::text, 12, '0'))::uuid end
+		from generate_series(1, %[1]d) n cross join generate_series(1, %[2]d) j`, groupCRows, groupIThreadReplies),
+	fmt.Sprintf(`insert into user_agent_read (login, session_id, read_through)
+		select 'user-' || n, case when g = 1 then 'agent-' || n else 'agent-' || n || '-' || g end, now() - interval '1 hour'
+		from generate_series(1, %[1]d) n cross join generate_series(1, %[2]d) g`, groupCRows, groupIPersonRows),
+	fmt.Sprintf(`insert into user_agent_state (login, session_id, cleared_before)
+		select 'user-' || n, case when g = 1 then 'agent-' || n else 'agent-' || n || '-' || g end, now() - interval '2 hours'
+		from generate_series(1, %[1]d) n cross join generate_series(1, %[2]d) g`, groupCRows, groupIPersonRows),
+	fmt.Sprintf(`insert into user_agent_pin (login, session_id, pinned_at)
+		select 'user-' || n, case when g = 1 then 'agent-' || n else 'agent-' || n || '-' || g end, now() - interval '1 day'
+		from generate_series(1, %[1]d) n cross join generate_series(1, %[2]d) g`, groupCRows, groupIPersonRows),
+	fmt.Sprintf(`insert into user_agent_reply_read (login, session_id, reply_id)
+		select 'user-' || n, 'agent-' || n, ('00000000-0000-4000-7000-' || lpad((n * 100 + j)::text, 12, '0'))::uuid
+		from generate_series(1, %[1]d) n cross join generate_series(1, %[2]d) j`, groupCRows, groupIThreadReplies/2),
+	groupDFixture[len(groupDFixture)-1],
+	`analyze user_agent_read, user_agent_state, user_agent_pin, user_agent_reply_read`)
+
+// groupIUserAgentStatesReads are the reads of base tables under userAgentStatesQuery's CTEs, each
+// as EXPLAIN names it. direct_thread is recursive and the statement reads direct_marks twice, so
+// each is a CTE plan of its own; direct_roots, unread_direct_replies, unread and pinned are each
+// read once, so PostgreSQL folds each into the query that reads it: direct_roots into
+// direct_thread's first arm, unread_direct_replies into unread, and unread and pinned into the
+// statement. The plan's range table lists direct_thread's first arm's own messages m first, then
+// direct_roots' m, which the folding appends to that arm (m_1), then the recursive arm's (m_2).
+// unread reads no base table, direct_roots' read of dispatch_person_direct_roots is the read of F3
+// that indexDisposition's messages_direct_roots row holds, and the full join's coalesce, which is
+// never a probe, is no read.
+var groupIUserAgentStatesReads = []planRead{
+	{what: "direct_roots' read of each root dispatch_person_direct_roots answers, by its id (m.id = found.id)",
+		relation: "messages", alias: "m_1", cte: "CTE direct_thread"},
+	{what: "direct_thread's read of each root's replies (m.in_reply_to = direct_roots.root_id)",
+		relation: "messages", alias: "m", cte: "CTE direct_thread"},
+	{what: "direct_thread's recursive read of each reply's replies (m.in_reply_to = direct_thread.id)",
+		relation: "messages", alias: "m_2", cte: "CTE direct_thread"},
+	{what: "direct_marks' read of the person's read marks (login = $1)",
+		relation: "user_agent_read", alias: "user_agent_read", cte: "CTE direct_marks"},
+	{what: "direct_marks' read of the person's Clears (login = $2)",
+		relation: "user_agent_state", alias: "user_agent_state", cte: "CTE direct_marks"},
+	{what: "unread_direct_replies' read of the replies the person read by id (login = $1 and reply_id = direct_thread.id)",
+		relation: "user_agent_reply_read", alias: "user_agent_reply_read"},
+	{what: "pinned's read of the person's pins (login = $1)",
+		relation: "user_agent_pin", alias: "user_agent_pin"},
+}
+
 // groupIUserAgentStates is the EXPLAIN of loadUserAgentStates' read of a person's per-session
-// state (userAgentStatesQuery) for the person of groupCRead's number, over groupDFixture, which
-// holds a direct message from each fixture person to a session of its own number.
-var groupIUserAgentStates = groupDStatement(userAgentStatesQuery, unreadDirectRepliesArgs(groupDPerson, nil)...)
+// state (userAgentStatesQuery) for the person of groupCRead's number, over
+// groupIUserAgentStatesFixture, as the owner and under dispatch_app, each read of a base table
+// under the statement's CTEs named (groupIUserAgentStatesReads).
+var groupIUserAgentStates = &indexExplain{fixture: groupIUserAgentStatesFixture, viewer: groupCViewer,
+	statement: userAgentStatesQuery, arguments: unreadDirectRepliesArgs(groupDPerson, nil), reads: groupIUserAgentStatesReads}
+
+// groupIPendingSubscriptionRemovalFixture is groupDFixture with three subscription.remove_requested
+// events on each fixture issue, each pending as its request writes it: the first and the second of
+// the session of the issue's number, the first answered by a subscription.removed that names it
+// (request_event_id) and the second answered by none, and a third of another session, answered.
+// So e, the read of the pending request by its owner, finds on the issue of groupCRead's number the
+// second request of the session of that number, among 28,000 events, and completed, the read of
+// the subscription.removed events in its not exists, reads 4,000 of them, by an expression no index
+// keys.
+var groupIPendingSubscriptionRemovalFixture = append(slices.Clone(groupDFixture[:len(groupDFixture)-1]),
+	fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
+		select '%[1]s-' || n, 80000 + r, 'subscription.remove_requested', '{"kind":"user","id":"alice"}',
+		       jsonb_build_object('session_id', case when r < 3 then 'agent-' || n else 'agent-' || n || '-other' end,
+		                          'topics', jsonb_build_array('issue'), 'pending', true), false
+		from generate_series(1, %[2]d) n cross join generate_series(1, 3) r`, groupCProject, groupCRows),
+	`insert into events (issue_key, seq, type, actor, payload, notify)
+		select r.issue_key, r.seq + 10000, 'subscription.removed', r.actor,
+		       jsonb_build_object('session_id', r.payload ->> 'session_id', 'topics', r.payload -> 'topics', 'pending', false, 'request_event_id', r.id), false
+		from events r where r.type = 'subscription.remove_requested' and r.seq <> 80002`,
+	groupDFixture[len(groupDFixture)-1])
 
 // groupIPendingSubscriptionRemoval is the EXPLAIN of pendingSubscriptionRemoval's read of the
 // subscription removal the session of groupCRead's number has pending on the issue of that number,
-// the statement the read sends, over groupDFixture, in which that issue holds two of the
-// fixture's events and REFX-1 thousands.
-var groupIPendingSubscriptionRemoval = &indexExplain{fixture: groupDFixture, viewer: groupCViewer, holding: "subscription.remove_requested",
+// the statement the read sends, over groupIPendingSubscriptionRemovalFixture, as the owner and
+// under dispatch_app, each of its two reads of events named: e, the pending request, which its own
+// owner predicate keys, and completed, the subscription.removed events of its not exists, which
+// no index keys by (payload ->> 'request_event_id')::bigint, the expression it is compared on, and
+// which is held to the read the owner makes of it.
+var groupIPendingSubscriptionRemoval = &indexExplain{fixture: groupIPendingSubscriptionRemovalFixture, viewer: groupCViewer, holding: "subscription.remove_requested",
 	record: func(ctx context.Context, q store.Queryer) error {
 		batches, ok := q.(queryer)
 		if !ok {
@@ -1743,6 +1858,12 @@ var groupIPendingSubscriptionRemoval = &indexExplain{fixture: groupDFixture, vie
 		}
 		_, err := (&server{}).pendingSubscriptionRemoval(ctx, batches, issueOwner(groupCTextEnd), groupDSession, nil)
 		return err
+	},
+	reads: []planRead{
+		{what: "the read of the pending subscription.remove_requested event by its owner (e.issue_key = $1)",
+			relation: "events", alias: "e"},
+		{what: "the not exists' read of the subscription.removed events ((completed.payload ->> 'request_event_id')::bigint = e.id)",
+			relation: "events", alias: "completed", sameAsOwner: true},
 	}}
 
 // groupISearchAtACut is the EXPLAIN of search's meaning statement at groupACut as the store sends
@@ -1901,8 +2022,11 @@ var groupISearchAtACutDeletedFixture = append(slices.Clone(groupISearchAtACutFix
 // requireComputedKeysKeepTheirIndexes holds each to its key. searchAsOfPosts' joins compare
 // text_matched's uid, the cast that CTE computes. A statement on the request store whose such
 // comparison probes no table's key - a full join, which PostgreSQL runs as no probe of an index,
-// or an anti-join whose compared key is its own outer row's - keeps the plain index of its read
-// as it stands, with an EXPLAIN.
+// or an anti-join over an expression of its inner relation's own column that no index keys - keeps
+// the plain indexes of its reads as they stand: its EXPLAIN names each read of a base table in its
+// plan (indexExplain.reads), and each read must take under dispatch_app the index it takes as the
+// owner, in the same transaction over the same fixture, or, where the read is the anti-join's
+// inner side, the same node and index as the owner, a full read where the owner reads it whole.
 var plainIndexConditions = map[string]plainIndexCondition{
 	"api/write_advice.go var yourOpenAsksStatement #1": {form: indexFormKept, explain: groupIYourOpenAsks,
 		why: "id::text = any($5) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
@@ -1944,9 +2068,9 @@ var plainIndexConditions = map[string]plainIndexCondition{
 	"api/suggestion_outcomes.go const suggestionOverridden #3":            {form: indexFormSystem, why: "the suggestion outcome sweep, a background loop cmd/dispatch marks as system work"},
 	"api/suggestion_outcomes.go const suggestionOverridden #4":            {form: indexFormSystem, why: "the suggestion outcome sweep, a background loop cmd/dispatch marks as system work"},
 	"api/state.go const userAgentStatesQuery #1": {form: indexFormKept, explain: groupIUserAgentStates,
-		why: "pinned.session_id = coalesce(direct_marks.session_id, unread.session_id) is the condition of a full join of three of the statement's own relations, pinned, direct_marks and unread, which PostgreSQL runs as a hash or a merge join, never as a probe of an index by the other side's value, so the comparison keeps or loses no index; the plan keeps the indexes of the reads beneath the join"},
+		why: "pinned.session_id = coalesce(direct_marks.session_id, unread.session_id) is the condition of a full join of three of the statement's own relations, pinned, direct_marks and unread, which PostgreSQL runs as a hash or a merge join, never as a probe of an index by the other side's value, so the comparison keeps or loses no index; each read of a base table under the statement's CTEs (groupIUserAgentStatesReads) takes under dispatch_app the index it takes as the owner"},
 	"api/subscribers.go server.pendingSubscriptionRemoval #1": {form: indexFormKept, explain: groupIPendingSubscriptionRemoval,
-		why: "(completed.payload ->> 'request_event_id')::bigint = e.id compares the pending subscription.remove_requested event e, which the statement reads first by its owner (e.issue_key or e.artifact_id = $1), with the subscription.removed events of its not exists: an anti-join, which keeps each row of e and so never probes events_pkey by e.id from the other side, and no index keys the expression; the plan keeps the owner read's index"},
+		why: "(completed.payload ->> 'request_event_id')::bigint = e.id is the not exists' condition over completed's own column, and no index keys (payload ->> 'request_event_id')::bigint: no migration names request_event_id, so the owner, as on main, reads completed by no index on that expression, and row security takes none from it; completed's read under dispatch_app is held to the owner's, the same node and index or the same full read, and e, the pending subscription.remove_requested event, which the statement reads by its owner (e.issue_key or e.artifact_id = $1), keeps under dispatch_app the index it takes as the owner"},
 	"asks/invalid.go PlanInvalidReasons #1": {form: indexFormSystem,
 		why: "the settlement's plan of its asks' invalid reasons (docs/settlement_ask_facts.go, asks.PlanInvalidReasons on st.tx), its only caller, in the settlement's transaction, which docs.Service begins on its own store (settlement.go, s.store.Pool), the system store cmd/dispatch builds the document service on (newDocumentService's docs.Deps{Store: database}); no request reads through it"},
 	"delivery/window_reconcile.go const parkableLinkReads #1": {form: indexFormSystem,
@@ -2100,9 +2224,10 @@ type sensitiveIndex struct {
 // and so does an entry the catalog does not list; each request read that uses the index runs its
 // EXPLAIN under dispatch_app with a viewer set, on its fixture, and must use the index, and a
 // reader with no EXPLAIN fails naming itself; an index no request read uses says why. A subtest
-// holds group I (plainIndexConditions) to a search of the request
-// packages' SQL, one holds the owner lookup of a keyword version's later version at a cut to
-// search_text_versions_item_start (groupALaterVersionAtACut), a plain index that the table's
+// holds group I (plainIndexConditions) to a search of the request packages' SQL, and each read an
+// entry of it names (indexExplain.reads) under dispatch_app to that read as the owner makes it
+// (requireNamedReadsKept), one holds the owner lookup of a keyword version's later version at a
+// cut to search_text_versions_item_start (groupALaterVersionAtACut), a plain index that the table's
 // policy takes from the request role, since it holds no project_key, one holds the keyword legs
 // of a search at a cut to reading each matched post by its key, and that check to refusing a
 // control that compares each post's key with the guarded cast of its matched id
@@ -2965,6 +3090,160 @@ func underASubplan(nodes []explaintest.Node, at int) bool {
 	return false
 }
 
+// requireNamedReadsKept holds each read of reads, which the statement of group I at names in its
+// plan (indexExplain.reads), to that read as the owner makes it: ownerJSON is the plan of the
+// statement as the owner, explained in the transaction and over the fixture of requestJSON, its
+// plan under dispatch_app (explainUnderRequestRole). Each plan must make the read in one scan of
+// its relation under its alias, in the CTE it names (namedReadIn), so a read missing from either
+// plan fails and no other node of the plan stands in for it. A read of sameAsOwner must be the
+// same node through the same indexes under dispatch_app as under the owner, a full read where the
+// owner reads its table whole. Any other read the owner must make through an index with an Index
+// Cond, which shows its fixture large enough for a lost index to show, and dispatch_app through
+// each such index with an Index Cond too.
+func requireNamedReadsKept(t *testing.T, at string, form indexForm, reads []planRead, ownerJSON, requestJSON string) {
+	t.Helper()
+	ownerPlan, requestPlan := explaintest.OnePlan(t, []byte(ownerJSON)), explaintest.OnePlan(t, []byte(requestJSON))
+	ownerNodes, requestNodes := explaintest.Nodes(t, ownerPlan), explaintest.Nodes(t, requestPlan)
+	var kept, problems []string
+	for _, read := range reads {
+		named := fmt.Sprintf("%s, %s as %s", read.what, read.relation, read.alias)
+		asOwner, problem := namedReadIn(t, ownerPlan, ownerNodes, read)
+		if problem != "" {
+			problems = append(problems, named+": the plan as the owner "+problem)
+			continue
+		}
+		underRole, problem := namedReadIn(t, requestPlan, requestNodes, read)
+		if problem != "" {
+			problems = append(problems, named+": the plan under dispatch_app "+problem)
+			continue
+		}
+		compared := fmt.Sprintf("%s: as the owner %s, under dispatch_app %s", named, asOwner, underRole)
+		var lost []string
+		for _, index := range asOwner.keyed() {
+			if !slices.Contains(underRole.keyed(), index) {
+				lost = append(lost, index)
+			}
+		}
+		switch {
+		case read.sameAsOwner && asOwner.taken() != underRole.taken():
+			problems = append(problems, compared+": not the same node through the same indexes")
+		case read.sameAsOwner:
+			kept = append(kept, compared)
+		case len(asOwner.keyed()) == 0:
+			problems = append(problems, compared+": as the owner it reads through no index with an Index Cond, so its fixture shows no index the read could lose")
+		case len(lost) > 0:
+			problems = append(problems, compared+": it loses "+strings.Join(lost, ", "))
+		default:
+			kept = append(kept, compared)
+		}
+	}
+	if len(kept) > 0 {
+		t.Logf("%s (%s): each of these named reads takes under dispatch_app what it takes as the owner:\n  %s", at, form, strings.Join(kept, "\n  "))
+	}
+	if len(problems) > 0 {
+		t.Errorf("%s (%s): a named read is missing from a plan, or does not take under dispatch_app what it takes as the owner:\n  %s\nthe plan as the owner:\n%s\nthe plan under dispatch_app:\n%s",
+			at, form, strings.Join(problems, "\n  "), explaintest.Outline(t, ownerPlan), explaintest.Outline(t, requestPlan))
+		t.Logf("%s (%s): the plan as the owner:\n%s\nthe plan under dispatch_app:\n%s", at, form, ownerJSON, requestJSON)
+	}
+}
+
+// namedRead is a planRead as one plan makes it: its scan, and each node that reads an index for
+// it - an index scan itself, or each Bitmap Index Scan a bitmap heap scan's bitmap is built from
+// (explaintest.BitmapHeapScans) - none for a full read.
+type namedRead struct {
+	scan    explaintest.Node
+	indexes []explaintest.Node
+}
+
+// keyed is each index r reads through with an Index Cond.
+func (r namedRead) keyed() []string {
+	var keyed []string
+	for _, index := range r.indexes {
+		if index.IndexCond != "" {
+			keyed = append(keyed, index.Index)
+		}
+	}
+	return keyed
+}
+
+// taken is r's node and the indexes it reads through, one read with no Index Cond marked so: what
+// two plans of one read share where they make the same read.
+func (r namedRead) taken() string {
+	var indexes []string
+	for _, index := range r.indexes {
+		if index.IndexCond == "" {
+			indexes = append(indexes, index.Index+" with no Index Cond")
+			continue
+		}
+		indexes = append(indexes, index.Index)
+	}
+	if len(indexes) == 0 {
+		return r.scan.Type
+	}
+	slices.Sort(indexes)
+	return r.scan.Type + " through " + strings.Join(indexes, ", ")
+}
+
+// String is r as a failure and the log cite it: its node, and each index with its Index Cond.
+func (r namedRead) String() string {
+	text := r.scan.Type
+	for _, index := range r.indexes {
+		text += fmt.Sprintf(" through %s (Index Cond: %s)", index.Index, index.IndexCond)
+	}
+	return text
+}
+
+// namedReadIn is read as plan, whose nodes are nodes (explaintest.Nodes), makes it, and a problem
+// where nodes hold no scan of read's relation under read's alias, more than one, or the one in
+// another part of the plan than the CTE read names (cteOf).
+func namedReadIn(t *testing.T, plan json.RawMessage, nodes []explaintest.Node, read planRead) (namedRead, string) {
+	t.Helper()
+	var scans []int
+	for at, node := range nodes {
+		if node.Relation == read.relation && node.Alias == read.alias {
+			scans = append(scans, at)
+		}
+	}
+	if len(scans) != 1 {
+		return namedRead{}, fmt.Sprintf("holds %d scans of %s as %s, want one", len(scans), read.relation, read.alias)
+	}
+	if in := cteOf(nodes, scans[0]); in != read.cte {
+		return namedRead{}, fmt.Sprintf("reads %s as %s in %s, not in %s", read.relation, read.alias, planPart(in), planPart(read.cte))
+	}
+	made := namedRead{scan: nodes[scans[0]]}
+	switch made.scan.Type {
+	case "Index Scan", "Index Only Scan":
+		made.indexes = []explaintest.Node{made.scan}
+	case "Bitmap Heap Scan":
+		for _, heap := range explaintest.BitmapHeapScans(t, plan, read.relation) {
+			if heap.Scan.Alias == read.alias {
+				made.indexes = heap.BitmapIndexScans
+			}
+		}
+	}
+	return made, ""
+}
+
+// cteOf is the CTE whose plan holds the node at position at of nodes, explaintest.Nodes' answer,
+// as the plan names it ("CTE <name>"): the nearest node at or above it that begins a CTE's plan.
+// It is empty where the statement's own plan holds the node.
+func cteOf(nodes []explaintest.Node, at int) string {
+	for ; at >= 0; at = nodes[at].Parent {
+		if strings.HasPrefix(nodes[at].SubplanName, "CTE ") {
+			return nodes[at].SubplanName
+		}
+	}
+	return ""
+}
+
+// planPart names the part of a plan whose CTE cteOf answers as cte.
+func planPart(cte string) string {
+	if cte == "" {
+		return "the statement's own plan"
+	}
+	return cte
+}
+
 // graphReadsFixture is privateGraphFixture with groupCRows mentions from documents to comments and
 // as many to issues, each document n mentioning comment n and issue n, so refs, the arm of
 // graph_edge_links every node kind meets, holds rows to weigh; with each comment n written on
@@ -3140,9 +3419,11 @@ func requireKeptByTypedIndex(t *testing.T, database *store.Store, inventory map[
 // the index in that function's body, and its own plan must call that
 // function (indexExplain); a read whose explain sets keyedBy may take any index of it in that
 // body, each under the read's keys (requireReadKeyedBy). index is empty for a statement of group
-// I, whose EXPLAIN must name an index of its own table and runs in production's collation. An
-// explain that narrows its plan (indexExplain's within and outside) has only that part of it
-// searched for the index, and its plan must hold each subplan it names.
+// I, whose EXPLAIN must name an index of its own table and runs in production's collation; one
+// whose explain names its reads (indexExplain.reads) has each read held to that read as the owner
+// makes it (requireNamedReadsKept) in place of that. An explain that narrows its plan
+// (indexExplain's within and outside) has only that part of it searched for the index, and its
+// plan must hold each subplan it names.
 func requireIndexKept(t *testing.T, database *store.Store, name string, index sensitiveIndex, at string, form indexForm, explain *indexExplain, keptBy string) {
 	t.Helper()
 	switch form {
@@ -3175,6 +3456,10 @@ func requireIndexKept(t *testing.T, database *store.Store, name string, index se
 		if !(provider == "c" && strings.EqualFold(collation, productionCollation)) && !(provider == "i" && locale == productionICUStandIn) {
 			t.Errorf("%s: the EXPLAIN of a group I statement runs in production's collation %s (libc) or its stand-in %s (ICU), and this database's is %s %s %s",
 				at, productionCollation, productionICUStandIn, provider, collation, locale)
+		}
+		if explain.reads != nil {
+			requireNamedReadsKept(t, at, form, explain.reads, explained.ownerJSON, planJSON)
+			return
 		}
 		if plan.find(func(node indexPlanNode) bool { return node.IndexName != "" }) == nil {
 			t.Errorf("%s: the plan under dispatch_app uses no index:\n%s", at, planJSON)
@@ -3311,10 +3596,11 @@ func (node *indexPlanNode) findOutside(match func(indexPlanNode) bool, outside s
 }
 
 // explainedRead is what explainUnderRequestRole answers: the plan of a read under the request
-// role, and for a read of F3 the plan of its candidate function's body.
+// role, for a read of F3 the plan of its candidate function's body, and for an explain that names
+// its reads (indexExplain.reads) the text of the plan of the same statement as the owner.
 type explainedRead struct {
-	plan, candidates         indexPlanNode
-	planJSON, candidatesJSON string
+	plan, candidates                    indexPlanNode
+	planJSON, candidatesJSON, ownerJSON string
 }
 
 // explainUnderRequestRole is the plan of explain's statement as the request role runs it: in a
@@ -3324,7 +3610,9 @@ type explainedRead struct {
 // read of F2 through a lookup function, it explains first, in the same transaction, the body of
 // that function as the function runs it (lookupBodyExplained): as its owner, under the viewer's
 // settings and under its own plan_cache_mode, bound to the read's candidate arguments where that
-// plan is made for them.
+// plan is made for them. For an explain that names its reads it then explains the same statement,
+// bound to the same arguments, as the owner, whom row security does not hold, in the same
+// transaction over the same fixture and under the same viewer's settings.
 func explainUnderRequestRole(t *testing.T, database *store.Store, table string, explain *indexExplain) explainedRead {
 	t.Helper()
 	ctx := context.Background()
@@ -3359,6 +3647,10 @@ func explainUnderRequestRole(t *testing.T, database *store.Store, table string, 
 		statement, arguments = sent.SQL, sent.Args
 	}
 	read.plan, read.planJSON = explainedPlan(t, tx, statement, arguments, explain.options)
+	if explain.reads != nil {
+		setLocalRole(t, tx, "none")
+		_, read.ownerJSON = explainedPlan(t, tx, statement, arguments, explain.options)
+	}
 	return read
 }
 
