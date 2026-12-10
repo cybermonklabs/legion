@@ -2,8 +2,8 @@
 // into its static authorization (packages/envoy/infra/core wraps each as the rules a User takes) and
 // the grants the auth service answers a connection with (internal/cipher/natscallout). Both read
 // the same functions, so a hub's static user and a connection the auth service admits for the same
-// kind hold the same lists, built from the names internal/bus, internal/contracts and legiontasks
-// export.
+// kind hold the same lists, built from the names internal/bus, internal/contracts, legiontasks and
+// cievidence export.
 //
 // Each call returns lists of its own, so a caller may narrow a grant without changing another's.
 package natsgrant
@@ -17,6 +17,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -629,6 +630,42 @@ func DispatchDurables() []string {
 	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
 }
 
+// readRequestKeys are the keys of intake's read requests in the CI store, as cievidence.AskKey
+// writes them: ci.ask.<owner>.<repository>.<head SHA>, five tokens, since cievidence.Segment writes
+// each dot of a part '='. A pull request's record has four tokens beginning with its owner
+// (internal/cistore's Key), so the record of an owner ci's repository ask is no read request,
+// though ci.ask.> would reach it.
+const readRequestKeys = "ci.ask.*.*.*"
+
+// ReadRequestCalls are the calls Dispatch's one sender of intake's read request makes
+// (internal/dispatch/delivery's CIHeadReads, which asks through cievidence/kvask's Ask), each no
+// wider than its call, in the order it first makes them; jetstream below is nats.go's jetstream
+// package at v1.55.0:
+//   - $JS.API.STREAM.INFO.KV_envoy_ci_state: the open of the CI store's handle, jetstream.New and
+//     then KeyValue, which reads the bucket's stream info and creates nothing (kv.go);
+//   - $KV.envoy_ci_state.ci.ask.*.*.*: the put of a request, Ask's Create, a write of the key that
+//     expects no message on its subject (kvs.Create, then updateRevision), and, where the key's
+//     last write is a delete or purge marker, the same write expecting that marker;
+//   - $JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*: Create's read of the
+//     key when its put found the key written (kvs.get), a direct get of the key's last message,
+//     since the bucket allows direct gets: a request that waits is kept, and Ask answers false,
+//     while one intake answered and deleted is written over.
+//
+// Each answer comes on the sender's connection's inbox prefix, the reader's
+// (DispatchCIRevisionsInbox), which Dispatch's grant subscribes. Dispatch's grant holds the three
+// beside the CI store's KVWrite, which listenerGrant gives every user built on it for each bucket
+// of bus.ListenerBuckets and which reaches all three, the stream info in the same words: so a
+// narrowing of Dispatch's write of that bucket that keeps these keeps the read request.
+func ReadRequestCalls() []string {
+	stream := kvStream + cievidence.BucketName
+	keys := kvSubjects + cievidence.BucketName + "." + readRequestKeys
+	return []string{
+		jsAPI + "STREAM.INFO." + stream,
+		keys,
+		jsAPI + "DIRECT.GET." + stream + "." + keys,
+	}
+}
+
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
 // beside it share: the listener grant (listenerGrant) of the listener's machine id, then what
 // Dispatch itself needs. It holds no session-consumer call (sessionConsumerCalls), so the listener
@@ -641,9 +678,26 @@ func DispatchDurables() []string {
 // delivery-events lets it create that durable on any filter, so it can read any retained
 // notification; and a consumer it creates can deliver any payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
-// acknowledgements of each durable Dispatch binds, the KV calls for its webhook-redelivery bucket,
-// and every session's agent stream control subject. Subscribe: every session's agent stream
-// frames.
+// acknowledgements of each durable Dispatch binds on the notification stream (DispatchDurables);
+// the info, pull and acknowledgements of its durable on intake's CI evidence revisions stream; the
+// read request's calls (ReadRequestCalls) the CI store's KVWrite does not already name in the same
+// words; the KV calls for its webhook-redelivery bucket; and every session's agent stream control
+// subject. Subscribe: the inbox prefix of the reader of those revisions (DispatchCIRevisionsInbox),
+// then every session's agent stream frames.
+//
+// The CI revisions durable is cievidence.DispatchDurable on cievidence.RevisionsStream, which
+// provisioning makes as the topology table declares it and internal/dispatch/delivery's
+// CIRevisions binds (nats.go's PullSubscribe with Bind), pulls and acknowledges. Its calls are the
+// three that reader sends: the durable's info, which the bind reads ($JS.API.CONSUMER.INFO), its
+// pull ($JS.API.CONSUMER.MSG.NEXT), and its acknowledgements ($JS.ACK.<stream>.<durable>.>), the
+// subject of an Ack and of the Nak, NakWithDelay and InProgress the reader also sends, each on the
+// message's reply subject. The set holds no consumer create, update or delete on that stream, no
+// call on the stream itself and no stored-message or direct get of it: under the stream's interest
+// retention a delete, or a create that replaces the durable, drops the revisions still pending on
+// it, and provisioning, not Dispatch, makes it. A pull's answer comes on the reader's own inbox
+// prefix, which the set subscribes; nats-server checks a pull's reply subject against no
+// permission, so a holder of the seed can still have the durable's revisions sent to a reply
+// subject of its choosing, as OSSVFind's holder can its durable's notifications.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) taken off, so this
 // set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It
@@ -678,11 +732,19 @@ func Dispatch(machineID string) Permissions {
 			jsAck+bus.Stream+"."+durable+".>",
 		)
 	}
+	publish = append(publish,
+		jsAPI+"CONSUMER.INFO."+cievidence.RevisionsStream+"."+cievidence.DispatchDurable,
+		jsAPI+"CONSUMER.MSG.NEXT."+cievidence.RevisionsStream+"."+cievidence.DispatchDurable,
+		jsAck+cievidence.RevisionsStream+"."+cievidence.DispatchDurable+".>",
+	)
+	// The listener grant's KVWrite of the CI store already names its stream info, so union adds the
+	// read request's put and direct get alone.
+	publish = union(publish, ReadRequestCalls())
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+		Subscribe:   append(listener.Subscribe, DispatchCIRevisionsInbox+".>", contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	}
 }
@@ -1060,12 +1122,14 @@ func OSSVFindConsumers() Permissions {
 // a prefix for each client: a push or ordered consumer's deliveries and a stream's republish are
 // published inside JetStream's account and reach a client only through a subject that account
 // exports. A request's reply needs no export, since it comes back through the service import's
-// response mapping. The operator's prefix (OperatorInbox) and the measurement job's moved one
-// (MeasureInbox) are under it. The listener, Dispatch and the Legion daemon still use nats.go's
-// _INBOX. (Listener, ListenerHost, Host, Dispatch and Daemon subscribe _INBOX.>), and the edge
-// listener its own machine's prefix, _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix), the
-// machine id in the listener's spelling (bus.ListenerSpelling): a dotted id is one token, each dot
-// as %2E. Until each moves under the root, such a render exports those prefixes as well: _INBOX.>
+// response mapping. The operator's prefix (OperatorInbox), the measurement job's moved one
+// (MeasureInbox) and that of Dispatch's reader of intake's CI evidence revisions
+// (DispatchCIRevisionsInbox) are under it. The listener, Dispatch's other connections and the
+// Legion daemon still use nats.go's _INBOX. (Listener, ListenerHost, Host, Dispatch and Daemon
+// subscribe _INBOX.>), and the edge listener its own machine's prefix,
+// _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix), the machine id in the listener's spelling
+// (bus.ListenerSpelling): a dotted id is one token, each dot as %2E. Until each moves under the
+// root, such a render exports those prefixes as well: _INBOX.>
 // once, and EdgeInboxPrefix's prefix and .> once per edge machine, so
 // _INBOX_envoy_edge_host%2Eexample.> for the machine host.example. That prefix shares the root's
 // characters but not its token, so the root's export does not reach it, and a wildcard matches
@@ -1075,6 +1139,14 @@ const ReplyRoot = "_INBOX_envoy"
 
 // MeasureInbox is the measurement job's inbox prefix (nats.js's inboxPrefix) under ReplyRoot.
 const MeasureInbox = ReplyRoot + "._measure"
+
+// DispatchCIRevisionsInbox is the inbox prefix (nats.CustomInboxPrefix, bus.WithInboxPrefix) of
+// the connection Dispatch's reader of intake's CI evidence revisions pulls its durable on
+// (internal/dispatch/delivery's CIRevisions), on which its sender of intake's read request asks too
+// (CIHeadReads), under ReplyRoot. Dispatch's grant subscribes it. It is never nats.go's _INBOX.,
+// which every listener, host and daemon grant subscribes, so a pull's answer, which carries private
+// projects' check output, reaches no session on a shared host user.
+const DispatchCIRevisionsInbox = ReplyRoot + "._dispatch_ci_revisions"
 
 // legacyMeasureInbox is the measurement job's inbox prefix before it moved under ReplyRoot, which
 // the deployed job still sets. It shares the root's characters but not its token, so ReplyRoot's

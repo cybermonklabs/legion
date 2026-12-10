@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func (state *startupState) startDelivery() (waitIntakes func()) {
@@ -112,13 +114,15 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// process, with no lease: two revisions of one head apply one after the other under the
 		// lock of the head's row (delivery.CIRevisions). It pulls on a connection of its own, of
 		// Dispatch's NATS user, whose inbox prefix is under the reply root
-		// (delivery.CIRevisionsInbox), where the publisher's and the intakes' are nats.go's
-		// _INBOX., so no pull's answer reaches a session on a shared host user. It binds the
-		// durable provisioning made and makes none: a durable it cannot bind, absent or refused by
-		// the grant, is logged and bound again a minute later while the server serves on. Its
-		// stop waits for its Run, which returns once ctx ends, and then closes its connection.
+		// (natsgrant.DispatchCIRevisionsInbox), where the publisher's and the intakes' are
+		// nats.go's _INBOX., so no pull's answer reaches a session on a shared host user. It binds
+		// the durable provisioning made and makes none: a durable it cannot bind, absent or refused
+		// by the grant, is logged and bound again a minute later while the server serves on. A
+		// test process binds the name its own file gives and waits its own wait
+		// (boot.ciRevisionsDurable, DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER). Its stop waits for its
+		// Run, which returns once ctx ends, and then closes its connection.
 		revisionsConn, err := bus.Dial("dispatch-ci-revisions", envoyConfig.Envoy.NatsURLs, env.lookup,
-			append(serverBus(), bus.WithWriteDeadline(delivery.IntakeWriteDeadline), bus.WithInboxPrefix(delivery.CIRevisionsInbox))...)
+			append(serverBus(), bus.WithWriteDeadline(delivery.IntakeWriteDeadline), bus.WithInboxPrefix(natsgrant.DispatchCIRevisionsInbox))...)
 		if err != nil {
 			slog.Error("dispatch: connect the CI revisions reader to NATS", "error", err)
 			cancel()
@@ -126,11 +130,13 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopLegionIntake()
 			os.Exit(1)
 		}
+		revisions := delivery.NewCIRevisions(revisionsConn, database.Pool, state.renames, state.met, nil, nil).
+			BindNamesFrom(boot.ciRevisionsDurable()).RebindAfter(boot.CIRevisionsRebindAfter).
+			WithMergeWindow(state.mergeWindow, state.approvalCheck)
 		revisionsDone := make(chan struct{})
 		go func() {
 			defer close(revisionsDone)
-			delivery.NewCIRevisions(revisionsConn, database.Pool, state.renames, state.met, nil, nil).
-				WithMergeWindow(state.mergeWindow, state.approvalCheck).Run(ctx)
+			revisions.Run(ctx)
 		}()
 		// The CI head backfill asks intake's read for each head a results read enrolled and the
 		// copy holds no revision of, through Dispatch's one sender of the read request
@@ -166,6 +172,26 @@ func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Cl
 		return nil
 	}
 	return prclose.New(pool, github, broker, attributor, envoyClient)
+}
+
+// ciRevisionsDurable is the CI revisions reader's lookup of the durable it binds, called at each
+// bind: delivery.CIRevisionsDurable, or, where DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE names a
+// file, that file's trimmed content, read anew at each call, so a test moves the selection by
+// writing the file, with no restart. A read that fails is logged at ERROR and answers no name,
+// whose bind the reader fails, logs and makes again after its rebind wait.
+func (boot *bootConfig) ciRevisionsDurable() func() string {
+	path := boot.CIRevisionsDurableFile
+	if path == "" {
+		return delivery.CIRevisionsDurable
+	}
+	return func() string {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			slog.Error("dispatch: CI revisions: read the name of the durable to bind", "setting", "DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE", "path", path, "error", err)
+			return ""
+		}
+		return strings.TrimSpace(string(data))
+	}
 }
 
 // stopIntakesOnExit is main's deferred stop of the intakes: it cancels the process context, then

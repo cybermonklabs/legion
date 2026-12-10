@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // ci_head_checks_test.go holds the reader of intake's CI evidence revisions (ci_head_checks.go) to
@@ -164,10 +165,10 @@ func (rig *ciRevisionsRig) awaitDurableSettled(t *testing.T, name string) {
 }
 
 // ciReader is one process's reader of the revisions on a test's database: its connection, whose
-// inboxes are under the reader's prefix (CIRevisionsInbox), its fake clock, which its hour's line
-// and its waits run on and whose Now reads the wall clock (clocktest.Held), its metrics registry,
-// its log, one JSON object a line, and what it did with each message, in order (handled), which
-// outcomes is handed too while it has room, for a wait that takes a channel.
+// inboxes are under the reader's prefix (natsgrant.DispatchCIRevisionsInbox), its fake clock, which
+// its hour's line and its waits run on and whose Now reads the wall clock (clocktest.Held), its
+// metrics registry, its log, one JSON object a line, and what it did with each message, in order
+// (handled), which outcomes is handed too while it has room, for a wait that takes a channel.
 type ciReader struct {
 	reader   *CIRevisions
 	conn     *natsgo.Conn
@@ -182,7 +183,7 @@ type ciReader struct {
 // production name where durable is nil, and stops it when the test ends.
 func (rig *ciRevisionsRig) startCIReader(t *testing.T, pool *store.Pool, durable func() string) *ciReader {
 	t.Helper()
-	conn, err := natsgo.Connect(rig.url, natsgo.Name(t.Name()+"/ci-revisions"), natsgo.CustomInboxPrefix(CIRevisionsInbox))
+	conn, err := natsgo.Connect(rig.url, natsgo.Name(t.Name()+"/ci-revisions"), natsgo.CustomInboxPrefix(natsgrant.DispatchCIRevisionsInbox))
 	if err != nil {
 		t.Fatalf("connect the reader: %v", err)
 	}

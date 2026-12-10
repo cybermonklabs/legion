@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // ci_head_backfill_test.go holds the copy of intake's CI evidence to its backfill and its
@@ -579,10 +580,10 @@ const (
 // request head, enrolled at the pass, and the newest head of another issue, whose pull request
 // merged 30 days before the pass and which a results read enrolled at its merge. One pass of the
 // loop, asking through Dispatch's one sender of intake's read request (CIHeadReads) on a
-// connection made as the server makes the revisions reader's (CIRevisionsInbox), puts the read
-// request of each head in the CI store, a bucket the test makes as intake does (the server makes
-// none): at the head's key (cievidence.AskKey), naming the head, the backfill's reason and the
-// pass's moment. The copy records that moment as each head's last ask.
+// connection made as the server makes the revisions reader's (natsgrant.DispatchCIRevisionsInbox),
+// puts the read request of each head in the CI store, a bucket the test makes as intake does (the
+// server makes none): at the head's key (cievidence.AskKey), naming the head, the backfill's reason
+// and the pass's moment. The copy records that moment as each head's last ask.
 func TestAnEnrolledHeadIsAskedOfIntakeAtAnyAge(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -597,7 +598,7 @@ func TestAnEnrolledHeadIsAskedOfIntakeAtAnyAge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("make the CI store %s: %v", cievidence.BucketName, err)
 	}
-	conn, err := natsgo.Connect(url, natsgo.Name(t.Name()+"/ci-reads"), natsgo.CustomInboxPrefix(CIRevisionsInbox))
+	conn, err := natsgo.Connect(url, natsgo.Name(t.Name()+"/ci-reads"), natsgo.CustomInboxPrefix(natsgrant.DispatchCIRevisionsInbox))
 	if err != nil {
 		t.Fatalf("connect the sender: %v", err)
 	}

@@ -3556,7 +3556,8 @@ The CI revisions reader (`delivery.CIRevisions`, `internal/dispatch/delivery/ci_
 Every process with NATS runs it, with no lease: two revisions of one head apply one after the other under the lock of the head's row.
 It pulls from the durable `dispatch-ci-revisions` (`cievidence.DispatchDurable`), binding it with `natsgo.Bind`, and creates, changes and deletes no consumer and no stream.
 A durable it cannot bind, absent or refused by the grant, is logged at ERROR with its name and bound again a minute later, and the server serves on; a durable lost while bound is bound again at once under the name its name function then gives, with no restart.
-It pulls on a connection of its own as Dispatch's NATS user, whose inbox prefix is `_INBOX_envoy._dispatch_ci_revisions` (`delivery.CIRevisionsInbox`, under `natsgrant.ReplyRoot`), where the publisher's and the intakes' are nats.go's `_INBOX.`.
+It pulls on a connection of its own as Dispatch's NATS user, whose inbox prefix is `_INBOX_envoy._dispatch_ci_revisions` (`natsgrant.DispatchCIRevisionsInbox`, under `natsgrant.ReplyRoot`), where the publisher's and the intakes' are nats.go's `_INBOX.`.
+Dispatch's grant (`natsgrant.Dispatch`) lets that user read the durable's info, pull it and acknowledge its messages, and subscribe that prefix; it holds no consumer create, update or delete on `ENVOY_CI_REVISIONS`, no call on the stream itself and no stored-message or direct get of it.
 Each message is decoded by the contract's revision type (`cievidence.DecodeRevision`), and each check run and status is ordered against the stored one by the contract's order (`cievidence.CompareRun`, `cievidence.CompareStatus`).
 A revision at or below the head's stored revision writes nothing; a revision is acknowledged only once its transaction commits.
 A write that waits on the database tells NATS each minute that the revision is still in hand, and a write that fails gives the revision back for a minute (`NakWithDelay`), logged with its head and age at WARN, and at ERROR once the revision is older than an hour.
@@ -3564,6 +3565,7 @@ A message that is no revision is acknowledged, writes nothing, counts on `envoy_
 Each process logs `ci_revisions_hour` at INFO at the end of each hour, with the counts of revisions applied, revisions not newer, messages that were no revision and failed writes; the first revision of a head the backfill asked intake for logs `ci_head_backfilled` with its repository, head, revision number, `complete` flag and the time since the ask.
 It stops with the intakes at the signal, and the shutdown waits for it before it closes the database pool.
 The CI head backfill (Background loops, above) asks intake for a head through Dispatch's one sender of the read request (`delivery.CIHeadReads`, `internal/dispatch/delivery/ci_head_ask.go`), which puts the contract's read request at the head's key of `envoy_ci_state` (`cievidence.AskKey`, `kvask.Ask`) on the reader's connection, opening the bucket's handle at its first ask and never creating the bucket, and answers that a request already waiting is no failure.
+The calls it makes are `natsgrant.ReadRequestCalls`, which Dispatch's grant holds: the bucket's stream info, the put of a `ci.ask.` key, and the direct get of that key the put makes when it finds the key written, to tell a request that waits from one intake answered and deleted.
 
 ## Database migrations
 

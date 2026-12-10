@@ -368,9 +368,13 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 }
 
 // Dispatch's user is built on the same base grant, so it holds its own durables' per-durable
-// entries and no session consumer's call. Its publish deny is the base grant's with Dispatch's
-// lane taken off, envoy-dispatch publishing every event there and nothing on GitHub's lane, then
-// the listener's resume lane, which only a listener holding the session consumers' calls writes.
+// entries and no session consumer's call. Its durable on intake's CI evidence revisions stream it
+// may read, pull and acknowledge, and neither create, update nor delete; it holds the put of a read
+// request's key in envoy_ci_state and that key's direct get, which the base grant's writes of the
+// bucket already reach, and subscribes the inbox prefix of the reader of those revisions. Its
+// publish deny is the base grant's with Dispatch's lane taken off, envoy-dispatch publishing every
+// event there and nothing on GitHub's lane, then the listener's resume lane, which only a listener
+// holding the session consumers' calls writes.
 func TestDispatchPermissions(t *testing.T) {
 	t.Parallel()
 	dispatchPublish := append(append([]string{}, listenerBasePublish...),
@@ -386,6 +390,11 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
+		"$JS.API.CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions",
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_REVISIONS.dispatch-ci-revisions",
+		"$JS.ACK.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>",
+		"$KV.envoy_ci_state.ci.ask.*.*.*",
+		"$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*",
 		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
@@ -401,6 +410,7 @@ func TestDispatchPermissions(t *testing.T) {
 	want := core.Permissions{
 		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.envoy.resume.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
+			"_INBOX_envoy._dispatch_ci_revisions.>",
 			"agentstream.*.frames",
 			"dispatch.rooms.>",
 		)},

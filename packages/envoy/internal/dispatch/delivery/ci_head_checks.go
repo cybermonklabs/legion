@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // ci_head_checks.go is the reader of the revisions Envoy's webhook intake publishes of each head's
@@ -34,12 +33,6 @@ import (
 // revision type and ordered by the contract's own order of observations, so Dispatch keeps no copy
 // of either. In the same transaction it records the merge window's checks of each open pull
 // request whose head a settled revision is (CIRevisions.Apply).
-
-// CIRevisionsInbox is the inbox prefix of the connection the reader pulls on (nats.CustomInboxPrefix,
-// bus.WithInboxPrefix). It is under natsgrant.ReplyRoot, never nats.go's _INBOX., which every
-// listener, host and daemon grant subscribes, so a pull's answer, which carries private projects'
-// check output, reaches no session on a shared host user.
-const CIRevisionsInbox = natsgrant.ReplyRoot + "._dispatch_ci_revisions"
 
 // CIRevisionsDurable is the name of the durable the reader binds, read at each bind: the contract's
 // fixed name (cievidence.DispatchDurable), the one the fixed consumer-name mode selects.
@@ -114,7 +107,8 @@ type ciRevisionHandled struct {
 // CIRevisions is the reader of intake's CI evidence revisions (Run). NewCIRevisions makes one.
 type CIRevisions struct {
 	// conn is the connection the reader binds and pulls on, whose inbox prefix is under
-	// natsgrant.ReplyRoot (CIRevisionsInbox): its caller's, which closes it once Run has returned.
+	// natsgrant.ReplyRoot (natsgrant.DispatchCIRevisionsInbox): its caller's, which closes it once
+	// Run has returned.
 	conn    *natsgo.Conn
 	pool    *store.Pool
 	renames refs.Renames
@@ -133,8 +127,11 @@ type CIRevisions struct {
 	clock  clock.Clock
 	logger *slog.Logger
 	// durable gives the name of the durable to bind, read at each bind: CIRevisionsDurable, or a
-	// test's selection.
+	// test's selection (BindNamesFrom).
 	durable func() string
+	// rebindAfter is how long the reader waits after a bind that failed before it binds again:
+	// ciRevisionsRebindAfter, or a test process's shorter wait (RebindAfter).
+	rebindAfter time.Duration
 	// hour is the count of each outcome since the hour's last line.
 	hour [ciRevisionOutcomes]atomic.Int64
 	// handled, when set, is handed what the reader did with each message once it is done with it.
@@ -143,9 +140,9 @@ type CIRevisions struct {
 }
 
 // NewCIRevisions makes the reader of the revisions on conn, a connection whose inbox prefix is
-// CIRevisionsInbox, writing the copy on pool under renames' canonical repository names. It counts
-// each message that is no revision on registry, where it is not nil. A nil c is clock.Real(), and a
-// nil logger the default logger.
+// natsgrant.DispatchCIRevisionsInbox, writing the copy on pool under renames' canonical repository
+// names. It counts each message that is no revision on registry, where it is not nil. A nil c is
+// clock.Real(), and a nil logger the default logger.
 func NewCIRevisions(conn *natsgo.Conn, pool *store.Pool, renames refs.Renames, registry *metrics.Registry, c clock.Clock, logger *slog.Logger) *CIRevisions {
 	if c == nil {
 		c = clock.Real()
@@ -157,8 +154,31 @@ func NewCIRevisions(conn *natsgo.Conn, pool *store.Pool, renames refs.Renames, r
 	}
 	return &CIRevisions{
 		conn: conn, pool: pool, renames: renames, notARevision: notARevision, clock: c,
-		logger: cmp.Or(logger, slog.Default()), durable: CIRevisionsDurable,
+		logger: cmp.Or(logger, slog.Default()), durable: CIRevisionsDurable, rebindAfter: ciRevisionsRebindAfter,
 	}
+}
+
+// BindNamesFrom makes the reader bind, at each bind, the durable name gives rather than
+// CIRevisionsDurable, for a test process whose own lookup moves the selection with no restart
+// (DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE, under the test hooks). A nil name leaves
+// CIRevisionsDurable in place. A deployment never sets it: it binds the fixed name.
+func (r *CIRevisions) BindNamesFrom(name func() string) *CIRevisions {
+	if name != nil {
+		r.durable = name
+	}
+	return r
+}
+
+// RebindAfter makes the reader wait d after a bind that failed, rather than
+// ciRevisionsRebindAfter, for an end-to-end test whose window is seconds rather than minutes
+// (DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER, under the test hooks). A non-positive d leaves the
+// minute in place. A deployment never sets it: the minute bounds the lines a reader logs while its
+// durable is absent.
+func (r *CIRevisions) RebindAfter(d time.Duration) *CIRevisions {
+	if d > 0 {
+		r.rebindAfter = d
+	}
+	return r
 }
 
 // WithMergeWindow has the reader record the merge window's checks of repos, the window's
@@ -173,10 +193,10 @@ func (r *CIRevisions) WithMergeWindow(repos []string, check mergewindow.Approval
 // Run reads the revisions until ctx ends, one message at a time, and logs the hour's line
 // (runHours). It binds the durable the name function gives with natsgo.Bind, which reads the
 // durable and makes none: a bind that fails, an absent durable or one the connection's grant does
-// not let it read, is logged at ERROR with the durable's name and made again ciRevisionsRebindAfter
-// later. A pull that fails once bound, a durable deleted among the causes, ends that binding, and
-// Run binds again at once under the name the function then gives. It returns once ctx has ended and
-// the message in hand is done with.
+// not let it read, is logged at ERROR with the durable's name and made again after the rebind wait
+// (ciRevisionsRebindAfter, or RebindAfter's). A pull that fails once bound, a durable deleted among
+// the causes, ends that binding, and Run binds again at once under the name the function then
+// gives. It returns once ctx has ended and the message in hand is done with.
 func (r *CIRevisions) Run(ctx context.Context) {
 	hours := make(chan struct{})
 	go func() {
@@ -197,7 +217,7 @@ func (r *CIRevisions) Run(ctx context.Context) {
 				return
 			}
 			r.logger.Error(ciRevisionsUnboundLine, "stream", cievidence.RevisionsStream, "durable", name, "error", err)
-			if r.clock.Sleep(ctx, ciRevisionsRebindAfter) != nil {
+			if r.clock.Sleep(ctx, r.rebindAfter) != nil {
 				return
 			}
 			continue
