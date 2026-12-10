@@ -557,7 +557,7 @@ func ghRelayH2Upstream(t *testing.T, refused int, answer string) (upstream *http
 		return len(read) <= refused
 	}
 	upstream = httptest.NewUnstartedServer(http.NotFoundHandler())
-	upstream.TLS = &tls.Config{NextProtos: []string{http2.NextProtoTLS}}
+	upstream.EnableHTTP2 = true // httptest's TLS then offers h2 alone.
 	upstream.Config.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){
 		http2.NextProtoTLS: func(_ *http.Server, conn *tls.Conn, _ http.Handler) { ghRelayH2Serve(conn, ended, answer) },
 	}
@@ -655,46 +655,59 @@ func ghRelayFailures(relays *ghRelays) []string {
 // GitHub's HTTP/2 server may refuse a stream with RST_STREAM REFUSED_STREAM, which says it
 // processed none of it. Go's HTTP/2 transport then sends the request again by itself, but only
 // when it can replay the body: without GetBody, a POST (every GraphQL read is one) fails with
-// "http2: Transport: cannot retry err [...] after Request.Body was written".
+// "http2: Transport: cannot retry err [...] after Request.Body was written". The relay reads a
+// body with a Content-Length into exactly that many bytes and one without it up to the bound, so
+// the POST is sent both ways.
 func TestTheRelayResendsAPostWhoseStreamTheUpstreamRefused(t *testing.T) {
 	t.Parallel()
-	const query = `{"query":"query { viewer { login } }"}`
-	const answer = `{"data":{"viewer":{"login":"octocat"}}}`
-	upstream, roots, streams := ghRelayH2Upstream(t, 1, answer)
-	relays, config := ghRelayPeer(t, roots)
-	request, err := http.NewRequest(http.MethodPost, upstream.URL+"/graphql", strings.NewReader(query))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	_, received := ghRelayStartRequest(t, config, request)
-	got := testwait.Receive(t, "the relay's answer to a POST whose first stream the upstream refused", received)
-	if got.err != nil {
-		t.Fatalf("gh read no answer to a POST whose first stream the upstream refused: %v; the relay recorded %q", got.err, ghRelayFailures(relays))
-	}
-	if got.response.StatusCode != http.StatusOK || string(got.body) != answer {
-		t.Errorf("gh read %d %q, want the answer to the second stream: 200 %q", got.response.StatusCode, got.body, answer)
-	}
-	seen := streams()
-	if len(seen) != 2 {
-		t.Fatalf("the upstream read %d streams of the POST, want 2: the refused one and its resend", len(seen))
-	}
-	for i, stream := range seen {
-		if stream.method != http.MethodPost || stream.path != "/graphql" || string(stream.body) != query {
-			t.Errorf("stream %d of the POST was %s %s with body %q, want POST /graphql with gh's body %q", i+1, stream.method, stream.path, stream.body, query)
-		}
+	for _, row := range []struct {
+		name  string
+		known bool
+	}{{"with its Content-Length", true}, {"with its length unknown", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const query = `{"query":"query { viewer { login } }"}`
+			const answer = `{"data":{"viewer":{"login":"octocat"}}}`
+			upstream, roots, streams := ghRelayH2Upstream(t, 1, answer)
+			relays, config := ghRelayPeer(t, roots)
+			request, err := http.NewRequest(http.MethodPost, upstream.URL+"/graphql", strings.NewReader(query))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Content-Type", "application/json")
+			if !row.known {
+				request.ContentLength = -1 // request.Write sends it chunked.
+			}
+			_, received := ghRelayStartRequest(t, config, request)
+			got := testwait.Receive(t, "the relay's answer to a POST whose first stream the upstream refused", received)
+			if got.err != nil {
+				t.Fatalf("gh read no answer to a POST whose first stream the upstream refused: %v; the relay recorded %q", got.err, ghRelayFailures(relays))
+			}
+			if got.response.StatusCode != http.StatusOK || string(got.body) != answer {
+				t.Errorf("gh read %d %q, want the answer to the second stream: 200 %q", got.response.StatusCode, got.body, answer)
+			}
+			seen := streams()
+			if len(seen) != 2 {
+				t.Fatalf("the upstream read %d streams of the POST, want 2: the refused one and its resend", len(seen))
+			}
+			for i, stream := range seen {
+				if stream.method != http.MethodPost || stream.path != "/graphql" || string(stream.body) != query {
+					t.Errorf("stream %d of the POST was %s %s with body %q, want POST /graphql with gh's body %q", i+1, stream.method, stream.path, stream.body, query)
+				}
+			}
+		})
 	}
 }
 
-// A body past the relay's replay bound (ghRelayReplayBound, 1 MiB) is not held whole. With its
-// length unknown, the relay sends the bytes it read up to the bound first and then the rest of
-// gh's body; with a Content-Length past the bound, it reads none of it ahead. Either way the
-// upstream reads every byte in order, in one stream.
+// A body past the relay's replay bound (ghRelayReplayBound) is not held whole. With its length
+// unknown, the relay sends the bytes it read up to the bound first and then the rest of gh's body;
+// with a Content-Length past the bound, it reads none of it ahead. Either way the upstream reads
+// every byte in order, in one stream.
 func TestTheRelayStreamsABodyPastItsReplayBoundWhole(t *testing.T) {
 	t.Parallel()
-	// 2 MiB and 7 bytes, each byte its offset's low bits mixed with its higher ones, so that a
-	// byte out of place compares unequal.
-	body := make([]byte, 2<<20+7)
+	// Twice ghRelayReplayBound and 7 bytes, each byte its offset's low bits mixed with its higher
+	// ones, so that a byte out of place compares unequal.
+	body := make([]byte, 2*ghRelayReplayBound+7)
 	for i := range body {
 		body[i] = byte(i ^ i>>8 ^ i>>16)
 	}
