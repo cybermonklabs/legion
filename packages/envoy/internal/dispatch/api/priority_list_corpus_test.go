@@ -569,12 +569,6 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 		`alter table issues disable trigger issues_priority_members_insert`,
 		`alter table issues disable trigger issues_issue_resolved_insert`,
 		`alter table priority_tuples disable trigger priority_tuples_priority_members`,
-		`alter table issues disable trigger issues_embeddings_enqueue`,
-		`alter table issues disable trigger search_coverage_issues_rows`,
-		`alter table issues disable trigger issues_search_items_queue`,
-		`alter table issues disable trigger issues_search_term_queue`,
-		`alter table artifacts disable trigger search_coverage_artifacts_rows`,
-		`alter table artifacts disable trigger artifacts_search_items_queue`,
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("pause the row triggers for bulk seed: %w", err)
@@ -648,18 +642,6 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("write the corpus's widths, artifacts, pins and blockers: %w", err)
-		}
-	}
-	for _, stmt := range []string{
-		`alter table issues enable trigger issues_embeddings_enqueue`,
-		`alter table issues enable trigger search_coverage_issues_rows`,
-		`alter table issues enable trigger issues_search_items_queue`,
-		`alter table issues enable trigger issues_search_term_queue`,
-		`alter table artifacts enable trigger search_coverage_artifacts_rows`,
-		`alter table artifacts enable trigger artifacts_search_items_queue`,
-	} {
-		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("re-enable the side-table triggers after bulk seed: %w", err)
 		}
 	}
 	settleSpeedCorpus(t, database)
