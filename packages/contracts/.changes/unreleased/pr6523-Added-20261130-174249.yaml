@@ -10,6 +10,8 @@ body: |-
   rows (kind `image` or `file`): id, slug, name, kind, primary, version_count and the newest version's
   number alone. Documents retain their existing brief fields and approval dates.
   Default operation answers and `/api/v2` answers do not change.
+  `build:dispatch` now creates `dist/go-blank.js` for Node consumers of
+  `@legion/contracts/go-blank`. Source entries for Bun and browser builds do not change.
 time: 2026-11-30T17:42:49Z
 custom:
     Issue: pr6523
