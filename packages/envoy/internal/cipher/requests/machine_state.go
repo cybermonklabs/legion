@@ -90,8 +90,21 @@ var (
 	ErrSecretNotInStore  = errors.New("secret is not in the secrets store")
 	ErrMixedApprovers    = errors.New("the requested secrets need different approvers; request them separately")
 	// ErrGrantRequiresLifetime: a request names a secret whose max-grant tag requires a signed
-	// lifetime no longer than that tag. Its returned error names the secret and the limit.
+	// lifetime no longer than that tag. Its returned error names the secret and the limit, and
+	// where Create refuses a request with it, it is a *LifetimeBoundError carrying that bound.
 	ErrGrantRequiresLifetime = errors.New("a requested secret requires a shorter grant lifetime")
+	// ErrReplacedGrantUnknown: a successor request (CreateReplacing) names a grant that is no
+	// live grant of the caller's own: an id no grant has, another enrollment's grant, or one
+	// revoked or expired. Every one of them is refused with this same error, so a session learns
+	// nothing of a grant that is not its own.
+	ErrReplacedGrantUnknown = errors.New("no such grant")
+	// ErrReplacedGrantNeverEnds: a successor request (CreateReplacing) names a live grant of the
+	// caller's own that lasts until its session ends (no expires_at, as default-grant=session
+	// makes). Such a grant never needs a successor before it ends, and no grant can end later than
+	// it, so the request is refused before any reuse or insert. It is a refusal of the request's
+	// input, made before any policy decision, so it writes no request row and no audit row; an
+	// ordinary request for the same names keeps reusing that grant.
+	ErrReplacedGrantNeverEnds = errors.New("replaces names a grant that lasts until its session ends, which needs no successor")
 	// ErrMintFailed: a type secret's minter could not make a token from the stored value, such as
 	// a Google login that needs a new sign-in or a GitHub App GitHub refuses. Its returned error
 	// carries the minter's own message, which never holds the stored value or a token.
@@ -123,6 +136,23 @@ var (
 	ErrSessionIDInvalid = errors.New("session id must be at most 128 characters with no whitespace or control character")
 )
 
+// LifetimeBoundError is ErrGrantRequiresLifetime as Create refuses a request with it, at either
+// of its two sites: a max-grant tag (overMaxGrant) and the judge seconds of a key the judge
+// decides (judgeLifetime). MaxSeconds is the longest lifetime the request may sign, in whole
+// seconds: the bound that refused it, or, where it names several bounded secrets, the smallest
+// bound of them, so a request that signs it is refused by none. Its text is the refusal's as it
+// was before the bound was carried, and errors.Is matches ErrGrantRequiresLifetime through it.
+// The ends of a live grant on release (machine_read.go) and the approval-time check (approvable)
+// are no answers to a create and carry no bound.
+type LifetimeBoundError struct {
+	MaxSeconds int
+	err        error
+}
+
+func (e *LifetimeBoundError) Error() string { return e.err.Error() }
+
+func (e *LifetimeBoundError) Unwrap() error { return e.err }
+
 // notOwnerError is ErrNotOwner: its own words, and ErrNotYours to errors.Is.
 type notOwnerError struct{}
 
@@ -135,7 +165,7 @@ func (notOwnerError) Is(target error) bool { return target == ErrNotYours }
 // beside them rather than in a caller that reads them.
 var refusals = []error{
 	ErrNotYours, ErrNotOwner, ErrNotApprover, ErrTerminal, ErrExpired, ErrNotExpired, ErrGrantNotLive, ErrGrantChainInvalid,
-	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrMintFailed,
+	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrReplacedGrantUnknown, ErrReplacedGrantNeverEnds, ErrMintFailed,
 	ErrRequestPending, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
 }
 
@@ -819,11 +849,30 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // told what the profile names. A live grant is handed back, and a pending request joined, only for
 // the same names and the same target, since each grant releases its own request's scope.
 func (m *Machine) Create(ctx context.Context, enrollmentID, compactRequest, sessionID string) (Request, error) {
-	return m.create(ctx, enrollmentID, compactRequest, sessionID, nil)
+	return m.create(ctx, enrollmentID, compactRequest, sessionID, nil, "")
 }
 
-// create is Create, and with narrowing, a body's github_app field, CreateNarrowed (github_app.go).
-func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing *GitHubAppNarrowing) (Request, error) {
+// CreateReplacing is Create for a successor request: one that asks for the names, the target and
+// the lifetime of replaces, a live grant of the caller's own, before that grant ends. It is
+// decided under the policy in force now, exactly as a new request of those names, with one
+// difference in the reuse of a live grant: it takes only a grant that ends later than replaces,
+// so it never hands back replaces or an older grant that ends sooner, and it reads for such a
+// grant again under the request's locks before it writes one, so successor requests of one grant
+// made at once get one grant between them. A second successor request of the same grant gets a
+// live grant that outlasts replaces, which is a later successor where the session has rotated
+// since. Nothing records which grant a successor replaced: its request and grant are ordinary
+// rows. A replaces that is no live grant of the caller's own (an id no grant has, another
+// enrollment's, a revoked or expired one) is ErrReplacedGrantUnknown, each alike; one of the
+// caller's own that lasts until its session ends is ErrReplacedGrantNeverEnds, read before any
+// reuse and again under the request's locks; and one of other names, another target or another
+// lifetime than the request is record.ErrRequestInvalid.
+func (m *Machine) CreateReplacing(ctx context.Context, enrollmentID, compactRequest, sessionID, replaces string) (Request, error) {
+	return m.create(ctx, enrollmentID, compactRequest, sessionID, nil, replaces)
+}
+
+// create is Create, and with narrowing, a body's github_app field, CreateNarrowed (github_app.go),
+// and with replaces, CreateReplacing.
+func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing *GitHubAppNarrowing, replaces string) (Request, error) {
 	if !validSessionID(sessionID) {
 		return Request{}, ErrSessionIDInvalid
 	}
@@ -874,7 +923,7 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 	if !fresh {
 		return Request{}, fmt.Errorf("%w: replayed jti", record.ErrRequestInvalid)
 	}
-	req, err := m.createChecked(ctx, enr, enrollmentID, sessionID, obj, names, narrowing)
+	req, err := m.createReplacing(ctx, enr, enrollmentID, sessionID, obj, names, narrowing, replaces)
 	if narrowing != nil && err == nil {
 		profile := names[0]
 		if len(req.Secrets) > 0 {
@@ -894,6 +943,12 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 // gitHubAppProfile chooses, with narrowing's target, and one that would wait for a person or the
 // judge is refused before it is written.
 func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing) (Request, error) {
+	return m.createReplacing(ctx, enr, enrollmentID, sessionID, obj, names, narrowing, "")
+}
+
+// createReplacing is createChecked, and with replaces, the grant a successor request replaces
+// (CreateReplacing), whose reuse it reads for as that method says.
+func (m *Machine) createReplacing(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string) (Request, error) {
 	// Whether the session's person is a restricted member, asked here, on no transaction and
 	// before a live grant is looked for, so every read below — the reuse's re-check, the judge's
 	// lifetime, the profile check before a person is asked and the transaction's own evaluation —
@@ -967,7 +1022,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			return Request{}, err
 		}
 		if pre.state == "pending" && m.judgeDecides(set, pre.decisions) {
-			if lifetime, err = m.judgeLifetime(set, decidedNames(pre.decisions), obj.LifetimeSeconds, lifetime); err != nil {
+			if lifetime, err = m.judgeLifetime(set, decidedNames(pre.decisions), names, obj.LifetimeSeconds, lifetime); err != nil {
 				return Request{}, err
 			}
 			judgeBounded = true
@@ -975,39 +1030,54 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	}
 	for _, name := range names {
 		if limit, over := overMaxGrant(set, name, lifetime); over {
-			return Request{}, fmt.Errorf("%w: %s allows at most %s; ask with agent-secrets --ttl %s", ErrGrantRequiresLifetime, name, limit, limit)
+			bound, _ := smallestMaxGrant(set, names)
+			return Request{}, &LifetimeBoundError{MaxSeconds: bound, err: fmt.Errorf("%w: %s allows at most %s; ask with agent-secrets --ttl %s", ErrGrantRequiresLifetime, name, limit, limit)}
 		}
 	}
 	sorted := sortedCopy(names)
-	if existing, ok, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, set, target, facts, narrowing); err != nil {
-		return Request{}, err
-	} else if ok {
-		if err := m.endBesideReusedGrant(ctx, enrollmentID, sorted, existing.ID); err != nil {
-			return Request{}, err
-		}
-		return existing, nil
-	}
-	// The check mint of each GitHub profile the request names, before a row is written and
-	// before anybody is asked (checkProfiles, profile_check.go): a refusal returns here, so the
-	// approval a profile the broker cannot mint would have spent is never asked for.
-	// A request narrowed by a github_app field is never put to a person (below), so it needs none.
-	if narrowing == nil {
-		if err := m.checkProfiles(ctx, enr, names, set, facts, obj.Reason, target); err != nil {
+	if replaces != "" {
+		if err := checkReplaced(ctx, m.Store.Pool, enrollmentID, replaces, sorted, target, lifetime); err != nil {
 			return Request{}, err
 		}
 	}
-	assignee := m.claimAssignee(ctx, enr, set, names, obj.Reason, facts)
-	tx, err := m.Store.Pool.Begin(ctx)
-	if err != nil {
-		return Request{}, err
+	// The reuse of a live grant, then the transaction's locks. A successor request can find under
+	// those locks a grant it could reuse that its reuse did not read, one a successor request of
+	// the same grant wrote meanwhile (lockForInsert); it then reads for its reuse again, with
+	// every check, outside the locks, which is at most maxReplaceReads reads in all. An ordinary
+	// request takes its locks on its first read.
+	var tx pgx.Tx
+	assignee := ""
+	for attempt := 1; tx == nil; attempt++ {
+		if attempt > maxReplaceReads {
+			return Request{}, fmt.Errorf("replace grant %s: a grant it could reuse appeared under its locks on each of %d reads", replaces, maxReplaceReads)
+		}
+		existing, ok, read, err := m.reuseFor(ctx, enr, sorted, lifetime, set, target, facts, narrowing, replaces)
+		if err != nil {
+			return Request{}, err
+		} else if ok {
+			if err := m.endBesideReusedGrant(ctx, enrollmentID, sorted, existing.ID); err != nil {
+				return Request{}, err
+			}
+			return existing, nil
+		}
+		if attempt == 1 {
+			// The check mint of each GitHub profile the request names, before a row is written
+			// and before anybody is asked (checkProfiles, profile_check.go): a refusal returns
+			// here, so the approval a profile the broker cannot mint would have spent is never
+			// asked for. A request narrowed by a github_app field is never put to a person
+			// (below), so it needs none.
+			if narrowing == nil {
+				if err := m.checkProfiles(ctx, enr, names, set, facts, obj.Reason, target); err != nil {
+					return Request{}, err
+				}
+			}
+			assignee = m.claimAssignee(ctx, enr, set, names, obj.Reason, facts)
+		}
+		if tx, err = m.lockForInsert(ctx, enrollmentID, sorted, lifetime, replaces, read); err != nil {
+			return Request{}, err
+		}
 	}
 	defer tx.Rollback(ctx)
-	if err := lockPendingNames(ctx, tx, enrollmentID, sorted); err != nil {
-		return Request{}, err
-	}
-	if err := lockLiveEnrollment(ctx, tx, enrollmentID); err != nil {
-		return Request{}, err
-	}
 	requester, err := m.requester(ctx, tx, enr, facts)
 	if err != nil {
 		return Request{}, err
@@ -1371,6 +1441,22 @@ func overMaxGrant(set *policy.Set, name string, lifetime *int) (string, bool) {
 		return "", false
 	}
 	return formatGrantDuration(maxGrant), true
+}
+
+// smallestMaxGrant is the shortest max-grant tag of names in whole seconds, as formatGrantDuration
+// suggests a tag, and false where no name carries one. A lifetime of at most it is over no name's
+// tag (overMaxGrant), so it is the bound a LifetimeBoundError names for a request of names. Every
+// tag is at least a second (policy.ParseMaxGrant), so the bound is too.
+func smallestMaxGrant(set *policy.Set, names []string) (int, bool) {
+	bound, found := 0, false
+	for _, name := range names {
+		if maxGrant := set.Secrets[name].MaxGrant; maxGrant != 0 {
+			if seconds := int(maxGrant / time.Second); !found || seconds < bound {
+				bound, found = seconds, true
+			}
+		}
+	}
+	return bound, found
 }
 
 // formatGrantDuration is a max-grant as a --ttl the CLI accepts: whole seconds only
@@ -2141,8 +2227,11 @@ func (m *Machine) judgeDecides(set *policy.Set, decisions []SecretDecision) bool
 // judge decides, as a max-grant tag bounds it: a request that named no lifetime gets the shortest
 // of them, when it is shorter than lifetime, the default it would otherwise get, and one that
 // asked for longer is refused, naming the --ttl that would do. Create calls it with the keys that
-// need a decision alone (decidedNames), before the max-grant tags are read.
-func (m *Machine) judgeLifetime(set *policy.Set, names []string, signed, lifetime *int) (*int, error) {
+// need a decision alone (decidedNames), before the max-grant tags are read. The refusal is a
+// *LifetimeBoundError whose bound is the shortest of those judge seconds and of the max-grant tags
+// of requested, every name of the request, which are read after it, so a request signing that
+// bound is refused by neither.
+func (m *Machine) judgeLifetime(set *policy.Set, names, requested []string, signed, lifetime *int) (*int, error) {
 	bound, bounding := 0, ""
 	for _, name := range names {
 		if seconds, judged := m.judgeKey(set, name); judged && (bounding == "" || int(seconds) < bound) {
@@ -2154,7 +2243,11 @@ func (m *Machine) judgeLifetime(set *policy.Set, names []string, signed, lifetim
 	}
 	limit := formatGrantDuration(time.Duration(bound) * time.Second)
 	if signed != nil && *signed > bound {
-		return nil, fmt.Errorf("%w: %s's judge grants at most %s; ask with agent-secrets --ttl %s", ErrGrantRequiresLifetime, bounding, limit, limit)
+		most := bound
+		if capped, ok := smallestMaxGrant(set, requested); ok {
+			most = min(most, capped)
+		}
+		return nil, &LifetimeBoundError{MaxSeconds: most, err: fmt.Errorf("%w: %s's judge grants at most %s; ask with agent-secrets --ttl %s", ErrGrantRequiresLifetime, bounding, limit, limit)}
 	}
 	if lifetime == nil || *lifetime > bound {
 		return &bound, nil

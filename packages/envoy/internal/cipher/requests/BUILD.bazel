@@ -160,6 +160,7 @@ go_test(
         "signin_off_test.go",
         "slack_channels_test.go",
         "source_rule_test.go",
+        "successor_test.go",
         "sweeper_test.go",
         "target_test.go",
         "testmain_test.go",

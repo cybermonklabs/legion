@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
@@ -107,9 +108,9 @@ func writeProjectAccessUnavailable(w http.ResponseWriter, op string, err error) 
 	writeError(w, http.StatusServiceUnavailable, "PROJECT_ACCESS_UNAVAILABLE", projectAccessUnavailable)
 }
 
-// createRequestBody is POST /v1/requests's exact shape: a signed request object plus one optional,
-// unsigned field, session_id (wake-only). The v8 "secrets"/"reason"/"issue" top-level fields are
-// gone — they now live inside the signed request object itself.
+// createRequestBody is POST /v1/requests's exact shape: a signed request object plus optional,
+// unsigned fields: session_id (wake-only), github_app and replaces. The v8 "secrets"/"reason"/
+// "issue" top-level fields are gone — they now live inside the signed request object itself.
 type createRequestBody struct {
 	// The session's signed request: a compact ES256 JWS, signed with the session's key and
 	// addressed to the broker's public URL, naming the secrets (authorization_details) and the
@@ -123,6 +124,39 @@ type createRequestBody struct {
 	// With BROKER_GITHUB_APP_FIELD=off, and where the broker cannot serve it, it is refused 400
 	// GITHUB_APP_FIELD_REMOVED, and nothing is requested.
 	GitHubApp json.RawMessage `json:"github_app"`
+	// Optional: the id of a live grant of the session's own that this request replaces before it
+	// ends: a successor request, which asks for that grant's names, target and lifetime and is
+	// decided under the policy in force now, as a new request of them is, but is handed back no
+	// grant that does not end later than this one (requests.Machine.CreateReplacing). An id that is
+	// no UUID is refused 400 GRANT_ID_INPUT, and one that is no live grant of the session's own
+	// (an id no grant has, another session's grant, a revoked or an expired one) 404 NOT_FOUND,
+	// each alike. One of the session's own that lasts until its session ends is refused
+	// 400 GRANT_NEVER_ENDS, before any grant is reused or written. A broker from before this field
+	// refuses a body that holds it 400 INVALID_REQUEST, naming the unknown field, and requests
+	// nothing.
+	Replaces *string `json:"replaces"`
+}
+
+// lifetimeRefusal is the body of POST /v1/requests's 400 GRANT_REQUIRES_LIFETIME, beside the code
+// and error every refusal carries.
+type lifetimeRefusal struct {
+	// The refusal's code, GRANT_REQUIRES_LIFETIME.
+	Code string `json:"code"`
+	// The secret and the bound that refused the request, and the --ttl that would do, as before
+	// max_lifetime_seconds was answered.
+	Error string `json:"error"`
+	// The longest lifetime, in whole seconds, the request may sign: the bound that refused it, a
+	// secret's max-grant tag or the judge seconds of a key the model judge decides, or the
+	// smallest such bound where it names several bounded secrets. A client that asks again within
+	// it reads its grant's end from the expires_at its release answers, which can come sooner. A
+	// broker from before this field leaves it out.
+	MaxLifetimeSeconds int `json:"max_lifetime_seconds"`
+}
+
+// writeLifetimeRefusal is writeError for a refusal of a create that names maxSeconds, the longest
+// lifetime the request may sign, which its body carries as max_lifetime_seconds (lifetimeRefusal).
+func writeLifetimeRefusal(w http.ResponseWriter, status int, code, msg string, maxSeconds int) {
+	writeJSON(w, status, lifetimeRefusal{Code: code, Error: msg, MaxLifetimeSeconds: maxSeconds})
 }
 
 // createRequestResponse is POST /v1/requests's exact wire shape: request_id, state, secrets,
@@ -183,18 +217,34 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	}
 	var req requests.Request
 	var err error
-	if body.GitHubApp != nil {
+	switch {
+	case body.Replaces != nil:
+		if _, err := uuid.Parse(*body.Replaces); err != nil {
+			writeError(w, http.StatusBadRequest, "GRANT_ID_INPUT", "grant ids are UUIDs")
+			return
+		}
+		if body.GitHubApp == nil {
+			req, err = s.deps.Machine.CreateReplacing(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), *body.Replaces)
+			break
+		}
+		narrowing, refused := s.deps.Machine.GitHubAppNarrowing(body.GitHubApp)
+		if writeGitHubAppRefusal(w, refused) {
+			return
+		}
+		req, err = s.deps.Machine.CreateNarrowedReplacing(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing, *body.Replaces)
+	case body.GitHubApp != nil:
 		narrowing, refused := s.deps.Machine.GitHubAppNarrowing(body.GitHubApp)
 		if writeGitHubAppRefusal(w, refused) {
 			return
 		}
 		req, err = s.deps.Machine.CreateNarrowed(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing)
-	} else {
+	default:
 		req, err = s.deps.Machine.Create(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""))
 	}
 	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) {
 		return
 	}
+	var bounded *requests.LifetimeBoundError
 	switch {
 	case errors.Is(err, record.ErrRequestInvalid):
 		writeError(w, http.StatusBadRequest, "REQUEST_INVALID", err.Error())
@@ -202,9 +252,24 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	case errors.Is(err, requests.ErrMixedApprovers):
 		writeError(w, http.StatusBadRequest, "MIXED_APPROVERS", err.Error())
 		return
+	case errors.As(err, &bounded):
+		// A secret's max-grant tag, or a judge key's judge seconds, bounds the lifetime its
+		// request may sign; the answer names that bound for a client to ask within.
+		writeLifetimeRefusal(w, http.StatusBadRequest, "GRANT_REQUIRES_LIFETIME", err.Error(), bounded.MaxSeconds)
+		return
 	case errors.Is(err, requests.ErrGrantRequiresLifetime):
-		// A secret's max-grant tag bounds the lifetime its request may sign.
+		// The same refusal where no bound was carried with it.
 		writeError(w, http.StatusBadRequest, "GRANT_REQUIRES_LIFETIME", err.Error())
+		return
+	case errors.Is(err, requests.ErrReplacedGrantUnknown):
+		// The answer for an id no grant has, given alike for another session's grant and a
+		// revoked or expired one, so the session learns nothing of a grant not its own.
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "no such grant")
+		return
+	case errors.Is(err, requests.ErrReplacedGrantNeverEnds):
+		// The session's own grant lasts until its session ends, so it needs no successor and no
+		// grant can end later; nothing was reused or written.
+		writeError(w, http.StatusBadRequest, "GRANT_NEVER_ENDS", err.Error())
 		return
 	case errors.Is(err, requests.ErrRequestPending):
 		writeError(w, http.StatusConflict, "REQUEST_PENDING", err.Error())

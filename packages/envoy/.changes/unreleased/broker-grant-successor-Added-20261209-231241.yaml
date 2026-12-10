@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Cipher's create-path `GRANT_REQUIRES_LIFETIME` refusals now include
+  `max_lifetime_seconds`, the smallest applicable lifetime limit in whole seconds.
+  Go clients can read it with `cipherclient.LifetimeBound`; an older broker that
+  omits it supplies no bound. Existing CLI behavior and refusal text are unchanged.
+  A service can request an overlapping successor with `replaces` beside its signed
+  request. Cipher evaluates current policy and reuses only a matching live grant
+  that ends later than the replaced grant, under the ordinary reuse checks.
+  Concurrent replacements share one successor; a retry may return a later live
+  successor rather than the first. Unknown, foreign, revoked and expired grants
+  receive the same refusal. Replacing a grant that lasts until its session ends is
+  refused `GRANT_NEVER_ENDS` before anything is written, and `cipherclient.GrantNeverEnds`
+  reads it as a typed error. No predecessor link or new request/audit column is
+  stored, and acquiring the successor does not revoke its predecessor. Deploy and
+  pin a broker release containing this protocol before a service relies on it.

@@ -66,6 +66,43 @@ func TestTheApprovalPagesRoutesAreReadInTheirOwnPackage(t *testing.T) {
 	}
 }
 
+func TestLifetimeRefusalDocumentsItsStructuredBound(t *testing.T) {
+	t.Parallel()
+	a, err := readAPI(repoRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(a.routes, func(r route) bool { return r.Method == http.MethodPost && r.Pattern == "/v1/requests" })
+	if index < 0 {
+		t.Fatal("POST /v1/requests is missing")
+	}
+	found := false
+	for _, out := range refusals(a.outcomes[index]) {
+		if out.Code != "GRANT_REQUIRES_LIFETIME" || out.RespType == "" {
+			continue
+		}
+		ref, err := a.g.localStruct(out.RespType)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields, err := a.g.fields(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found = slices.ContainsFunc(fields, func(f jsonField) bool { return f.Name == "max_lifetime_seconds" })
+	}
+	if !found {
+		t.Fatal("the lifetime refusal does not document max_lifetime_seconds")
+	}
+	page, err := apiPage(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page, "replaces") {
+		t.Fatal("the API page does not document replaces")
+	}
+}
+
 // TestAVerbatimJSONFieldIsNamedAsTheJSONItIs reads the broker's own source, as the docs build
 // does. The grant-log route answers store.GrantLogEvent, whose Raw field is a json.RawMessage:
 // an audit row's own detail object, passed through exactly as the row holds it, whose keys

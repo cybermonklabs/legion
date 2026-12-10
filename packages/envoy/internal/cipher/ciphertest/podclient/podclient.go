@@ -187,6 +187,48 @@ func (b Pods) AskWithReason(p Pod, secretName, reason string) RequestReply {
 	return reply
 }
 
+// Request is one POST /v1/requests a pod sends (Send): the agent secrets its signed request
+// object names, the lifetime it signs (nil for none, which takes the broker's default) and, for a
+// successor request, Replaces, the id of the grant it replaces ("" for an ordinary request).
+type Request struct {
+	Names           []string
+	LifetimeSeconds *int
+	Replaces        string
+}
+
+// Body is the POST /v1/requests body p sends for req: a request object p signs for the broker at
+// Base, naming why it asks, and req.Replaces as replaces where req names a grant to replace.
+func (b Pods) Body(p Pod, req Request) map[string]any {
+	b.T.Helper()
+	details := make([]record.AuthorizationDetail, 0, len(req.Names))
+	for _, name := range req.Names {
+		details = append(details, record.AuthorizationDetail{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}})
+	}
+	request, err := record.Sign(p.Key, b.Base, details, p.RuntimeID+" needs its secrets", "", req.LifetimeSeconds, time.Now())
+	if err != nil {
+		b.T.Fatalf("sign %s's request for %v: %v", p.RuntimeID, req.Names, err)
+	}
+	body := map[string]any{"request": request, "session_id": nil}
+	if req.Replaces != "" {
+		body["replaces"] = req.Replaces
+	}
+	return body
+}
+
+// Send has p send req and answers the broker's status and answer as they came, a refusal's
+// among them, so a caller reads what the broker answered whatever it was.
+func (b Pods) Send(p Pod, req Request) (int, []byte) {
+	b.T.Helper()
+	return b.signed(p, http.MethodPost, "/v1/requests", b.Body(p, req))
+}
+
+// Signed sends body to path with p's proof of its enrollment and answers the status and the
+// answer as they came.
+func (b Pods) Signed(p Pod, method, path string, body any) (int, []byte) {
+	b.T.Helper()
+	return b.signed(p, method, path, body)
+}
+
 // State reads request id's state as p, the pod that made it.
 func (b Pods) State(p Pod, id string) RequestReply {
 	b.T.Helper()
