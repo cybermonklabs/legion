@@ -436,31 +436,80 @@ export function ruleDeclarations(body: string): CssDeclaration[] {
   return declarationsAt(body, 1);
 }
 
-/** The top-level import statements of a stylesheet, with the offsets that delimit each one. */
-export function stylesheetImports(
-  css: string
-): { start: number; end: number; specifier: string }[] {
-  const imports: { start: number; end: number; specifier: string }[] = [];
+/** A statement or a block whose first word is `@import`, in any case. */
+const IMPORT_RULE = /^@import(?![\w\-\u0080-\uFFFF\\])/i;
+
+/** An `@import` statement with its comments out: its address, a string or a `url(…)` with the
+ *  address quoted or bare, and whatever conditions follow it up to its `;` (a `layer` or
+ *  `layer(…)`, a `supports(…)`, a media query list, Tailwind's `source(…)`), which no reader
+ *  needs. */
+const IMPORT_STATEMENT =
+  /^@import\s*(?:"([^"\\\n]+)"|'([^'\\\n]+)'|url\(\s*(?:"([^"\\\n]+)"|'([^'\\\n]+)'|([^\s"'()\\]+))\s*\))[\s\S]*;$/i;
+
+/** The error for an `@import` of `css` from `start` to `end` that is no statement this reader
+ *  reads, naming it and where it stands. */
+function unreadImport(css: string, start: number, end: number): Error {
+  const line = css.slice(0, start).split("\n").length;
+  const statement = withoutComments(css.slice(start, end)).trim();
+  return new Error(
+    `Stylesheet @import at offset ${start} (line ${line}) does not parse: ${statement}`
+  );
+}
+
+/** One top-level import statement of a stylesheet: the offsets that delimit it and its address. */
+export interface StylesheetImport {
+  start: number;
+  end: number;
+  specifier: string;
+}
+
+/**
+ * The top-level import statements of a stylesheet, with the offsets that delimit each one and the
+ * address each imports, whatever conditions follow it. A top-level statement or block that begins
+ * with `@import` and is no such statement throws, naming it and its offset: one whose address this
+ * does not read, and one with no `;` before a block or the end of the sheet. So no reader of the
+ * imports misses a sheet.
+ */
+export function stylesheetImports(css: string): StylesheetImport[] {
+  const imports: StylesheetImport[] = [];
   let depth = 0;
   let from = 0;
+  /** Where the statement or block that starts after `from` begins: past spaces and comments. */
+  const opening = (): number => {
+    let start = spaceEnd(css, from);
+    while (css.startsWith("/*", start)) {
+      start = spaceEnd(css, commentEnd(css, start));
+    }
+    return start;
+  };
   for (const event of scan(css, "css")) {
     if (event.kind !== "mark") continue;
-    if (event.char === "{") depth++;
-    else if (event.char === "}") {
+    if (event.char === "{") {
+      if (depth === 0) {
+        const start = opening();
+        if (IMPORT_RULE.test(css.slice(start, event.index))) {
+          throw unreadImport(css, start, event.index + 1);
+        }
+      }
+      depth++;
+    } else if (event.char === "}") {
       depth--;
       if (depth === 0) from = event.index + 1;
     } else if (depth === 0) {
-      let start = spaceEnd(css, from);
-      while (css.startsWith("/*", start)) {
-        start = spaceEnd(css, commentEnd(css, start));
-      }
+      const start = opening();
       const statement = withoutComments(css.slice(start, event.index + 1));
-      const match = /^@import\s+(?:url\(\s*)?["']([^"']+)["']\s*\)?\s*;$/i.exec(statement);
-      if (match !== null) {
-        imports.push({ end: event.index + 1, specifier: match[1], start });
+      if (IMPORT_RULE.test(statement)) {
+        const match = IMPORT_STATEMENT.exec(statement);
+        if (match === null) throw unreadImport(css, start, event.index + 1);
+        const specifier = match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5];
+        imports.push({ end: event.index + 1, specifier, start });
       }
       from = event.index + 1;
     }
+  }
+  if (depth === 0) {
+    const start = opening();
+    if (IMPORT_RULE.test(css.slice(start))) throw unreadImport(css, start, css.length);
   }
   return imports;
 }
