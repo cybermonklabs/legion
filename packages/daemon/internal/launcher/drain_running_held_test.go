@@ -65,7 +65,7 @@ func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			waitHeld := end.own(held, func() { guard.done(pid) })
+			waitHeld := end.own(held)
 			// Wait for the held child's own child before testing the drain; setup is not timed.
 			children := fmt.Sprintf("/proc/%d/task/%d/children", pid, pid)
 			testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the held child's own child to start", func() bool {
@@ -109,7 +109,7 @@ exit 5`, "sh", started, finished, released)
 		if err != nil {
 			t.Fatal(err)
 		}
-		waitHeld := end.own(held, func() { guard.done(pid) })
+		waitHeld := end.own(held)
 		testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "PID 1 to adopt the held child's group member", func() bool {
 			body, err := os.ReadFile(started)
 			if err != nil {
@@ -183,6 +183,7 @@ exit 5`, "sh", started, finished, released)
 		guard := &pidGuard{}
 		m := &manager{cfg: Config{StopGrace: grace}, guard: guard}
 		released := filepath.Join(t.TempDir(), "released")
+		ignoring := filepath.Join(t.TempDir(), "ignoring")
 		end := endPIDOne(t)
 		ctx, cancel := context.WithTimeout(context.Background(), beforeDeadline(t))
 		defer cancel()
@@ -191,13 +192,12 @@ exit 5`, "sh", started, finished, released)
 		if err != nil {
 			t.Fatal(err)
 		}
-		waitHeld := end.own(held, func() { guard.done(pid) })
-		ignoring := filepath.Join(t.TempDir(), "ignoring")
+		waitHeld := end.own(held)
 		left := exec.Command("/usr/bin/setsid", "/bin/sh", "-c", `trap '' TERM; : >"$1"; exec sleep 3600`, "sh", ignoring)
 		if err := left.Start(); err != nil {
 			t.Fatal(err)
 		}
-		waitLeft := end.own(left, nil)
+		waitLeft := end.own(left)
 		testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the left process to ignore SIGTERM", func() bool {
 			_, err := os.Stat(ignoring)
 			return err == nil
@@ -297,7 +297,7 @@ func TestGuardReapsAHeldGroupsOrphanPIDOneHelper(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			waitHeld := end.own(held, func() { guard.done(pid) })
+			waitHeld := end.own(held)
 			var orphan int
 			// Both exits must be in place before the pass; setup is not timed.
 			testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the held child to exit and PID 1 to adopt its orphan", func() bool {
@@ -338,8 +338,7 @@ type pidOneEnd struct {
 	waits []func()
 }
 
-// endPIDOne is called once per case, after its temporary directories, before it starts a process.
-// It is used only by the two private PID-1 helpers in this file.
+// endPIDOne is called at most once by a case, after its temporary directories, before it starts a process.
 func endPIDOne(t *testing.T) *pidOneEnd {
 	e := &pidOneEnd{}
 	t.Cleanup(func() {
@@ -376,15 +375,10 @@ func endPIDOne(t *testing.T) *pidOneEnd {
 	return e
 }
 
-// own is the one wait of cmd, just started; done (the guard's) runs after it.
-func (e *pidOneEnd) own(cmd *exec.Cmd, done func()) func() error {
+// own is the one wait of cmd, just started.
+func (e *pidOneEnd) own(cmd *exec.Cmd) func() error {
 	wait := sync.OnceValue(cmd.Wait)
-	e.waits = append(e.waits, func() {
-		_ = wait()
-		if done != nil {
-			done()
-		}
-	})
+	e.waits = append(e.waits, func() { _ = wait() })
 	return wait
 }
 
