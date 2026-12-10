@@ -1264,11 +1264,8 @@ const UNSETTLED: Settled = { current: false, failure: undefined, isError: false,
 /** `list`'s view, held while the caller is mounted and `enabled`, and the read it lands in, as a
  *  list. Only an answer of the view as held now settles it: until the view's first frame lands,
  *  or after a refusal of its first load the route's answer, the rows a view let go before left in
- *  the read are no answer, and the list is pending, so nothing is judged from them. A refusal
- *  after the view has answered leaves the list settled: it fails with the refusal over the rows it
- *  holds, so a reader keeps its page under the list's state line while the route read in the
- *  view's place is out, and draws that read's rows under the same line once it lands, until the
- *  view's next frame. */
+ *  the read are no answer, and the list is pending, so nothing is judged from them. Once answered,
+ *  the list stays settled through a refusal (`useLiveHoldAnswered`). */
 function useRosterList<Row extends AgentStateRow>(
   list: LiveList<"agents", AgentsRead<Row>>,
   enabled: boolean

@@ -1458,15 +1458,13 @@ export function AgentsPage(): ReactNode {
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
-  // The reads that place a row in its group, and their hold on the list's first draw
-  // (`useGrouping`). The agent state is the viewer's own state for each session, which the rows
-  // already read for their unread badges: the replies they have not read are what put a session
-  // in Needs you beside the asks that wait on them. Until both reads have answered
-  // (`groupingAnswered`), no session is put in Needs you (`grouped`), and each group heading is
-  // drawn without its count rather than with one taken from a read that has not come in (or whose
-  // first read failed). Every row pill is absent at zero, so none of them draws a number from such
-  // a read either. A row drawn before the grouping is answered is placed in Active, Idle or Quiet
-  // by its own activity.
+  // The rows already read the agent state for their unread badges: the replies they have not read
+  // are what put a session in Needs you beside the asks that wait on them. Until both reads have
+  // answered (`groupingAnswered`), no session is put in Needs you (`grouped`), and each group
+  // heading is drawn without its count rather than with one taken from a read that has not come
+  // in (or whose first read failed). Every row pill is absent at zero, so none of them draws a
+  // number from such a read either. A row drawn before the grouping is answered is placed in
+  // Active, Idle or Quiet by its own activity.
   const { agentStates, groupingAnswered, groupingHeld, sessionCounts } = useGrouping(
     isPending,
     agents.length > 0

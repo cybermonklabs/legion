@@ -62,23 +62,22 @@ async function settle() {
   for (let i = 0; i < 10; i += 1) await Promise.resolve();
 }
 
-/** The page holding `list`'s view and reading the read it is projected into; the socket opened for
- *  it, and the view's subscription on it. */
+/** The page holding `list`'s view and reading the read it is projected into: the socket opened for
+ *  it, the view's subscription on it, and `letGo` to drop the view. */
 async function held(list: LiveList<"pending", CredentialRead>): Promise<{
   socket: FakeLiveSocket;
   sub: string;
   read: QueryObserver<CredentialRead>;
+  letGo: () => void;
 }> {
   const view = new QueryObserver(client, listViewQuery(list));
   const read = new QueryObserver(client, projectedReadQuery(list));
-  stops.push(
-    view.subscribe(() => {}),
-    read.subscribe(() => {})
-  );
+  const letGo = view.subscribe(() => {});
+  stops.push(letGo, read.subscribe(() => {}));
   await settle();
   const socket = sockets.latest();
   socket.open();
-  return { socket, sub: socket.subscribed("credential_requests").sub, read };
+  return { socket, sub: socket.subscribed("credential_requests").sub, read, letGo };
 }
 
 test("a frame counts as a read of the projected key", async () => {
@@ -326,17 +325,9 @@ test("a hold its view answered stays answered through a refusal, for a reader dr
     drawn.push(hook);
     return hook.result;
   };
-  const stopView = new QueryObserver(client, listViewQuery(list)).subscribe(() => {});
-  stops.push(
-    stopView,
-    new QueryObserver(client, projectedReadQuery(list)).subscribe(() => {})
-  );
+  const { socket, sub, letGo } = await held(list);
   try {
     const first = reader();
-    await settle();
-    const socket = sockets.latest();
-    socket.open();
-    const { sub } = socket.subscribed("credential_requests");
     await act(async () => {
       socket.receive({ ...snapshotFrame, sub });
       await settle();
@@ -366,7 +357,7 @@ test("a hold its view answered stays answered through a refusal, for a reader dr
     expect(first.current, "once the route read lands").toEqual({ current: true, hold: true });
 
     await act(async () => {
-      stopView();
+      letGo();
       await until(
         "the let-go view's body leaves the cache",
         () => client.getQueryState(list.bodyQuery.queryKey) === undefined

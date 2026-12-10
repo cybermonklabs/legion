@@ -144,17 +144,11 @@ interface Projection {
 /** Each client's projections, by the hash of the read each lands in. */
 const projections = new WeakMap<QueryClient, Map<string, Projection>>();
 
-/** The reads of one client whose last settled answer is of their view as held now - a frame's
- *  landing, a failure of the view, or the route read after a refusal - by hash
- *  (`useLiveAnswered`), and those whose view has answered them since it was held, a refusal since
- *  that answer included (`useLiveHoldAnswered`). A listener is told in TanStack's batch, the one
- *  that tells the observers of the read whose answer changed it, so a reader draws the two
- *  together. */
+/** The answer state of each read in its view's current hold, by hash: absent until answered,
+ *  `true` while current and `false` after refusal, with listeners told in TanStack's observer
+ *  batch. */
 class AnsweredReads {
-  readonly #reads = new Set<string>();
-  /** Each of `#reads`, and each read a refusal has taken out of it since its view, as held now,
-   *  answered it. */
-  readonly #holdAnswered = new Set<string>();
+  readonly #reads = new Map<string, boolean>();
   readonly #listeners = new Set<() => void>();
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -165,33 +159,22 @@ class AnsweredReads {
     };
   };
 
-  has(readHash: string): boolean {
-    return this.#reads.has(readHash);
+  get(readHash: string): boolean | undefined {
+    return this.#reads.get(readHash);
   }
 
-  holdAnswered(readHash: string): boolean {
-    return this.#holdAnswered.has(readHash);
-  }
-
-  /** Notes whether the read's last settled answer is of its view as held now. One that is not - a
-   *  refusal's - leaves standing that the view answered it this hold, until `release`. */
+  /** Notes whether the read's answer is current, retaining an answered hold until `release`. */
   set(readHash: string, answered: boolean): void {
-    this.#note(readHash, answered, answered || this.#holdAnswered.has(readHash));
+    const previous = this.#reads.get(readHash);
+    if (previous === answered || (previous === undefined && !answered)) return;
+    this.#reads.set(readHash, answered);
+    for (const listener of this.#listeners) listener();
   }
 
   /** Notes that no answer the read holds is of its view as held now: the view was let go, or the
    *  read left the cache. */
   release(readHash: string): void {
-    this.#note(readHash, false, false);
-  }
-
-  #note(readHash: string, answered: boolean, holdAnswered: boolean): void {
-    if (this.#reads.has(readHash) === answered && this.#holdAnswered.has(readHash) === holdAnswered)
-      return;
-    if (answered) this.#reads.add(readHash);
-    else this.#reads.delete(readHash);
-    if (holdAnswered) this.#holdAnswered.add(readHash);
-    else this.#holdAnswered.delete(readHash);
+    if (!this.#reads.delete(readHash)) return;
     for (const listener of this.#listeners) listener();
   }
 }
@@ -227,31 +210,21 @@ export function useLiveAnswered(
   queryKey: QueryKey | undefined,
   { subscribed = true }: { readonly subscribed?: boolean } = {}
 ): boolean {
-  return useAnsweredFact(queryKey, subscribed, "has");
+  return useAnswerState(queryKey, subscribed) === true;
 }
 
-/** Whether the view of the read `queryKey`, still held, has answered it since it was last
- *  subscribed: as `useLiveAnswered`, but true still once a refusal has made that answer not
- *  current. The read then fails with the refusal until the view's next frame, keeping the rows
- *  the answer brought until the route read in the view's place replaces them (`onRefused`,
- *  `answer`), so a reader keeps drawing rows under that failure. A hold its view has not
- *  answered - its first load refused, until that route read lands - reads false, so the rows a
- *  view let go left in its read stay no answer of it. False with no key, which adds no
- *  listener. */
+/** As `useLiveAnswered`, but stays true through a refusal (`Projection.refusedWith`) until the
+ *  view is let go; false with no key, which adds no listener. */
 export function useLiveHoldAnswered(queryKey: QueryKey | undefined): boolean {
-  return useAnsweredFact(queryKey, true, "holdAnswered");
+  return useAnswerState(queryKey, true) !== undefined;
 }
 
-/** One fact `AnsweredReads` keeps of the read `queryKey`, followed while `subscribed`
+/** The read `queryKey`'s answer state, followed while `subscribed`
  *  (`useLiveAnswered` says what a reader that is not reads). */
-function useAnsweredFact(
-  queryKey: QueryKey | undefined,
-  subscribed: boolean,
-  fact: "has" | "holdAnswered"
-): boolean {
+function useAnswerState(queryKey: QueryKey | undefined, subscribed: boolean): boolean | undefined {
   const reads = answeredOf(useQueryClient());
   const readHash = queryKey === undefined ? undefined : hashKey(queryKey);
-  const answered = () => readHash !== undefined && reads[fact](readHash);
+  const answered = () => (readHash === undefined ? undefined : reads.get(readHash));
   return useSyncExternalStore(
     subscribed && readHash !== undefined ? reads.subscribe : followNothing,
     answered,
@@ -480,12 +453,8 @@ function projectionOf<L extends LiveListName, R>(
         projection.refusedWith = failure;
         projection.refusal.resolve();
         projection.refusal = Promise.withResolvers<void>();
-        // The rows the read holds are not current from here: it fails with the refusal until the
-        // view's next frame, keeping them until the route read replaces them, and its last answer
-        // is no answer of the view as held now until that route read lands (`useLiveAnswered`). A
-        // hold the view answered before stays answered (`useLiveHoldAnswered`), so a reader keeps
-        // drawing rows under the refusal; a hold it has not answered has no answer until the route
-        // read lands.
+        // Mark an answered hold's answer not current without releasing it; leave an unanswered
+        // hold absent.
         refusals.add(failure);
         answeredOf(client).set(readHash, false);
         const read = client

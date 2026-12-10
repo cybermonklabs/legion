@@ -4844,6 +4844,7 @@ test("a refusal of the roster's view after its rows drew keeps the page and the 
   const page = renderAgents({ commits });
   const route = Promise.withResolvers<Agent[]>();
   page.listAgents.mockReturnValue(route.promise);
+  const builder: Agent = { ...agents[1], session_id: "builder-session", title: "Builder" };
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -4882,9 +4883,10 @@ test("a refusal of the roster's view after its rows drew keeps the page and the 
     expect(broadcast.isConnected).toBe(true);
     expect(body.isConnected).toBe(true);
     expect(body.value).toBe("Stand by.");
+    expect(within(region).queryByRole("heading", { name: "Builder" })).not.toBeInTheDocument();
 
     // The route read lands: its rows are the page's, drawn into the same page under the same line.
-    await act(async () => route.resolve(agents));
+    await act(async () => route.resolve([...agents, builder]));
     await waitFor(() =>
       expect(page.queryClient.getQueryState(["agents"])?.fetchStatus, "the route read").toBe("idle")
     );
@@ -4896,6 +4898,7 @@ test("a refusal of the roster's view after its rows drew keeps the page and the 
     expect(screen.getByRole("region", { name: "Agents" })).toBe(region);
     expect(card(region, "Planner")).toBe(planner);
     expect(card(region, "Reviewer")).toBeTruthy();
+    expect(card(region, "Builder")).toBeTruthy();
     expect(body.isConnected).toBe(true);
     expect(body.value).toBe("Stand by.");
     expect(page.listAgents).toHaveBeenCalledTimes(1);
