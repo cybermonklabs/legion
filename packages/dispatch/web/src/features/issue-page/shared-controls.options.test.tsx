@@ -6933,9 +6933,8 @@ test("outside NoTooltips AskCard sends an answer pressed while the ask is read a
       await user.click(ship);
       await user.type(answerBoxOf(scope), "Stage it before the release");
       act(() => ship.focus());
+      // `b` sends what the box holds as a question back in one press.
       await user.keyboard("b");
-      await waitFor(() => expect(document.activeElement).toBe(answerBoxOf(scope)));
-      await user.click(askBackOf(scope));
       await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       await settleReads();
 

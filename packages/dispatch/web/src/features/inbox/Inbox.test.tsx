@@ -1390,18 +1390,13 @@ test("the reader's own Ask back keeps the row under Waiting on you, unscrolled, 
     await user.clear(draft);
     await user.click(draft);
     await user.paste("Ship what, exactly?");
-    // Ask back is the card's menu's; the split button's action then reads Ask back.
+    // The menu's Ask back sends the question back in one press.
     await user.click(within(card).getByRole("button", { name: "More actions" }));
     await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
-    const askBack = within(card).getByRole("button", { name: "Ask back" });
-    act(() => {
-      askBack.focus();
-    });
-    await user.click(askBack);
+    const askBack = within(card).getByRole("button", { name: "More actions" });
 
-    // The reply lands in the card's thread and the card says whose turn it is; Ask back, its
-    // text sent, refuses its emptied box and keeps the reader's focus, as a refused button does
-    // (`RefusableButton`), so the focus stays inside the row. The row
+    // The reply lands in the card's thread and the card says whose turn it is; the menu closes
+    // to the chevron it opened from, so the focus stays inside the row. The row
     // does not leave from under the reader's hand, and the view is not dragged after it.
     await within(card).findByText("Ship what, exactly?");
     await waitFor(() =>
@@ -2067,9 +2062,9 @@ test("a later refused Retry of an older question back does not inherit an Answer
     act(() => retry.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
-    // While the Retry of the question back is out the action asks back again, so the box is named
-    // for the question back.
-    const field = card.getByLabelText("Ask a question back");
+    // An option is picked, so the action is Answer and the box is the answer's, whatever the
+    // Retry of the older question back does.
+    const field = card.getByLabelText("Your answer");
     act(() => field.focus());
     await act(async () => {
       retried.reject(new ApiError(400, { error: "Dispatch refused this comment again." }));

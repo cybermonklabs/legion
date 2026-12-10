@@ -435,8 +435,9 @@ The chevron on its right half opens every other action of the card, each with it
 
 - **Rewrite** (`r`) asks Dispatch to rewrite the question for you ([Rewrite](#rewrite)).
 
-- **Ask back** (`b`) turns the answer box into a question back to the agent ([Ask back](#ask-back)).
-  The menu holds it only on an ask with no options; on every ask the key `b` still asks back.
+- **Ask back** (`b`) sends what the answer box holds as a question back to the agent, in one press
+  ([Ask back](#ask-back)). The menu holds it wherever the card's action reads **Answer**; where
+  the action already reads **Ask back**, that press is the same send.
 
 - **Hand this question to…** (`a`) hands the question to another person ([Whose asks you see](#whose-asks-you-see)).
 
@@ -507,14 +508,10 @@ and the card stays open with both answers.
 When you cannot answer yet, type what you need to know in the answer box.
 On an ask that offers options, with no option picked, the card's action reads **Ask back**: one press, or `Ctrl+Enter`, sends it.
 To answer in your own words instead, pick **Other** and type.
-On an ask with no options, choose **Ask back** in the card's menu, or press `b`, then **Ask back** or `Ctrl+Enter`.
-`b` works on every ask, also once you picked an option: the answer box becomes a question back, keeps what you typed, and the button reads **Ask back**.
+Everywhere else — on an ask with no options, and on an ask with options once you picked one — choose **Ask back** in the card's menu, or press `b`: either sends what the box holds at once, and the action goes on reading **Answer**.
 Your question is posted as a reply on the ask.
 The ask stays open and waits on the agent until it replies.
 With the box empty, **Ask back** sends nothing and says why.
-`Escape` in the box ends what `b` or the menu's **Ask back** started.
-The button then reads **Answer** again if you picked an option or the ask has no options.
-On an ask with options and none picked, it still reads **Ask back**.
 
 On an ask with no options, if you type a question and choose **Answer**, Dispatch checks first. It
 offers **Ask back instead** and **Answer with it anyway**.

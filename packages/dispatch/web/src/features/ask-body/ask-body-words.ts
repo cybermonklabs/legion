@@ -160,8 +160,6 @@ export const ASK_HAND_ON_WORDS = Object.freeze({
 /** The card's split button: its menu, which holds every action of the card but the one the
  *  button itself presses, each item's key, and why an item cannot run now. */
 export const ASK_MENU_WORDS = Object.freeze({
-  /** The Ask back item while the reader asks a question back: back to answering. */
-  answer_instead: "Answer instead",
   ask_back: "Ask back",
   decline: "Decline to answer",
   define: "Define selected words",

@@ -123,7 +123,7 @@ import {
 import { answerFailure, clarificationFailure } from "./answer-failure";
 import { formatAskAge } from "./ask-age";
 import { outsideAskCard } from "./ask-card";
-import { ASKING_BACK_SELECTOR, askCardActions, useAskCardKeys } from "./ask-card-keys";
+import { askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
@@ -2460,17 +2460,13 @@ function InboxBody({
         : inHeldDialog()
           ? null
           : (closestMatching(document.activeElement, "[data-ask-card]") ?? answerHand());
-  /** Whether the card in hand is asking back, where Escape returns its box to answering
-   *  (`ask-card-keys.ts`) and the list's own Escape waits. */
-  const askingBackInHand = () => cardHand()?.querySelector(ASKING_BACK_SELECTOR) != null;
   /** Where `back` takes the reader one level out: from inside a row to the row, from a row off
-   *  it, and from the reading column to the row it shows. Escape's order is inner first: a card
-   *  asking back, then this, then the selection the rows were marked with (`clear-selection`).
+   *  it, and from the reading column to the row it shows. Escape's order is inner first: this,
+   *  then the selection the rows were marked with (`clear-selection`).
    *  Below 1280 px a row's reading view hides the list, so there is no row to come back to:
    *  `leave-reading` is that width's Escape, and this one stands down there. */
   const backApplies = () =>
     mode !== "reading" &&
-    !askingBackInHand() &&
     (rowAround(document.activeElement) !== null ||
       (mode === "columns" && focusInPane() && paneWayBack() !== null));
   /** The list's own keys. While the compose dialog is open every key is the dialog's: in the
@@ -2930,10 +2926,9 @@ function InboxBody({
       run: clearSelection,
       // A popover of the bar's takes Escape first: one press closes it, and dropping what the
       // reader marked at the same time would be two undos for one key. So does every step
-      // nearer the reader - a card asking back, `back` from anywhere in a row or the column - so
-      // one press never both leaves where the reader is and drops what they marked.
-      when: () =>
-        !askingBackInHand() && !backApplies() && focusedRow() === null && bulkBarShown && !barOpen,
+      // nearer the reader - `back` from anywhere in a row or the column - so one press never
+      // both leaves where the reader is and drops what they marked.
+      when: () => !backApplies() && focusedRow() === null && bulkBarShown && !barOpen,
     },
     {
       // The box is one key away from anywhere on the page, and `f` is not `inEditable`: inside

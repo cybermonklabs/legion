@@ -12,7 +12,7 @@ import {
   publishAgentStreamFrame,
   requestApproval,
 } from "./api";
-import { pressMenuItem, startAskBack } from "./ask-card";
+import { pressMenuItem } from "./ask-card";
 import { doorRowsFault } from "./door-rows";
 import {
   barAction,
@@ -273,7 +273,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const body = `${SESSION_MENTION}${back}`;
       await expect(field).toHaveValue(body);
       // With no option picked the split button's action is Ask back, and it sends the text.
-      await startAskBack(card);
+      await expect(card.locator("[data-ask-action]")).toHaveText("Ask back");
       await expectSend("ask-answer", "ask-back", body, () =>
         card.locator("[data-ask-action]").click()
       );

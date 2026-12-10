@@ -92,24 +92,27 @@ async function openCard(
   return card;
 }
 
-/** Waits until the ask `askId` holds `question` as its one reply, and stays open and waiting on
- *  the agent: what a question back leaves on it. */
-async function expectAskedBack(askId: string, question: string): Promise<void> {
+/** Waits until the ask `askId` holds `question` as its `count`th reply, the last one, and stays
+ *  open and waiting on the agent: what a question back leaves on it. */
+async function expectAskedBack(askId: string, question: string, count = 1): Promise<void> {
   await expect
     .poll(async () => {
       const read = await getAsk(askId);
+      const bodies = (read.replies ?? []).map((reply) => reply.body);
       return {
-        bodies: (read.replies ?? []).map((reply) => reply.body),
+        last: bodies.at(-1),
+        replies: bodies.length,
         state: read.ask.state,
         waiting: read.ask.waiting_on,
       };
     })
-    .toEqual({ bodies: [question], state: "open", waiting: "agent" });
+    .toEqual({ last: question, replies: count, state: "open", waiting: "agent" });
 }
 
 /** One press of Ask back on `card`: its action reads Ask back with nothing picked, refuses an
  *  empty box, holds no Ask back in its menu, and sends `question` as a reply on the ask, which
- *  stays open and waits on the agent; then picking `option` makes the action Answer. */
+ *  stays open and waits on the agent; then picking `option` makes the action Answer, where the
+ *  menu's Ask back and `b` send the box as a question back in one press of their own. */
 async function askBackInOnePress(
   page: Page,
   card: Locator,
@@ -120,9 +123,10 @@ async function askBackInOnePress(
   const action = card.locator("[data-ask-action]");
   await expect(action).toHaveText("Ask back");
   await expect(action).toBeDisabled();
+  const item = page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]');
   await card.locator("[data-ask-menu-button]").click();
   await expect(page.locator("[data-ask-menu]")).toBeVisible();
-  await expect(page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]')).toHaveCount(0);
+  await expect(item).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-ask-menu]")).toHaveCount(0);
 
@@ -133,6 +137,18 @@ async function askBackInOnePress(
   await expect(card.locator("[data-ask-answer]")).toHaveValue("");
 
   await card.getByRole("radio", { name: option }).check();
+  await expect(action).toHaveText("Answer");
+  // Once an option is picked the menu offers Ask back, which sends the box at once and leaves
+  // the action Answer; `b` with the card in hand does the same.
+  await card.locator("[data-ask-answer]").fill("And the one after it?");
+  await card.locator("[data-ask-menu-button]").click();
+  await item.click();
+  await expectAskedBack(askId, "And the one after it?", 2);
+  await expect(action).toHaveText("Answer");
+  await card.locator("[data-ask-answer]").fill("And the last one?");
+  await card.locator("[data-ask-menu-button]").focus();
+  await page.keyboard.press("b");
+  await expectAskedBack(askId, "And the last one?", 3);
   await expect(action).toHaveText("Answer");
 }
 
@@ -201,7 +217,7 @@ for (const width of WIDTHS) {
     }
   });
 
-  test(`in the Inbox's reading column at ${width} px a question with no options keeps Answer`, async ({
+  test(`in the Inbox's reading column at ${width} px a question with no options keeps Answer, and b and the menu's Ask back send the box at once`, async ({
     browser,
   }) => {
     await seedProject();
@@ -210,9 +226,29 @@ for (const width of WIDTHS) {
     try {
       const page = await alice.newPage();
       const card = await openCard(page, "reading pane", seeded, seeded.askId, width);
-      await expect(card.locator("[data-ask-action]")).toHaveText("Answer");
+      const action = card.locator("[data-ask-action]");
+      await expect(action).toHaveText("Answer");
+      const item = page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]');
+      // With an empty box the menu's Ask back refuses, and sends nothing.
       await card.locator("[data-ask-menu-button]").click();
-      await expect(page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]')).toBeVisible();
+      await expect(item).toBeVisible();
+      await expect(item).toHaveAttribute("aria-disabled", "true");
+      await page.keyboard.press("Escape");
+
+      // The menu's Ask back sends what the box holds at once, and the action stays Answer.
+      await card.locator("[data-ask-answer]").fill("Which ledger moves first?");
+      await card.locator("[data-ask-menu-button]").click();
+      await item.click();
+      await expectAskedBack(seeded.askId, "Which ledger moves first?");
+      await expect(action).toHaveText("Answer");
+      await expect(card.locator("[data-ask-answer]")).toHaveValue("");
+
+      // `b` with the card in hand sends the next one, with no step between.
+      await card.locator("[data-ask-answer]").fill("And the ledger after it?");
+      await card.locator("[data-ask-menu-button]").focus();
+      await page.keyboard.press("b");
+      await expectAskedBack(seeded.askId, "And the ledger after it?", 2);
+      await expect(action).toHaveText("Answer");
     } finally {
       await alice.close();
     }

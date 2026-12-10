@@ -176,15 +176,11 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await expect(options.nth(1)).toBeChecked();
   await expect(options.first()).not.toBeChecked();
 
-  // b asks back: the cursor in the answer box, the action reading Ask back; Escape answers again.
+  // b sends what the box holds as a question back, and leaves the action as it was.
+  await card.locator("[data-ask-answer]").fill("Which mirror do you mean?");
   await hand.grab();
   await page.keyboard.press("b");
-  const box = card.locator("[data-ask-answer]");
-  await expect(box).toBeFocused();
-  await expect(box).toHaveAttribute("data-asking-back", "true");
-  await expect(card.locator("[data-ask-action]")).toHaveText("Ask back");
-  await page.keyboard.press("Escape");
-  await expect(box).toHaveAttribute("data-asking-back", "false");
+  await expect(card.locator("[data-ask-answer]")).toHaveValue("");
   await expect(card.locator("[data-ask-action]")).toHaveText("Answer");
 
   // n opens Decline to answer; a opens Hand this question to.
@@ -331,7 +327,7 @@ test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks
 });
 
 // SLOW(>=2s): two questions asked back, each a write the thread reads back.
-test("b keeps the text, Ask back sends it as a comment with either modified Enter, and Escape ends b's Ask back", async ({
+test("b sends the box as a comment at once, and the action's own send takes either modified Enter", async ({
   browser,
 }) => {
   const { alice, hand, page, seeded } = await paneSeed(browser);
@@ -340,10 +336,6 @@ test("b keeps the text, Ask back sends it as a comment with either modified Ente
     await box.fill("Which mirror do you mean?");
     await hand.grab();
     await page.keyboard.press("b");
-    await expect(box).toBeFocused();
-    await expect(box).toHaveValue("Which mirror do you mean?");
-    await expect(hand.card.locator("[data-ask-action]")).toHaveText("Ask back");
-    await page.keyboard.press("Control+Enter");
     await expect(box).toHaveValue("");
     await expect
       .poll(async () => ((await getAsk(seeded.askId)).replies ?? []).map((reply) => reply.body))
@@ -352,27 +344,25 @@ test("b keeps the text, Ask back sends it as a comment with either modified Ente
     expect((await askNow(seeded.askId)).state).toBe("open");
     await expect(hand.card.getByTestId(`turn-${seeded.askId}`)).toContainText("Waiting on");
 
-    await hand.grab();
-    await page.keyboard.press("b");
+    // No option is picked, so the action asks back: its own modified Enter sends the next one.
+    await expect(hand.card.locator("[data-ask-action]")).toHaveText("Ask back");
     await box.fill("And which ledger?");
     await page.keyboard.press("Meta+Enter");
     await expect.poll(async () => ((await getAsk(seeded.askId)).replies ?? []).length).toBe(2);
     expect((await askNow(seeded.askId)).state).toBe("open");
 
+    // `b` over an empty box refuses, and sends nothing.
     await hand.grab();
     await page.keyboard.press("b");
-    await expect(box).toHaveAttribute("data-asking-back", "true");
-    await page.keyboard.press("Escape");
-    await expect(box).toHaveAttribute("data-asking-back", "false");
-    // No option is picked, so the action still asks back, now without `b`'s mode.
-    await expect(hand.card.locator("[data-ask-action]")).toHaveText("Ask back");
+    await expect(hand.card.getByText("Write something first.")).toBeVisible();
+    await expect.poll(async () => ((await getAsk(seeded.askId)).replies ?? []).length).toBe(2);
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): a definition, then three Escapes read one at a time.
-test("with a definition open and the box asking back, Escape closes the definition, then ends the Ask back, then goes back to the row", async ({
+// SLOW(>=2s): a definition, then two Escapes read one at a time.
+test("with a definition open, Escape closes the definition, then goes back to the row", async ({
   browser,
 }) => {
   const { alice, hand, page, seeded } = await paneSeed(browser);
@@ -383,15 +373,9 @@ test("with a definition open and the box asking back, Escape closes the definiti
     await page.keyboard.press("d");
     const definition = page.locator("[data-define-popover]");
     await expect(definition).toContainText("The check of the ledger's mirror.");
-    await page.keyboard.press("b");
-    const box = hand.card.locator("[data-ask-answer]");
-    await expect(box).toHaveAttribute("data-asking-back", "true");
 
     await page.keyboard.press("Escape");
     await expect(definition).toHaveCount(0);
-    await expect(box).toHaveAttribute("data-asking-back", "true");
-    await page.keyboard.press("Escape");
-    await expect(box).toHaveAttribute("data-asking-back", "false");
     await page.keyboard.press("Escape");
     await expect(inboxRow(page, seeded.askId)).toBeFocused();
   } finally {
@@ -463,7 +447,6 @@ const CARD_KEYS = [
   "Define selected words",
   "Show or hide the original wording",
   "Send the answer, or the question back",
-  "Close a definition, or stop asking back",
 ];
 
 // SLOW(>=2s): a rewrite, so `w` acts, then the help and the command bar each opened once.

@@ -6,10 +6,11 @@ body: |-
   the ask stays open. Once an option is picked the action reads **Answer**, and while an answer of
   the ask is out, the card's own or a kept one's Retry, it reads **Answering…**. The box is named
   for what the action sends: **Ask a question back** with no option picked, **Your answer** after,
-  and on an approval request **Note (optional)** once Approve is picked. The chevron menu of such
-  an ask holds no Ask back; `b` still turns the box to a question back over a picked option, until
-  `Escape` or the question back lands. An ask with no options is unchanged: its action is
-  **Answer**, and Ask back is the menu's.
+  and on an approval request **Note (optional)** once Approve is picked. Everywhere else - on an
+  ask with no options, and on one with options once a pick makes the action Answer - `b` and the
+  chevron menu's **Ask back** send what the box holds as a question back in one press of their
+  own, and leave the action reading Answer; an empty box refuses, and sends nothing. The menu
+  offers Ask back wherever the action reads Answer, and never where the action already asks back.
 time: 2026-12-09T22:01:53Z
 custom:
     Issue: ask-back-one-press

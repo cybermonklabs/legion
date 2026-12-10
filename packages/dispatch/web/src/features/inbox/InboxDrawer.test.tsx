@@ -273,9 +273,8 @@ function bindingApplies(scope: string, id: string): boolean {
 
 // In the drawer the dialog scope is the only one consulted, so the card's keys and the list's
 // Escape share it with the drawer's own Close; in each scope no two bindings of one key can act
-// at once, and Escape acts in its order: a card asking
-// back returns to answering, and the reader stays in the card.
-test("on a phone, the drawer holds no two bindings of a key that act at once, and Escape leaves Ask back in the card", async () => {
+// at once, and Escape from the card is the list's way back to the row.
+test("on a phone, the drawer holds no two bindings of a key that act at once, and Escape goes back to the row", async () => {
   const user = userEvent.setup();
   const window_ = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
@@ -311,33 +310,16 @@ test("on a phone, the drawer holds no two bindings of a key that act at once, an
     await user.click(ship);
     expect(within(card).getByRole("button", { name: "Answer" })).toBeTruthy();
 
-    // `b` asks back, from the card: the box takes the focus and the action reads Ask back.
-    await user.keyboard("b");
-    const box = within(card).getByLabelText("Ask a question back");
-    await waitFor(() => expect(box).toHaveFocus());
-    expect(within(card).getByRole("button", { name: "Ask back" })).toBeTruthy();
-    expect(appKeymap.conflicts()).toEqual([]);
-    expect(bindingApplies(DIALOG_SCOPE, "back")).toBe(false);
-
-    // Escape in the box returns it to answering and leaves the reader in it, the drawer open.
-    await user.keyboard("{Escape}");
-    expect(within(card).getByRole("button", { name: "Answer" })).toBeTruthy();
-    expect(box).toHaveFocus();
-    expect(screen.getByRole("dialog", { name: "Inbox" })).toBe(dialog);
-
-    // Asking back again, with the focus back on an option: Escape, the keymap's own there, stops
-    // asking back first, before the list's way to the row and the drawer's Close.
+    // `b` sends what the box holds as a question back; over an empty box it refuses and sends
+    // nothing, and the action is Answer throughout.
     act(() => ship.focus());
     await user.keyboard("b");
-    await waitFor(() => expect(box).toHaveFocus());
-    act(() => ship.focus());
-    expect(appKeymap.conflicts()).toEqual([]);
-    await user.keyboard("{Escape}");
+    expect(within(card).getByText("Write something first.")).toBeTruthy();
     expect(within(card).getByRole("button", { name: "Answer" })).toBeTruthy();
-    expect(ship).toHaveFocus();
-    expect(screen.getByRole("dialog", { name: "Inbox" })).toBe(dialog);
+    expect(appKeymap.conflicts()).toEqual([]);
+    expect(bindingApplies(DIALOG_SCOPE, "back")).toBe(true);
 
-    // Not asking back, Escape from the card is the list's: back to the row.
+    // Escape from the card is the list's: back to the row, the drawer open.
     await user.keyboard("{Escape}");
     expect(row).toHaveFocus();
     expect(screen.getByRole("dialog", { name: "Inbox" })).toBe(dialog);

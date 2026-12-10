@@ -107,8 +107,9 @@ async function menuGroups(user: UserEvent): Promise<{ key: string | null; label:
 }
 
 // On a question with options the action itself asks back while no option is picked, so the menu
-// holds no Ask back; on one with no options Ask back is the menu's, with its key.
-test("an open question's menu holds its other actions in three groups, each with its key, and Ask back only where the question offers no options", async () => {
+// holds no Ask back, and holds it once an option is picked; on one with no options it is there
+// from the start, with its key.
+test("an open question's menu holds its other actions in three groups, each with its key, and Ask back only where the action reads Answer", async () => {
   const user = userEvent.setup();
   const { view } = renderCard(keyedCard(openAsk()));
   try {
@@ -121,6 +122,10 @@ test("an open question's menu holds its other actions in three groups, each with
       [{ key: "n", label: "Decline to answer" }],
       [{ key: "d", label: "Define selected words" }],
     ]);
+    // Once an option is picked the action reads Answer, and the menu offers Ask back.
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("radio", { name: /^Ship/ }));
+    expect((await menuGroups(user)).flat()).toContainEqual({ key: "b", label: "Ask back" });
     // Define acts on words selected in the question, and none are.
     expect(screen.getByRole("menuitem", { name: "Define selected words" })).toHaveAttribute(
       "aria-disabled",
@@ -146,27 +151,48 @@ test("an open question's menu holds its other actions in three groups, each with
   }
 });
 
-// `b` asks back on every open ask. On one with options it matters over a picked option, where
-// the action is Answer: `b` makes it Ask back, and Escape in the box makes it Answer again.
-test("`b` asks back over a picked option, and Escape takes the card back to Answer", async () => {
+// `b` sends what the box holds as a question back on every open ask, at once, and never changes
+// the action: over a picked option it stays Answer.
+test("`b` sends the box as a question back over a picked option, and leaves the action Answer", async () => {
   const user = userEvent.setup();
+  const posted = answerIssueComments().mockImplementation(
+    () => Promise.withResolvers<Comment>().promise
+  );
   const { view } = renderCard(keyedCard(openAsk()));
   try {
     const ship = await card().findByRole("radio", { name: /^Ship/ });
     expect(card().getByRole("button", { name: "Ask back" })).toBeTruthy();
     await user.click(ship);
     expect(card().getByRole("button", { name: "Answer" })).toBeTruthy();
+    const box = card().getByLabelText("Your answer");
+    await user.click(box);
+    await user.paste("Can we wait for the freeze?");
     act(() => ship.focus());
     await user.keyboard("b");
-    const box = card().getByLabelText("Ask a question back");
-    await waitFor(() => expect(box).toHaveFocus());
-    expect(box).toHaveAttribute("data-asking-back", "true");
-    expect(card().getByRole("button", { name: "Ask back" })).toBeTruthy();
-    await user.keyboard("{Escape}");
-    expect(box).toHaveAttribute("data-asking-back", "false");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[1]).toEqual({
+      ask_id: "ask-1",
+      body: "Can we wait for the freeze?",
+    });
     expect(card().getByRole("button", { name: "Answer" })).toBeTruthy();
-    // The box is named for what it holds: the answer again, once Escape leaves Ask back.
-    expect(card().getByLabelText("Your answer")).toBe(box);
+    expect(card().queryByRole("button", { name: "Ask back" })).toBe(null);
+  } finally {
+    view.unmount();
+  }
+});
+
+// With an empty box `b` refuses as the action's Ask back does, says why under the box, and sends
+// nothing.
+test("`b` over an empty box refuses and sends nothing", async () => {
+  const user = userEvent.setup();
+  const posted = answerIssueComments();
+  const { view } = renderCard(keyedCard(openAsk({ options: [] })));
+  try {
+    const ship = await card().findByRole("button", { name: "Answer" });
+    act(() => ship.focus());
+    await user.keyboard("b");
+    expect(card().getByText("Write something first.")).toBeTruthy();
+    expect(posted).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }

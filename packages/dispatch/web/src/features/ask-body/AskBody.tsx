@@ -303,6 +303,9 @@ export function AskBody({
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const uploading = upload.pending > 0;
   const answerFieldRef = useRef<MentionFieldHandle | null>(null);
+  // `b` has no button to describe why Ask back refuses what the box holds, so it says it under the
+  // box through the area's own refusal press, which the area hands this body each render.
+  const askBackRefusedRef = useRef<(() => void) | undefined>(undefined);
   const answerPress = usePressCapture();
   // Picking Request changes moves the person straight to the field the server insists on. The
   // form keeps whether the field stood for a reason at the last commit
@@ -384,7 +387,7 @@ export function AskBody({
   // The split button, and the card's other actions behind its chevron and on the card's keys:
   // Rewrite, Ask back, Hand this question to, Decline to answer and Define.
   const menu = useAskCardMenu({
-    answerFieldRef,
+    askBackRefused: () => askBackRefusedRef.current?.(),
     assignee: ask.issue?.assignee ?? null,
     form,
     formRef,
@@ -431,8 +434,9 @@ export function AskBody({
   const answerActions = ({
     reasonId,
     refusedPress,
-  }: AskAnswerActions<AnswerRefusalName>): ReactNode =>
-    choiceShown ? (
+  }: AskAnswerActions<AnswerRefusalName>): ReactNode => {
+    askBackRefusedRef.current = refusedPress.askBack;
+    return choiceShown ? (
       // The pair a question-shaped answer offers is two more sends of this body. Answer with it
       // anyway is held as its siblings are: while its own send is out it says "Answering…"
       // (`busy`), and a write of another send of the form, or a picture the draft is still
@@ -520,6 +524,7 @@ export function AskBody({
         })}
       </div>
     );
+  };
   /** The body's half of the ask's one answer area (`inbox/AskAnswerArea.tsx`, which the reply box
    *  under an answered ask mounts too): the draft and the field's paste, drop and keys are the
    *  area's, and the box and these submits are the body's, because Answer, Save answer and Ask
@@ -540,7 +545,6 @@ export function AskBody({
         <MentionField
           {...props}
           askAnswer={true}
-          askingBack={menu.askingBack}
           className={`font-normal ${growingField}`}
           fieldRef={answerFieldRef}
           issueKey={displayedAsk.issue_key ?? undefined}
@@ -557,15 +561,7 @@ export function AskBody({
                   : ASK_FORM_WORDS.your_answer
           }
           labelHidden={menu.asksBack || !reasonRequired}
-          onKeyDown={(event) => {
-            // Escape takes a box asking back to answering again (the card's `stop-asking-back`).
-            if (event.key === "Escape" && menu.askingBack) {
-              event.preventDefault();
-              menu.stopAskingBack();
-              return;
-            }
-            props.onKeyDown(event);
-          }}
+          onKeyDown={props.onKeyDown}
           pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
           placeholder={menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
           project={askDocumentProject(displayedAsk, askOwner)}
@@ -587,9 +583,13 @@ export function AskBody({
           ? { answer: null, anyway: answerRefusal, askBack: null }
           : changing
             ? { answer: answerRefusal, anyway: null, askBack: null }
-            : menu.asksBack
-              ? { answer: null, anyway: null, askBack: clarificationRefusal }
-              : { answer: answerRefusal, anyway: null, askBack: null }
+            : {
+                answer: menu.asksBack ? null : answerRefusal,
+                anyway: null,
+                // `b` and the menu's Ask back send a question back wherever the action reads
+                // Answer, so the box's Ask back reason stands either way.
+                askBack: clarificationRefusal,
+              }
       }
       // An approval's reason, which its pick asked for, stands under the box while it holds.
       shownAtOnce={reasonRequired && !menu.asksBack ? ["answer"] : []}

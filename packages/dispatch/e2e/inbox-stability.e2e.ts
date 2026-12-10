@@ -9,7 +9,6 @@ import {
   getAsk,
   patchIssue,
 } from "./api";
-import { startAskBack } from "./ask-card";
 import { askCard, centreRow, inboxRow, listScrollTop, selectedRow } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -226,10 +225,10 @@ test("the reader's own Ask back leaves the view still and holds the row only whe
     const field = card.getByLabel("Ask a question back");
     await field.click();
     await field.fill("Ship what, exactly?");
-    // The ask offers options and none is picked, so the action already reads Ask back
-    // (`startAskBack`): the box keeps its text, and the action is the press below.
-    await startAskBack(card);
+    // The ask offers options and none is picked, so the action already reads Ask back: the box
+    // keeps its text, and the action is the press below.
     const askBack = card.locator("[data-ask-action]");
+    await expect(askBack).toHaveText("Ask back");
     // Measured with the button already in view, so the click itself scrolls nothing.
     await askBack.hover();
     const scrolled = await listScrollTop(page);

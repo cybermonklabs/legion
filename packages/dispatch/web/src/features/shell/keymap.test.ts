@@ -985,7 +985,6 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
       hasSelection: () => true,
       rewrite: act("rewrite"),
       send: act("send"),
-      stopAskingBack: () => false,
       toggleOriginal: act("original"),
     });
     return { box, element, release };

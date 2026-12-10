@@ -12,7 +12,6 @@ import {
   resolveAsk,
 } from "./api";
 import { expectHosted, hostedCard } from "./ask-blocks-rows";
-import { startAskBack } from "./ask-card";
 import { documentEditor, indexedBlockAsk, pickVersion } from "./editor";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -165,8 +164,8 @@ test("a reader asks back from a decision block: the question threads under the b
     await expect(block.getByRole("button", { name: /repl/ })).toHaveCount(0);
     // The same composer as the Inbox card: with no option picked its action is Ask back, which
     // waits for words.
-    await startAskBack(hosted);
     const askBack = hosted.locator("[data-ask-action]");
+    await expect(askBack).toHaveText("Ask back");
     await expect(askBack).toBeDisabled();
     await hosted.getByLabel("Ask a question back").fill(question);
     await expect(askBack).toBeEnabled();
