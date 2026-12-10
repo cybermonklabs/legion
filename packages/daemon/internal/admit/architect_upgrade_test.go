@@ -111,7 +111,7 @@ func sweepAt(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID str
 }
 
 // storedClaims is every claim the record holds, as the daemon reads them for the state and for
-// its report of stranded claims (store.Store.Claims, projection.Project's claims).
+// its report of stranded claims (store.Store.EveryClaimOfProject, projection.Project's claims).
 func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	t.Helper()
 	ctx := context.Background()
@@ -120,7 +120,11 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 		t.Fatalf("open the record store: %v", err)
 	}
 	defer st.Close()
-	claims, err := st.Claims(ctx)
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := st.EveryClaimOfProject(ctx, project)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}

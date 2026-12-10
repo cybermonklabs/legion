@@ -57,12 +57,37 @@ func testDSN(t *testing.T) string {
 	return bounded
 }
 
-// emptyStore opens a store on a database of its own, so "an empty database" in a
-// test means one, and tests never see each other's rows. The create and the turn of JIT off are
-// timed as one create span of t's (testdbcost), and the drop in the cleanup as testdb.Drop times it.
-// The store and its initial non-system catalog fingerprint stay in emptyStores until
-// migrateThrough's first call, which replaces the database only if the test changed nothing.
+// emptyStore opens a store on a database of its own (emptyOrigin), so "an empty database" in a
+// test means one, and tests never see each other's rows. The store and its initial non-system
+// catalog fingerprint stay in emptyStores until migrateThrough's first call, which replaces the
+// database only if the test changed nothing.
 func emptyStore(t *testing.T) *Store {
+	t.Helper()
+	dsn, empty := newEmptyDatabase(t)
+	store, err := Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("open the empty database: %v", err)
+	}
+	t.Cleanup(store.Close)
+	if err := store.pool.QueryRow(context.Background(), nonSystemCatalog).Scan(&empty.catalog); err != nil {
+		t.Fatalf("read the initial non-system catalog of %s: %v", empty.name, err)
+	}
+	emptyStores.Store(store, empty)
+	t.Cleanup(func() { emptyStores.Delete(store) })
+	return store
+}
+
+// emptyDatabase is the URL of a database of its own, with no schema, dropped when t ends.
+func emptyDatabase(t *testing.T) string {
+	t.Helper()
+	dsn, _ := newEmptyDatabase(t)
+	return dsn
+}
+
+// newEmptyDatabase makes emptyDatabase's database and answers its URL and what emptyStore keeps of
+// it. The create and the turn of JIT off are timed as one create span of t's (testdbcost), and the
+// drop in the cleanup as testdb.Drop times it.
+func newEmptyDatabase(t *testing.T) (string, emptyOrigin) {
 	t.Helper()
 	ctx := context.Background()
 
@@ -108,18 +133,7 @@ func emptyStore(t *testing.T) *Store {
 
 	testURL := *base
 	testURL.Path = "/" + name
-	store, err := Open(ctx, testURL.String())
-	if err != nil {
-		t.Fatalf("open %s: %v", name, err)
-	}
-	t.Cleanup(store.Close)
-	var catalog string
-	if err := store.pool.QueryRow(ctx, nonSystemCatalog).Scan(&catalog); err != nil {
-		t.Fatalf("read the initial non-system catalog of %s: %v", name, err)
-	}
-	emptyStores.Store(store, emptyDatabase{name: name, base: *base, admin: admin, catalog: catalog})
-	t.Cleanup(func() { emptyStores.Delete(store) })
-	return store
+	return testURL.String(), emptyOrigin{name: name, base: *base, admin: admin}
 }
 
 // migratedStore is an empty database with the schema applied.

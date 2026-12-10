@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// emptyDatabase is what emptyStore made a store on: its name, server URL, admin pool and the
+// emptyOrigin is what emptyStore made a store on: its name, server URL, admin pool and the
 // fingerprint of its non-system catalog before the test could write anything.
-type emptyDatabase struct {
+type emptyOrigin struct {
 	name    string
 	base    url.URL
 	admin   *pgxpool.Pool
@@ -27,7 +27,7 @@ type emptyDatabase struct {
 }
 
 // emptyStores are the stores emptyStore made that migrateThrough has not been called on, each with
-// its emptyDatabase (*Store to emptyDatabase). migrateThrough's first call on one takes it out
+// its emptyOrigin (*Store to emptyOrigin). migrateThrough's first call on one takes it out
 // (cloneSource), so a second call on the same store applies migrations, whatever its database
 // holds by then.
 var emptyStores sync.Map
@@ -86,13 +86,13 @@ const nonSystemCatalog = `select md5(coalesce(string_agg(kind || ':' || entry, E
 // "" where the call applies migrations instead: on a store emptyStore did not make, at a second
 // call on one, where the database holds a relation (holdsARelation) or its non-system catalog
 // changed, and through a version below every migration, where there is nothing to apply.
-func cloneSource(t *testing.T, store *Store, all []migrations.Migration, version int) (string, emptyDatabase) {
+func cloneSource(t *testing.T, store *Store, all []migrations.Migration, version int) (string, emptyOrigin) {
 	t.Helper()
 	held, made := emptyStores.LoadAndDelete(store)
 	if !made {
-		return "", emptyDatabase{}
+		return "", emptyOrigin{}
 	}
-	empty := held.(emptyDatabase)
+	empty := held.(emptyOrigin)
 	through := versionThrough(all, version)
 	if through == 0 {
 		return "", empty
@@ -130,7 +130,7 @@ func versionThrough(all []migrations.Migration, version int) int {
 // before it. The build runs on empty's admin pool and is timed as a create span of t's, from its
 // create until it is closed to connections, and its migrations as a migrate span inside it; each
 // migration apply reports is a store run of its own.
-func migratedTemplate(t *testing.T, empty emptyDatabase, all []migrations.Migration, version int) string {
+func migratedTemplate(t *testing.T, empty emptyOrigin, all []migrations.Migration, version int) string {
 	t.Helper()
 	migratedTemplates.Lock()
 	defer migratedTemplates.Unlock()
@@ -219,7 +219,7 @@ func applyMigrationsAbove(ctx context.Context, store *Store, all []migrations.Mi
 // holds. emptyStore's Open leaves no connection in use, and a backend whose close has not reached
 // the server yet is ended by the forced drop. The drop is testdb.Drop's span, of no test's, and the
 // create and the turn of JIT off are one create span of t's, both of the database's name.
-func cloneInto(t *testing.T, store *Store, empty emptyDatabase, template string) error {
+func cloneInto(t *testing.T, store *Store, empty emptyOrigin, template string) error {
 	t.Helper()
 	store.pool.Reset()
 	dropContext, cancel := testwait.TeardownContext(t)

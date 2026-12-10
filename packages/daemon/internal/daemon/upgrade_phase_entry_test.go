@@ -664,10 +664,14 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 }
 
 // claimsByToken is every claim the store holds, read with this release's own claim read
-// (store.Store.Claims, claimSelect).
+// (store.Store.EveryClaimOfProject, claimSelect).
 func claimsByToken(t *testing.T, st *store.Store) map[claim.Token]supervise.Claim {
 	t.Helper()
-	claims, err := st.Claims(context.Background())
+	project, err := claim.ProjectToken(upgradeProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := st.EveryClaimOfProject(context.Background(), project)
 	if err != nil {
 		t.Fatalf("read the claims the upgrade left: %v", err)
 	}
