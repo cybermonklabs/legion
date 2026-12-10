@@ -252,6 +252,7 @@ export function ApprovalRequestReview({
   const versions = formRefusalVersionsOf(ask);
   const formRefusal = useFormRefusal(formRefusalKey, versions);
   const approveButton = useRef<HTMLButtonElement>(null);
+  const keptNotice = useRef<HTMLDivElement>(null);
   const [keptRefusal, setKeptRefusal] = useState<{
     readonly askId: string;
     readonly error: Error;
@@ -401,18 +402,19 @@ export function ApprovalRequestReview({
           onRetry={() => {
             const kept = approve.kept;
             if (kept === undefined) return;
+            // WebKit may focus main, which also holds controls outside this press's place.
+            // Moving to one ends Retry's focus permission even if a live update removes it.
             const button = approveButton.current;
-            const retry = document.activeElement;
+            const notice = keptNotice.current;
             pressOn(
               refusalSurface,
               versions,
-              (node) =>
-                button?.contains(node) === true ||
-                (retry !== document.body && retry?.contains(node) === true),
+              (node) => button?.contains(node) === true || notice?.contains(node) === true,
               { id: kept.id, queryClient }
             );
             kept.retry();
           }}
+          ref={keptNotice}
         />
       )}
     </>
