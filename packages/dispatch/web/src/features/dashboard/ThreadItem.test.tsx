@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: a box laid out under a still pointer takes its boundary events and no move, and user-event's hover sends a move with them, so it has no form for that
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -255,6 +256,33 @@ test("the reply control sends no agents read until the reader reaches it", async
     const box = await screen.findByRole("textbox", { name: "Reply" });
     expect(listAgents).not.toHaveBeenCalled();
     act(() => box.focus());
+    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a reply box drawn under a still pointer sends no agents read until the pointer moves", async () => {
+  const read: CommentRead = {
+    comment: comment("c-under", "Root words.", BEFORE, PLANNER),
+    replies: [comment("c-under-1", "A write to answer.", AFTER, PLANNER)],
+  };
+  spies.push(spyOn(api, "getComment").mockResolvedValue(read));
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  spies.push(listAgents);
+  const view = draw(row("comment", "c-under"));
+  try {
+    const box = await screen.findByRole("textbox", { name: "Reply" });
+    // A box laid out under a pointer that stays where it was takes the pointer's boundary events,
+    // which React draws as `onPointerEnter`, and no move: the reader has not reached for it.
+    await act(async () => {
+      fireEvent.pointerOver(box);
+      fireEvent.pointerEnter(box);
+    });
+    expect(listAgents).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.pointerMove(box);
+    });
     await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
   } finally {
     view.unmount();

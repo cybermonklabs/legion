@@ -49,19 +49,14 @@ export function CommentBox({
   readonly sendKey: MutationKey;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const { agents, reach } = useReachedAgents();
+  const { agents, reachedBy } = useReachedAgents();
   const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
   const replyTo = useMemo<ReplyTarget>(
     () => ({ actor: parent.author, excerpt: "", id: parent.id, parentKind }),
     [parent.author, parent.id, parentKind]
   );
   return (
-    <fieldset
-      className="m-0 min-w-0 border-0 p-0"
-      onFocus={reach}
-      onPointerEnter={reach}
-      onTouchStart={reach}
-    >
+    <fieldset className="m-0 min-w-0 border-0 p-0" {...reachedBy}>
       <MentionComposer
         agentNames="cache"
         agents={agents}

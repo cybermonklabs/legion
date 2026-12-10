@@ -132,6 +132,100 @@ async function boxOf(
   return box;
 }
 
+/**
+ * Fails the row where anything drawn inside `locator` reaches past its box's end edge, the side a
+ * box scrolls to, naming each: every descendant element's border box, and the text each holds
+ * where it does not clip that text itself. What an element that clips holds is drawn inside that
+ * element alone, so the element is read in its place. An element that draws nothing -
+ * `display: none`, hidden, or cut to a pixel for a screen reader - is skipped, as the layout
+ * rule's instrument skips it (`layout-measure.ts`). The start edge is not read: a ghost control
+ * that starts a line hangs its own 8 px of padding past it by design (`dsGhostControlStart`), and
+ * a box's `scrollWidth` never counted that side either.
+ *
+ * The box's `scrollWidth` is not the measure: under a coarse pointer each design control hangs a
+ * 44 px press square off itself, an `::after` that takes no room in the layout and draws nothing
+ * (`styles.css`'s `ds-control`). Where such a control stands at the box's end edge - the pin that
+ * ends a History entry - the `scrollWidth` of a box whose overflow is visible counts the part of
+ * the square past that edge, though nothing is drawn there and nothing scrolls.
+ */
+async function assertDrawnInside(locator: Locator, what: string): Promise<void> {
+  const { end, past } = await locator.evaluate((box) => {
+    const edge = box.getBoundingClientRect().right;
+    const passes = (right: number) => right > edge + 0.5;
+    const name = (element: Element) =>
+      `${element.tagName.toLowerCase()} "${
+        element.getAttribute("aria-label") ??
+        element.getAttribute("data-sidebar-row") ??
+        element.getAttribute("data-sidebar-group") ??
+        (element.textContent ?? "").trim().slice(0, 40)
+      }"`;
+    const insideAClip = (element: Element) => {
+      for (let at = element.parentElement; at !== null && at !== box; at = at.parentElement) {
+        if (getComputedStyle(at).overflowX !== "visible") return true;
+      }
+      return false;
+    };
+    const found: string[] = [];
+    for (const element of box.querySelectorAll("*")) {
+      if (
+        element.getClientRects().length === 0 ||
+        !element.checkVisibility({ visibilityProperty: true }) ||
+        insideAClip(element)
+      ) {
+        continue;
+      }
+      const style = getComputedStyle(element);
+      const own = element.getBoundingClientRect();
+      if (
+        (own.width <= 1 && own.height <= 1) ||
+        style.clip === "rect(0px, 0px, 0px, 0px)" ||
+        style.clipPath === "inset(50%)"
+      ) {
+        continue;
+      }
+      if (passes(own.right)) found.push(`${name(element)} ends at ${own.right} px`);
+      if (style.overflowX !== "visible") continue;
+      for (const node of element.childNodes) {
+        if (node.nodeType !== Node.TEXT_NODE || (node.textContent ?? "").trim() === "") continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const right = Math.max(
+          ...[...range.getClientRects()].filter((rect) => rect.width > 0).map((rect) => rect.right)
+        );
+        if (passes(right)) {
+          found.push(
+            `the text "${(node.textContent ?? "").trim().slice(0, 40)}" of ${name(element)} ends at ${right} px`
+          );
+        }
+      }
+    }
+    return { end: edge, past: found };
+  });
+  expect(past, `${what} draws past its end edge at ${end} px: ${past.join("; ")}`).toEqual([]);
+}
+
+/**
+ * Fails the row where `locator`'s box scrolls sideways as the layout rule's instrument counts a
+ * box's scroll (`layout-measure.ts`'s `box-scroll`): its `overflow-x` is `auto` or `scroll`, and
+ * what it holds is wider than it. A box whose overflow is visible scrolls nothing: what passes it
+ * is drawn on the page, whose own sideways scroll `assertPageFits` reads, and that box's
+ * `scrollWidth` counts the press squares `assertDrawnInside` says are no measure.
+ */
+async function assertBoxScrollsNot(locator: Locator, what: string): Promise<void> {
+  // One read is enough: each caller reads the box after the row waited for its page to settle,
+  // and an overflow style that does not scroll leaves nothing to wait for.
+  const box = await locator.evaluate((element) => ({
+    client: element.clientWidth,
+    overflow: getComputedStyle(element).overflowX,
+    scroll: element.scrollWidth,
+  }));
+  if (box.overflow !== "auto" && box.overflow !== "scroll") return;
+  expect(
+    box.scroll,
+    `${what} scrolls sideways: ${box.scroll} px of content in ${box.client} px`
+  ).toBeLessThanOrEqual(box.client);
+}
+
 /** The Contents pane's width beside a measured B: a quarter of B, clamped to 280-420 px. Written
  *  out here, not taken from the app's `computeContentsPaneFit`, so the rows check that rule. */
 function contentsWidthAt(body: number): number {
@@ -425,11 +519,12 @@ test("the frame draws an icon rail, the responsive sidebar and the Contents pane
           await assertNoSidewaysScroll(contentsPane(page), `the pane at ${width} px`);
         }
         if (open) {
-          await assertNoSidewaysScroll(issueSidebar(page), `the property groups at ${width} px`);
-          await assertNoSidewaysScroll(
-            page.locator("[data-issue-sidebar-slot]"),
-            `the sidebar slot at ${width} px`
-          );
+          // What the groups and the slot draw, the slot's own scroll and, above, the page's:
+          // not the boxes' `scrollWidth`, which counts the press squares (`assertDrawnInside`).
+          await assertDrawnInside(issueSidebar(page), `the property groups at ${width} px`);
+          const slot = page.locator("[data-issue-sidebar-slot]");
+          await assertDrawnInside(slot, `the sidebar slot at ${width} px`);
+          await assertBoxScrollsNot(slot, `the sidebar slot at ${width} px`);
           await closeDetails(page);
         }
       }
