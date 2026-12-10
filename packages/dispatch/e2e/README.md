@@ -366,6 +366,14 @@ git fetch origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 ```
 
+`e2e/live-socket.e2e.ts` also exercises a real historical web bundle that predates build attribution.
+The pinned commit, `03f954138111f057bddf7dec881eeadbc4a57966`, opens `/ws/live` without `web_build`.
+Set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web` (with sibling `COMMIT` holding that commit SHA) to reuse a prebuilt web dist built with `packages/envoy/scripts/build-dispatch-build.sh --web-only --commit 03f954138111f057bddf7dec881eeadbc4a57966 --out <dir>`.
+For a manual prebuild on a shallow checkout, first fetch that SHA into a scratch bare repository with `git -C <git-dir> fetch --depth=1 --no-tags https://github.com/cybermonklabs/legion.git 03f954138111f057bddf7dec881eeadbc4a57966`, then add `--repo <git-dir>` to the build command.
+`--repo` requires `--web-only` and bypasses the ancestor-of-`HEAD` check.
+`COMMIT` marks a complete build in the requested mode; a full build can supply web-only output, but a full request refuses a web-only directory.
+When unset, `e2e/legacy-web-dist.ts` reuses or builds it under `$TMPDIR` with `--web-only` (fetching that commit from the public repository into a private scratch repository under `$TMPDIR` on a shallow checkout).
+
 To run one build's page against another build's server, give B the whole build, as CI's `dispatch-two-builds` job does:
 
 ```bash
@@ -750,9 +758,10 @@ delivery the outbox makes over a bus is in a file of its own that this project's
 WebKit runs the rows a WebKit decision can change, and nothing else: it selects by the
 `@webkit` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
-Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-width`'s wide row.
+Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
+cell: `markdown-table-width`'s wide-places rows.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
-Scroll containment in each host: `markdown-table-width`'s each-place rows.
+Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
 A closed select's `change` dispatched inside the key's own task, which the live header
@@ -938,9 +947,10 @@ fragment is written, and the paragraph of `webkitPhoneDeliveryRow` says why the 
 Firefox runs the rows a Firefox decision can change, and nothing else: it selects by the
 `@firefox` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
-Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-width`'s wide row.
+Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
+cell: `markdown-table-width`'s wide-places rows.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
-Scroll containment in each host: `markdown-table-width`'s each-place rows.
+Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native editing over what follows a block's last line break, which this engine mishandles:
 `code-line-replace`'s two rows.
