@@ -855,6 +855,45 @@ In `print` the merge bot records, at each pass of the evaluator that judges the 
 Stage keeps the print records and also builds, pushes and reads staging groups, using refs `automation/merge-bot/<staging>/<n>`, starting at n = 1.
 It deletes only its ended staging refs after their retention period, writes no merge queue entry or check run, and starts no CI by dispatch.
 Land also posts the `merge-bot` tested-tree check and starts required CI when a final merge group's tree differs from the tested tree.
+
+An outside cancellation removes no member and pushes the same staging commit to `automation/merge-bot/<staging>/<n+1>` within 15 minutes.
+The third cancellation of the same required work fails the group with verdict `cancelled_three_times` and records the cancelled work as its cause.
+The count survives process restarts and new run attempts.
+[`recoveryOf`](../../internal/dispatch/mergebot/staging_recovery.go), [`cancelStaging`](../../internal/dispatch/mergebot/staging.go) and the production [`StagingInterval`](../../internal/dispatch/mergebot/intervals.go) define this recovery.
+
+Failure attribution uses the failed targets' build-graph inputs, not the coincidence that a pull request was in a failed group.
+A member that alone reaches a failed target leaves.
+If several members reach a failed target and none is independently responsible for another failure, the group splits without separating stacked layers.
+When no member reaches any failed target, only complete evidence with no cancelled required work permits the group to land.
+An unknown cause never identifies a culprit or permits landing ([`FindCause` and `Cause.Verdict`](../../internal/dispatch/mergebot/cause.go)).
+
+For a single remaining unit (one pull request or one whole stacked chain), every `splits` verdict ends `unknown` because no unique culprit is proved.
+This includes a known failed target that several members of the chain reach.
+Only the ordinary `leaves` path, where a target is reached by exactly one member, names a member.
+An unknown cause ends that unit as `unknown` (`mergebot.StagingUnknown`), naming nobody and writing no departure or exclusion.
+If a staging has not finished its build and push 30 database-time minutes after it started, it ends `stalled` (`mergebot.StagingStalled`).
+The same verdict applies if its run concluded 30 database-time minutes ago but no staging verdict was recorded.
+That ending also excludes nobody and permits no landing.
+For `unknown`, `stalled` and `cancelled_three_times`, the selection hold lasts while `main` matches the recorded base.
+After the third such ending for the same exact member numbers and heads, the hold lasts until a member head changes, even if `main` moves.
+A new staging ID never resets this bound.
+A hold from a one-unit staging applies per unit: every `unknown`, and a one-unit `stalled` or `cancelled_three_times`.
+`(*mergebotstore.Store).StagingUnitHold` holds any candidate unit whose stacked prefix equals that held unit's exact numbers and heads.
+The selector omits that prefix and all its upper layers while other ready units proceed.
+A candidate unit that is a strict part of the held unit is not held.
+A hold from a multi-unit staging, read by `(*mergebotstore.Store).StagingHold`, applies only to the exact whole candidate's member numbers and heads.
+Both [store reads](../../internal/dispatch/mergebot/mergebotstore) return `mergebot.StagingHold`, whose `Holds(base)` applies the base and third-ending bounds.
+[`Bot.advanceStaging`](../../internal/dispatch/mergebot/staging.go) calls `BotStore.EndUnknownStaging` for the unsplittable unknown result.
+A typed `stale_stack` refusal removes the upper member with reason `mergebot.LeftStaleStack` and holds it until its head changes.
+
+If a member becomes held or draft, the staging ends `not_ready` (`mergebot.StagingNotReady`), excludes nobody and lets the next step select current ready members.
+A run cancelled by the bot for `not_ready` does not count as an outside cancellation.
+[`Bot.advanceStaging`](../../internal/dispatch/mergebot/staging.go) applies the terminal verdict.
+
+The tested-tree check fails an earlier merge group at once and starts no CI for it.
+Only the final group can reuse a passed staging tree; a different final tree runs its own required CI.
+[`bindTreeCheck`, `treeCheckPost` and `resumeTreeCheck`](../../internal/dispatch/mergebot/tree_check.go) apply these decisions.
+
 Production stays in off or print mode until the owner's cutover approval.
 Dispatch refuses to start on any other entry, naming the setting and the entry.
 
@@ -870,7 +909,16 @@ The bot's own loop performs the GitHub reads outside the evaluator's passes.
 Its candidate readiness requires an affirmative mergeability answer at the current pull-request head and base branch, not merely the window's queued readiness.
 `GET /api/v2/merge-bot/groups` reads the day's recorded groups, exposing an issue's rank only to a caller who can see its project.
 `GET /api/v2/merge-bot/shadow` reads the print-only comparison: actual required-workflow runs, their recorded membership and causes, recorded bot proposals, and the reasons the day cannot stand.
-Both routes and the bot's GitHub adapter are read-only with respect to GitHub.
+`GET /api/v2/merge-bot/staging` requires `repo=<owner/name>` and `day=<YYYY-MM-DD>` and answers stagings started on that UTC day, oldest first.
+It includes each build's members and tree, push intents and runs, cancellations, verdict and departures with visible issue-comment links.
+`dispatch merge-bot-staging --repo <owner/name> --day <YYYY-MM-DD>` reads this report.
+Its `--json` flag prints the complete response ([route](../../internal/dispatch/api/route_api_v2_merge-bot_staging+get.go), [CLI reader](../../../envoy-client/src/dispatch-commands/merge-bot-staging.ts)).
+`GET /api/v2/merge-bot/tree-checks` requires the same `repo` and `day` parameters and answers checks intended on that UTC day, including unfinished checks.
+It includes each head, bound public members, staging match, verdict, state, check run, CI run, dispatch count and timestamps.
+There is no dedicated `dispatch` tree-check listing command.
+`merge-bot-check goal --repo <owner/name> --from <YYYY-MM-DD> --days <N>` reads this route with the groups and staging reports while checking landed groups.
+Its live reader uses `DISPATCH_URL` and `DISPATCH_TOKEN` ([route](../../internal/dispatch/api/route_api_v2_merge-bot_tree-checks+get.go), [`collectGoal`](../merge-bot-check/goal.go)).
+All four report routes and the bot's GitHub read adapter are read-only with respect to GitHub.
 
 `TestMergeBotStagingRuntime` runs the Dispatch server, conflict worker, checker and operator CLI against private Postgres, NATS, a local git origin and recorded GitHub responses.
 Its `group`, `red`, `tree`, `tell`, `recovery`, `inactive` and `refs` subtests retain process, HTTP and CLI traces plus `assertions.json` under the test's undeclared outputs directory.
