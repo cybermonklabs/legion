@@ -1926,8 +1926,37 @@ queue read as well as the tools.
 The report passes `--job-timeout` the job's own limit (`JOB_TIMEOUT_MINUTES`), and ends earlier
 where that limit, counted from the job's start, leaves less than 3 minutes for the upload, the
 check and the job's end; the summary names such a deadline, and with no time left each selected
-tool's row is FAILED, naming the job's limit. The job's start is the `started_at` of the record
-the queue read reads; when that read fails, the report looks for a Runner.Worker process among its
+tool's row is FAILED, naming the job's limit.
+The narrowed deadline also cancels later uncached Git reads for classes and configuration files; already memoized answers need no Git process.
+If a class read during selection or finding filtering, or a configuration read, fails after that context ends, its FAILED row names the report context's cause rather than Git's wrapper error.
+Other failures of those reads keep their original error text.
+
+On Linux, each context-bounded adapter, Git and artifact-reader command starts in its own session.
+SIGINT and SIGTERM cancel the CLI's root context, run the same command cleanup and make the CLI exit non-zero; Unix also handles SIGHUP unless it was already ignored, preserving nohup behavior.
+Plan 9 uses its native interrupt note instead of numbered signals.
+SIGKILL cannot invoke graceful cleanup.
+On Linux, cancellation reads `/proc` and sends SIGKILL to every live member of that command's session, including descendants in other process groups, without signalling sibling tool sessions.
+It rescans at 10 ms intervals for up to 3 seconds, ending only after a scan finds no live member or the bound expires.
+Zombies and dead tasks have already exited; their parents, not the quality command, own reaping them.
+An unreadable session or a session not observed empty within the bound is a cleanup error, never successful complete output.
+The command helper logs incomplete cleanup before returning, so a row that names the report context's cause does not discard that diagnostic.
+Other Unix platforms start commands in isolated process groups and kill and check those groups instead; this fallback cannot reach a descendant in another group or distinguish unreaped zombies from live members.
+Non-Unix platforms retain direct-child cancellation without session or process-group isolation; descendants are not cleaned up there.
+Adapters keep regular-file stdout and stderr capture.
+Git and artifact reads keep pipes, with a one-second `os/exec` pipe-copy limit so a descendant that left the session cannot hold the read open indefinitely.
+The 3-second cleanup bound allows a large session to exit after SIGKILL; together with the pipe limit it stays below the tool runner's 10-second abandonment grace.
+Each ShellCheck and sqruff container runs under a random name of its own, and after cancellation the adapter removes only that container and its anonymous volumes by that name with `docker rm -f -v`, since killing the Docker client alone cannot stop a daemon-owned container; a create the daemon handles after that request leaves a created container that never started.
+The removal request has a one-second deadline, followed by the same command cleanup bounds.
+Even if both clients exhaust their session and pipe waits, cancellation takes at most nine seconds, below the ten-second abandonment grace.
+Removal failures are logged separately from the row's cancellation cause.
+
+Outside CI, normal deferred Git worktree removals can finish beyond 3 seconds while the report's context remains live.
+The report's 14-minute deadline, any earlier job deadline or root cancellation (including SIGINT, SIGTERM and non-ignored Unix SIGHUP) starts one shared 3-second removal grace; teardown that starts after cancellation gets that same grace.
+At its end, an unfinished removal uses the existing 3-second session cleanup and one-second pipe-copy wait, for a 7-second external-cleanup budget counted from cancellation (or teardown's start if already cancelled).
+Later removals reuse the same context rather than starting another grace.
+Removal failures are logged and the remaining local cleanup continues.
+
+The job's start is the `started_at` of the record the queue read reads; when that read fails, the report looks for a Runner.Worker process among its
 parents in /proc, as `.github/scripts/gh-read.sh#_gh_read_deadline` does
 (`tools/quality/internal/busy/busy.go#WorkerStart`), which finds none once the queuing step has
 ended and the pooled process is no longer a child of that step's shell. With neither, nothing
@@ -2023,10 +2052,14 @@ Another `forbidigo` rule, with a message of its own, keeps its own files.
 The configuration sets `run.tests` to false, which keeps the step from loading and type-checking the test files while no rule reads them; a rule set that reads test files turns it on, and these rules leave the test files out by their own file lists either way.
 While `run.tests` is false, the `path` scope rule matches no finding (and `path-except` matches none where no package outside Dispatch's server uses a forbidden handle), so golangci-lint's warning that such a scope rule is unused names no stale exclusion.
 
-The step reads golangci-lint's version from `tools/quality/internal/tools/golangci.go#GolangciVersion`, the pin the quality report installs, so the repository keeps one pin, and fails with an `::error` on that file when it finds no such line.
+The step reads golangci-lint's release from `tools/quality/internal/tools/golangci.go#GolangciVersion`, the same pin the quality report installs, so the repository keeps one pin, and fails with an `::error` on that file when the pin is absent.
+It reads `go env GOVERSION` in a private staging directory outside the repository, with `GOBIN` set there, `GOWORK=off` and `GOFLAGS=`.
+An empty result reaches the explicit `::error` guard even when `go env` fails, before the step constructs a cache key or installs anything.
+It uses `$RUNNER_TEMP/quality-cache/golangci-lint-<version>-<goversion>`, the report's release and Go toolchain key (`tools/quality/internal/tools/golangci.go#golangciInstall`).
+It runs `go install` with the same staging directory and Go settings on every run of the step.
 `go install` of a package at a version builds it with the Go `setup-go` installed, in module mode outside the workspace, so it reads no file of this repository.
-It installs into `$RUNNER_TEMP/quality-cache/golangci-lint-<version>-<goversion>`, where `<goversion>` is `go env GOVERSION` read outside the repository with `GOWORK=off` and an empty `GOFLAGS`, the same context used for the install and the quality report (`tools/quality/internal/tools/golangci.go#golangciInstall`).
-The quality report later runs that binary from the directory under its cache (`tools/quality/internal/run/env.go#DefaultCache`) and installs it only where no binary is there, so a pull-request run builds golangci-lint once.
+The step removes the old directory at that key and renames the completed staging directory into place, so no partial binary appears there.
+The report reuses this compatible binary through its default cache (`tools/quality/internal/run/env.go#DefaultCache`) and installs it only where no binary is there, without a release-only fallback, so a pull-request run builds golangci-lint once.
 
 Next, the step runs `../../.github/scripts/dispatch-modules-mode.sh`, which prints the check it chooses and why, and then three commands from `packages/envoy`: `go run ./cmd/dispatch-modules check` or `check --exact`, `go run ./cmd/dispatch-modules prove --golangci-lint "$golangci"`, and the installed `golangci-lint` with `-c .golangci-boundaries.yml` over the patterns that `go run ./cmd/dispatch-modules patterns` prints.
 It records each of those commands' statuses and fails at its end when any failed, so one run shows every failure; where `patterns` fails or prints nothing, the step prints an `::error` and does not run the lint.
