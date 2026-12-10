@@ -213,19 +213,22 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.note("the tester's pass after it: %s; %s reached merging, with its retro beside the merge", taken, returnRefused)
 	})
 
-	// The plugin of the release before. This daemon refuses a registration at any contract but its
-	// own (claim.StalePluginContract), and relaunches onto the current plugin a pane that speaks
-	// another contract once its turn ends after a boot (supervise's plugin-refresh wake). So a pane
-	// of the release before meets this daemon only as a pane registered under that release that
-	// outlives the upgrade, within the turn it was in: the tester registers and takes its task, its
-	// claim's recorded contract is set to the release before's while no daemon runs, as that release
-	// left it, and within that one turn its client, of that release's tree, reads this daemon's
-	// answers. The daemon serves each client the shape of the contract its request states
-	// (api's shapeAnswer and valueStrips), so its read of the issue held task-stopped must parse in
-	// its own schema (heldOlder). What else the case holds that release to follows from its contract
-	// alone: planRegister and taskStop arrived at api.OwnerPlanContract, so its client has them
-	// exactly when it speaks that contract or a later one, and a release below it reads an issue's
+	// The plugin of the release before. This daemon refuses a pane's first registration at any
+	// contract but its own (claim.StalePluginContract), and relaunches onto the current plugin a
+	// pane that speaks another contract once its turn ends after a boot and the pane has reported
+	// that it runs nothing (supervise's plugin-refresh wake, ReplacementHold). So a pane of the
+	// release before meets this daemon only as a pane registered under that release that outlives
+	// the upgrade, within the turn it was in: the tester registers and takes its task, its claim's
+	// recorded contract is set to the release before's while no daemon runs, as that release left
+	// it, and within that one turn its client, of that release's tree, reads this daemon's answers.
+	// The daemon serves each client the shape of the contract its request states (api's
+	// shapeAnswer and valueStrips), so its read of the issue held task-stopped must parse in its own
+	// schema (heldOlder). What else the case holds that release to follows from its contract alone:
+	// planRegister and taskStop arrived at api.OwnerPlanContract, so its client has them exactly
+	// when it speaks that contract or a later one, and a release below it reads an issue's
 	// holdReason with the one value `escalated` and must carry no hold reason that contract added.
+	// Within the turn its own registration at its contract is taken, since the relaunch waits for
+	// the turn's end.
 	l.check("older-client-reads", func() {
 		l.on(older)
 		l.givePlan(clientPlan...)
@@ -271,14 +274,45 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.note("contract %d client state() of the held issue, shaped by the daemon to the contract the client states: %s", l.oldContract, heldState)
 		// The pane's own boot token and session, as it registered before the restart (a new session
 		// on that boot token is refused for that before its contract is read); the daemon that runs
-		// now launched nothing for it (each boot gets a fresh fake runtime).
+		// now launched nothing for it (each boot gets a fresh fake runtime). The pane is still in its
+		// turn, so the daemon holds the relaunch for that turn's end and takes the registration
+		// meanwhile (supervise's staleRegistration): it answers 200 with a new secret, which the
+		// client's own schema requires of the answer and whose hash the store then holds, launches
+		// nothing and charges nothing, and the claim stays at its launch's generation.
+		capability := func() []byte {
+			var hash []byte
+			if err := l.st.Pool().QueryRow(t.Context(), "select capability_hash from claims where token = $1", string(tester.token)).Scan(&hash); err != nil {
+				t.Fatalf("read the capability hash of %s: %v", tester.token, err)
+			}
+			return hash
+		}
+		before, hashed := l.d.claim(tester.token), capability()
 		registered := l.client(l.oldTree, tester, "register", map[string]any{"bootToken": tester.bootToken, "sessionId": tester.session,
 			"ompSessionFile": "/sessions/" + tester.session + ".jsonl", "agentId": tester.session, "pluginContract": l.oldContract}, nil)
-		if want := fmt.Sprintf("speaks daemon API contract %d; this daemon requires %d", l.oldContract, api.DaemonAPIVersion()); registered.OK ||
-			registered.Error != "LegionDaemonApiError" || registered.Status != http.StatusConflict || !strings.Contains(registered.Message, want) {
-			t.Fatalf("the contract %d client's own registration %s, want LegionDaemonApiError 409 saying it %s", l.oldContract, registered, want)
+		if !registered.OK {
+			t.Fatalf("the contract %d client's own registration in its turn %s, want it taken with a new secret", l.oldContract, registered)
 		}
-		l.note("contract %d client register() at its own contract: %s", l.oldContract, registered)
+		var answer struct {
+			Role       claim.Role `json:"role"`
+			Generation uint64     `json:"generation"`
+		}
+		if err := json.Unmarshal(registered.Answer, &answer); err != nil {
+			t.Fatalf("decode the contract %d client's registration %s: %v", l.oldContract, registered.Answer, err)
+		}
+		after := l.d.claim(tester.token)
+		if answer.Role != claim.RoleTester || answer.Generation != before.Generation || after.Generation != before.Generation {
+			t.Fatalf("the contract %d client's registration answered the %s at generation %d, and the claim stands at generation %d; want the tester at its launch's generation %d",
+				l.oldContract, answer.Role, answer.Generation, after.Generation, before.Generation)
+		}
+		if bytes.Equal(capability(), hashed) {
+			t.Fatalf("the store holds the capability hash %s had before the contract %d client's registration, want the hash of the secret that registration was given", tester.token, l.oldContract)
+		}
+		if launches := launchesSince(l.rt, tester.token, 0); len(launches) != 0 || after.Budgets != before.Budgets || after.State != before.State {
+			t.Fatalf("after the contract %d client's registration in its turn the daemon launched %s %d times, its budgets read %+v (were %+v) and it is %s (was %s); want no launch, no charge and the claim as it was",
+				l.oldContract, tester.token, len(launches), after.Budgets, before.Budgets, after.State, before.State)
+		}
+		l.note("contract %d client register() at its own contract, in its turn: %s; the claim %s at generation %d with a new secret stored, no launch and no charge: its relaunch waits for the turn's end",
+			l.oldContract, registered, after.State, after.Generation)
 	})
 
 	// stop_task with the architect's grant, its control (a task the plan does not hold), and the

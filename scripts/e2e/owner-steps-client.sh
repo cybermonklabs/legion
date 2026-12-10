@@ -21,9 +21,11 @@
 #     RETURN_REFUSED and moves nothing; the tester's pass after it is taken;
 #   - older-client-reads: a tester's claim whose recorded contract is set to the release before's
 #     while no daemon runs (a pane registered under that release that outlives the upgrade, within
-#     its turn; this daemon refuses a new registration at any other contract and relaunches such a
-#     pane when its turn ends) reads, through that release's client, state(), TASK_STOPPED after its
-#     owner's stop, and its own registration at its contract, refused 409. Its read of the issue held
+#     its turn; this daemon refuses a first registration at any other contract and relaunches such
+#     a pane once its turn ends and it has reported that it runs nothing) reads, through that
+#     release's client, state(), TASK_STOPPED after its owner's stop, and its own registration at
+#     its contract, taken in its turn with a new secret at its launch's generation, with no launch
+#     and no charge, since the relaunch waits for the turn's end. Its read of the issue held
 #     task-stopped must parse in that release's own schema and carry no hold reason that release
 #     does not know: the daemon serves each client the shape of the contract its request states;
 #   - client-stop-task: taskStop of task a with the architect's grant answers 200 {} and the issue

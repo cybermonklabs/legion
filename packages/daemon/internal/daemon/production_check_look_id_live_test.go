@@ -1167,9 +1167,12 @@ func (a *lookIDAgent) begin(prompt string) {
 	a.startTurn(prompt)
 }
 
-// finish attempts the agent's activity report and logs any failure to post it. It sends
-// agent_end and any prompt result without waiting for the daemon to record the end.
-func (a *lookIDAgent) finish() {
+// reportIdle is the agent's plugin reporting through the activity route that its session runs
+// nothing, as the plugin reports at each turn's end (finish) and at its first reading between
+// turns, SESSION_ACTIVITY_PERIOD_MS after its session starts (pi-legion/extensions/legion.ts). It
+// logs any failure to post the report, as the plugin logs one and goes on, and answers whether the
+// daemon took the report (204).
+func (a *lookIDAgent) reportIdle() bool {
 	a.f.t.Helper()
 	d := a.f.d
 	encoded, err := json.Marshal(claim.ActivityRequest{
@@ -1179,18 +1182,27 @@ func (a *lookIDAgent) finish() {
 		Activity:   claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: claim.BackgroundWork{}},
 	})
 	if err != nil {
-		a.f.t.Fatalf("encode the turn's report of %s: %v", a.token, err)
+		a.f.t.Fatalf("encode the activity report of %s: %v", a.token, err)
 	}
 	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
 	if err != nil {
-		a.f.t.Logf("the turn's report of %s was not sent: %v", a.token, err)
-	} else {
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusNoContent {
-			body, _ := io.ReadAll(response.Body)
-			a.f.t.Logf("the turn's report of %s was not sent: %d %s", a.token, response.StatusCode, body)
-		}
+		a.f.t.Logf("the activity report of %s was not sent: %v", a.token, err)
+		return false
 	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		body, _ := io.ReadAll(response.Body)
+		a.f.t.Logf("the activity report of %s was not sent: %d %s", a.token, response.StatusCode, body)
+		return false
+	}
+	return true
+}
+
+// finish is the agent's turn ending: its activity report (reportIdle), then agent_end and any
+// prompt result, sent without waiting for the daemon to record the end.
+func (a *lookIDAgent) finish() {
+	a.f.t.Helper()
+	a.reportIdle()
 	a.mu.Lock()
 	a.inTurn = false
 	a.mu.Unlock()
@@ -2859,8 +2871,9 @@ func (f *lookIDFixture) boardStatus(key string) string {
 // the release before this change leaves there (bootOver, seedOlder), and boots the daemon at the
 // head on that store, as a deploy of this change boots it. The tester's claim of each part is one
 // that release registered (lookIDOldContract): the boot's stale-plugin lane relaunches its process,
-// or, where the operator holds it, the operator's resume launches it, or the boot's new start of
-// the look resumes it where the look's end suspended it, and its agent registers on this change's
+// whose last activity report since its last turn says it runs nothing (finish, reportIdle), or,
+// where the operator holds it, the operator's resume launches it, or the boot's new start of the
+// look resumes it where the look's end suspended it, and its agent registers on this change's
 // contract (cameUpOnThisContract). The part passes when the boot gives the open look a look id of
 // its own and keeps its number and the check open (lookGivenAnID, parts 1 to 4, 6 to 8 and 9);
 // when no text that release left — the tester's pending task, and in part 6 the task of that
@@ -2926,7 +2939,8 @@ func (r *lookIDLive) upgrade() {
 // from the build's own numbering (api.NumberedEntries), since the entry's constant is a symbol the
 // base commit lacks. At the base commit, which has no such entry, it is the number below the base's
 // own contract. Either way it is not the running daemon's contract, so the boot's stale-plugin lane
-// relaunches a live claim registered on it.
+// relaunches a live claim registered on it once that claim's process has reported, since its last
+// turn, that it runs nothing.
 func lookIDOldContract() int {
 	for _, entry := range api.NumberedEntries() {
 		if entry.Slug == "report-gives-its-look-id" {
@@ -3464,13 +3478,16 @@ func (r *lookIDLive) upgradeRolledBackLook() {
 // that id: a state a rollback can leave (workflow.Engine.RepairOpenChecks says how). A start row
 // gives its task once (supervise.Claim.DeliveredRows), so the run reaches the same store this way:
 // this release runs the row before the daemon stops, and its task reaches the tester's connection
-// then, and the tester does not answer it; with the daemon stopped the way back runs and keeps
-// look 1's id (seedOlder, wayBackKept), and the seed keeps that id (keepsID) and writes the
-// claim's delivery as the release before writes it, with no look id. The boot gives look 1 a new
-// look id and a new start (lookTaskGivesAnotherID, whose reason its log line gives), and the
-// look's task with the new id reaches the tester relaunched on this change's contract; from its
-// turn a pass with the kept id is answered 409 CHECK_LOOK_NOT_OPEN and records nothing, and a
-// pending with the new id is answered 200 and recorded against look 1.
+// then, and the tester does not answer it. The tester's plugin reports between turns that its
+// session runs nothing (reportIdle), the report since the session's start that the boot's
+// stale-plugin lane reads before it relaunches the claim (supervise's ReplacementHold). With the
+// daemon stopped the way back runs and keeps look 1's id (seedOlder, wayBackKept), and the seed
+// keeps that id (keepsID) and writes the claim's delivery as the release before writes it, with no
+// look id. The boot gives look 1 a new look id and a new start (lookTaskGivesAnotherID, whose
+// reason its log line gives), and the look's task with the new id reaches the tester relaunched on
+// this change's contract; from its turn a pass with the kept id is answered 409
+// CHECK_LOOK_NOT_OPEN and records nothing, and a pending with the new id is answered 200 and
+// recorded against look 1.
 func (r *lookIDLive) upgradeStrippedLookTask() {
 	f, tester, check := r.rootLook("upgrade part 9", nil)
 	task := tester.prompt("the look-1 task", checkTaskLeadText)
@@ -3480,6 +3497,10 @@ func (r *lookIDLive) upgradeStrippedLookTask() {
 		r.t.Fatalf("the tester's claim holds %q, want this release's task of look 1, which gives the look id that reached the tester", firstLine(given))
 	}
 	r.note("look 1's task, which gives the look id this release made for it, reached the tester, which does not answer it")
+	if !tester.reportIdle() {
+		r.t.Fatalf("the daemon did not take the tester's report that its session runs nothing, which the boot's stale-plugin lane reads before it relaunches the claim")
+	}
+	r.note("the tester's plugin reported between turns that its session runs nothing, as its first reading after the session's start reports it: 204")
 	r.note("%s stays out of the workflow, as its merge left it", f.key)
 	stopped, launched := r.bootOver(f, tester, lookIDSeed{task: given, look: 1,
 		then: "when it runs a start row of look 1 that this release queued and the way back stripped of its look id, the root out of the workflow, the row's text giving the id the way back kept", keepsID: true},
