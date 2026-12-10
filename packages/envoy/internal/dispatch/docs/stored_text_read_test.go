@@ -264,7 +264,7 @@ func TestStoredTextReadReadsTheRoomForAVersionWhoseRendererWroteADirectiveLikeLi
 	}
 
 	renders := countRenders(t)
-	markdown, token, err := service.TextWithToken(context.Background(), artifactID)
+	markdown, token, _, err := service.TextWithToken(context.Background(), artifactID)
 	counted := len(renders())
 	if err != nil {
 		t.Fatalf("read the document's text: %v", err)
