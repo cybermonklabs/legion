@@ -941,6 +941,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/checkrunjob:all_files",
         "//packages/envoy/internal/dispatch/cipher:all_files",
         "//packages/envoy/internal/dispatch/cireconcile:all_files",
+        "//packages/envoy/internal/dispatch/citarget:all_files",
         "//packages/envoy/internal/dispatch/cmd/seed-issue-shape:all_files",
         "//packages/envoy/internal/dispatch/config:all_files",
         "//packages/envoy/internal/dispatch/dashboard:all_files",
