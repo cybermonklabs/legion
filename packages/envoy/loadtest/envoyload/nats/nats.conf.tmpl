@@ -1,0 +1,75 @@
+# nats.conf.tmpl: rendered by render.sh (do not edit): chart nats/nats 2.15.1
+# (archive sha256 b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1),
+# helm template --skip-tests at helm v3.20.2 with values.yaml. RenderServerConfig in
+# ../nats_config.go sets each server's name, ports, routes and store directory.
+{
+  "accounts": {
+    "AUDIT": {
+      "imports": [
+        {
+          "prefix": "ENVOY",
+          "stream": {
+            "account": "ENVOY",
+            "subject": "$JS.EVENT.ADVISORY.API"
+          }
+        },
+        {
+          "prefix": "SYS",
+          "stream": {
+            "account": "SYS",
+            "subject": "$JS.EVENT.ADVISORY.API"
+          }
+        }
+      ]
+    },
+    "ENVOY": {
+      "exports": [
+        {
+          "accounts": [
+            "AUDIT"
+          ],
+          "stream": "$JS.EVENT.ADVISORY.API"
+        }
+      ],
+      "jetstream": {
+        "max_consumers": 1000,
+        "max_memory": 268435456,
+        "max_store": 2147483648
+      }
+    },
+    "SYS": {
+      "exports": [
+        {
+          "accounts": [
+            "AUDIT"
+          ],
+          "stream": "$JS.EVENT.ADVISORY.API"
+        }
+      ]
+    }
+  },
+  "cluster": {
+    "name": "envoy-harness-nats",
+    "no_advertise": true,
+    "port": 6222,
+    "routes": [
+      "nats://envoy-harness-nats-0.envoy-harness-nats-headless:6222",
+      "nats://envoy-harness-nats-1.envoy-harness-nats-headless:6222",
+      "nats://envoy-harness-nats-2.envoy-harness-nats-headless:6222"
+    ]
+  },
+  "http_port": 8222,
+  "jetstream": {
+    "max_file_store": 2Gi,
+    "max_memory_store": 0,
+    "store_dir": "/data"
+  },
+  "lame_duck_duration": "30s",
+  "lame_duck_grace_period": "10s",
+  "max_payload": 1048576,
+  "pid_file": "/var/run/nats/nats.pid",
+  "port": 4222,
+  "prof_port": 6060,
+  "server_name": $SERVER_NAME,
+  "system_account": "SYS"
+}

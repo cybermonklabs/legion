@@ -359,11 +359,12 @@ harness_test(
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): cluster.sh's thirteen parts (fakes
 # kubectl, gh and curl; no cluster): harness.sh runs each part that --parts prints, spread over
 # four shards, and hands the parts of a shard one deadline, LEGION_PROOF_DEADLINE_MS, the shard's
-# own timeout less 30 s. Part units compares nats.yaml with a
-# fresh render by the helm on PATH (the job's install-helm puts the pinned one there), or, where
-# none answers the pinned version, by a go run of that helm, which fetches its module:
-# no-sandbox, requires-network. Part open-docs reads two files of this directory outside cluster/:
-# the reading cluster.sh copies into the drive's pod, and the cgroup sample it parses.
+# own timeout less 30 s. Part units compares nats.yaml, and envoyload's nats/nats.conf.tmpl, with
+# a fresh render of the chart archive in //packages/envoy/infra/internal/natschart by the helm on
+# PATH (the job's install-helm puts the pinned one there), or, where none answers the pinned
+# version, by a go run of that helm, which fetches its module: no-sandbox, requires-network. Part
+# open-docs reads two files of this directory outside cluster/: the reading cluster.sh copies into
+# the drive's pod, and the cgroup sample it parses.
 # keep
 harness_test(
     name = "cluster_test",
@@ -376,6 +377,8 @@ harness_test(
         "open-docs-2026-11-30.json",
         "testdata/opendocs/cgroup-sample.txt",
         ":common_scripts",
+        "//packages/envoy/infra/internal/natschart:nats-2.15.1.tgz",
+        "//packages/envoy/loadtest/envoyload:nats_render_files",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
     deadline = "LEGION_PROOF_DEADLINE_MS",

@@ -2,9 +2,14 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "envoyload",
-    srcs = ["capture_scrub.go"],
+    srcs = [
+        "capture_scrub.go",
+        "nats_config.go",
+    ],
+    embedsrcs = ["nats/nats.conf.tmpl"],
     importpath = "github.com/sjawhar/envoy/loadtest/envoyload",
     visibility = ["//visibility:public"],
+    deps = ["@com_github_nats_io_nats_server_v2//conf"],
 )
 
 go_test(
@@ -12,6 +17,7 @@ go_test(
     srcs = [
         "capture_scrub_test.go",
         "captured_privacy_test.go",
+        "nats_config_test.go",
         "spike_observer_test.go",
     ],
     data = glob(["testdata/**"]),
@@ -20,5 +26,19 @@ go_test(
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_server_v2//conf",
     ],
+)
+
+# The files part units of //packages/envoy/loadtest:cluster_test reads to check nats/render.sh:
+# its refusal of a changed chart archive, and its render against the committed nats.conf.tmpl.
+# keep
+filegroup(
+    name = "nats_render_files",
+    srcs = [
+        "nats/nats.conf.tmpl",
+        "nats/render.sh",
+        "nats/values.yaml",
+    ],
+    visibility = ["//packages/envoy/loadtest:__pkg__"],
 )

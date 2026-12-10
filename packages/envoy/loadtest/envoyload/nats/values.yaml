@@ -1,0 +1,58 @@
+# values.yaml: the values envoyload's three-server NATS cluster renders chart nats/nats 2.15.1
+# with. render.sh renders the chart's nats.conf from them into nats.conf.tmpl, and
+# RenderServerConfig (../nats_config.go) gives each server that render with its own name, ports,
+# routes and store directory. config.merge sets top-level keys of nats.conf: the payload limit,
+# the system account and the accounts. Every account but AUDIT exports JetStream's API advisories
+# to AUDIT, which imports each under the exporting account's name as prefix, so one subscription
+# in AUDIT sees every account's advisories and which account each came from.
+config:
+  cluster:
+    enabled: true
+    replicas: 3
+    noAdvertise: true
+    port: 6222
+  jetstream:
+    enabled: true
+    fileStore:
+      enabled: true
+      dir: /data
+      maxSize: 2Gi
+      pvc:
+        enabled: false
+    memoryStore:
+      enabled: false
+  monitor:
+    enabled: true
+    port: 8222
+  profiling:
+    enabled: true
+    port: 6060
+  merge:
+    max_payload: 1048576
+    system_account: SYS
+    accounts:
+      ENVOY:
+        jetstream:
+          max_memory: 268435456
+          max_store: 2147483648
+          max_consumers: 1000
+        exports:
+          - stream: "$JS.EVENT.ADVISORY.API"
+            accounts: ["AUDIT"]
+      SYS:
+        exports:
+          - stream: "$JS.EVENT.ADVISORY.API"
+            accounts: ["AUDIT"]
+      AUDIT:
+        imports:
+          - stream: {account: "ENVOY", subject: "$JS.EVENT.ADVISORY.API"}
+            prefix: "ENVOY"
+          - stream: {account: "SYS", subject: "$JS.EVENT.ADVISORY.API"}
+            prefix: "SYS"
+
+natsBox:
+  enabled: false
+podDisruptionBudget:
+  enabled: false
+serviceAccount:
+  enabled: false
