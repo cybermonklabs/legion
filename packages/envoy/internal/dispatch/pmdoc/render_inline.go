@@ -476,9 +476,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// the spaces off it. HTML on which neither reader opens a block, such as `<i>`, stands
 			// at the line's start. The browser editor's writer spells the break so too
 			// (packages/proof-editor/src/hard-break-before-html.ts). The line is judged only where
-			// breakLineHTML holds the HTML: in a paragraph outside a table cell, after a hard break
-			// node, which a line feed in text the tree holds is not (writtenLineBreaks). In a
-			// heading of level 1 or 2 the HTML stands at the line's start as it is.
+			// breakLineHTML holds the HTML: in a paragraph outside a table cell or in a heading of
+			// level 1 or 2, which is written setext, its lines as a paragraph's, after a hard break
+			// node, which a line feed in text the tree holds is not (writtenLineBreaks).
 			if index+1 < len(nodes) && nodes[index+1].Type == "html" && r.breakLineHTML[nodes[index+1]] {
 				r.htmlLineAt = r.b.Len()
 			}

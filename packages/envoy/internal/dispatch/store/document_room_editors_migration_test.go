@@ -23,8 +23,7 @@ const registrationTableCatalog = `
 
 // The editors migration (20261204154738) locks no server_processes, which every page reads and
 // every process heartbeats into: server_processes is not among the tables its text touches
-// (pgmigrate.TouchedTables), which TestTouchedTablesOfEveryMigrationAreTheTablesItLocks holds to
-// the locks each migration takes. The table it creates, where a process states that it reports
+// (pgmigrate.TouchedTables). The table it creates, where a process states that it reports
 // its editors, holds the one column instance, as its primary key, and no other constraint, so no
 // foreign key, which would lock server_processes.
 func TestTheEditorsMigrationTakesNoLockOnServerProcesses(t *testing.T) {

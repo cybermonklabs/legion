@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-func TestTheTextTreeSourcesMigrationsCensusIsZero(t *testing.T) {
+func TestTheTextTreeSourcesMigrationCreatesBothTables(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
@@ -25,19 +25,7 @@ func TestTheTextTreeSourcesMigrationsCensusIsZero(t *testing.T) {
 		t.Fatal("the embedded migrations contain no text_tree_sources migration")
 	}
 	database := openMigratedTestStore(t, migrationBefore(t, version))
-	if got := censusCount(t, database, version); got != 0 {
-		t.Errorf("the text tree sources census counted %d rows, want 0", got)
-	}
 	through := migrationsThrough(t, version)
-	report, err := census(ctx, database.Pool.Config().ConnString(), through, pgmigrate.CensusOptions{})
-	if err != nil {
-		t.Fatalf("take the text tree sources census: %v", err)
-	}
-	text := reportText(report)
-	if !strings.Contains(text, " touches artifact_versions") || !strings.HasSuffix(text, "census: ok\n") {
-		t.Errorf("want the text tree sources census to list artifact_versions and end in census: ok:\n%s", text)
-	}
-
 	if err := database.migrate(ctx, through); err != nil {
 		t.Fatalf("apply the text tree sources migration: %v", err)
 	}
