@@ -36,11 +36,11 @@ import (
 // has. A request presenting no such token passes straight through and is resolved where it
 // always was. The one layer that reads the decision before the route resolves its caller is the
 // limited-token gate inside it (refuseLimitedToken), which verifies no broker-issued token
-// itself: it answers a read-only token on every route outside the read class, and one that
-// carries a cut on every read that holds no past answer, a results token on every route the
-// results list does not name, and an approve-only token on every route the approve list does not
-// name. A personal token is the gate's own to resolve, and the gate carries that result, its
-// refusal included, as this carries its decision.
+// itself. It admits every credential class on caller-introspection routes. Elsewhere it
+// refuses a read-only token outside the read class, a token that carries a cut on a read that
+// holds no past answer, a results token outside the results list, and an approve-only token
+// outside the approve list. A personal token is the gate's own to resolve, and the gate carries
+// that result, its refusal included, as this carries its decision.
 func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); !presented {
@@ -150,20 +150,22 @@ var daemonTokenScopes = []string{model.ScopeLegionStatus}
 // account and writes nothing, as every read-only token does. The broker narrows no job's token.
 // Its credential is marked read-only (model.Credential.ReadOnly), with the token's cut
 // (model.Credential.Cut), and refuseLimitedToken answers it 403 READ_ONLY_TOKEN on every route
-// outside the read class (routeDecl.Read, routeRow.Read) and on GET /ws/live, ahead of the scope
-// gate, the sign-in check, an account entry's write as its account and everything else the route
-// does. A token that carries a cut is answered as of its cut on every read of kind answers
-// (asOfGate), and GET /api/v1/whoami and GET /api/v2/me name the cut (asOfCaller); every other
-// read and GET /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. On a read it serves, it is the
-// session it names, reading as that session does.
+// outside the read class (routeDecl.Read, routeRow.Read) but the caller-introspection routes,
+// and on GET /ws/live, ahead of the scope gate, the sign-in check, an account entry's write as its
+// account and everything else the route does. A token that carries a cut is answered as of its
+// cut on every read of kind answers (asOfGate); GET /api/v1/whoami and GET /api/v2/me name the cut
+// (asOfCaller), and caller-introspection routes answer with no cut. Every other read and GET
+// /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. On a read it serves, it is the session it names,
+// reading as that session does.
 //
 // A results token is held to its list the same way: the scope results alone, the project scope
 // results, a person, one project and the CI run it was minted for (ciphertoken.Caller.ResultsOnly,
 // which a verifier built with Options.ServesResults answers, and Dispatch's is). Its credential
 // is marked results-only with the run (model.Credential.ResultsOnly, model.Credential.CI) and
 // holds no OAuth scope, its project rides on model.Actor.Project as a named token's does, and
-// refuseLimitedToken answers it 403 RESULTS_ONLY_TOKEN on every route that does not state
-// ResultsScope (routeDecl.ResultsScope), ahead of everything else the route does.
+// refuseLimitedToken answers it 403 RESULTS_ONLY_TOKEN on every route that states neither
+// ResultsScope (routeDecl.ResultsScope) nor CallerIntrospection, ahead of everything else the
+// route does.
 //
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //
@@ -259,9 +261,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// There, such a process can approve a machine login or a dispatch login sign-in.
 	// The broker binds the token to its own pod's key and spends it through the proxy without
 	// releasing it. Dispatch gives it person and approve (brokerApproveOnlyScopes), never p0.
-	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly)
-	// before any route runs. A confirmed box sign-in's token also holds person and approve,
-	// never p0.
+	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
+	// their /api/v2 successors and caller-introspection routes before any route runs.
+	// A confirmed box sign-in's token also holds person and approve, never p0.
 	//
 	// A token scoped to a project gets no person scope, because the
 	// deployment mapped that token to a project and not to the person: it proves a session, not
