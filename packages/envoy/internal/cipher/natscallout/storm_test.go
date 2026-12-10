@@ -834,8 +834,14 @@ func requireEveryClientHeardInsideTheHubsTimeout(t *testing.T, server *testnats.
 // Two decision slots and two waiting put this storm past the bound even at its smaller size.
 // The verdict must show the waiting bound was crossed and the hub gave up on no request.
 //
-// With two waiting, an admitted request waits for at most one decision before its own, leaving
-// the hub's timeout room for delivery under load. Sixteen waiting would queue eight decisions.
+// With two decision slots and two waiting, an admitted request has at most one preceding
+// 100 ms decision wave plus its own 100 ms wave (200 ms nominal after delivery). Sixteen
+// waiting allow eight preceding waves plus its own (900 ms). A 1450 ms first-delivery hold
+// gives nominal totals of 1.65 s and 2.35 s, before other costs, against the hub's 2 s timeout.
+// In three measured fixture runs with two waiting and that hold, the slowest client returned
+// within 1.724 s, at least 276 ms below 2 s. Client time includes setup; the verdict is the
+// hub's zero give-ups in those runs, not a client stopwatch assertion. Neither the arithmetic
+// nor the measured margin guarantees scheduling under load.
 func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
 	// Not parallel: the hub must receive an answer to every request within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	keys := testnats.NewCalloutKeys(t)
