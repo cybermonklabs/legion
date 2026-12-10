@@ -69,11 +69,10 @@ const stallTick = 5 * time.Millisecond
 // stallTick at a time, and each sleep that took longer than that is a stall from the end of its tick
 // to its wake. A loaded machine, a CPU quota or a frozen cgroup holds the whole process up, the code
 // a row times with it, and the meter counts that time; code that is late on its own does not move
-// it. Code in another process the row started shares the machine, so a machine that holds every
-// process up is counted; one that starves that process alone and not this one is not, and only the
-// row's slack covers it. Code timed from a start to an end of its own (OnTimeWithin) is credited
-// only with the stalls between the two, and a step of another process only with the stalls near a
-// moment this process marks for it (HeldAround), the only stalls that delay such a step.
+// it. It cannot account for the machine starving another process alone. Code timed from a start to
+// an end of its own (OnTimeWithin) is credited only with the stalls between the two, and a step
+// whose timing depends on a moment this process marks only with the stalls near that moment
+// (HeldAround), the only stalls that delay the mark.
 type StallMeter struct {
 	mu       sync.Mutex
 	lastWake time.Time
@@ -188,14 +187,15 @@ func (m *StallMeter) HeldAround(at time.Time) time.Duration {
 // it.
 const LateSlack = time.Second
 
-// OnTimeWithin fails t where code started at start under a deadline of its own, deadline after
-// start (0 for code that should not wait at all), and ended just now, ended later than that
-// deadline by more than slack plus the time meter, started no later than start, counted this
-// process held up between start and that end (heldWithinLocked): that is code whose own deadline came
-// late, or that waited for something it should not. No stall before start, such as one of the
-// row's setup, excuses any of it. It answers how long the code took, and logs how late it was. what
-// names the code for the failure's text. Code in this process takes LateSlack; a command in
-// another process takes more, since the meter counts only this process's hold-ups.
+// OnTimeWithin fails t where code in this process started at start under a deadline of its own,
+// deadline after start (0 for code that should not wait at all), and ended just now, ended later
+// than that deadline by more than slack plus the time meter, started no later than start, counted
+// this process held up between start and that end (heldWithinLocked): that is code whose own
+// deadline came late, or that waited for something it should not. No stall before start, such as
+// one of the row's setup, excuses any of it. It answers how long the code took, and logs how late it
+// was. what names the code for the failure's text. Code in this process takes LateSlack. The meter
+// cannot time a command in another process, which the machine can starve without holding this
+// process up.
 func OnTimeWithin(t *testing.T, meter *StallMeter, what string, start time.Time, deadline, slack time.Duration) time.Duration {
 	t.Helper()
 	end := time.Now()

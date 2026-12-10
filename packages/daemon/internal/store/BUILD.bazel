@@ -80,6 +80,11 @@ go_test(
         "claim_write_latency_test.go",
         "claim_write_refusal_test.go",
         "claims_connect_error_test.go",
+        "claims_hot_test.go",
+        "claims_live_migration_test.go",
+        "claims_measured_test.go",
+        "claims_reads_test.go",
+        "claims_statements_test.go",
         "claims_test.go",
         "commit_guard_test.go",
         "commit_join_test.go",
@@ -95,6 +100,7 @@ go_test(
         "idle_kept_told_test.go",
         "idle_pod_wait_test.go",
         "idle_running_steps_test.go",
+        "idle_snapshot_test.go",
         "idle_test.go",
         "issue_pod_disks_test.go",
         "issue_release_suspended_claims_test.go",
@@ -244,10 +250,12 @@ go_test(
         "migration_20261204000400_test.go",
         "migration_20261204000500_test.go",
         "migration_20261204085751_test.go",
+        "migration_20261204192929_test.go",
         "migration_20261205154717_test.go",
         "migration_20261205174728_test.go",
         "migration_20261205212853_test.go",
         "migration_20261205224500_test.go",
+        "migration_20261206031656_test.go",
         "migration_20261206053940_test.go",
         "migration_20261207001429_test.go",
         "migration_20261207052802_test.go",
@@ -312,8 +320,10 @@ go_test(
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg/pgplan",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/textcheck/claimwalk",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/envoy/lockwaittest",
@@ -339,5 +349,16 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/textcheck:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/claims-statements-at-main.txt",
+    ],
+    visibility = [
+        "//packages/daemon/internal/textcheck/claimwalk:__pkg__",
     ],
 )
