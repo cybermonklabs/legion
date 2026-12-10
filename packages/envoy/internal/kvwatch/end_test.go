@@ -367,13 +367,13 @@ func (h *heldStreamRead) Stream(ctx context.Context, name string) (jetstream.Str
 	return h.JetStream.Stream(ctx, name)
 }
 
-// probeHeldInFlight starts a watcher of the test bucket whose reads of the stream go through a
-// heldStreamRead, waits for its first read to complete, then fires its stream probe, whose read
-// is the one held. It returns once that read has begun, with the watcher's log and a channel that
-// closes once the probe ends.
-func probeHeldInFlight(t *testing.T) (*kvwatch.Watcher, *heldStreamRead, func() []map[string]any, <-chan struct{}) {
+// probeHeldInFlight starts a watcher of the test bucket on the NATS server at uri whose reads of
+// the stream go through a heldStreamRead, waits for its first read to complete, then fires its
+// stream probe, whose read is the one held. It returns once that read has begun, with the
+// watcher's log and a channel that closes once the probe ends.
+func probeHeldInFlight(t *testing.T, uri string) (*kvwatch.Watcher, *heldStreamRead, func() []map[string]any, <-chan struct{}) {
 	t.Helper()
-	_, kv := bucket(t, testnats.URL(t))
+	_, kv := bucket(t, uri)
 	held := newHeldStreamRead(t, kv.Streams())
 	logger, records := jsonLogger(t)
 	timers := &pending{}
@@ -404,12 +404,14 @@ func parkedInEnd(id uint64) bool {
 	return false
 }
 
-// End waits for a read of the bucket's stream the watcher sent before End stopped it: the probe's
-// read, held here, is the last one the watcher makes, since none starts once it is stopped, and
-// End returns only after that read has returned, so no read of the stream reaches the server
-// after End. It then ends the watcher as ever and says so.
+// End waits for a read of the bucket's stream already in flight when End stopped the watcher: the
+// probe's read, counted in flight and held here before its send, is the last one the watcher
+// makes, since none starts once it is stopped. End stops the watcher's subscription, deleting its
+// consumer, before it waits for that read, so the read delays no delete; it returns only after
+// the read has returned, so no read of the stream reaches the server after End, and only then
+// says the watcher ended.
 func TestEndWaitsForAReadOfTheStreamAlreadySent(t *testing.T) {
-	w, held, records, probed := probeHeldInFlight(t)
+	w, held, records, probed := probeHeldInFlight(t, testnats.URL(t))
 	started := make(chan uint64, 1)
 	ended := make(chan struct{})
 	var readReturnedFirst atomic.Bool
@@ -455,19 +457,35 @@ func TestEndWaitsForAReadOfTheStreamAlreadySent(t *testing.T) {
 // End's wait for a read of the bucket's stream is bounded by its context, as its other waits
 // are: a read still in flight when End's deadline passes is an ERROR, and End, which cannot say
 // that no read of the stream reaches the server after it, logs no line saying the watcher ended.
+// Two operations are left unfinished on purpose. The probe's read is held before its send, so it
+// cannot answer within End's deadline. The server is frozen once that read is held and before
+// End's context starts, so the consumer delete End's stop sends goes unanswered too: End waits
+// for its stops within the same context before it waits for the read, and a delete on a server
+// that answers may return at once or use up the deadline, which would make the row depend on how
+// fast the server answers. Frozen, the delete uses up the deadline every time, and End logs both
+// ERRORs in the order it waits: the delete's, then the read's.
 func TestAReadOfTheStreamStillInFlightAtEndsDeadlineIsAnError(t *testing.T) {
-	w, _, records, _ := probeHeldInFlight(t)
+	srv, uri := testnats.Start(t)
+	w, _, records, _ := probeHeldInFlight(t, uri)
+
+	thaw := srv.Freeze(t)
+	t.Cleanup(thaw)
+
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	started := time.Now()
 	w.End(ctx)
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("End took %s while a read of the stream was held, want it to return at its deadline", elapsed)
+		t.Fatalf("End took %s against a frozen server with a read of the stream held, want it to return at its deadline", elapsed)
 	}
-	if got, want := strings.Join(warnings(records()), ", "), "ERROR test cache watcher end found a read of its bucket's stream still in flight: context deadline exceeded"; got != want {
+	want := strings.Join([]string{
+		"ERROR test cache watcher end failed: delete its consumer: context deadline exceeded",
+		"ERROR test cache watcher end found a read of its bucket's stream still in flight: context deadline exceeded",
+	}, ", ")
+	if got := strings.Join(warnings(records()), ", "); got != want {
 		t.Fatalf("End logged %q, want %q", got, want)
 	}
 	if got := endedLines(records(), "test cache"); got != 0 {
-		t.Fatalf("End logged %d lines saying the watcher ended while a read of the stream was in flight, want none", got)
+		t.Fatalf("End logged %d lines saying the watcher ended while its consumer's delete and a read of the stream were unanswered, want none", got)
 	}
 }

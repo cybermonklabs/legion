@@ -53,12 +53,12 @@ func (w *Watcher) Stop() {
 // watcher retire took out of service while a re-read waits has its stop under way already: End
 // waits for that stop the same way, logs how it ended and counts it. A watch that arms its watcher
 // after End has taken them stops that watcher itself (watch). After it has waited for each stop
-// it made or found under way, End also waits, within ctx, for a read of the bucket's stream sent
-// before the stop (confirmStream: the probe's, the gate's or the completion check's), so a slow
-// read holds back none of the deletes: no read starts once the watcher is stopped, so once that
-// one has answered, none is left to reach the server after End returns. End does its work once:
-// a later End, or one beside it, waits for the first to finish, within the first's ctx, and ends
-// nothing more.
+// it made or found under way, End also waits, within ctx, for a read of the bucket's stream
+// already in flight before the stop (confirmStream counts one from before its send: the probe's,
+// the gate's or the completion check's), so a slow read holds back none of the deletes: no read
+// starts once the watcher is stopped, so once that one has answered, none is left to reach the
+// server after End returns. End does its work once: a later End, or one beside it, waits for the
+// first to finish, within the first's ctx, and ends nothing more.
 //
 // Once every watcher it stopped has returned from its stop, whatever the deletes found, no watch
 // was left starting and no read of the stream was left in flight, End logs `<name> watcher ended`
