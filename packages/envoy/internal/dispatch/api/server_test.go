@@ -220,6 +220,9 @@ type testServerOptions struct {
 	// default logger, and a test that reads the service's lines passes one of its own, so it runs
 	// beside the others.
 	documentLogger *slog.Logger
+	// documentTestHooks turns on the document service's test hooks (docs.Deps.TestHooks), which
+	// name a settlement's transaction docs.SettlementApplicationName.
+	documentTestHooks bool
 	// agentStream is the live agent conversation relay; nil is the deployment with no NATS,
 	// where an agent view is refused STREAM_UNAVAILABLE.
 	agentStream agentstream.Source
@@ -546,6 +549,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		TestHooks: options.documentTestHooks,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake

@@ -2,25 +2,28 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A write that reads an access fact before its locks reads it again under them, and the second
 // read decides (internal/dispatch/store/advisorystore/README.md names each one). Each test holds
-// the lock the write takes before its second read, starts the write on a backend of its own, sees
-// that backend queue behind the lock, makes the fact refuse the write in the holder's transaction,
-// commits, and sees the write refused: a write that stood on its first read would have gone
-// through.
+// the lock the write takes before its second read, starts the write, sees it queue behind the lock
+// (on a backend of the write's own, or, for a close, as a session of the close's that the test
+// hooks name), makes the fact refuse the write in the holder's transaction, commits, and sees the
+// write refused: a write that stood on its first read would have gone through.
 
 // scopedRig is a test server with two projects, ALPHA and BETA, and a token that names BETA.
 type scopedRig struct {
@@ -31,7 +34,13 @@ type scopedRig struct {
 
 func newScopedRig(t *testing.T) scopedRig {
 	t.Helper()
-	rig := scopedRig{brokerTokenRig: newBrokerTokenRig(t), caller: newBrokerCaller(t), token: "a-token-scoped-to-beta"}
+	return newScopedRigOn(t, testServerOptions{})
+}
+
+// newScopedRigOn is newScopedRig on a server built from serving (newBrokerTokenRigOn).
+func newScopedRigOn(t *testing.T, serving testServerOptions) scopedRig {
+	t.Helper()
+	rig := scopedRig{brokerTokenRig: newBrokerTokenRigOn(t, serving), caller: newBrokerCaller(t), token: "a-token-scoped-to-beta"}
 	for _, project := range []string{"ALPHA", "BETA"} {
 		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
@@ -84,6 +93,40 @@ func requireQueuedBehind(t *testing.T, hold *lockstep.Hold, pid uint32, answered
 	t.Helper()
 	if answer, early := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); early {
 		t.Fatalf("%s answered %d %s before it queued behind %s", what, answer.Code, answer.Body.String(), hold.Name)
+	}
+}
+
+// requireSettlementOrPatchQueuedBehind waits for a session of either of two names to queue behind
+// hold at an owner lock's take, directly or behind an earlier waiter (storetest.SessionsBehind,
+// read through database and hold's own transaction): a settlement, which the document service's
+// test hooks name docs.SettlementApplicationName, or an issue PATCH's transaction, which the API's
+// test hooks name IssuePatchApplicationName. It reads both names on each round. A request that
+// answers first never waited for hold's lock, so no read under that lock decided its answer: the
+// test fails with that answer, whatever its status.
+func requireSettlementOrPatchQueuedBehind(t *testing.T, database *store.Store, hold *lockstep.Hold, answered <-chan *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	ctx := context.Background()
+	var answer *httptest.ResponseRecorder
+	testwait.Until(t, fmt.Sprintf("a settlement or the PATCH transaction of %s to queue behind %s, or %s to answer (the sessions queued, by name)", what, hold.Name, what), func() (map[string][]uint32, bool) {
+		select {
+		case answer = <-answered:
+			return nil, true
+		default:
+		}
+		queued := map[string][]uint32{}
+		for _, name := range []string{docs.SettlementApplicationName, IssuePatchApplicationName} {
+			pids, err := storetest.SessionsBehind(ctx, database, hold.Tx, name, storetest.OwnerLockStatement)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(pids) > 0 {
+				queued[name] = pids
+			}
+		}
+		return queued, len(queued) > 0
+	})
+	if answer != nil {
+		t.Fatalf("%s answered %d %s before a settlement or its PATCH transaction queued behind %s", what, answer.Code, answer.Body.String(), hold.Name)
 	}
 }
 
@@ -239,10 +282,19 @@ func TestACreateIsRefusedWhenItsP0ScopeGoesBetweenItsTwoReads(t *testing.T) {
 
 // A PATCH close's spec-writer check: read on the pool before settlement
 // (spareSettlementOfARefusedClose) and again under owner-lock/issue (refuseSpecWriterOfIssueWrite
-// in writeIssue), so a session that loses its architect role meanwhile is refused the close.
+// in writeIssue), so a session that loses its architect role meanwhile is refused the close. The
+// close settles the issue's documents before its own transaction takes the owner lock, and that
+// settlement runs on the document service's own connection, so a one-connection handler cannot
+// carry the close; the close goes through the rig's own handler. The witness is either of the
+// close's own two sessions queued behind the held lock, each named by a set of test hooks: its
+// settlement (docs.SettlementApplicationName), or its own transaction (IssuePatchApplicationName),
+// which queues there instead if a settlement of a document that owes nothing takes no owner lock;
+// the test assumes neither case. Every settlement the database owes is drained before the lock is
+// held (settlePendingDocuments), so no settlement of the issue's creation or role publish is left
+// to queue there: any named session queued behind it is the close's own.
 func TestACloseIsRefusedWhenItsSpecWriterRoleGoesBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
-	rig := newScopedRig(t)
+	rig := newScopedRigOn(t, testServerOptions{testHooks: true, documentTestHooks: true})
 	issue := createdIssue(t, "create a Legion issue in BETA", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "BETA", "title": "Legion issue whose architect role goes before close",
 		"labels": []string{"legion"}, "spec": "# Spec", "force": true,
@@ -254,10 +306,13 @@ func TestACloseIsRefusedWhenItsSpecWriterRoleGoesBetweenItsTwoReads(t *testing.T
 	if published.Code != http.StatusOK {
 		t.Fatalf("publish %s as architect on %s: status=%d body=%s", brokerTestSession, issue, published.Code, published.Body.String())
 	}
+	settlePendingDocuments(t, rig.database, rig.served)
 
 	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: issue + "'s owner lock"}, store.IssueOwner(issue))
-	answered, backend := rig.asBeta(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
-	requireQueuedBehind(t, hold, backend, answered, "the close of "+issue)
+	request := rig.caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+issue, rig.token, map[string]any{"status": "done"})
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.serve(request) }()
+	requireSettlementOrPatchQueuedBehind(t, rig.database, hold, answered, "the close of "+issue)
 	if _, err := hold.Tx.Exec(context.Background(), `delete from issue_role_holders where issue_key = $1`, issue); err != nil {
 		t.Fatalf("clear %s's role holders: %v", issue, err)
 	}
