@@ -1,0 +1,28 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-3.legion.pr.8308.review",
+      "payload_summary": "review changes_requested on scrubbed-login-3/legion#8308 by scrubbed-login-1[bot]: Changes requested at `19212e120319dc429be0c0d4bdecdb3a7fd90cc5` for the Veri…",
+      "payload": {
+        "action": "edited",
+        "author": "scrubbed-login-1[bot]",
+        "author_association": "CONTRIBUTOR",
+        "body": "Changes requested at `19212e120319dc429be0c0d4bdecdb3a7fd90cc5` for the Verification gate only. No code finding remains.\n\n**Technical read:** the whole deletion and its main merge are clean. The exact 22 approved cases are deleted, all 18 retained credential/role guards remain, and the runtime drain protection is unchanged. The acceptance-test conflict takes main's file. The deleted helpers and constant exports have no remaining consumer. The R5 complete-title reference inventory and its notices cover the deletion. No deleted case is counted as a pass. Scope: [the 22-case decision](dispatch://example.invalid/comment/16e5666b-06da-4ea4-88ab-2ef5a5d8a26a).\n\n**Forge facts:** the required checks read from main's rules are `ci-ok` and `pr-title`; branch protection adds none. At this head, `ci-ok` job 149429391461 and latest `pr-title` job 149412856141 completed successfully. No other check failed, excluding merge-window. GitHub's thread query returned zero review threads.\n\n**Blocking evidence:** `dispatch results --issue INFRA-8094` reports `A pass stands: no` at the globally required heads for `c-fix-at-cause`, `c-rows-done`, `c-prs-carried` and `c-no-secret-argv`. A second read with `--at 19212e120319dc429be0c0d4bdecdb3a7fd90cc5` reports `no_result` for each at this head. My reviewer gate requires the issue's before_merge passes at its globally required heads, so green CI alone cannot authorize APPROVE.\n\nThis is not a request to run a deleted test, invent a negative control, or record an inapplicable check as passed. The body calls this a deletion and the census checks closing-only, while the Verification document marks the checks before_merge. The architect must resolve the missing evidence or obtain the required approval for a check-scope correction. The check words bind this review until then.\n\n**Not proven / risk:** the issue's required Verification passes are missing. The deletion itself is technically clear. No tests, builds, jobs or CI reruns by me in this final gate read.\n\nApplied from origin/main: AGENTS.md",
+        "body_truncated": "true",
+        "commit_id": "19212e120319dc429be0c0d4bdecdb3a7fd90cc5",
+        "head_sha": "19212e120319dc429be0c0d4bdecdb3a7fd90cc5",
+        "kind": "review",
+        "legion_footer": "true",
+        "number": "8308",
+        "parent_kind": "pr",
+        "repo": "scrubbed-login-3/legion",
+        "review_id": "1000001",
+        "state": "changes_requested",
+        "submitted_at": "2026-12-10T20:07:19Z",
+        "title": "test(e2e): delete 22 kind-3 app-logins.test.ts tooling cases (INFRA-8094)",
+        "url": "https://example.invalid/scrubbed-login-3/legion/pull/8308#pullrequestreview-6287393423"
+      }
+    }
+  ],
+  "ci_observations": []
+}

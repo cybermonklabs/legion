@@ -12,7 +12,8 @@
 #      comes out as it went in;
 #   2. the same body read from standard input gives the same bytes;
 #   3. a comment's text: a login in another letter case, a `[bot]` login and an email in the text
-#      are scrubbed to the values their own fields take;
+#      are scrubbed to the values their own fields take; a GitHub bot's noreply email in nested
+#      fields and free text takes the same login number without its `[bot]` suffix;
 #   4. a body it cannot scrub whole is refused with exit 1, writing nothing to standard output and
 #      naming the field on standard error: a host outside a URL in a text, a URL that carries
 #      userinfo (whose password the refusal does not print), an `ssh://` URL of another user than
@@ -291,6 +292,32 @@ scrub text
 judge "$([ "$(cat "$WORK/text.exit")" = 0 ] && cmp -s "$WORK/text.out" "$WORK/text.expected" && echo 0 || echo 1)" \
   "3: a login in another case, a [bot] login and an email in a text take the values of their own fields" \
   "$(seen text); diff: $(diff "$WORK/text.expected" "$WORK/text.out" | tr '\n' '|')"
+
+cat >"$WORK/bot-email.in" <<'EOF'
+{"sender":{"login":"robot[bot]"},"head_commit":{"author":{"email":"123+robot[bot]@users.noreply.github.com"},"committer":{"email":"robot[bot]@users.noreply.github.com"}},"comment":{"body":"Contact 123+robot[bot]@users.noreply.github.com or robot[bot]@users.noreply.github.com; cc human@example.com."}}
+EOF
+cat >"$WORK/bot-email.expected" <<'EOF'
+{
+  "sender": {
+    "login": "scrubbed-login-1[bot]"
+  },
+  "head_commit": {
+    "author": {
+      "email": "scrubbed-login-1@example.invalid"
+    },
+    "committer": {
+      "email": "scrubbed-login-1@example.invalid"
+    }
+  },
+  "comment": {
+    "body": "Contact scrubbed-login-1@example.invalid or scrubbed-login-1@example.invalid; cc scrubbed-login-2@example.invalid."
+  }
+}
+EOF
+scrub bot-email
+judge "$([ "$(cat "$WORK/bot-email.exit")" = 0 ] && cmp -s "$WORK/bot-email.out" "$WORK/bot-email.expected" && echo 0 || echo 1)" \
+  "3: a bot's noreply email in nested fields and free text reuses its login number without the bot suffix" \
+  "$(seen bot-email); diff: $(diff "$WORK/bot-email.expected" "$WORK/bot-email.out" | tr '\n' '|')"
 
 echo "scrub-github-fixture.test.sh: 4, bodies it cannot scrub whole" >&2
 printf '%s\n' '{"pull_request":{"number":2,"body":"mirrored at github.com/Codertocat/Hello-World"}}' >"$WORK/bare-host.in"

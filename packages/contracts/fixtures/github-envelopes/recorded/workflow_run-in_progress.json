@@ -1,0 +1,27 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-2.legion.workflow.ci-results-push_yaml.in_progress",
+      "payload_summary": "workflow CI results push test/dispatch-health-fixture-clocks run 1000001 in_progress",
+      "payload": {
+        "action": "in_progress",
+        "branch": "test/dispatch-health-fixture-clocks",
+        "event": "push",
+        "head_branch": "test/dispatch-health-fixture-clocks",
+        "head_sha": "62e004ed35d5b1efd57d7fc406805b0975601f87",
+        "kind": "workflow",
+        "path": ".github/workflows/ci-results-push.yaml",
+        "pr_numbers": "8705",
+        "repo": "scrubbed-login-2/legion",
+        "run_attempt": "1",
+        "run_id": "1000001",
+        "run_started_at": "2026-12-10T21:22:50Z",
+        "status": "in_progress",
+        "updated_at": "2026-12-10T21:39:36Z",
+        "url": "https://example.invalid/scrubbed-login-2/legion/actions/runs/48650672475",
+        "workflow": "CI results push"
+      }
+    }
+  ],
+  "ci_observations": []
+}
