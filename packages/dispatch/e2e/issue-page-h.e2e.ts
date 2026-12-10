@@ -1166,6 +1166,76 @@ test("Add brings a control it reaches into view, so its popover opens under Deta
   });
 });
 
+// Details' history holds no control Add reaches; mutating inside history must not trigger
+// synchronous checkVisibility() layout passes, while mutating a property control outside history
+// still triggers Add's observer.
+test("Add skips checkVisibility when mutations stay inside Details' history @phone", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { two } = seeded.keys;
+    await gotoIssue(page, `/issues/${two}/conversation`);
+    await openDetails(page);
+    const history = page.getByTestId("issue-history");
+    await expect(history).toBeVisible();
+    await expect(history.getByText(ANSWER_LINES.loading_history)).toHaveCount(0);
+    await expect(addControl(page)).toBeVisible();
+    await nextFrames(page);
+
+    const result = await page.evaluate(async () => {
+      const historyEl = document.querySelector('[data-testid="issue-history"]');
+      const heading = historyEl?.querySelector("h2");
+      const labelsBtn = document.querySelector<HTMLElement>(
+        'button[aria-label^="Add a label to "]'
+      );
+      if (
+        !(historyEl instanceof HTMLElement) ||
+        !(heading instanceof HTMLElement) ||
+        labelsBtn === null
+      ) {
+        throw new Error("Expected history heading and Labels control in Details");
+      }
+      const orig = Element.prototype.checkVisibility;
+      let calls = 0;
+      Element.prototype.checkVisibility = function checkVisibilitySpy(
+        options?: CheckVisibilityOptions
+      ) {
+        calls += 1;
+        return orig.call(this, options);
+      };
+      const waitTwoFrames = () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        );
+      try {
+        const span = document.createElement("span");
+        heading.append(span);
+        span.setAttribute("aria-label", "hydrated ref");
+        span.setAttribute("class", "italic");
+        await waitTwoFrames();
+        span.remove();
+        await waitTwoFrames();
+        const historyCalls = calls;
+
+        labelsBtn.setAttribute("aria-disabled", "true");
+        await waitTwoFrames();
+        const outsideCalls = calls - historyCalls;
+        labelsBtn.removeAttribute("aria-disabled");
+        await waitTwoFrames();
+        return { historyCalls, outsideCalls };
+      } finally {
+        Element.prototype.checkVisibility = orig;
+      }
+    });
+    expect(result.historyCalls, "history mutation triggered checkVisibility").toBe(0);
+    expect(
+      result.outsideCalls,
+      "outside control mutation did not trigger checkVisibility"
+    ).toBeGreaterThan(0);
+  });
+});
+
 test("each control in Details saves and reads back", async ({ browser }) => {
   test.setTimeout(300_000);
   await phase(browser, seedDetailsIssue, async (page, seeded) => {

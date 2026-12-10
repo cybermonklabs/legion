@@ -1831,6 +1831,7 @@ go_test(
         "whoami_origins_test.go",
         "whole_text_row_rollout_test.go",
         "write_advice_approval_test.go",
+        "write_advice_count_test.go",
         "write_advice_declined_asks_test.go",
         "write_advice_moved_approval_test.go",
         "write_advice_test.go",
