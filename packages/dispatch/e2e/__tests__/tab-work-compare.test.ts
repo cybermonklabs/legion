@@ -5,7 +5,18 @@ import { fileURLToPath } from "node:url";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { type Breach, broadRuleLines, type GroupUnknown } from "../tab-work/bounds";
+import {
+  type Breach,
+  type BusySettle,
+  broadRuleLines,
+  type CrashWhere,
+  type GroupUnknown,
+  judgeCrash,
+  judgeSettle,
+  judgeStop,
+  type SettleProbe,
+  type TaskTimeRead,
+} from "../tab-work/bounds";
 import {
   breachIdentity,
   COMPARE_IDENTITY_RULE,
@@ -18,6 +29,7 @@ import {
   singleRunLines,
 } from "../tab-work/compare";
 import { formatLine, type TabWorkLine } from "../tab-work/line";
+import type { TabWorkPage } from "../tab-work/pages";
 import { leftOutLines } from "../tab-work/reads";
 import { readGitRun, readVerdict, type TabWorkRun, type TabWorkVerdict } from "../tab-work/report";
 import { rowLimit, runBounded } from "./bounded-subprocess";
@@ -280,6 +292,131 @@ test("compareBreaches and compareRunsLines report only-in-each, count changes, a
   // The UUID-only and after-only matches are not reported as different.
   expect(output.join("\n")).not.toContain("11111111-1111-1111-1111-111111111111");
   expect(output.join("\n")).not.toContain("after=41");
+});
+
+/** The breach a run names for a busy settle that stopped it (`judgeSettle`, `judgeStop`): the call
+ *  `what` at `where`, probed after `waitedMs` of wall time, with each tab of `stalled` stalled and
+ *  that much task time spent since the settle's start, probed in that order. */
+const busySettleBreach = (
+  what: string,
+  where: CrashWhere,
+  waitedMs: number,
+  stalled: readonly (readonly [page: TabWorkPage, taskMs: number])[]
+): Breach => {
+  const targetMs = 1_765_000_001_101;
+  const startMs = 41_250;
+  const started: TaskTimeRead = { answeredAtMs: 5_000, ms: startMs, state: "read" };
+  const probes = stalled.map(
+    ([page, taskMs]): SettleProbe => ({
+      answered: true,
+      clockMs: targetMs - 1_101,
+      clockRead: "read",
+      page,
+      taskTime: { answeredAtMs: 725_300, ms: startMs + taskMs, state: "read" },
+    })
+  );
+  const pages = probes.map((probe) => probe.page);
+  const judged = judgeSettle({
+    boundMs: 600_000,
+    probes,
+    starts: new Map(pages.map((page): [TabWorkPage, TaskTimeRead] => [page, started])),
+    targetMs,
+    waitedMs,
+    what,
+    where,
+  });
+  if (!judged.busy) throw new Error(`no busy settle: ${judged.why}`);
+  const { breach } = judgeStop(
+    { busy: judged.settle, error: judged.why, page: null, what, where },
+    pages,
+    [where],
+    new Map(),
+    [],
+    false
+  );
+  if (breach === null) throw new Error("the busy settle's stop named no breach");
+  return breach;
+};
+
+/** `first` and `other` pair as one breach in both runs of equal count, and neither run lists a
+ *  breach of its own. */
+const expectPaired = (first: Breach, other: Breach) => {
+  const diff = compareBreaches([first], [other]);
+  expect(diff.bothEqual).toEqual([first]);
+  expect([diff.onlyInFirst, diff.onlyInOther, diff.countDiffers]).toEqual([[], [], []]);
+  const output = compareRunsLines(
+    "head/verdict.json",
+    makeVerdict({ breaches: [first] }),
+    "base/verdict.json",
+    makeVerdict({ breaches: [other] })
+  );
+  expect(output).toContain("breaches only in this run: 0");
+  expect(output).toContain("breaches only in base/verdict.json: 0");
+  expect(output).toContain("breaches in both runs whose count differs: 0");
+  expect(output).toContain("breaches in both runs (1):");
+  expect(output).toContain("  requests: 1");
+};
+
+/** `first` and `other` do not pair: each is only in its own run. */
+const expectApart = (first: Breach, other: Breach) => {
+  const diff = compareBreaches([first], [other]);
+  expect(diff.onlyInFirst).toEqual([first]);
+  expect(diff.onlyInOther).toEqual([other]);
+  expect([diff.bothEqual, diff.countDiffers]).toEqual([[], []]);
+};
+
+test("a busy settle in both runs pairs by its call, window and stalled pages in any order, whatever readings its reason holds; another call, window or set of pages does not pair", () => {
+  const what = "context.clock.runFor for ask.answered's settle";
+  const first = busySettleBreach(what, "ask.answered", 600_012.4, [
+    ["issue", 300_106],
+    ["inbox", 310_002],
+  ]);
+  const other = busySettleBreach(what, "ask.answered", 600_019.7, [
+    ["inbox", 305_117],
+    ["issue", 300_480],
+  ]);
+  // The two runs' reasons differ in their readings, and their stalled pages in order.
+  expect(first.why).not.toBe(other.why);
+  expect([first.busy?.pages, other.busy?.pages]).toEqual([
+    ["issue", "inbox"],
+    ["inbox", "issue"],
+  ]);
+  expectPaired(first, other);
+
+  // Another step or class window, another call, or another set of stalled pages is another busy
+  // settle, though it shares everything else.
+  const settle = other.busy;
+  if (settle === undefined) throw new Error("the busy settle's breach names no settle");
+  const apart: BusySettle[] = [
+    { ...settle, where: "comment.created" },
+    { ...settle, what: "context.clock.runFor for comment.created's settle" },
+    { ...settle, pages: ["inbox", "issue", "board"] },
+  ];
+  for (const busy of apart) expectApart(first, { ...other, busy });
+});
+
+test("a renderer crash in both runs pairs by its page, class and step or class window, whatever words Chromium gave; a crash in another step does not pair", () => {
+  const steps: CrashWhere[] = [
+    "the load",
+    "the quiet step",
+    "the calibration",
+    "architecture.sync_failed",
+    "comment.created",
+    "the hidden step",
+  ];
+  const crashed = (where: CrashWhere, words: string | null): Breach =>
+    judgeCrash({ page: "board", where, words }, steps).breach;
+  const where: CrashWhere = "architecture.sync_failed";
+  const first = crashed(where, "V8 javascript OOM (Scavenger: semi-space copy).");
+  const other = crashed(
+    where,
+    "V8 javascript OOM (MarkCompactCollector: young object promotion failed)."
+  );
+  expect(first.why).not.toBe(other.why);
+  expectPaired(first, other);
+
+  // Two crashes of one page in two steps, where neither names a class, are two crashes.
+  expectApart(crashed("the quiet step", null), crashed("the calibration", null));
 });
 
 test("compare retains known byte totals and prints UNKNOWN sizes instead of silently treating them as zero", () => {
