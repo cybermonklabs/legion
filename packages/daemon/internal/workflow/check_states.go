@@ -473,10 +473,15 @@ func (e *Engine) redecideTesting(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 // redecideTestingOn decides the move of s's task again where it stands in testing and its tester
-// has completed (decideTesting, on the tester's row of the step the task stands at), after a check
-// state event (redecideTesting) or a move of the head of pr, the task's pull request as a pull
-// request event just recorded it; a nil pr reads the task's pull request (scopePullRequestRow). It
-// tells the architect of no other wait.
+// has completed (decideTesting, on the tester's row of the step the task stands at), on the task's
+// own pull request alone (scopePullRequestRow). After a check state event (redecideTesting) pr is
+// nil, and the move reads that pull request. After a pull request event pr is the pull request as
+// the event just recorded it, and the move decides on it, at the head the event recorded, only
+// where it is the task's own (samePullRequest). An event of any other pull request moves nothing,
+// and neither does one where the task has no pull request of its own: the facts of a linked pull
+// request on a branch no task holds, and of one of another repository, are read on the scope of the
+// task that merges (pullRequestScope), and neither is any task's own, so the repository and the
+// head the move reads never come from one. It tells the architect of no other wait.
 func (e *Engine) redecideTestingOn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	if s.issue.Phase != phase.Testing {
 		return nil
@@ -485,10 +490,15 @@ func (e *Engine) redecideTestingOn(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	if err != nil || !row.Completed() {
 		return err
 	}
-	if pr == nil {
-		if pr, err = e.scopePullRequestRow(ctx, tx, s); err != nil {
-			return err
-		}
+	own, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil {
+		return err
+	}
+	switch {
+	case pr == nil:
+		pr = own
+	case own == nil || !e.samePullRequest(*own, *pr):
+		return nil
 	}
 	return e.decideTesting(ctx, tx, s, row, pr, false)
 }

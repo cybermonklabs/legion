@@ -5,7 +5,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -194,5 +196,159 @@ func TestTheTestingMoveDecidesEachTaskOnItsOwnHead(t *testing.T) {
 		standAt(t, pool, engine, 3, 2)
 		started(t, pool, "reviewer of a")
 		finished(t, pool, waits("a", headA, waitsForChecks, "k1"), waits("b", headB, waitsForChecks, "k1"), passed("a"))
+	})
+}
+
+// The testing move decides again on the task's own pull request alone (redecideTestingOn), though
+// the facts of more pull requests than its own reach it: a linked pull request on a branch no task
+// holds, and one of another repository, are read on the scope of the task that merges
+// (pullRequestScope). Task a, `implementer tester reviewer`, the one task of its plan and so the
+// task that merges, stands at its tester's step, and its own #42 on legion/LEGION-208 stands at the
+// tested head. Reading every check, k3, a check a CI job runs, holds no result at that head; beside
+// it the record holds a set of acme/widgets at the same head in which k3 passes. The tester
+// completes at the tested head naming serial 2, which the daemon holds, so the move waits for k3.
+// Each part starts from that record, and each linked pull request in it is one the issue links, a
+// link the daemon took, open on fix/widget.
+//   - The synchronize of sjawhar/legion#43, linked, to a new head leaves a at its tester's step with
+//     its one wait and no start.
+//   - So does the synchronize of acme/widgets#7, linked, to a new head.
+//   - So does a reopen of sjawhar/legion#43, closed at its recorded head, at another head, with
+//     GitHub's clock after the recorded one, which the reopen's fence takes.
+//   - The synchronize of #42 to a new head sends a back to its implementer's step naming k3, the
+//     tested head and #42's new head (R8).
+//
+// The fault it catches is a move that decides again on whichever pull request a fact names (its
+// control: redecideTestingOn decides on the pull request it is given, and reads the task's own only
+// where it is given none). Under it the first and third parts read the waiting k3 as not passed at
+// #43's new head and send a back while #42 still stands at the tested head, and the second reads
+// the states under acme/widgets, where k3 passes, and moves a on to its reviewer's step. The fourth
+// part is the control that the task's own pull request still decides the move: a move that decides
+// on no pull request a fact names leaves a at its tester's step there.
+func TestOnlyTheTasksOwnPullRequestMovesItsTestingStep(t *testing.T) {
+	t.Parallel()
+	const (
+		key = "LEGION-208"
+		// headTested is the head a's tester tested, at which a's own #42 stands until the last part
+		// moves it to ownMoved.
+		headTested, ownMoved = headOne, "4444444444444444444444444444444444444444"
+		// Each linked pull request stands on linkedBranch, which no task holds, at linkedHead, and
+		// moves to linkedMoved; otherRepo is the repository of the second part's.
+		linkedBranch            = "fix/widget"
+		linkedHead, linkedMoved = "6666666666666666666666666666666666666666", "7777777777777777777777777777777777777777"
+		otherRepo               = "acme/widgets"
+	)
+	// waiting is the tester's notice of the move's wait at headTested for k3, which its completion
+	// gives.
+	waiting := record.Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tested a.",
+		Head: headTested, WaitsFor: waitsForChecks, Waiting: []string{"k3"}}
+	// stands fails unless a stands running at step, the starts of the outbox are starts, oldest
+	// first, each read as its role and the plan task it starts, and the phase-finished notices are
+	// notices, oldest first, each read for its role, phase, summary, head, wait and failing checks.
+	// It returns the starts.
+	stands := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, step int, starts []string, notices ...record.Notice) []record.SuperviseRequest {
+		t.Helper()
+		assertTask(t, tasksOf(t, pool, engine, key), "a", record.TaskRunning, stepPlace(step))
+		rows := superviseRowsOf(t, pool, key, "start")
+		var got []string
+		for _, start := range rows {
+			got = append(got, string(start.Role)+" of "+start.PlanTask)
+		}
+		if !slices.Equal(got, starts) {
+			t.Fatalf("the starts are %q, want %q", got, starts)
+		}
+		var told []record.Notice
+		for _, notice := range noticesOf(t, pool, key, "phase-finished") {
+			told = append(told, record.Notice{Kind: notice.Kind, Role: notice.Role, Phase: notice.Phase, Summary: notice.Summary,
+				Head: notice.Head, WaitsFor: notice.WaitsFor, Waiting: notice.Waiting, Failing: notice.Failing})
+		}
+		if !reflect.DeepEqual(told, notices) {
+			t.Fatalf("the phase-finished notices are %+v, want %+v", told, notices)
+		}
+		return rows
+	}
+	// tested is a at its tester's step, its tester completed at headTested and its move waiting for
+	// k3 there, as above.
+	tested := func(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result) {
+		t.Helper()
+		pool := migratedPool(t)
+		engine := returnEngine()
+		engine.cfg.TestingLeavesCI = false
+		root := stepRoot(t, pool, phase.Testing)
+		seedTasks(t, pool, root.Key, root.Generation, planTask{id: "a", steps: []string{"implementer", "tester", "reviewer"},
+			agents: []claim.Agent{"implementer", "tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: statesRepo, Number: 42,
+			Branch: claim.IssueBranch(root.Key), HeadSHA: headTested, Failing: []string{}})
+		apply := applyFacts(t, pool, engine)
+		applyStates(t, pool, engine, key, statesRepo, headTested, 1, ofSet(inCI(stateOf("k3", "no", "no_result"), "not_completed"), "k3"))
+		applyStates(t, pool, engine, key, otherRepo, headTested, 2, ofSet(inCI(passOf("k3", "ci"), "success"), "k3"))
+		fact := completedBy(t, key, claim.RoleTester, "tester", "a", "")
+		fact.Commit, fact.StatesSerial, fact.Summary = headTested, new(int64(2)), "Tested a."
+		mustTake(t, "the completion of a's tester", apply("a-tested", fact))
+		stands(t, pool, engine, 2, nil, waiting)
+		return pool, engine, apply
+	}
+	// at fails unless number of repo stands open at head, linked by key and no task's, so a fact of
+	// it reached the pull request it names.
+	at := func(t *testing.T, pool *pgxpool.Pool, repo string, number int, head string) {
+		t.Helper()
+		if pr := storedPullRequest(t, pool, repo, number); pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != head || !pr.Linked || pr.Task != "" {
+			t.Fatalf("premise: %s#%d is %+v, want it open at %s, linked by %s and no task's", repo, number, pr, head, key)
+		}
+	}
+	// link records key's link to number of repo, a link the daemon took, and the row of that pull
+	// request, open on linkedBranch at linkedHead with GitHub's clock at stepClock.
+	link := func(t *testing.T, pool *pgxpool.Pool, repo string, number int) {
+		t.Helper()
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, key, []record.PullRequestLink{{Repo: repo, Number: number}})
+		})
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: repo, Number: number, Branch: linkedBranch, Base: "main",
+			HeadSHA: linkedHead, HeadUpdatedAt: stepClock, Failing: []string{}})
+		at(t, pool, repo, number, linkedHead)
+	}
+
+	t.Run("a push to a linked pull request of the same repository moves nothing", func(t *testing.T) {
+		pool, engine, apply := tested(t)
+		link(t, pool, statesRepo, 43)
+
+		mustTake(t, "the synchronize of the linked #43", apply("linked-synchronized", intake.PullRequestSynchronized{
+			Repo: statesRepo, Number: 43, Branch: linkedBranch, Before: linkedHead, HeadSHA: linkedMoved}))
+		at(t, pool, statesRepo, 43, linkedMoved)
+		stands(t, pool, engine, 2, nil, waiting)
+	})
+
+	t.Run("a push to a linked pull request of another repository moves nothing", func(t *testing.T) {
+		pool, engine, apply := tested(t)
+		link(t, pool, otherRepo, 7)
+
+		mustTake(t, "the synchronize of the linked acme/widgets#7", apply("linked-synchronized", intake.PullRequestSynchronized{
+			Repo: otherRepo, Number: 7, Branch: linkedBranch, Before: linkedHead, HeadSHA: linkedMoved}))
+		at(t, pool, otherRepo, 7, linkedMoved)
+		stands(t, pool, engine, 2, nil, waiting)
+	})
+
+	t.Run("a reopen of a linked pull request at another head moves nothing", func(t *testing.T) {
+		pool, engine, apply := tested(t)
+		link(t, pool, statesRepo, 43)
+
+		mustTake(t, "the close of the linked #43", apply("linked-closed", intake.PullRequestClosed{Repo: statesRepo, Number: 43, HeadSHA: linkedHead}))
+		mustTake(t, "the reopen of the linked #43 at another head", apply("linked-reopened", intake.PullRequestOpened{Repo: statesRepo, Number: 43,
+			Branch: linkedBranch, Base: "main", HeadSHA: linkedMoved, UpdatedAt: stepClock.Add(time.Minute), Reopened: true}))
+		at(t, pool, statesRepo, 43, linkedMoved)
+		stands(t, pool, engine, 2, nil, waiting)
+	})
+
+	t.Run("a push to its own pull request decides the move again", func(t *testing.T) {
+		pool, engine, apply := tested(t)
+
+		mustTake(t, "the synchronize of a's own #42", apply("own-synchronized", intake.PullRequestSynchronized{
+			Repo: statesRepo, Number: 42, Branch: claim.IssueBranch(key), Before: headTested, HeadSHA: ownMoved}))
+		k3 := failingOf("k3", "no", "no_result")
+		k3.MovedTo = ownMoved
+		starts := stands(t, pool, engine, 1, []string{"implementer of a"}, waiting, record.Notice{Kind: "phase-finished", Role: claim.RoleTester,
+			Phase: phase.Testing, Summary: "Tested a.", Head: headTested, Failing: []record.FailingCheck{k3}})
+		if task := starts[0].Task; !carriesWord(task, "k3") || !strings.Contains(task, headTested) || !strings.Contains(task, ownMoved) {
+			t.Fatalf("a's implementer's task %q does not name k3, a's tested head %s and its new head %s", task, headTested, ownMoved)
+		}
 	})
 }
