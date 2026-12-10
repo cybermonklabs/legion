@@ -15,7 +15,8 @@ A run in a Legion pod, with both builds already in the Go cache, passed in 926 s
 
 The search answer names no vector set until INFRA-5536's search record, so the proof reads which set a search read three ways.
 The stub's `GET /calls` counts the query batches of each deployment, and a search's one query goes to the embedder of the set its snapshot reads.
-The query is a comment's window text as one set holds it (`embeddings.text_snapshot` at text version 1, `embedding_set_rows.text_snapshot` at text version 2), and since the stub's vector of a text is a hash of it, only the set holding that exact text answers the comment with its `block_id`, which the meaning leg alone sets.
+The query is a message's window text as one set holds it (`embeddings.text_snapshot` at text version 1, `embedding_set_rows.text_snapshot` at text version 2), and since the stub's vector of a text is a hash of it, only the set holding that exact text answers the message with its `block_id`, which the meaning leg alone sets.
+The target is a message and not a comment because a search of the present reads no comment or document window by meaning (`packages/envoy/cmd/dispatch/README.md`, "Meaning search of the present reads no comment or document window"), so either set would answer a comment by its words alone, with no `block_id`.
 And the move is read from the coverage answer's `last_move` and from `embedding_set_moves`.
 A search before the move is judged only between two coverage answers that carry no `last_move`.
 
@@ -56,11 +57,11 @@ Each item below names a check, then what it holds.
 
 - `move`
 
-  each search embeds its query through `embed-v-4-0` and finds the comment by its text version 1 text until `last_move` appears, which records the move from the current set to the next one with nothing lacking, and the next set holds every item of every kind the current set holds
+  each search embeds its query through `embed-v-4-0` and finds the message by its text version 1 text until `last_move` appears, which records the move from the current set to the next one with nothing lacking, and the next set holds every item of every kind the current set holds
 
 - `after-move`
 
-  each search embeds its query through `embed-next` and finds the comment by its text version 2 text, which names the comment's issue, and not by the text version 1 text
+  each search embeds its query through `embed-next` and finds the message by its text version 2 text, which names the message's issue, and not by the text version 1 text
 
 - `closing-setup`
 

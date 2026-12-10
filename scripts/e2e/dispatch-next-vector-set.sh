@@ -49,13 +49,17 @@
 # set fails. A request takes one snapshot of the sets before it embeds its query, and the snapshot
 # names the embedder, the statement and the floor together, so the deployment the stub counts the
 # search's one query call against is the set it read. The query is the text a set of one text
-# version holds for one comment's window, read from that set's own row (embeddings.text_snapshot
+# version holds for one message's window, read from that set's own row (embeddings.text_snapshot
 # for the current set, embedding_set_rows.text_snapshot for the next one): the stub's vector of a
-# text is a hash of it, so the comment comes back with its block_id, which only the meaning leg
-# sets, from the set holding that exact text and from no other. And the move itself is read from
-# the coverage answer's last_move and from the row of embedding_set_moves. Each search before the
-# move is judged only when the coverage answer read just before it and the one read just after it
-# both carry no last_move, since a search the move committed under may read either set.
+# text is a hash of it, so the message comes back with its block_id, which only the meaning leg
+# sets, from the set holding that exact text and from no other. The target is a message and not a
+# comment because a search of the present reads no comment or document window by meaning
+# (packages/envoy/cmd/dispatch/README.md, "Meaning search of the present reads no comment or
+# document window"), so either set would answer a comment by its words alone. And the move itself
+# is read from the coverage answer's last_move and from the row of embedding_set_moves. Each
+# search before the move is judged only when the coverage answer read just before it and the one
+# read just after it both carry no last_move, since a search the move committed under may read
+# either set.
 #
 # A set of the new store gets its windows from this build's window arm alone, and that arm is part
 # of the block index's leased pass, which one process runs in each 30 s period of the epoch: the
@@ -98,11 +102,11 @@
 #                      embedding_windows_owed or embedding_set_counts falls across it.
 #   base-leaves        the base build stops.
 #   move               searches on this build embed their query through embed-v-4-0 and find the
-#                      comment by the current set's text until `last_move` appears; the move is
+#                      message by the current set's text until `last_move` appears; the move is
 #                      recorded once the next set covers every kind with nothing lacking, every
 #                      write of both builds included.
 #   after-move         searches on this build embed their query through embed-next and find the
-#                      comment by the text version 2 text alone.
+#                      message by the text version 2 text alone.
 #   closing-setup      this build, restarted with the current embedder set to the moved set's
 #                      values (embed-next at 1,024, text version 2) and no next embedder, answers
 #                      its first search from the moved set, and nothing is embedded again: the
@@ -221,19 +225,21 @@ calls_delta() {
   bun -e 'const [before, after, type] = [JSON.parse(process.argv[1]), JSON.parse(process.argv[2]), process.argv[3]]; const changed = Object.keys(after.deployments).sort().filter((name) => after.deployments[name][type].calls !== before.deployments[name][type].calls).map((name) => `${name}:+${after.deployments[name][type].calls - before.deployments[name][type].calls}`); console.log(changed.join(","));' "$1" "$2" "$3"
 }
 
-# judge_search COMMENT prints how the search answer on standard input holds the comment COMMENT:
+# judge_search MESSAGE prints how the search answer on standard input holds the message MESSAGE:
 # `meaning` where a result of it carries a block_id, which only the meaning leg sets, `keyword`
 # where one carries none, `absent` where none is of it; then the answer's degraded, `-` for none.
 judge_search() {
   # shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
-  bun -e 'let data = ""; process.stdin.on("data", (chunk) => { data += chunk; }); process.stdin.on("end", () => { const answer = JSON.parse(data); const rows = (answer.results ?? []).filter((row) => row.kind === "comment" && row.id === process.argv[1]); const found = rows.some((row) => row.block_id) ? "meaning" : rows.length > 0 ? "keyword" : "absent"; console.log(`${found} ${answer.degraded || "-"}`); });' "$1"
+  bun -e 'let data = ""; process.stdin.on("data", (chunk) => { data += chunk; }); process.stdin.on("end", () => { const answer = JSON.parse(data); const rows = (answer.results ?? []).filter((row) => row.kind === "message" && row.id === process.argv[1]); const found = rows.some((row) => row.block_id) ? "meaning" : rows.length > 0 ? "keyword" : "absent"; console.log(`${found} ${answer.degraded || "-"}`); });' "$1"
 }
 
-# search_via URL TEXT runs one search for TEXT on the build at URL and sets search_found (what
-# judge_search reads of the target comment), search_degraded and search_queried (calls_delta of
-# the query batches the stub answered across it: the deployment that embedded its query). Where
-# the search or a read of the stub fails it sets search_problem and fails, ending nothing, so a
-# poll may call it.
+# search_via URL TEXT runs one search for TEXT on the build at URL and sets search_body (its
+# answer, kept apart from answer_body, which the next read of the coverage route writes over),
+# search_found (what judge_search reads of the target message), search_degraded and
+# search_queried (calls_delta of the query batches the stub answered across it: the deployment
+# that embedded its query). Where the search or a read of the stub fails it sets search_problem
+# and fails, ending nothing, so a poll may call it.
+search_body=''
 search_found=''
 search_degraded=''
 search_queried=''
@@ -243,11 +249,12 @@ search_via() {
   search_problem="the stub embedder did not answer GET /calls"
   before=$(stub_calls) || return 1
   get "$1/api/v1/search" --get --data-urlencode "q=$2"
+  search_body=$answer_body
   after=$(stub_calls) || return 1
-  search_problem="GET /api/v1/search on $1 answered $answer_status: $answer_body"
+  search_problem="GET /api/v1/search on $1 answered $answer_status: $search_body"
   [ "$answer_status" = 200 ] || return 1
-  search_problem="could not read the search answer: $answer_body"
-  judged=$(printf '%s' "$answer_body" | judge_search "$target_comment") || return 1
+  search_problem="could not read the search answer: $search_body"
+  judged=$(printf '%s' "$search_body" | judge_search "$target_message") || return 1
   search_found=${judged% *}
   search_degraded=${judged#* }
   search_problem="could not compare the stub's counts"
@@ -256,7 +263,7 @@ search_via() {
 }
 
 # expect_search URL TEXT DEPLOYMENT FOUND WHAT runs search_via and fails the check unless the
-# query went to DEPLOYMENT alone, once, the answer is not degraded, and the target comment is held
+# query went to DEPLOYMENT alone, once, the answer is not degraded, and the target message is held
 # as FOUND, which is `meaning` (found by the meaning leg) or `not-meaning` (absent, or found by
 # the keyword leg alone); WHAT names the search in the failure and the note.
 expect_search() {
@@ -266,13 +273,13 @@ expect_search() {
     fail "$5 embedded its query through [${search_queried:-no deployment}], want $3 alone, once"
   case "$4:$search_found" in
     meaning:meaning | not-meaning:keyword | not-meaning:absent) ;;
-    *) fail "$5 holds the target comment as $search_found, want $4: $answer_body" ;;
+    *) fail "$5 holds the target message as $search_found, want $4: $answer_body" ;;
   esac
-  note "$5: its query embedded through $3, the comment $search_found"
+  note "$5: its query embedded through $3, the message $search_found"
 }
 
 # reads_current succeeds when the last search_via read the current set: one query batch through
-# the current deployment, no degraded answer, and the comment found by the meaning leg.
+# the current deployment, no degraded answer, and the message found by the meaning leg.
 reads_current() {
   [ "$search_degraded" = - ] && [ "$search_queried" = "$current_deployment:+1" ] && [ "$search_found" = meaning ]
 }
@@ -466,14 +473,17 @@ bench_key=$(new_issue "Astrolabe calibration bench" "The bench that calibrates e
   fail "the base build refused the first issue"
 mount_key=$(new_issue "Heliograph mirror mount" "A mount that holds the heliograph mirror steady in wind.") ||
   fail "the base build refused the second issue"
-# The comment every search of this proof is judged by: one short body, one window.
-target_comment=$(write_on id "/api/v1/issues/$bench_key/comments" "{\"body\":\"The zephyrine gauge drifts by a degree after an hour on the bench.\",$actor}") ||
+write_on id "/api/v1/issues/$bench_key/comments" "{\"body\":\"The gauge drifts by a degree after an hour on the bench.\",$actor}" >/dev/null ||
   fail "the base build refused the comment on $bench_key"
 write_on artifact.id "/api/v1/issues/$bench_key/artifacts" "{\"name\":\"notes.md\",\"content\":\"# Bench notes\\n\\nThe sextant arm needs a new pivot before the next run.\",$actor}" >/dev/null ||
   fail "the base build refused the document on $bench_key"
 write_on id "/api/v1/issues/$bench_key/asks" "{\"question\":\"Should the bench run its gauges warm or cold?\",$actor}" >/dev/null ||
   fail "the base build refused the ask on $bench_key"
-write_on id "/api/v1/issues/$bench_key/messages" "{\"body\":\"The brass for the bench arrived from the quarry.\",$actor}" >/dev/null ||
+# The message every search of this proof is judged by: one short body, one window, which text
+# version 2 leads with its issue's key and title, so its text differs between the two sets. It is
+# a message and not a comment since a search of the present reads a message's windows by meaning
+# and no comment's (the header says so).
+target_message=$(write_on id "/api/v1/issues/$bench_key/messages" "{\"body\":\"The zephyrine brass for the bench arrived from the quarry.\",$actor}") ||
   fail "the base build refused the message on $bench_key"
 handbook=$(write_on artifact.id /api/v1/projects/NVS/artifacts "{\"name\":\"handbook.md\",\"content\":\"# Handbook\\n\\nEvery orrery is wound once a week.\",$actor}") ||
   fail "the base build refused the project document"
@@ -481,7 +491,7 @@ write_on id "/api/v1/artifacts/$handbook/comments" "{\"body\":\"The orrery key i
   fail "the base build refused the comment on the project document"
 write_on id "/api/v1/artifacts/$handbook/asks" "{\"question\":\"Who winds the orrery when its keeper is away?\",$actor}" >/dev/null ||
   fail "the base build refused the ask on the project document"
-note "issues $bench_key and $mount_key, the comment $target_comment, a document, an ask and a message on $bench_key, and a project document with a comment and an ask"
+note "issues $bench_key and $mount_key, a comment, a document, an ask and the message $target_message on $bench_key, and a project document with a comment and an ask"
 # every_kind_embedded URL succeeds once the build at URL counts items of each of the five kinds
 # this seed writes, with none lacking a vector and none failed, keeping the answer it read for
 # the timeout hook. An item's windows are written by the block index's leased pass, not by the
@@ -504,12 +514,12 @@ timeout_hook=report_coverage
 until_true 240 "the base build to write and embed every seeded item's windows" every_kind_embedded "$base_url"
 timeout_hook=''
 note "base build coverage: $(coverage_summary "$coverage_answer")"
-# The current set's text for the target comment's one window, which a search sends as its query.
-target_window=$(sql "select id from embeddings where kind = 'comment_block' and text_snapshot like '%zephyrine%'") ||
-  fail "could not read the target comment's window"
+# The current set's text for the target message's one window, which a search sends as its query.
+target_window=$(sql "select id from embeddings where kind = 'message_block' and text_snapshot like '%zephyrine%'") ||
+  fail "could not read the target message's window"
 [ -n "$target_window" ] && [ "$(wc -l <<<"$target_window")" = 1 ] ||
-  fail "the target comment has [$target_window] as its windows in embeddings, want one"
-current_text=$(sql "select text_snapshot from embeddings where kind = 'comment_block' and id = '$target_window' and text_snapshot = btrim(text_snapshot) and length(text_snapshot) <= 1000") ||
+  fail "the target message has [$target_window] as its windows in embeddings, want one"
+current_text=$(sql "select text_snapshot from embeddings where kind = 'message_block' and id = '$target_window' and text_snapshot = btrim(text_snapshot) and length(text_snapshot) <= 1000") ||
   fail "could not read the target window's text"
 [ -n "$current_text" ] || fail "the target window's text in embeddings is blank, padded or past a query's 1,000 characters"
 note "the target window $target_window, at text version 1: ${current_text//$'\n'/ | }"
@@ -589,15 +599,15 @@ until_true 60 "the next set's owners to be marked" next_marked
 next_marks >"$work/marks-before" || fail "could not read the next set's marks"
 note "the next set is owed its windows by $(wc -l <"$work/marks-before") marks"
 # A search now reads the current set: its query goes to the current deployment, and it finds the
-# comment by the current set's text. It is judged only between two answers with no move.
+# message by the current set's text. It is judged only between two answers with no move.
 read_coverage "$head_url"
 ! has_member "$coverage_body" last_move || fail "the move was recorded before a search could be read before it: $(coverage_summary "$coverage_body")"
 search_via "$head_url" "$current_text" || fail "a search before the move: $search_problem"
 read_coverage "$head_url"
 ! has_member "$coverage_body" last_move || fail "the move was recorded while the first search ran, so no search was read before it: $(coverage_summary "$coverage_body")"
 reads_current ||
-  fail "a search before the move embedded its query through [${search_queried:-nothing}] and holds the comment as $search_found (degraded $search_degraded), want $current_deployment alone and meaning: $answer_body"
-note "before the move a search embeds its query through $current_deployment and finds the comment by its text version 1 text"
+  fail "a search before the move embedded its query through [${search_queried:-nothing}] and holds the message as $search_found (degraded $search_degraded), want $current_deployment alone and meaning: $search_body"
+note "before the move a search embeds its query through $current_deployment and finds the message by its text version 1 text"
 pass
 
 begin live-writes
@@ -715,7 +725,7 @@ while :; do
   read_coverage "$head_url"
   if ! has_member "$coverage_body" last_move; then
     reads_current ||
-      fail "a search before the move embedded its query through [${search_queried:-nothing}] and holds the comment as $search_found (degraded $search_degraded), want $current_deployment alone and meaning: $answer_body"
+      fail "a search before the move embedded its query through [${search_queried:-nothing}] and holds the message as $search_found (degraded $search_degraded), want $current_deployment alone and meaning: $search_body"
     searches=$((searches + 1))
   fi
   sleep 5
@@ -743,16 +753,16 @@ keep_answer search_coverage_with_next_set "$moved"
 pass
 
 begin after-move
-# The next set's text for the target comment's window: the same window id, at text version 2,
-# which names the comment's issue.
-next_text=$(sql "select text_snapshot from embedding_set_rows where set_id = $next_set and kind = 'comment_block' and id = '$target_window' and embedding is not null and text_snapshot = btrim(text_snapshot) and length(text_snapshot) <= 1000") ||
+# The next set's text for the target message's window: the same window id, at text version 2,
+# which names the message's issue.
+next_text=$(sql "select text_snapshot from embedding_set_rows where set_id = $next_set and kind = 'message_block' and id = '$target_window' and embedding is not null and text_snapshot = btrim(text_snapshot) and length(text_snapshot) <= 1000") ||
   fail "could not read the target window's text in the next set"
 [ -n "$next_text" ] || fail "the next set holds no embedded row of the target window $target_window that a query can send"
 [ "$next_text" != "$current_text" ] || fail "the next set holds the target window at the current set's text: $next_text"
 [[ "$next_text" == *"$bench_key"* ]] || fail "the target window's text version 2 text does not name its issue $bench_key: $next_text"
 note "the target window at text version 2: ${next_text//$'\n'/ | }"
 # reads_next succeeds at a search that embedded its query through the next deployment alone and
-# found the comment by the next set's text: the state this build reads again on the move's
+# found the message by the next set's text: the state this build reads again on the move's
 # notification.
 reads_next() {
   search_via "$head_url" "$next_text" &&
