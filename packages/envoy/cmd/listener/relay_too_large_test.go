@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -85,13 +86,25 @@ type tooLargeRig struct {
 
 func newTooLargeRig(t *testing.T, sessionID string) (tooLargeRig, *clocktest.Fake) {
 	t.Helper()
+	return newTooLargeRigWith(t, sessionID, answerDone)
+}
+
+func newTooLargeRigWith(t *testing.T, sessionID string, afterBefore func(relayedFrame) []string) (tooLargeRig, *clocktest.Fake) {
+	t.Helper()
 	rig, fake := newRelayRigOnFakeClock(t)
 	agent := contracts.LegacyAgentSubject(sessionID)
-	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	var switched atomic.Bool
+	standIn := startSessionStandIn(t, rig.url, sessionID, func(frame relayedFrame) []string {
+		if switched.Load() {
+			return afterBefore(frame)
+		}
+		return answerDone(frame)
+	})
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	before, beforeSeq := rig.storeEvent(t, agent)
 	requireFrames(t, standIn.collect(t, 1, listenerWaitBound(t)), before)
 	awaitAcked(t, rig.consumers, sessionID, beforeSeq)
+	switched.Store(true)
 	maxPayload := int(rig.harness.client.Conn.MaxPayload())
 	banded, bandSeq := storeSized(t, rig, agent, maxPayload)
 	return tooLargeRig{relayRig: rig, sessionID: sessionID, agent: agent, standIn: standIn, maxPayload: maxPayload, banded: banded, bandSeq: bandSeq}, fake
@@ -115,7 +128,16 @@ func newTooLargeRig(t *testing.T, sessionID string) (tooLargeRig, *clocktest.Fak
 // are the next row's.
 func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 	t.Parallel()
-	rig, fake := newTooLargeRig(t, "ses_too_large_notice")
+	// Answer received alone on the notice until after the marker check, so done cannot race a
+	// failed publish's restart and hide a second send of the notice.
+	var holdDone atomic.Bool
+	holdDone.Store(true)
+	rig, fake := newTooLargeRigWith(t, "ses_too_large_notice", func(frame relayedFrame) []string {
+		if holdDone.Load() {
+			return []string{relayReplyReceived}
+		}
+		return answerDone(frame)
+	})
 	reserved := bus.RelayFrameHeaderBytes(rig.agent)
 
 	notice := requireEventuallyDelivered(t, rig.standIn, noticeEventOf(t, rig.relayRig, rig.bandSeq), listenerWaitBound(t))
@@ -160,6 +182,7 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 	if token, ok := strings.CutPrefix(notice.msg.Reply, rig.relays.replyPrefix+rig.sessionID+"."); !ok || token == "" || strings.Contains(token, ".") {
 		t.Errorf("the notice's reply subject is %q, want the frame's own: one token under %s%s.", notice.msg.Reply, rig.relays.replyPrefix, rig.sessionID)
 	}
+	holdDone.Store(false)
 	marker, _ := rig.storeEvent(t, rig.agent)
 	retry, retries := relayRetryFirst, 0
 	testwait.Until(t, "the marker after the too-large notice: "+marker.EventID, func() ([]time.Time, bool) {
@@ -186,6 +209,7 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 		"event_id":   rig.banded.EventID,
 		"topic":      rig.agent,
 	})
+	rig.standIn.reply(notice, relayReplyDone)
 	awaitAcked(t, rig.consumers, rig.sessionID, rig.bandSeq)
 }
 
