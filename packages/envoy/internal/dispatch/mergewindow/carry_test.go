@@ -459,10 +459,10 @@ func TestAHeldApprovalCarryLeavesTimeForConflictQuestions(t *testing.T) {
 	earlier := o.Commit(t, work, main, "first change", map[string]string{"one.txt": "one\n"})
 	head := mergeOn(t, o, work, earlier, base, "merge main")
 	other := o.Commit(t, work, base, "second change", map[string]string{"two.txt": "two\n"})
-	p := pull(1, issueRank(1, "ACME", "A"), atHead(head))
+	p := pull(1, issueAt("ACME", 1), atHead(head))
 	p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: earlier}}
 	p.FirstApproved, p.ApprovalReads = earlier, slices.Clone(p.Approvals)
-	s := window(p, pull(2, issueRank(2, "ACME", "A"), atHead(other)))
+	s := window(p, pull(2, issueAt("ACME", 2), atHead(other)))
 	s.Repo, s.BaseSHA = mergewindowtest.Repo, base
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
 	held := holdCarryAt(t, h, base)
@@ -498,13 +498,13 @@ func TestAPartialCarryReadsAccountsInItsReserve(t *testing.T) {
 	mine := o.Commit(t, work, main, "head edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
 	resolved := mergeWithEdits(t, o, work, mine, map[string]string{"s.txt": body("s", map[int]string{5: "s5 resolved"})}, "resolve main merge", mine, base)
 	h.GitHub.SetCommitAccounts(resolved, "maker", "committer")
-	p := pull(1, issueRank(2, "ACME", "A"), atHead(resolved))
+	p := pull(1, issueAt("ACME", 2), atHead(resolved))
 	p.Approvals = []mergewindow.Approval{{Reviewer: "bob", Commit: resolved}}
 	p.FirstApproved = mine
 	p.ApprovalReads = []mergewindow.Approval{{Reviewer: "alice", Commit: mine}, p.Approvals[0]}
 	st := stackedLayer(t, o, work, main)
-	lower := pull(300, issueRank(2, "ACME", "A"), atHead(st.lowerHead), layerOf(9, "main"))
-	upper := pull(301, issueRank(2, "ACME", "A"), atHead(st.clean), layerOf(9, "b300"))
+	lower := pull(300, issueAt("ACME", 2), atHead(st.lowerHead), layerOf(9, "main"))
+	upper := pull(301, issueAt("ACME", 2), atHead(st.clean), layerOf(9, "b300"))
 	upper.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: st.upperApart}}
 	upper.FirstApproved, upper.ApprovalReads = st.upperApart, slices.Clone(upper.Approvals)
 	s := window(p, lower, upper)
@@ -542,7 +542,7 @@ func TestAPartialCarryRetriesOnlyUnansweredPairs(t *testing.T) {
 	var pairs []conflicts.ForwardMergePair
 	for n := 1; n <= 33; n++ {
 		head, earlier := fmt.Sprintf("%040x", n), fmt.Sprintf("%040x", n+100)
-		p := pull(n, issueRank(2, "ACME", "A"), atHead(head))
+		p := pull(n, issueAt("ACME", 2), atHead(head))
 		p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: earlier}}
 		p.FirstApproved, p.ApprovalReads = earlier, slices.Clone(p.Approvals)
 		prs = append(prs, p)
