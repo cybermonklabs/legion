@@ -229,7 +229,7 @@ func (s *Postgres) SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, 
 // MarkRerunsStale marks task of the plan of issue at generation as standing at a step of its own
 // that runs again because a later change of the task's work made that step's pass stale
 // (PlanTask.RerunsStale). The rerun's move has put the task at that step, so a task at no step is
-// refused; its next move ends the mark (MoveTask).
+// refused; its next move ends the mark (MoveTask), and so does its stop (StopTask).
 func (s *Postgres) MarkRerunsStale(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error {
 	tag, err := tx.Exec(ctx, `update plan_tasks set reruns_stale = true
 		where issue = $1 and generation = $2 and task = $3 and running_kind = 'step'`, issue, int64(generation), task)

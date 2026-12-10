@@ -326,7 +326,8 @@ type PlanTask struct {
 	// forward of that head moves to the head it left (workflow's moveJoinedHeadToLanded), and pushes
 	// no commit, and the pass of a step before the last takes the task back to its last step rather
 	// than on to the step after it (workflow's rerunPassed). MarkRerunsStale sets it, a move of the task
-	// ends it (MoveTask), and a carry that carries the task's run keeps it (CarryPlan).
+	// ends it (MoveTask), so does a stop of the task, which ends that run (StopTask), and a carry that
+	// carries the task's run keeps it (CarryPlan).
 	RerunsStale bool
 }
 
@@ -1428,8 +1429,10 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 // start kept for after the wait (WaitedStart): a stopped task's step waits for nothing, and its
 // restart is a start of its own. A stop keeps the task's place, and with it whether the origin of
 // its hold is unknown (HoldOriginUnknown): a held task at no act whose hold came from no phase the
-// record knows stands, stopped, held from no phase for its stop. A stop without its reason, of a
-// task that is done or left the workflow, or of a task the plan does not hold, is refused.
+// record knows stands, stopped, held from no phase for its stop. A stop also ends the mark of a step
+// that runs again for a stale pass (RerunsStale): the stop ends that run, and the task's restart
+// starts at its first step, a start of its own. A stop without its reason, of a task that is done
+// or left the workflow, or of a task the plan does not hold, is refused.
 func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error {
 	describe := fmt.Sprintf("stop task %s of %s at generation %d", task.id, task.issue, task.generation)
 	if task.zero() {
@@ -1438,7 +1441,7 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 	if reason == "" {
 		return fmt.Errorf("%s: a stop records why", describe)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'stopped', stopped_reason = $4, hold_reason = '',
+	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'stopped', stopped_reason = $4, hold_reason = '', reruns_stale = false,
 		`+endsStepWait+`
 		where issue = $1 and generation = $2 and task = $3 and state not in ('done', 'left')`, task.issue, int64(task.generation), task.id, reason)
 	if err != nil {
