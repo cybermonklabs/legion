@@ -181,9 +181,11 @@ function answeredOf(client: QueryClient): AnsweredReads {
   return reads;
 }
 
-/** The subscribe of a `useSyncExternalStore` reader that follows no change of its store: it reads
- *  the store's snapshot as it renders, and no change of the store draws it again - a reader of no
- *  read, or one that holds its reads (`features/refs/reference-reads-held.ts`). */
+/** The subscribe of a `useSyncExternalStore` reader that follows no change of its store: it adds
+ *  no listener, so the reader reads the store's snapshot as it renders and no later change of the
+ *  store is sent to it. React still compares the snapshot once the render commits, and draws the
+ *  reader again where the store changed between the two. For a reader of no read, or one that
+ *  holds its reads (`features/refs/reference-reads-held.ts`). */
 export const followNothing = (): (() => void) => () => undefined;
 
 /** Whether the read `queryKey` holds an answer of its view as it is held now: its last settled
@@ -191,10 +193,10 @@ export const followNothing = (): (() => void) => () => undefined;
  *  the view was last subscribed, and the view is still held. The rows a view let go leaves in its
  *  read are no answer of the next hold, which reads false until its own first answer settles. A
  *  refusal answers its hold once its route read lands, in a read that fails, so not as current.
- *  False with no key, which follows nothing. `subscribed` false reads the answer as the caller
- *  renders and follows no change of it, as a TanStack observer with `subscribed: false` reads its
- *  query: a reader that holds its reads takes the answer that stands when it is drawn, and no
- *  later answer draws it again. */
+ *  False with no key, which adds no listener. `subscribed` false reads the answer as the caller
+ *  renders and adds no listener, as a TanStack observer with `subscribed: false` reads its query:
+ *  a reader that holds its reads takes the answer that stands when it is drawn, and no later
+ *  answer is sent to it (`followNothing` says what React still checks at the commit). */
 export function useLiveAnswered(
   queryKey: QueryKey | undefined,
   { subscribed = true }: { readonly subscribed?: boolean } = {}

@@ -98,7 +98,7 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
   job           set-up  data build  browser timing basis   x 1.15 ->  bound  job sum                 ceiling
   shard            4 s        59 s  1,068 s                21 min     34   3,369 s, 56 min 9 s         56, 9 s short
   alone            5 s        62 s    176 s                4 min      4   1,195 s, 19 min 55 s        18, 115 s short
-  multiprocess     2 s        43 s    575 s               12 min     12   2,065 s, 34 min 25 s        33, 1 min 25 s short
+  multiprocess     2 s        43 s    575 s               12 min     12   2,065 s, 34 min 25 s        33, 85 s short
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
   visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
 
@@ -127,7 +127,7 @@ The 33-minute ceiling is 1,980 s, 85 s below that sum, so the job timeout can fi
 The shard, alone, multiprocess and visual jobs do not fit.
 The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
-So their ceilings stay 56, 18, 33 and 15 minutes, 9 s, 115 s, 1 min 25 s and 44 s below their sums, since no change raises a ceiling.
+So their ceilings stay 56, 18, 33 and 15 minutes, 9 s, 115 s, 85 s and 44 s below their sums, since no change raises a ceiling.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports under RUNNER_TEMP, where the steps after the browser step read them, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
 The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s.

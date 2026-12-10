@@ -951,7 +951,8 @@ interface HeldFullList {
  *  query, so a reader that names a session keeps no read alive. A reader that holds its reads
  *  (`held`, `ReferenceReadsHeld`) chooses the same way and follows none of it: as it renders, it
  *  reads which view the page holds, whether that view has answered since it was held, and its
- *  read's state, so a view's answer reaches it at its next render and no change draws it again. */
+ *  read's state, with no listener on any of them, so a view's answer reaches it at its next render
+ *  (`followNothing` says what React still checks at the commit). */
 function useHeldFullList(
   client: QueryClient,
   page: RegistryPage,
