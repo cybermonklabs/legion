@@ -632,6 +632,13 @@ function liftItems(
         start: blocksStart + blocksIndent.prefixEnd,
         text: `${quoteSpace}${" ".repeat(parent.indent)}${token} ${box}${" ".repeat(past - excess)}`,
       });
+      // A thematic break written with the new marker's own character would join the marker as
+      // one longer break, ending the list: it is written with underscores instead, which no
+      // marker uses, so it stays a break in the new item.
+      const breakStart = blocksStart + blocksIndent.indentEnd;
+      if (after[0].type === "thematicBreak" && text[breakStart] === token) {
+        edits.push({ end: lineEnd === -1 ? text.length : lineEnd, start: breakStart, text: "___" });
+      }
       shift = parent.indent + token.length + 1 - contentIndent(parent);
       shiftFrom = lineEnd + 1;
       if (excess > 0 && shiftFrom > 0) {
