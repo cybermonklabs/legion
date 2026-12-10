@@ -2257,6 +2257,18 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "words?.text",
   },
   {
+    file: `${FEATURES}/search/blocks/AgentStatusBlock.tsx`,
+    holds:
+      "an agent session's title in a roster block of the bar's answer, beside which no schema of the contract declares a tree (`TREE_PAIRS`)",
+    written: "cellText(row.title)",
+  },
+  {
+    file: `${FEATURES}/search/blocks/IssueListBlock.tsx`,
+    holds:
+      "an issue's title in an issue-list block of the bar's answer, beside which no schema of the contract declares a tree (`TREE_PAIRS`)",
+    written: "cellText(row.title)",
+  },
+  {
     file: `${FEATURES}/conversation/held-sends.ts`,
     holds: "the words a mention was typed as, matched against the draft and drawn nowhere",
     written: "mention.text",
