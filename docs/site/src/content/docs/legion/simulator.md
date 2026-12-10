@@ -699,6 +699,7 @@ A conflicting native tree that no entry or generation-fenced leave holds leaves 
 With no native membership line, the fallback is the tree the release stored when it recorded the child: its parent's stored live tree at that instant, deriving the parent's tree by the same rule.
 A later Dispatch reparent does not change that tree; only readmission, including hand-over or orphan carry, and adoption do.
 The fallback needs complete saved observations with no intervening readmission or adoption candidate, or native membership that resolves the candidates before it; otherwise the input stays incomplete.
+A reparent after the record is an adoption candidate only under a build whose readmit records the tree an issue left, since only those builds adopt; where candidate builds differ there, the stored tree is read only where the new parent's stored tree is the same tree, which every candidate then keeps.
 A first observation is a fresh root only where no earlier todo, which the daemon may have recorded as a child, and no gap in the saved sequence comes before it.
 The handover's `source` identifies `native-leave`, `native-line`, `stored-tree` or, for an explicit `admission hand-over` line, `native-handover`.
 An unresolved orphan has an unreadable input whose reason starts with `orphan former tree incomplete`: an `unplaced-queued-root` inside the reach, a `reentry-history` before it.

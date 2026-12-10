@@ -277,6 +277,9 @@ body: |-
     change of tree does. Under the six early builds, whose readmit records no tree an issue left, a
     pre-reach orphan leaves no hand-over mark. Those builds still decide orphanhood on the stored
     tree: when live it keeps the child, and when unproved it leaves the transition incomplete.
+    Candidate builds that differ on that record read the orphan where the stored tree is the
+    entry's tree, leaving only the mark incomplete, and a later reparent where the new parent's
+    stored tree is that same tree; otherwise the transition stays incomplete.
     With no native membership line, an orphan's former tree, a pre-reach orphan's included,
     comes from the release's child record, using its parent's
     stored live tree at that instant and deriving the parent's tree by the same rule. A later

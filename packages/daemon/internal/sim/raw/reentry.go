@@ -925,7 +925,10 @@ func (b *traceBuilder) beforeReach(iss *issueTrace, ev DispatchEvent, read readE
 		}
 		if noFormer || split {
 			stored, why := b.storedTree(iss, ev.At, nil)
-			if why == "" && split && stored != tree {
+			switch {
+			case split && why != "":
+				why = reason + ", and the stored tree is unproved: " + why
+			case split && stored != tree:
 				why = reason + ", and the stored tree " + stored + " is not the entry's tree " + tree
 			}
 			if why != "" {
@@ -2089,11 +2092,13 @@ func (b *traceBuilder) storedTreeSince(iss *issueTrace, tree string, from, until
 			}
 			if ev.Issue.Parent != "" && (previous == nil || previous.Issue.Parent != ev.Issue.Parent ||
 				tree == iss.key && ev.Issue.Status == "todo") {
-				none, _, reason := b.noFormerTreeAt(iss.key, ev.At)
-				if reason != "" {
+				none, split, reason := b.noFormerTreeAt(iss.key, ev.At)
+				if reason != "" && !split {
 					return "", reason
 				}
-				// The six noFormerTree builds also predate adoption (no workflow/adopt.go).
+				// The six noFormerTree builds also predate adoption (no workflow/adopt.go). Where
+				// candidates differ there (split), the stored tree stays tree under both only where
+				// an adopting build would leave it too: the new parent's stored tree is tree.
 				if !none {
 					parentTree, reason := b.storedTree(b.t.issues[ev.Issue.Parent], ev.At, path)
 					if reason != "" || parentTree != tree {
