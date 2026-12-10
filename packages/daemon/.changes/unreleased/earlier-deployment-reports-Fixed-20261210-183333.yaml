@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    Each step's task now includes the verdict and summary of every earlier deployment
+    step of that task, not just its immediate predecessor. Resumes include the reports
+    too, and a step that runs again replaces its earlier report. Builtin handoff versions
+    and reports that send failed work back to an earlier step remain intact.
+time: 2026-12-10T18:33:33Z
+custom:
+    Issue: earlier-deployment-reports

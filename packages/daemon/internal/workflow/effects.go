@@ -1894,13 +1894,30 @@ func taskReported(issue record.Issue, at Standing, report, reason string) string
 	return text + at.owners
 }
 
+// deploymentReportInStanding says whether reportsBefore already names handoff's deployment
+// step in the start's standing. A forward start reads the earlier steps of its own task;
+// a return still needs the failed later step's report from startReport. The running step
+// was read after the move (moveTask), before a wait for its agent can hold the start.
+func deploymentReportInStanding(issue record.Issue, handoff record.PhaseRow) bool {
+	if handoff.StepTask == "" || handoff.StepTask != issue.ViewTask || handoff.StepPlace <= 0 {
+		return false
+	}
+	for _, step := range issue.Running {
+		if step.Task == handoff.StepTask && step.Phase == issue.Phase &&
+			step.Place.Kind == record.PlaceStep && step.Place.Position > handoff.StepPlace {
+			return true
+		}
+	}
+	return false
+}
+
 // startReport is what a start of a step of issue tells between where the work stands and its reason
 // (task): the report of the step before it that handoff is the row of (Handoff:, Handoff commit:,
-// the tester's verdict or the report of a step of the deployment's), then pr, the task's pull
-// request, named as owner/name#number (pullRequestPart), with what a retro and a merge read of it,
-// each sentence after a space. It reads issue's key and phase and no standing, so the start of a
-// step that waits for its agent keeps it as written (Engine.start), and the start after the wait
-// tells it in its place.
+// the tester's verdict or a deployment step's report where reportsBefore does not already name
+// it), then pr, the task's pull request, named as owner/name#number (pullRequestPart), with what
+// a retro and a merge read of it, each sentence after a space. The scoped issue's running steps
+// say which report the standing includes. A start that waits for its agent keeps this text as
+// written (Engine.start), and the start after the wait tells it in its place.
 func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullRequest) string {
 	var text string
 	if handoff.HandoffRecord != "" {
@@ -1916,9 +1933,11 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
 	switch {
 	case handoff.Verdict == "":
 	case claim.IsDeploymentRole(handoff.Role):
-		text += fmt.Sprintf(" Step %d (%s) %s: %s.", handoff.StepPlace, handoff.Role, reportedLabel, handoff.Verdict)
-		if summary := strings.TrimSpace(handoff.Summary); summary != "" {
-			text += " " + sentence(summary)
+		if !deploymentReportInStanding(issue, handoff) {
+			text += fmt.Sprintf(" Step %d (%s) %s: %s.", handoff.StepPlace, handoff.Role, reportedLabel, handoff.Verdict)
+			if summary := strings.TrimSpace(handoff.Summary); summary != "" {
+				text += " " + sentence(summary)
+			}
 		}
 	default:
 		text += " " + testerVerdictLabel + ": " + handoff.Verdict + "."

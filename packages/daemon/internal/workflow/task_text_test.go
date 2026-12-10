@@ -395,6 +395,48 @@ func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 	})
 }
 
+// Each report belongs to its task and step, even when another task or a later step of the
+// same role has a newer row. A start and a resume both keep the two checker reports distinct.
+func TestEarlierDeploymentReportsKeepTheirTaskAndStep(t *testing.T) {
+	t.Parallel()
+	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Reviewing, ViewTask: "a",
+		Running: []record.RunningStep{
+			{Task: "b", Place: stepPlace(3), Role: claim.RoleReviewer, Phase: phase.Reviewing},
+			{Task: "a", Place: stepPlace(3), Role: claim.RoleReviewer, Phase: phase.Reviewing},
+		}}
+	steps := []record.PlanStep{
+		{Task: "a", Position: 1, Role: "checker", Type: plan.TypeTesting},
+		{Task: "a", Position: 2, Role: "checker", Type: plan.TypeTesting},
+		{Task: "a", Position: 3, Role: "reviewer", Type: plan.TypeReview},
+	}
+	w := Walk{Stored: true, Task: "a", Text: "Check both parts.", Steps: steps,
+		Line: []phase.Phase{phase.Step, phase.Step, phase.Reviewing}, State: record.TaskRunning, Place: stepPlace(3)}
+	rows := []record.PhaseRow{
+		{Role: "checker", StepTask: "b", StepPlace: 1, Entry: 40, Verdict: "fail", Summary: "Another task's report."},
+		{Role: "checker", StepTask: "a", StepPlace: 2, Entry: 30, Verdict: "pass", Summary: "The second check passed."},
+		{Role: "checker", StepTask: "a", StepPlace: 1, Entry: 20, Verdict: "pass", Summary: "The first check passed."},
+		{Role: "checker", Entry: 10, Verdict: "fail", Summary: "The legacy role report."},
+	}
+	at, err := standingText(issue, nil, w, rows, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, text string }{
+		{"start", task(issue, at, rows[1], nil, "")},
+		{"resume", resumeText(issue, at)},
+	} {
+		for _, report := range []string{
+			" Step 1 (checker) reported: pass. The first check passed.",
+			" Step 2 (checker) reported: pass. The second check passed.",
+		} {
+			if count := strings.Count(tc.text, report); count != 1 {
+				t.Fatalf("the reviewer's %s carries report %q %d times, want once: %q", tc.name, report, count, tc.text)
+			}
+		}
+		lacks(t, "reviewer's "+tc.name, tc.text, "Another task's report.", "The legacy role report.", "reported: fail.")
+	}
+}
+
 // An issue with no plan rows, which started before plans existed, is told a task whose first line,
 // the working copy line, names its branch, before the lines that name its phase, and which holds
 // none of the labels a plan adds: the prompts read a task with no `Task:` line as such an issue.

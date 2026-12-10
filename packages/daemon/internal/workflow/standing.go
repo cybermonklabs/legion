@@ -649,25 +649,33 @@ func stepsLine(words []string, besideMerge bool) string {
 	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, strings.Join(named, ", "), after)
 }
 
-// reportsBefore is one ` Step <j> (<role>) reported: <word> version <v>.` for each step of w's
-// task before the step at place whose row holds a handoff record: the record that role's
-// completion of that step named, which `dispatch handoff-read --phase <word> --version <v>` reads.
-// Each step is named as its plan writes it, its word of words (plan.Words). The run of each step
-// keeps a row of its own, its role's row of its task's step at its place (record.StepRowOf, which
-// reads a role's row of no step, one that ran before the plan's rows, as its step's until the
-// step's own row stands), and each step before a running one completed in the run that led to it:
-// a step that runs again after a return writes its new record on its row before the step after it
-// starts. A step whose role writes no handoff record has no line: the owner's acceptance, the
-// architect's, and a step of a role the deployment defines, which runs as step, the phase RoleFor
-// names no role for.
+// reportsBefore names the report of each earlier step of w's task. A builtin role's line is
+// ` Step <j> (<role>) reported: <word> version <v>.`, naming the handoff record its completion
+// named, which `dispatch handoff-read --phase <word> --version <v>` reads. A deployment role's
+// line carries its verdict and summary, since it writes no handoff record. Each step is named
+// as its plan writes it, its word of words (plan.Words), and its role is read from the step,
+// since every deployment role runs as the same phase, step. The run of each step keeps a row
+// of its own (record.StepRowOf), so a later start reads that step's report of its own task,
+// not another step's or task's newer report of the same role. A step that runs again after a
+// return clears its own row and writes its new report before the step after it starts. The
+// owner's acceptance and the architect write no report here.
 func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) string {
 	var text strings.Builder
 	for j := 1; j < place; j++ {
-		role := phase.RoleFor(w.Line[j-1])
+		role := claim.Role(w.Steps[j-1].Role)
 		if role == "" || role == claim.RoleArchitect {
 			continue
 		}
-		if row, _ := record.StepRowOf(rows, role, w.Task, j); row.HandoffRecord != "" {
+		row, _ := record.StepRowOf(rows, role, w.Task, j)
+		if claim.IsDeploymentRole(role) {
+			if row.Verdict != "" {
+				fmt.Fprintf(&text, " Step %d (%s) %s: %s.", j, words[j-1], reportedLabel, row.Verdict)
+				if summary := strings.TrimSpace(row.Summary); summary != "" {
+					text.WriteByte(' ')
+					text.WriteString(sentence(summary))
+				}
+			}
+		} else if row.HandoffRecord != "" {
 			fmt.Fprintf(&text, " Step %d (%s) %s: %s version %d.", j, words[j-1], reportedLabel, handoffWord(role), row.HandoffVersion)
 		}
 	}
