@@ -31,14 +31,15 @@ const (
 )
 
 // headWriteTrace traces the pool of a head write under test: it counts the owner tries the write
-// makes (store.TryOwnerLocks) and its waits for an owner's row outside its transaction
-// (store.WaitForOwnerRows), and where pause names a statement it holds the write after the first
+// makes (store.TryOwnerLocks), its waiting owner locks (store.LockOwners), and its locks of an
+// owner's row `for no key update` (store.WaitForOwnerRows outside its transaction, or LockOwners
+// beside an earlier build), and where pause names a statement it holds the write after the first
 // statement holding that text, until release closes.
 type headWriteTrace struct {
-	tries, rowWaits atomic.Int64
-	pause           string
-	once            sync.Once
-	paused, release chan struct{}
+	tries, locks, rowWaits atomic.Int64
+	pause                  string
+	once                   sync.Once
+	paused, release        chan struct{}
 }
 
 type headWritePauseKey struct{}
@@ -51,6 +52,8 @@ func (h *headWriteTrace) count(sql string) {
 	switch {
 	case strings.Contains(sql, "owner_lock('try'"):
 		h.tries.Add(1)
+	case strings.Contains(sql, "owner_lock('exclusive'"):
+		h.locks.Add(1)
 	case strings.HasSuffix(strings.TrimSpace(sql), `collate "C" for no key update`):
 		h.rowWaits.Add(1)
 	}
@@ -333,6 +336,7 @@ func TestAHeadMoveWaitsOutsideForADestinationRowAnEarlierBuildHolds(t *testing.T
 // writes again from a row that credits nobody: no wait-for cycle forms at any step, and the write
 // answers nil.
 func TestAHeadWriteWaitsOutsideForAnIssueAnEarlierBuildDeletes(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	pool, ctx := database.Pool, t.Context()
 	left, reached := seedHeadIssue(t, ctx, pool, 86), seedHeadIssue(t, ctx, pool, 87)
@@ -389,6 +393,7 @@ func TestAHeadWriteWaitsOutsideForAnIssueAnEarlierBuildDeletes(t *testing.T) {
 // No wait-for cycle forms, no transaction of the new write is open past
 // storetest.HeldWaitTransactionBound, and once the owner is given back both writers commit.
 func TestAHeadWriteBesideAnOldHeadWriterWaitingOnAnOwnerFormsNoCycle(t *testing.T) {
+	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
 	database := storetest.Open(t)
 	pool, ctx := database.Pool, t.Context()
 	left, reached := seedHeadIssue(t, ctx, pool, 88), seedHeadIssue(t, ctx, pool, 89)
@@ -483,6 +488,7 @@ func queueOwnerHolder(t *testing.T, pool *store.Pool, owner store.Owner) *ownerH
 // round, with no cap on its tries and no transaction open past storetest.HeldWaitTransactionBound,
 // and once no holder queues any more it records the move and answers nil.
 func TestAHeadMoveOutlastsAQueueOfOwnerHolders(t *testing.T) {
+	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
 	database := storetest.Open(t)
 	pool, ctx := database.Pool, t.Context()
 	left, reached := seedHeadIssue(t, ctx, pool, 90), seedHeadIssue(t, ctx, pool, 91)
@@ -542,6 +548,7 @@ func TestAHeadMoveOutlastsAQueueOfOwnerHolders(t *testing.T) {
 // under the transaction-age bound. On the successful branch, pg_locks identifies the waiting
 // probe and this invocation's protected head write as different virtual transactions.
 func TestADuplicateHeadDeliveryWaitsInRollbackOnlyProbes(t *testing.T) {
+	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
 	for _, commits := range []bool{true, false} {
 		t.Run(fmt.Sprintf("older-commits-%t", commits), func(t *testing.T) {
 			database := storetest.Open(t)
@@ -632,6 +639,120 @@ func TestADuplicateHeadDeliveryWaitsInRollbackOnlyProbes(t *testing.T) {
 			}
 			if got := readHead(t, ctx, pool, "acme/widgets", 196); got.HeadSHA != wantSHA {
 				t.Fatalf("stored head SHA %q, want %q", got.HeadSHA, wantSHA)
+			}
+		})
+	}
+}
+
+// TestAnAttributionWriteLocksEveryOwnerItsTryDidNotTake: the attribution writer
+// (writeHeadAttributionAndLinkRead) leaves its LockOwners out only where the transaction's try
+// (store.TryOwnerLocks) took the owner of every event the writer appends. Then it runs no
+// LockOwners statement, beside an earlier build too, where the try took the owners' rows as well.
+// Where the try left one owner untaken, the writer takes every owner in LockOwners before its
+// first append, and waits there for the transaction that holds the untaken one. With no try at
+// all beside an earlier build, the writer runs LockOwners and locks the owners' rows `for no key
+// update`, as before. In every case both events are appended once the writer holds both owners.
+func TestAnAttributionWriteLocksEveryOwnerItsTryDidNotTake(t *testing.T) {
+	t.Parallel()
+	both := func(left, reached string) []store.Owner {
+		return []store.Owner{store.IssueOwner(left), store.IssueOwner(reached)}
+	}
+	onlyLeft := func(left, _ string) []store.Owner { return []store.Owner{store.IssueOwner(left)} }
+	none := func(string, string) []store.Owner { return nil }
+	for _, row := range []struct {
+		name string
+		// legacy registers a live process of an earlier build, so owner locks take the owners' rows.
+		legacy bool
+		// tried is the owners the transaction tries before the writer runs.
+		tried func(left, reached string) []store.Owner
+		// held has another transaction hold the reached issue's owner lock, which the try leaves out.
+		held bool
+		// locks is whether the writer must run LockOwners.
+		locks bool
+	}{
+		{name: "every-owner-tried", tried: both},
+		{name: "every-owner-tried-beside-an-earlier-build", legacy: true, tried: both},
+		{name: "one-owner-untaken", tried: onlyLeft, held: true, locks: true},
+		{name: "no-try-beside-an-earlier-build", legacy: true, tried: none, locks: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			pool, ctx := database.Pool, t.Context()
+			left, reached := seedHeadIssue(t, ctx, pool, 92), seedHeadIssue(t, ctx, pool, 93)
+			if row.legacy {
+				registerEarlierBuild(t, pool)
+			}
+			var holder pgx.Tx
+			if row.held {
+				holder, _ = beginOn(t, pool)
+				if err := store.LockOwner(ctx, holder, store.IssueOwner(reached)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const name = "dispatch-attribution-owner-locks"
+			trace := newHeadWriteTrace("")
+			writer := headWriterPool(t, pool, trace, name)
+			written := make(chan error, 1)
+			go func() {
+				written <- func() error {
+					tx, err := writer.Begin(ctx)
+					if err != nil {
+						return err
+					}
+					defer func() { _ = tx.Rollback(context.Background()) }()
+					var taken []store.Owner
+					if tried := row.tried(left, reached); len(tried) > 0 {
+						try, err := store.TryOwnerLocks(ctx, tx, tried...)
+						if err != nil {
+							return err
+						}
+						if len(try.Locked) > 0 || len(try.Rows) > 0 {
+							return fmt.Errorf("the try found owners %v and rows %v held", try.Locked, try.Rows)
+						}
+						taken = try.Taken
+					}
+					head := attributedHeadRow(192, &reached, sourceBranch)
+					if _, err := writeHeadAttributionAndLinkRead(ctx, tx, events.NewBroker(), head, &left, true, taken); err != nil {
+						return err
+					}
+					return tx.Commit(ctx)
+				}()
+			}()
+			if row.held {
+				testwait.Until(t, "the writer to wait in LockOwners for the owner its try left untaken", func() (bool, bool) {
+					select {
+					case err := <-written:
+						t.Fatalf("the writer answered %v while another transaction held %s's owner", err, reached)
+					default:
+					}
+					var waiting bool
+					if err := pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+						where datname = current_database() and application_name = $1
+						  and cardinality(pg_blocking_pids(pid)) > 0 and query like '%owner_lock(''exclusive''%')`, name).Scan(&waiting); err != nil {
+						t.Fatal(err)
+					}
+					return waiting, waiting
+				})
+				if err := holder.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := testwait.Receive(t, "the attribution writer", written); err != nil {
+				t.Fatalf("the attribution writer: %v", err)
+			}
+			locks, rows := trace.locks.Load(), trace.rowWaits.Load()
+			t.Logf("the writer ran %d LockOwners statements and %d row locks `for no key update` after %d owner tries", locks, rows, trace.tries.Load())
+			if (locks > 0) != row.locks {
+				t.Errorf("the writer ran %d LockOwners statements, want them run %t", locks, row.locks)
+			}
+			if row.legacy && row.locks && rows == 0 {
+				t.Error("beside an earlier build, the writer's LockOwners took no owner row `for no key update`")
+			}
+			for _, issue := range []string{left, reached} {
+				if moved := attributionEvents(t, ctx, pool, issue); len(moved) != 1 {
+					t.Errorf("%s carries %d attribution events, want the move's one", issue, len(moved))
+				}
 			}
 		})
 	}

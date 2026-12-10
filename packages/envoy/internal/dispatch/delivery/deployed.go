@@ -132,7 +132,19 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 // takes the change log's lock. If intake and reconcile cross, the second finds deployed_event_at
 // set or another issue on the row. Its update marks nothing, and it rolls back the event it
 // appended.
+//
+// The delivery's claim comes after the issue's owner lock. Where another transaction holds that
+// claim, the attempt rolls back, the owner lock with it, so the probe that then waits for the claim
+// holds no owner lock (waitForClaim): an older writer that holds the claim and waits for the
+// issue's lock forms no cycle with it. The attempt then runs again, the owner lock first and the
+// claim after it (retryClaim).
 func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.Broker, pr shippedPullRequest) (bool, error) {
+	return retryClaim(ctx, pool, func() (bool, error) { return recordDeployedEventOnce(ctx, pool, broker, pr) })
+}
+
+// recordDeployedEventOnce is one transaction of recordDeployedEvent. It answers *claimBusy, having
+// rolled back, where another transaction holds the delivery's claim.
+func recordDeployedEventOnce(ctx context.Context, pool *store.Pool, broker *events.Broker, pr shippedPullRequest) (bool, error) {
 	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldOwners(store.IssueOwner(pr.IssueKey)))
 	if err != nil {
 		return false, err

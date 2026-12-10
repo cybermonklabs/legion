@@ -185,7 +185,17 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, deploy model.Deploy) (m
 // commit; the first deploys a repository records, and a rerun of the current build, owe none. It
 // waits for the program lock of the deploy repository's delivery program before its transaction
 // begins (deployProgramKey), and claims the delivery ctx carries in the transaction after it.
+// Where another transaction holds that claim, the attempt rolls back, the program lock with it, so
+// the probe that then waits for the claim holds no program lock (waitForClaim): an older writer
+// that holds the claim and waits for the program lock forms no cycle with it. The attempt then
+// runs again, the program lock first and the claim after it (retryClaim).
 func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings DeliverySettings) (int, error) {
+	return retryClaim(ctx, pool, func() (int, error) { return recordProductionDeploysOnce(ctx, pool, settings) })
+}
+
+// recordProductionDeploysOnce is one transaction of RecordProductionDeploys. It answers
+// *claimBusy, having rolled back, where another transaction holds the delivery's claim.
+func recordProductionDeploysOnce(ctx context.Context, pool *store.Pool, settings DeliverySettings) (int, error) {
 	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(deployProgramKey(settings.DeployRepo, "delivery")))
 	if err != nil {
 		return 0, err

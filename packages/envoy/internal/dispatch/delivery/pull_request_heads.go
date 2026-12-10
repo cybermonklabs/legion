@@ -276,7 +276,11 @@ func markHeadNotStored(err error) error {
 //
 // A write with a delivery id in ctx (deliveryIDOf: the intake's) claims its effect (claimEffect,
 // effectPullRequestHead) in the same transaction, so a delivery seen again writes the head, its
-// event and its branch commit no second time.
+// event and its branch commit no second time. That claim, and the claim of the attribution move's
+// events (effectAttribution) after the head row, are tries: where another transaction holds one,
+// the write rolls back, with the head link read's lock and the head row it took before the claim,
+// waits for that claim in rollback-only probes that hold no lock (waitForClaim), and writes again
+// from the start, the claims and the locks in their order.
 //
 // broker is what the attribution's own events are appended through, and it may be nil: a nil
 // broker writes the row and appends nothing, so a caller that holds none hands over nothing
@@ -320,9 +324,10 @@ func markHeadNotStored(err error) error {
 func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
 	for {
 		err := upsertPullRequestHeadOnce(ctx, pool, broker, head)
-		if errors.Is(err, errHeadClaimBusy) {
-			if err := waitForHeadClaim(ctx, pool); err != nil {
-				return fmt.Errorf("%w: record the delivery of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
+		var claim *claimBusy
+		if errors.As(err, &claim) {
+			if err := waitForClaim(ctx, pool, claim); err != nil {
+				return fmt.Errorf("%w: wait for the claim of %s of the head of %s#%d: %w", ErrHeadNotStored, claim.effect, head.Repo, head.Number, err)
 			}
 			continue
 		}
@@ -394,7 +399,7 @@ func upsertPullRequestHeadOnce(ctx context.Context, pool *store.Pool, broker *ev
 		return fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if claimed, err := tryHeadClaim(ctx, tx); err != nil || !claimed {
+	if claimed, err := claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
 		if err != nil {
 			return fmt.Errorf("%w: record the delivery of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 		}
@@ -446,16 +451,20 @@ func upsertPullRequestHeadOnce(ctx context.Context, pool *store.Pool, broker *ev
 		return err
 	}
 	var moved []model.Event
+	var taken []store.Owner
 	if applied {
 		recordMove := records && !sameText(left, head.IssueKey)
 		if recordMove {
+			// The move's claim, tried after the head claim, the head link read's lock and the head
+			// row: another transaction's claim rolls all of them back before UpsertPullRequestHead
+			// waits for it (claimBusy, waitForClaim).
 			if _, err := claimEffect(ctx, tx, effectAttribution); err != nil {
 				return markHeadNotStored(err)
 			}
 			// The move's owners, where every writer of the head row takes them: tried, never waited
 			// for inside this transaction, and given back by its rollback where another transaction
 			// holds one's advisory lock or, beside an earlier build, its row. With all of them taken,
-			// the LockOwners of writeHeadAttributionAndLinkRead finds them its own and waits for none.
+			// writeHeadAttributionAndLinkRead runs no LockOwners of its own: it would wait for none.
 			owners := moveOwners(left, head.IssueKey)
 			try, err := store.TryOwnerLocks(ctx, tx, owners...)
 			if err != nil {
@@ -469,8 +478,9 @@ func upsertPullRequestHeadOnce(ctx context.Context, pool *store.Pool, broker *ev
 				}
 				return markHeadNotStored(busy)
 			}
+			taken = try.Taken
 		}
-		if moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
+		if moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove, taken); err != nil {
 			return markHeadNotStored(err)
 		}
 	}
@@ -542,13 +552,16 @@ type IssuePullRequestAttributionEventPayload struct {
 //
 // LockOwners sorts the owner locks in a separate call before the batch so that opposite moves
 // take the locks in the same order. This also matches an issue PATCH's owner-before-owed-row
-// lock order. UpsertPullRequestHead has tried those owners and taken them by then, so the call
-// is granted at once.
+// lock order. taken is the owners the transaction already holds from its try (store.TryOwnerLocks,
+// which beside an earlier build took their rows too). Where it holds the owner of every event,
+// LockOwners would be granted at once and wait for nothing, and the call is left out: it would
+// be one more statement inside the transaction's xid window. Every other caller, nil taken
+// included, takes them here in lock-key order before its first append, as before.
 //
 // The head row lock blocks a delete of the old issue from nulling the attribution. The upsert's
 // foreign key check rejects an attribution to a missing destination issue.
 func writeHeadAttributionAndLinkRead(
-	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove bool,
+	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove bool, taken []store.Owner,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	if recordMove {
@@ -564,8 +577,10 @@ func writeHeadAttributionAndLinkRead(
 				})
 			}
 		}
-		if err := broker.LockOwners(ctx, tx, changes...); err != nil {
-			return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
+		if !eventOwnersTaken(changes, taken) {
+			if err := broker.LockOwners(ctx, tx, changes...); err != nil {
+				return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
+			}
 		}
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
@@ -582,6 +597,17 @@ func writeHeadAttributionAndLinkRead(
 		return nil, err
 	}
 	return changes, nil
+}
+
+// eventOwnersTaken reports whether taken holds the owner lock of every event of changes, each an
+// issue's event.
+func eventOwnersTaken(changes []model.Event, taken []store.Owner) bool {
+	for _, event := range changes {
+		if event.IssueKey == nil || !slices.Contains(taken, store.IssueOwner(*event.IssueKey)) {
+			return false
+		}
+	}
+	return true
 }
 
 // headIssueBefore is the issue the stored row credits the pull request to, read for no key

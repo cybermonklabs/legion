@@ -15,6 +15,7 @@ import (
 // head row is then held for longer than the internal 1 ms try, and its later read still waits
 // successfully under the earlier timeout rather than leaking the claim's try into the effect.
 func TestTheHeadClaimTryRestoresTheExactLockTimeout(t *testing.T) {
+	// Not parallel: it holds the head row 2.5 s inside the post-claim read's 4 s lock_timeout.
 	database := storetest.Open(t)
 	pool, ctx := database.Pool, t.Context()
 	head := attributedHeadRow(197, nil, sourceNone)
@@ -33,7 +34,7 @@ func TestTheHeadClaimTryRestoresTheExactLockTimeout(t *testing.T) {
 	if err := tx.QueryRow(ctx, `show lock_timeout`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	if claimed, err := tryHeadClaim(withDeliveryID(ctx, "restore-head-claim-timeout"), tx); err != nil || !claimed {
+	if claimed, err := claimEffect(withDeliveryID(ctx, "restore-head-claim-timeout"), tx, effectPullRequestHead); err != nil || !claimed {
 		t.Fatalf("claim = %t, error %v", claimed, err)
 	}
 	if err := tx.QueryRow(ctx, `show lock_timeout`).Scan(&after); err != nil || after != before {
@@ -58,6 +59,7 @@ func TestTheHeadClaimTryRestoresTheExactLockTimeout(t *testing.T) {
 // has waited longer than the 1 ms effect try. The caller gets its context error, no effect or
 // claim commits, and no backend or acquired connection remains from the cancelled invocation.
 func TestCancellingAHeadClaimProbeLeavesNoClaimOrBackend(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	pool, base := database.Pool, t.Context()
 	old, _ := beginOn(t, pool)
@@ -119,6 +121,7 @@ func TestCancellingAHeadClaimProbeLeavesNoClaimOrBackend(t *testing.T) {
 // less than SessionLockTry, but together they outlast it. Every probe remains bounded over the
 // successive conflicts, rolls back, and the effect eventually commits exactly one claim.
 func TestAHeadClaimProbeBoundsSuccessiveOlderWriters(t *testing.T) {
+	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over two holds of 1.2 s.
 	database := storetest.Open(t)
 	pool, ctx := database.Pool, t.Context()
 	const delivery = "successive-head-claim-writers"

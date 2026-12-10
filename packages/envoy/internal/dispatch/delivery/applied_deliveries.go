@@ -2,6 +2,9 @@ package delivery
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -59,29 +62,156 @@ type dbWriter interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// A claim waits for no other writer inside the transaction of its effect. An older writer's claim
+// of the same delivery and effect, not yet committed or rolled back, makes the claim's insert wait
+// for that writer's end, and PostgreSQL has no NOWAIT form of `insert ... on conflict do nothing`.
+// So the claim is a try (claimEffect): it runs under a lock_timeout of claimLockTry and, where it
+// finds the claim held, answers claimBusy. The caller's whole effect transaction then rolls back,
+// with every lock it took before the claim, and waitForClaim waits for the older writer in
+// rollback-only probe transactions that hold nothing else. Then the effect runs again from its
+// start: it takes its earlier locks again in their order, and then the claim (retryClaim). A probe
+// that waited while it held a lock of the rolled-back attempt could close a cycle with an older
+// writer that holds the claim and waits for that lock, a cycle Postgres breaks only after
+// deadlock_timeout.
+
+// claimLockTry is the lock_timeout a claim tries under: an internal try, never a refusal a caller
+// sees.
+const claimLockTry = time.Millisecond
+
+const (
+	claimInsert = `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
+		on conflict (delivery_id, effect) do nothing`
+	claimSaveTimeout    = `select set_config('dispatch.claim_lock_timeout', current_setting('lock_timeout'), true)`
+	claimSetTimeout     = `select set_config('lock_timeout', $1, true)`
+	claimRestoreTimeout = `select set_config('lock_timeout', current_setting('dispatch.claim_lock_timeout'), true)`
+)
+
+// claimBusy is a claim try (claimEffect) that found the claim of effect for delivery held by
+// another transaction that has not ended. The transaction of the try must roll back whole before
+// waitForClaim waits for that claim. retryClaim does both.
+type claimBusy struct {
+	delivery, effect string
+}
+
+func (b *claimBusy) Error() string {
+	return fmt.Sprintf("another transaction holds the claim of effect %q of delivery %s", b.effect, b.delivery)
+}
+
 // claimEffect records in tx that the delivery ctx carries applied effect, and answers whether tx
 // is to write the effect: false where the delivery applied it before. A ctx with no delivery claims
-// nothing and answers true.
+// nothing and answers true. In one batch, as separate statements, it saves the exact current
+// lock_timeout, sets claimLockTry, inserts the claim and restores the saved setting, so the
+// effect's later statements wait under the setting they had before the claim. Where another
+// transaction holds the claim, it answers *claimBusy after a wait of no more than the try. A
+// successful claim stays atomic with the effect. A busy claim makes the caller roll back the
+// entire effect transaction and wait outside it (retryClaim), and no caller sees it as a refusal.
 func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 	delivery := deliveryIDOf(ctx)
 	if delivery == "" {
 		return true, nil
 	}
-	tag, err := tx.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
-		on conflict (delivery_id, effect) do nothing`, delivery, effect)
-	if err != nil {
-		return false, err
+	batch := &pgx.Batch{}
+	batch.Queue(claimSaveTimeout)
+	batch.Queue(claimSetTimeout, strconv.FormatInt(claimLockTry.Milliseconds(), 10))
+	claimed := false
+	batch.Queue(claimInsert, delivery, effect).Exec(func(tag pgconn.CommandTag) error {
+		claimed = tag.RowsAffected() == 1
+		return nil
+	})
+	batch.Queue(claimRestoreTimeout)
+	err := tx.SendBatch(ctx, batch).Close()
+	if ctx.Err() != nil {
+		return false, ctx.Err()
 	}
-	return tag.RowsAffected() == 1, nil
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return false, &claimBusy{delivery: delivery, effect: effect}
+	}
+	return claimed, err
+}
+
+// retryClaim runs attempt, one whole transaction of an effect with its claim (claimEffect). When
+// attempt answers a *claimBusy, it has rolled its transaction back, with every lock it took. Then
+// waitForClaim waits for the older writer outside any transaction, and attempt runs again from its
+// start: it takes its locks again in their original order, and then the claim. There is no cap on
+// attempts. Only ctx ends the retries, and its error is kept.
+func retryClaim[T any](ctx context.Context, pool *store.Pool, attempt func() (T, error)) (T, error) {
+	for {
+		answer, err := attempt()
+		var busy *claimBusy
+		if !errors.As(err, &busy) {
+			return answer, err
+		}
+		if err := waitForClaim(ctx, pool, busy); err != nil {
+			var none T
+			return none, fmt.Errorf("wait for the claim of effect %q of delivery %s: %w", busy.effect, busy.delivery, err)
+		}
+	}
+}
+
+// waitForClaim waits for busy's claim in explicit probe transactions that ALWAYS roll back. An
+// implicit insert would commit a claim without its effect, and a redelivery would then lose that
+// effect. Each probe is fresh and holds no other lock. It has the caller's deadline and a
+// whole-attempt budget of SessionLockTry, BEGIN and setup included, and an SQL statement_timeout and
+// lock_timeout of the same span. The statement bound covers successive conflicting writers within
+// one insert, not only each lock acquisition. A 55P03 or 57014 (pg_cancel_backend included), or a
+// probe whose budget ended while ctx still lives, starts a fresh probe only after the rollback.
+// There is no cap on attempts.
+func waitForClaim(ctx context.Context, pool *store.Pool, busy *claimBusy) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, store.SessionLockTry)
+		err := probeClaim(probeCtx, pool, busy)
+		expired := probeCtx.Err() != nil
+		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil {
+			return nil
+		}
+		var pgErr *pgconn.PgError
+		if expired || (errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014")) {
+			continue
+		}
+		return err
+	}
+}
+
+// probeClaim never commits, even when its insert succeeds. Its rollback finishes before
+// waitForClaim begins another probe or the effect is tried again.
+func probeClaim(ctx context.Context, pool *store.Pool, busy *claimBusy) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	batch := &pgx.Batch{}
+	batch.Queue(claimSetTimeout, strconv.FormatInt(store.SessionLockTry.Milliseconds(), 10))
+	batch.Queue(store.StatementTimeoutSetting(store.SessionLockTry))
+	batch.Queue(claimInsert, busy.delivery, busy.effect)
+	return tx.SendBatch(ctx, batch).Close()
 }
 
 // appliedOnce runs write as effect of the delivery ctx carries, once: in one transaction with the
-// effect's claim, and not at all where the delivery applied the effect before. A ctx with no
-// delivery runs write on the pool.
+// effect's claim, and not at all where the delivery applied the effect before. A claim another
+// transaction holds rolls that transaction back, and the claim and write run again once the claim
+// is free (retryClaim). A ctx with no delivery runs write on the pool.
 func appliedOnce(ctx context.Context, pool *store.Pool, effect string, write func(q dbWriter) error) error {
 	if deliveryIDOf(ctx) == "" {
 		return write(pool)
 	}
+	_, err := retryClaim(ctx, pool, func() (struct{}, error) {
+		return struct{}{}, appliedOnceAttempt(ctx, pool, effect, write)
+	})
+	return err
+}
+
+// appliedOnceAttempt is one transaction of appliedOnce. It answers *claimBusy, having rolled back,
+// where another transaction holds the effect's claim.
+func appliedOnceAttempt(ctx context.Context, pool *store.Pool, effect string, write func(q dbWriter) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
