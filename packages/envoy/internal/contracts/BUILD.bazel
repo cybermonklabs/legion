@@ -21,6 +21,7 @@ go_library(
         "dispatch_tool_dispatch_constraints_generated.go",
         "dispatch_tool_dispatch_delete_comment_generated.go",
         "dispatch_tool_dispatch_delete_message_generated.go",
+        "dispatch_tool_dispatch_delivery_rank_generated.go",
         "dispatch_tool_dispatch_deploy_generated.go",
         "dispatch_tool_dispatch_deploys_generated.go",
         "dispatch_tool_dispatch_doc_edit_generated.go",

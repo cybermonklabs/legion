@@ -308,6 +308,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   constraints: SESSION_COMMAND,
   "delete-comment": SESSION_COMMAND,
   "delete-message": SESSION_COMMAND,
+  "delivery-rank": SESSION_COMMAND,
   deploy: SESSION_COMMAND,
   deploys: SESSION_COMMAND,
   "doc-edit": SESSION_COMMAND,

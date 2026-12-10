@@ -1259,11 +1259,11 @@ type Store interface {
 	// frees nothing, so the claim's record of which abandoned session a release freed never
 	// disagrees with the names the store still holds for it.
 	ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error)
-	// ReadClaim is the claim of token as the store holds it, with its pending delivery, as Claims
-	// reads each claim at a daemon start, and false with no error where the store holds no row of
-	// token. It is the read a refused claim write is followed by (settleRefusal): the machine
-	// builds itself again over what it answers, as a daemon start builds a machine over the claim
-	// it reads.
+	// ReadClaim is the claim of token as the store holds it, with its pending delivery, read as a
+	// daemon start reads each claim of its project, and false with no error where the store holds
+	// no row of token. It is the read a refused claim write is followed by (settleRefusal): the
+	// machine builds itself again over what it answers, as a daemon start builds a machine over the
+	// claim it reads.
 	ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error)
 }
 

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -68,7 +69,7 @@ func newStatusChangeRigWith(t *testing.T, options testServerOptions) statusChang
 // afterStep sets the server's step hook to hook for the rest of the test.
 func (rig statusChangeRig) afterStep(t *testing.T, hook func(ctx context.Context, step int)) {
 	rig.served.statusChangeAfterStep = hook
-	t.Cleanup(func() { rig.served.statusChangeAfterStep = nil })
+	testcleanup.Add(t, func() { rig.served.statusChangeAfterStep = nil })
 }
 
 // quiet waits until no document settlement is owed, moving the rig's document clock to each
@@ -2899,10 +2900,10 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 
 	t.Run("a repeat judged once its body arrived is judged the same way", func(t *testing.T) {
 		server := httptest.NewServer(rig.handler)
-		t.Cleanup(server.Close)
+		testcleanup.Add(t, server.Close)
 		found := make(chan struct{}, 1)
 		rig.served.repeatFoundInFlight = func() { found <- struct{}{} }
-		t.Cleanup(func() { rig.served.repeatFoundInFlight = nil })
+		testcleanup.Add(t, func() { rig.served.repeatFoundInFlight = nil })
 		awaitFound := func(t *testing.T) {
 			t.Helper()
 			testwait.Receive(t, "the repeat to find its key in flight", found)
