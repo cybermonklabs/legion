@@ -236,6 +236,7 @@ var checkKinds = map[string]checkClass{
 	"issue_sessions_fill.issue_sessions_fill_singleton_check":                         singleton,
 	"issues.issues_claim_complete":                                                    rowInvariant,
 	"issues.issues_task_progress_complete":                                            rowInvariant,
+	"item_block_mark_owed.item_block_mark_owed_kind_check":                            sourceQueueKinds,
 	"legion_event_cursors.legion_event_cursors_check":                                 rowInvariant,
 	"legion_reads.legion_reads_bytes_check":                                           numericInvariant,
 	"legion_reads.legion_reads_check":                                                 rowInvariant,

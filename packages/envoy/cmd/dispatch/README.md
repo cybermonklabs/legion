@@ -4574,6 +4574,27 @@ Its trigger takes `SHARE ROW EXCLUSIVE` on `messages` alone, so a message write 
 Its census answers `0` for the same reasons.
 Migration `20261110224508_post_corrections` replaces that trigger with `after insert or update of body`, the comment twin of `0143`'s, so an edited message is owed a block index as an edited comment is.
 
+Migration `20261210200400_item_block_mark_owed` creates `item_block_mark_owed (kind, id, enqueued_at)`, the queue of comments and messages whose body starts with U+FEFF, owed a block index by this release's split, with `item_block_mark_owed_enqueued`, the index its drain reads oldest first, and the trigger function `item_block_mark_owe`, which no trigger calls until the two migrations after it.
+This release's split gives a body's leading U+FEFF, the byte order mark the parser drops, to no block (`itemblocks.Split`), where the release before gave it to the first block, so the rows that release stored for such an item hold the first block's hash with the mark.
+This release reads such an item as not indexed (`indexed: false` from `GET /api/v1/comments/{id}/blocks` and `GET /api/v1/messages/{id}/blocks`), while the item's body and the sum its state row records are unchanged, so no other marker owes it an index.
+It is a queue of its own rather than `owed_at`, `windows_owed_at` or a row of a queue the release before knows, because that release drains each of those:
+during a rolling update it would index the item again with the split it knows and clear the mark, and this release would never come back to the item.
+It creates a table, an index and a function and touches no row, and the release before neither reads nor writes any of them.
+
+Migrations `20261210200401_comments_item_block_mark_trigger` and `20261210200402_messages_item_block_mark_trigger` attach that function to `comments` and to `messages`, `after insert or update of body`, for a body whose first character is U+FEFF (`substr(body, 1, 1) = U&'\FEFF'`, which reads a slice of a body stored out of line rather than the whole), a direct message included, so a write of either build owes the item, during a roll and after a rollback.
+Each is its own migration, so its transaction holds one table's `SHARE ROW EXCLUSIVE` alone, and a write of that table waits behind it while a read does not; each touches no row.
+
+Migration `20261210200403_item_block_mark_seed` owes the queue every comment and message already stored whose body starts with U+FEFF, read with the triggers' test.
+The triggers are live by then, so a write that lands while it runs is owed by its trigger, and a row a trigger has already written keeps its `enqueued_at`.
+It takes `ACCESS SHARE` on `comments` and `messages`, reading each once, and writes only `item_block_mark_owed`.
+A write of an item it has owed still waits until it commits, since that write's trigger meets the `(kind, id)` key the seed has inserted and not yet committed, and a writer touching two such items in the reverse of the seed's order can deadlock with it (`40P01`), which the migration runner does not retry.
+
+The block-index reconciliation drains the queue (`docs.Service.ReconcileBlockIndex`), up to 200 rows a tick, after the comments, messages and asks owed a block index and before the whole grammar's sources and the windows, and only while no live process of another build serves (`processes.Live`):
+the release before reads the rows this release writes for such an item as misaligned with its body, owes the item an index through its window arm and writes it with its own split again, so while both serve the two would index the item by turns, and the queue waits out the roll instead.
+It indexes each item under its owner lock from its stored body, which it never writes, each block keeping the id of the row at its position where the body is the one the rows were cut from and the split holds as many blocks as the item's current rows (`refs.ReindexItemBlockMark`, `refs.PlanItemReindex`): the split moves where the first block starts and can read it as another type (`\ufeff# Heading` is a paragraph to the release before and a heading to this one), across which the ids that follow the text (`itemblocks.Align`) keep none.
+It settles each row only while the row holds the `enqueued_at` it was listed with, so an edit that lands meanwhile leaves the item for the next tick, and the tick's `dispatch: block index` line counts `leading_marks=`, the items it indexed, and `owed_leading_marks=`, the rows left.
+Rolling Dispatch back past these migrations is an image rollback alone: the release before neither reads nor writes the table, its writes keep owing items through the triggers, and the next release drains them.
+
 Migration `0148_asks_anchor_artifact_id` creates `asks_anchor_artifact_id`, an index over the asks whose `anchor` is set of `case when anchor->>'artifact_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (anchor->>'artifact_id')::uuid end`:
 the uuid cast `comments_anchor_artifact` (`0032`) indexes, guarded by the form every server-written anchor carries, since an unguarded cast would fail the boot over an anchor an earlier release could store.
 Settlement's sweep reads through it the marks a document's asks record, by the anchor's document alone, so an ask that also names an ask block on another document (`block_artifact_id`) keeps its mark on the document its anchor names.
@@ -7970,7 +7991,7 @@ The reasons, which `asof.AbsentFields` gives for each member:
 - The body of a post that its author deleted after the cut, and a body that its event cut at 32,000 UTF-16 units and that an edit replaced after the cut, before `post_body_history` began.
 
 - The block that a reply names: its text, whether it is removed, and the tree of its text, which an answer carries for a request that sends `Dispatch-Trees: 1`.
-  The block index keeps no record of the blocks of a comment or a message at the cut, and the block-index reconciliation rewrites them with no event (`refs.IndexOwedItemBlocks`), dated by the post's own last edit.
+  The block index keeps no record of the blocks of a comment or a message at the cut, and the block-index reconciliation rewrites them with no event (`refs.IndexOwedItemBlocks`, `refs.ReindexItemBlockMark`), dated by the post's own last edit.
   So these three are left out for a reply to a comment or a message, whether or not the post changed after the cut.
   The block of a post deleted at any time reads removed with no text, and none of the three is left out.
   A reply to a part of an ask leaves the three out too, since no record gives an ask's part ids and revision at a cut (above).

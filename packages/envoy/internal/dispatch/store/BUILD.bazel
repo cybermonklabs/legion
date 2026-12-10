@@ -121,6 +121,7 @@ go_test(
         "issues_last_event_at_fill_test.go",
         "issues_search_fastupdate_migrations_test.go",
         "issues_search_spec_migrations_test.go",
+        "item_block_mark_migrations_test.go",
         "item_blocks_migrations_test.go",
         "large_arguments_test.go",
         "lease_callers_test.go",

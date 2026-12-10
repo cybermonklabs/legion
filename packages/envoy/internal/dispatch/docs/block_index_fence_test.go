@@ -345,8 +345,8 @@ func currentPartOf(t *testing.T, database *store.Store, address string) graphsto
 // revision and commits no tuple below it. The backfill takes the fence row after its owner lock
 // and reads its rows again under it, so its holder takes that row alone. The source tree is read
 // last: for any statement that writes a revision into document_block_versions outside the fence,
-// and for a revision test in refs.IndexOwedItemBlocks, which R23 reads as a writer outside the
-// fence.
+// and for a revision test in refs.IndexOwedItemBlocks or refs.ReindexItemBlockMark, which R23
+// reads as writers outside the fence.
 func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1116,10 +1116,12 @@ func requireOnlyTheFenceWritesTheOwedRow(t *testing.T) {
 	}
 }
 
-// outsideTheFence is the writer R23 reads as outside the fence: the item block pass, which writes
-// no store row in this child. It is named by its file and its `func` line.
+// outsideTheFence is the writers R23 reads as outside the fence: the item block passes, the owed
+// items' and the leading mark's, which write no store row in this child. Each is named by its
+// file and its `func` line.
 var outsideTheFence = []struct{ file, function string }{
 	{"refs/item_blocks.go", "func IndexOwedItemBlocks("},
+	{"refs/item_blocks.go", "func ReindexItemBlockMark("},
 }
 
 // revisionTest matches what a revision test is made of in a function's source: a read or a

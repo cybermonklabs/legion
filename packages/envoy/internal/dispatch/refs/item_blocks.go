@@ -453,6 +453,46 @@ func PlanItemIndex(
 	return planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, origins, located, carried))
 }
 
+// planItemIndexInPlace is PlanItemIndex of the body the item's current rows were cut from (its
+// state row's sum is the body's), split again by this build, with no carried ids: where the split
+// holds as many blocks as the item has current rows, each block takes the id of the row at its
+// position (idsInPlace), and otherwise the ids follow the text (itemblocks.Align), as
+// PlanItemIndex gives them.
+//
+// The body did not change, so the block at each position is the one the row there was cut for,
+// read by another split. The rows a build before this one stored for a body that starts with
+// U+FEFF give that byte order mark to block 0, where this build's split starts block 0 past it
+// (itemblocks.Split), and the parser can read the block as another type once the mark is gone: a
+// paragraph there, a heading here for `\ufeff# Heading`. Align keeps an id across a rewording only
+// for a block of the same type between two kept ones, so it would give such a block 0 a new id,
+// and each reply, mention and pin naming the old id would name a removed block.
+func planItemIndexInPlace(index ItemIndex, kind ItemKind, itemID, body string, origins text.Origins, at time.Time, located []text.Located) (ItemIndexing, error) {
+	source := itemBodySource(kind, body, origins, located, nil)
+	source.ids = idsInPlace
+	return planItemBlocks(index, kind, itemID, at, source)
+}
+
+// idsInPlace gives each block of next the id of the stored current block at its position, where
+// stored holds exactly as many current blocks as next holds blocks, each at its place, and the ids
+// Align gives otherwise. stored lists its current blocks first, in body order (storedItemBlocks),
+// and a carry mints no id, so counter comes back as it went in.
+func idsInPlace(stored []itemblocks.Stored, next []itemblocks.Block, _, counter int) ([]string, int, error) {
+	inPlace := len(stored) == len(next) || (len(stored) > len(next) && stored[len(next)].Position < 0)
+	ids := make([]string, len(next))
+	for position := range next {
+		if !inPlace || stored[position].Position != position {
+			inPlace = false
+			break
+		}
+		ids[position] = stored[position].ID
+	}
+	if !inPlace {
+		ids, counter := itemblocks.Align(stored, next, counter, nil)
+		return ids, counter, nil
+	}
+	return ids, counter, nil
+}
+
 // NewItemPlan is the index of a body planned for an item that does not exist yet, so carries no
 // id and no time: the blocks the body splits into, their ids, their sums and excerpts, and the
 // links located's mentions write. For binds it to each new item it indexes. It lets a write plan
@@ -1225,6 +1265,66 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 		return false, err
 	}
 	return indexed, tx.Commit(ctx)
+}
+
+// ReindexItemBlockMark drains one row of the leading mark's queue (ItemBlockMarkOwed): it indexes
+// the blocks of the comment or message source names with this build's split, whether or not the
+// item owes an index otherwise (PlanItemReindex), and settles the row, in a transaction of its
+// own. It reports whether it wrote the item's index; a row it settles with nothing to write - an
+// item whose rows already stand as this build cuts its body, or one deleted since it was owed -
+// reports false.
+//
+// It reads and writes as IndexOwedItemBlocks does: it takes the item's owner lock
+// (readSourceUnderOwner), the lock every writer of the item takes, and reads the item in the
+// statement after it, so a write committed while it waited is seen; a direct message has no owner
+// and needs none, since nothing rewrites its body. Under that lock it reads whether the row still
+// holds the enqueued_at it was listed with (StillOwed), since every write that owes the item again
+// fires its trigger under that same lock, and leaves the row for the next pass where a write moved
+// it. Everything it writes is planned first, with no transaction id held, and its writes go as one
+// batch, the row's settle first (QueueSettleOwed). The stored body is read and never written: the
+// index records the blocks this build cuts from it, each keeping the id of the block it was where
+// the body did not change (planItemIndexInPlace), and clears the item's owed_at and owes its
+// windows, which the same tick's window arm writes. It does not read the item through
+// ReindexOwed's source read, which reads a direct message as gone.
+func ReindexItemBlockMark(ctx context.Context, pool Pool, source Owed, origins text.Origins) (bool, error) {
+	kind := ItemKind(source.Kind)
+	if kind != ItemComment && kind != ItemMessage {
+		return false, fmt.Errorf("re-index the blocks of %s %s: a row of %s names no comment or message",
+			source.Kind, source.ID, source.Queue.table)
+	}
+	tables, err := kind.tables()
+	if err != nil {
+		return false, err
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	read := `select true from ` + tables.items + ` where id = $1::uuid`
+	var present bool
+	found, err := readSourceUnderOwner(ctx, tx, source.Kind, source.ID, read, &present)
+	if err != nil {
+		return false, err
+	}
+	owes, err := StillOwed(ctx, tx, source)
+	if err != nil || !owes {
+		return false, err
+	}
+	var repair ItemRepair
+	if found {
+		if repair, err = PlanItemReindex(ctx, tx, kind, source.ID, origins); err != nil {
+			return false, err
+		}
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		QueueSettleOwed(b, source)
+		repair.Queue(b)
+		return nil
+	}); err != nil {
+		return false, fmt.Errorf("re-index the blocks of %s %s with this build's split: %w", source.Kind, source.ID, err)
+	}
+	return repair.Owed(), tx.Commit(ctx)
 }
 
 // LockItemOwner takes the lock of the owner of comment, message or ask itemID - its issue, or

@@ -307,19 +307,19 @@ func scopeDrainInBackground(ctx context.Context, database *store.Store, id strin
 	return drained
 }
 
-// Both queues are drained by one statement (OwedQueue.listQuery), and it orders each by its own
+// Every queue is drained by one statement (OwedQueue.listQuery), and it orders each by its own
 // table's columns: an unqualified `id` names the selected `id::text` instead, so the planner
-// sorts a text it casts per row, and on the whole grammar's queue it cannot read the index that
-// carries all three order columns in order at all. A uuid's canonical text sorts as its bytes
-// do, so no row order can tell the two spellings apart; the plan can, and this reads it. The
-// whole grammar's queue reads its index in order and sorts nothing, which is what its index is
-// for; the block grammar's index carries enqueued_at alone, so that queue sorts the tie group,
-// by the table's uuid rather than by a text cast per row.
+// sorts a text it casts per row, and on a queue whose index carries all three order columns it
+// cannot read that index in order at all. A uuid's canonical text sorts as its bytes do, so no
+// row order can tell the two spellings apart; the plan can, and this reads it. The whole
+// grammar's queue and the leading mark's read their index in order and sort nothing, which is what
+// each index is for; the block grammar's index carries enqueued_at alone, so that queue sorts the
+// tie group, by the table's uuid rather than by a text cast per row.
 func TestTheDrainSortsEachQueueByItsTablesID(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	for _, queue := range []OwedQueue{BlockGrammarOwed, RefsGrammarOwed} {
+	for _, queue := range []OwedQueue{BlockGrammarOwed, RefsGrammarOwed, ItemBlockMarkOwed} {
 		rows, err := database.Pool.Query(ctx, "explain (costs off) "+queue.listQuery(), 200)
 		if err != nil {
 			t.Fatalf("explain the drain of %s: %v", queue.table, err)

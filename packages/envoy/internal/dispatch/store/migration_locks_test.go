@@ -78,7 +78,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// write advice's indexes hold events to SHARE UPDATE EXCLUSIVE, which no read or write of an
 	// event waits on. The last three hold issues to SHARE UPDATE EXCLUSIVE, which no read or write
 	// of an issue waits on: the fillfactor change, the concurrent build of
-	// issues_in_flight_projects, and the concurrent drop of issues_in_flight.
+	// issues_in_flight_projects, and the concurrent drop of issues_in_flight. The leading mark's
+	// two trigger migrations each hold one table, comments or messages, to SHARE ROW EXCLUSIVE,
+	// which a write of that table waits on and a read does not, and its seed reads both and
+	// writes only the queue its first migration creates.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -125,6 +128,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261207080201_drop_issues_in_flight": {
 			"issues": {"ShareUpdateExclusiveLock"},
 		},
+		"20261210200400_item_block_mark_owed": {},
+		"20261210200401_comments_item_block_mark_trigger": {
+			"comments": {"ShareRowExclusiveLock"},
+		},
+		"20261210200402_messages_item_block_mark_trigger": {
+			"messages": {"ShareRowExclusiveLock"},
+		},
+		"20261210200403_item_block_mark_seed": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
