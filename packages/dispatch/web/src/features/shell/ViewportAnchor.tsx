@@ -1331,9 +1331,9 @@ export class ViewportAnchor extends Component<
    *  inside it is kept with the place, a focused control or the host's, that element (`held`).
    *  Where no scroll may be kept (`keptBox`) the browser alone answers such a change.
    *  The kept place is used under the same conditions a commit uses it under, the row's group
-   *  included, and goes once its row has left the root. A disabled anchor lets its place go, and
-   *  a place kept in another box than the one that scrolls the rows now is carried there first
-   *  (`carryToBox`).
+   *  included, and goes once its row has left the root. It goes too where the host has turned
+   *  its places off (`placesOff`), and a place kept in another box than the one that scrolls the
+   *  rows now is carried there first (`carryToBox`).
    *
    *  Where a scroll whose event has not run yet moved the box off the offset the place was kept
    *  at, a host that leaves the box's anchoring on lets that event record the place again. One
@@ -1938,7 +1938,7 @@ export class ViewportAnchor extends Component<
   private measure(previousProps: Readonly<ViewportAnchorProps>): Snapshot | PressedRow | null {
     const { enabled } = this.props;
     if (enabled !== undefined && !enabled()) {
-      this.keepPlace(null);
+      if (this.placesOff()) this.keepPlace(null);
       return null;
     }
     // While another keeper claims the box, a commit moves it for nothing (`claimBox`).

@@ -1062,9 +1062,16 @@ test("the centre anchor stays inside a horizontally scrolled table's visible box
  * scroll steps. happy-dom keeps any offset it is given and raises no scroll event for it, runs
  * frame requests on a timer of its own, and never calls a ResizeObserver back. The box is
  * VIEWPORT_HEIGHT tall, its content running from its top to the last row's foot.
- * With `ownsScrollAnchoring`, the host takes the box over.
+ * With `ownsScrollAnchoring`, the host takes the box over, and `enabled` goes to the anchor as the
+ * host's own in every commit.
  */
-function drawFrameByFrame(drawn: string[], { ownsScrollAnchoring = false } = {}) {
+function drawFrameByFrame(
+  drawn: string[],
+  {
+    enabled,
+    ownsScrollAnchoring = false,
+  }: { enabled?: () => boolean; ownsScrollAnchoring?: boolean } = {}
+) {
   const RealResizeObserver = globalThis.ResizeObserver;
   const observers: ResizeObserverCallback[] = [];
   globalThis.ResizeObserver = class {
@@ -1090,7 +1097,12 @@ function drawFrameByFrame(drawn: string[], { ownsScrollAnchoring = false } = {})
     () => cancel.mockRestore()
   );
   const view = render(
-    <List ownsScrollAnchoring={ownsScrollAnchoring} rows={drawn} scroller={scrollerRef} />
+    <List
+      enabled={enabled}
+      ownsScrollAnchoring={ownsScrollAnchoring}
+      rows={drawn}
+      scroller={scrollerRef}
+    />
   );
   const scroller = scrollerRef.current;
   if (scroller === null) throw new Error("scroller missing");
@@ -1107,7 +1119,12 @@ function drawFrameByFrame(drawn: string[], { ownsScrollAnchoring = false } = {})
     },
     rerender: (next: string[]) =>
       view.rerender(
-        <List ownsScrollAnchoring={ownsScrollAnchoring} rows={next} scroller={scrollerRef} />
+        <List
+          enabled={enabled}
+          ownsScrollAnchoring={ownsScrollAnchoring}
+          rows={next}
+          scroller={scrollerRef}
+        />
       ),
     resized: () => {
       for (const callback of observers) callback([], undefined as unknown as ResizeObserver);
@@ -3883,6 +3900,36 @@ test("an initially disabled document owner neither holds a focused place nor tak
   } finally {
     release();
     list.unmount();
+  }
+});
+
+// A host that takes only its box over answers `enabled` false, as Details' history does while the
+// focus rests on another of Details' controls: its commits are left to shift the box, and the
+// place the reader's pointer names is kept all the same (`placesOff`). The pointer comes to rest
+// on r10, the host draws the same rows again in a commit of its own, and r5, above r10, then grows
+// by 50 px. That commit keeps the place, so the growth scrolls the box by as much and r10 stays
+// where the reader saw it.
+test("a host that takes only its box over and answers enabled false keeps the row under the pointer through a commit of its own, and a row above it that grows then moves it not", () => {
+  const box = drawFrameByFrame(ids(30), { enabled: () => false, ownsScrollAnchoring: true });
+  try {
+    box.scroller.scrollTop = 300;
+    const row = rowOf("r10");
+    // The pointer reaches r10 at a point of its own, and comes to rest a few pixels on inside
+    // it: user-event's hover sets no point, and sends no move inside the row it is on.
+    fireEvent.pointerOver(row, { clientX: 20, clientY: 262 });
+    fireEvent.pointerMove(row, { clientX: 20, clientY: 262 });
+    fireEvent.pointerMove(row, { clientX: 23, clientY: 263 });
+    expect(chosen()).toEqual({ id: "r10", via: "pointer" });
+    expect(viewportTop("r10")).toBe(250);
+    expect(box.scroller.style.getPropertyValue("overflow-anchor")).toBe("none");
+
+    box.rerender(ids(30));
+    heights = { r5: 2 * ROW_HEIGHT };
+    box.resized();
+    expect(viewportTop("r10"), "the growth of r5 moved the row under the pointer").toBe(250);
+    expect(box.scroller.scrollTop).toBe(350);
+  } finally {
+    box.unmount();
   }
 });
 
