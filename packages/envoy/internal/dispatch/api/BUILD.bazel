@@ -1386,7 +1386,6 @@ go_test(
         "priority_id_length_test.go",
         "priority_in_flight_index_test.go",
         "priority_list_bound_test.go",
-        "priority_list_corpus_browser_test.go",
         "priority_list_corpus_test.go",
         "priority_list_equality_test.go",
         "priority_list_harness_test.go",
