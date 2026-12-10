@@ -30,16 +30,21 @@ go_test(
         "client_test.go",
         "credential_tail_test.go",
         "hash_gate_test.go",
+        "issue_event_test.go",
         "keyed_test.go",
+        "links_test.go",
         "marked_status_write_test.go",
         "priority_test.go",
+        "project_event_test.go",
         "resolved_test.go",
+        "review_kind_test.go",
         "unreachable_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+        "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     ],
     embed = [":dispatch"],
     deps = [
@@ -49,6 +54,17 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/reviews/prekind-artifact.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
     ],
 )
 

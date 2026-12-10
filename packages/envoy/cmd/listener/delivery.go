@@ -167,6 +167,9 @@ type listenerDeliveryHandlerConfig struct {
 	// from where the last completed pass left off through the newest kept copy at walk start.
 	// A large increase each pass means the walk starts far behind the newest kept copy.
 	roleKeptSweepWalked *metrics.Counter
+	// roleKeptSweepPasses counts the kept-role sweep's completed passes
+	// (envoy_role_kept_sweep_passes_total, keptRoleSweep.advance).
+	roleKeptSweepPasses *metrics.Counter
 	// roleKeptSweepHoldAge is the age, in seconds, of the kept copy the sweep's next walk starts at
 	// because a lane the sweep cannot say is finished holds it there
 	// (envoy_role_kept_sweep_hold_age_seconds, keptRoleSweep.advance), 0 when no copy holds the walk;

@@ -31,43 +31,73 @@ const (
 // catalog write, the trigger's SHARE ROW EXCLUSIVE on issues, and the fill's progress row locks no
 // existing table.
 var priorityMembersFieldsMigrationFiles = []migrationLockSpec{
-	{"20261206010100_priority_members_fields.up.sql", map[string][]string{"priority_members": {"AccessExclusiveLock"}},
-		"set and alter table and create function", []string{"priority_members"}},
-	{"20261206010101_priority_members_fields_trigger.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}},
-		"set and create trigger and create function", []string{"issues"}},
-	{"20261206010102_priority_members_fields_fill.up.sql", map[string][]string{}, "", []string{"priority_members_fields_fill"}},
+	{"20261206010100_priority_members_fields.up.sql", map[string][]string{"priority_members": {"AccessExclusiveLock"}}, []string{"priority_members"}},
+	{"20261206010101_priority_members_fields_trigger.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}, []string{"issues"}},
+	{"20261206010102_priority_members_fields_fill.up.sql", map[string][]string{}, []string{"priority_members_fields_fill"}},
 }
 
 // priorityMembersLockedMigrationFiles are the migrations of the twins on priority_tuples and on
 // issue_components, which take SHARE ROW EXCLUSIVE on their one table each, and after them the
 // three migrations of the stored fields, in the order a runner applies them.
 var priorityMembersLockedMigrationFiles = append([]migrationLockSpec{
-	{"20261206010000_priority_tuples_priority_members_exclusive.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}},
-		"set and create function and create trigger", []string{"priority_tuples"}},
-	{"20261206010001_issue_components_priority_members_exclusive.up.sql", map[string][]string{"issue_components": {"ShareRowExclusiveLock"}},
-		"set and create trigger", []string{"issue_components"}},
+	{"20261206010000_priority_tuples_priority_members_exclusive.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}}, []string{"priority_tuples"}},
+	{"20261206010001_issue_components_priority_members_exclusive.up.sql", map[string][]string{"issue_components": {"ShareRowExclusiveLock"}}, []string{"issue_components"}},
 }, priorityMembersFieldsMigrationFiles...)
 
+// The first and the last of the transactional migrations of the order priority_members stores
+// (the rank and the creation time a page of one priority's issues is read in): the columns, the
+// recompute that writes them and the rank trigger's function, then the rank trigger on issues, then
+// the fill's progress row. The index after them (priorityMembersOrderIndexVersion) is built
+// concurrently, outside any transaction, and is held by its own test.
+const (
+	priorityMembersOrderVersion     = 20261206095642
+	priorityMembersOrderFillVersion = 20261206095644
+)
+
+// priorityMembersOrderMigrationFiles are the three transactional migrations of the stored order, in
+// the order a runner applies them: the columns' migration takes ACCESS EXCLUSIVE on
+// priority_members for its catalog write, the rank trigger's SHARE ROW EXCLUSIVE on issues, and the
+// fill's progress row locks no existing table.
+var priorityMembersOrderMigrationFiles = []migrationLockSpec{
+	{"20261206095642_priority_members_order.up.sql", map[string][]string{"priority_members": {"AccessExclusiveLock"}}, []string{"priority_members"}},
+	{"20261206095643_priority_members_rank_trigger.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}, []string{"issues"}},
+	{"20261206095644_priority_members_order_fill.up.sql", map[string][]string{}, []string{"priority_members_order_fill"}},
+}
+
 // TestPriorityMembersFieldsMigrationsLockOneTableEach proves that the migrations of the twins on
-// priority_tuples and on issue_components, and each of the three migrations of the fields
-// priority_members stores after them, lock one existing table at most above ACCESS SHARE, and wait
-// for no reader of issues, priority_tuples or issue_components, the tables every writer of
-// priority_members and issue_resolved writes first: by reading pg_locks while a reader holds the
-// three, and by pgmigrate's own census under a 1-byte table limit
+// priority_tuples and on issue_components, each of the three migrations of the fields
+// priority_members stores after them, and each of the three transactional migrations of the order it
+// stores, lock one existing table at most above ACCESS SHARE, and wait for no reader of issues,
+// priority_tuples or issue_components, the tables every writer of priority_members and
+// issue_resolved writes first, by reading pg_locks while a reader holds the three
 // (requireMigrationsTakeNoAccessExclusiveLock says how). It holds the modes above ACCESS SHARE on
 // each existing table to the migration's exact set: SHARE ROW EXCLUSIVE on priority_tuples for
 // 20261206010000 and on issue_components for 20261206010001, ACCESS EXCLUSIVE on priority_members
-// for 20261206010100, which adds its columns in the catalog alone and so holds it for that write,
-// SHARE ROW EXCLUSIVE on issues for 20261206010101, whose replacement of events_session_title locks
-// no table, and none for 20261206010102.
+// for 20261206010100 and 20261206095642, which add their columns in the catalog alone and so hold
+// it for that write, SHARE ROW EXCLUSIVE on issues for 20261206010101, whose replacement of
+// events_session_title locks no table, and for 20261206095643, and none for 20261206010102 and
+// 20261206095644. The two deploys are read apart, each from the version before its first
+// migration, since the concurrent index builds between them (20261206010103, 20261206023335 to
+// 20261206023337) run outside any transaction.
 //
-// Negative control: an `alter table issues add column zz int;` added to 20261206010100 asks ACCESS
-// EXCLUSIVE on issues, which the reader holds, and the test fails naming issues and
-// AccessExclusiveLock as soon as that request waits.
+// Negative control: an `alter table issues add column zz int;` added to 20261206010100, or to
+// 20261206095642, asks ACCESS EXCLUSIVE on issues, which the reader holds, and the test fails
+// naming issues and AccessExclusiveLock as soon as that request waits.
 func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 	t.Parallel()
-	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTwinVersion, priorityMembersFieldsFillVersion,
-		priorityMembersLockedMigrationFiles, []string{"issues", "priority_tuples", "issue_components"})
+	for _, deploy := range []struct {
+		name  string
+		first int
+		specs []migrationLockSpec
+	}{
+		{"the_twins_and_the_fields", priorityMembersTwinVersion, priorityMembersLockedMigrationFiles},
+		{"the_order", priorityMembersOrderVersion, priorityMembersOrderMigrationFiles},
+	} {
+		t.Run(deploy.name, func(t *testing.T) {
+			t.Parallel()
+			requireMigrationsTakeNoAccessExclusiveLock(t, deploy.first, deploy.specs, []string{"issues", "priority_tuples", "issue_components"})
+		})
+	}
 }
 
 // TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites proves that the three fields
@@ -87,7 +117,8 @@ func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 //
 // Every migration runs through Locking.RetryLockTimeouts around applyMigrationOnce.
 // An attempt's lock timeout (55P03) is retried, not failed. The store uses production's Timeout
-// on a clocktest.Fake, which moves only past an armed retry pause after both writes end.
+// and threeAttempts' retry budget on a clocktest.Fake, which moves only past an armed retry pause
+// after both writes end.
 // Every poll during the concurrent steps reads pg_blocking_pids in both directions.
 // A wait cycle, a deadlock (40P01), a final runner error, or a missing application or version
 // record fails the test. No verdict measures real time, and no wait has a bound of its own.
@@ -102,26 +133,6 @@ func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-
-	wantMigrations := len(priorityMembersFieldsMigrationFiles)
-	migrations := shippedMigrations(t)
-	var set []pgmigrate.Migration
-	for _, migration := range migrations {
-		if migration.Version >= priorityMembersFieldsVersion && migration.Version <= priorityMembersFieldsFillVersion {
-			set = append(set, migration)
-		}
-	}
-	if len(set) != wantMigrations {
-		t.Fatalf("the shipped set holds %d migrations from %d through %d, want the %d fields migrations",
-			len(set), priorityMembersFieldsVersion, priorityMembersFieldsFillVersion, wantMigrations)
-	}
-	for _, migration := range set {
-		tables := pgmigrate.TouchedTables(migration.SQL)
-		t.Logf("%s touches %v", migration.Name, tables)
-		if slices.Contains(tables, "priority_members") && slices.Contains(tables, "issues") {
-			t.Errorf("%s locks both priority_members and issues: a migration that holds one while it waits for the other can wait on a writer that waits on it", migration.Name)
-		}
-	}
 
 	db := openMigratedTestStore(t, migrationBefore(t, priorityMembersFieldsVersion))
 	for _, statement := range []string{
@@ -147,8 +158,143 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 	`); err != nil {
 		t.Fatalf("the issue write's issue: %v", err)
 	}
-	writers := []int32{int32(statusConn.PgConn().PID()), int32(issueConn.PgConn().PID())}
-	writeNames := map[int32]string{writers[0]: "the status move", writers[1]: "the issue write"}
+	requirePriorityMembersMigrationsBesideWrites(t, ctx, db,
+		priorityMembersFieldsVersion, priorityMembersFieldsFillVersion, len(priorityMembersFieldsMigrationFiles),
+		[]priorityMembersMigrationWrite{
+			{"the status move", statusConn, statusWrite, `select exists (select from issues where key = 'PMFF-1' and status = 'in_progress')`},
+			{"the issue write", issueConn, issueWrite, `select exists (select from issues where key = 'PMFF-2' and parent_key = 'PMFF-1' and status = 'needs_review')`},
+		})
+	if _, err := db.FillPriorityMembersFields(ctx); err != nil {
+		t.Fatalf("fill the fields after the migrations: %v", err)
+	}
+	for _, want := range []struct{ key, status string }{{"PMFF-1", "in_progress"}, {"PMFF-2", "needs_review"}} {
+		var status *string
+		if err := db.Pool.QueryRow(ctx, `select status from priority_members where issue_key = $1`, want.key).Scan(&status); err != nil {
+			t.Fatalf("read the row of %s: %v", want.key, err)
+		}
+		if status == nil || *status != want.status {
+			t.Errorf("after the fill, the row of %s stores status %v, want %s", want.key, status, want.status)
+		}
+	}
+}
+
+// TestThePriorityMembersOrderMigrationsApplyBesideIssueWrites holds the order migrations
+// (20261206095642 to 20261206095644) to the same lock-cycle, retry and committed-write checks as
+// the fields migrations (requirePriorityMembersMigrationsBesideWrites), beside an issue insertion
+// and a rank move. The order fill then writes each member's rank and creation time, including the
+// rank moved before 20261206095643's trigger existed.
+//
+// Negative control: move 20261206095643's rank trigger into the columns migration 20261206095642.
+// The two-table check rejects this independently of scheduling, as for the fields migrations.
+func TestThePriorityMembersOrderMigrationsApplyBesideIssueWrites(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openMigratedTestStore(t, migrationBefore(t, priorityMembersOrderVersion))
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('PMOR', 'Order lock order', 'alice@d.example')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+		 values ('PMOR-1', 'PMOR', 1, 'Parent', '{"kind":"user","id":"alice"}', '00000001')`,
+		`insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		 values ('issue', 'PMOR-1', 'advances', 'priority', 'order-a', now(), '{"kind":"user","id":"alice"}', 0, true)`,
+	} {
+		if _, err := db.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed the store: %v", err)
+		}
+	}
+
+	rankConn, rankWrite := openWriteTx(t, ctx, db, "rank move")
+	if _, err := rankWrite.Exec(ctx, `update issues set rank = '00000009' where key = 'PMOR-1'`); err != nil {
+		t.Fatalf("the rank move: %v", err)
+	}
+	issueConn, issueWrite := openWriteTx(t, ctx, db, "issue write")
+	if _, err := issueWrite.Exec(ctx, `
+		insert into issues (key, project_key, number, title, parent_key, status, created_by, rank)
+		values ('PMOR-2', 'PMOR', 2, 'Child', 'PMOR-1', 'needs_review', '{"kind":"user","id":"alice"}', '00000002')
+	`); err != nil {
+		t.Fatalf("the issue write's issue: %v", err)
+	}
+	requirePriorityMembersMigrationsBesideWrites(t, ctx, db,
+		priorityMembersOrderVersion, priorityMembersOrderFillVersion, len(priorityMembersOrderMigrationFiles),
+		[]priorityMembersMigrationWrite{
+			{"the rank move", rankConn, rankWrite, `select exists (select from issues where key = 'PMOR-1' and rank = '00000009')`},
+			{"the issue write", issueConn, issueWrite, `select exists (select from issues where key = 'PMOR-2' and parent_key = 'PMOR-1' and status = 'needs_review')`},
+		})
+	if _, err := db.FillPriorityMembersOrder(ctx); err != nil {
+		t.Fatalf("fill the order after the migrations: %v", err)
+	}
+	rows, err := db.Pool.Query(ctx, `
+		select m.issue_key, m.rank, i.rank, m.created_at = i.created_at
+		from priority_members m join issues i on i.key = m.issue_key
+		where m.priority_id = 'order-a'
+		order by m.issue_key`)
+	if err != nil {
+		t.Fatalf("read the rows of order-a: %v", err)
+	}
+	type orderRow struct {
+		key, issueRank string
+		rank           *string
+		createdAt      *bool
+	}
+	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (orderRow, error) {
+		var r orderRow
+		return r, row.Scan(&r.key, &r.rank, &r.issueRank, &r.createdAt)
+	})
+	if err != nil {
+		t.Fatalf("read the rows of order-a: %v", err)
+	}
+	if len(stored) != 2 {
+		t.Fatalf("order-a has %d rows after the fill, want PMOR-1's and PMOR-2's: %+v", len(stored), stored)
+	}
+	for _, r := range stored {
+		if r.rank == nil || *r.rank != r.issueRank || r.createdAt == nil || !*r.createdAt {
+			t.Errorf("after the fill, the row of %s stores rank %v (its issue's %s), creation time equal %v, want its issue's", r.key, r.rank, r.issueRank, r.createdAt)
+		}
+	}
+	if stored[0].issueRank != "00000009" {
+		t.Errorf("PMOR-1 holds rank %s after the rank move committed, want 00000009", stored[0].issueRank)
+	}
+}
+
+// priorityMembersMigrationWrite is an open write whose commit runs beside the fields or order
+// migrations: its connection identifies its backend, and committed reads the effects it must keep.
+type priorityMembersMigrationWrite struct {
+	name      string
+	conn      *pgx.Conn
+	tx        pgx.Tx
+	committed string
+}
+
+// requirePriorityMembersMigrationsBesideWrites applies the shipped migrations from first through
+// last beside writes, checking the one-table rule, wait cycles, retries, version records and each
+// write's committed effects. Only an armed retry pause moves the store's fake clock, and only
+// after every write has ended.
+func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Context, db *Store, first, last, wantMigrations int, writes []priorityMembersMigrationWrite) {
+	t.Helper()
+	migrations := shippedMigrations(t)
+	var set []pgmigrate.Migration
+	for _, migration := range migrations {
+		if migration.Version >= first && migration.Version <= last {
+			set = append(set, migration)
+		}
+	}
+	if len(set) != wantMigrations {
+		t.Fatalf("the shipped set holds %d migrations from %d through %d, want %d",
+			len(set), first, last, wantMigrations)
+	}
+	for _, migration := range set {
+		tables := pgmigrate.TouchedTables(migration.SQL)
+		t.Logf("%s touches %v", migration.Name, tables)
+		if slices.Contains(tables, "priority_members") && slices.Contains(tables, "issues") {
+			t.Errorf("%s locks both priority_members and issues: a migration that holds one while it waits for the other can wait on a writer that waits on it", migration.Name)
+		}
+	}
+
+	writers := make([]int32, len(writes))
+	writeNames := make(map[int32]string, len(writes))
+	for index, write := range writes {
+		pid := int32(write.conn.PgConn().PID())
+		writers[index], writeNames[pid] = pid, write.name
+	}
 	cycles := map[[2]int32]bool{}
 	readTheCycles := func() {
 		t.Helper()
@@ -177,13 +323,14 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 		}
 	}
 
+	db.locking = threeAttempts
 	fake := underLocking(db, 0)
 	type attempt struct {
 		name   string
 		number int
 		err    error
 	}
-	attempted := make(chan attempt, len(set)*pgmigrate.LockTimeoutAttempts)
+	attempted := make(chan attempt, len(set)*threeAttemptCount)
 	type applied struct {
 		name string
 		err  error
@@ -195,7 +342,7 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 			number := 0
 			err := db.locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				number++
-				err := db.applyMigrationOnce(ctx, migrations, migration)
+				err := db.applyMigrationOnce(ctx, db.locking, migrations, migration)
 				attempted <- attempt{migration.Name, number, err}
 				return err
 			})
@@ -238,13 +385,10 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 		err  error
 	}
 	var steps []step
-	for _, write := range []struct {
-		name string
-		tx   pgx.Tx
-	}{{"the status move's commit", statusWrite}, {"the issue write's commit", issueWrite}} {
+	for _, write := range writes {
 		committed := make(chan error, 1)
 		go func() { committed <- write.tx.Commit(ctx) }()
-		err := testwait.Until(t, write.name+" to end while observing wait cycles", func() (error, bool) {
+		err := testwait.Until(t, write.name+"'s commit to end while observing wait cycles", func() (error, bool) {
 			readTheCycles()
 			select {
 			case err := <-committed:
@@ -253,12 +397,12 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 				return nil, false
 			}
 		})
-		steps = append(steps, step{write.name, err})
+		steps = append(steps, step{write.name + "'s commit", err})
 	}
 
 	// Both commits have returned. Only a retry pause the runner has armed may move the fake.
 	var results []applied
-	testwait.Until(t, "the fields' migrations to end, moving only armed retry pauses after both writes end", func() (string, bool) {
+	testwait.Until(t, "the migrations to end, moving only armed retry pauses after both writes end", func() (string, bool) {
 		readTheCycles()
 		select {
 		case results = <-migrated:
@@ -294,7 +438,7 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 		applies++
 	}
 	if applies != wantMigrations {
-		t.Errorf("%d of the %d fields migrations applied", applies, wantMigrations)
+		t.Errorf("%d of the %d migrations applied", applies, wantMigrations)
 	}
 	for _, s := range steps {
 		var pgErr *pgconn.PgError
@@ -314,28 +458,13 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 			t.Errorf("schema_migrations does not record %d, %s's version", migration.Version, migration.Name)
 		}
 	}
-	for _, write := range []struct{ name, committed string }{
-		{"status move", `select exists (select from issues where key = 'PMFF-1' and status = 'in_progress')`},
-		{"issue write", `select exists (select from issues where key = 'PMFF-2' and parent_key = 'PMFF-1' and status = 'needs_review')`},
-	} {
+	for _, write := range writes {
 		var there bool
 		if err := db.Pool.QueryRow(ctx, write.committed).Scan(&there); err != nil {
-			t.Fatalf("read what the %s committed: %v", write.name, err)
+			t.Fatalf("read what %s committed: %v", write.name, err)
 		}
 		if !there {
-			t.Errorf("the rows the %s commits are not there (%s): its transaction did not commit", write.name, write.committed)
-		}
-	}
-	if _, err := db.FillPriorityMembersFields(ctx); err != nil {
-		t.Fatalf("fill the fields after the migrations: %v", err)
-	}
-	for _, want := range []struct{ key, status string }{{"PMFF-1", "in_progress"}, {"PMFF-2", "needs_review"}} {
-		var status *string
-		if err := db.Pool.QueryRow(ctx, `select status from priority_members where issue_key = $1`, want.key).Scan(&status); err != nil {
-			t.Fatalf("read the row of %s: %v", want.key, err)
-		}
-		if status == nil || *status != want.status {
-			t.Errorf("after the fill, the row of %s stores status %v, want %s", want.key, status, want.status)
+			t.Errorf("the rows %s commits are not there (%s): its transaction did not commit", write.name, write.committed)
 		}
 	}
 }
@@ -379,30 +508,121 @@ var aboveShareUpdateExclusive = map[string]bool{
 // session's write, which waits behind the build.
 func TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues(t *testing.T) {
 	t.Parallel()
+	requireTheConcurrentBuildHoldsOffNoWrite(t, concurrentBuild{
+		version: inFlightIndexVersion, index: "issues_in_flight", table: "issues",
+		seed: []string{
+			`insert into projects (key, name, default_assignee) values ('PMIF', 'In-flight index build', 'alice@d.example')`,
+			`insert into issues (key, project_key, number, title, status, created_by, rank)
+			 values ('PMIF-1', 'PMIF', 1, 'Held by the older write', 'in_progress', '{"kind":"user","id":"alice"}', '00000001'),
+			        ('PMIF-2', 'PMIF', 2, 'Written beside the build', 'todo', '{"kind":"user","id":"alice"}', '00000002')`,
+		},
+		older:  []string{`update issues set status = 'testing' where key = 'PMIF-1'`},
+		beside: `update issues set status = 'in_progress' where key = 'PMIF-2'`,
+	})
+}
+
+// priorityMembersOrderIndexVersion is 20261206095645_priority_members_order_index, the concurrent
+// build of the index of each priority's members in the listing's order, which a page of one
+// priority's issues reads.
+const priorityMembersOrderIndexVersion = 20261206095645
+
+// TestThePriorityPageIndexBuildHoldsOffNoWriteOfPriorityMembers applies
+// 20261206095645_priority_members_order_index as the runner applies a marked migration, in one
+// attempt on a connection of its own and outside any transaction, while a second session holds an
+// uncommitted write of priority_members, as a request's transaction holds one from the moment its
+// deferred triggers fire at its commit until the commit ends: a status move of a member issue whose
+// trigger (issues_priority_members_fields) the session fires at once (set constraints … immediate),
+// so its transaction holds ROW EXCLUSIVE on priority_members. It holds what
+// TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues holds of the build of issues_in_flight
+// (requireTheConcurrentBuildHoldsOffNoWrite), of this build on priority_members: the build waits
+// behind the second session holding SHARE UPDATE EXCLUSIVE on the table and nothing above it; a
+// third session's status move of another member, outside any transaction, whose trigger writes that
+// member's rows of priority_members at its commit, commits while the build waits; and once the
+// second session commits, the build ends, the runner records the migration, and the index is valid
+// and ready.
+//
+// A pass shows that the boot that applies this migration in production waits for a request's open
+// write of priority_members and holds off no new one, whichever build makes it. It does not show
+// how long the build waits.
+//
+// Negative control: the same statement without `concurrently` and without the marker, which the
+// runner applies as an ordinary migration in its transaction: it asks SHARE on priority_members
+// behind the second session's write, and the test fails naming ShareLock (granted false) and the
+// third session's write, whose commit waits behind the build.
+func TestThePriorityPageIndexBuildHoldsOffNoWriteOfPriorityMembers(t *testing.T) {
+	t.Parallel()
+	requireTheConcurrentBuildHoldsOffNoWrite(t, concurrentBuild{
+		version: priorityMembersOrderIndexVersion, index: "priority_members_order", table: "priority_members",
+		seed: []string{
+			`insert into projects (key, name, default_assignee) values ('PMOI', 'Priority page index build', 'alice@d.example')`,
+			`insert into issues (key, project_key, number, title, status, created_by, rank)
+			 values ('PMOI-1', 'PMOI', 1, 'Held by the older write', 'in_progress', '{"kind":"user","id":"alice"}', '00000001'),
+			        ('PMOI-2', 'PMOI', 2, 'Written beside the build', 'todo', '{"kind":"user","id":"alice"}', '00000002')`,
+			`insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			 values ('issue', 'PMOI-1', 'advances', 'priority', 'page-index', now(), '{"kind":"user","id":"alice"}', 0, true),
+			        ('issue', 'PMOI-2', 'advances', 'priority', 'page-index', now(), '{"kind":"user","id":"alice"}', 0, true)`,
+		},
+		older: []string{
+			`update issues set status = 'testing' where key = 'PMOI-1'`,
+			`set constraints issues_priority_members_fields immediate`,
+		},
+		beside: `update issues set status = 'in_progress' where key = 'PMOI-2'`,
+	})
+}
+
+// concurrentBuild is one marked migration that builds index on table concurrently
+// (requireTheConcurrentBuildHoldsOffNoWrite): the statements that seed the table's rows before it,
+// the statements of the older write, which leave its transaction holding a lock on the table, and
+// the write beside the build, outside any transaction, which writes the table.
+type concurrentBuild struct {
+	version      int
+	index, table string
+	seed, older  []string
+	beside       string
+}
+
+// requireTheConcurrentBuildHoldsOffNoWrite applies build's migration as the runner applies a marked
+// migration, in one attempt on a connection of its own and outside any transaction
+// (applyMigrationOnce, applyNonTransactionalMigration), while a second session holds build's older
+// write uncommitted, as a request's transaction does. A concurrent build waits for every
+// transaction that holds a lock on its table when it begins, so the build waits for that one.
+//
+// Once pg_blocking_pids says a backend of the test's database waits behind the second session,
+// which is the build's, it reads that backend's locks on the table in pg_locks, granted or not. It
+// fails on each mode above SHARE UPDATE EXCLUSIVE (aboveShareUpdateExclusive), and unless the
+// backend holds SHARE UPDATE EXCLUSIVE on the table, which a concurrent build holds while it waits.
+// Then a third session runs build's write beside it, outside any transaction, and it holds that the
+// write commits rather than queue behind the build (lockwaittest.Waiting), and that the build still
+// waits behind the second session once it has. Last, it commits the second session's write and
+// holds that the build's attempt ends without an error, that the runner recorded the migration, and
+// that the index is valid and ready.
+func requireTheConcurrentBuildHoldsOffNoWrite(t *testing.T, build concurrentBuild) {
+	t.Helper()
 	ctx := context.Background()
-	db := openMigratedTestStore(t, migrationBefore(t, inFlightIndexVersion))
-	for _, statement := range []string{
-		`insert into projects (key, name, default_assignee) values ('PMIF', 'In-flight index build', 'alice@d.example')`,
-		`insert into issues (key, project_key, number, title, status, created_by, rank)
-		 values ('PMIF-1', 'PMIF', 1, 'Held by the older write', 'in_progress', '{"kind":"user","id":"alice"}', '00000001'),
-		        ('PMIF-2', 'PMIF', 2, 'Written beside the build', 'todo', '{"kind":"user","id":"alice"}', '00000002')`,
-	} {
+	db := openMigratedTestStore(t, migrationBefore(t, build.version))
+	for _, statement := range build.seed {
 		if _, err := db.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("seed the store: %v", err)
 		}
 	}
+	var relation uint32
+	if err := db.Pool.QueryRow(ctx, `select to_regclass($1)::oid`, build.table).Scan(&relation); err != nil {
+		t.Fatalf("read the oid of %s: %v", build.table, err)
+	}
 
 	olderConn, older := openWriteTx(t, ctx, db, "older write")
-	if _, err := older.Exec(ctx, `update issues set status = 'testing' where key = 'PMIF-1'`); err != nil {
-		t.Fatalf("the older write of PMIF-1: %v", err)
+	for _, statement := range build.older {
+		if _, err := older.Exec(ctx, statement); err != nil {
+			t.Fatalf("the older write of %s (%s): %v", build.table, statement, err)
+		}
 	}
 	olderPID := int(olderConn.PgConn().PID())
 
-	built := applyMigrationsAsync(t, ctx, db, inFlightIndexVersion, inFlightIndexVersion)
-	buildPID := testwait.Until(t, "the build of the in-flight index to wait behind the older write of issues", func() (int, bool) {
+	built := applyMigrationsAsync(t, ctx, db, build.version, build.version)
+	buildPID := testwait.Until(t, "the build of "+build.index+" to wait behind the older write of "+build.table, func() (int, bool) {
 		select {
 		case attempts := <-built:
-			t.Fatalf("the build of the in-flight index ended before it waited behind the older write of issues, so nothing of its locks beside a write was read: %+v", attempts)
+			t.Fatalf("the build of %s ended before it waited behind the older write of %s, so nothing of its locks beside a write was read: %+v", build.index, build.table, attempts)
 		default:
 		}
 		var pid int
@@ -416,22 +636,22 @@ func TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues(t *testing.T) {
 	})
 
 	rows, err := db.Pool.Query(ctx, `
-		select locktype, mode, granted, relation = 'issues'::regclass
+		select locktype, mode, granted, relation = $2::oid
 		from pg_locks
-		where pid = $1 and (not granted or relation = 'issues'::regclass)
-		order by granted desc, locktype, mode`, buildPID)
+		where pid = $1 and (not granted or relation = $2::oid)
+		order by granted desc, locktype, mode`, buildPID, relation)
 	if err != nil {
 		t.Fatalf("read the build's locks: %v", err)
 	}
 	type buildLock struct {
-		locktype, mode    string
-		granted, onIssues bool
+		locktype, mode   string
+		granted, onTable bool
 	}
 	locks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (buildLock, error) {
 		var l buildLock
-		var onIssues *bool
-		err := row.Scan(&l.locktype, &l.mode, &l.granted, &onIssues)
-		l.onIssues = onIssues != nil && *onIssues
+		var onTable *bool
+		err := row.Scan(&l.locktype, &l.mode, &l.granted, &onTable)
+		l.onTable = onTable != nil && *onTable
 		return l, err
 	})
 	if err != nil {
@@ -440,21 +660,21 @@ func TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues(t *testing.T) {
 	var read []string
 	holdsShareUpdateExclusive := false
 	for _, l := range locks {
-		read = append(read, fmt.Sprintf("%s %s on issues=%t granted=%t", l.locktype, l.mode, l.onIssues, l.granted))
-		if !l.onIssues {
+		read = append(read, fmt.Sprintf("%s %s on %s=%t granted=%t", l.locktype, l.mode, build.table, l.onTable, l.granted))
+		if !l.onTable {
 			continue
 		}
 		if l.mode == "ShareUpdateExclusiveLock" && l.granted {
 			holdsShareUpdateExclusive = true
 		}
 		if aboveShareUpdateExclusive[l.mode] {
-			t.Errorf("the build of the in-flight index (backend %d) takes %s on issues (granted %t) while it waits behind the older write, above the SHARE UPDATE EXCLUSIVE a concurrent build takes, which holds off every write of issues",
-				buildPID, l.mode, l.granted)
+			t.Errorf("the build of %s (backend %d) takes %s on %s (granted %t) while it waits behind the older write, above the SHARE UPDATE EXCLUSIVE a concurrent build takes, which holds off every write of %s",
+				build.index, buildPID, l.mode, build.table, l.granted, build.table)
 		}
 	}
-	t.Logf("the build of the in-flight index (backend %d) waits behind the older write (backend %d), with these locks on issues and these waits: %v", buildPID, olderPID, read)
+	t.Logf("the build of %s (backend %d) waits behind the older write (backend %d), with these locks on %s and these waits: %v", build.index, buildPID, olderPID, build.table, read)
 	if !holdsShareUpdateExclusive {
-		t.Errorf("the build of the in-flight index (backend %d) holds no SHARE UPDATE EXCLUSIVE on issues while it waits behind the older write, which a concurrent build holds: %v", buildPID, read)
+		t.Errorf("the build of %s (backend %d) holds no SHARE UPDATE EXCLUSIVE on %s while it waits behind the older write, which a concurrent build holds: %v", build.index, buildPID, build.table, read)
 	}
 
 	writer, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
@@ -465,14 +685,14 @@ func TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues(t *testing.T) {
 	writerPID := int(writer.PgConn().PID())
 	wrote := make(chan error, 1)
 	go func() {
-		_, err := writer.Exec(ctx, `update issues set status = 'in_progress' where key = 'PMIF-2'`)
+		_, err := writer.Exec(ctx, build.beside)
 		wrote <- err
 	}()
-	committed := testwait.Until(t, "the third session's write of PMIF-2 to commit or to wait on a lock", func() (bool, bool) {
+	committed := testwait.Until(t, "the third session's write ("+build.beside+") to commit or to wait on a lock", func() (bool, bool) {
 		select {
 		case err := <-wrote:
 			if err != nil {
-				t.Fatalf("the third session's write of PMIF-2: %v", err)
+				t.Fatalf("the third session's write (%s): %v", build.beside, err)
 			}
 			return true, true
 		default:
@@ -489,38 +709,38 @@ func TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues(t *testing.T) {
 			t.Fatalf("read whether the build still waits behind the older write: %v", err)
 		}
 		if !stillWaits {
-			t.Errorf("the build of the in-flight index (backend %d) no longer waits behind the older write once the third session's write committed, so the write did not overlap the build's wait", buildPID)
+			t.Errorf("the build of %s (backend %d) no longer waits behind the older write once the third session's write committed, so the write did not overlap the build's wait", build.index, buildPID)
 		} else {
-			t.Logf("the third session's write of PMIF-2 (backend %d) committed while the build waited behind the older write", writerPID)
+			t.Logf("the third session's write (%s, backend %d) committed while the build waited behind the older write", build.beside, writerPID)
 		}
 	} else {
 		var blockers []int32
 		if err := db.Pool.QueryRow(ctx, `select pg_blocking_pids($1)`, writerPID).Scan(&blockers); err != nil {
 			t.Fatalf("read what the third session's write waits behind: %v", err)
 		}
-		t.Errorf("the third session's write of PMIF-2 (backend %d) waits on a lock while the build of the in-flight index waits behind the older write, behind backends %v (the build is %d): the build holds off a write of issues",
-			writerPID, blockers, buildPID)
+		t.Errorf("the third session's write (%s, backend %d) waits on a lock while the build of %s waits behind the older write, behind backends %v (the build is %d): the build holds off a write of %s",
+			build.beside, writerPID, build.index, blockers, buildPID, build.table)
 	}
 
 	if err := older.Commit(ctx); err != nil {
 		t.Fatalf("commit the older write: %v", err)
 	}
-	attempts := testwait.Receive(t, "the build of the in-flight index to end", built)
+	attempts := testwait.Receive(t, "the build of "+build.index+" to end", built)
 	if !committed {
-		if err := testwait.Receive(t, "the third session's write of PMIF-2 to end", wrote); err != nil {
-			t.Errorf("the third session's write of PMIF-2, after the older write committed: %v", err)
+		if err := testwait.Receive(t, "the third session's write to end", wrote); err != nil {
+			t.Errorf("the third session's write (%s), after the older write committed: %v", build.beside, err)
 		}
 	}
-	requireMigrationsApplied(t, attempts, 1, "in-flight index migration")
+	requireMigrationsApplied(t, attempts, 1, build.index+" migration")
 	var recorded, valid, ready bool
 	if err := db.Pool.QueryRow(ctx, `
 		select exists (select from schema_migrations where version = $1),
-		       coalesce((select indisvalid from pg_index where indexrelid = to_regclass('issues_in_flight')), false),
-		       coalesce((select indisready from pg_index where indexrelid = to_regclass('issues_in_flight')), false)`,
-		inFlightIndexVersion).Scan(&recorded, &valid, &ready); err != nil {
-		t.Fatalf("read the in-flight index and the record of its migration: %v", err)
+		       coalesce((select indisvalid from pg_index where indexrelid = to_regclass($2)), false),
+		       coalesce((select indisready from pg_index where indexrelid = to_regclass($2)), false)`,
+		build.version, build.index).Scan(&recorded, &valid, &ready); err != nil {
+		t.Fatalf("read the index %s and the record of its migration: %v", build.index, err)
 	}
 	if !recorded || !valid || !ready {
-		t.Errorf("after the older write committed, the migration is recorded %t and the index issues_in_flight is valid %t and ready %t, want all three", recorded, valid, ready)
+		t.Errorf("after the older write committed, the migration is recorded %t and the index %s is valid %t and ready %t, want all three", recorded, build.index, valid, ready)
 	}
 }
