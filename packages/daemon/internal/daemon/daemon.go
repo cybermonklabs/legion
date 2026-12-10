@@ -198,6 +198,12 @@ type overrides struct {
 	runtime runtimeFactory
 	// clock is the machines' time; nil is the wall clock.
 	clock supervise.Clock
+	// noWakeJitter, when true, builds the wake limiter with no jitter (wakepace.New with nil), so
+	// every paced release falls an exact interval after the one before it and
+	// wakepace.Limiter.Pace counts each turn as one interval; false, in production, keeps the
+	// limiter's random draw. It is a test seam for the booted tests that hold the daemon to a fixed
+	// rate.
+	noWakeJitter bool
 	// getenv is the environment the OMP invocation is resolved against; nil is the process's.
 	getenv func(string) string
 	// environ is the environment provider keys are resolved under (`secrets get`) and the NATS
@@ -257,6 +263,9 @@ type overrides struct {
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them, so it waits out
 	// milliseconds rather than 95 s.
 	storeOpenRetry *bootprobe.Retry
+	// storeTracer sees each statement the boot's store sends (store.OpenTraced); nil is none, as in
+	// production. A test that holds the daemon to the claims reads it makes sets it.
+	storeTracer pgx.QueryTracer
 	// projectLockWait is the policy of the boot's tries of its project's hold
 	// (takeProjectHold); nil is the production projectLockWait. A test of a refusal gives it a
 	// try or two, milliseconds apart, so it waits out none of the production 92 s.
@@ -566,7 +575,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	err = bootprobe.Run(store.WithTransactionTracking(ctx), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
-			st, err = store.Open(attempt, cfg.PostgresDSN)
+			st, err = store.OpenTraced(attempt, cfg.PostgresDSN, o.storeTracer)
 			return err
 		}, storeOpenAttempt, store.OpenRetryable))
 	if err != nil {
@@ -638,7 +647,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		wakeInterval time.Duration
 	)
 	if cfg.WorkerWakesPerMinute > 0 {
-		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, rand.N[time.Duration])
+		jitter := rand.N[time.Duration]
+		if o.noWakeJitter {
+			jitter = nil
+		}
+		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, jitter)
 		wakeInterval = limiter.Interval()
 		wakePacer = supervise.NewPacer(limiter, plan.clock)
 	}
@@ -2791,11 +2804,14 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 // supervisor holds for its catch-up and its resume.
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
-	claims, err := st.Claims(boot)
+	// The boot builds a machine for every claim of the project, retired ones too, so an operator's
+	// retry of a retired claim, and an outbox start of a retired role, find its machine after a
+	// restart. It reads them in one statement through claims_project (store.EveryClaimOfProject),
+	// whatever the project's size.
+	claims, err := st.EveryClaimOfProject(boot, p.project)
 	if err != nil {
 		return nil, err
 	}
-	claims = ofProject(claims, p.project)
 	reports, err := st.CapabilityReports(boot)
 	if err != nil {
 		return nil, err
@@ -3794,10 +3810,11 @@ func podStarts(cfg config.Config, clock supervise.Clock) *supervise.PodStarts {
 // reconcileBootOrphans retries only the boot reconciliation, boundedly. A listing error does not
 // prove an unrecorded launch's pane is gone, so callers must not launch the claim again until this
 // returns true. Each attempt reads the claims as they are now: a later retry must know the claims
-// suspended or retired since boot as they are, not as the boot read them.
+// suspended or retired since boot as they are, not as the boot read them. It reads the live claims
+// alone (store.LiveClaims): the runtime is told of every claim that is not retired (knownClaims).
 func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 	for attempt := 1; attempt <= bootOrphanReconcileAttempts; attempt++ {
-		claims, err := s.supervisor.Claims(ctx)
+		claims, err := s.supervisor.LiveClaims(ctx)
 		if err == nil {
 			err = s.runtime.ReconcileOrphans(ctx, knownClaims(claims), 0)
 		}
@@ -3830,9 +3847,9 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 // (reconcilePodUpdates), ends the turn of every claim whose agent has stopped stepping
 // (backstopStalledTurns), and tells the workflow of every phase worker that nothing will prompt
 // (tellSilentPhaseWorkers). All four ride the sweep because it is the one periodic pass that
-// already reads every claim, rather than running a timer of their own; its minute is far below
+// already reads the claims, rather than running a timer of their own; its minute is far below
 // the smallest backstop bound a configuration can hold, and far below the floor under
-// `worker_silence_minutes`.
+// `worker_silence_minutes`. Every one of them takes the one list sweepClaims reads.
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
@@ -3842,7 +3859,7 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		claims, err := s.supervisor.Claims(ctx)
+		claims, err := s.sweepClaims(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("reconcile orphans: read the claims", "error", err)
@@ -3857,6 +3874,48 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		s.backstopStalledTurns(ctx, claims)
 		s.tellSilentPhaseWorkers(ctx, claims)
 	}
+}
+
+// sweepClaims is the minute sweep's list of claims, which every consumer of the sweep takes: every
+// claim live at the read, through claims_live (store.LiveClaims), and a retired entry for each
+// machine the supervisor holds when that read returns whose token the read lacks, carrying the
+// identity its machine publishes (project, tree, issue, role, generation) and no step and no
+// activity of its own, all in token byte order.
+//
+// A token the read lacks was retired at the read, or made after it, so a claim made during the
+// read can appear a sweep early, as a retired entry. The orphan reconciliation knows every claim
+// that is not retired (knownClaims), the plugin refresh and the replacement recovery judge each
+// token by its machine as it stands when they run (refreshStalePlugins, finishReplacements), and
+// the stall backstop and the silence pass judge each claim by its listed state, so they pass a
+// machine-only entry over as they pass over a retired claim. A claim retired at the read and
+// retried during the reconciliation is refreshed in that same sweep: the list names its token,
+// and the refresh judges it by its machine.
+func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error) {
+	live, err := s.supervisor.LiveClaims(ctx)
+	if err != nil {
+		return nil, err
+	}
+	machines := s.supervisor.supervised()
+	listed := make(map[claim.Token]struct{}, len(live)+len(machines))
+	for _, c := range live {
+		listed[c.Token] = struct{}{}
+	}
+	// The read lacks at least the machines past its own count, so the list grows by that many
+	// entries at once.
+	claims := slices.Grow(live, max(0, len(machines)-len(live)))
+	for _, m := range machines {
+		published := m.Published()
+		if _, held := listed[published.Token]; held {
+			continue
+		}
+		listed[published.Token] = struct{}{}
+		claims = append(claims, supervise.Claim{
+			Token: published.Token, Project: published.Project, Tree: published.Tree, Issue: published.Issue,
+			Role: published.Role, Generation: published.Generation, State: supervise.StateRetired,
+		})
+	}
+	slices.SortFunc(claims, func(a, b supervise.Claim) int { return strings.Compare(string(a.Token), string(b.Token)) })
+	return claims, nil
 }
 
 // halt begins the stop, once. It sets when the stop and the API's drain must end by (stopBy,
@@ -3990,7 +4049,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var await func(repo, tree, child, parent string) bool
 	var githubAPI string
 	var consumerLag func(context.Context) []intake.ConsumerLag
-	var architectStalls func(context.Context, pgx.Tx) (map[string][]record.ArchitectStallArm, error)
+	var architectStalls architectStallReader
 	var stateRun string
 	var catchUps *catchUpPacing
 	// The pause service exists only with the workflow, which run builds it with (projectPause): a
@@ -4017,7 +4076,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		githubAPI = workflow.githubAPI
 		consumerLag = workflow.consumers.Lag
 		pauses = workflow.pauses.service
-		architectStalls = workflow.admission.ArchitectStallArms
+		architectStalls = workflow.admission
 		// A replay applies a stored message through the handlers a live delivery runs, on the
 		// consumers' pool and spec, so it is judged as the same message delivered now would be.
 		replays, err := intake.NewGiveUps(workflow.consumers.Records(), workflow.handlers...)
@@ -4256,15 +4315,22 @@ type source struct {
 	// State runs inside that transaction.
 	noPluginInstall   func(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error)
 	reviewerPodBehind func(supervise.Claim) bool
-	// architectStalls is, by root key, every arm of the architect-stalled reading that holds for
-	// that root's architect (admit.Admission.ArchitectStallArms over the workflow's own admission),
-	// which State serves as each root's `architectStalls`; nil for a daemon with no workflow,
-	// which weighs no architect and serves no arm.
-	architectStalls func(context.Context, pgx.Tx) (map[string][]record.ArchitectStallArm, error)
+	// architectStalls is the architect-stalled reading of the workflow's own admission
+	// (admit.Admission): every arm that holds for each root's architect, by root key, which State
+	// serves as each root's `architectStalls`, and one root's arms, which Record serves; nil for a
+	// daemon with no workflow, which weighs no architect and serves no arm.
+	architectStalls architectStallReader
 	// stateRun is the id of this daemon run, the `run` every state message it publishes carries
 	// (workflowRuntime.stateRun), which State serves as `daemon.stateRun`; empty for a daemon with
 	// no workflow, which publishes no state event and serves no run.
 	stateRun string
+}
+
+// architectStallReader is the architect-stalled reading of an admission (admit.Admission): every
+// root's arms, which the whole state serves, and one root's, which that root's record serves.
+type architectStallReader interface {
+	ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[string][]record.ArchitectStallArm, error)
+	ArchitectStallArmsOf(ctx context.Context, tx pgx.Tx, key string) ([]record.ArchitectStallArm, error)
 }
 
 // stateSource is the state route's source of this daemon (api.Options.State), as serve builds it
@@ -4281,7 +4347,7 @@ type source struct {
 // (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds), are what a daemon of the same
 // configuration and memory serves.
 func stateSource(cfg config.Config, st *store.Store, records record.Store, startedAt time.Time, s *supervision, p plan,
-	architectStalls func(context.Context, pgx.Tx) (map[string][]record.ArchitectStallArm, error), catchUps *catchUpPacing,
+	architectStalls architectStallReader, catchUps *catchUpPacing,
 	stateRun string,
 ) *source {
 	return &source{
@@ -4786,11 +4852,12 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	claims, err := s.store.ClaimsTx(ctx, tx)
+	// The whole state shows the claims of every issue the daemon records, so it reads every claim
+	// of the project, in one statement through claims_project (store.EveryClaimOfProjectTx).
+	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, s.projectToken)
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	claims = ofProject(claims, s.projectToken)
 	records := projectRecords{Store: s.records, project: s.project}
 	// The state's now is the daemon's one clock, which the wakes' stuck clocks are judged against
 	// (dispatch://INFRA-3759); a source a test builds by hand reads the wall clock.
@@ -4853,7 +4920,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	// daemon's judgement as strandedClaims is, over records internal/projection may not read, so
 	// it is put on the views here, beside that report, rather than judged a second time anywhere.
 	if s.architectStalls != nil {
-		stalls, err := s.architectStalls(ctx, tx)
+		stalls, err := s.architectStalls.ArchitectStallArms(ctx, tx)
 		if err != nil {
 			return api.State{}, nil, err
 		}
@@ -4939,6 +5006,128 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	return state, claims, nil
 }
 
+// Record is the state one issue's record route answers (api.StateSource), built through tx as
+// State builds the whole state, from only the claims key's entry needs: the project's live claims,
+// and every claim of key and, where its tree is live, of each member of its tree
+// (record.TreeMember), in one statement (store.RecordClaimsTx), read once the admission judgement
+// has named the live trees (projection.Inputs.ClaimsOf). The live claims are what the entry's slot
+// and line come from; the members' claims are what its tree's quiet measure counts, by each
+// member's record, so a child carried into the tree keeps the claims of the tree it left in the
+// count. Its slot state reads key's own holder claims
+// (record.Store.HolderClaimsOfIssue), its stranded reading key's own claims, and, where key is a
+// tree's root, its architect stall arms key's own architect
+// (architectStallReader.ArchitectStallArmsOf), which answers none for any other issue.
+//
+// The claims it answers beside the state are the ones that place caller, a caller in a pod that
+// states no contract: the claims of the pod's issue in any state, or the controller's claim for
+// the controller's pod, read in tx; nil, where caller is nil, answers none.
+func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	now := time.Now().UTC()
+	if s.now != nil {
+		now = s.now().UTC()
+	}
+	records := projectRecords{Store: s.records, project: s.project}
+	issueClaims, err := s.store.IssueClaimsTx(ctx, tx, s.projectToken, key)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	resumes, err := strandedReleaseWakes(ctx, s.store, tx, s.projectToken, issueClaims, now)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	stranded, err := workflow.Stranded(ctx, tx, records, s.project, s.gatedSteps, issueClaims, resumes, now)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	paced, err := pacedCatchUps(ctx, tx, records, s.projectToken, s.project, now, s.catchUps)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	var held []supervise.WaitingWake
+	if s.wakes != nil {
+		held = s.wakes()
+	}
+	holderClaims, err := records.HolderClaimsOfIssue(ctx, tx, s.projectToken, key)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	state, err := projection.Project(ctx, projection.Inputs{
+		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
+		Experiments: s.experiments, Stranded: stranded, Reports: s.reports(),
+		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
+		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
+			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.recordIssues(key, issues, live))
+		},
+	})
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	view, shown := state.Issues[key]
+	if !shown {
+		return state, nil, nil
+	}
+	if s.architectStalls != nil && claim.IsTreeRoot(key, view.Tree) {
+		if view.ArchitectStalls, err = s.architectStalls.ArchitectStallArmsOf(ctx, tx, key); err != nil {
+			return api.State{}, nil, err
+		}
+	}
+	holds, err := s.store.StandingPodHoldsTx(ctx, tx, s.projectToken)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	if hold, standing := holds[key]; standing {
+		view.PodHold = api.PodHoldViewOf(hold)
+	}
+	state.Issues[key] = view
+	placing, err := s.placingClaims(ctx, tx, caller)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	return state, placing, nil
+}
+
+// recordIssues is the issues whose every claim one issue's record reads (store.RecordClaimsTx):
+// key itself and, where its tree's root is one of live, each issue of this project in that tree
+// that is a member of it (record.TreeMember), which its quiet measure counts. A done child is no
+// member, so another issue's record reads none of its claims; its own record names its key.
+func (s *source) recordIssues(key string, issues []record.Issue, live map[string]struct{}) []string {
+	keys := []string{key}
+	tree := ""
+	for _, issue := range issues {
+		if issue.Key == key {
+			tree = issue.Tree
+		}
+	}
+	if _, running := live[tree]; tree == "" || !running {
+		return keys
+	}
+	for _, issue := range issues {
+		if issue.Key != key && issue.Project == s.project && issue.Tree == tree && record.TreeMember(issue) {
+			keys = append(keys, issue.Key)
+		}
+	}
+	return keys
+}
+
+// placingClaims is the claims that place caller, read in tx: those of its pod's issue in any state
+// for an issue pod, the controller's claim for the controller's pod, and none for no caller or a
+// pod of neither kind (api's placingClaims, read in the record's own snapshot).
+func (s *source) placingClaims(ctx context.Context, tx pgx.Tx, caller *runtime.CallerPod) ([]supervise.Claim, error) {
+	switch {
+	case caller == nil:
+		return nil, nil
+	case caller.Issue != "":
+		return s.store.IssueClaimsTx(ctx, tx, s.projectToken, caller.Issue)
+	case caller.Controller:
+		c, found, err := s.store.ClaimOfProjectTx(ctx, tx, s.projectToken, claim.ControllerToken(s.projectToken))
+		if err != nil || !found {
+			return nil, err
+		}
+		return []supervise.Claim{c}, nil
+	}
+	return nil, nil
+}
+
 // ObservedState is the part of the project's state that the observed view reads, through tx, and
 // the project's claims it read through tx to build it (api.StateSource): the daemon block and the
 // settings State serves, and the admission block and the issues projection.Observe builds, all
@@ -4962,11 +5151,10 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	claims, err := s.store.ClaimsTx(ctx, tx)
+	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, s.projectToken)
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	claims = ofProject(claims, s.projectToken)
 	now := time.Now().UTC()
 	if s.now != nil {
 		now = s.now().UTC()
@@ -5056,7 +5244,7 @@ func dispatchTokensOf(cfg config.Config, rt runtime.Runtime) func() sandbox.Disp
 
 // callerPodOf is rt's pod at an address when rt is the Sandbox runtime, the one runtime that runs
 // pods, and nil under any other (api's Options.CallerPod).
-func callerPodOf(rt runtime.Runtime) func(netip.Addr) (string, bool) {
+func callerPodOf(rt runtime.Runtime) func(netip.Addr) (runtime.CallerPod, bool) {
 	if pods, ok := rt.(*sandbox.Runtime); ok {
 		return pods.PodAt
 	}

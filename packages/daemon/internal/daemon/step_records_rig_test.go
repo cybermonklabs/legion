@@ -80,7 +80,8 @@ type stepRecordsRig struct {
 	readClock *switchClock
 	// readHook is the hook onRead set, which each boot's overrides.totalsRead calls. It is nil
 	// while none is set.
-	readHook atomic.Pointer[func(agents []claim.Token, reads workflow.FactReads)]
+	readHook    atomic.Pointer[func(agents []claim.Token, reads workflow.FactReads)]
+	signOffHook atomic.Pointer[func(ctx context.Context, issue string)]
 	// spawnHold is the hold holdSpawns arms, which each boot's fake runtime runs at the start of
 	// every Spawn (fake.Runtime.OnSpawn). It is nil while none is armed.
 	spawnHold atomic.Pointer[func(ctx context.Context) error]
@@ -369,6 +370,11 @@ func (r *stepRecordsRig) boot() {
 			(*hook)(agents, reads)
 		}
 	}
+	o.afterSignOffStatusWrite = func(ctx context.Context, issue string) {
+		if hook := r.signOffHook.Load(); hook != nil {
+			(*hook)(ctx, issue)
+		}
+	}
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
 	if r.clock != nil {
@@ -394,6 +400,18 @@ func (r *stepRecordsRig) onRead(f func(agents []claim.Token, reads workflow.Fact
 		return
 	}
 	r.readHook.Store(&f)
+}
+
+// onSignOffStatusWrite sets f as the hook after a sign-off's Dispatch status write lands and before
+// its fact applies (overrides.afterSignOffStatusWrite). Each boot installs the delegate before the
+// daemon starts. A nil f clears it. The route's goroutine waits for f to return before applying
+// the fact, so f must report failures without Fatal or Goexit.
+func (r *stepRecordsRig) onSignOffStatusWrite(f func(ctx context.Context, issue string)) {
+	if f == nil {
+		r.signOffHook.Store(nil)
+		return
+	}
+	r.signOffHook.Store(&f)
 }
 
 // holdSpawns holds each Spawn of the fake runtime from now on, once the runtime has recorded the

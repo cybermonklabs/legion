@@ -551,7 +551,7 @@ func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *test
 		UpdateRound: supervise.PodRound("pod-1"), UpdateReasons: "roles implementer, without checker", UpdateOpenedAt: &opened}); err != nil {
 		t.Fatal(err)
 	}
-	claims, err := sup.Claims(ctx)
+	claims, err := sup.EveryClaimOfProject(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
