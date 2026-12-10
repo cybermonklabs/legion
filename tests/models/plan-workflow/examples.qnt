@@ -799,4 +799,13 @@ module examples {
     "session-loss", "role-declarations", "experiment-default", "experiment-owner", "composition-unplanned",
     "composition-explicit-child", "composition-current-owner-pass", "composition-qualified-attester",
     "version-done-attester", "disposition-transfer", "composition-composite-subset", "composition-cancelled-view").contains(r.name)))
+
+  // The refused example plans that no setup of FIXTURES holds, each a setup at no bound. They exist so that deep.qnt's
+  // refusal probes reach every refused plan: a probe's DROP (workflow.qnt, `refusalFaults` or `refusalProbes`) lets in
+  // the one setup its FOCUS names. With DROP "" Legion refuses each, so a run that holds them checks no more states.
+  pure val REFUSED_EXAMPLES: List[Setup] = [
+    fixture("review-by-implementer", reviewByImplementer, "approved", noBounds, Set()),
+    fixture("steps-and-owner", stepsAndOwner, "approved", noBounds, Set()),
+    fixture("early-merge-cycle", earlyMergeCycle, "approved", noBounds, Set())
+  ]
 }

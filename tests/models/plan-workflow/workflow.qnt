@@ -10,7 +10,8 @@ module workflow {
   // The planted fault of every run: one rule of RULES, one refusal of `refusalFaults`, the sub-owner's
   // report ("action-subReport"), the owner's restart ("action-restart"), the told owner's CI actions
   // ("action-owner-ci"), the told owner's defect repair ("action-owner-defect") or the reduction R1
-  // ("reduction-r1"); "" for none.
+  // ("reduction-r1"); "" for none. A probe of `refusalProbes` is no fault: it lets in one refused plan and
+  // turns no rule off.
   // `facts` records it in the run's Info, where `rule` and `actionOn` read it.
   const DROP: str
   // "" runs every setup; the name of one setup of SETUPS runs that setup alone. A fault's test in
@@ -747,11 +748,19 @@ module workflow {
     "refuse-steps-and-owner" -> "steps-and-owner", "refuse-unattested" -> "unattested",
     "refuse-attester-keyed" -> "attester-keyed", "refuse-merge-wait" -> "merge-wait",
     "refuse-wait-cycle" -> "wait-cycle")
+  // A refusal probe lets in exactly the reasons of one refused plan of examples.qnt, the plan its name gives, each
+  // plan here refused for two reasons, so that no one fault of `refusalFaults` lets it in. A probe's name is no rule
+  // of RULES and no fault: `rule` turns no rule off for it, and gen/faults.ts catalogs none.
+  pure val refusalProbes: str -> Set[str] = Map(
+    "probe-plain-cycle" -> Set("cycle", "wait-cycle"),
+    "probe-refused-merge" -> Set("merge-wait", "wait-cycle"),
+    "probe-needs-part" -> Set("needs-part", "wait-cycle"))
   // R14's fault adds an unlisted missing-reviewer refusal only at admission, leaving plan_form's values unchanged.
   pure def admissionStepRefusals(p: Plan): Set[str] = addIf(DROP == "refusal-complete" and
     not(stepIds(p).exists(s => p.steps.get(s).role == Review)), "missing-reviewer")
   pure def admits(r: Setup): bool = {
-    val allowed = if (refusalFaults.keys().contains(DROP)) Set(refusalFaults.get(DROP)) else Set()
+    val allowed = if (refusalFaults.keys().contains(DROP)) Set(refusalFaults.get(DROP))
+      else if (refusalProbes.keys().contains(DROP)) refusalProbes.get(DROP) else Set()
     val initial = initialTasks(r.plan).exclude(allNextWork(r.plan, r.composition))
     planRefusals(r.plan, r.composition, r.text, initial).exclude(if (r.composition.experiment == 2)
       Set("unattested", "attester-keyed") else Set()).union(admissionStepRefusals(r.plan)).subseteq(allowed) and

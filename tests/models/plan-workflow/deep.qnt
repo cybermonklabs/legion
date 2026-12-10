@@ -1,19 +1,27 @@
 // The deeper run's exhaustive check (R4 of the issue's spec; TLC): the approved text, the moves of
 // Legion to quiescence but those of REDUCE_CHAINS_UNCODED (REDUCE, with the scope `chains+uncoded`:
 // only the two chains that one transaction of today's daemon makes and the moves with no daemon code
-// yet; README.md, "Reductions"), the setups of examples.qnt (FIXTURES and WITNESSES)
+// yet; README.md, "Reductions"), the setups of examples.qnt (FIXTURES, WITNESSES and REFUSED_EXAMPLES)
 // with their own bounds, and the corpus plan INFRA-1232 normal with one failed report for each step,
-// one refused merge for each task and one defect that the retro or the merger may report. It drops no
-// fault (DROP and FOCUS ""). TLC runs each module alone in its file: `quint verify` writes the types of
-// every module of its file in one string.
+// one refused merge for each task and one defect that the retro or the merger may report.
+// Its DROP and FOCUS are constants that TLC's run binds, so that one compile of this module serves
+// each run: both "" for the setups part's own hold, which drops no fault; a refusal probe sets DROP to
+// a refusal fault or a probe of workflow.qnt (`refusalFaults`, `refusalProbes`), which lets in a
+// refused plan and turns no rule off, and FOCUS to the one setup it checks, so that no plan of PLANS
+// runs. With DROP "" Legion refuses each setup of REFUSED_EXAMPLES, so the hold's state space is the
+// one without them. TLC runs each module alone in its file: `quint verify` writes the types of every
+// module of its file in one string.
 module deep {
   import plan_form.REDUCE_CHAINS_UNCODED from "./plan_form"
   import examples.FIXTURES from "./examples"
   import examples.WITNESSES from "./examples"
+  import examples.REFUSED_EXAMPLES from "./examples"
   import corpus_INFRA_1232_normal as INFRA_1232_normal from "./corpus/INFRA-1232-normal"
+  const DROP: str
+  const FOCUS: str
   import workflow(PLANS = [INFRA_1232_normal::PLAN],
     TEXTS = Set("approved"),
-    SETUPS = FIXTURES.concat(WITNESSES), DROP = "", FOCUS = "", REDUCE = true,
+    SETUPS = FIXTURES.concat(WITNESSES).concat(REFUSED_EXAMPLES), DROP = DROP, FOCUS = FOCUS, REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 1, STOPS = 0,
     VERSIONS = 0, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
 

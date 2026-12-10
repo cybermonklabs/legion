@@ -173,6 +173,30 @@ check "TLC is the tlc kind's command, its trace file made absolute" \
 check "the log names the compiled module's SHA-256 and the data module" "$(contains "$out" "tlc-data of the compiled model family_data (family_data.tla, SHA-256 $sha) on plans_data_0 (plans_data_0.tla)")"
 check "and passes on TLC's exit 0 with distinct states counted" "$(contains "$out" "expected hold, TLC's exit status 0: pass$")"
 
+echo "case: tlc-data binds each <constant>=<definition> between the data module and the trace file, a CONSTANT line each"
+root=$(fixture data-bindings)
+compiled "$root"
+printf -- '---- MODULE probe_data ----\nProbeDrop == ""\n\nProbeFocus == ""\n====\n' > "$root/probe_data.tla"
+run_script "$root" tlc-data hold family_data.tla "$sha" probe_data.tla DROP=ProbeDrop FOCUS=ProbeFocus traces/probe.json "${properties[@]}"
+check "exits 0" "$(is "$status" 0)"
+check "the wrapper extends the compiled module and the data module" \
+  "$(is "$(file_of "$root/wrapper.tla")" "$(printf -- '---- MODULE 1_run ----\nEXTENDS family_data, probe_data\n====')")"
+check "the .cfg holds the tlc kind's lines and a CONSTANT line for each binding, in their order" \
+  "$(is "$(file_of "$root/wrapper.cfg")" "$(printf 'INIT q_init\nNEXT q_step\nINVARIANT attestedDone\nINVARIANT noOwnPass\nCONSTANT DROP <- ProbeDrop\nCONSTANT FOCUS <- ProbeFocus')")"
+check "the argument after the bindings is TLC's trace file" "$(contains "$(file_of "$root/java.args")" "^$root/traces/probe\.json$")"
+check "and the log names both bindings" "$(contains "$out" 'beside the wrapper; CONSTANT DROP <- ProbeDrop; CONSTANT FOCUS <- ProbeFocus$')"
+
+echo "case: tlc-data refuses a malformed second binding, and two bindings with no property, and runs no TLC"
+root=$(fixture data-bad-binding)
+compiled "$root"
+run_script "$root" tlc-data hold family_data.tla "$sha" plans_data_0.tla FAMILY_PLANS=PlansData FOCUS= traces/shard-0.json "${properties[@]}"
+check "a second binding of no definition exits 2" "$(is "$status" 2)"
+check "and is named" "$(contains "$out" "the binding is <constant>=<definition>, got 'FOCUS='")"
+run_script "$root" tlc-data hold family_data.tla "$sha" plans_data_0.tla FAMILY_PLANS=PlansData DROP=ProbeDrop traces/shard-0.json
+check "two bindings and no property exit 2" "$(is "$status" 2)"
+check "and say what tlc-data takes" "$(contains "$out" 'one or more <constant>=<definition>, the trace file and at least one property')"
+check "no case of these ran TLC" "$(is "$(file_of "$root/java.args")" '(none)')"
+
 echo "case: tlc-data refuses a missing compiled module and runs no TLC"
 root=$(fixture data-missing)
 compiled "$root"
@@ -207,9 +231,6 @@ check "and is named" "$(contains "$out" "the binding is <constant>=<definition>,
 run_script "$root" tlc-data hold family_data.tla "$sha" plans_data_0.tla FAMILY_PLANS=PlansData traces/shard-0.json
 check "no property exits 2" "$(is "$status" 2)"
 check "and says what tlc-data takes" "$(contains "$out" 'tlc-data takes hold or violation, the compiled module, its SHA-256, the data module,')"
-run_script "$root" tlc-data violation family_data.tla "$sha" plans_data_0.tla FAMILY_PLANS=PlansData traces/shard-0.json "${properties[@]}"
-check "a run that must break, of two properties, exits 2" "$(is "$status" 2)"
-check "and names one property only" "$(contains "$out" 'a run that must break names one property')"
 check "no case of these ran TLC" "$(is "$(file_of "$root/java.args")" '(none)')"
 
 echo "case: tlc-data fails a hold whose TLC run counted no state"
@@ -245,6 +266,41 @@ check "passes on 12" "$(contains "$out" "expected violation, TLC's exit status 1
 echo 0 > "$root/tlc.status"
 run_script "$root" tlc-data violation family_data.tla "$sha" plans_data_0.tla FAMILY_PLANS=PlansData traces/broken.json noOwnPass
 check "and fails on 0" "$(is "$status" 1)"
+
+echo "case: tlc-data's violation of several invariants passes on TLC's exit 12 only where TLC names one of them broken"
+root=$(fixture data-violation-several)
+compiled "$root"
+printf '%s\n' 'Error: Invariant noOwnPass is violated.' > "$root/tlc.out"
+echo 12 > "$root/tlc.status"
+run_script "$root" tlc-data violation family_data.tla "$sha" plans_data_0.tla FAMILY_PLANS=PlansData traces/broken.json "${properties[@]}"
+check "exits 0" "$(is "$status" 0)"
+check "the .cfg holds an INVARIANT line for each property" \
+  "$(is "$(file_of "$root/wrapper.cfg")" "$(printf 'INIT q_init\nNEXT q_step\nINVARIANT attestedDone\nINVARIANT noOwnPass\nCONSTANT FAMILY_PLANS <- PlansData')")"
+check "the log says what passes" "$(contains "$out" "passes only on TLC's exit 12, with TLC naming one of them broken; INVARIANT attestedDone noOwnPass;")"
+check "and passes on 12 naming a listed property" "$(contains "$out" "expected violation, TLC's exit status 12: pass$")"
+printf '%s\n' 'Error: Invariant oneStepPerAgent is violated.' > "$root/tlc.out"
+run_script "$root" tlc-data violation family_data.tla "$sha" plans_data_0.tla FAMILY_PLANS=PlansData traces/broken.json "${properties[@]}"
+check "exit 12 naming an unlisted invariant fails" "$(is "$status" 1)"
+check "and names it" "$(contains "$out" "expected violation of one of attestedDone noOwnPass, and TLC names oneStepPerAgent broken: fail$")"
+printf '%s\n' 'Model checking completed.' > "$root/tlc.out"
+run_script "$root" tlc-data violation family_data.tla "$sha" plans_data_0.tla FAMILY_PLANS=PlansData traces/broken.json "${properties[@]}"
+check "exit 12 naming no invariant fails" "$(is "$status" 1)"
+check "and says so" "$(contains "$out" "and TLC names no invariant broken: fail$")"
+printf '%s\n' 'Error: Invariant noOwnPass is violated.' > "$root/tlc.out"
+echo 0 > "$root/tlc.status"
+run_script "$root" tlc-data violation family_data.tla "$sha" plans_data_0.tla FAMILY_PLANS=PlansData traces/broken.json "${properties[@]}"
+check "and exit 0 fails" "$(is "$status" 1)"
+
+echo "case: tlc's violation and tlc-data's temporal violation still name one property, and run nothing"
+root=$(fixture violation-one)
+compiled "$root"
+run_script "$root" tlc violation family_data.qnt traces/broken.json "${properties[@]}"
+check "tlc violation of two properties exits 2" "$(is "$status" 2)"
+check "and names one property only" "$(contains "$out" 'a run that must break names one property')"
+run_script "$root" tlc-data --temporal violation family_data.tla "$sha" plans_data_0.tla FAMILY_PLANS=PlansData traces/broken.json "${properties[@]}"
+check "tlc-data violation --temporal of two properties exits 2" "$(is "$status" 2)"
+check "for the same reason" "$(contains "$out" 'a run that must break names one property')"
+check "neither transpiled or ran TLC" "$(is "$(file_of "$root/quint.args") $(file_of "$root/java.args")" '(none) (none)')"
 
 echo "case: tlc-data --temporal writes PROPERTY lines, and --heap and --workers bound TLC"
 root=$(fixture data-temporal)
