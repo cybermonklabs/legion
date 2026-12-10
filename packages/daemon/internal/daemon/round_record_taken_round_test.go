@@ -92,7 +92,7 @@ func TestALaunchsFinishEndsTheRoundItTookWhereTheStoreCannotReadTheClaims(t *tes
 	if _, err := rig.pool.Exec(rig.ctx, `update claims set turn_outcomes = '{"unreadable": true}'::jsonb where token = $1`, string(token)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.s.supervisor.Claims(rig.ctx); err == nil {
+	if _, err := rig.s.supervisor.EveryClaimOfProject(rig.ctx); err == nil {
 		t.Fatal("the store read the project's claims over the unreadable row, so this case proves nothing")
 	}
 	rig.s.tellLaunchTook(rig.ctx, taken)

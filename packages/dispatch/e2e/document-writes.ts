@@ -50,7 +50,10 @@ export function followServer(frame: Uint8Array, shadow: Y.Doc): void {
 /** What a frame a page sent on a document socket would change, or `undefined` for one that
  *  changes nothing, read against `shadow`: the server's document as `followServer` keeps it, and
  *  the stamps this guard dropped as derived. Each Yjs update (sync subtype 2) and sync reply
- *  (subtype 1) is applied to a copy of the shadow and judged by what that changed:
+ *  (subtype 1) is applied to a copy of the shadow and judged by what all the transactions of that
+ *  apply changed: after a remote change to text that holds a mark, Yjs runs a formatting cleanup
+ *  in a transaction of its own, whose change set is empty when it cleans nothing. A transaction
+ *  that changed nothing counts toward none of the cases below:
  *
  *  - nothing, a reply with no struct: the reply a page with no change of its own sends, whose
  *    delete set (every Yjs v1 update carries its document's whole one) deletes nothing the server
@@ -76,15 +79,16 @@ export function documentWrite(
     const clients = readVarUint(createDecoder(payload));
     const scratch = new Y.Doc();
     Y.applyUpdate(scratch, Y.encodeStateAsUpdate(shadow));
-    let changed = 0;
-    let derived = false;
+    let changed = false;
+    let derived = true;
     scratch.on("afterTransaction", (transaction: Y.Transaction) => {
-      changed = transaction.changed.size;
-      derived = changesOnlyDerived(transaction);
+      if (transaction.changed.size === 0) return;
+      changed = true;
+      derived &&= changesOnlyDerived(transaction);
     });
     Y.applyUpdate(scratch, payload);
     const judged = scratch.store.pendingStructs === null && scratch.store.pendingDs === null;
-    if (judged && changed === 0) {
+    if (judged && !changed) {
       return subtype === SYNC_STEP_2 && clients === 0 ? undefined : "derived";
     }
     if (judged && derived) {

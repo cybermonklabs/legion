@@ -23,7 +23,8 @@ import {
 // frame, which writes it stops; and which route a read is, against the route table. These rows
 // hold those decisions on frames and requests built the way the page builds them, and the controls
 // that a write passes for nothing: a read mark the seed never wrote, a sync reply that changes the
-// document, an edit beside a derived attribute, and a path a broader route would match.
+// document, an edit beside a derived attribute, an edit of text under a mark, a delete of text the
+// server never got, and a path a broader route would match.
 
 /** A frame as the page's Hocuspocus provider and the server send it: the document's name, the
  *  message type, then a y-protocols sync message of `subtype` carrying `payload`. */
@@ -47,6 +48,21 @@ function seeded(): Y.Doc {
   const list = new Y.XmlElement("ordered_list");
   list.insert(0, [new Y.XmlElement("list_item")]);
   server.getXmlFragment("prosemirror").insert(0, [heading, paragraph, list]);
+  return server;
+}
+
+/** The server's document with text under a mark: a heading, and a paragraph whose words are bold,
+ *  as the editor writes a strong mark. */
+function formatted(): Y.Doc {
+  const server = new Y.Doc();
+  const heading = new Y.XmlElement("heading");
+  heading.setAttribute("level", "2");
+  heading.insert(0, [new Y.XmlText("Plan")]);
+  const text = new Y.XmlText();
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [text]);
+  server.getXmlFragment("prosemirror").insert(0, [heading, paragraph]);
+  text.insert(0, "bold words", { strong: { marker: "*" } });
   return server;
 }
 
@@ -158,6 +174,62 @@ test("a typed edit is a write, as an update and inside a sync reply", () => {
   });
 });
 
+test("an edit of formatted text is a write, as an update and inside a sync reply", () => {
+  const { page, shadow } = loaded(formatted());
+  const typed = updateOf(page, (fragment) => {
+    ((fragment.get(1) as Y.XmlElement).get(0) as Y.XmlText).insert(5, "typed ", {
+      strong: { marker: "*" },
+    });
+  });
+
+  // Applied to the server's document, the edit runs a transaction of its own and then Yjs's
+  // formatting cleanup, which here cleans nothing: the last transaction changes nothing.
+  const copy = new Y.Doc();
+  Y.applyUpdate(copy, Y.encodeStateAsUpdate(shadow));
+  const sizes: number[] = [];
+  copy.on("afterTransaction", (transaction: Y.Transaction) => {
+    sizes.push(transaction.changed.size);
+  });
+  Y.applyUpdate(copy, typed);
+  expect(sizes.length).toBeGreaterThan(1);
+  expect(sizes.at(-1)).toBe(0);
+
+  expect(readClients(typed)).toBe(1);
+  expect(documentWrite(frame("spec", 0, 2, typed), shadow)).toEqual({
+    write: `a Yjs update to document spec (${typed.length} bytes)`,
+  });
+  expect(documentWrite(frame("spec", 0, 1, typed), shadow)).toEqual({
+    write: `a sync reply to document spec that changes it (${typed.length} bytes, structs of 1 client(s))`,
+  });
+});
+
+test("a delete of text the server never got is a write, as an update and inside a sync reply", () => {
+  const { page, shadow } = loaded(seeded());
+  // The page types, and the shadow never gets that update; then the page deletes some of what it
+  // typed. A delete whose items the shadow lacks stays pending, so the guard cannot say it changes
+  // nothing.
+  updateOf(page, (fragment) => {
+    ((fragment.get(1) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "typed ");
+  });
+  const deleting = updateOf(page, (fragment) => {
+    ((fragment.get(1) as Y.XmlElement).get(0) as Y.XmlText).delete(0, 5);
+  });
+
+  const copy = new Y.Doc();
+  Y.applyUpdate(copy, Y.encodeStateAsUpdate(shadow));
+  Y.applyUpdate(copy, deleting);
+  expect(copy.store.pendingDs).not.toBeNull();
+  expect(copy.store.pendingStructs).toBeNull();
+
+  expect(readClients(deleting)).toBe(0);
+  expect(documentWrite(frame("spec", 0, 2, deleting), shadow)).toEqual({
+    write: `a Yjs update to document spec (${deleting.length} bytes)`,
+  });
+  expect(documentWrite(frame("spec", 0, 1, deleting), shadow)).toEqual({
+    write: `a sync reply to document spec that changes it (${deleting.length} bytes, structs of 0 client(s))`,
+  });
+});
+
 test("the attributes the editor derives on load are dropped as derived, not named; an edit beside them is a write", () => {
   const { page, shadow } = loaded(seeded());
   const stamp = (fragment: Y.XmlFragment) => {
@@ -199,6 +271,17 @@ test("the attributes the editor derives on load are dropped as derived, not name
   expect(documentWrite(frame("spec", 0, 2, stamped), new Y.Doc())).toMatchObject({
     write: expect.stringMatching(/^a Yjs update to document spec/u),
   });
+});
+
+test("a stamp dropped as derived goes into the shadow", () => {
+  const { page, shadow } = loaded(seeded());
+  const stamped = updateOf(page, (fragment) => {
+    (fragment.get(0) as Y.XmlElement).setAttribute("id", "plan");
+  });
+  const heading = shadow.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
+  expect(heading.getAttribute("id")).toBeUndefined();
+  expect(documentWrite(frame("spec", 0, 2, stamped), shadow)).toBe("derived");
+  expect(heading.getAttribute("id")).toBe("plan");
 });
 
 test("a bare sync reply, the page's reads and the rest of the protocol pass", () => {
