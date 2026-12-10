@@ -704,6 +704,7 @@ filegroup(
         "//packages/daemon/internal/intake:all_files",
         "//packages/daemon/internal/issuelock:all_files",
         "//packages/daemon/internal/launcher:all_files",
+        "//packages/daemon/internal/launcher/reviewclonereplay:all_files",
         "//packages/daemon/internal/leakguard:all_files",
         "//packages/daemon/internal/leakguard/leakguardtest:all_files",
         "//packages/daemon/internal/lookpath:all_files",
