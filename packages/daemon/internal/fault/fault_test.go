@@ -112,6 +112,7 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		fault.GitHubInstallationRepositories: {fault.GitHubBoundary, fault.Controller},
 		fault.GitHubPullRequest:              {fault.GitHubBoundary, fault.Architect},
 		fault.GitHubHandoffPullRequest:       {fault.GitHubBoundary, fault.Architect},
+		fault.GitHubLinkedPullRequest:        {fault.GitHubBoundary, fault.Architect},
 		fault.GitHubRepository:               {fault.GitHubBoundary, fault.Controller},
 		fault.GitHubRateLimit:                {fault.GitHubBoundary, fault.Controller},
 		fault.GitHubRepositoryLimit:          {fault.GitHubBoundary, fault.Controller},

@@ -22,6 +22,7 @@ const (
 	GitHubInstallationRepositories Op = "list_installation_repositories"
 	GitHubPullRequest              Op = "read_github_pull_request"
 	GitHubHandoffPullRequest       Op = "read_handoff_pull_request"
+	GitHubLinkedPullRequest        Op = "read_linked_pull_request"
 	GitHubRepository               Op = "read_github_repository"
 	GitHubRateLimit                Op = "read_github_rate_limit"
 	GitHubRepositoryLimit          Op = "read_github_repository_limit"
@@ -193,6 +194,9 @@ var githubRows = [...]ruleRow[githubAnswer]{
 		}},
 		githubUnread,
 	}},
+	// The read of a pull request an issue links: a 404, rate limited or not, is
+	// no such pull request, and every other refusal is read again.
+	{GitHubLinkedPullRequest, Architect, []rule[githubAnswer]{githubMissing, githubRate, github2xx, githubUnread}},
 	{GitHubRepository, Controller, githubHTTPRules(githubMissing)},
 	{GitHubRateLimit, Controller, []rule[githubAnswer]{githubRate, {input: "no limit"}}},
 	{GitHubRepositoryLimit, Controller, []rule[githubAnswer]{
