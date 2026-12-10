@@ -1150,14 +1150,6 @@ func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watche
 		})
 	}
 	written, err := kvchunk.Write(ctx, kv, key, buf, view, s.ownLayout(key, replaced), head, s.now, s.logger(), knownRecord, sent)
-	if err != nil && sent != nil {
-		// A write whose answer did not come may have landed: the leader is read for it.
-		if stored, readErr := kv.ReadFromLeader(ctx, key); readErr == nil && stored.Kind == bus.LeaderPut {
-			if value, _, _, joinErr := kvchunk.Read(ctx, kv, key, stored.Value, stored.Revision); joinErr == nil && bytes.Equal(value, buf) {
-				sent.Inc()
-			}
-		}
-	}
 	if err != nil || !written.Stored {
 		return written, err
 	}

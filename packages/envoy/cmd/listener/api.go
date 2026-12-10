@@ -4043,6 +4043,16 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		uncaptured := registered.uncaptured
 		if !registered.unchanged {
 			uncaptured = d.consumers.uncapturedTopics(ctx, requested)
+		} else if len(uncaptured) != 0 {
+			// The kept warnings stand only where a fresh read of the deployed subjects confirms them.
+			ask := d.consumers.stream.AskDeployedSubjects()
+			confirmed := make(map[string]struct{}, len(uncaptured))
+			for topic := range uncaptured {
+				if ask.Uncaptured(ctx, topic) {
+					confirmed[topic] = struct{}{}
+				}
+			}
+			uncaptured = confirmed
 		}
 		warnings := make([]string, 0)
 		for _, topic := range requested {
