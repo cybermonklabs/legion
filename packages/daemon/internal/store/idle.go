@@ -842,15 +842,18 @@ var leftPodTurnedQuery = builtSQL(`select exists (select 1 from claims where pro
 // can change the workspace), the next read finds the same work, and a second message would start
 // the next turn. The role is part of the key because the row names the role that was told: a role
 // that takes over, the next phase's worker, is told of the work once, as its own. A silent Kept
-// decline (Kept, with no message) tells nobody, so where the row names its pod and the reason its
-// role was told of, it is such a read whatever role the row names, and it keeps that role and
-// told_pod: a launch's silent keep that finds the work the controller's row names leaves that row
-// the controller's, and the next round's keep of that work tells the controller nothing. On the
-// controller's row that reason is told_reason, the reason the controller was last told of (below),
-// and on a row of any other role it is the row's reason. So over the controller's row of a failed
-// read the controller was told of, the silent keep writes the row again, and the next round's keep
-// tells the controller of the work. A silent failed read between the controller's notice and the
-// keep moves the row's reason and tells nobody, so it changes none of this.
+// decline (Kept, with no message) tells nobody, so where it reads the row's pod and finds the row's
+// work it is such a read whatever role the row names, and it keeps that role and told_pod. Every
+// silent keep is the architect's, so the architect's row matches by its role. A phase worker is
+// told only of work, since a read through a role that fails tells nobody, so over its row the work
+// and the pod alone decide; the row's reason is the result of the last read, not what the role was
+// told. Over the controller's row the reason the controller was last told of (told_reason, below)
+// must be this decline's too: a launch's silent keep that finds the work the controller's row names
+// leaves that row the controller's, and the next round's keep of that work tells the controller
+// nothing, while over the controller's row of a failed read the controller was told of, the silent
+// keep writes the row again, and the next round's keep tells the controller of the work. A silent
+// failed read of the row's pod after its role was told moves the row's reason, keeps its role and
+// its work, and tells nobody, so it changes none of this.
 //
 // A decline whose read failed (pods.DeclineWorkspaceUnread) says nothing of the work, so it keeps
 // what the last read that could read found, and the role that read told: on a row that stands it
@@ -908,12 +911,12 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 	}
 	unread := decline.Reason == pods.DeclineWorkspaceUnread
 	// same is a read that could read and found the work the row names, through the role it names, or,
-	// for a silent Kept decline of the row's pod, through any role where the reason that role was told
-	// of is this decline's: told_reason on the controller's row, and the row's reason on any other.
+	// for a silent Kept decline of the row's pod, through any role, where on the controller's row the
+	// reason the controller was last told of (told_reason) is this decline's too.
 	var same bool
 	if !unread {
 		err := tx.QueryRow(ctx, `select head = $3 and commits = $4 and changed = $5 and (role = $6 or $7 and pod_uid = $8
-			and (case when role = $10 then told_reason else reason end) is not distinct from $9)
+			and (role <> $10 or told_reason is not distinct from $9))
 			from idle_release_declines where project = $1 and issue = $2 for update`,
 			project, issue, decline.Head, decline.Commits, decline.Changed, string(decline.Role),
 			decline.Kept && decline.Message == nil, decline.PodUID, decline.Reason, string(claim.RoleController)).Scan(&same)
@@ -969,8 +972,6 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 		}
 	}
 	if decline.Kept {
-		// told_reason is this decline's reason where it queues the controller's notice, and stays as
-		// it was for any other Kept decline, a silent one among them.
 		if _, err := tx.Exec(ctx, `update idle_release_declines
 			set told_pod = case when $3 then $4 when told_pod = '' and $4 <> '' then $4 else told_pod end,
 				told_reason = case when $5 then $6 else told_reason end

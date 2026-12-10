@@ -314,56 +314,91 @@ func TestTheControllersKeepNoticeIsToldApartFromTheArchitects(t *testing.T) {
 
 // A silent Kept decline (Kept, with no message), the keep a launch writes over its read of every
 // head of a pod a stop of a project's pause covers (internal/daemon's recordPauseStopKept), or the
-// idle release's read of every head, tells nobody. Over a role worker's row of the same pod, the
-// same work and the same reason it is therefore a read that role was already told of
-// (recordDecline's same): the row stays the implementer's, and the implementer's next read of that
-// work queues it no message. On a row of any role but the controller the reason that role was told
-// of is the row's reason, since only the controller's notice writes told_reason. The wrong copy
-// compares told_reason on every row: the implementer's row holds none, so the silent keep replaces
-// the row whole as the architect's, and the implementer's next read of the same work tells it again.
+// idle release's read of every head, tells nobody. Over a role worker's row of the same pod and
+// the same work it is therefore a read that role was already told of (recordDecline's same): the
+// row stays the implementer's, and the implementer's next read of that work queues it no message.
+// A role worker is told only of work, since a read through a role that fails tells nobody, so over
+// its row the work and the pod alone decide, and the row's reason, the result of the last read, is
+// no part of it. Each case holds this: the silent keep straight after the implementer's decline,
+// and a silent keep whose read of the same pod failed (pods.DeclineWorkspaceUnread) between them,
+// which moves the row's reason to the failed read and keeps the implementer's row and its work.
+//
+// Two wrong copies fail it. One compares told_reason on every row: the implementer's row holds
+// none, so in each case the silent keep of the work replaces the row whole as the architect's, and
+// the implementer's next read of the same work tells it again. The other compares the row's reason
+// on a row of any role but the controller: after the failed read the row's reason is the failed
+// read's, so the silent keep of the work replaces the row as the architect's, and the implementer
+// is told again.
 func TestASilentKeepOverARoleWorkersDeclineOfTheSameWorkKeepsTheRowAndTellsTheRoleNothingMore(t *testing.T) {
 	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
-	message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-implementer","body":"push your work"}`)}
-	work := IdleReleaseDecline{At: pausedAt, Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork, Head: "head", Commits: 1,
-		PodUID: "pod-a", Message: &message}
-	// read is the role and pod the decline row names, and the messages queued for the issue.
-	read := func(when string) (role, pod string, messages int) {
-		t.Helper()
-		if err := st.Pool().QueryRow(ctx, `select role, pod_uid, (select count(*) from outbox where issue = $1 and kind = 'role_message')
-			from idle_release_declines where issue = $1`, rootIssue).Scan(&role, &pod, &messages); err != nil {
-			t.Fatalf("read the decline of %s %s: %v", rootIssue, when, err)
-		}
-		return role, pod, messages
-	}
+	for _, tc := range []struct {
+		name string
+		// failedRead is a silent keep of pod-a whose read failed, between the implementer's
+		// decline and the silent keep of the work.
+		failedRead bool
+	}{
+		{name: "the silent keep straight after the implementer's decline"},
+		{name: "a silent keep of a failed read between the implementer's decline and the keep of the work", failedRead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := context.Background()
+			message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-implementer","body":"push your work"}`)}
+			work := IdleReleaseDecline{At: pausedAt, Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork, Head: "head", Commits: 1,
+				PodUID: "pod-a", Message: &message}
+			// read is the role and pod the decline row names, and the messages queued for the issue.
+			read := func(when string) (role, pod string, messages int) {
+				t.Helper()
+				if err := st.Pool().QueryRow(ctx, `select role, pod_uid, (select count(*) from outbox where issue = $1 and kind = 'role_message')
+					from idle_release_declines where issue = $1`, rootIssue).Scan(&role, &pod, &messages); err != nil {
+					t.Fatalf("read the decline of %s %s: %v", rootIssue, when, err)
+				}
+				return role, pod, messages
+			}
 
-	told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, work)
-	if err != nil {
-		t.Fatalf("the implementer's decline of the work in pod-a: %v", err)
-	}
-	if role, pod, messages := read("after the implementer's decline"); !told || role != "implementer" || pod != "pod-a" || messages != 1 {
-		t.Fatalf("after the implementer's decline: told %t, the row the %s's of %q, %d messages; want the implementer told, its row of pod-a, one message",
-			told, role, pod, messages)
-	}
+			told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, work)
+			if err != nil {
+				t.Fatalf("the implementer's decline of the work in pod-a: %v", err)
+			}
+			if role, pod, messages := read("after the implementer's decline"); !told || role != "implementer" || pod != "pod-a" || messages != 1 {
+				t.Fatalf("after the implementer's decline: told %t, the row the %s's of %q, %d messages; want the implementer told, its row of pod-a, one message",
+					told, role, pod, messages)
+			}
 
-	keep := work
-	keep.At, keep.Role, keep.Message, keep.Kept = pausedAt.Add(time.Minute), claim.RoleArchitect, nil, true
-	if told, err = st.DeclinePodReplacement(ctx, "legion", rootIssue, keep); err != nil {
-		t.Fatalf("the silent keep of the same work in pod-a: %v", err)
-	}
-	if role, pod, messages := read("after the silent keep"); told || role != "implementer" || pod != "pod-a" || messages != 1 {
-		t.Errorf("after the silent keep: told %t, the row the %s's of %q, %d messages; want nobody told and still the implementer's row of pod-a, one message",
-			told, role, pod, messages)
-	}
+			at := pausedAt
+			if tc.failedRead {
+				at = at.Add(time.Minute)
+				failed := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineWorkspaceUnread, PodUID: "pod-a", Kept: true}
+				if told, err = st.DeclinePodReplacement(ctx, "legion", rootIssue, failed); err != nil {
+					t.Fatalf("the silent keep of a failed read of pod-a: %v", err)
+				}
+				if role, pod, messages := read("after the silent keep of a failed read"); told || role != "implementer" || pod != "pod-a" || messages != 1 {
+					t.Fatalf("after the silent keep of a failed read: told %t, the row the %s's of %q, %d messages; want nobody told and still the implementer's row of pod-a, one message",
+						told, role, pod, messages)
+				}
+			}
 
-	again := work
-	again.At = pausedAt.Add(2 * time.Minute)
-	if told, err = st.DeclineLeftPodClose(ctx, "legion", rootIssue, again); err != nil {
-		t.Fatalf("the implementer's next decline of the same work in pod-a: %v", err)
-	}
-	if _, _, messages := read("after the implementer's next decline"); told || messages != 1 {
-		t.Fatalf("the implementer's next decline of the same work: told %t, %d messages; want nobody told and no second message", told, messages)
+			keep := work
+			at = at.Add(time.Minute)
+			keep.At, keep.Role, keep.Message, keep.Kept = at, claim.RoleArchitect, nil, true
+			if told, err = st.DeclinePodReplacement(ctx, "legion", rootIssue, keep); err != nil {
+				t.Fatalf("the silent keep of the same work in pod-a: %v", err)
+			}
+			if role, pod, messages := read("after the silent keep"); told || role != "implementer" || pod != "pod-a" || messages != 1 {
+				t.Errorf("after the silent keep: told %t, the row the %s's of %q, %d messages; want nobody told and still the implementer's row of pod-a, one message",
+					told, role, pod, messages)
+			}
+
+			again := work
+			again.At = at.Add(time.Minute)
+			if told, err = st.DeclineLeftPodClose(ctx, "legion", rootIssue, again); err != nil {
+				t.Fatalf("the implementer's next decline of the same work in pod-a: %v", err)
+			}
+			if _, _, messages := read("after the implementer's next decline"); told || messages != 1 {
+				t.Fatalf("the implementer's next decline of the same work: told %t, %d messages; want nobody told and no second message", told, messages)
+			}
+		})
 	}
 }
 

@@ -634,13 +634,12 @@ func TestALaunchsSilentKeepOverTheControllersRowOfAFailedReadTakesTheRowBack(t *
 	}
 }
 
-// roundOpenAgainOverTheToldWork is the start of the two cases before it and, through
-// silentFailedReadOverTheControllersRow, of the three after it. The tester's launch waits for P's
-// update round, whose read of every head of P's disk finds the commit no bookmark names, so the
+// roundOpenAgainOverTheToldWork builds a rig in which the tester's launch waits for P's update
+// round. The round's read of every head of P's disk finds the commit no bookmark names, so the
 // round's keep writes the controller's decline of P and tells the controller of that work
-// (recordPodKept), one notice. A turn of the architect, which runs in P, then ends that decline,
-// so the sweep opens the round over P again while the turn runs, and the turn ends
-// (turnOpensRound). It answers the rig with the round over P open and its ask not yet answered.
+// (recordPodKept), one notice. A turn of the architect, which runs in P, then ends that decline, so
+// the sweep opens the round over P again while the turn runs, and the turn ends (turnOpensRound).
+// It answers the rig with the round over P open and its ask not yet answered.
 func roundOpenAgainOverTheToldWork(t *testing.T) *podUpdateRig {
 	t.Helper()
 	const tester, architect = claim.RoleTester, claim.RoleArchitect
@@ -673,12 +672,11 @@ func (r *podUpdateRig) turnOpensRound(what string) {
 	r.handle(architect, supervise.StreamTurnEnd{Claim: r.tokens[architect]})
 }
 
-// silentFailedReadOverTheControllersRow is the start of the three cases after it. After
-// roundOpenAgainOverTheToldWork, which tells the controller of the work in P, the read of every
-// head of P's disk at the tester's next try could not be made: the launch's silent keep
-// (recordPauseStopKept) moves the row's reason to the failed read, tells nobody and leaves the row
-// the controller's, told of the work. It answers the rig with the round over P open and its ask
-// not yet answered.
+// silentFailedReadOverTheControllersRow follows roundOpenAgainOverTheToldWork, which tells the
+// controller of the work in P, with a read of every head of P's disk at the tester's next try that
+// could not be made: the launch's silent keep (recordPauseStopKept) moves the row's reason to the
+// failed read, tells nobody and leaves the row the controller's, told of the work. It answers the
+// rig with the round over P open and its ask not yet answered.
 func silentFailedReadOverTheControllersRow(t *testing.T) *podUpdateRig {
 	t.Helper()
 	rig := roundOpenAgainOverTheToldWork(t)
