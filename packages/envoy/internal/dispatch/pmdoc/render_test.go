@@ -1225,3 +1225,89 @@ func TestABareEmailLinkIsWhatTheTransformLinksWhole(t *testing.T) {
 		}
 	}
 }
+
+// A whole text's reader drops the U+FEFF it starts with as a byte order mark (withoutLeadingMark),
+// so a paragraph whose text starts with U+FEFF where the rendering starts has that character
+// written as the reference `&#xFEFF;`, which reads back as the character: a U+FEFF written
+// `&#65279;` or `&#xFEFF;`, the second of two marks the whole text behind them keeps, and one
+// before a tilde the run is written again for, whose every spelling writes the reference. The
+// rendering reads back as the paragraph, and a write of the markdown stores that rendering rather
+// than refusing it as a misread. A U+FEFF after the first character is written as it is.
+func TestRenderWritesALeadingByteOrderMarkOfTheTextAsAReference(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, markdown string
+		// text is the paragraph's text the markdown reads as, and want its rendering.
+		text, want string
+	}{
+		{"a decimal reference", "&#65279;x", "\ufeffx", "&#xFEFF;x\n"},
+		{"a hexadecimal reference", "&#xFEFF;x", "\ufeffx", "&#xFEFF;x\n"},
+		{"two marks", "&#65279;&#65279;x", "\ufeff\ufeffx", "&#xFEFF;\ufeffx\n"},
+		{"a heading's line behind two marks", "\ufeff\ufeff# h\n", "\ufeff# h", "&#xFEFF;# h\n"},
+		{"a run written again", "&#65279;a &#126;b&#126;&#126; c", "\ufeffa ~b~~ c", "&#xFEFF;a &#126;b&#126;&#126; c\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc, err := Parse(test.markdown)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", test.markdown, err)
+			}
+			if len(doc.Children) != 1 || doc.Children[0].Type != "paragraph" || TextContent(doc.Children[0]) != test.text {
+				t.Fatalf("Parse(%q) reads %d blocks, the first a %s holding %q, want one paragraph holding %q",
+					test.markdown, len(doc.Children), doc.Children[0].Type, TextContent(doc.Children[0]), test.text)
+			}
+			rendering := mustRender(t, doc)
+			if rendering != test.want {
+				t.Fatalf("Render() of the paragraph %q = %q, want %q", test.text, rendering, test.want)
+			}
+			back, err := ParseRendering(rendering)
+			if err != nil {
+				t.Fatalf("ParseRendering(%q): %v", rendering, err)
+			}
+			if len(back.Children) != 1 || back.Children[0].Type != "paragraph" || TextContent(back.Children[0]) != test.text {
+				t.Fatalf("ParseRendering(%q) reads %d blocks, the first a %s holding %q, want one paragraph holding %q",
+					rendering, len(back.Children), back.Children[0].Type, TextContent(back.Children[0]), test.text)
+			}
+			_, read, err := ParseWritten(test.markdown, nil)
+			if err != nil {
+				t.Fatalf("ParseWritten(%q): %v, want the write accepted", test.markdown, err)
+			}
+			if read.Markdown != test.want || !read.Tree.Equal(doc) {
+				t.Fatalf("ParseWritten(%q) stores %q, read back equal to the paragraph: %v, want %q read back as it",
+					test.markdown, read.Markdown, read.Tree.Equal(doc), test.want)
+			}
+		})
+	}
+}
+
+// A U+FEFF that is not the rendering's first character is written as it is, which no reader drops:
+// one inside a paragraph's text, at the start of a second paragraph's text, whose run is read back
+// for its tilde, and at the start of the text of a document's first block where that block opens
+// with front matter, a heading's marker or a list's marker. A write of each stores that rendering.
+func TestRenderWritesAByteOrderMarkPastTheRenderingsStartAsItIs(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, markdown, want string }{
+		{"inside a paragraph", "a&#65279;b", "a\ufeffb\n"},
+		{"a second paragraph", "first\n\n&#65279;x~", "first\n\n\ufeffx~\n"},
+		{"a heading", "# &#65279;h", "# \ufeffh\n"},
+		{"a list item", "- &#65279;x", "- \ufeffx\n"},
+		{"after front matter", "---\ntitle: t\n---\n\n&#65279;x", "---\ntitle: t\n---\n\n\ufeffx\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc, err := Parse(test.markdown)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", test.markdown, err)
+			}
+			if rendering := mustRender(t, doc); rendering != test.want || strings.Contains(rendering, "&#xFEFF;") {
+				t.Fatalf("Render() of %q = %q, want %q, the U+FEFF written as it is", test.markdown, rendering, test.want)
+			}
+			_, read, err := ParseWritten(test.markdown, nil)
+			if err != nil {
+				t.Fatalf("ParseWritten(%q): %v, want the write accepted", test.markdown, err)
+			}
+			if read.Markdown != test.want || !read.Tree.Equal(doc) {
+				t.Fatalf("ParseWritten(%q) stores %q, read back equal to the document: %v, want %q read back as it",
+					test.markdown, read.Markdown, read.Tree.Equal(doc), test.want)
+			}
+		})
+	}
+}

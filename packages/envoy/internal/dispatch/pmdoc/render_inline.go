@@ -782,6 +782,16 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			r.writeText(value[segmentStart:byteOffset])
 			r.writeSyntax(textEscape(char, context.tildeBackslash))
 			segmentStart = byteOffset + width
+		} else if char == '\ufeff' && r.b.Len()+byteOffset-segmentStart == 0 {
+			// A whole text's reader drops the U+FEFF it starts with as a byte order mark
+			// (withoutLeadingMark), as the browser editor's parser does, so a U+FEFF of the text
+			// that would be the markdown's first byte is written as the reference `&#xFEFF;`, which
+			// that reader reads back as the character. Every spelling of the run writes it from the
+			// same byte (inlineWithEscapes), so each writes it so, and the run's read-back, which
+			// drops no U+FEFF (readsBackUnder), reads the character too. A U+FEFF anywhere else is
+			// written as it is: no reader drops it there.
+			r.writeSyntax("&#xFEFF;")
+			segmentStart = byteOffset + width
 		} else if char == '<' {
 			r.openers = append(r.openers, angleOpener{at: r.b.Len() + byteOffset - segmentStart, node: node, offset: byteOffset})
 		}
