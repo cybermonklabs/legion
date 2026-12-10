@@ -118,7 +118,7 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 		return 0, err
 	}
 	msgID := id.New()
-	if _, err := s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, nats.MsgId(msgID), msgIDHeader(msgID)); err != nil {
+	if _, err := s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, msgIDHeader(msgID)); err != nil {
 		return 0, fmt.Errorf("bus: record the resume floor of session %q: %w", sessionID, err)
 	}
 	if pastTheEnd {

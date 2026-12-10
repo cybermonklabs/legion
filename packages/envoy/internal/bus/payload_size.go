@@ -114,20 +114,16 @@ func (c *Client) TooLargeToStore(item contracts.Envelope, msgID string) error {
 	return payloadTooLarge(size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload)
 }
 
-// RelayFrameTooLarge holds a waiting sender's actual forward to both bounds, physical first.
-// The frame uses only relay headers, never the stored copy's message-id or keep headers.
+// RelayFrameTooLarge holds a waiting sender's actual forward to both bounds, physical first: the
+// envelope under the headers its forward is stored with (forwardHeader, which startStoredForward
+// sends), then its relay frame, which carries only the relay's headers, never the stored copy's
+// message-id or keep headers.
 func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msgID string, keep Keep) error {
 	size, maxPayload, measured := c.measured(item)
 	if !measured {
 		return nil
 	}
-	header := keep.header()
-	if header == nil {
-		header = msgIDHeader(msgID)
-	} else if msgID != "" {
-		header.Set(nats.MsgIdHdr, msgID)
-	}
-	return ownTopicTooLarge(size, header, subject, maxPayload)
+	return ownTopicTooLarge(size, forwardHeader(msgID, keep), subject, maxPayload)
 }
 
 // measured is item's size as a send encodes it (encodedBytes) and the max payload the client last
@@ -256,6 +252,21 @@ func msgIDHeader(msgID string) nats.Header {
 		return nil
 	}
 	return nats.Header{nats.MsgIdHdr: []string{msgID}}
+}
+
+// forwardHeader is the header a forward is stored under (startStoredForward) and a waiting
+// sender's check counts (RelayFrameTooLarge): keep's headers (Keep.header) with the Nats-Msg-Id
+// msgID, or that id alone for a default keep; an empty msgID adds none. It sets the id in the map
+// Keep.header made, so it copies no header.
+func forwardHeader(msgID string, keep Keep) nats.Header {
+	header := keep.header()
+	if header == nil {
+		return msgIDHeader(msgID)
+	}
+	if msgID != "" {
+		header.Set(nats.MsgIdHdr, msgID)
+	}
+	return header
 }
 
 // withMsgID adds the effective message id without changing a caller-owned header map.
