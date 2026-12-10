@@ -24,6 +24,7 @@ import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import asksOpenBody from "./fixtures/asks-open.json";
 import issueBody from "./fixtures/issue.json";
+import type { DashboardNames } from "./useDashboardNames";
 import type { WaitingItem } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
@@ -50,7 +51,15 @@ function FocusedProbe(): ReactNode {
 
 /** The list of `items` on `page`, under the page's providers and its focused node, beside a
  *  control of the page and the control that opens Details (`DETAILS_ATTRIBUTE`). */
-function drawList(items: readonly WaitingItem[], page: DashboardPage) {
+function drawList(
+  items: readonly WaitingItem[],
+  page: DashboardPage,
+  names: DashboardNames = {
+    excerptOf: () => "",
+    published: NOTHING_PUBLISHED,
+    treeOf: () => undefined,
+  }
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <MemoryRouter>
@@ -61,7 +70,7 @@ function drawList(items: readonly WaitingItem[], page: DashboardPage) {
               drawn={5}
               issue={ISSUE}
               items={items}
-              names={{ excerptOf: () => "", published: NOTHING_PUBLISHED, treeOf: () => undefined }}
+              names={names}
               onMore={() => {}}
               page={page}
               viewer="alice"
@@ -218,6 +227,37 @@ test("a converted decision waiting on the reader is named by its first paragraph
     const drawn = screen.getByTestId("dashboard-item-decision-d-1");
     expect(await within(drawn).findByText("We write no file beside the database.")).toBeDefined();
     expect(within(drawn).getAllByText("Files stay out of the corpus")).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on today's page a shaped statement's link uses the excerpt rather than its named tree", async () => {
+  const statement = "Keep the **same** words.";
+  const statementTree = displayTree("Keep the **whole** statement.");
+  const tie = shaped(`dispatch://${ISSUE.key}/spec#b-r1`);
+  const entry = entryOf(
+    decision("d-1", {
+      links: [{ ...tie, to: { ...tie.to, block_id: "r1" } }],
+    })
+  );
+  const item: WaitingItem = {
+    at: entry.changed_at ?? "",
+    decision: entry,
+    id: "d-1",
+    kind: "decision",
+  };
+  const view = drawList([item], "today", {
+    excerptOf: () => statement,
+    published: NOTHING_PUBLISHED,
+    treeOf: () => statementTree,
+  });
+  try {
+    const drawn = screen.getByTestId("dashboard-item-decision-d-1");
+    const link = await within(drawn).findByRole("link", {
+      name: /^Keep the (same words|whole statement)\.$/,
+    });
+    expect(link.textContent).toBe("Keep the same words.");
   } finally {
     view.unmount();
   }

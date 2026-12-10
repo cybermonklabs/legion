@@ -23,6 +23,8 @@ body: |-
   An address for a turn in a history-only thread opens Details and focuses Close. The outline
   selects no row and scrolls no window, even if the drawer is drawn after the outline.
   The panel keeps the issue's facts instead of a row's.
+  On the new issue page, Dashboard draws statement link lines from their stored trees.
+  Today's Dashboard still draws those lines from their excerpts.
   Each answer under an option marks what it left out (`standing_only`, `words_omitted`,
   `version_count`) and the server skips the work for it. Each option is absent by default.
   Requests without an option and all `/api/v2` answers are unchanged.

@@ -135,12 +135,12 @@ function DecisionItem({
   decision,
   issue,
   names,
-  palette,
+  page,
 }: {
   decision: DecisionEntry;
   issue: PageIssue;
   names: DashboardNames;
-  palette: CardPalette;
+  page: DashboardPage;
 }): ReactNode {
   const documentId = decisionDocumentId(issue, decision);
   const spec = primarySpec(issue);
@@ -150,9 +150,9 @@ function DecisionItem({
     () =>
       withStatementTexts(fromEntry(decision), (reference) => ({
         text: names.excerptOf(reference),
-        text_tree: names.treeOf(reference),
+        ...(page === "new" ? { text_tree: names.treeOf(reference) } : {}),
       })),
-    [decision, names]
+    [decision, names, page]
   );
   const props: DecisionCardProps = {
     authorLine: true,
@@ -169,7 +169,7 @@ function DecisionItem({
       words: name,
     },
     marks: textMarks,
-    palette,
+    palette: PALETTES[page],
     paths: cardPaths(issue.key, spec !== undefined && isDocument(spec) ? spec : undefined),
     renderText: (text) => {
       // The card draws the decision's heading above the text, so neither the text's own heading
@@ -232,14 +232,7 @@ function ItemBody({
     case "stale":
       return <StaleItem document={item.document} issue={issue} />;
     case "decision":
-      return (
-        <DecisionItem
-          decision={item.decision}
-          issue={issue}
-          names={names}
-          palette={PALETTES[page]}
-        />
-      );
+      return <DecisionItem decision={item.decision} issue={issue} names={names} page={page} />;
     case "thread":
       return (
         <ThreadItem
