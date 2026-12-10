@@ -178,10 +178,6 @@ func (s *memoryClaims) Step(_ context.Context, token legionclaim.Token) (supervi
 	return s.rows[token].Step, nil
 }
 
-// RaiseStaleRefresh raises nothing: only the activity route raises a refresh, and no test of this
-// package sends an activity report.
-func (*memoryClaims) RaiseStaleRefresh(legionclaim.Token, string) bool { return false }
-
 func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) error {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()

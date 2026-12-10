@@ -117,7 +117,7 @@ func TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHel
 	if served("the activity report naming a running async job", worker.reportOver(worker.secret, running), http.StatusNoContent) {
 		rowReads(t, h, worker.token, generation, running, "after the report of the running job")
 	}
-	if raises := h.supervisor.raises(); len(raises) != 0 {
+	if raises := h.raises(); len(raises) != 0 {
 		t.Errorf("the report of running work raised %+v, want nothing: that work holds the refresh", raises)
 	}
 
@@ -143,7 +143,7 @@ func TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHel
 		if served("the report that nothing runs any more", worker.reportOver(registered.Secret, settled), http.StatusNoContent) {
 			rowReads(t, h, worker.token, generation, settled, "after the report that nothing runs")
 		}
-		raises := h.supervisor.raises()
+		raises := h.raises()
 		if want := []raisedRefresh{{token: worker.token, trigger: "activity"}}; !slices.Equal(raises, want) {
 			t.Errorf("the settled report of an idle stale claim raised %+v, want exactly %+v", raises, want)
 		}
@@ -182,7 +182,7 @@ func TestASettledReportOfAStaleClaimInATurnRaisesItsRefreshToo(t *testing.T) {
 	if recorder := worker.reportOver(worker.secret, running); recorder.Code != http.StatusNoContent {
 		t.Fatalf("the report of a running job in the turn = %d %s, want 204", recorder.Code, recorder.Body)
 	}
-	if raises := h.supervisor.raises(); len(raises) != 0 {
+	if raises := h.raises(); len(raises) != 0 {
 		t.Errorf("the report of running work in the turn raised %+v, want nothing: that work holds the refresh", raises)
 	}
 
@@ -191,7 +191,7 @@ func TestASettledReportOfAStaleClaimInATurnRaisesItsRefreshToo(t *testing.T) {
 		t.Fatalf("the report that nothing runs, sent in the turn = %d %s, want 204", recorder.Code, recorder.Body)
 	}
 	rowReads(t, h, worker.token, c.Generation, settled, "after the report that nothing runs, sent in the turn")
-	if raises, want := h.supervisor.raises(), []raisedRefresh{{token: worker.token, trigger: "activity"}}; !slices.Equal(raises, want) {
+	if raises, want := h.raises(), []raisedRefresh{{token: worker.token, trigger: "activity"}}; !slices.Equal(raises, want) {
 		t.Errorf("the settled report of a stale claim in a turn raised %+v, want exactly %+v", raises, want)
 	}
 	if after := h.stored(worker.token); after.State != supervise.StateWorking || after.Generation != c.Generation {

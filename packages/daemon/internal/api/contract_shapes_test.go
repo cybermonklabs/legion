@@ -671,8 +671,8 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 			WatchedWorkflows: goldenWatchedWorkflows,
 		}}},
 		// 204 and nothing after the headers. The four routes write the status themselves
-		// (claims.go's ready, exit and activity, update.go's ready-for-update), and this
-		// package's claim tests hold each to a 204 with an empty body, so the fixture holds no
+		// (claims.go's ready and exit, activity.go's activity, update.go's ready-for-update), and
+		// this package's claim tests hold each to a 204 with an empty body, so the fixture holds no
 		// body for them and the record says there is none.
 		AnswerNoContent: {},
 		// The release-records golden's own value (TestReleaseRecordsResponseGolden), built

@@ -101,34 +101,37 @@ type testSupervisor struct {
 	// Machine lookup: a test about a route whose read of the record a fact overtakes commits that
 	// fact there, between the route's read and the claim it acts on.
 	beforeCreate, beforeMachine func()
-	// raised is every stale-plugin refresh a route raised (RaiseStaleRefresh), in order, which
-	// this directory hands to no machine: a test reads what the route asked of the daemon, and no
-	// decision of the machine's follows from it.
-	raised []raisedRefresh
 }
 
-// raisedRefresh is one stale-plugin refresh a route raised (testSupervisor.RaiseStaleRefresh): the
-// claim and the trigger.
+// raisedRefresh is one stale-plugin refresh a route raised (Options.RaiseStaleRefresh): the claim
+// and the trigger.
 type raisedRefresh struct {
 	token   claim.Token
 	trigger string
 }
 
-// RaiseStaleRefresh records the raise and answers that it was raised, as the daemon answers for a
-// claim its stale-plugin lane takes (internal/daemon's raiseStaleRefresh); the lane's rule is the
-// daemon's, which this directory does not read.
-func (s *testSupervisor) RaiseStaleRefresh(token claim.Token, trigger string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.raised = append(s.raised, raisedRefresh{token: token, trigger: trigger})
-	return true
+// refreshRaises is every stale-plugin refresh a route raised through the harness's
+// Options.RaiseStaleRefresh, in order. The daemon's raise posts the claim's machine its refresh;
+// this one hands it to no machine, so a test reads what the route asked of the daemon, and no
+// decision of the machine's follows from it.
+type refreshRaises struct {
+	mu     sync.Mutex
+	raised []raisedRefresh
 }
 
-// raises is every stale-plugin refresh a route has raised so far (RaiseStaleRefresh), in order.
-func (s *testSupervisor) raises() []raisedRefresh {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.raised)
+// raise records one raise (Options.RaiseStaleRefresh).
+func (r *refreshRaises) raise(token claim.Token, trigger string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.raised = append(r.raised, raisedRefresh{token: token, trigger: trigger})
+}
+
+// raises is every stale-plugin refresh a route has raised so far (Options.RaiseStaleRefresh), in
+// order.
+func (h *harness) raises() []raisedRefresh {
+	h.raised.mu.Lock()
+	defer h.raised.mu.Unlock()
+	return slices.Clone(h.raised.raised)
 }
 
 // noteRead records one claims read a route made (testSupervisor.read).
@@ -302,6 +305,8 @@ type harness struct {
 	handoffs *statusRecorder
 	// serverLog is every line the server's own logger wrote (Options.Log), as text.
 	serverLog *lockedLog
+	// raised is every stale-plugin refresh a route raised (Options.RaiseStaleRefresh).
+	raised *refreshRaises
 }
 
 // lockedLog is a text log a handler writes while a test reads it.
@@ -389,6 +394,7 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 	roleHolders, roleHoldersErr := &[]supervise.Claim{}, new(error)
 	rounds := &PodUpdateRounds{}
 	serverLog := &lockedLog{}
+	raised := &refreshRaises{}
 	h := &harness{
 		t: t, ctx: ctx, store: st, runtime: rt, conns: conns, tokens: tokens, supervisor: sup,
 		readied:            readied,
@@ -398,6 +404,7 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 		roleHoldersErr:     roleHoldersErr,
 		podUpdateRounds:    rounds,
 		serverLog:          serverLog,
+		raised:             raised,
 	}
 	server := NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -405,9 +412,10 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 		Log:  slog.New(slog.NewTextHandler(serverLog, nil)),
 		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ReleaseRecords: st, ClaimActivity: st,
 		PluginRelaunchable: relaunchable, Deployment: deployment,
-		ClaimReady:      func(c supervise.Claim) { *readied = append(*readied, c) },
-		PromptAgents:    testPromptAgents,
-		PodUpdateRounds: func() PodUpdateRounds { return *rounds },
+		ClaimReady:        func(c supervise.Claim) { *readied = append(*readied, c) },
+		PromptAgents:      testPromptAgents,
+		PodUpdateRounds:   func() PodUpdateRounds { return *rounds },
+		RaiseStaleRefresh: raised.raise,
 		CapabilityReported: func(ctx context.Context, _ supervise.Claim, report capabilities.Report) {
 			*reported = append(*reported, report)
 			*reportedContextErr = append(*reportedContextErr, ctx.Err())

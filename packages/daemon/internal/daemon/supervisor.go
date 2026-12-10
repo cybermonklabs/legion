@@ -49,12 +49,6 @@ type supervisor struct {
 	// beforeDecision is overrides.beforeDecision, run on a claim's feed before its machine decides
 	// each event (add); nil runs nothing. It is set before the first machine is added.
 	beforeDecision func(claim.Token, supervise.Event)
-	// raiseStaleRefresh is the supervision's raise of one claim's stale-plugin refresh
-	// (supervision.raiseStaleRefresh), which RaiseStaleRefresh answers the API's routes with: the
-	// lane's rule is the supervision's, which is built after this supervisor, so it is set before
-	// the API serves, as StallBackstopped and DeliveryWaits are set before any machine exists
-	// (openSupervision). nil raises nothing.
-	raiseStaleRefresh func(claim.Token, string) bool
 
 	mu      sync.RWMutex
 	stopped bool
@@ -486,17 +480,6 @@ func (s *supervisor) post(token claim.Token, ev supervise.Event) bool {
 	}
 	m.inbox.put(ev)
 	return true
-}
-
-// RaiseStaleRefresh is the stale-plugin lane's raise of one claim's refresh, for the API's routes
-// (api.Supervisor): the supervision's own (supervision.raiseStaleRefresh), which reads the lane's
-// rule, set before the API serves (openSupervision). A supervisor no supervision set it on, as a
-// test builds one bare, raises nothing and answers false.
-func (s *supervisor) RaiseStaleRefresh(token claim.Token, trigger string) bool {
-	if s.raiseStaleRefresh == nil {
-		return false
-	}
-	return s.raiseStaleRefresh(token, trigger)
 }
 
 // drained puts the stream's mark (stream.Drained) in token's inbox behind every event posted to it

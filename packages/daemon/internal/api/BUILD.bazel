@@ -4,6 +4,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 go_library(
     name = "api",
     srcs = [
+        "activity.go",
         "agentactions.go",
         "agentdoor.go",
         "answers.go",

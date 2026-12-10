@@ -502,7 +502,7 @@ func TestASettledReportRaisesNoRefreshOfAReviewerTheLaneLeavesToItsPodsRound(t *
 			handler := api.NewServer("127.0.0.1", 0, api.Options{
 				Supervisor: rig.sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
 				NoPluginInstall: func(c supervise.Claim) bool { return noPluginInstall(rig.s.cfg, c) },
-				ClaimActivity:   rig.st, Log: quietLogger(),
+				ClaimActivity:   rig.st, Log: quietLogger(), RaiseStaleRefresh: rig.s.raiseStaleRefresh,
 			}).Handler
 
 			settled := claim.SessionActivity{At: time.Now().UTC().Truncate(time.Microsecond)}

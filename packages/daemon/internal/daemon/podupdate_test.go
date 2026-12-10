@@ -386,9 +386,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		s.reviewerPods.pods = opts.reviewerPods(rt)
 		sup.deps.DeliveryWaits = s.reviewerPods.waits
 	}
-	// The stale-plugin lane's raise of one claim's refresh, which the API's activity route asks
-	// the supervisor for, is the supervision's, as openSupervision wires it.
-	sup.raiseStaleRefresh = s.raiseStaleRefresh
 	t.Cleanup(sup.stop)
 	stored, err := sup.EveryClaimOfProject(ctx)
 	if err != nil {
@@ -2097,10 +2094,8 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 		refreshGate:     supervise.NewRefreshGate(0),
 	}
 	// The second daemon binds its own reading of the round over a pod to its runtime before it
-	// restores a machine, and its own raise of a stale claim's refresh, as the first did
-	// (newPodUpdateRigWith).
+	// restores a machine, as the first did (newPodUpdateRigWith).
 	rt.RoundPodEnds = s.roundPodEndsAtLaunch
-	sup.raiseStaleRefresh = s.raiseStaleRefresh
 	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)

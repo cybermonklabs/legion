@@ -742,10 +742,11 @@ type loggedHold struct {
 // line naming the hold, the launch, the report read (its time and its kinds), the claim's last
 // turn's start, the trigger and, for a read that failed, the error: once for each change of hold or
 // launch, not once for each sweep, since the sweep finds the same held claim every minute
-// (Machine.loggedHold). A replacement the rule lets through forgets the hold last named, so a hold
-// that comes back after it — at the turn of the wake that replacement parked, or at a later pass
-// whose gate was full — names itself again. A hold parks no wake and writes nothing of the claim:
-// the claim stays stale, which is the refresh still owed.
+// (Machine.loggedHold). A replacement the rule lets through forgets the hold last named, and so
+// does a hold for a turn, whose own line is the latest the claim has then: a hold that comes back
+// after either — at the turn of the wake that replacement parked, at a later pass whose gate was
+// full, or at the end of that turn — names itself again. A hold parks no wake and writes nothing of
+// the claim: the claim stays stale, which is the refresh still owed.
 func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
 	hold, decided := claimHold(m.claim)
 	var report ActivityReport
@@ -759,6 +760,7 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
 		m.loggedHold = loggedHold{}
 		return false
 	case HoldTurn:
+		m.loggedHold = loggedHold{}
 		m.holdStaleRelaunch(trigger)
 		return true
 	}

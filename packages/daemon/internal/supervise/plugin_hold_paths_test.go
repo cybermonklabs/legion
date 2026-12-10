@@ -7,6 +7,7 @@ package supervise
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -504,6 +505,38 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantAttr(lines[0], "trigger", "sweep")
 			r.wantAttr(lines[1], "hold", string(HoldBackground))
 			r.wantAttr(lines[1], "trigger", "wake")
+		}},
+
+		// A hold that comes back after a turn's hold names itself again: the sweep's post is held
+		// for the process's background work, the agent's own turn then holds the next post for
+		// its end, and the turn ends with the process still reporting background work. The turn's
+		// line was the latest the claim had, so the end of the turn writes the background hold's
+		// line again, naming the trigger the turn's hold kept.
+		row{"line-after-turn", func(t *testing.T) {
+			r := newHoldRig(t, StateIdle)
+			r.reportActivity("async-job")
+			r.mark()
+			r.pass("sweep")
+			r.advance(time.Second)
+			r.must(StreamTurnStart{Claim: r.token})
+			r.pass("sweep")
+			if lines := r.records.of(turnHoldLine); len(lines) != r.turnLines+1 {
+				t.Fatalf("logged %d lines that the relaunch waits for the turn, want one since the turn began", len(lines)-r.turnLines)
+			}
+			r.advance(time.Second)
+			r.reportActivity("async-job")
+			reported := r.clock.Now()
+			r.mustQuiet(StreamTurnEnd{Claim: r.token})
+			r.wantState(StateIdle)
+			r.wantNothingReplaced()
+			lines := r.records.of(holdLine)
+			if len(lines) != 2 {
+				t.Fatalf("logged %d hold lines, want two: the sweep's hold and the turn's end, after the turn's hold between them", len(lines))
+			}
+			r.wantAttr(lines[0], "hold", string(HoldBackground))
+			r.wantAttr(lines[1], "hold", string(HoldBackground))
+			r.wantAttr(lines[1], "trigger", "sweep")
+			r.wantAttr(lines[1], "reportedAt", fmt.Sprint(reported))
 		}},
 	)
 	for _, row := range rows {

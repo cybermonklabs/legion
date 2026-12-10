@@ -466,10 +466,6 @@ func (c retriedClaims) Step(ctx context.Context, token claim.Token) (supervise.S
 	return c.store.ClaimStep(ctx, token)
 }
 
-// RaiseStaleRefresh raises nothing: only the activity route raises a refresh, and no test of this
-// package sends an activity report.
-func (retriedClaims) RaiseStaleRefresh(claim.Token, string) bool { return false }
-
 // stillClock is time that never moves (supervise.Clock): a machine's timers are armed and never
 // fire, so a machine does only what the retry asked of it.
 type stillClock struct{}

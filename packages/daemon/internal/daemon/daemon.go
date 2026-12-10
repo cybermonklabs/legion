@@ -2907,14 +2907,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
 	// The machines' report of a stalled turn they ended goes to supervision, which is built
-	// after their deps: a callback whose receiver is supervision itself, set here before any
-	// machine exists, as every answer the workflow lends supervision is on the plan built before
-	// it. The stale-plugin lane's raise of one claim's refresh, which the API's activity route
-	// asks the supervisor for, is supervision's too (raiseStaleRefresh), set here before the API
-	// serves.
+	// after their deps: the one callback whose receiver is supervision itself, set here before
+	// any machine exists, as every answer the workflow lends supervision is on the plan built
+	// before it.
 	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
 	sup.deps.DeliveryWaits = supervisionOf.reviewerPods.waits
-	sup.raiseStaleRefresh = supervisionOf.raiseStaleRefresh
 	return supervisionOf, nil
 }
 
@@ -3540,10 +3537,10 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 }
 
 // raiseStaleRefresh posts token's claim its stale-plugin refresh, with trigger and no credit of the
-// refresh gate, where the stale-plugin lane takes the claim by the pass's own rule, and answers
-// whether it posted (supervisor.RaiseStaleRefresh, api.Supervisor). internal/api's activity route
-// calls it with trigger `activity` after each settled report of a stale claim: the report that the
-// work its automatic refresh waits for has ended (supervise.ReplacementHold).
+// refresh gate, where the stale-plugin lane takes the claim by the pass's own rule: the API's
+// raise (api.Options.RaiseStaleRefresh), which internal/api's activity route calls with trigger
+// `activity` after each settled report of a stale claim, the report that the work its automatic
+// refresh waits for has ended (supervise.ReplacementHold).
 //
 // It reads the claim as its machine last published it (supervise.Machine.Published, which waits
 // for no decision) and posts only a claim the pass would post (staleForTheLane), on a daemon that
@@ -3557,18 +3554,15 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 // pacing the credits are, and the machine asks the gate itself where it lets the replacement
 // through. A claim already holding a wake is posted all the same, and its machine decides the post
 // nothing (refreshPlugin).
-func (s *supervision) raiseStaleRefresh(token claim.Token, trigger string) bool {
+func (s *supervision) raiseStaleRefresh(token claim.Token, trigger string) {
 	if !s.plan.pluginRelaunchable {
-		return false
+		return
 	}
 	m, supervised := s.supervisor.Machine(token)
-	if !supervised {
-		return false
+	if !supervised || !s.laneTakes(m.Published()) {
+		return
 	}
-	if !s.laneTakes(m.Published()) {
-		return false
-	}
-	return s.supervisor.post(token, supervise.StalePlugin{Claim: token, Trigger: trigger})
+	s.supervisor.post(token, supervise.StalePlugin{Claim: token, Trigger: trigger})
 }
 
 // laneTakes is whether the stale-plugin lane takes c, read through the lane's one predicate over
@@ -4034,6 +4028,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		AwaitStream:        s.awaitStream,
 		PodUpdateRounds:    s.podUpdateRoundsView,
 		RequestPodUpdate:   s.requestPodUpdate,
+		RaiseStaleRefresh:  s.raiseStaleRefresh,
 		BootTokens:         s.tokens,
 		Project:            p.project,
 		DispatchProject:    cfg.Project,

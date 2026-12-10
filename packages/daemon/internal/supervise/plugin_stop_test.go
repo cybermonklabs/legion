@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -195,7 +196,7 @@ func TestAStalePluginReplacementStopsTheProcessItLetsGoBeforeItsResume(t *testin
 
 // A try of the replacement that the project's pause meets after its write is held, and the hold
 // stops the process it let go (pauseHeldTry, stopLetGo); the try the pause's end lets out then
-// starts over that stopped process with no second stop (launchTry.letGoStopped). The pause begins
+// starts over that stopped process with no second stop (heldTryWake). The pause begins
 // as the pacing lets the replacement out, past its pause check (countedPacer, as
 // TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing stages it).
 func TestAStalePluginReplacementThePauseHoldsStopsItsProcessOnce(t *testing.T) {
@@ -242,6 +243,60 @@ func TestAStalePluginReplacementThePauseHoldsStopsItsProcessOnce(t *testing.T) {
 	if before, after := suspendsOf(calls[:at], live), suspendsOf(calls[at+1:], live); before != 1 || after != 0 {
 		t.Errorf("the process let go was suspended %d times before the let-out's Resume and %d after, want the hold's once (calls: %v)",
 			before, after, h.rt.Methods())
+	}
+}
+
+// podGateAtStop is the fake runtime reading, at each Suspend, which claim holds its issue pod's
+// start (holder, the harness's podHolder): a stop made while a try holds that start keeps every
+// other role of the pod from starting for as long as the stop waits.
+type podGateAtStop struct {
+	*fake.Runtime
+	holder func() claim.Token
+	mu     sync.Mutex
+	held   []claim.Token
+}
+
+func (r *podGateAtStop) Suspend(ctx context.Context, loc runtime.Locator) error {
+	holder := r.holder()
+	r.mu.Lock()
+	r.held = append(r.held, holder)
+	r.mu.Unlock()
+	return r.Runtime.Suspend(ctx, loc)
+}
+
+// The replacement stops the process it let go before its try asks the issue pod's start gate
+// (launchTries). Under the Sandbox runtime that stop can wait out a launcher's reconnect (its
+// Suspend's bound, the boot timeout and the termination grace), and a try that held the pod's start
+// meanwhile would keep the pod's other roles from starting. So the pod's start is free when the
+// stop is made, and the try is granted it at once after.
+func TestAStalePluginReplacementStopsItsProcessBeforeItAsksItsPodsGate(t *testing.T) {
+	h := podHarness(t, "")
+	r := h.podRole(claim.RoleImplementer, StateSuspended)
+	h.runs(r)
+	if holder := h.podHolder(); holder != "" {
+		t.Fatalf("%s holds the pod's start after the implementer's load ended, want it free", holder)
+	}
+	c := r.m.View().Claim
+	live := *c.Locator
+	h.reportActivityOf(r.token, c.Generation)
+	rt := &podGateAtStop{Runtime: h.rt, holder: h.podHolder}
+	r.m.deps.Runtime = rt
+	r.m.deps.PluginContract = refreshContract
+
+	h.mustPostTo(r.m, StalePlugin{Claim: r.token, Trigger: "sweep"})
+
+	if n := suspendsOf(h.rt.Calls(), live); n != 1 {
+		t.Fatalf("the replacement suspended the process it let go %d times, want once", n)
+	}
+	rt.mu.Lock()
+	held := slices.Clone(rt.held)
+	rt.mu.Unlock()
+	if len(held) != 1 || held[0] != "" {
+		t.Errorf("the stop of the process let go was made while %q held the pod's start, want it made before the try asked the gate", held)
+	}
+	h.wantStarts(r.token, 2)
+	if holder := h.podHolder(); holder != r.token {
+		t.Errorf("%q holds the pod's start after the replacement started, want %s: its try was granted after the stop", holder, r.token)
 	}
 }
 
