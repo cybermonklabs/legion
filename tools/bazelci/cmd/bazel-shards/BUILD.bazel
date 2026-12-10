@@ -25,7 +25,9 @@ go_library(
 
 # report-skips runs go tool test2json and packages/envoy/scripts/database-skips.sh, whose go list
 # runs the same go: the go of the Go SDK Bazel fetched, which the binary holds and puts first on
-# their PATH from the runfiles path LEGION_TOOL_PATH names (report.go, toolEnvironment).
+# their PATH from the runfiles path LEGION_TOOL_PATH names, with GOROOT the directory that holds
+# the SDK's root file, whose runfiles path GOROOT names and LEGION_TOOL_DIRS lists (report.go,
+# toolEnvironment).
 _REPORT_TOOLS = tool_attributes(["go"])
 
 go_binary(
@@ -37,7 +39,10 @@ go_binary(
 )
 
 # The report-skips tests compile and run fixture Go tests with the go of the Go SDK Bazel fetched,
-# and run the real database-skips.sh over their output.
+# and run the real database-skips.sh over their output. REPORT_SKIPS_DECLARED_GOROOT is GOROOT as
+# the binary's env declares it under bazel run, the runfiles path of the SDK's root file, which
+# with_tools leaves as declared since LEGION_TOOL_DIRS does not list it
+# (TestReportSkipsResolvesDeclaredSDKRoot).
 go_test(
     name = "bazel-shards_test",
     srcs = [
@@ -53,6 +58,7 @@ go_test(
         "//tools/bazelci:shard_run_fixtures",
     ],
     embed = [":bazel-shards_lib"],
+    env = {"REPORT_SKIPS_DECLARED_GOROOT": "$(rlocationpath //bazel/tools:go_root)"},
     tools = ["go"],
     deps = [
         "//tools/bazelci/bep",

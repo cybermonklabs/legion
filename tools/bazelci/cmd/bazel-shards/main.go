@@ -343,9 +343,12 @@
 // prints database_skips=NONE; the dispatch-api report fails.
 //
 // The counter and go tool test2json run with the directory of each executable the binary's
-// LEGION_TOOL_PATH names first on PATH (bazel/tools/defs.bzl, //bazel/tools:with_tools): under
-// `bazel run`, the go of the Go SDK Bazel fetched. The counter's jq is the runner's, which
-// setup-bazel's LEGION_RUNNER_TOOLS fingerprints.
+// LEGION_TOOL_PATH names first on PATH, and each variable its LEGION_TOOL_DIRS names set to the
+// directory that holds the file whose runfiles path the variable holds (bazel/tools/defs.bzl),
+// as //bazel/tools:with_tools sets a test's; a value with_tools already made absolute stays. Under
+// `bazel run` that is the go of the Go SDK Bazel fetched, with GOROOT the root of that SDK. A
+// runfiles path the binary's runfiles do not hold fails the command, and no other go runs. The
+// counter's jq is the runner's, which setup-bazel's LEGION_RUNNER_TOOLS fingerprints.
 //
 // # browser-legs
 //

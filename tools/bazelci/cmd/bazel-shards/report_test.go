@@ -347,6 +347,34 @@ func TestReportSkipsHeldBackSuiteIsNoFailureButMissingEvidenceIs(t *testing.T) {
 	}
 }
 
+// Under bazel run, the binary's env holds the go binding as Bazel declared it
+// (bazel/tools/defs.bzl): GOROOT is the runfiles path of the Go SDK's root file, which
+// LEGION_TOOL_DIRS lists, and no run-under command made it the SDK's directory, as
+// //bazel/tools:with_tools made this test's. The report resolves it to the directory that holds
+// that file, so go tool test2json and the counter's go list run on the Go SDK Bazel fetched and
+// count the logs. REPORT_SKIPS_DECLARED_GOROOT is that same runfiles path, which with_tools leaves
+// as declared because LEGION_TOOL_DIRS does not list it (BUILD.bazel), so only a Bazel test has it.
+func TestReportSkipsResolvesDeclaredSDKRoot(t *testing.T) {
+	declared := os.Getenv("REPORT_SKIPS_DECLARED_GOROOT")
+	if declared == "" {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatal("under Bazel, REPORT_SKIPS_DECLARED_GOROOT must name the runfiles path of the Go SDK's root file (BUILD.bazel)")
+		}
+		t.Skip("REPORT_SKIPS_DECLARED_GOROOT, the runfiles path of the Go SDK's root file, is set only under Bazel (BUILD.bazel)")
+	}
+	f := newSkipsFixture(t)
+	f.collect(t, "arm64-1", 1, "arm64-cipher",
+		skipsTarget{holdrecordTest, f.log(t, holdrecordTest, "internal/holdrecord", "")},
+		skipsTarget{proxyrulesAirlockTest, f.log(t, proxyrulesAirlockTest, "internal/cipher/proxyrules", airlockTests)},
+		skipsTarget{proxyrulesTest, f.log(t, proxyrulesTest, "internal/cipher/proxyrules", "^TestOrdinary$")})
+	plan := f.plan(t, arm64Entry(1, testGroup("arm64-cipher", holdrecordTest, proxyrulesAirlockTest, proxyrulesTest)))
+
+	t.Setenv("GOROOT", declared)
+	if status, stdout, stderr := f.report(plan); status != 0 || !strings.Contains(stdout, "\ndatabase_skips=0\n") {
+		t.Fatalf("GOROOT %s as declared: exit %d\nstdout:\n%s\nstderr:\n%s", declared, status, stdout, stderr)
+	}
+}
+
 // Each report reads the groups of the configuration whose database_skips names it, whatever that
 // configuration is called, and no other: the group of arm64-envoy, which declares no
 // database_skips, holds a planted skip that neither report reads. A report that no configuration

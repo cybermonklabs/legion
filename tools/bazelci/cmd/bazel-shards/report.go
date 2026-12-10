@@ -466,15 +466,21 @@ func oneArtifact(dir string, found []fs.DirEntry) (map[string]resultsArtifact, e
 	return map[string]resultsArtifact{first.Job: {dir: dir, attempt: first.Attempt}}, nil
 }
 
-// toolEnvironment is the environment of the programs report-skips runs, and the go it runs: with
-// the directory of each executable the binary's LEGION_TOOL_PATH names, a runfiles path
-// (bazel/tools/defs.bzl), first on PATH, as //bazel/tools:with_tools puts a test's tools first.
-// Under bazel run that is the go of the Go SDK Bazel fetched, which then also runs the counter's
-// go list. With no LEGION_TOOL_PATH it is the process's own environment and the go on its PATH.
+// toolEnvironment is the environment of the programs report-skips runs, and the go it runs. It
+// resolves the runfiles paths of the binary's env (bazel/tools/defs.bzl) as
+// //bazel/tools:with_tools resolves a test's: the directory of each executable LEGION_TOOL_PATH
+// names goes first on PATH, and each variable LEGION_TOOL_DIRS names becomes the directory that
+// holds the file it names. Under bazel run that is the go of the Go SDK Bazel fetched, which then
+// also runs the counter's go list, and GOROOT, which names that SDK's root file, becomes the SDK's
+// root: a go whose GOROOT is the runfiles path itself finds no GOROOT. A variable that with_tools
+// already made an absolute directory, as under bazel test, keeps its value. A runfiles path that
+// the runfiles do not hold fails, so no other go runs in its place. With neither LEGION_TOOL_PATH
+// nor LEGION_TOOL_DIRS it is the process's own environment and the go on its PATH.
 func toolEnvironment() ([]string, string, error) {
 	env, goCommand := os.Environ(), "go"
 	tools := strings.Fields(os.Getenv("LEGION_TOOL_PATH"))
-	if len(tools) == 0 {
+	dirs := strings.Fields(os.Getenv("LEGION_TOOL_DIRS"))
+	if len(tools) == 0 && len(dirs) == 0 {
 		return env, goCommand, nil
 	}
 	runfiles := cmp.Or(os.Getenv("TEST_SRCDIR"), os.Getenv("RUNFILES_DIR"))
@@ -485,21 +491,47 @@ func toolEnvironment() ([]string, string, error) {
 		}
 		runfiles = executable + ".runfiles"
 	}
-	var first []string
-	for _, tool := range tools {
-		path := filepath.Join(runfiles, filepath.FromSlash(tool))
-		if _, err := os.Stat(path); err != nil {
-			return nil, "", fmt.Errorf("LEGION_TOOL_PATH names %s, which the runfiles %s do not hold: %w", tool, runfiles, err)
-		}
-		if filepath.Base(path) == "go" {
-			goCommand = path
-		}
-		first = append(first, filepath.Dir(path))
+	// resolve is the file of the runfiles path rel, and an error where the runfiles do not hold it.
+	resolve := func(rel string) (string, error) {
+		file := filepath.Join(runfiles, filepath.FromSlash(rel))
+		_, err := os.Stat(file)
+		return file, err
 	}
-	if path := os.Getenv("PATH"); path != "" {
-		first = append(first, path)
+	if len(tools) > 0 {
+		var first []string
+		for _, tool := range tools {
+			path, err := resolve(tool)
+			if err != nil {
+				return nil, "", fmt.Errorf("LEGION_TOOL_PATH names %s, which the runfiles %s do not hold: %w", tool, runfiles, err)
+			}
+			if filepath.Base(path) == "go" {
+				goCommand = path
+			}
+			first = append(first, filepath.Dir(path))
+		}
+		if path := os.Getenv("PATH"); path != "" {
+			first = append(first, path)
+		}
+		env = append(env, "PATH="+strings.Join(first, string(os.PathListSeparator)))
 	}
-	return append(env, "PATH="+strings.Join(first, string(os.PathListSeparator))), goCommand, nil
+	for _, variable := range dirs {
+		value := os.Getenv(variable)
+		if value == "" {
+			return nil, "", fmt.Errorf("LEGION_TOOL_DIRS names %s, which holds no runfiles path", variable)
+		}
+		if filepath.IsAbs(value) {
+			if info, err := os.Stat(value); err != nil || !info.IsDir() {
+				return nil, "", fmt.Errorf("LEGION_TOOL_DIRS names %s, whose absolute value %s is no directory", variable, value)
+			}
+			continue
+		}
+		file, err := resolve(value)
+		if err != nil {
+			return nil, "", fmt.Errorf("LEGION_TOOL_DIRS names %s, whose runfiles path %s the runfiles %s do not hold: %w", variable, value, runfiles, err)
+		}
+		env = append(env, variable+"="+filepath.Dir(file))
+	}
+	return env, goCommand, nil
 }
 
 // modulePath is the module path the module line of go.mod declares: the second word of its first
