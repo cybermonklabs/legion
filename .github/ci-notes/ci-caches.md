@@ -86,7 +86,7 @@ go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), 
 (envoy-go-build, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
 and envoy-refill, the embedder and ask-card jobs of .github/workflows/dispatch-browser.yaml,
 the re-record job of .github/workflows/dispatch-browser-nightly.yaml, and ci-caches.yaml's
-envoy and envoy-darwin-vet jobs), go-envoy-test
+envoy, envoy-darwin-vet and envoy-linux-vet jobs), go-envoy-test
 (envoy-go, the multiprocess and
 visual jobs of .github/workflows/dispatch-browser.yaml, which run on its full lane alone, the
 lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it with: those two
@@ -262,7 +262,7 @@ Each push fills it again from its newest entry
 (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). One leg per
 runner: the envoy lanes that restore it run on ubuntu-24.04-arm, and envoy-go-build,
 envoy-go-checks, the browser lane's embedder and ask-card, the nightly browser re-record and ci-caches.yaml's
-darwin vet restore it on ubuntu-24.04.
+darwin and linux vets restore it on ubuntu-24.04.
 
 The envoy job builds the two binaries envoy-e2e-local's scripts/e2e-local.sh and
 envoy-session-stall's test/envoy-stack.ts build, and whose packages listener-server-change compiles
@@ -287,11 +287,9 @@ The darwin vet's readers get their module sources from this one restore.
 A second module restore after the go-envoy one would unpack over extracted read-only trees, and a restore comes before every step that can write the path it names (.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
 Every x64 reader listed above restores the larger entry, even without a darwin vet. Its added archive bytes and restore time are not measured on a runner.
 
-To check that an entry holds the closure, prepare an empty private root.
-Preserve the selected entry's recorded relation between a private workspace, used as the extraction working directory, and a separate private runner home.
-Set `HOME` to that runner home, not the extraction directory, so `GOMODCACHE` is the entry's `go/pkg/mod`.
-Extract only the saved x64 go-envoy entry, with all destinations beneath the root and its module tree at `$HOME/go/pkg/mod`.
-Record and verify this mapping in the controlled archive replay.
+To check that an entry holds the closure, set `HOME` to an empty private directory.
+The restore extracts an entry with `tar -xf <entry> -P -C $GITHUB_WORKSPACE` (.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names), and on a GitHub-hosted runner that directory is `/home/runner/work/legion/legion`, three levels below the runner's home.
+So extract only the saved x64 go-envoy entry with the same `tar`, from a directory three levels below that `HOME`, such as `$HOME/work/legion/legion`: its module tree then lands at `$HOME/go/pkg/mod`, which is `GOMODCACHE`.
 Run in `packages/envoy` of the checkout of the commit that ends the entry's key, with the entry's Go on `PATH`, `GOTOOLCHAIN=local`, `GOCACHE` set as the vet step sets it, and no other Go variable:
 
 ```bash
@@ -303,19 +301,18 @@ done <<< "$flags"
 
 Run it as `bash -e <file>`: a loop's status is its last iteration's, so a failure in an earlier tag set would otherwise be lost.
 `GOPROXY=off` forbids every download, so a module the entry lacks makes `go list` fail naming it.
-This is a source-closure check, not a vet, a test or evidence of hosted publication.
+This is a source-closure check, not a vet or a test.
 
 The fill runs no go vet, on purpose (PR #5289): with one, full or -stdmethods alike, the saved x64
 entry was 475 MB against 202 MB without, so a go-envoy reader that vets reruns cgo for net, os/user
 and runtime/cgo, and that is the chosen cost.
 
-The warm and cold times below were measured before the x64 leg listed the darwin tag sets' dependencies.
-
-The envoy job's time limit. Warm, on its newest entry: 37 s a leg (jobs 138290290861, 138290290676).
-Cold, from an empty module and build cache: 61 s and 48 s, the build 37 s and 25 s, before a save of
-about 0.5 GB (probe run 45375660275, jobs 138381154486 and 138381153841). Before the x64 listing, 10
-minutes was about nine times the cold. The x64 leg with the listing has no measured time yet, so
-this limit has no measured margin for it.
+The envoy job's time limit. Warm, on its newest entry, the listener and natsd build alone: 37 s a
+leg (jobs 138290290861, 138290290676). Cold, from an empty module and build cache, the same build:
+61 s and 48 s, the build 37 s and 25 s, before a save of about 0.5 GB (probe run 45375660275, jobs
+138381154486 and 138381153841). The x64 leg with the listing has no measured hosted time. A builds
+Job, infra8482-k4-cache-proof-rskhn, estimated it cold at 167.4 s against the 10-minute limit:
+135.4 s measured, plus 32 s for the hosted setup and save.
 
 ## Why go-envoy-test is filled in a job of its own
 
