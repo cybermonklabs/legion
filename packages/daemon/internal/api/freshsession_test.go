@@ -1276,7 +1276,10 @@ type podSupervisor struct {
 	claims []supervise.Claim
 }
 
-func (s podSupervisor) Claims(context.Context) ([]supervise.Claim, error) {
+// IssueClaims answers the pod's claims for the pod's issue, which is what places a caller that
+// states no contract (placingClaims).
+func (s podSupervisor) IssueClaims(_ context.Context, issue string) ([]supervise.Claim, error) {
+	s.noteRead("IssueClaims(%s)", issue)
 	return s.claims, nil
 }
 
@@ -1290,8 +1293,8 @@ func podPlacedHarness(t *testing.T, claims []supervise.Claim) *harness {
 		Supervisor: podSupervisor{testSupervisor: h.supervisor, claims: claims}, BootTokens: h.tokens, Project: testProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
 		Trees: h.store, Handlers: []intake.Handler{&phaseRestarter{}},
-		CallerPod: func(addr netip.Addr) (string, bool) {
-			return statePodUID, addr == netip.MustParseAddr("192.0.2.1")
+		CallerPod: func(addr netip.Addr) (runtime.CallerPod, bool) {
+			return runtime.CallerPod{UID: statePodUID, Issue: statePodIssue}, addr == netip.MustParseAddr("192.0.2.1")
 		},
 	}).Handler
 	return h

@@ -124,7 +124,7 @@ func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.
 		view.Runs = map[claim.Role]claim.Token{claim.RoleImplementer: worker}
 		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
 			{Role: claim.RoleImplementer}, {Role: claim.RoleImplementer}}}, time.Now().UTC())
-	})
+	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("mark the two-claim release = %t, %v", marked, err)
 	}

@@ -20,9 +20,10 @@ import (
 // raised the issue's own generation to this one.
 const changeGeneration = 2
 
-// changeBase is the branch the issue's last pull request merged into, as its merge snapshot
-// records it (record.Merge.Base). It is not the issue's default branch, so a start that names it
-// names the snapshot's base and not the default branch a snapshot without one falls back to
+// changeBase is the branch the merge the issue's next change starts from went into (the newest
+// merge of the run in the issue's own repository), as that merge records it
+// (record.Issue.NextChangeStart.Base). It is not the issue's default branch, so a start that names
+// it names that merge's base and not the default branch a start merge without one falls back to
 // (workflow's nextChangeStartAt).
 const changeBase = "release"
 
@@ -44,8 +45,10 @@ func branchStart(key string) record.StartAt {
 }
 
 // nextChangeRecord gives key's record the next change it stands on (record.OnNextChange: the next
-// change it names is its own generation, changeGeneration) and the merge snapshot the change
-// follows, whose base is changeBase, writes role's phases row, and stands role on seededEntry, the
+// change it names is its own generation, changeGeneration), the merge the change starts its branch
+// from, the issue's own #41 into changeBase with no head recorded, which the change's start keeps
+// on the issue (record.Issue.NextChangeStart, workflow's StartNextChange), and the merge snapshot
+// the change follows, the same merge, writes role's phases row, and stands role on seededEntry, the
 // entry the change's first start raised, on the run of its step (recordtest.SeedEntry), holding
 // that start's task as the work of the entry and as the task given for it, which is what the start
 // writes (workflow's enter). The change's start emptied every other run's given task with the rest
@@ -59,6 +62,11 @@ func nextChangeRecord(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx := context.Background()
 		store := record.NewStore()
+		// PutIssue leaves the start merge of a recorded issue as it stands, so the fixture writes it
+		// as the change's start does (record.Store.PutNextChangeStart).
+		if err := store.PutNextChangeStart(ctx, tx, key, record.Merge{Number: 41, Base: changeBase}); err != nil {
+			t.Fatalf("record the merge %s's next change starts from: %v", key, err)
+		}
 		if written, err := store.PutMergeSnapshot(ctx, tx, key, record.Merge{Number: 41, Base: changeBase, Repo: "acme/widgets"}); err != nil || !written {
 			t.Fatalf("record the merge %s's next change follows = %t, %v; want it written", key, written, err)
 		}
@@ -68,9 +76,9 @@ func nextChangeRecord(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	})
 	seedEntryRun(t, pool, key, role, record.RunEntry{Entry: seededEntry, Task: firstEntryTask(key), Given: firstEntryTask(key)}, fixedNow)
 	if got := issue(t, pool, key); !record.OnNextChange(got) || got.Generation != changeGeneration || got.Merge.Base != changeBase ||
-		got.BranchStartedGeneration != 0 {
-		t.Fatalf("%s stands on next change %d of generation %d with the merge base %q and the branch start of generation %d, want its next change %d open from %s with no start at the branch run: the fixture's own premise",
-			key, got.NextChange, got.Generation, got.Merge.Base, got.BranchStartedGeneration, changeGeneration, changeBase)
+		got.NextChangeStart.Base != changeBase || got.BranchStartedGeneration != 0 {
+		t.Fatalf("%s stands on next change %d of generation %d with the merge base %q, the start merge base %q and the branch start of generation %d, want its next change %d open from %s with no start at the branch run: the fixture's own premise",
+			key, got.NextChange, got.Generation, got.Merge.Base, got.NextChangeStart.Base, got.BranchStartedGeneration, changeGeneration, changeBase)
 	}
 }
 

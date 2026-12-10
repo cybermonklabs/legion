@@ -451,7 +451,7 @@ func releaseRoleThroughTheStore(t *testing.T, st *Store, issue string, role clai
 			{Kind: "supervise", Payload: []byte(fmt.Sprintf(`{"op":"release","tree":%q,"role":%q,"generation":1}`, issue, role)), Boundary: true},
 			{Kind: "issue_release", Payload: []byte(fmt.Sprintf(`{"tree":%q,"generation":1,"treeGeneration":1}`, issue))},
 		}}, nil
-	})
+	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("ReleaseIdleIssue of %s = %t, %v; want the release marked", issue, marked, err)
 	}
@@ -1351,7 +1351,7 @@ func releaseTwoRolesThroughTheStore(t *testing.T, st *Store) (boundary, stop, la
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"architect","generation":1}`)},
 			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
 		}}, nil
-	})
+	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("ReleaseIdleIssue = %t, %v; want the release marked", marked, err)
 	}

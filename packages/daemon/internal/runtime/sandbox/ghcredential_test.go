@@ -68,8 +68,8 @@ func TestASlotsGhFilesFollowItsClaimsRole(t *testing.T) {
 	}))
 	g.store.mu.Lock()
 	g.store.claims = append(g.store.claims,
-		supervise.Claim{Token: deploymentImplementer, Role: claim.RoleTester, Issue: testTree},
-		supervise.Claim{Token: otherToken, Role: claim.RoleReviewer, Issue: testTree})
+		supervise.Claim{Token: deploymentImplementer, Project: testProject, Role: claim.RoleTester, Issue: testTree},
+		supervise.Claim{Token: otherToken, Project: testProject, Role: claim.RoleReviewer, Issue: testTree})
 	g.store.mu.Unlock()
 	name := g.spawn(rootSpec(t)).Sandbox.Name
 	want := "ghs_review_current"

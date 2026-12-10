@@ -769,11 +769,11 @@ func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr
 }
 
 // mergeForwardMessageOf is the merge-forward message of step to role about the record's ask of pr's
-// head (record.PullRequest.MergeForward), naming the phase issue stands at, the ask's why, and
-// token, the claim of the worker on role's step it is for, where that claim is not role's own
-// token (record.SuperviseClaimNamed under issue's project token): what mergeForward, tellRole and
-// queueAsk queue. The ask and the hold, which state the reason
-// (record.MergeForwardMessage.Message), name the checks the record's ask names
+// head (record.PullRequest.MergeForward), naming the phase issue stands at, the pull request by its
+// repository and number, the ask's why, and token, the claim of the worker on role's step it is
+// for, where that claim is not role's own token (record.SuperviseClaimNamed under issue's project
+// token): what mergeForward, tellRole and queueAsk queue. The ask and the hold, which state the
+// reason (record.MergeForwardMessage.Message), name the checks the record's ask names
 // (record.MergeForward.Checks: the required checks with no pass on the head, for
 // required-check-not-green), so an ask sent again and a hold at a later start name what the first
 // ask named, and an ask a release before the checks made names none. A withdrawal states no
@@ -789,7 +789,7 @@ func mergeForwardMessageOf(issue record.Issue, pr record.PullRequest, role claim
 	}
 	asked := pr.MergeForward
 	message := record.MergeForwardMessage{Role: role, Claim: named, Step: step, Head: asked.Head, Base: asked.Base,
-		Phase: record.StandsAt(issue), PullRequest: pr.Number, Why: asked.Why}
+		Phase: record.StandsAt(issue), Repo: pr.Repo, PullRequest: pr.Number, Why: asked.Why}
 	if step == record.MergeForwardAsk || step == record.MergeForwardHold {
 		message.Checks = asked.Checks
 	}
@@ -972,7 +972,7 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 			return err
 		}
 		if err := e.enqueue(ctx, tx, to.issue, record.MergeForwardMessage{Role: to.role, Claim: named, Step: record.MergeForwardLanded,
-			Head: asked.Head, Landed: pr.HeadSHA, Base: asked.Base, Phase: at, PullRequest: pr.Number, Why: asked.Why}); err != nil {
+			Head: asked.Head, Landed: pr.HeadSHA, Base: asked.Base, Phase: at, Repo: pr.Repo, PullRequest: pr.Number, Why: asked.Why}); err != nil {
 			return err
 		}
 	}
@@ -1079,7 +1079,7 @@ func lostOn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Iss
 // they are about, since it restates their states for a row already queued. It is exported for that
 // executor. The pull request is its row alone (record.Store.TaskPullRequestRows): the executor
 // names its repository and writes nothing of it.
-func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, key string, number int, role claim.Role, step record.MergeForwardStep, head string) (*record.Issue, *record.PullRequest, string, error) {
+func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, key string, msg record.MergeForwardMessage) (*record.Issue, *record.PullRequest, string, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return nil, nil, "", err
@@ -1088,13 +1088,13 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 	if err != nil {
 		return nil, nil, "", err
 	}
-	pr, err := mergeForwardPullRequest(ctx, tx, store.TaskPullRequestRows, key, number)
+	pr, err := messagePullRequest(ctx, store, tx, *issue, msg)
 	if err != nil {
 		return nil, nil, "", err
 	}
 	var withdrawn withdrawnAt
 	switch {
-	case step == record.MergeForwardWithdrawn && pr != nil && pr.MergeForward == nil:
+	case msg.Step == record.MergeForwardWithdrawn && pr != nil && pr.MergeForward == nil:
 		stored, err := store.Plan(ctx, tx, key, issue.Generation)
 		if err != nil {
 			return nil, nil, "", err
@@ -1103,12 +1103,40 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 		if withdrawn, err = withdrawnAtOf(*issue, stored, *pr); err != nil {
 			return nil, nil, "", err
 		}
-	case lostRole(role, deployment):
+	case lostRole(msg.Role, deployment):
 		if deployment, err = deploymentOf(ctx, store, tx, *issue, deployment); err != nil {
 			return nil, nil, "", err
 		}
 	}
-	return issue, pr, leftMergeForwardAt(*issue, lingers, pr, deployment, role, step, head, withdrawn), nil
+	return issue, pr, leftMergeForwardAt(*issue, lingers, pr, deployment, msg.Role, msg.Step, msg.Head, withdrawn), nil
+}
+
+// messagePullRequest is the pull request of issue the merge-forward message msg is about, as
+// MergeForwardAt judges it: the issue's row of the repository and number msg names
+// (record.MergeForwardMessage.RepoOf), none where that row is another issue's; for a message that
+// names no number, the row of the task whose ask is of msg's head, else the row of the task that
+// merges. Each is the pull request's row alone (record.Store.PullRequestRowByNumber,
+// TaskPullRequestRows and MergePullRequestRow).
+func messagePullRequest(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, msg record.MergeForwardMessage) (*record.PullRequest, error) {
+	if msg.PullRequest > 0 {
+		pr, err := store.PullRequestRowByNumber(ctx, tx, msg.RepoOf(issue.GitHubRepo), msg.PullRequest)
+		if err != nil {
+			return nil, err
+		}
+		if pr != nil && pr.Issue != issue.Key {
+			pr = nil
+		}
+		return pr, nil
+	}
+	prs, err := store.TaskPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.MergeForward != nil && pr.MergeForward.Head == msg.Head })
+	if at >= 0 {
+		return &prs[at], nil
+	}
+	return store.MergePullRequestRow(ctx, tx, issue.Key)
 }
 
 // mergeForwardPullRequest is the pull request of issue key a merge-forward message about pull
@@ -1532,12 +1560,11 @@ func mergedForwardOf(asked *record.MergeForward, commit string) (record.LandedMe
 // names, among each task's of the issue (record.Store.TaskPullRequests), so the release writes
 // that row and no other task's.
 func (e *Engine) conflictConfirmDone(ctx context.Context, tx pgx.Tx, fact intake.ConflictConfirmDone) (intake.Result, error) {
-	prs, err := e.store.TaskPullRequests(ctx, tx, fact.Issue)
-	if err != nil {
+	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
+	if err != nil || pr == nil || pr.Issue != fact.Issue {
 		return intake.Result{}, err
 	}
-	pr := pullRequestNumbered(prs, fact.Number)
-	if pr == nil || pr.ConflictRead == nil || pr.ConflictRead.Head != fact.Head || !pr.ConflictRead.At.Equal(fact.FirstReadAt) {
+	if pr.ConflictRead == nil || pr.ConflictRead.Head != fact.Head || !pr.ConflictRead.At.Equal(fact.FirstReadAt) {
 		return intake.Result{}, nil
 	}
 	first := *pr.ConflictRead

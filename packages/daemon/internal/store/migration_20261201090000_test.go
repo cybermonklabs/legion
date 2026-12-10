@@ -203,7 +203,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 				Generation: seed.generation, Status: "in_progress", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}, phase.Held); err != nil {
 				return err
 			}
-			if err := records.MarkRunStarted(ctx, tx, seed.key, seed.generation, seed.key, given); err != nil {
+			if err := records.MarkRunStarted(ctx, tx, seed.key, seed.generation, seed.key, given, true); err != nil {
 				return err
 			}
 		}
@@ -334,10 +334,10 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			if _, err := recordtest.SeedAt(ctx, tx, records, seed.issue, seed.issue.Phase); err != nil {
 				return err
 			}
-			if err := records.MarkRunStarted(ctx, tx, key, 1, key, given); err != nil {
+			if err := records.MarkRunStarted(ctx, tx, key, 1, key, given, true); err != nil {
 				return err
 			}
-			if err := records.MarkRetroStarted(ctx, tx, key, 1, key, given.Add(time.Hour)); err != nil {
+			if err := records.MarkRetroStarted(ctx, tx, key, 1, given.Add(time.Hour)); err != nil {
 				return err
 			}
 			if err := records.OpenRetroAfterClose(ctx, tx, key, 1, key, given.Add(time.Hour), given.Add(25*time.Hour), agent(key), 0); err != nil {
@@ -353,7 +353,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 				}
 			}
 		}
-		if err := records.MarkRunStarted(ctx, tx, "LEGION-217", 2, "LEGION-217", given.Add(3*time.Hour)); err != nil {
+		if err := records.MarkRunStarted(ctx, tx, "LEGION-217", 2, "LEGION-217", given.Add(3*time.Hour), true); err != nil {
 			return err
 		}
 		retro, err := putTaskAt(ctx, tx, records, "LEGION-214", 1, given, record.TaskPlace{Kind: record.PlaceMerge})

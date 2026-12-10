@@ -36,14 +36,16 @@ const (
 // each open request, each issue whose merge read was pending, and each issue whose confirmation
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. The store is migrated through the outbox
-// kinds' 20261203030347. It runs the ways back of the later migrations it holds before this one,
-// newest first: the outbox kinds', which writes outbox_kind_check again from its table, the
-// stacked merge record's 20261203030000_merged_into_issue_base, the branch refusals' and
+// the merge-unread notices, and keeps every other notice.
+// The store is migrated through the outbox kinds' 20261203030347, so it holds five migrations above
+// this one, and their ways back run before this one, newest first: the outbox kinds', which writes
+// outbox_kind_check again from its table, the stacked merge record's
+// 20261203030000_merged_into_issue_base, the branch refusals' and
 // 20261202072700_pull_requests_by_task's, which write no check, and the task copies', which writes
 // the check again last, over the seeded merge read, which both lists keep.
-// The store holds no migration above 20261203030347. An operator runs those releases' ways back
-// first, newest release first; the index of pod releases has no way back and stays.
+// No later migration's way back runs here; in a real rollback each one the store recorded runs
+// before theirs, newest release first, and one with no way back, such as the index of pod
+// releases, stays.
 // It is then exactly the store the release before migrated, every migration below this one, which
 // is the store that release boots on.
 //

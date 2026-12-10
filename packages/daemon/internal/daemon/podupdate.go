@@ -212,7 +212,7 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	for _, issue := range issues {
 		grouped = append(grouped, byIssue[issue]...)
 	}
-	holds, err := s.podPauseHolds(ctx, grouped, now)
+	holds, err := s.podPauseHolds(ctx, grouped, now, "")
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read the pods a project's pause holds; no update round is decided this sweep",
@@ -545,7 +545,11 @@ func (h podHolds) owedLaunch(role claim.Role) bool {
 // (podHolds.lacked). For a reviewer awaiting the
 // contract-floor round, only held merge-forward rows and role messages to its claim stop
 // counting as held work for that round.
-func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Claim, now time.Time) (map[string]podHolds, error) {
+//
+// issue, when it is not "", is the one issue whose pod the caller decides: the read takes that
+// issue's holds alone, so it probes no other issue's claims (store.PausePodHoldsSince). The sweep
+// passes "" and reads every hold of the project.
+func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Claim, now time.Time, issue string) (map[string]podHolds, error) {
 	since := now
 	groups := map[string][]supervise.Claim{}
 	var floorWaits []string
@@ -558,7 +562,11 @@ func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Clai
 			floorWaits = append(floorWaits, c.Issue)
 		}
 	}
-	read, err := s.supervisor.store.PausePodHoldsSince(ctx, s.cfg.Project, since, now, floorWaits)
+	var issues []string
+	if issue != "" {
+		issues = []string{issue}
+	}
+	read, err := s.supervisor.store.PausePodHoldsSince(ctx, s.cfg.Project, since, now, floorWaits, issues)
 	if s.afterPauseHoldsRead != nil {
 		s.afterPauseHoldsRead()
 	}
@@ -1700,7 +1708,7 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 	// The read's moment is taken before the claims are read, so a turn that starts after the read
 	// of the claims is a turn after the read too (the Legion reviewer's point 1).
 	at := s.plan.clock.Now()
-	claims, err := s.supervisor.Claims(ctx)
+	claims, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read this issue's claims again before its update round's replacement; nothing was replaced and the round stays open",
@@ -2485,7 +2493,7 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 // runtime waited for the pod's launch turn is weighed here.
 func (s *supervision) replacementDue(issue, round string, read workspaceRead, ended *roundEnd) func(context.Context) error {
 	return func(ctx context.Context) error {
-		claims, err := s.supervisor.Claims(ctx)
+		claims, err := s.supervisor.IssueClaims(ctx, issue)
 		if err != nil {
 			return fmt.Errorf("%w: the claims of %s cannot be read: %w", errReplacementNotDue, issue, err)
 		}
@@ -2554,7 +2562,7 @@ func unusedDiskRefusal(issue string, clock roundClock, read workspaceRead) error
 // that fails does.
 func (s *supervision) clockWithHoldsNow(ctx context.Context, issue string, group []supervise.Claim) (roundClock, error) {
 	now := s.plan.clock.Now()
-	holds, err := s.podPauseHolds(ctx, group, now)
+	holds, err := s.podPauseHolds(ctx, group, now, issue)
 	if err != nil {
 		return roundClock{}, err
 	}
@@ -2733,7 +2741,7 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 		return
 	}
 	at := s.plan.clock.Now()
-	claims, err := s.supervisor.Claims(ctx)
+	claims, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read this issue's claims again before its update round's replacement by issue; nothing was replaced and the round stays open",
@@ -2789,7 +2797,7 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 // end in ended, which the replacement's lines name, read unmasked as replacementDue leaves it.
 func (s *supervision) issueReplacementDue(issue, round string, read workspaceRead, ended *roundEnd) func(context.Context) error {
 	return func(ctx context.Context) error {
-		claims, err := s.supervisor.Claims(ctx)
+		claims, err := s.supervisor.IssueClaims(ctx, issue)
 		if err != nil {
 			return fmt.Errorf("%w: the claims of %s cannot be read: %w", errReplacementNotDue, issue, err)
 		}
@@ -2919,7 +2927,7 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 		return false, nil
 	}
 	at := s.plan.clock.Now()
-	claims, err := s.supervisor.Claims(ctx)
+	claims, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
 		return false, fmt.Errorf("read the claims of the update round over pod %s: %w", podUID, err)
 	}

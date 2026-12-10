@@ -76,7 +76,7 @@ func seedRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, ta
 		if err != nil || open {
 			return err
 		}
-		_, _, err = records.EndRun(t.Context(), tx, run.Ref)
+		_, _, err = records.EndRun(t.Context(), tx, run.Ref, "")
 		return err
 	})
 }
@@ -396,7 +396,7 @@ func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 	if _, err := st.ReleaseIdleIssue(ctx, wakeProjectToken(t), "LEGION-208", func(read pods.IdleView) (store.IdleReleaseMark, error) {
 		view = read
 		return store.IdleReleaseMark{}, nil
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("read the idle view: %v", err)
 	}
 	read := 0

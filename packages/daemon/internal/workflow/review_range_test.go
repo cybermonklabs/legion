@@ -622,8 +622,9 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		outboxRan(t, pool)
 		apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "the claim failed"})
 		task := onlyReviewerStart(t, pool).Task
-		if want := reviewedPartOf(headOne) + reviewEntryPartOf(entry.Entry.Entry); !strings.HasSuffix(task, want) || reviewerEntry(t, pool).Entry.Entry != entry.Entry.Entry {
-			t.Fatalf("the retry's task = %q, want it to end with %q without raising the entry", task, want)
+		if want := reviewedPartOf(headOne) + reviewEntryPartOf(entry.Entry.Entry); !strings.Contains(task, " Phase: reviewing.") || !strings.HasSuffix(task, want) ||
+			reviewerEntry(t, pool).Entry.Entry != entry.Entry.Entry {
+			t.Fatalf("the retry's task = %q, want the reviewing task ending with %q without raising the entry", task, want)
 		}
 	})
 	t.Run("a ready worker's catch-up", func(t *testing.T) {

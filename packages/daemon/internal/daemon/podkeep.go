@@ -545,7 +545,7 @@ func podWaitLimitHeldWords(issue, pod string, roles []claim.Role, made string, l
 // architect receives a workspace-kept notice in every other case. The store deduplicates each
 // message by the work or pod it names.
 func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, keep pods.StepStanding) (bool, error) {
-	after, err := s.supervisor.Claims(ctx)
+	after, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
 		return false, fmt.Errorf("read the claims of %s once the read of its pod is made: %w", issue, err)
 	}

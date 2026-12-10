@@ -47,9 +47,9 @@
 -- obligation, every reason and every claim's mark, and deletes this version row. The roll forward
 -- then runs this file again: the columns stay, and the backfill reads the sign-offs the earlier
 -- release made. Run it with every daemon of the database stopped, before the earlier release
--- starts.
--- Run the step-run way back first when crossing 20261207052831_step_runs. It restores the
--- per-place sign-off columns for the older binary. Then run the ways back of
+-- starts, after 20261208143936_step_commits where the rollback runs that newer release's way back.
+-- Run the step-run way back after the step commits' when crossing 20261207052831_step_runs. It
+-- restores the per-place sign-off columns for the older binary. Then run the ways back of
 -- 20261205150818_merge_forward_own and 20261205150814_plan_roles, where the rollback requires
 -- them, before this one. This migration can also be reapplied with the step-run schema still
 -- present: that branch reads entries and acceptance history from actual stored runs and writes

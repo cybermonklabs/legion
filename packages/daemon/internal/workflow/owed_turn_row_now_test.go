@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -47,7 +48,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if _, _, err := records.EndRun(ctx, tx, open.Ref); err != nil {
+				if _, _, err := records.EndRun(ctx, tx, open.Ref, ""); err != nil {
 					return err
 				}
 				task := storedTaskID(t, tx, records, root.Key, root.Generation, "a")
@@ -68,7 +69,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 						return err
 					}
 					if !raised.open {
-						if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+						if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 							return err
 						}
 					}
@@ -87,7 +88,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 				row.Issue, row.Role = root.Key, role
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					ctx, records := t.Context(), record.NewStore()
-					owed, err := PhaseWorkerOwedTurn(ctx, records, tx, root, plan.RunsAs(string(role)), row)
+					owed, err := PhaseWorkerOwedTurn(ctx, records, ghrepo.Renames{}, tx, root, plan.RunsAs(string(role)), row)
 					if err != nil {
 						t.Fatalf("PhaseWorkerOwedTurn(%s): %v", role, err)
 					}

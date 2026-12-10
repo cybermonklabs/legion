@@ -134,8 +134,8 @@ type knownSessionsOpts struct {
 	replicas int
 	log      *slog.Logger
 	now      func() time.Time
-	// clock arms the background repair's waits between attempts (repairUntilStopped): the wall
-	// clock (clock.Real) unless a test sets a fake (withKnownSessionTimers, export_test.go).
+	// clock arms the background repair's waits and the sweep and marker-pass ticks
+	// (repairUntilStopped, sweepUntilStopped): the wall clock unless a test sets a fake.
 	clock envoyclock.Clock
 	// retryFirst and retryMax are the waits between the background repair's attempts,
 	// knownBucketRetryFirst and knownBucketRetryMax unless a test shortens them
@@ -172,8 +172,8 @@ func WithKnownSessionLogger(log *slog.Logger) KnownSessionsOption {
 // both the refresh age and the retention against; time.Now unless a test sets it. One clock drives
 // all three, so a test that drives heartbeats through the listener's own write path controls the
 // throttle with it. The cache watcher's stale bound is measured on its own clock (kvwatch.WithNow).
-// The background repair's waits between attempts run on the store's timer clock instead, the wall
-// clock unless a test sets a fake (withKnownSessionTimers).
+// The background repair's waits and the sweep and marker-pass ticks run on the store's timer
+// clock instead, the wall clock unless a test sets a fake (withKnownSessionTimers).
 func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.now = now }
 }
@@ -234,8 +234,8 @@ func WithKnownSessionServeWait(d time.Duration) KnownSessionsOption {
 // carries a nil check.
 type KnownSessions struct {
 	now func() time.Time
-	// clock arms the background repair's waits between attempts; nil, as in a store built from a
-	// struct literal, is the wall clock (repairUntilStopped).
+	// clock arms the background repair's waits and the sweep and marker-pass ticks; nil, as in a
+	// store built from a struct literal, is the wall clock (repairUntilStopped, sweepUntilStopped).
 	clock envoyclock.Clock
 	log   *slog.Logger
 	// replicas is the copies the bucket is created with, kept for the attempts that follow a
@@ -1181,12 +1181,14 @@ func (s *KnownSessions) cutoff() int64 {
 // the sweep of the records that aged out, then the collection of the chunks no record names
 // (collectChunks). Every kvchunk.MarkerGrace: the purge of the chunk markers past that grace
 // (purgeChunkMarkers), so the bucket holds a chunk key's marker for at most two of those periods
-// rather than for its 30-day MaxAge. Each of their bucket calls waits no longer than the store's
-// stop. A pass that failed is logged, and the next pass tries again.
+// rather than for its 30-day MaxAge. Each tick arms its successor once its pass
+// finishes. Each bucket call waits no longer than the store's stop. A pass that failed is logged,
+// and the next pass tries again.
 func (s *KnownSessions) sweepUntilStopped() {
-	ticker := time.NewTicker(knownSessionSweepInterval)
+	clk := cmp.Or[envoyclock.Clock](s.clock, envoyclock.Real())
+	ticker := envoyclock.NewTicker(clk, knownSessionSweepInterval, false)
 	defer ticker.Stop()
-	markerTicker := time.NewTicker(kvchunk.MarkerGrace)
+	markerTicker := envoyclock.NewTicker(clk, kvchunk.MarkerGrace, false)
 	defer markerTicker.Stop()
 	ctx, cancel := s.untilStopped()
 	defer cancel()
@@ -1194,14 +1196,18 @@ func (s *KnownSessions) sweepUntilStopped() {
 		select {
 		case <-s.stopped:
 			return
-		case <-ticker.C:
+		case <-ticker.C():
+			ticker.Took()
 			s.sweep()
 			if collected, err := s.collectChunks(ctx); err != nil {
 				s.logger().Warn("the known-session store could not collect the chunks no record names",
 					slog.Int("chunks_collected", collected), slog.String("error", err.Error()))
 			}
-		case <-markerTicker.C:
+			ticker.Next()
+		case <-markerTicker.C():
+			markerTicker.Took()
 			_, _ = s.purgeChunkMarkers(ctx)
+			markerTicker.Next()
 		}
 	}
 }

@@ -16,6 +16,7 @@ import (
 )
 
 // signOffWakeVersion is the migration that adds the owed sign-off and the merger's mark of it.
+// Its way back follows 20261208143936_step_commits where the rollback runs that newer release's.
 const signOffWakeVersion = 20261206053940
 
 // migrateSignOffWake holds the legacy-schema rollback proof to the migration set that release
@@ -484,7 +485,7 @@ func TestSignOffWakeReappliesOverStoredRunsWithoutPlaceholderRuns(t *testing.T) 
 				if err != nil {
 					return err
 				}
-				if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 					return err
 				}
 			}

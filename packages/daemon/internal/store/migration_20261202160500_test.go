@@ -23,22 +23,23 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // it: one transaction, here on a connection of its own. The store holds, for two projects, a
 // refusal of each issue's branch row and a branch-refused notice in each of the outbox's two notice
 // kinds, and beside them rows the release before reads: a notice and a controller notice of other
-// kinds, and a branch row. The store is migrated through the outbox kinds and no migration above
-// them. An operator runs the omitted releases' ways back first in the guide's order; the index
-// of pod releases has no way back and stays. The ways back of the later migrations the store holds
-// run first, the outbox kinds' and then 20261203030000's, since the ways back of a rollback run
-// newest release first. This way back then deletes the two branch-refused
-// notices, which the release before does not decode, keeps every other row of the outbox and every
-// issue, drops the table and deletes the migration's version row. The store is then the store the
-// release before migrated, every migration below this one, which is the store that release boots
-// on, but for the order of the outbox's kind check, which the outbox kinds' way back writes from
-// the rows of outbox_kinds in
-// the order of their names (withoutTheKindCheck): that check must admit the kinds the release
-// before's check admits. The rollback file says each statement runs again with no error, so the
-// branch refusals' block runs a second time and must leave the store as the first run left it.
-// The roll forward then applies this migration, 20261203030000 and the outbox kinds' again, and no
-// migration above them, which the store never held: the table comes back, empty, and the schema
-// is the one this release migrated.
+// kinds, and a branch row.
+// The store is migrated through the outbox kinds' 20261203030347 and no migration above them, so it
+// holds two migrations above this one, 20261203030000_merged_into_issue_base and the outbox kinds'.
+// No later migration's way back runs here; in a real rollback each one the store recorded runs
+// before theirs, newest release first, and one with no way back, such as the index of pod
+// releases, stays. The ways back of the two it holds run first, the outbox kinds' and then
+// 20261203030000's, since the ways back of a rollback run newest first. This way back then deletes
+// the two branch-refused notices, which the release before does not decode, keeps every other row
+// of the outbox and every issue, drops the table and deletes the migration's version row. The store
+// is then the store the release before migrated, every migration below this one, which is the store
+// that release boots on, but for the order of the outbox's kind check, which the outbox kinds' way
+// back writes from the rows of outbox_kinds in the order of their names (withoutTheKindCheck): that
+// check must admit the kinds the release before's check admits. The rollback file says each
+// statement runs again with no error, so the branch refusals' block runs a second time and must
+// leave the store as the first run left it. The roll forward then applies this migration,
+// 20261203030000 and the outbox kinds' again, and no migration above them, which the store never
+// held: the table comes back, empty, and the schema is the one this release migrated.
 //
 // The negative controls are the block without `if exists` on its drop, whose second run fails on
 // the table the first run dropped, and the block without its delete, after which the outbox still

@@ -73,8 +73,10 @@ func OutOfWorkflow(status string) bool {
 // operation of the legion tool makes it. Each thing the rule says stops a loss
 // that the move alone does not stop. A fold names its carrier, and the issues that wait on the
 // folded child wait on the carrier first, because done starts them. A running child's worker
-// pushes first, because done ends its turn and its pod at once, except for the agent and session
-// of a retro that the close starts or finds running (workflow's retro.go). An open pull request
+// pushes first, because done stops each worker that the close does not keep. The close keeps
+// the agent of a retro it starts or finds open (workflow's retro.go) and a merged child's
+// checking worker. The running turn and session of a kept agent continue, and a kept phase
+// turn gets the notice that its phase work stops (workflow's tellKeptTurns). An open pull request
 // leaves the merge queue and closes unless its work should land, because the daemon changes no
 // pull request.
 // Backlog and icebox are for a person's request or a restart, and finished work is done. A child
@@ -96,7 +98,13 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. " +
 	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
 	"Before done on a running child, have its worker push the work that the carrier needs. " +
-	"Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. " +
+	"Done stops workers the close does not keep. " +
+	"It keeps the agent and session of a retro it starts or finds open. " +
+	"A merged child's production-check worker is also kept. " +
+	"The pod stays while an agent it keeps still needs it. " +
+	"A move out of the workflow keeps the running turn of any agent it keeps. " +
+	"The daemon tells a kept phase turn that its phase work stops. " +
+	"For a retro's agent, the notice also says the retro follows. " +
 	"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
 	"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
 	"Do this before done, or at once after a done that you wrote first. " +
@@ -153,9 +161,11 @@ func RunsAgain(issue Issue) bool {
 
 // OnNextChange says whether the generation an issue stands on is a next change of it: one the
 // judge of its close started after its work merged (Issue.NextChange, workflow's
-// StartNextChange), still open. The branch row of such a generation starts at the merge snapshot
-// (IssueBranchOf), each start of a phase worker moves the working copy to that branch until a
-// start there has run (Issue.BranchStartedGeneration, workflow's started), its first step takes no
+// StartNextChange), still open. The branch row of such a generation starts from the newest merge
+// of the run it left in the issue's own repository (Issue.NextChangeStart, IssueBranchOf), from
+// none where that run merged nothing there, and while such a merge stands each start of a phase
+// worker moves the working copy to that branch until a start there has run
+// (Issue.BranchStartedGeneration, workflow's started), its first step takes no
 // plan of an earlier generation (workflow's planFirstStep), and neither the hold under an accepted
 // ancestor nor another tree's release takes it (acceptedAncestorHolding, workflow's
 // closedTreesMember).

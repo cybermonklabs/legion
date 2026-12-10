@@ -272,7 +272,7 @@ func ranStep(t *testing.T, h *harness, key, task string, place int, token claim.
 		if err != nil || open {
 			return err
 		}
-		_, _, err = records.EndRun(ctx, tx, run.Ref)
+		_, _, err = records.EndRun(ctx, tx, run.Ref, "")
 		return err
 	}); err != nil {
 		t.Fatalf("record the run of %s's task %s at step %d under %s: %v", key, task, place, token, err)
@@ -309,7 +309,7 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 		if err != nil || !found {
 			return fmt.Errorf("read the run of a's tester's step: %v (found %t)", err, found)
 		}
-		_, _, err = records.EndRun(ctx, tx, tested.Ref)
+		_, _, err = records.EndRun(ctx, tx, tested.Ref, "")
 		return err
 	}); err != nil {
 		t.Fatalf("move task a of %s back to its implementer's step: %v", several, err)

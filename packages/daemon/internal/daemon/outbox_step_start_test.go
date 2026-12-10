@@ -56,7 +56,7 @@ func moveStepStartTask(t *testing.T, ctx context.Context, pool *store.Pool, reco
 			return err
 		}
 		for _, run := range runs {
-			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 				return err
 			}
 		}
