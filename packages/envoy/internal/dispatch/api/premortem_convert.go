@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -156,8 +157,10 @@ func (e *PremortemMapError) Unwrap() error { return e.refusal }
 
 // PremortemDocumentError is a document the conversion cannot read as a pre-mortem: no document of
 // the issue at that slug (Missing), a file that holds no markdown, or markdown that lacks a section
-// a pre-mortem holds. The route answers a missing one 404 ARTIFACT_NOT_FOUND and any other 400
-// ARTIFACT_INPUT.
+// a pre-mortem holds; or one a cut of which this build's input grammar cannot hold as its version's
+// stamp reads it: a formula on a build that creates no math, or a code block whose language is math
+// on a build that creates math (premortem.inInputGrammar). The route answers a missing one 404
+// ARTIFACT_NOT_FOUND and any other 400 ARTIFACT_INPUT.
 type PremortemDocumentError struct {
 	Missing bool
 	Problem string
@@ -259,12 +262,39 @@ func codeFence(line string) string {
 	return ""
 }
 
-// fenceAfter is the fence a fenced code block stands open under once line is read, where fenced is
-// the one it stood open under before ("" for none), and whether line is a fence line, which is the
-// block's own and no text of the document's: a fence line opens a block where none is open, and
-// closes the open one where it is a fence of the same marker at least as long.
-func fenceAfter(fenced, line string) (string, bool) {
+// dollarFence is the fence a line opens or closes a display formula with in the math grammar, as
+// pmdoc's display-math block reads one (its mathBlockParser): fewer than four columns in, a tab
+// reaching the next multiple of four, then two or more dollars and nothing after them but spaces
+// and tabs; else "". The line that closes a formula is such a fence at least as long as the one
+// that opened it (fenceAfter), and a heading inside the formula is the formula's own text. The
+// base grammar reads no such fence: there each line between two dollar lines is the document's.
+func dollarFence(line string) string {
+	indent, at := 0, 0
+	for ; at < len(line) && (line[at] == ' ' || line[at] == '\t'); at++ {
+		if line[at] == '\t' {
+			indent += 4 - indent%4
+		} else {
+			indent++
+		}
+	}
+	fence := strings.TrimRight(line[at:], " \t")
+	if indent >= 4 || len(fence) < 2 || strings.Trim(fence, "$") != "" {
+		return ""
+	}
+	return fence
+}
+
+// fenceAfter is the fence a fenced block stands open under once line is read, where fenced is the
+// one it stood open under before ("" for none), and whether line is a fence line, which is the
+// block's own and no text of the document's. A fenced block is a fenced code block (codeFence)
+// and, where math says the text reads in the math grammar, a display formula too (dollarFence): a
+// fence line opens a block where none is open, and closes the open one where it is a fence of the
+// same marker at least as long.
+func fenceAfter(fenced, line string, math bool) (string, bool) {
 	fence := codeFence(line)
+	if fence == "" && math {
+		fence = dollarFence(line)
+	}
 	switch {
 	case fence == "":
 		return fenced, false
@@ -290,21 +320,26 @@ func markdownHeading(line string) (int, string) {
 	return level, strings.TrimSpace(line[level:])
 }
 
-// parsePremortem reads a pre-mortem's markdown: the verdict, under the level-2 heading that opens
-// with "Verdict"; risk 0, under the level-2 heading "Risk 0, ..."; each numbered risk, under a
-// level-3 heading "<n>\. ..." beneath "The ten ways it goes wrong"; and the two closing sections,
-// each under its level-2 heading. A section runs to the next heading of its level or above, and its
-// text is its lines word for word, without the blank lines around them. Headings and fenced code
-// blocks are read line by line (markdownHeading, fenceAfter), so a heading inside a fenced code
-// block is the code's own text. A section missing, a risk numbered twice, and a risk without its
-// early warning or its prevention are refused, naming what is wrong.
-func parsePremortem(markdown string) (premortem, error) {
+// parsePremortem reads a pre-mortem's markdown, a stored version's text, in the grammar math names:
+// the math grammar where math is true, which the version's stamp reads it in
+// (pmdoc.StampReadsMath), and the base grammar where it is false. It reads the verdict, under the
+// level-2 heading that opens with "Verdict"; risk 0, under the level-2 heading "Risk 0, ..."; each
+// numbered risk, under a level-3 heading "<n>\. ..." beneath "The ten ways it goes wrong"; and the
+// two closing sections, each under its level-2 heading. A section runs to the next heading of its
+// level or above, and its text is its lines word for word, without the blank lines around them.
+// Headings and fenced blocks are read line by line (markdownHeading, fenceAfter), so a heading
+// inside a fenced code block is the code's own text, and, in the math grammar alone, a heading
+// inside a display formula's dollar fences is the formula's own (dollarFence). Each text it answers
+// is a cut of the version's text in that grammar, which the conversion then writes in this build's
+// input grammar (premortem.inInputGrammar). A section missing, a risk numbered twice, and a risk
+// without its early warning or its prevention are refused, naming what is wrong.
+func parsePremortem(markdown string, math bool) (premortem, error) {
 	lines := strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n")
 	var headings []documentHeading
 	fenced := ""
 	for index, line := range lines {
 		var fenceLine bool
-		if fenced, fenceLine = fenceAfter(fenced, line); fenceLine || fenced != "" {
+		if fenced, fenceLine = fenceAfter(fenced, line, math); fenceLine || fenced != "" {
 			continue
 		}
 		if level, text := markdownHeading(line); level > 0 {
@@ -435,30 +470,132 @@ func listItemText(lines []string, label string) (string, bool) {
 	return "", false
 }
 
+// inInputGrammar writes each text of p in this build's input grammar (pmdoc.WritesMath(nil)), the
+// grammar every later read draws a lens's and a risk's text in, where p was cut from a stored
+// version in the grammar stampMath names, its stamp's (parsePremortem): the verdict, the two
+// closing sections, and each risk's heading, early warning and prevention, in that order, each so
+// that it reads there as its version read it (inputGrammarText). The first text that grammar cannot
+// hold as its stamp reads it is refused, naming its section: a formula on a build that creates no
+// math, whose base grammar has no spelling for one, so the conversion writes no math node its build
+// cannot read back; and, on a build that creates math, a code block whose language is math,
+// whatever the stamp, since that build's input grammar reads such a fence as a formula and no
+// escape keeps it code. So is the first text the conversion must read by its stamp that the stamp's
+// grammar cannot read on its own. p is left part written where it answers an error, which refuses
+// the whole conversion.
+func (p *premortem) inInputGrammar(stampMath bool) error {
+	inputMath := pmdoc.WritesMath(nil)
+	type section struct {
+		text *string
+		name string
+	}
+	sections := []section{
+		{&p.verdict, "the verdict"},
+		{&p.worldClass, fmt.Sprintf("the section %q", "## "+premortemWorldClassHeading)},
+		{&p.firstSlice, fmt.Sprintf("the section %q", "## "+premortemFirstSliceHeading)},
+	}
+	for index := range p.risks {
+		risk := &p.risks[index]
+		named := fmt.Sprintf("risk %d (%s)", risk.number, risk.heading)
+		sections = append(sections, section{&risk.heading, "the heading of " + named},
+			section{&risk.earlyWarning, "the early warning of " + named}, section{&risk.prevention, "the prevention of " + named})
+	}
+	for _, at := range sections {
+		written, unheld, err := inputGrammarText(*at.text, stampMath, inputMath)
+		switch {
+		case err != nil:
+			return fmt.Errorf("%s cannot be read on its own in its version's grammar: %w", at.name, err)
+		case unheld != "":
+			return fmt.Errorf("%s holds %s", at.name, unheld)
+		}
+		*at.text = written
+	}
+	return nil
+}
+
+// inputGrammarText is text, cut from a stored version whose stamp reads it in the grammar stampMath
+// names, written in the input grammar inputMath names, so that it reads there as its version read
+// it. Where the two grammars are one, or text reads alike in both (pmdoc.ReadsApart), that is text
+// byte for byte. Otherwise text is read by its stamp (pmdoc.ParseRendered) and written again by this
+// build's writer (pmdoc.RenderWritingMath), without the line feed that ends what the writer writes:
+// a base-grammar `$x$` converted on a build that creates math is written `\$x\$`, text in both.
+//
+// Where the input grammar cannot hold text as its stamp reads it, unheld names what text holds that
+// it cannot, and written is empty. The writer writes a tree holding a formula in the math grammar
+// whatever this build creates, so on a build that creates no math such a text has no spelling in
+// the input grammar. A stored version's read keeps a fence whose language is math as code in
+// either grammar, and the input grammar of a build that creates math reads that fence as a formula,
+// so on such a build a text holding one has no spelling there either, whatever its stamp: text is
+// read for one only where it holds the word math, as every such fence does. err is the reader's or
+// the writer's refusal of text.
+func inputGrammarText(text string, stampMath, inputMath bool) (written, unheld string, err error) {
+	apart := pmdoc.ReadsApart(text, stampMath, inputMath)
+	mathCode := inputMath && strings.Contains(text, "math")
+	if !apart && !mathCode {
+		return text, "", nil
+	}
+	tree, err := pmdoc.ParseRendered(text, stampMath)
+	if err != nil {
+		return "", "", err
+	}
+	if mathCode && holdsMathCode(tree) {
+		return "", "a code block whose language is math, which this build cannot write as code: it creates math, " +
+			"and the grammar a lens's or a risk's text is read in reads that fence as a formula", nil
+	}
+	if !apart {
+		return text, "", nil
+	}
+	written, wroteMath, err := pmdoc.RenderWritingMath(tree)
+	if err != nil {
+		return "", "", err
+	}
+	if wroteMath != inputMath {
+		return "", "a formula, which this build cannot write: it creates no math, " +
+			"and the grammar a lens's or a risk's text is read in has no formula", nil
+	}
+	return strings.TrimSuffix(written, "\n"), "", nil
+}
+
+// holdsMathCode reports whether tree holds a code block whose language is math.
+func holdsMathCode(tree *pmdoc.Node) bool {
+	held := false
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		attrs, code := node.Attrs.Core.(pmdoc.CodeBlockAttrs)
+		held = code && node.Type == "code_block" && attrs.Language.Value() == "math"
+		return !held
+	})
+	return held
+}
+
 // premortemSource is the document a conversion reads: its id, its store address (the ref_key a
 // tuple names it by), its dispatch:// address, whether it is retired, and its newest version's
-// number and markdown.
+// number, markdown and grammar.
 type premortemSource struct {
 	id, refKey, address string
 	retired             bool
 	version             int
 	markdown            string
+	// math is whether the version's stamp, its renderer_version, reads its markdown in the math
+	// grammar (pmdoc.StampReadsMath): false for a base-grammar stamp and for none.
+	math bool
 }
 
-// readPremortemSource reads the newest version of the document slug of the issue key.
+// readPremortemSource reads the newest version of the document slug of the issue key: its markdown
+// and, in the same statement, its renderer_version, the stamp whose grammar the conversion cuts
+// that markdown in (parsePremortem) and reads each cut by (premortem.inInputGrammar).
 func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (premortemSource, error) {
 	source := premortemSource{refKey: graphstore.ArtifactRefKey(key, "", "", slug)}
 	var markdown *string
+	var stamp *int
 	var kind string
 	var primary bool
 	err := tx.QueryRow(ctx, `
 		select a.id::text, a.kind, a.is_primary,
 		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id),
-		       v.number, v.markdown
+		       v.number, v.markdown, v.renderer_version
 		from artifacts a join artifact_versions v on v.artifact_id = a.id
 		where a.ref_key = $1 and a.issue_key = $2
 		order by v.number desc limit 1
-	`, source.refKey, key).Scan(&source.id, &kind, &primary, &source.retired, &source.version, &markdown)
+	`, source.refKey, key).Scan(&source.id, &kind, &primary, &source.retired, &source.version, &markdown, &stamp)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return premortemSource{}, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("%s holds no document %q", key, slug)}
 	}
@@ -470,7 +607,7 @@ func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (prem
 		return premortemSource{}, &PremortemDocumentError{Problem: fmt.Sprintf(
 			"%s is a file and holds no markdown: a pre-mortem is a markdown document", source.address)}
 	}
-	source.markdown = *markdown
+	source.markdown, source.math = *markdown, pmdoc.StampReadsMath(stamp)
 	return source, nil
 }
 
@@ -651,17 +788,21 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 // api/inbox_read.go's markInboxReadThreads puts before every other, and the owner of the document
 // it converts - and the owner lock of the document of every check the map names (its race with a
 // retirement or an index pass: lockReasoningOwners). So two conversions of one issue queue there
-// and the second reads what the first wrote. It reads the document's newest version. A
-// document whose address carries a moved_to tuple already is converted: the call answers that
-// lens, AlreadyConverted, and writes nothing. Otherwise it parses the document (parsePremortem),
-// holds entries to it (checkPremortemMap), retires the document and moves its address to the lens
-// (retireConvertedDocument), and then writes, through writeReasoningNodes at graphstore.NoEvent,
-// one lens of kind pre-mortem under the issue's node, whose verdict is the document's verdict
-// followed by its two closing sections, and under it one risk for each risk of the document in
-// the order of their numbers, each with its heading, its early warning and its prevention and a
-// prevented_by tuple to each check its entry names. It answers the report and the events the
-// conversion appended - the document.retired of the retirement - which the caller publishes once
-// tx commits.
+// and the second reads what the first wrote. It reads the document's newest version and that
+// version's stamp. A document whose address carries a moved_to tuple already is converted: the
+// call answers that lens, AlreadyConverted, and writes nothing. Otherwise it cuts the version's
+// text in the grammar its stamp reads it in (parsePremortem), so a heading line inside a fenced
+// code block or inside a display formula of the math grammar bounds no section, and writes each
+// cut in this build's input grammar, the grammar every later read draws the lens's and the risks'
+// texts in, so that each reads there as the version read it (premortem.inInputGrammar). Then it
+// holds entries to the document (checkPremortemMap), retires the document and moves its address to
+// the lens (retireConvertedDocument), and then writes, through writeReasoningNodes at
+// graphstore.NoEvent, one lens of kind pre-mortem under the issue's node, whose verdict is the
+// document's verdict followed by its two closing sections, and under it one risk for each risk of
+// the document in the order of their numbers, each with its heading, its early warning and its
+// prevention and a prevented_by tuple to each check its entry names. It answers the report and the
+// events the conversion appended - the document.retired of the retirement - which the caller
+// publishes once tx commits.
 //
 // The document is retired before the risks are written so that the store holds their
 // prevented_by tuples to the document as it will stand: nobody runs a retired document's checks,
@@ -675,7 +816,10 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 // remains, and it answers the report without the addresses nothing holds, and no event.
 //
 // A map the document refuses is a PremortemMapError, and a document that is none, no pre-mortem,
-// or retired by anything but a conversion a PremortemDocumentError; each is refused before
+// or retired by anything but a conversion a PremortemDocumentError, as is a document one of whose
+// cuts the input grammar cannot hold as the version's grammar reads it, naming that cut's section:
+// a formula, read by a stamp of the math grammar, on a build that creates no math, and a code block
+// whose language is math, read by any stamp, on a build that creates math. Each is refused before
 // anything is written. An entry naming a check of another project than the issue's, a check of a
 // retired document, or a check of the document the conversion retires, is refused by the store's
 // rule as the write runs, in a dry run as in a real one, and answered as the PremortemMapError of
@@ -723,10 +867,14 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
 			"%s is retired, and no conversion moved its address to a lens: a retired document takes no conversion", source.address)}
 	}
-	document, err := parsePremortem(source.markdown)
+	document, err := parsePremortem(source.markdown, source.math)
 	if err != nil {
 		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
 			"%s (version %d) is no pre-mortem this conversion reads: %v", source.address, source.version, err)}
+	}
+	if err := document.inInputGrammar(source.math); err != nil {
+		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
+			"%s (version %d) cannot be converted on this build: %v", source.address, source.version, err)}
 	}
 	reader := proving.Recorded()
 	preventions, err := checkPremortemMap(ctx, tx, reader, document, entries)
@@ -935,10 +1083,11 @@ func decodePremortemEntries(raw json.RawMessage) ([]PremortemEntry, string) {
 // the check, in a dry run as in a real one; an entry naming a check of a document whose block
 // index is owed is 409 BLOCK_INDEX_OWED with its Retry-After, naming the entry, its risk, the
 // document and the owed version; no document {slug} of the issue is 404
-// ARTIFACT_NOT_FOUND, and a document that is no pre-mortem, or that something other than a
-// conversion retired, 400 ARTIFACT_INPUT. Each writes nothing, and leaves the document unretired. A
-// document converted already answers 200 naming its lens and writes nothing, and so does a dry
-// run, naming what it would write.
+// ARTIFACT_NOT_FOUND, and a document that is no pre-mortem, that something other than a conversion
+// retired, or a cut of which this build cannot write as its version reads it (a formula on a build
+// that creates no math, a math-language code block on one that creates math), 400 ARTIFACT_INPUT.
+// Each writes nothing, and leaves the document unretired. A document converted already answers 200
+// naming its lens and writes nothing, and so does a dry run, naming what it would write.
 func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	var input premortemConvertInput
 	if err := decodeJSON(r, &input); err != nil {
