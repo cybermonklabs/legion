@@ -450,6 +450,13 @@ type Issue struct {
 	// moves the issue's task (moveTask), and where it sets or clears a hold for children whose
 	// steps are read at another phase than the hold is from (workflow's arrive, StartHeldRetro).
 	Running []RunningStep
+	// ReportedReviewTasks is each task of the issue's run whose review round stays open at a join
+	// after its review step reported: the task stands at the join, and the join has taken its
+	// reviewer's report (PlanTask.JoinReported) while it waits for another step or for GitHub before
+	// it moves (pods.ReportedReviewColumn), in task id order, nil for none. Such a step is no running
+	// step, so its worker owes nothing; only whether the round is open reads it (ReviewRoundOpen). It
+	// is read only, as Running is: PutIssue writes nothing of it.
+	ReportedReviewTasks []string
 	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
 	// issue itself: a copy read for one task of a plan with rows, whatever its count of tasks,
 	// stands where StandingOfTask puts it (the workflow's scopeStanding), which starts from that
@@ -1552,15 +1559,43 @@ func (i Issue) FirstOpenStep() (RunningStep, bool) {
 	return RunningStep{}, false
 }
 
-// ReviewOpen says whether the issue's review round is open where it stands: in reviewing, or at a
-// join whose review step runs (a running step of the reviewer at the phase the issue stands in,
-// RunsAt), as tester+reviewer runs at testing. A held issue's round is open neither way: the hold
-// stops the round until the retry restores the phase. Every reader of whether a review decides,
-// waits or is re-asked reads it here (the workflow's reviewRound and reaskRound,
-// classify.RoundWaitsOnMergeState), so an issue in testing whose plan runs no reviewer beside the
-// tester has no round open.
+// ReviewOpen says whether the issue's review round is open where its review step stands: in
+// reviewing, or at a join whose review step runs (a running step of the reviewer at the phase the
+// issue stands in, RunsAt), as tester+reviewer runs at testing. A held issue's round is open
+// neither way: the hold stops the round until the retry restores the phase. So an issue in
+// testing whose plan runs no reviewer beside the tester has no round open. The readers of the
+// reviewer's own work read it; whether the round itself decides, waits or is re-asked, at a join
+// that holds a reported review too, is ReviewRoundOpen.
 func (i Issue) ReviewOpen() bool {
 	return i.Phase == phase.Reviewing || i.RunsAt(i.Phase, claim.RoleReviewer)
+}
+
+// ReviewRoundOpen says whether the issue's review round is open: ReviewOpen, or, for a copy that
+// is not held, a join of its task (ViewTask, any task for the issue itself) whose review step has
+// reported while the join has not moved (ReportedReviewTasks). Every reader of whether a review
+// decides, waits or is re-asked reads it here (the workflow's reviewRound, reaskRound and
+// mergeStateOwed, classify.RoundWaitsOnMergeState and the state's mergeWait through it), so the
+// engine and the state agree on a join that holds a reported review while GitHub decides. It
+// re-arms no worker: the reviewer's step stays reported, and ReviewOpen stays false for it.
+func (i Issue) ReviewRoundOpen() bool {
+	return i.ReviewOpen() || i.Hold == nil && i.reportsReview()
+}
+
+// ReviewRoundStands is ReviewRoundOpen read where the issue stands, as ReviewStands reads
+// ReviewOpen: a hold from reviewing, from a join whose review step ran, or from a join that holds
+// a reported review, counts as standing there.
+func (i Issue) ReviewRoundStands() bool {
+	return i.ReviewStands() || i.reportsReview()
+}
+
+// reportsReview says whether a join of the copy's task holds a reported review
+// (ReportedReviewTasks): of its own task where the copy names one (ViewTask), of any task for the
+// issue itself.
+func (i Issue) reportsReview() bool {
+	if i.ViewTask == "" {
+		return len(i.ReportedReviewTasks) > 0
+	}
+	return slices.Contains(i.ReportedReviewTasks, i.ViewTask)
 }
 
 // ReviewStands is ReviewOpen read where the issue stands (StandsAt), so a hold from reviewing, or

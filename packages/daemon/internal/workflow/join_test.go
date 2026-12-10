@@ -420,125 +420,193 @@ func TestAStoredJoinReviewsEachLinkedPullRequest(t *testing.T) {
 }
 
 // GitHub can take back its merge-state answer without changing either reviewed head. The join
-// keeps the completed review while it waits, and a later answer settles it without another run.
+// keeps the completed review while it waits, and a later answer settles a tester's pass without
+// another run. A tester's fail returns the task at once, with both reports: the approval that waits
+// on GitHub is no rejected review, and counts no review round.
 func TestAStoredJoinKeepsACompletedReviewWhileGitHubDecidesTheSameHeads(t *testing.T) {
 	t.Parallel()
+	type sameHeadWait struct {
+		name      string
+		mergeable record.Mergeability
+		state     record.MergeState
+		checks    record.HeadChecks
+	}
+	waits := []sameHeadWait{
+		{"merge-state", record.MergeabilityUnknown, record.MergeStateUnknown, record.HeadChecksConcluded},
+		{"running-checks", record.MergeabilityMergeable, record.MergeStateBlocked, record.HeadChecksRunning},
+		{"told-merge-state", record.MergeabilityMergeable, record.MergeStateBehind, record.HeadChecksConcluded},
+	}
 	for _, reviewerFirst := range []bool{false, true} {
 		for _, linked := range []bool{false, true} {
-			for _, wait := range []struct {
-				name      string
-				mergeable record.Mergeability
-				state     record.MergeState
-				checks    record.HeadChecks
-			}{
-				{"merge-state", record.MergeabilityUnknown, record.MergeStateUnknown, record.HeadChecksConcluded},
-				{"running-checks", record.MergeabilityMergeable, record.MergeStateBlocked, record.HeadChecksRunning},
-				{"told-merge-state", record.MergeabilityMergeable, record.MergeStateBehind, record.HeadChecksConcluded},
-			} {
-				t.Run(fmt.Sprintf("reviewer-first=%t/linked=%t/%s", reviewerFirst, linked, wait.name), func(t *testing.T) {
-					pool, engine, root := completedLinkedJoinReview(t, reviewerFirst)
-					apply := applyFacts(t, pool, engine)
-					repo, number, head := "sjawhar/legion", 42, headOne
-					if linked {
-						repo, number, head = deployLink.Repo, deployLink.Number, reviewLinkedHead
-					}
-					checks := intake.PullRequestChecks{Repo: repo, Number: number, HeadSHA: head, Generation: 1, Snapshot: "joined-checks",
-						CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1, Head: head, Conclusion: record.RunSucceeded}},
-						Failing:   []string{}, Cancelled: []string{}}
-					mustSpend(t, "record the head's concluded check", apply("checks-before-wait", checks))
-					reviewer := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
-					if !reviewer.Completed() || reviewer.Decision == nil || reviewer.Decision.State != "approved" {
-						t.Fatalf("the reviewer's report before the wait = %+v, want its completed approval", reviewer)
-					}
-					mustSpend(t, "wait for GitHub at the same head", apply("same-head-wait", intake.PullRequestMergeability{
-						Repo: repo, Number: number, HeadSHA: head, Mergeable: wait.mergeable, MergeState: wait.state,
-						HeadChecks: wait.checks}))
-					testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
+			for _, wait := range waits {
+				for _, verdict := range []string{"pass", "fail"} {
+					t.Run(fmt.Sprintf("reviewer-first=%t/linked=%t/%s/tester-%s", reviewerFirst, linked, wait.name, verdict), func(t *testing.T) {
+						pool, engine, root := completedLinkedJoinReview(t, reviewerFirst)
+						apply := applyFacts(t, pool, engine)
+						repo, number, head := "sjawhar/legion", 42, headOne
+						if linked {
+							repo, number, head = deployLink.Repo, deployLink.Number, reviewLinkedHead
+						}
+						checks := intake.PullRequestChecks{Repo: repo, Number: number, HeadSHA: head, Generation: 1, Snapshot: "joined-checks",
+							CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1, Head: head, Conclusion: record.RunSucceeded}},
+							Failing:   []string{}, Cancelled: []string{}}
+						mustSpend(t, "record the head's concluded check", apply("checks-before-wait", checks))
+						reviewer := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
+						if !reviewer.Completed() || reviewer.Decision == nil || reviewer.Decision.State != "approved" {
+							t.Fatalf("the reviewer's report before the wait = %+v, want its completed approval", reviewer)
+						}
+						mustSpend(t, "wait for GitHub at the same head", apply("same-head-wait", intake.PullRequestMergeability{
+							Repo: repo, Number: number, HeadSHA: head, Mergeable: wait.mergeable, MergeState: wait.state,
+							HeadChecks: wait.checks}))
+						testerReports(t, pool, engine, root.Key, verdict, headOne, "test-1", 0)
+						sameHeadClean := intake.PullRequestMergeability{Repo: repo, Number: number, HeadSHA: head,
+							Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded}
 
-					at := phase.Testing
-					if reviewerFirst {
-						at = phase.Reviewing
-					}
-					assertWaiting := func() {
-						t.Helper()
-						if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 1 {
-							t.Fatalf("the same-head wait queued %d reviewer starts, want the original one", len(starts))
+						if verdict == "fail" {
+							assertReturned := func(when string) {
+								t.Helper()
+								if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Implementing {
+									t.Fatalf("%s, the tester's fail beside an approval waiting on GitHub left the join in %s, want implementing at once",
+										when, got.Phase)
+								}
+								starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+								if len(starts) != 1 {
+									t.Fatalf("%s, the implementer's starts = %+v, want one return", when, starts)
+								}
+								for _, want := range []string{"Handoff: test version 1", "Handoff: review version 1",
+									testerVerdictLabel + ": fail.", reviewerVerdictLabel + ": approved at head " + headOne + "."} {
+									if !strings.Contains(starts[0].Task, want) {
+										t.Fatalf("%s, the returned task = %q, want it to hold %q", when, starts[0].Task, want)
+									}
+								}
+								if got := taskOf(t, pool, engine, root.Key).Counts; got.Rounds != 0 || got.Pass != 1 {
+									t.Fatalf("%s, the counts after the return = %+v, want one pass and no review round: the waiting approval rejected nothing",
+										when, got)
+								}
+								if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 1 {
+									t.Fatalf("%s, the reviewer's starts = %d, want the original one", when, len(starts))
+								}
+							}
+							assertReturned("with no answer from GitHub")
+							mustSpend(t, "GitHub decides the same head after the return", apply("same-head-clean", sameHeadClean))
+							assertReturned("after GitHub's later answer")
+							return
 						}
-						if got := issueOf(t, pool, engine, root.Key); got.Phase != at {
-							t.Fatalf("the same-head wait moved the join to %s, want %s", got.Phase, at)
-						}
-						if got := taskOf(t, pool, engine, root.Key); len(got.JoinReported) != 2 ||
-							!slices.Contains(got.JoinReported, 3) || !slices.Contains(got.JoinReported, 4) {
-							t.Fatalf("the same-head wait kept joined reports %v, want both reports", got.JoinReported)
-						}
-						if roles := runningRoles(t, pool, engine, root.Key, at); len(roles) != 0 {
-							t.Fatalf("the same-head wait runs %v, want no agent: both steps reported", roles)
-						}
-						got := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
-						if got.Entry != reviewer.Entry || got.HandoffRecord != reviewer.HandoffRecord ||
-							got.HandoffVersion != reviewer.HandoffVersion || got.HandoffCommit != reviewer.HandoffCommit ||
-							!got.CompletedAt.Equal(reviewer.CompletedAt) || got.Decision == nil ||
-							got.Decision.State != reviewer.Decision.State || got.Decision.Head != reviewer.Decision.Head ||
-							got.Decision.Body != reviewer.Decision.Body {
-							t.Fatalf("the same-head wait changed the completed review from %+v to %+v", reviewer, got)
-						}
-						other := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
-						if other == nil || other.ReviewDecision == nil || other.ReviewDecision.State != "approved" ||
-							other.ReviewDecision.Head != reviewLinkedHead {
-							t.Fatalf("the same-head wait lost the linked approval: %+v", other)
-						}
-					}
-					assertWaiting()
-					if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 1 {
-						t.Fatalf("the same-head wait queued %d tester starts, want the original one", len(starts))
-					}
-					var reads []PullRequestKey
-					engine.cfg.ReadMergeState = func(key PullRequestKey) { reads = append(reads, key) }
-					mustSpend(t, "settle checks while both agents have reported", apply("checks-during-wait", checks))
-					if !slices.Equal(reads, []PullRequestKey{{Repo: repo, Number: number}}) {
-						t.Fatalf("the completed join requested merge-state reads %v, want its waiting pull request", reads)
-					}
-					assertWaiting()
 
-					mustSpend(t, "GitHub decides the same head", apply("same-head-clean", intake.PullRequestMergeability{
-						Repo: repo, Number: number, HeadSHA: head, Mergeable: record.MergeabilityMergeable,
-						MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded}))
-					if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Accepting {
-						t.Fatalf("GitHub's later answer left the join in %s, want accepting", got.Phase)
-					}
-					notices := noticesOf(t, pool, root.Key, record.OwnerStepNotice)
-					if len(notices) != 1 {
-						t.Fatalf("the completed join's acceptance notices = %+v, want one acceptance", notices)
-					}
-					for _, want := range []string{ownPR, linkedPR, "Handoff: review version 1", "Handoff: test version 1",
-						testerVerdictLabel + ": pass.", reviewerVerdictLabel + ": approved at head " + headOne + "."} {
-						if !strings.Contains(notices[0].Reason, want) {
-							t.Fatalf("the completed join's acceptance task = %q, want %q", notices[0].Reason, want)
+						at := phase.Testing
+						if reviewerFirst {
+							at = phase.Reviewing
 						}
-					}
-					// The acceptance's phase-finished notice, not the owner-step task, names each pull
-					// request at its head (acceptancePart).
-					finished := noticesOf(t, pool, root.Key, "phase-finished")
-					if len(finished) == 0 || !namesInOrder(finished[len(finished)-1].Reason, ownPR, headOne, linkedPR, reviewLinkedHead) {
-						t.Fatalf("the completed join's phase-finished notices = %+v, want the last to name both pull requests at their approved heads", finished)
-					}
-					for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
-						if starts := roleStartsOf(t, pool, root.Key, role); len(starts) != 1 {
-							t.Fatalf("GitHub's later answer queued %d %s starts, want the original one", len(starts), role)
+						assertWaiting := func() {
+							t.Helper()
+							if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 1 {
+								t.Fatalf("the same-head wait queued %d reviewer starts, want the original one", len(starts))
+							}
+							if got := issueOf(t, pool, engine, root.Key); got.Phase != at {
+								t.Fatalf("the same-head wait moved the join to %s, want %s", got.Phase, at)
+							}
+							if got := taskOf(t, pool, engine, root.Key); len(got.JoinReported) != 2 ||
+								!slices.Contains(got.JoinReported, 3) || !slices.Contains(got.JoinReported, 4) {
+								t.Fatalf("the same-head wait kept joined reports %v, want both reports", got.JoinReported)
+							}
+							if roles := runningRoles(t, pool, engine, root.Key, at); len(roles) != 0 {
+								t.Fatalf("the same-head wait runs %v, want no agent: both steps reported", roles)
+							}
+							got := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
+							if got.Entry != reviewer.Entry || got.HandoffRecord != reviewer.HandoffRecord ||
+								got.HandoffVersion != reviewer.HandoffVersion || got.HandoffCommit != reviewer.HandoffCommit ||
+								!got.CompletedAt.Equal(reviewer.CompletedAt) || got.Decision == nil ||
+								got.Decision.State != reviewer.Decision.State || got.Decision.Head != reviewer.Decision.Head ||
+								got.Decision.Body != reviewer.Decision.Body {
+								t.Fatalf("the same-head wait changed the completed review from %+v to %+v", reviewer, got)
+							}
+							other := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
+							if other == nil || other.ReviewDecision == nil || other.ReviewDecision.State != "approved" ||
+								other.ReviewDecision.Head != reviewLinkedHead {
+								t.Fatalf("the same-head wait lost the linked approval: %+v", other)
+							}
 						}
-					}
-				})
+						assertWaiting()
+						if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 1 {
+							t.Fatalf("the same-head wait queued %d tester starts, want the original one", len(starts))
+						}
+						var reads []PullRequestKey
+						engine.cfg.ReadMergeState = func(key PullRequestKey) { reads = append(reads, key) }
+						mustSpend(t, "settle checks while both agents have reported", apply("checks-during-wait", checks))
+						if !slices.Equal(reads, []PullRequestKey{{Repo: repo, Number: number}}) {
+							t.Fatalf("the completed join requested merge-state reads %v, want its waiting pull request", reads)
+						}
+						assertWaiting()
+
+						mustSpend(t, "GitHub decides the same head", apply("same-head-clean", sameHeadClean))
+						if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Accepting {
+							t.Fatalf("GitHub's later answer left the join in %s, want accepting", got.Phase)
+						}
+						notices := noticesOf(t, pool, root.Key, record.OwnerStepNotice)
+						if len(notices) != 1 {
+							t.Fatalf("the completed join's acceptance notices = %+v, want one acceptance", notices)
+						}
+						for _, want := range []string{ownPR, linkedPR, "Handoff: review version 1", "Handoff: test version 1",
+							testerVerdictLabel + ": pass.", reviewerVerdictLabel + ": approved at head " + headOne + "."} {
+							if !strings.Contains(notices[0].Reason, want) {
+								t.Fatalf("the completed join's acceptance task = %q, want %q", notices[0].Reason, want)
+							}
+						}
+						// The acceptance's phase-finished notice, not the owner-step task, names each pull
+						// request at its head (acceptancePart).
+						finished := noticesOf(t, pool, root.Key, "phase-finished")
+						if len(finished) == 0 || !namesInOrder(finished[len(finished)-1].Reason, ownPR, headOne, linkedPR, reviewLinkedHead) {
+							t.Fatalf("the completed join's phase-finished notices = %+v, want the last to name both pull requests at their approved heads", finished)
+						}
+						for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+							if starts := roleStartsOf(t, pool, root.Key, role); len(starts) != 1 {
+								t.Fatalf("GitHub's later answer queued %d %s starts, want the original one", len(starts), role)
+							}
+						}
+					})
+				}
 			}
 		}
 	}
 }
 
+// A tester-first join that holds its reported review while GitHub decides the same head stands in
+// testing with no step running, and the state serves the wait that holds it as the issue's
+// mergeWait (api.MergeWaitView), which the CLI's merge-waits line reads: the engine and the state
+// read one meaning of an open round (record.Issue.ReviewRoundOpen), and no worker owes a report.
+func TestAStoredTesterFirstJoinServesItsGitHubWaitInTheState(t *testing.T) {
+	t.Parallel()
+	pool, engine, root := joinRoot(t)
+	apply := applyFacts(t, pool, engine)
+	implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+	cleanMergeState(t, pool, "sjawhar/legion", 42)
+	reviewerDecides(t, pool, engine, "approved", headOne, "own change approved")
+	mustSpend(t, "wait for GitHub at the same head", apply("same-head-wait", intake.PullRequestMergeability{
+		Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, Mergeable: record.MergeabilityUnknown,
+		MergeState: record.MergeStateUnknown}))
+	testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
+
+	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Testing {
+		t.Fatalf("the reported join waiting on GitHub stands in %s, want testing", got.Phase)
+	}
+	if roles := runningRoles(t, pool, engine, root.Key, phase.Testing); len(roles) != 0 {
+		t.Fatalf("the reported join runs %v, want no step: both steps reported and no worker owes one", roles)
+	}
+	wait := projectedIssue(t, pool, root.Key).MergeWait
+	if wait == nil || wait.WaitsOn != headOne || wait.MergeState != string(record.MergeStateUnknown) {
+		t.Fatalf("the state's mergeWait of the reported join = %+v, want its wait on %s in %s", wait, headOne, record.MergeStateUnknown)
+	}
+}
+
 // A wait on the own pull request cannot conceal a linked head or decision that invalidated an
-// already reported review. Only the reviewer restarts; the tester's current-head pass stays.
+// already reported review. Only the reviewer restarts; the tester's current-head pass stays. A
+// push of the own head, in either order of its push and its synchronize, holds every report until
+// the new head arrives, and then both steps restart on that head: no task runs a step again on
+// the head the push left.
 func TestAStoredJoinReopensAnInvalidatedReviewWhileAnotherPullRequestWaits(t *testing.T) {
 	t.Parallel()
 	for _, reviewerFirst := range []bool{false, true} {
-		for _, changed := range []string{"linked-head", "linked-decision"} {
+		for _, changed := range []string{"linked-head", "linked-decision", "own-head/synchronize-first", "own-head/push-first"} {
 			t.Run(fmt.Sprintf("reviewer-first=%t/%s", reviewerFirst, changed), func(t *testing.T) {
 				pool, engine, root := completedLinkedJoinReview(t, reviewerFirst)
 				apply := applyFacts(t, pool, engine)
@@ -546,6 +614,54 @@ func TestAStoredJoinReopensAnInvalidatedReviewWhileAnotherPullRequestWaits(t *te
 					Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, Mergeable: record.MergeabilityUnknown,
 					MergeState: record.MergeStateUnknown}))
 				testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
+				at := phase.Testing
+				if reviewerFirst {
+					at = phase.Reviewing
+				}
+				if order, ownHead := strings.CutPrefix(changed, "own-head/"); ownHead {
+					branch := claim.IssueBranch(root.Key)
+					push := intake.Push{Repo: "sjawhar/legion", Branch: branch, Before: headOne, After: headTwo, Pusher: "legion-implementer[bot]"}
+					arrived := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: branch, HeadSHA: headTwo}
+					if order == "push-first" {
+						reviewer := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
+						mustSpend(t, "push the own head before its synchronize", apply("push-own", push))
+						for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+							if starts := roleStartsOf(t, pool, root.Key, role); len(starts) != 1 {
+								t.Fatalf("the push on its way queued %d %s starts, want the original one: the join holds until the new head arrives", len(starts), role)
+							}
+						}
+						if got := taskOf(t, pool, engine, root.Key); len(got.JoinReported) != 2 {
+							t.Fatalf("the push on its way left joined reports %v, want both: the join holds every report", got.JoinReported)
+						}
+						if got := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); !got.Completed() || got.Decision == nil ||
+							got.Decision.State != "approved" || got.Decision.Head != reviewer.Decision.Head || got.Entry != reviewer.Entry {
+							t.Fatalf("the push on its way changed the reported review from %+v to %+v", reviewer, got)
+						}
+						mustSpend(t, "the own head arrives", apply("synchronize-own", arrived))
+					} else {
+						mustSpend(t, "the own head arrives", apply("synchronize-own", arrived))
+						mustSpend(t, "deliver the push after its synchronize", apply("push-own", push))
+					}
+					if got := runningRoles(t, pool, engine, root.Key, at); len(got) != 2 ||
+						!slices.Contains(got, claim.RoleTester) || !slices.Contains(got, claim.RoleReviewer) {
+						t.Fatalf("the join's running roles after the new head = %v, want the tester and the reviewer", got)
+					}
+					for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+						starts := roleStartsOf(t, pool, root.Key, role)
+						if len(starts) == 0 || !strings.Contains(starts[len(starts)-1].Task, "runs again on "+headTwo) {
+							t.Fatalf("the %s's starts = %+v, want the last to run it again on %s", role, starts, headTwo)
+						}
+						for _, start := range starts {
+							if strings.Contains(start.Task, "runs again on "+headOne) {
+								t.Fatalf("the %s's start %q runs it again on %s, the head the push left", role, start.Task, headOne)
+							}
+						}
+					}
+					if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 2 {
+						t.Fatalf("the reviewer's starts = %d, want its first and one start on %s", len(starts), headTwo)
+					}
+					return
+				}
 				linkedHead := reviewLinkedHead
 				if changed == "linked-head" {
 					linkedHead = reviewLinkedHeadNext
@@ -561,10 +677,6 @@ func TestAStoredJoinReopensAnInvalidatedReviewWhileAnotherPullRequestWaits(t *te
 					Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, Mergeable: record.MergeabilityUnknown,
 					MergeState: record.MergeStateUnknown}))
 
-				at := phase.Testing
-				if reviewerFirst {
-					at = phase.Reviewing
-				}
 				if got := runningRoles(t, pool, engine, root.Key, at); !slices.Equal(got, []claim.Role{claim.RoleReviewer}) {
 					t.Fatalf("the invalidated join's running roles = %v, want the reviewer alone", got)
 				}

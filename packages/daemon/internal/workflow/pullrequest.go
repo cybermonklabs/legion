@@ -477,8 +477,8 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		}
 	}
 	switch {
-	case s.of(claim.RoleReviewer).issue.ReviewOpen():
-		// A head that moved re-asks the round, in reviewing and at a join whose review step runs,
+	case issue.ReviewRoundOpen():
+		// A head that moved re-asks the round, in reviewing and at a join whose review round is open,
 		// whether its push is recorded yet or not: any push may change code, so an approval of the
 		// head before it does not approve this one. GitHub recomputes the merge state of a pull
 		// request whose head moved, and the read for it is asked for after this handler (Apply's
@@ -565,12 +565,12 @@ func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *
 // reaskRound re-asks the review round of s's task (settleRound) after a fact that changed one of
 // its pull requests - a push, the head it left arriving, GitHub's merge state, the merge - with by
 // the fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
-// the fact found it. An issue whose round is not open, in reviewing or at a join whose review step
-// runs (record.Issue.ReviewOpen), has no round to re-ask, and nothing is read for it.
+// the fact found it. An issue whose round is not open, in reviewing, at a join whose review step
+// runs or at a join that holds its reported review (record.Issue.ReviewRoundOpen), has no round to
+// re-ask, and nothing is read for it.
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
 	issue := s.issue
-	reviewIssue := s.of(claim.RoleReviewer).issue
-	if !reviewIssue.ReviewOpen() {
+	if !issue.ReviewRoundOpen() {
 		return nil
 	}
 	reviewer, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)
@@ -581,7 +581,7 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	if err != nil {
 		return err
 	}
-	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, e.reviewRound(reviewIssue, reviewer, e.withPull(pulls, prior)), by)
+	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, e.reviewRound(issue, reviewer, e.withPull(pulls, prior)), by)
 	return err
 }
 

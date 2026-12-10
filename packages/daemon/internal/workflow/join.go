@@ -192,7 +192,8 @@ func (s TaskScope) stepsToStart() []TaskScope {
 // and told, the commit the task of its run named as the head it reads (workFrom). For the reviewer,
 // review and reason are its whole round's outcome and rejection body, including linked pull
 // requests, invalidated says a head or decision needs another review, waiting says only GitHub's
-// merge state holds the round, and told is the task's current head.
+// merge state holds the round, onItsWay says a push is on its way from a head the review approved,
+// and told is the task's current head.
 type joinedStep struct {
 	place       int
 	role        claim.Role
@@ -202,13 +203,15 @@ type joinedStep struct {
 	reason      string
 	invalidated bool
 	waiting     bool
+	onItsWay    bool
 }
 
 // passed says whether the step's report is a pass: the tester's verdict pass, the reviewer's
-// approval.
+// approval. An approval that stands on unchanged heads and waits only on GitHub's merge state
+// (waiting) is a pass: GitHub's answer decides when the join may advance, not the review's verdict.
 func (j joinedStep) passed() bool {
 	if j.role == claim.RoleReviewer {
-		return j.review == roundApproved
+		return j.review == roundApproved || j.waiting
 	}
 	return j.row.Verdict == "pass"
 }
@@ -276,10 +279,15 @@ func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place
 //   - Each step passed on one head, the pull request's: the task moves on to the step after the
 //     join, the owner's acceptance on the default steps, whose task names that head with every
 //     report of the join.
+//   - A push is on its way from a head a review of the join approved: every report stays, and the
+//     join waits for the head the push brings, where it judges each other case here as if that
+//     head's synchronize had come first. Nothing restarts or returns on the head the push leaves.
 //   - A report is of another head: each stale step starts again on the pull request's head,
 //     and the join waits for its report before returning or advancing.
-//   - The reviews still decide the same heads, but GitHub has not given a merge state the round
-//     ends on: keep every report and decision, and wait for GitHub's later answer.
+//   - Each step passed on the current heads, but GitHub has not given a merge state the round ends
+//     on: keep every report and decision, and wait for GitHub's later answer. A failed step does
+//     not wait for that answer: it returns the task at once, as above, with the waiting approval
+//     reported as the approval it is.
 //
 // Each step of the join ends its run with its own report (nameJoinEnds), passed or failed, the
 // failed ones returning to the step the task returns to.
@@ -330,6 +338,7 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 			steps[i].review, steps[i].reason = r.outcome, r.body
 			steps[i].invalidated = r.invalidated
 			steps[i].waiting = r.waitsOnMergeState && !r.invalidated
+			steps[i].onItsWay = r.codeOnItsWay
 			if pr != nil {
 				steps[i].told = pr.HeadSHA
 			}
@@ -342,6 +351,11 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	for i, step := range steps {
 		reports[i] = step.row
 	}
+	for _, step := range steps {
+		if step.onItsWay {
+			return nil
+		}
+	}
 	var stale []joinedStep
 	for _, step := range steps {
 		if pr != nil && (step.head() != pr.HeadSHA || step.invalidated) {
@@ -351,13 +365,13 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	if len(stale) > 0 {
 		return e.startJoinedAgain(ctx, tx, s, steps, stale, task.JoinReturnTo, pr)
 	}
+	if len(failed) > 0 {
+		return e.returnJoin(ctx, tx, s, steps, failed, task.JoinReturnTo, review, reports, pr)
+	}
 	for _, step := range steps {
 		if step.waiting {
 			return nil
 		}
-	}
-	if len(failed) > 0 {
-		return e.returnJoin(ctx, tx, s, steps, failed, task.JoinReturnTo, review, reports, pr)
 	}
 	trigger, handoff := TriggerTesterPassed, steps[0].row
 	if review >= 0 {

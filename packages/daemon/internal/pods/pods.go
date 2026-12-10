@@ -320,6 +320,23 @@ func RunningColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task`)
 }
 
+// ReportedReviewColumn is the read of the tasks of an issue's run whose review round stays open at
+// a join after its review step reported: an SQL expression over key and generation, as
+// RunningColumn is, which record's issueColumns reads with every issue
+// (record.Issue.ReportedReviewTasks). It is the id of each task in the state running or held that
+// stands at a step whose join holds a step of the role reviewer whose report the join has taken
+// (plan_tasks.join_reported), in task id order, and NULL where there is none. Such a step is in no
+// row of RunningColumn: its worker has reported and owes nothing, while the join still waits for
+// its other steps or for GitHub before it moves.
+func ReportedReviewColumn(key, generation string) string {
+	return `(select array_agg(t.task order by t.task) from plan_tasks t ` +
+		`where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.state in ('running', 'held') and t.running_kind = 'step' ` +
+		`and exists (select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
+		`and s.role = 'reviewer' and s.position >= t.position and s.position = any(t.join_reported) ` +
+		`and not exists (select 1 from plan_steps g where g.issue = t.issue and g.generation = t.generation and g.task = t.task ` +
+		`and g.position > t.position and g.position <= s.position and not g.together)))`
+}
+
 // StoppedColumn is RunningColumn's read of the tasks of the run in the state stopped instead:
 // the step each stands at, which its stop ended (record.StoppedStep).
 func StoppedColumn(key, generation string) string {
