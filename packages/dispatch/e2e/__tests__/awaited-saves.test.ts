@@ -174,17 +174,17 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
     },
 
   // Conversation, composers, messages, comment edits
-  "features/conversation/ConversationTab.tsx#ConversationReply|api.createMessageDelivery|POST /api/v1/messages/{id}/deliveries|<none>":
+  "features/conversation/ConversationCards.tsx#ConversationReply|api.createMessageDelivery|POST /api/v1/messages/{id}/deliveries|<none>":
     {
       countChanging: false,
       reason: "Delivering a message to a session writes deliveries, not any counted relation.",
     },
-  "features/conversation/ConversationTab.tsx#CommentTurn|api.createCommentDelivery|POST /api/v1/comments/{id}/deliveries|<none>":
+  "features/conversation/ConversationCards.tsx#CommentTurn|api.createCommentDelivery|POST /api/v1/comments/{id}/deliveries|<none>":
     {
       countChanging: false,
       reason: "Delivering a comment to a session writes deliveries, not any counted relation.",
     },
-  "features/conversation/ConversationTab.tsx#TargetedMessageTurn|api.createMessageDelivery|POST /api/v1/messages/{id}/deliveries|<none>":
+  "features/conversation/ConversationCards.tsx#TargetedMessageTurn|api.createMessageDelivery|POST /api/v1/messages/{id}/deliveries|<none>":
     {
       countChanging: false,
       reason: "Delivering a message to a session writes deliveries, not any counted relation.",
