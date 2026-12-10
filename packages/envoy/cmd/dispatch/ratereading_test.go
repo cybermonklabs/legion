@@ -337,13 +337,20 @@ func (c *steppedClock) clock() *clocktest.Fake {
 // JSON into written, and answers its reading lines (githubrate.Msg).
 func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer, c *steppedClock) []map[string]any {
 	t.Helper()
+	return runPasses(t, processRateReading(client, slog.New(slog.NewJSONHandler(written, nil)), c.clock(), githubrate.BeforeReset), written, c)
+}
+
+// runPasses runs reading, made on clock's fake with its lines as JSON into written, until its
+// passes are done, and answers its reading lines (githubrate.Msg).
+func runPasses(t *testing.T, reading *rateReading, written *logtest.Buffer, c *steppedClock) []map[string]any {
+	t.Helper()
 	fake := c.clock()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readRates(ctx, client, slog.New(slog.NewJSONHandler(written, nil)), fake, githubrate.BeforeReset)
+		reading.run(ctx)
 	}()
 
 	for handled := 0; handled < c.passes; {
@@ -892,7 +899,8 @@ func TestTheCoreCounterIsTheWorkflowsReadsOrTheListingsWithNoRepository(t *testi
 // Each pass reads the list GitHub answers then: an installation added since is read and its
 // repository listed, one removed is no longer read. A remembered repository that GitHub answers
 // 404 still gives the counter its answer names, and is listed again at the next pass, which reads
-// the repository GitHub lists first by then.
+// the repository GitHub lists first by then. After each pass the reading answers the core counter
+// that pass read of each installation listed (newestCore), and nothing of the one removed.
 func TestAListThatChangesAndARepositoryThatWentAreReadAgain(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -900,18 +908,42 @@ func TestAListThatChangesAndARepositoryThatWentAreReadAgain(t *testing.T) {
 		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 11, coreLimit: 5000, graphQLLimit: 5000},
 		rateInstallation{id: 102, owner: "example-org", repository: "example-org/gadgets", coreUsed: 21, coreLimit: 5000, graphQLLimit: 5000},
 	)
+	var written logtest.Buffer
+	var reading *rateReading
+	// wantNewestCores fails the test for each of lines, the lines of the pass named when, whose
+	// installation's newest core counter the reading answers is not the one the line read.
+	wantNewestCores := func(when string, lines []map[string]any) {
+		t.Helper()
+		for _, line := range lines {
+			id, _ := strconv.ParseInt(fmt.Sprint(line["installation_id"]), 10, 64)
+			core, ok := reading.newestCore(id)
+			if !ok || float64(core.Used) != line["core_used"] || float64(core.Limit) != line["core_limit"] || core.Reset.UTC().Format(time.RFC3339) != line["core_reset"] {
+				t.Errorf("after the %s pass the reading's newest core counter of installation %d is %+v (held %t), want the one its line read: %v", when, id, core, ok, line)
+			}
+		}
+	}
 	clock := &steppedClock{at: start, passes: 3, between: func(pass int) {
 		if pass != 1 {
 			return
 		}
+		var firstPass []map[string]any
+		for _, line := range logtest.JSONLines(t, written.String()) {
+			if line["msg"] == githubrate.Msg {
+				firstPass = append(firstPass, line)
+			}
+		}
+		if len(firstPass) != 2 {
+			t.Fatalf("the first pass logged %d reading lines, want 2:\n%s", len(firstPass), written.String())
+		}
+		wantNewestCores("first", firstPass)
 		github.change(func(installations []rateInstallation) []rateInstallation {
 			first := installations[0]
 			first.repository = "acme/tools"
 			return []rateInstallation{first, {id: 103, owner: "example-user", repository: "example-user/tools", coreUsed: 31, coreLimit: 5000, graphQLLimit: 5000}}
 		})
 	}}
-	var written logtest.Buffer
-	lines := readPasses(t, rateReadingClient(t, base), &written, clock)
+	reading = processRateReading(rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), clock.clock(), githubrate.BeforeReset)
+	lines := runPasses(t, reading, &written, clock)
 	if got := installationsOf(lines); !slices.Equal(got, []string{"101", "102", "101", "103", "101", "103"}) {
 		t.Fatalf("the passes read installations %v, want 101 and 102, then 101 and 103 twice", got)
 	}
@@ -922,6 +954,10 @@ func TestAListThatChangesAndARepositoryThatWentAreReadAgain(t *testing.T) {
 	}
 	if lines[2]["core_used"] != float64(11) {
 		t.Errorf("the reading of the repository GitHub answered 404 is %v, want the counter that answer named", lines[2])
+	}
+	wantNewestCores("third", lines[4:])
+	if core, ok := reading.newestCore(102); ok {
+		t.Errorf("the reading answers %+v of installation 102, which the list no longer holds, want nothing", core)
 	}
 	github.mu.Lock()
 	defer github.mu.Unlock()

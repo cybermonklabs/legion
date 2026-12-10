@@ -146,9 +146,17 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// Dispatch open fails that ask, which the backfill logs and asks again at its next pass,
 		// while the server serves on. joinRegistry runs the backfill once this process is
 		// registered, on the registry prune's goroutine and lease connection; once ctx ends it asks
-		// no more, so the reader's stop may close the connection.
-		ciHeadReads := delivery.NewCIHeadReads(revisionsConn)
-		state.ciHeadBackfill = delivery.NewCIHeadBackfill(database.Pool, attributor, ciHeadReads.AskForBackfill, nil, nil)
+		// no more, so the reader's stop may close the connection. Where the process has the GitHub
+		// App, each pass holds back the heads of an installation low on budget: it looks up a head's
+		// installation through the API's client, which caches it, and reads that installation's
+		// newest core counter from the rate reading startGitHubLoops started (state.rateReading),
+		// behind the reading's own lock, as the reading runs on a goroutine of its own. Without the
+		// App the backfill holds nothing back.
+		backfill := delivery.NewCIHeadBackfill(database.Pool, attributor, delivery.NewCIHeadReads(revisionsConn).AskForBackfill, nil, nil)
+		if gitHub, reading := appCtx.GitHub(), state.rateReading; gitHub != nil && reading != nil {
+			backfill.HoldBackBy(delivery.CIHeadBudget{InstallationOf: gitHub.RepositoryInstallation, NewestCore: reading.newestCore})
+		}
+		state.ciHeadBackfill = backfill
 		stopRevisions := sync.OnceFunc(func() {
 			<-revisionsDone
 			closeNATSOnExit("ci-revisions", revisionsConn.Close)
