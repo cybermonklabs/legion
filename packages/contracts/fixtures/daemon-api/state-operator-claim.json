@@ -275,7 +275,159 @@
           "reviewer"
         ]
       }
-    ]
+    ],
+    "role_catalog": {
+      "pattern": "^[a-z][a-z0-9-]{0,31}$",
+      "reserved": [
+        "controller",
+        "sub-owner",
+        "launcher",
+        "legion-testpg",
+        "panic",
+        "runtime",
+        "testpg",
+        "workload-identity",
+        "session-writer"
+      ],
+      "roles": [
+        {
+          "name": "architect",
+          "builtin": true,
+          "phases": [
+            "admitted",
+            "accepting"
+          ]
+        },
+        {
+          "name": "planner",
+          "builtin": true,
+          "phases": [
+            "planning"
+          ]
+        },
+        {
+          "name": "implementer",
+          "builtin": true,
+          "phases": [
+            "implementing",
+            "retro"
+          ]
+        },
+        {
+          "name": "tester",
+          "builtin": true,
+          "phases": [
+            "testing"
+          ]
+        },
+        {
+          "name": "reviewer",
+          "builtin": true,
+          "phases": [
+            "reviewing"
+          ]
+        },
+        {
+          "name": "merger",
+          "builtin": true,
+          "phases": [
+            "merging"
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "name": "planner",
+          "type": "planning",
+          "runs_as": "planning"
+        },
+        {
+          "name": "implementer",
+          "type": "implementation",
+          "runs_as": "implementing"
+        },
+        {
+          "name": "tester",
+          "type": "testing",
+          "runs_as": "testing"
+        },
+        {
+          "name": "reviewer",
+          "type": "review",
+          "runs_as": "reviewing"
+        },
+        {
+          "name": "acceptance",
+          "type": "review",
+          "runs_as": "accepting"
+        }
+      ],
+      "phases": [
+        {
+          "name": "admitted",
+          "role": "architect"
+        },
+        {
+          "name": "awaiting_person"
+        },
+        {
+          "name": "awaiting_children"
+        },
+        {
+          "name": "planning",
+          "role": "planner",
+          "handoff": "plan"
+        },
+        {
+          "name": "implementing",
+          "role": "implementer",
+          "handoff": "implement"
+        },
+        {
+          "name": "testing",
+          "role": "tester",
+          "handoff": "test"
+        },
+        {
+          "name": "reviewing",
+          "role": "reviewer",
+          "handoff": "review"
+        },
+        {
+          "name": "step"
+        },
+        {
+          "name": "accepting",
+          "role": "architect"
+        },
+        {
+          "name": "retro",
+          "role": "implementer"
+        },
+        {
+          "name": "merging",
+          "role": "merger"
+        },
+        {
+          "name": "verifying"
+        },
+        {
+          "name": "done"
+        },
+        {
+          "name": "held"
+        }
+      ],
+      "order": [
+        "planning",
+        "implementing",
+        "testing",
+        "reviewing",
+        "accepting",
+        "retro",
+        "merging"
+      ]
+    }
   },
   "consumers": [],
   "intakeGiveUps": {

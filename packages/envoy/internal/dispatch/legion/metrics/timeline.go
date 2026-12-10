@@ -83,39 +83,29 @@ const (
 // `needs_review` or `retro` (a send-back) is implementing" is read by.
 var sentBackStatuses = []string{statusTesting, statusNeedsReview, statusRetro}
 
-// phaseOrder is the order of the default steps' phases a fallback timeline names, the order the
-// daemon's table of today's line (phase.Order) moves an issue with no plan rows through. It is the
-// line of a moment whose run has no plan this reading can place (Issue.phaseLine).
-var phaseOrder = []string{
-	phaseDesign, legion.PhasePlanning, legion.PhaseImplementing, legion.PhaseTesting,
-	legion.PhaseReviewing, legion.PhaseAccepting, legion.PhaseRetro, legion.PhaseMerging,
-}
-
-// stepPhase is the phase the role of each step a plan names runs as (the daemon's
-// plan.BuiltinRoles): the planner's planning, the implementer's implementing, the tester's
-// testing, the reviewer's reviewing, and the owner's acceptance, accepting. Every other role a
-// step names is one the deployment defines, whose step runs as `step` (ownRole, phaseLine).
-var stepPhase = map[string]string{
-	"planner":     legion.PhasePlanning,
-	"implementer": legion.PhaseImplementing,
-	"tester":      legion.PhaseTesting,
-	"reviewer":    legion.PhaseReviewing,
-	"acceptance":  legion.PhaseAccepting,
-}
+// defaultLine is the line of phases a fallback timeline names for a moment whose run has no plan
+// this reading can place (Issue.phaseLine): design, this package's reading of an admitted issue's
+// architect, then the daemon's line of the default steps (legion.PhaseOrder, generated from its
+// role catalog's phase.Order).
+var defaultLine = append([]string{phaseDesign}, legion.PhaseOrder...)
 
 // phaseLine is the order of the phases a fallback timeline names at the moment at: design, then
 // the phase of each step of the task the issue's plan names, in the task's order, `step` for a
 // step of a role the deployment defines, then retro and merging. The plan is the newest version
 // written at or before at, of any run of the issue, or the oldest where at falls before every
 // version, since a run's design comes before its plan is written. An issue with no plan, or a plan
-// whose steps this reading cannot place, reads the default steps' order (phaseOrder). Three rules
-// read it: which phase a handoff starts (handoffStart), the rank that keeps a role's first event
-// from starting a phase the issue has passed (phaseSteps), and the phase `needs_review` names
-// (statusPhase). Where a step of a role the deployment defines stands is where its run (Issue.Runs)
-// starts it, which names its role.
+// whose steps this reading cannot place, reads the default steps' order (defaultLine). Each step's
+// phase is the one the daemon runs a step of its role as (legion.StepPhases, its plan.RunsAs), and
+// a step of any other role is one the deployment defines, read as `step` whether or not today's
+// settings still define it, since this reads the plan the run had. A step of a role of Legion's
+// that is no role of a step, the architect's or the merger's, cannot be placed. Three rules read
+// it: which phase a handoff starts (handoffStart), the rank that keeps a role's first event from
+// starting a phase the issue has passed (phaseSteps), and the phase `needs_review` names
+// (statusPhase). Where a step of a role the deployment defines stands is where its run
+// (Issue.Runs) starts it, which names its role.
 func (i *Issue) phaseLine(at time.Time) []string {
 	if len(i.Plans) == 0 {
-		return phaseOrder
+		return defaultLine
 	}
 	plan := i.Plans[0]
 	for _, run := range i.Plans[1:] {
@@ -125,15 +115,15 @@ func (i *Issue) phaseLine(at time.Time) []string {
 		plan = run
 	}
 	if len(plan.Steps) == 0 {
-		return phaseOrder
+		return defaultLine
 	}
 	line := make([]string, 0, len(plan.Steps)+3)
 	line = append(line, phaseDesign)
 	for _, step := range plan.Steps {
-		phase, placed := stepPhase[step]
+		phase, placed := legion.StepPhases[step]
 		switch {
 		case !placed && ownRole(step):
-			return phaseOrder
+			return defaultLine
 		case !placed:
 			phase = legion.PhaseStep
 		}
@@ -142,55 +132,30 @@ func (i *Issue) phaseLine(at time.Time) []string {
 	return append(line, legion.PhaseRetro, legion.PhaseMerging)
 }
 
-// rolePhase is the phase each role's first event on the issue starts, until the issue is first
-// sent back (phaseSteps). The implementer works two phases, implementing and retro, "because the
-// daemon gives retro to the implementer" (RoleFor in packages/daemon/internal/phase), and its
-// first event starts the first of them: retro starts at the `retro` status the workflow writes
-// for it (statusPhase). The merger's first event starts merging, which the event log tells from
-// retro by nothing else, since the workflow keeps the status `retro` through both: so before
-// observations an issue holds no merging after its first send-back, and a retro there runs on to
-// the next status or the close. No mark of the event log names awaiting merge.
-var rolePhase = map[string]string{
-	"architect":   phaseDesign,
-	"planner":     legion.PhasePlanning,
-	"implementer": legion.PhaseImplementing,
-	"tester":      legion.PhaseTesting,
-	"reviewer":    legion.PhaseReviewing,
-	"merger":      legion.PhaseMerging,
-}
-
-// ownRole says whether role is one of Legion's own: a role whose first event starts a phase of its
-// own (rolePhase), or the owner's `acceptance`, which runs as accepting. Every other role a step
-// names is one the deployment defines, which runs as `step` (StepRun, PhaseSpan.Role).
+// ownRole says whether role is one of Legion's own: one of its six, each of which works phases of
+// its own (legion.RolePhases, the daemon's phase.RoleFor), or one of its own roles of a step
+// (legion.StepPhases), the owner's `acceptance`, which the architect works, among them. Every other
+// role a step names is one the deployment defines, which runs as `step` (StepRun, PhaseSpan.Role).
 func ownRole(role string) bool {
-	_, own := rolePhase[role]
-	return own || role == "acceptance"
-}
-
-// handoffPhase is the phase each handoff word (the daemon's phase.Handoff names them) ends: the
-// planner's `plan` ends planning, the implementer's `implement` implementing, the tester's `test`
-// testing and the reviewer's `review` reviewing. Retro and merging write none, since each reports
-// the commit it stands on, accepting ends at the architect's sign-off, which is no handoff (the
-// daemon's phase.Handoff), and a step of a role the deployment defines writes none either. A word
-// Legion never writes ends no phase.
-var handoffPhase = map[string]string{
-	"plan":      legion.PhasePlanning,
-	"implement": legion.PhaseImplementing,
-	"test":      legion.PhaseTesting,
-	"review":    legion.PhaseReviewing,
+	_, works := legion.RolePhases[role]
+	_, steps := legion.StepPhases[role]
+	return works || steps
 }
 
 // handoffStart is the phase a handoff of word starts on line (Issue.phaseLine): the phase after
-// the one the word ends. In the default steps the planner's `plan` starts implementing, the
-// implementer's `implement` testing, the tester's `test` reviewing and the reviewer's `review`
-// accepting ("Accepting starts at the `review` handoff"), and the handoff of a task's last step
-// starts its retro. The spec's "a handoff starts the next phase" is this rule: a handoff ends the
-// phase it names and leaves no hour between the two. A phase the line does not hold starts
-// nothing, and neither does a handoff whose next step is a step of a role the deployment
-// defines: that step starts at its run, which names its role (fallbackMarks), where `step` alone
-// would name none.
+// the one the word ends (legion.HandoffPhases, the daemon's phase.Handoff: the planner's `plan`
+// ends planning, the implementer's `implement` implementing, the tester's `test` testing and the
+// reviewer's `review` reviewing; retro, merging, accepting and a step of a role the deployment
+// defines end with none, and a word Legion never writes ends no phase). In the default steps the
+// planner's `plan` starts implementing, the implementer's `implement` testing, the tester's `test`
+// reviewing and the reviewer's `review` accepting ("Accepting starts at the `review` handoff"),
+// and the handoff of a task's last step starts its retro. The spec's "a handoff starts the next
+// phase" is this rule: a handoff ends the phase it names and leaves no hour between the two. A
+// phase the line does not hold starts nothing, and neither does a handoff whose next step is a
+// step of a role the deployment defines: that step starts at its run, which names its role
+// (fallbackMarks), where `step` alone would name none.
 func handoffStart(line []string, word string) (string, bool) {
-	ends, known := handoffPhase[word]
+	ends, known := legion.HandoffPhases[word]
 	at := slices.Index(line, ends)
 	if !known || at < 0 || at+1 >= len(line) || line[at+1] == legion.PhaseStep {
 		return "", false
@@ -546,9 +511,17 @@ func (p *Population) fallbackMarks(issue *Issue) []phaseMark {
 	add := func(source markSource, at time.Time, line []string, phase, role string, sendBack bool) {
 		marks = append(marks, phaseMark{at: at, source: source, phase: phase, role: role, sendBack: sendBack, rank: slices.Index(line, phase)})
 	}
+	// A role's first event on the issue starts the first phase it works (legion.RolePhases, in the
+	// order of the daemon's table), until the issue is first sent back (phaseSteps): the
+	// implementer's implementing, ahead of the retro it also works, which starts at the `retro`
+	// status the workflow writes for it (statusPhase). The merger's first event starts merging,
+	// which the event log tells from retro by nothing else, since the workflow keeps the status
+	// `retro` through both: so before observations an issue holds no merging after its first
+	// send-back, and a retro there runs on to the next status or the close. No mark of the event
+	// log names awaiting merge. The architect's first event is the design's, below.
 	for role, at := range issue.FirstRoleEvent {
-		if phase, works := rolePhase[role]; works && role != "architect" {
-			add(sourceRole, at, issue.phaseLine(at), phase, "", false)
+		if phases := legion.RolePhases[role]; len(phases) > 0 && role != "architect" {
+			add(sourceRole, at, issue.phaseLine(at), phases[0], "", false)
 		}
 	}
 	// "An issue has a design phase when a session titled `Legion architect · <its own key>` wrote

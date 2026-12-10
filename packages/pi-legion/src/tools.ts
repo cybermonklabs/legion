@@ -1,10 +1,10 @@
 import {
   DESIGN_GATE_STEPS,
+  isIssueRole,
   isLegionRole,
-  isStepRole,
+  ISSUE_ROLE_PATTERN,
   LEGION_ROLES,
   type LegionStepRole,
-  STEP_ROLE_PATTERN,
   tokenAgent,
   zodSchemaApi,
 } from "@legion/contracts";
@@ -678,9 +678,9 @@ function toolSchema(pi: PiApi): unknown {
     phase: z.enum([...LEGION_PHASES]).optional(),
     settings: z.boolean().optional(),
     // A claim's role, one of Legion's six or a role of the deployment (the deployment roles'
-    // contract entry): the role grammar of Dispatch's step record. The operation's own check
-    // (`isStepRole`) also refuses the controller, whose claim holds no issue.
-    role: z.string().regex(STEP_ROLE_PATTERN).optional(),
+    // contract entry): the role grammar. The operation's own check (`isIssueRole`) also refuses
+    // every name the daemon reserves, the controller's, whose claim holds no issue, among them.
+    role: z.string().regex(ISSUE_ROLE_PATTERN).optional(),
     // The give-ups replay_give_up and discard_give_up take: one record by its id, or a consumer's
     // open records through a stream sequence, checked whole before a grant is minted
     // (`giveUpSelection`), as `version` is.
@@ -1369,7 +1369,7 @@ export function createLegionTool(deps: {
             // daemon decides which agents it reaches.
             const issue = requiredString(parameters, operation, "issue");
             const role = parameters.role;
-            if (typeof role !== "string" || !isStepRole(role)) {
+            if (typeof role !== "string" || !isIssueRole(role)) {
               throw new Error(
                 `${operation} requires role ${LEGION_ROLES.join(", ")} or a role of the deployment`
               );

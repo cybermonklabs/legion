@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    Envoy reads a role of an issue as the Legion daemon's `claim.IsRole` does, through a vocabulary generated from the daemon's role catalog: any name of `^[a-z][a-z0-9-]{0,31}$` but the controller's, the sub-owner's and the names an issue pod uses for itself (`launcher`, `legion-testpg`, `panic`, `runtime`, `testpg`, `workload-identity`, `session-writer`).
+    `PUT /api/v1/issues/{key}/role-holders` and `PUT /api/v2/issues/{key}/role-holder-set` and `role-holder-session-set` now refuse the sub-owner and those pod names with `400 INVALID_ROLE_HOLDER`, as they refused the controller; the Legion agent registry refuses an entry of one; a session titled `Legion sub-owner · <KEY>` is no Legion session; and a claim token ending in one names no issue for the secrets broker. The daemon builds no claim and publishes no holder of any of them.
+    Dispatch's Collaborators tab lists a stored holder of one of those names among the other agents, with no Legion section.
+time: 2026-12-10T20:00:00Z
+custom:
+    Issue: INFRA-4333

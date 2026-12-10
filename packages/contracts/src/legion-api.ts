@@ -1668,10 +1668,46 @@ const legionCapabilityState = z.object({
  * `recordRound` counts them, less the conflict rounds), the daemon posts a message on the issue,
  * sends the architect a `pr-blocked` notice and prompts each agent of the task's implementation,
  * testing and review steps on its role topic to agree on one list of the open findings, once for
- * each value the cap holds; the work goes on, and the architect decides what to do. */
+ * each value the cap holds; the work goes on, and the architect decides what to do.
+ * `role_catalog` rides untyped too (`LegionRoleCatalog`), so a daemon that predates it is read as
+ * before. */
 const legionSettings = z.looseObject({
   review_round_cap: z.number().int().positive().optional(),
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
+});
+
+/** `api.RoleCatalog` — the settings' `role_catalog`: which names are roles of an issue and which
+ * phases each role works, as the daemon's owners say. `pattern` is the role grammar and `reserved`
+ * the names of it no role of an issue takes (`claim.RolePattern`, `claim.ReservedNames`); `roles`
+ * is every role of the deployment, Legion's six (`builtin`) and then each role its settings define,
+ * with its `type` and the `phases` it works; `steps` is Legion's own roles of a step with the phase
+ * each `runs_as`; `phases` is the transition table, each phase with the `role` that works it and the
+ * `handoff` word it ends with, where it has either; `order` is the line of the default steps.
+ * `fixtures/daemon-api/role-catalog.json` is the catalog of a deployment that defines no role, from
+ * which `scripts/gen-go.ts` generates the vocabulary of every reader with no daemon to ask
+ * (`src/legion-role-catalog.generated.ts`, and in Go Envoy's `legionclaim` and `dispatch/legion`). */
+export const LegionRoleCatalog = z.strictObject({
+  pattern: nonEmptyString,
+  reserved: z.array(nonEmptyString),
+  roles: z.array(
+    z.strictObject({
+      name: nonEmptyString,
+      builtin: z.boolean(),
+      type: nonEmptyString.optional(),
+      phases: z.array(nonEmptyString),
+    })
+  ),
+  steps: z.array(
+    z.strictObject({ name: nonEmptyString, type: nonEmptyString, runs_as: nonEmptyString })
+  ),
+  phases: z.array(
+    z.strictObject({
+      name: nonEmptyString,
+      role: nonEmptyString.optional(),
+      handoff: nonEmptyString.optional(),
+    })
+  ),
+  order: z.array(nonEmptyString),
 });
 
 /** `api.CacheView` — a repository cache as the Kubernetes runtime shows it: its repository and

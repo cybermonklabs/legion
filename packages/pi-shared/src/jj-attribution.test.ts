@@ -263,12 +263,15 @@ describe("exportJjSessionAttribution", () => {
   });
 
   // The role is read from LEGION_ROLE in one place, and only a role name passes it on: a role of
-  // the step grammar (`isStepRole`) or the controller's.
+  // an issue (`isIssueRole`, never a name the daemon reserves) or the controller's.
   it.each([
     ["unset", undefined],
     ["empty", ""],
     ["outside the role grammar", "Bogus"],
     ['x"y', 'x"y'],
+    ["sub-owner, which the daemon reserves", "sub-owner"],
+    ["launcher, which an issue pod uses for itself", "launcher"],
+    ["with a trailing newline", "tester\n"],
   ])("writes the session line alone for LEGION_ROLE %s", async (_name, role) => {
     const dir = await stateDir();
     const options = paneAttributionOptions(role === undefined ? {} : { LEGION_ROLE: role });
@@ -286,7 +289,10 @@ describe("exportJjSessionAttribution", () => {
   it.each([
     ["a value outside the role grammar", "Bogus"],
     ["a value holding a double quote", 'x"y'],
+    ["a value holding a single quote", "x'y"],
     ["a role with a trailing newline", "tester\n"],
+    ["the sub-owner's name, which the daemon reserves", "sub-owner"],
+    ["a name an issue pod uses for itself", "launcher"],
   ])("writes the session line alone for %s passed as the role", async (_name, role) => {
     const dir = await stateDir();
     await exportJjSessionAttribution(ROOT_ID, dir, {

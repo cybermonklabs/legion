@@ -323,8 +323,10 @@ func TestTheFirstResponsiblePersonWins(t *testing.T) {
 
 // TestIssueKeyOfClaim reads a Dispatch issue key out of a Legion role claim token and nothing
 // else: the token of one of Legion's six roles or of a role the deployment defines, a name of the
-// role grammar (legionclaim.IsRole), a "-" in it included. The controller's token, a claim on
-// the controller's name, a token that ends in no role and a role outside the grammar name no issue.
+// role grammar the daemon does not reserve (legionclaim.IsIssueRole), a "-" in it included. The
+// controller's token, a claim on a name the daemon reserves (the controller's, the sub-owner's or
+// one an issue pod uses for itself), a token that ends in no role and a role outside the grammar
+// name no issue.
 func TestIssueKeyOfClaim(t *testing.T) {
 	t.Parallel()
 	for claim, want := range map[string]string{
@@ -336,6 +338,8 @@ func TestIssueKeyOfClaim(t *testing.T) {
 		"legion-acme-acme-12-" + strings.Repeat("a", 32): "ACME-12",
 		"legion-acme-acme-12-" + strings.Repeat("a", 33): "",
 		"legion-acme-acme-12-controller":                 "",
+		"legion-acme-acme-12-sub-owner":                  "",
+		"legion-acme-acme-12-launcher":                   "",
 		"legion-acme-acme-12-Planner":                    "",
 		"legion-acme-controller":                         "",
 		"legion-acme-acme-12":                            "",

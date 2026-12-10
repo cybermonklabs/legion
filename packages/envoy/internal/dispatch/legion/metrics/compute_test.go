@@ -412,8 +412,11 @@ func TestAHandoffStartsTheNextPhaseAndLeavesNoHourBetweenThem(t *testing.T) {
 // hour 2 reads a first version written at hour 2.5, and under a later version written at hour 4
 // the marks before hour 4 read the first version and the marks after it the later one.
 // `needs_review` names the first of reviewing and accepting that the line holds: accepting under
-// `implementer acceptance reviewer`. The controls are the same event logs with no plan, read in
-// the default steps' order.
+// `implementer acceptance reviewer`. A step of a role the deployment defines is `step` from its
+// run, with no settings to say the deployment defines the role, so a role since removed reads as
+// it ran; and the architect, an agent of Legion's that works acceptance's step but is no role of a
+// step itself, cannot be placed, so its plan reads in the default steps' order. The controls are
+// the same event logs with no plan, read in the default steps' order.
 func TestTheFallbackTimelineFollowsTheStepsOfTheIssuesPlan(t *testing.T) {
 	events := func() *Issue {
 		return newIssue("INFRA-1").
@@ -430,6 +433,15 @@ func TestTheFallbackTimelineFollowsTheStepsOfTheIssuesPlan(t *testing.T) {
 			worked("implementer", hour(0)).
 			statusAt(hour(2), "needs_review").
 			closedAt(hour(4))
+	}
+	ranAStep := func() *Issue {
+		return newIssue("INFRA-1").
+			worked("implementer", hour(0)).
+			handedOff("implement", hour(2)).
+			stepRan("checker", hour(2), hour(4), false).
+			worked("reviewer", hour(4)).
+			handedOff("review", hour(6)).
+			closedAt(hour(8))
 	}
 	for _, tc := range []struct {
 		name  string
@@ -449,6 +461,10 @@ func TestTheFallbackTimelineFollowsTheStepsOfTheIssuesPlan(t *testing.T) {
 			[]string{"implementing 0-2", "accepting 2-4"}},
 		{"control: needs_review with no plan, the default steps", needsReview(),
 			[]string{"implementing 0-2", "reviewing 2-4"}},
+		{"a step of a role the deployment defines, from its run", ranAStep().ran(hour(0), "implementer", "checker", "reviewer"),
+			[]string{"implementing 0-2", "step:checker 2-4", "reviewing 4-6", "retro 6-8"}},
+		{"the architect, no role of a step, leaves the plan unplaced", events().ran(hour(0), "implementer", "architect"),
+			[]string{"implementing 0-2", "testing 2-3", "reviewing 3-5", "accepting 5-8", "reviewing 8-10"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := timelineOf(fixture(hour(-24), hour(24), tc.issue), tc.issue); !reflect.DeepEqual(got, tc.want) {

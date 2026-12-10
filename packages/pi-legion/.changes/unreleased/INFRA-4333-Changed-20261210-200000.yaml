@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    A pane whose `LEGION_ROLE` is `sub-owner` or a name an issue pod uses for itself is refused as no Legion role, and the controller's `stop`, `retry`, `suspend`, `resume_agent`, `compact` and `fresh_session` refuse such a role before minting a grant, as the daemon's `claim.IsRole` refuses it.
+    The role names come from the daemon's role catalog, so a role a deployment defines in its settings is still taken.
+time: 2026-12-10T20:00:00Z
+custom:
+    Issue: INFRA-4333

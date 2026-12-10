@@ -1,4 +1,5 @@
 /** @stack real the issue's role holders and a role mention delivered */
+import type { IssueCollaborators } from "../web/src/api/types";
 import {
   collaboratorRowNameSelector,
   expectCollaboratorsWhileListenerDown,
@@ -12,7 +13,13 @@ import {
   setListsState,
   setLiveSessions,
 } from "./agents";
-import { createComment, listComments } from "./api";
+import {
+  createComment,
+  createIssue,
+  createProject,
+  listComments,
+  putIssueRoleHolders,
+} from "./api";
 import { nextFrames } from "./frames";
 import { gotoIssue } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
@@ -25,7 +32,9 @@ import {
   mentionFieldGeometry,
   selectedPickerGeometry,
 } from "./mention-layout";
+import { sql } from "./psql";
 import { highlightedRow, openRefPicker, pickerRows } from "./ref-picker";
+import { sqlLiteral } from "./seed";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -527,6 +536,63 @@ test("a stopped role's mention is stored as a link to the role and fails at once
     expect(stored?.deliveries).toMatchObject([
       { error: `no holder for role ${tokens.implementer}`, state: "failed" },
     ]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// The sessions of the issue a name the daemon reserves holds a role of: a tester and a role the
+// deployment defines, as the daemon publishes them, and a session stored under `sub-owner`.
+const reservedTester = "e2e-reserved-tester";
+const reservedChecker = "e2e-reserved-checker";
+const reservedSubOwner = "e2e-reserved-sub-owner";
+
+// The Legion daemon reserves the sub-owner's name, as it reserves the controller's and the names
+// an issue pod uses for itself, so no claim of it exists and the daemon publishes no holder of it.
+// A row of one, stored before today's route refused it, is held by no role of an issue
+// (`isIssueRole`, the daemon's `claim.IsRole`): the tab lists its session among the other agents
+// and gives it no Legion section, while a role the deployment defines keeps its own. The row is
+// written past the route, as an earlier release could store it, and the read is held to carry it
+// before the sections are read, so the seeding is seen to reach the page.
+test("the Collaborators tab lists a session holding a name the daemon reserves among the other agents", async ({
+  browser,
+}) => {
+  await createProject({ key: "E2E", name: "Collaborators" });
+  const issue = await createIssue({
+    project: "E2E",
+    spec: "The quick brown fox jumps over the lazy dog.",
+    title: "A name the daemon reserves holds a role",
+  });
+  const issueKey = issue.key;
+  await putIssueRoleHolders(issueKey, [
+    { role: "tester", session: reservedTester },
+    { role: "checker", session: reservedChecker },
+  ]);
+  await sql(
+    `INSERT INTO issue_role_session_holders (issue_key, role, session)
+       VALUES (${sqlLiteral(issueKey)}, 'sub-owner', ${sqlLiteral(reservedSubOwner)})`
+  );
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    const collaborators = answerTo(page, "GET", `/api/v1/issues/${issueKey}/collaborators`);
+    await page.goto(`/issues/${issueKey}/collaborators`);
+    const answer = await collaborators;
+    expect(answer.status()).toBe(200);
+    const body = (await answer.json()) as IssueCollaborators;
+    const roleOf = (session: string) =>
+      body.agents?.find((agent) => agent.session_id === session)?.legion?.role;
+    expect(roleOf(reservedSubOwner)).toBe("sub-owner");
+    expect(roleOf(reservedChecker)).toBe("checker");
+
+    const tab = page.getByRole("tabpanel", { name: "Collaborators" });
+    const legion = tab.getByRole("region", { name: "Legion agents" });
+    await expect(legion.getByRole("heading", { level: 3 })).toHaveText(["tester", "checker"]);
+    await expect(legion.locator(collaboratorRowNameSelector(reservedChecker))).toHaveCount(1);
+    await expect(legion.locator(collaboratorRowNameSelector(reservedSubOwner))).toHaveCount(0);
+    const others = tab.getByRole("region", { name: "Other agents" });
+    await expect(others.locator(collaboratorRowNameSelector(reservedSubOwner))).toHaveCount(1);
   } finally {
     await alice.close();
   }

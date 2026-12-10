@@ -1,5 +1,5 @@
 import type { LegionStepRole } from "@legion/contracts";
-import { isLegionRole, isStepRole, LEGION_ROLES } from "@legion/contracts/legion-roles";
+import { isIssueRole, isLegionRole, LEGION_ROLES } from "@legion/contracts/legion-roles";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
@@ -41,10 +41,11 @@ export interface CollaboratorSections {
 
 export function collaboratorSections(collaborators: IssueCollaborators): CollaboratorSections {
   /** Whether this row is held by a role of an issue, which is what puts it in a Legion section:
-   *  one of the six or a role the deployment defines (`isStepRole`). A row with no Legion record,
-   *  and one naming a role outside that grammar, both belong to `others`. */
+   *  one of the six or a role the deployment defines (`isIssueRole`, the daemon's `claim.IsRole`).
+   *  A row with no Legion record, and one naming a name the daemon reserves (the sub-owner's, an
+   *  issue pod's own) or one outside the grammar, belong to `others`. */
   const known = (agent: IssueCollaboratorAgent): agent is IssueCollaboratorLegionAgent =>
-    agent.legion !== null && isStepRole(agent.legion.role);
+    agent.legion !== null && isIssueRole(agent.legion.role);
   // The document types every list as nullable, though this handler always sends `[]`.
   const agents = collaborators.agents ?? [];
   const legion = agents.filter(known);

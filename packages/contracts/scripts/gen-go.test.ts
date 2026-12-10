@@ -37,6 +37,9 @@ const generated = [
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
   resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
+  resolve(import.meta.dir, "../../envoy/internal/legionclaim/catalog_generated.go"),
+  resolve(import.meta.dir, "../../envoy/internal/dispatch/legion/catalog_generated.go"),
+  resolve(import.meta.dir, "../src/legion-role-catalog.generated.ts"),
 ];
 const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.schema.json");
 const generator = resolve(import.meta.dir, "gen-go.ts");

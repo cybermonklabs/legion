@@ -9,17 +9,22 @@ import (
 )
 
 // A role of an issue is one of Legion's six or a name of the role grammar a deployment defines, up
-// to MaxRoleBytes, and never the controller's name.
-func TestIsRoleTakesTheGrammarButTheController(t *testing.T) {
+// to MaxRoleBytes, and never a name the daemon reserves: the controller's, the sub-owner's or one
+// an issue pod uses for itself (IsIssueRole, generated from the daemon's role catalog). A reader of
+// a role has no deployment's settings to ask, and needs none to read a deployment's checker.
+func TestARoleOfAnIssueIsAnyNameOfTheGrammarTheDaemonDoesNotReserve(t *testing.T) {
 	t.Parallel()
-	for _, role := range append(slices.Clone(legionclaim.Roles), "checker", "code-checker", strings.Repeat("r", legionclaim.MaxRoleBytes)) {
-		if !legionclaim.IsRole(role) {
-			t.Fatalf("IsRole(%q) = false, want a role of an issue", role)
+	for _, role := range append(slices.Clone(legionclaim.Roles), "checker", "code-checker", "acceptance", strings.Repeat("r", legionclaim.MaxRoleBytes)) {
+		if !legionclaim.IsIssueRole(role) {
+			t.Errorf("IsIssueRole(%q) = false, want a role of an issue", role)
 		}
 	}
-	for _, role := range []string{"controller", "Checker", "1checker", "", strings.Repeat("r", legionclaim.MaxRoleBytes+1), "tester.*"} {
-		if legionclaim.IsRole(role) {
-			t.Fatalf("IsRole(%q) = true, want no role of an issue", role)
+	for _, role := range []string{
+		"controller", "sub-owner", "launcher", "session-writer",
+		"Checker", "1checker", "", strings.Repeat("r", legionclaim.MaxRoleBytes+1), "tester.*", "tester\n", `tester"`,
+	} {
+		if legionclaim.IsIssueRole(role) {
+			t.Errorf("IsIssueRole(%q) = true, want no role of an issue", role)
 		}
 	}
 }
@@ -56,8 +61,9 @@ func TestCompareRolesListsTheSixThenEveryOtherRoleByName(t *testing.T) {
 // A claim token of an issue is split as the daemon's claim.Token.Cut splits it: its project, the
 // issue it names and its agent's name, which may hold a "-", is up to MaxRoleBytes long and is the
 // role of the agent's first step, whatever role the agent's step is on now. The controller's
-// token, a token whose agent's name is controller or outside the role grammar, and a token of
-// another shape are no claim of an issue.
+// token, a token whose agent's name the daemon reserves (the controller's, the sub-owner's or one
+// an issue pod uses for itself) or that is outside the role grammar, and a token of another shape
+// are no claim of an issue.
 func TestCutClaimTokenSplitsATokenAsTheDaemonDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ token, project, issue, agent string }{
@@ -74,6 +80,7 @@ func TestCutClaimTokenSplitsATokenAsTheDaemonDoes(t *testing.T) {
 	}
 	for _, token := range []string{
 		"legion-infra-controller", "legion-infra-infra-448-controller", "legion-infra-infra-448-Checker",
+		"legion-infra-infra-448-sub-owner", "legion-infra-infra-448-launcher", "legion-infra-infra-448-session-writer",
 		"legion-infra-infra-448", "legion-infra-448-tester", "legion-infra-infra-448-tester.*",
 		"legion-infra-infra-448-" + strings.Repeat("r", legionclaim.MaxRoleBytes+1), "",
 	} {

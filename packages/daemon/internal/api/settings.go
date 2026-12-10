@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -173,6 +174,10 @@ type Settings struct {
 	// with its name; absent while the file defines none, as RoleTypes is.
 	Roles     []RoleSettings `json:"roles,omitempty"`
 	RoleTypes []string       `json:"role_types,omitempty"`
+	// RoleCatalog is which names are roles of an issue and which phases each role works, with every
+	// role of this deployment (RoleCatalog). No reader types it (answers.go's typedSettings): a
+	// reader of a daemon that predates it reads the settings without it.
+	RoleCatalog RoleCatalog `json:"role_catalog"`
 	// maxFixAttemptsShown is set on the copy the state route serves a caller below the contract
 	// that removed `max_fix_attempts` from this block (api's withMaxFixAttempts, below
 	// shaping.go's fixAttemptsContract). Such a reader types `max_fix_attempts` as a positive
@@ -588,6 +593,100 @@ type RoleSettings struct {
 	PromptFile string `json:"prompt_file"`
 }
 
+// RoleCatalog is which names are roles of an issue and which phases each role works, as the
+// daemon's own owners say: the role grammar and the names it reserves (claim.RolePattern and
+// claim.ReservedNames, the rule of claim.IsRole), every role of this deployment (Legion's six,
+// claim.Roles, then each role its settings define, in the file's order), Legion's own roles of a
+// step (plan.BuiltinRolesInOrder with plan.RunsAs), and the phase table (phase.All with
+// phase.RoleFor and phase.Handoff, and phase.Order). Being a name of the grammar that is none of
+// the reserved names is what a role of an issue is, and it grants nothing; whether this deployment
+// defines the role, and of what type, is Roles' to say.
+//
+// Every member but the roles of the deployment's own is the same for every deployment of one
+// build. TestRoleCatalogGolden writes the catalog of a deployment that defines no role of its own
+// to packages/contracts/fixtures/daemon-api/role-catalog.json, from which
+// packages/contracts/scripts/gen-go.ts generates the vocabulary of the readers that have no daemon
+// to ask: a decoder of a token or a title, and a reading of an issue's past.
+type RoleCatalog struct {
+	Pattern  string         `json:"pattern"`
+	Reserved []string       `json:"reserved"`
+	Roles    []CatalogRole  `json:"roles"`
+	Steps    []CatalogStep  `json:"steps"`
+	Phases   []CatalogPhase `json:"phases"`
+	Order    []string       `json:"order"`
+}
+
+// CatalogRole is one role of the deployment: its name; whether it is one of Legion's six; the type
+// the settings give a role the deployment defines, absent for Legion's six, which no setting types;
+// and the phases it works: for one of Legion's six each phase of phase.All that phase.RoleFor gives
+// it, in that order, and for a role the deployment defines the phase its step runs as (plan.RunsAs).
+type CatalogRole struct {
+	Name    string   `json:"name"`
+	Builtin bool     `json:"builtin"`
+	Type    string   `json:"type,omitempty"`
+	Phases  []string `json:"phases"`
+}
+
+// CatalogStep is one of Legion's own roles of a step (plan.BuiltinRolesInOrder): its name, its type
+// and the phase a step of it runs as (plan.RunsAs). The architect works acceptance's step, so a step
+// of acceptance and the architect's own claim are two names.
+type CatalogStep struct {
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	RunsAs string `json:"runs_as"`
+}
+
+// CatalogPhase is one phase of the daemon's transition table (phase.All): its name; the role that
+// works it (phase.RoleFor), absent for a phase no role works and for step, whose role the issue's
+// plan names; and the word of the handoff record it ends with (phase.Handoff), absent for a phase
+// that ends with none.
+type CatalogPhase struct {
+	Name    string `json:"name"`
+	Role    string `json:"role,omitempty"`
+	Handoff string `json:"handoff,omitempty"`
+}
+
+// roleCatalogOf is the role catalog of a deployment whose settings define roles (RoleCatalog).
+// Every slice it builds is non-nil, so the state marshals no `null` inside it.
+func roleCatalogOf(roles []config.Role) RoleCatalog {
+	catalog := RoleCatalog{
+		Pattern:  claim.RolePattern,
+		Reserved: []string{},
+		Roles:    make([]CatalogRole, 0, len(claim.Roles)+len(roles)),
+		Steps:    []CatalogStep{},
+		Phases:   make([]CatalogPhase, 0, len(phase.All)),
+		Order:    make([]string, 0, len(phase.Order)),
+	}
+	for _, name := range claim.ReservedNames() {
+		catalog.Reserved = append(catalog.Reserved, string(name))
+	}
+	for _, role := range claim.Roles {
+		works := []string{}
+		for _, p := range phase.All {
+			if phase.RoleFor(p) == role {
+				works = append(works, string(p))
+			}
+		}
+		catalog.Roles = append(catalog.Roles, CatalogRole{Name: string(role), Builtin: true, Phases: works})
+	}
+	for _, role := range roles {
+		catalog.Roles = append(catalog.Roles, CatalogRole{
+			Name: string(role.Name), Type: string(role.Type), Phases: []string{string(plan.RunsAs(string(role.Name)))},
+		})
+	}
+	for _, step := range plan.BuiltinRolesInOrder() {
+		catalog.Steps = append(catalog.Steps, CatalogStep{Name: step.Name, Type: string(step.Type), RunsAs: string(plan.RunsAs(step.Name))})
+	}
+	for _, p := range phase.All {
+		word, _, _ := phase.Handoff(p)
+		catalog.Phases = append(catalog.Phases, CatalogPhase{Name: string(p), Role: string(phase.RoleFor(p)), Handoff: word})
+	}
+	for _, p := range phase.Order {
+		catalog.Order = append(catalog.Order, string(p))
+	}
+	return catalog
+}
+
 // SettingsOf is cfg as the state shows it: every setting of the resolved file the audience of an
 // unauthenticated route may read, and no credential, credential source or credential file path
 // (Settings). Of the URLs it emits, the four address keys ride endpointOf and a plugin source in
@@ -649,6 +748,7 @@ func SettingsOf(cfg config.Config) Settings {
 		RoleConfigFiles:                         make(map[string][]string, len(cfg.RoleConfigFiles)),
 		RepositoryRenames:                       repositoryRenamesOf(cfg.RepositoryRenames),
 		Hooks:                                   hooksSettingsOf(cfg.Hooks),
+		RoleCatalog:                             roleCatalogOf(cfg.Roles),
 	}
 	for i, key := range cfg.ProviderKeys {
 		settings.ProviderKeys[i] = key.Env

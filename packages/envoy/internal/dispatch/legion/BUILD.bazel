@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "apply.go",
         "board_rules.go",
+        "catalog_generated.go",
         "client.go",
         "crowded.go",
         "cursor.go",
@@ -90,4 +91,13 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
     ],
+)
+
+# The file gen-go.ts --check compares with its render and the Bun tests of //packages/contracts
+# read, named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["catalog_generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
 )

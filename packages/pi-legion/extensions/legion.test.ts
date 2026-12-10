@@ -1308,6 +1308,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       'LEGION_ROLE "Explorer" is not a Legion role'
     );
   });
+  // The daemon reserves the sub-owner's name and the names an issue pod uses for itself, and
+  // launches no phase worker of any of them (`isIssueRole`, the daemon's `claim.IsRole`).
+  test("rejects a LEGION_ROLE the daemon reserves", () => {
+    for (const role of ["sub-owner", "launcher"]) {
+      expect(() =>
+        classifySession({ LEGION_ROLE: role, LEGION_TREE: "REPO-42", LEGION_ISSUE: "REPO-43" })
+      ).toThrow(`LEGION_ROLE "${role}" is not a Legion role`);
+    }
+  });
   test("rejects a session launched with both controller and tree markers", () => {
     expect(() =>
       classifySession({

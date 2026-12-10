@@ -8,9 +8,11 @@ _GO_READS = [
     "//packages/daemon/internal/intake:reads_contracts",
     "//packages/envoy/internal/contracts:reads_contracts",
     "//packages/envoy/internal/dispatch/delivery:reads_contracts",
+    "//packages/envoy/internal/dispatch/legion:reads_contracts",
     "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
     "//packages/envoy/internal/dispatch/refs:reads_contracts",
     "//packages/envoy/internal/dispatch/text:reads_contracts",
+    "//packages/envoy/internal/legionclaim:reads_contracts",
     "//packages/envoy/listenerwire:reads_contracts",
 ]
 
@@ -192,14 +194,16 @@ filegroup(
 
 # What //packages/envoy/scripts/build-dispatch-build.sh reads of this package when it builds the
 # tree at HEAD for dispatch-two-builds-same: `bun run gen:go` (scripts/gen-go.ts and its helpers,
-# the schemas it renders, the one fixture it reads, fixtures/dispatch-frame-verdicts.json, and the
-# modules it imports) and `bun run build` (src/**). The tests and the other fixtures are read by no
-# step of that build (//.github/ci/jobs:dispatch-two-builds-same_steps). dispatch-two-builds' Go
-# step reads a part of it at HEAD too: the install's postinstall runs scripts/gen-api.ts over the
-# schemas, and the CLI rows run src/** (//.github/ci/jobs:dispatch_two_builds_go_steps).
+# the schemas it renders, the two fixtures it reads, fixtures/dispatch-frame-verdicts.json and the
+# daemon's fixtures/daemon-api/role-catalog.json, and the modules it imports) and `bun run build`
+# (src/**). The tests and the other fixtures are read by no step of that build
+# (//.github/ci/jobs:dispatch-two-builds-same_steps). dispatch-two-builds' Go step reads a part of
+# it at HEAD too: the install's postinstall runs scripts/gen-api.ts over the schemas, and the CLI
+# rows run src/** (//.github/ci/jobs:dispatch_two_builds_go_steps).
 filegroup(
     name = "head_build_inputs",
     srcs = [
+        "fixtures/daemon-api/role-catalog.json",
         "fixtures/dispatch-frame-verdicts.json",
         ":srcs",
     ] + glob(

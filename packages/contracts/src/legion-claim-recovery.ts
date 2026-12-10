@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isStepRole } from "./legion-roles";
+import { ISSUE_ROLE_PATTERN, isIssueRole } from "./legion-roles";
 
 /**
  * The two claim recoveries the controller asks for, `fresh_session` and `compact`: the body they
@@ -15,12 +15,11 @@ import { isStepRole } from "./legion-roles";
 const nonEmptyString = z.string().min(1);
 
 /** The role of a claim of an issue: one of Legion's six or a role of the deployment (the deployment
- * roles' contract entry), a name of the step grammar but the controller's and the names an issue
- * pod uses for itself (`isStepRole`). `legion-api.ts` reads its claims' roles through this one
- * schema too. */
-export const legionStepRole = z.string().refine(isStepRole, {
-  message:
-    "a role of the step grammar, ^[a-z][a-z0-9-]{0,31}$, and not the controller or a name an issue pod uses for itself",
+ * roles' contract entry), a name of the role grammar but the controller's, the sub-owner's and the
+ * names an issue pod uses for itself (`isIssueRole`, the daemon's `claim.IsRole`). `legion-api.ts`
+ * reads its claims' roles through this one schema too. */
+export const legionStepRole = z.string().refine(isIssueRole, {
+  message: `a role of an issue: a name of ${ISSUE_ROLE_PATTERN.source} that the daemon does not reserve, as it reserves the controller, the sub-owner and the names an issue pod uses for itself`,
 });
 
 /** `api.ClaimRequest`, what either of the two recoveries names: the agent on `role` of

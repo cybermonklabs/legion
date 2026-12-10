@@ -1,8 +1,13 @@
 // Package legionclaim is Legion's role grammar and claim token as Envoy reads them: the six roles
-// of an issue, the grammar a role the deployment defines takes, and the one split of a claim token
-// in Envoy. It imports the standard library alone, so each reader of a role or of a token's issue
-// - the secrets broker, Dispatch's role holders and its reading of a session's title, the Legion
-// agent registry - takes it without the dependencies of any of the others.
+// of an issue, the grammar a role the deployment defines takes, the names the daemon reserves, and
+// the one split of a claim token in Envoy. Legion's six, the grammar, the reserved names and the
+// one test of a role of an issue (Roles, RolePattern, ReservedRoleNames, IsIssueRole) are generated
+// from the daemon's role catalog (catalog_generated.go, which packages/contracts/scripts/gen-go.ts
+// writes from packages/contracts/fixtures/daemon-api/role-catalog.json), so they are the daemon's
+// own claim.Roles and claim.IsRole. It imports the standard library alone, so each reader of a role
+// or of a token's issue - the secrets broker, Dispatch's role holders and its reading of a
+// session's title, the Legion agent registry - takes it without the dependencies of any of the
+// others.
 package legionclaim
 
 import (
@@ -11,11 +16,6 @@ import (
 	"slices"
 	"strings"
 )
-
-// Roles are the six Legion roles, in the order of the default steps (claim.Roles,
-// LEGION_ROLES in packages/contracts). A role the deployment defines in its settings is a role of
-// an issue too (IsRole), and every reader that orders roles puts such a role after the six.
-var Roles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
 
 // CompareRoles orders two roles of an issue as every reader of an issue's roles lists them:
 // Legion's six in the order of Roles, then every other role by name. It answers as cmp.Compare
@@ -32,34 +32,8 @@ func roleRank(role string) int {
 	return len(Roles)
 }
 
-// roleGrammar is the grammar of an issue's role, one of Roles or a role the deployment defines:
-// the role grammar, which Dispatch's step write takes too (internal/dispatch/workflowstore), every
-// name of it but the controller's, sub-owner included. The daemon's claim.IsRole also refuses
-// sub-owner, the name it reserves for a task's sub-owner, so the daemon builds no token of it.
-// claim.IsRole and isStepRole in packages/contracts both refuse the names an issue pod uses for
-// itself (claim.PodNames), which the daemon's loader refuses as a role's name, so no claim or step
-// of such a role exists for this package to read. The controller's name is of the grammar and is
-// no role of an issue (IsRole).
-const roleGrammar = `[a-z][a-z0-9-]{0,31}`
-
-// MaxRoleBytes is the longest name the role grammar takes.
+// MaxRoleBytes is the longest name the role grammar (RolePattern) takes.
 const MaxRoleBytes = 32
-
-// RolePattern is the role grammar as a pattern of a whole name, `^[a-z][a-z0-9-]{0,31}$`: the
-// spelling a JSON schema's `pattern` and a check of the database give it. Of its names, every one
-// but the controller's is a role of an issue (IsRole).
-const RolePattern = `^` + roleGrammar + `$`
-
-var rolePattern = regexp.MustCompile(RolePattern)
-
-// IsRole reports whether role is a role of an issue: one of Roles, or a role the deployment
-// defines in its settings, a name of RolePattern. The controller's name is of the grammar and is
-// the project's, no issue's, so it is none. It takes sub-owner, which the daemon's claim.IsRole
-// also refuses, so no token of it is built. It is the one rule each reader of an issue's role in
-// Envoy takes.
-func IsRole(role string) bool {
-	return role != "controller" && rolePattern.MatchString(role)
-}
 
 // claimTokenPattern is a Legion claim token of an issue, legion-<project>-<issue project,
 // lowercased>-<issue number>-<agent> (the daemon's claim.AgentToken), split by its fields as the
@@ -73,12 +47,13 @@ var claimTokenPattern = regexp.MustCompile(`^legion-([a-z0-9]+)-([a-z][a-z0-9]*)
 // the Dispatch issue key it names (upper case, ACME-7) and the name of its agent. The agent's name
 // is the role of the agent's first step, one of Roles or a role the deployment defines, and stays
 // the agent's whatever role its later steps are on, so a token whose last part is no role of an
-// issue (IsRole), the controller's name among them, is no claim of an issue: ok is false for it
-// and for every token of another shape. It is the one split of a claim token in Envoy, which the
-// Legion agent registry's entries and the broker's reading of a pod's issue both take.
+// issue (IsIssueRole), a name the daemon reserves among them, is no claim of an issue: ok is false
+// for it and for every token of another shape, as the daemon's claim.Token.Cut answers. It is the
+// one split of a claim token in Envoy, which the Legion agent registry's entries and the broker's
+// reading of a pod's issue both take.
 func CutClaimToken(token string) (project, issue, agent string, ok bool) {
 	match := claimTokenPattern.FindStringSubmatch(token)
-	if match == nil || !IsRole(match[4]) {
+	if match == nil || !IsIssueRole(match[4]) {
 		return "", "", "", false
 	}
 	return match[1], strings.ToUpper(match[2]) + "-" + match[3], match[4], true

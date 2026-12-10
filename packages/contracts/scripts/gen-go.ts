@@ -205,6 +205,12 @@ import {
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
+import {
+  readRoleCatalog,
+  renderLegionClaimCatalog,
+  renderLegionPhaseCatalog,
+  renderRoleCatalogTypes,
+} from "./gen-go-role-catalog";
 import { renderDispatchTools } from "./gen-go-tools";
 
 type ScalarKind = "string" | "integer" | "boolean";
@@ -1811,6 +1817,9 @@ ${definitions.join("\n\n")}
 
 const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
+// The daemon's role catalog (internal/api's TestRoleCatalogGolden writes it), which the role
+// vocabulary of every reader with no daemon to ask is rendered from (gen-go-role-catalog.ts).
+const roleCatalog = await readRoleCatalog();
 
 const dispatchFrameSchema = renderDispatchFrameSchema();
 
@@ -1867,6 +1876,23 @@ const outputs = [
     path: resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
     rendered: renderDaemonKeyed(),
     language: "go",
+  },
+  // Envoy's role grammar and the daemon's phase facts, and the contracts' role grammar, each
+  // rendered from the daemon's own role catalog, so none is a list written here.
+  {
+    path: resolve(import.meta.dir, "../../envoy/internal/legionclaim/catalog_generated.go"),
+    rendered: renderLegionClaimCatalog(roleCatalog),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/internal/dispatch/legion/catalog_generated.go"),
+    rendered: renderLegionPhaseCatalog(roleCatalog),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../src/legion-role-catalog.generated.ts"),
+    rendered: renderRoleCatalogTypes(roleCatalog),
+    language: "ts",
   },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 

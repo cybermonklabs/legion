@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    The settings `GET /legion/v1/state` serves carry `role_catalog`: the role grammar and the names the daemon reserves (the controller's, the sub-owner's and the names an issue pod uses for itself), every role of the deployment (Legion's six, then each role `roles` defines, with its type and the phases it works), Legion's own roles of a step, and the phase table with each phase's role and handoff word.
+    No reader types the key, so a reader of an earlier release reads the settings as before.
+    The catalog of a deployment that defines no role is written to `packages/contracts/fixtures/daemon-api/role-catalog.json`, from which Envoy, Dispatch and the plugins generate the role vocabulary they read without the daemon.
+time: 2026-12-10T20:00:00Z
+custom:
+    Issue: INFRA-4333

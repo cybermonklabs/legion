@@ -158,12 +158,22 @@ var checkKinds = map[string]checkClass{
 	"spec_check_results.spec_check_results_verdict_check":      testedIn("api.validSpecCheckResultInput", "api.TestTheCheckRowsAgreeWithValidSpecCheckResultInput"),
 	"access_groups.access_groups_name_check":                   testedBy("access.ValidGroupName", groupNameRows),
 	"check_results.check_results_role_check": {
-		kind: predicate, reason: "resultRoleOf reads the holder's role, which legionclaim.IsRole decides",
+		kind: predicate, reason: "resultRoleOf copies the role issue_role_session_holders holds for the session without checking it, a role the role-holder routes took with legionclaim.IsIssueRole",
 		rows: resultRoleRows, unmirroredClause: "role = ''",
 		clauseReason: "resultRoleOf produces an empty role inline when it cannot take a session's held role",
+		listed:       "sub-owner and the names an issue pod uses for itself, legionclaim.ReservedRoleNames but controller, which the check admits and IsIssueRole refuses",
+		listedReason: "the role-holder routes refuse each with IsIssueRole before any write; a row an earlier release stored may still hold one",
 	},
-	"issue_role_holders.issue_role_holders_role_check":                 testedBy("legionclaim.IsRole", issueRoleRows),
-	"issue_role_session_holders.issue_role_session_holders_role_check": testedBy("legionclaim.IsRole", issueRoleRows),
+	"issue_role_holders.issue_role_holders_role_check": {
+		kind: predicate, reason: "legionclaim.IsIssueRole", rows: issueRoleRows,
+		listed:       "sub-owner and the names an issue pod uses for itself, legionclaim.ReservedRoleNames but controller, which the check admits and IsIssueRole refuses",
+		listedReason: "the role-holder routes refuse each with IsIssueRole before any write; a row an earlier release stored may still hold one",
+	},
+	"issue_role_session_holders.issue_role_session_holders_role_check": {
+		kind: predicate, reason: "legionclaim.IsIssueRole", rows: issueRoleRows,
+		listed:       "sub-owner and the names an issue pod uses for itself, legionclaim.ReservedRoleNames but controller, which the check admits and IsIssueRole refuses",
+		listedReason: "the role-holder routes refuse each with IsIssueRole before any write; a row an earlier release stored may still hold one",
+	},
 	"projects.projects_slack_channels_check": {
 		kind: predicate, reason: "access.slackChannel for each element and MaxSlackChannels for the count", internalTest: "access.TestTheCheckRowsAgreeWithSlackChannel",
 		listed:       "one element that holds a comma, such as C12345678,G87654321, which the comma-joined match admits and slackChannel refuses",
@@ -415,14 +425,14 @@ func words(goCode string, values func() []string, allowsNull bool) checkClass {
 }
 
 func issueRoleRows() []storetest.CheckRow {
-	return storetest.StringCheckRows("role", legionclaim.IsRole, "architect", "planner", "implementer", "tester", "reviewer", "merger",
+	return storetest.StringCheckRows("role", legionclaim.IsIssueRole, "architect", "planner", "implementer", "tester", "reviewer", "merger",
 		"translator", "qa2", "qa-2", "controller", "Architect", "-x", "a", strings.Repeat("a", 32), strings.Repeat("a", 33), "1a", "qa_2", "a\n")
 }
 
 func resultRoleRows() []storetest.CheckRow {
 	accepted := true
 	return append(issueRoleRows(), storetest.CheckRow{
-		Name: "''", Values: map[string]any{"role": ""}, Go: legionclaim.IsRole(""), Clause: &accepted,
+		Name: "''", Values: map[string]any{"role": ""}, Go: legionclaim.IsIssueRole(""), Clause: &accepted,
 	})
 }
 

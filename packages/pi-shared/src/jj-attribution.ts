@@ -78,7 +78,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { isStepRole } from "@legion/contracts";
+import { isIssueRole } from "@legion/contracts";
 import { SESSION_ID_PATH_SEGMENT } from "@legion/envoy-client/dispatch-session-directory";
 import { killGroup } from "@legion/envoy-client/process-group";
 
@@ -173,12 +173,13 @@ function tomlBasicString(value: string): string | undefined {
   return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }
 
-/** Whether `role` may reach the overlay's `Legion-Role:` line: a role of the step grammar
- * (`isStepRole`: one of Legion's six or a role of the deployment) or the controller's. The match
- * is containment as much as correctness, as the issue key's is: the value is interpolated into a
- * jj template inside a TOML literal, and the grammar holds no quote, backslash or newline. */
+/** Whether `role` may reach the overlay's `Legion-Role:` line: a role of an issue (`isIssueRole`:
+ * one of Legion's six or a role of the deployment, never a name the daemon reserves) or the
+ * controller's. The match is containment as much as correctness, as the issue key's is: the value
+ * is interpolated into a jj template inside a TOML literal, and the grammar, matched whole, holds
+ * no quote, backslash or newline. */
 function isTrailerRole(role: string | undefined): role is string {
-  return role !== undefined && (isStepRole(role) || role === CONTROLLER_ROLE);
+  return role !== undefined && (isIssueRole(role) || role === CONTROLLER_ROLE);
 }
 
 /** Whether `email` may reach the duplicate template's author test: a `PANE_EMAIL`, which holds
@@ -401,7 +402,7 @@ export async function exportJjSessionAttribution(
  * the issue's own clone, not to whatever else the pane's shell commits in.
  *
  * The role is `LEGION_ROLE`, only when it names a role a commit may carry (`isTrailerRole`: a
- * role of the step grammar, or the controller's). Any other value is no role, and the pair is the
+ * role of an issue, or the controller's). Any other value is no role, and the pair is the
  * session line alone. This is the one place that reads the role for the overlay.
  *
  * The email is `JJ_EMAIL`, the identity jj stamps on the pane's commits (the daemon sets it in

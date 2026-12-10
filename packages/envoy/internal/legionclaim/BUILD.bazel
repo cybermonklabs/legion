@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "legionclaim",
-    srcs = ["legionclaim.go"],
+    srcs = [
+        "catalog_generated.go",
+        "legionclaim.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/legionclaim",
     visibility = ["//packages/envoy:__subpackages__"],
 )
@@ -11,4 +14,13 @@ go_test(
     name = "legionclaim_test",
     srcs = ["legionclaim_test.go"],
     deps = [":legionclaim"],
+)
+
+# The file gen-go.ts --check compares with its render and the Bun tests of //packages/contracts
+# read, named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["catalog_generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
 )

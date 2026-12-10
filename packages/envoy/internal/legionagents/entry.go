@@ -27,10 +27,10 @@ import (
 
 // Entry is one Legion session as the registry stores it, which the listener's wire package
 // declares (listenerwire.LegionAgentEntry). Its role is one of legionclaim.Roles or a role the
-// deployment defines: a name of legionclaim.RolePattern but controller (Validate). Readers ignore
-// fields they do not know, so a later writer may add some, and an entry an earlier writer stored
-// with a field since dropped, such as the `released` of an idle-released claim, reads as the entry
-// without it.
+// deployment defines: a name of legionclaim.RolePattern the daemon does not reserve
+// (legionclaim.IsIssueRole, Validate). Readers ignore fields they do not know, so a later writer
+// may add some, and an entry an earlier writer stored with a field since dropped, such as the
+// `released` of an idle-released claim, reads as the entry without it.
 type Entry = listenerwire.LegionAgentEntry
 
 // Agent is an entry with what a read derives from the other sessions of its role token, ordered by
@@ -182,8 +182,9 @@ func Validate(entry Entry) error {
 	if err := ValidateIssue(entry.Issue); err != nil {
 		return err
 	}
-	if !legionclaim.IsRole(entry.Role) {
-		return invalid("role %q is not one of %s or a role of the grammar %s but controller", entry.Role, strings.Join(legionclaim.Roles, ", "), legionclaim.RolePattern)
+	if !legionclaim.IsIssueRole(entry.Role) {
+		return invalid("role %q is not one of %s or a role of the grammar %s but %s", entry.Role,
+			strings.Join(legionclaim.Roles, ", "), legionclaim.RolePattern, strings.Join(legionclaim.ReservedRoleNames, ", "))
 	}
 	if want := legionclaim.RoleToken(entry.LegionProject, entry.Issue, entry.Role); entry.RoleToken != want {
 		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role>, %q", entry.RoleToken, want)

@@ -36,10 +36,12 @@ type SessionTitle struct {
 
 // ParseSessionTitle reads a session title as Legion writes it: `Legion <role> · <KEY>` for a root
 // architect, a phase worker or a role the deployment defines, and `Legion controller · <PROJECT>`
-// for a controller. The role is a role of an issue by the one rule of Envoy (legionclaim.IsRole:
-// one of Legion's six, or a name of the role grammar but the controller's), so a deployment's
-// checker, or the owner's `acceptance`, is a Legion session as an implementer is. A title of any
-// other shape, or one naming no role of the grammar, is not a Legion session.
+// for a controller. The role is a role of an issue by the one rule of Envoy (legionclaim.IsIssueRole,
+// the daemon's claim.IsRole: one of Legion's six, or a name of the role grammar the daemon does not
+// reserve), so a deployment's checker, or the owner's `acceptance`, is a Legion session as an
+// implementer is, with no deployment's settings to ask. A title of any other shape, or one naming
+// no role of an issue, the sub-owner or a name an issue pod uses for itself among them, is not a
+// Legion session.
 func ParseSessionTitle(title string) (SessionTitle, bool) {
 	rest, isLegion := strings.CutPrefix(strings.TrimSpace(title), legionTitlePrefix)
 	if !isLegion {
@@ -56,7 +58,7 @@ func ParseSessionTitle(title string) (SessionTitle, bool) {
 	if role == legionControllerTitle {
 		return SessionTitle{Role: legionControllerTitle, Project: subject, Controller: true}, true
 	}
-	if !legionclaim.IsRole(role) {
+	if !legionclaim.IsIssueRole(role) {
 		return SessionTitle{}, false
 	}
 	return SessionTitle{Role: role, Issue: subject}, true

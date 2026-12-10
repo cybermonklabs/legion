@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import projectTokens from "../fixtures/project-tokens.json";
 import {
   controllerToken,
-  isStepRole,
   LEGION_ROLES,
   legionProjectToken,
   parseRoleToken,
@@ -64,8 +63,8 @@ describe("role token grammar", () => {
   });
 
   // A token's last part, the agent's name, is read by its fields since the roles of a deployment
-  // (the deployment roles' contract entry), so a token that ends in no Legion role but in a name of
-  // the step grammar, `operator`, parses with that name as its `role`.
+  // (the deployment roles' contract entry), so a token that ends in no Legion role but in another
+  // role of an issue (`isIssueRole`), `operator`, parses with that name as its `role`.
   test("rejects a token for another project, the controller as an issue's role, or a role outside the grammar", () => {
     expect(parseRoleToken("other", controllerToken("omp"))).toBeUndefined();
     expect(parseRoleToken("omp", "legion-omp-legion-42-operator")).toEqual({
@@ -92,28 +91,45 @@ describe("role token grammar", () => {
   });
 });
 
-describe("isStepRole", () => {
-  test("isStepRole is each role of the step grammar but the controller", () => {
-    for (const role of ["implementer", "merger", "checker", "code-checker"]) {
-      expect(isStepRole(role), role).toBeTrue();
-    }
-    for (const role of ["controller", "Checker", "", "a".repeat(33)]) {
-      expect(isStepRole(role), role).toBeFalse();
+// A token names a role of an issue as the daemon's claim.IsRole says, through the vocabulary
+// generated from its role catalog: one of Legion's six or any name of the role grammar a
+// deployment's settings may define, and never a name the daemon reserves or one outside the
+// grammar. Neither the builder nor the reader of a token needs the deployment's settings to say so.
+describe("issue roles", () => {
+  test("a token names one of Legion's six or a role a deployment defines", () => {
+    for (const role of ["architect", "merger", "checker", "code-checker", "a".repeat(32)]) {
+      const token = roleToken("acme", "ACME-1", role);
+      expect(parseRoleToken("acme", token), role).toEqual({
+        project: "acme",
+        issue: "ACME-1",
+        role,
+      });
     }
   });
 
-  // A role of a deployment may take no name an issue pod uses for itself: the Go daemon's loader
-  // refuses each (claim.PodNames), so no claim of such a role exists.
+  // The controller's claim holds no issue, the sub-owner writes a task's parts in Dispatch and no
+  // pod holds it, and an issue pod uses `launcher` and `session-writer` for itself: the daemon
+  // builds no token of any of them, and no reader takes one.
+  test("no token names a name the daemon reserves", () => {
+    for (const role of ["controller", "sub-owner", "launcher", "session-writer"]) {
+      expect(() => roleToken("acme", "ACME-1", role)).toThrow(`Invalid Legion role: ${role}`);
+      expect(parseRoleToken("acme", `legion-acme-acme-1-${role}`), role).toBeUndefined();
+    }
+  });
+
+  // The grammar is matched whole: a capital, a name of 33 characters, a quote or a trailing line
+  // break, any of which would end a template a role is interpolated into, is no role.
   test.each([
-    "launcher",
-    "legion-testpg",
-    "panic",
-    "runtime",
-    "testpg",
-    "workload-identity",
-    "session-writer",
-  ])("isStepRole refuses %s, a name an issue pod uses for itself", (role) => {
-    expect(isStepRole(role)).toBeFalse();
+    ["a capital", "Checker"],
+    ["the empty name", ""],
+    ["a name of 33 characters", "a".repeat(33)],
+    ["a double quote", 'tester"'],
+    ["a single quote", "tester'"],
+    ["a trailing line break", "tester\n"],
+  ])("no token names %s", (_name, role) => {
+    expect(() => roleToken("acme", "ACME-1", role)).toThrow("Invalid Legion role");
+    expect(parseRoleToken("acme", `legion-acme-acme-1-${role}`)).toBeUndefined();
+    expect(tokenAgent(`legion-acme-acme-1-${role}`)).toBeUndefined();
   });
 });
 

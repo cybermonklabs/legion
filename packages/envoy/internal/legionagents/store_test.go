@@ -292,6 +292,12 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 		{"the controller's role", func(e *legionagents.Entry) {
 			e.Role, e.RoleToken = "controller", "legion-infra-infra-448-controller"
 		}, "role"},
+		{"the sub-owner's role", func(e *legionagents.Entry) {
+			e.Role, e.RoleToken = "sub-owner", "legion-infra-infra-448-sub-owner"
+		}, "role"},
+		{"a role an issue pod uses for itself", func(e *legionagents.Entry) {
+			e.Role, e.RoleToken = "launcher", "legion-infra-infra-448-launcher"
+		}, "role"},
 		{"a role outside the grammar", func(e *legionagents.Entry) {
 			e.Role, e.RoleToken = "Checker", "legion-infra-infra-448-Checker"
 		}, "role"},

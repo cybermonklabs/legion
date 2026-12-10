@@ -3272,6 +3272,10 @@ test("the controller reads the state without a grant and sets an issue's status 
       { op: "fresh_session", issue: "LEGION-209", role: "controller" },
       "fresh_session requires role architect",
     ],
+    [
+      { op: "fresh_session", issue: "LEGION-209", role: "sub-owner" },
+      "fresh_session requires role architect",
+    ],
     [{ op: "fresh_session", role: "implementer" }, "fresh_session requires issue"],
     [
       { op: "fresh_session", issue: "LEGION-209", role: "implementer", status: "todo" },
@@ -3382,12 +3386,14 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
   }
   expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller", "ses_controller"]);
 
-  // Refused before any mint: a missing role, the controller's own, a missing issue and a field
-  // none of the four takes.
+  // Refused before any mint: a missing role, the controller's own, a name the daemon reserves for
+  // the sub-owner or an issue pod's own use, a missing issue and a field none of the four takes.
   const before = calls.length;
   for (const [parameters, message] of [
     [{ op: "stop", issue: "LEGION-209" }, "stop requires role architect"],
     [{ op: "retry", issue: "LEGION-209", role: "controller" }, "retry requires role architect"],
+    [{ op: "retry", issue: "LEGION-209", role: "sub-owner" }, "retry requires role architect"],
+    [{ op: "suspend", issue: "LEGION-209", role: "launcher" }, "suspend requires role architect"],
     [{ op: "suspend", role: "tester" }, "suspend requires issue"],
     [
       { op: "resume_agent", issue: "LEGION-209", role: "tester", reason: "why" },

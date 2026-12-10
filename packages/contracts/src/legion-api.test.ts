@@ -73,6 +73,7 @@ import {
   LegionRegisterResponse,
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
+  LegionRoleCatalog,
   LegionRootCloseRequest,
   LegionSessionActivity,
   LegionSignOffRequest,
@@ -83,7 +84,7 @@ import {
   LegionWaveReleaseResponse,
   legionStateMessage,
 } from "./legion-api";
-import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES, roleToken } from "./legion-roles";
+import { DISPATCH_KEY_PATTERN, isIssueRole, LEGION_ROLES, roleToken } from "./legion-roles";
 import { PlanRatingCases } from "./plan-rating-cases";
 
 test("a look's report names its check and carries no step's record or commit", () => {
@@ -417,6 +418,10 @@ const schemas: Record<string, z.ZodType> = {
   // cause set is the daemon's, word for word" below. A word the enum does not name fails the
   // parse of this fixture, which is what the gate above reports.
   "failure-causes.json": z.strictObject({ causes: z.array(z.enum(LEGION_FAILURE_CAUSES)) }),
+  // Nor this one: the settings' role catalog of a deployment that defines no role of its own,
+  // written by `internal/api`'s TestRoleCatalogGolden, from which `scripts/gen-go.ts` renders the
+  // role vocabulary of every reader with no daemon to ask (`gen-go-role-catalog.ts`).
+  "role-catalog.json": LegionRoleCatalog,
   // Nor this one: the code of a completion refused for its phase entry and the words that
   // refusal tells the worker to act on (`StaleEntryCode` and `StaleEntryInstruction` in
   // `internal/intake/facts.go`), written by `internal/api`'s TestStaleEntryInstructionGolden so
@@ -1159,9 +1164,9 @@ test("the gate names a key no schema names, and is blind under the loose blocks"
 
 // `workers` is keyed by a plain string, so the schema no longer holds the role names and the gate
 // above cannot see a role the Go side adds. The key list it held is held here instead: every
-// worker key of every golden is a role of the step grammar, one of Legion's six or a role of the
-// deployment (the deployment roles' contract entry), as LEGION-241's `checker` is.
-test("every golden's worker keys are roles of the step grammar", () => {
+// worker key of every golden is a role of an issue (`isIssueRole`), one of Legion's six or a role
+// of the deployment (the deployment roles' contract entry), as LEGION-241's `checker` is.
+test("every golden's worker keys are roles of an issue", () => {
   const states = Object.keys(schemas).filter((name) => schemas[name] === LegionStateResponse);
   expect(states.length).toBeGreaterThan(0);
 
@@ -1170,7 +1175,7 @@ test("every golden's worker keys are roles of the step grammar", () => {
     const state = LegionStateResponse.parse(fixture(name));
     for (const [key, issue] of Object.entries(state.issues)) {
       for (const role of Object.keys(issue.workers ?? {})) {
-        expect(isStepRole(role), `${name}: ${key} carries the worker ${role}`).toBeTrue();
+        expect(isIssueRole(role), `${name}: ${key} carries the worker ${role}`).toBeTrue();
         seen += 1;
       }
     }
@@ -5158,10 +5163,14 @@ test("a claim, a registration and an operator's claim take a role of the deploym
   // token (api/pause.go's PauseStopView.Claim has no omitempty).
   expect(stop.safeParse({ issue: "LEGION-241", role: "checker" }).success).toBeFalse();
 
-  expect(
-    LegionClaimRequest.safeParse({ grantId: "grant-208", issue: "LEGION-209", role: "controller" })
-      .success
-  ).toBeFalse();
+  // No recovery names a name the daemon reserves: the controller's, whose claim holds no issue,
+  // the sub-owner's, which no pod holds, or one an issue pod uses for itself.
+  for (const role of ["controller", "sub-owner", "launcher"]) {
+    expect(
+      LegionClaimRequest.safeParse({ grantId: "grant-208", issue: "LEGION-209", role }).success,
+      role
+    ).toBeFalse();
+  }
   expect(
     LegionRegisterResponse.safeParse({ ...registration, role: "Checker" }).success
   ).toBeFalse();

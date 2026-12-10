@@ -564,12 +564,13 @@ func TestAClosedIssueTakesItsRoleHolders(t *testing.T) {
 	requireHeldRole(t, database, issue, "ses-a", "tester")
 }
 
-// A role the deployment defines holds a role of an issue as Legion's six do (legionclaim.IsRole):
-// a set naming checker and linter beside the tester is stored whole, and the read the results route
-// makes finds the checker's session. A role is a name of the role grammar, so one of 32 characters
-// is taken too. The set reads back with Legion's six in the order of the default steps, then
-// every other role by name. The controller, a name with a capital and a name of 33 characters are
-// each refused 400 INVALID_ROLE_HOLDER naming the grammar, and the stored set stays as it was.
+// A role the deployment defines holds a role of an issue as Legion's six do
+// (legionclaim.IsIssueRole): a set naming checker and linter beside the tester is stored whole, and
+// the read the results route makes finds the checker's session. A role is a name of the role
+// grammar, so one of 32 characters is taken too. The set reads back with Legion's six in the order
+// of the default steps, then every other role by name. The controller, the sub-owner, a name an
+// issue pod uses for itself, a name with a capital and a name of 33 characters are each refused 400
+// INVALID_ROLE_HOLDER naming the grammar, and the stored set stays as it was.
 func TestARoleTheDeploymentDefinesHoldsARoleOfAnIssue(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -597,9 +598,11 @@ func TestARoleTheDeploymentDefinesHoldsARoleOfAnIssue(t *testing.T) {
 	requireHeldRole(t, database, issue, "ses-c", "checker")
 
 	for name, role := range map[string]string{
-		"the controller":          "controller",
-		"a name with a capital":   "Checker",
-		"a name of 33 characters": "c" + strings.Repeat("h", 32),
+		"the controller":                      "controller",
+		"the sub-owner":                       "sub-owner",
+		"a name an issue pod uses for itself": "launcher",
+		"a name with a capital":               "Checker",
+		"a name of 33 characters":             "c" + strings.Repeat("h", 32),
 	} {
 		response := putRoleHoldersAs(t, handler, issue, map[string]any{
 			"holders": []issueRoleHolder{{Role: "tester", Session: "ses-t2"}, {Role: role, Session: "ses-x"}},
@@ -775,7 +778,8 @@ func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 
 // The contract spells a role as the route takes it, a name of the role grammar, in the `pattern` of
 // each shape, and lists no enum of roles: the route takes a role the deployment defines, which no
-// list names. The tag must spell the pattern legionclaim.IsRole matches.
+// list names. The tag must spell the pattern legionclaim.IsIssueRole matches; the names the daemon
+// reserves, which the route refuses too, are said in the route's description.
 func TestTheRoleHolderShapesSpellTheRoleGrammar(t *testing.T) {
 	t.Parallel()
 	for _, shape := range []any{issueRoleHolder{}, issueRoleHolderRecord{}} {
@@ -836,10 +840,12 @@ func TestTheContractRequiresTheRoleAndTheSessionOfEachHolder(t *testing.T) {
 	}
 }
 
-// The table's own check on role holds the role grammar the route takes (legionclaim.IsRole), so a
-// row the route writes is never refused by the table, a 500, and a row written past the route is
-// held to the same rule: a role the deployment defines and a name of 32 characters are stored, and
-// the controller, a name with a capital and a name of 33 characters are refused by the check.
+// The table's own check on role holds the role grammar, every name the route takes
+// (legionclaim.IsIssueRole), so a row the route writes is never refused by the table, a 500: a role
+// the deployment defines and a name of 32 characters are stored, and the controller, a name with a
+// capital and a name of 33 characters are refused by the check. The check is wider than the route
+// by the other names the daemon reserves, the sub-owner's and an issue pod's own, which no
+// deployment defines and the daemon never publishes.
 func TestTheRoleHoldersTableChecksTheRoleGrammar(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

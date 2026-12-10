@@ -300,6 +300,41 @@ test("collaboratorSections puts a deployment role's agents in a Legion section a
   }
 });
 
+// A row whose Legion record names a name the daemon reserves, the sub-owner's or one an issue pod
+// uses for itself, is held by no role of an issue (`isIssueRole`, the daemon's `claim.IsRole`): it
+// is listed among the other agents rather than given a Legion section, while a role the deployment
+// defines keeps its own section.
+test("collaboratorSections lists a row of a name the daemon reserves among the other agents", async () => {
+  const collaborators: IssueCollaborators = {
+    agents: [
+      legionAgent("checker", "checker", "2026-10-26T03:00:00Z"),
+      legionAgent("sub-owner", "sub-owner", "2026-10-26T02:00:00Z"),
+      legionAgent("launcher", "launcher", "2026-10-26T01:00:00Z"),
+    ],
+    issue_key: "CORE-1",
+    legion_registry: "ok",
+    people: [],
+  };
+  const sections = collaboratorSections(collaborators);
+  expect(
+    sections.legion.map(({ agents, role }) => [role, agents.map((agent) => agent.session_id)])
+  ).toEqual([["checker", ["checker"]]]);
+  expect(sections.others.map((agent) => agent.session_id)).toEqual(["sub-owner", "launcher"]);
+
+  const tab = renderTab(collaborators);
+  try {
+    const others = await screen.findByRole("region", { name: "Other agents" });
+    expect(sessionsIn(others)).toEqual(["sub-owner", "launcher"]);
+    const legion = screen.getByRole("region", { name: "Legion agents" });
+    expect(within(legion).queryByRole("region", { name: "sub-owner" })).toBeNull();
+    expect(sessionsIn(within(legion).getByRole("region", { name: "checker" }))).toEqual([
+      "checker",
+    ]);
+  } finally {
+    tab.restore();
+  }
+});
+
 // What the page does with a registry this build does not understand: a role it has no section
 // for, and a start time no reader here parses. Both come from the Legion daemon through the
 // listener, so neither is this app's to guarantee, and neither may lose a row.

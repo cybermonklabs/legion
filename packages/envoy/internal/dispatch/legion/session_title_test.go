@@ -7,9 +7,11 @@ import (
 
 // TestASessionTitleNamesARoleAndItsIssue is the title parsing every rule reads a Legion session
 // through (packages/pi-legion/src/session-title.ts). The role is one of Legion's six or a role the
-// deployment defines, a name of the role grammar but the controller's (legionclaim.IsRole): the
-// owner's acceptance step and a role with a "-" in it among them. A name outside the grammar is no
-// role, and so is no Legion session's title.
+// deployment defines, a name of the role grammar the daemon does not reserve
+// (legionclaim.IsIssueRole): the owner's acceptance step and a role with a "-" in it among them.
+// A name outside the grammar, and a name the daemon reserves for the sub-owner or for an issue
+// pod's own use, is no role, and so is no Legion session's title; the controller's title names a
+// project, not an issue.
 func TestASessionTitleNamesARoleAndItsIssue(t *testing.T) {
 	t.Parallel()
 	for _, one := range []struct {
@@ -27,6 +29,9 @@ func TestASessionTitleNamesARoleAndItsIssue(t *testing.T) {
 		{"Legion " + strings.Repeat("r", 33) + " · INFRA-1", SessionTitle{}, false},
 		{"Legion Gardener · INFRA-1", SessionTitle{}, false},
 		{"Legion 1checker · INFRA-1", SessionTitle{}, false},
+		{"Legion sub-owner · INFRA-1", SessionTitle{}, false},
+		{"Legion launcher · INFRA-1", SessionTitle{}, false},
+		{"Legion session-writer · INFRA-1", SessionTitle{}, false},
 		{"Legion architect", SessionTitle{}, false},
 		{"A person's session", SessionTitle{}, false},
 		{"", SessionTitle{}, false},

@@ -1,4 +1,4 @@
-import { isStepRole, type LegionStepRole } from "@legion/contracts";
+import { isIssueRole, type LegionStepRole } from "@legion/contracts";
 import { holdSecret } from "@legion/contracts/held-secrets";
 import { readSecretFile } from "@legion/envoy-client/secret-file";
 
@@ -23,7 +23,7 @@ export function classifySession(env: NodeJS.ProcessEnv): LegionSessionKind {
 
   // A phase worker's role is one of Legion's six or a role of the deployment (the deployment roles'
   // contract entry).
-  if (!isStepRole(env.LEGION_ROLE)) {
+  if (!isIssueRole(env.LEGION_ROLE)) {
     throw new Error(`LEGION_ROLE "${env.LEGION_ROLE}" is not a Legion role`);
   }
   const tree = requiredEnvironment(env, "LEGION_TREE");

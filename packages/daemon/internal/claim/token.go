@@ -30,7 +30,7 @@ var (
 	// packages/contracts/src/legion-roles.ts).
 	projectToken = regexp.MustCompile(`^[a-z0-9]+$`)
 	// roleName is the role grammar (IsRoleName), and an agent's name (AgentToken).
-	roleName = regexp.MustCompile(`^` + roleGrammar + `$`)
+	roleName = regexp.MustCompile(RolePattern)
 	// agentToken is the token of a claim of an issue, the shape AgentToken builds and the split of
 	// Envoy's legionclaim (CutClaimToken): the issue's part, `legion-<project>-<issue project,
 	// lowercased>-<number>`, then "-" and the agent's name. Neither a project token nor an issue
@@ -101,15 +101,20 @@ func KeyOfProject(project, key string) bool {
 // so the write fails instead, and the caller's transaction rolls back.
 var ErrKeyOfAnotherProject = errors.New("the outbox row is keyed by another project's issue, whose rows only that project's daemon runs")
 
-// IsRoleName reports whether name is of the role grammar, `^[a-z][a-z0-9-]{0,31}$`: the grammar
-// IsRole reads, and config's roleWordShape, which reads each role's name the settings give, and
-// the grammar of Envoy's legionclaim (packages/envoy/internal/legionclaim/legionclaim.go,
-// RolePattern), which Dispatch's step record takes too. A plan's step parser (plan.ParseSteps)
-// reads a step's role by its own word, plan's nameWord, which has no bound; plan.Validate refuses a
-// step whose role neither the deployment nor a role block of the plan defines, and plan.Supported
-// refuses every role block in this release, so no step of a role longer than 32 characters is
-// taken. Each of Legion's six is of the grammar, and so are the controller's name and the
-// sub-owner's.
+// RolePattern is the role grammar as a pattern of a whole name, `^[a-z][a-z0-9-]{0,31}$`, the
+// spelling a JSON schema's `pattern` and a check of the database give it. The state's settings
+// carry it in their role catalog (internal/api's RoleCatalog), from which
+// packages/contracts/scripts/gen-go.ts generates the readers' vocabulary that have no daemon to
+// ask: Envoy's legionclaim and the contracts' legion-roles.
+const RolePattern = `^` + roleGrammar + `$`
+
+// IsRoleName reports whether name is of the role grammar (RolePattern): the grammar IsRole reads,
+// and config's roleWordShape, which reads each role's name the settings give, and the grammar of
+// Dispatch's step record. A plan's step parser (plan.ParseSteps) reads a step's role by its own
+// word, plan's nameWord, which has no bound; plan.Validate refuses a step whose role neither the
+// deployment nor a role block of the plan defines, and plan.Supported refuses every role block in
+// this release, so no step of a role longer than 32 characters is taken. Each of Legion's six is
+// of the grammar, and so are the controller's name and the sub-owner's.
 func IsRoleName(name string) bool { return roleName.MatchString(name) }
 
 // PodNames are names of the role grammar that an issue pod uses for itself. No role or agent
@@ -129,24 +134,34 @@ func IsRoleName(name string) bool { return roleName.MatchString(name) }
 //
 // IsRole reads this list for roles and, through isAgentName, for agent tokens. Config's
 // legionNames refuses them under `roles` as it refuses Legion's own names, and lists them in its
-// key table. isStepRole in packages/contracts/src/legion-roles.ts holds the
-// same list (POD_NAMES). Envoy's legionclaim.IsRole and Dispatch's step write keep the bare grammar:
-// since the loader refuses each of these names, no deployment defines one, so no claim, no plan
-// step (register_plan judges a step against the roles the deployment defines, plan.Deployment) and
-// no session of such a role exists for them to read.
+// key table. Dispatch's step write keeps the bare grammar: since the loader refuses each of these
+// names, no deployment defines one, so no claim, no plan step (register_plan judges a step against
+// the roles the deployment defines, plan.Deployment) and no session of such a role exists for it to
+// read.
 var PodNames = []Role{"launcher", "legion-testpg", "panic", "runtime", "testpg", "workload-identity", "session-writer"}
+
+// reservedNames are the names of the role grammar that no role of an issue takes (IsRole): the
+// controller's, the sub-owner's and the names an issue pod uses for itself (PodNames).
+var reservedNames = append([]Role{RoleController, RoleSubOwner}, PodNames...)
+
+// ReservedNames is every name of the role grammar that IsRole refuses, in the order reservedNames
+// lists them. The state's settings carry it in their role catalog (internal/api's RoleCatalog),
+// from which the readers that have no daemon to ask take the same refusals. The answer is a fresh
+// slice, so a caller that changes it leaves the next caller's answer whole.
+func ReservedNames() []Role { return slices.Clone(reservedNames) }
 
 // IsRole reports whether a claim of an issue can be on role: a name of the role grammar
 // (IsRoleName) but the controller's, the sub-owner's (RoleSubOwner) and the names an issue pod uses
-// for itself (PodNames). The controller's claim holds no issue, and no pod's role list holds the
-// sub-owner, which writes the parts of a task in Dispatch, so NewToken builds a token of neither.
-// Envoy's legionclaim.IsRole reads the same grammar and refuses the controller alone, so it takes
-// the sub-owner and PodNames, which this refuses. IsRole is the grammar and those exceptions: it
-// takes Legion's six (IsBuiltin) and every other name of the grammar (IsDeploymentRole),
-// `acceptance`, the name of Legion's own step of acceptance, which the architect works, among them.
-// Which of those names a deployment defines is its settings' to say.
+// for itself (PodNames), the names ReservedNames lists. The controller's claim holds no issue, and
+// no pod's role list holds the sub-owner, which writes the parts of a task in Dispatch, so NewToken
+// builds a token of neither. IsRole is the grammar and those exceptions: it takes Legion's six
+// (IsBuiltin) and every other name of the grammar (IsDeploymentRole), `acceptance`, the name of
+// Legion's own step of acceptance, which the architect works, among them. Which of those names a
+// deployment defines is its settings' to say. Envoy's legionclaim.IsIssueRole and the contracts'
+// isIssueRole are generated from the pattern and the names the settings' role catalog carries, so
+// every reader with no daemon to ask refuses the same names.
 func IsRole(role Role) bool {
-	return role != RoleController && role != RoleSubOwner && !slices.Contains(PodNames, role) && IsRoleName(string(role))
+	return IsRoleName(string(role)) && !slices.Contains(reservedNames, role)
 }
 
 // IsBuiltin reports whether role is one of Legion's six (Roles).
