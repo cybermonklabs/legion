@@ -430,7 +430,8 @@ jobs:
         with:
           job: envoy-go
           export-go-env: 'true'
-      # The priorities read's four tests need a Postgres that preloads pg_stat_statements. The
+      # The priorities read's four tests, and the meaning-scan catalog's test, which compares the
+      # query ids such a server computes, need a Postgres that preloads pg_stat_statements. The
       # service above is held to postgres-service-settings.sh --command (check-workflow-files.sh
       # rule 7), which does not preload pg_stat_statements, so start a second container on port 5433 for
       # api_pg_stat_test. It starts before the tests, as the round-trip probe below measures it
@@ -455,11 +456,11 @@ jobs:
           "postgres=${{ job.services.postgres.id }}:5432" pg-stat-statements=pg-stat-statements:5433
       # Plain tests the race build cannot run (internal/bus allocation count, internal/dispatch/api's
       # two counts of the work of the walks of the list of terms, its 1 MB bound on the read route's
-      # judgment, the priorities read's four tests, its two across the fill of priority_members'
-      # fields and the append-cost measurement beside that fill, which skips unless
-      # DISPATCH_APPEND_COST is 1, and internal/dispatch/docs memory bounds, render-reuse storms,
-      # upload past the decode cap and settlement past ygo's default queue), the unit's four targets
-      # at once. api_pg_stat_test reads its server from
+      # judgment, the priorities read's four tests, the meaning-scan catalog's test, its two across
+      # the fill of priority_members' fields and the append-cost measurement beside that fill, which
+      # skips unless DISPATCH_APPEND_COST is 1, and internal/dispatch/docs memory bounds, render-reuse
+      # storms, upload past the decode cap and settlement past ygo's default queue), the unit's four
+      # targets at once. api_pg_stat_test reads its server from
       # DISPATCH_PG_STAT_DATABASE_URL (its env names that variable), the others from the service's
       # DISPATCH_TEST_DATABASE_URL.
       # why: .github/ci-notes/ci-job-envoy-go.md#why-the-race-impossible-step-and-job-have-these-timeouts

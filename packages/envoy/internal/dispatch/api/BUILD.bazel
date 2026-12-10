@@ -1317,6 +1317,7 @@ go_test(
         "lostedit_test.go",
         "maintenance_test.go",
         "markdown_round_trip_test.go",
+        "meaning_scan_catalog_test.go",
         "message_accept_test.go",
         "message_attempt_bounds_test.go",
         "message_command_outcome_aside_test.go",
@@ -2034,7 +2035,8 @@ go_test_part(
     ],
 )
 
-# The priorities read's bounds, on the second Postgres that preloads pg_stat_statements. The
+# The priorities read's bounds, and the meaning-scan catalog's live query ids, which need a server
+# that computes query ids, on the second Postgres that preloads pg_stat_statements. The
 # target's env names DISPATCH_PG_STAT_DATABASE_URL as its server's variable (storetest's
 # DatabaseURLFromEnv), which envoy-go's race-impossible step passes beside the service's
 # DISPATCH_TEST_DATABASE_URL to the unit's one bazel test; where it is unset, as in a run of this
@@ -2047,6 +2049,7 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
+            "TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID",
             "TestThePrioritiesReadAnswersAsTheMergeBaseAnswers",
             "TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan",
             "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed",

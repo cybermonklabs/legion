@@ -2851,8 +2851,9 @@ The remaining runner shapes are:
   1 MB bound on the read route's judgment and its three tests of the fill of priority_members'
   fields, and the documents package's memory bounds, render
   storms, upload past the decode cap and settlement past ygo's default queue, and the four
-  `pg_stat_statements` priorities tests over its corpus of production's counts on a second
-  Postgres started on port 5433);
+  `pg_stat_statements` priorities tests over its corpus of production's counts, and the
+  meaning-scan catalog's test of the query ids such a server computes, on a second Postgres
+  started on port 5433);
   `envoy-go-skips`, the skip counter's own test, the store-form counts, dispatch-route-adopt's
   tests and the five tagged vets; and
   `envoy-go-natslive`, the container-backed matrix, the integration suite and the callout check;
@@ -3017,7 +3018,9 @@ its answer while the fill runs, and answers as the walk over a row of an issue g
 the corpus of production's counts its binary builds (priority_read_fields_fill_test.go), and the
 cost of an append beside the fill, which skips unless DISPATCH_APPEND_COST is 1
 (priority_members_append_cost_test.go). The API's second target in the step
-(`api_pg_stat_test`) runs the four on the Postgres the job's step "Start a Postgres that preloads
+(`api_pg_stat_test`) runs the four, and the meaning-scan catalog's test
+(meaning_scan_catalog_test.go), which compares each meaning statement's query id with the one
+`pg_stat_activity` shows while it runs, on the Postgres the job's step "Start a Postgres that preloads
 pg_stat_statements" starts (DISPATCH_PG_STAT_DATABASE_URL, which the target's env names as its
 server's variable, storetest's DatabaseURLFromEnv): the bound's test reads each statement's
 database time from pg_stat_statements, which a server loads only at its start, and the service
