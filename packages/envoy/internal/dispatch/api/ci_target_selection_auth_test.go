@@ -80,6 +80,17 @@ func selectionRecordedComparisonRows(t *testing.T) {
 			if rows != wantRows {
 				t.Fatalf("refused selection left %d headers, want %d", rows, wantRows)
 			}
+			if row.want == http.StatusCreated {
+				var storedHead, storedTree, storedBase, storedComparison string
+				var selected bool
+				err := rig.database.Pool.QueryRow(t.Context(), `select h.commit_sha,h.header->>'tested_tree',h.base_sha,coalesce(h.header->>'comparison_head',''),r.selected from ci_selection_reports h join ci_selection_rows r on r.report_id=h.id`).Scan(&storedHead, &storedTree, &storedBase, &storedComparison, &selected)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if storedHead != head || storedTree != tree || storedBase != actionsScheduleCommit || storedComparison != comparison || selected {
+					t.Fatalf("comparison provenance changed: head=%s tree=%s base=%s comparison=%s selected=%t", storedHead, storedTree, storedBase, storedComparison, selected)
+				}
+			}
 		})
 	}
 }

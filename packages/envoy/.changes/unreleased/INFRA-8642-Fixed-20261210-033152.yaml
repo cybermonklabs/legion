@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A write that adds more than one attribute this build reads but cannot create yet is refused
+  naming the same attribute every time: the first one its block type declares, the order its
+  markdown renders. A document read with elements this build does not know names them the same
+  way. Before, the attribute named changed from one write to the next.
+time: 2026-12-10T03:31:52Z
+custom:
+  Issue: INFRA-8642

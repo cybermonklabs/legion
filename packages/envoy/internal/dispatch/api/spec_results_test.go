@@ -226,7 +226,7 @@ func specCheckDigest(t *testing.T, fixture map[string]string, id string) string 
 
 // specCheckRunAnswer is one check run as the stand-in GitHub serves it.
 type specCheckRunAnswer struct {
-	name, headSHA string
+	name, headSHA, conclusion, url string
 }
 
 // specGitHub is the GitHub the route reads: the installation of the repository, the repository
@@ -359,7 +359,14 @@ func (g *specGitHub) serve(t *testing.T) string {
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 			return
 		}
-		fmt.Fprintf(w, `{"id":%d,"name":%q,"head_sha":%q,"status":"in_progress"}`, id, run.name, run.headSHA)
+		status := "in_progress"
+		if run.conclusion != "" {
+			status = "completed"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": id, "name": run.name, "head_sha": run.headSHA,
+			"status": status, "conclusion": run.conclusion, "html_url": run.url,
+		})
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()

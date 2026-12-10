@@ -70,6 +70,11 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 	if err == nil && (!resultCommitSHA.MatchString(input.Commit) || !resultCommitSHA.MatchString(input.Base) || !resultCommitSHA.MatchString(input.TestedTree) || input.Configuration == nil) {
 		err = errorf(apicode.ResultInput, "a selection names commit, tested_tree, compared base and configuration")
 	}
+	// Empty arrays are an explicit empty set; an omitted or null set is
+	// an incomplete snapshot, not evidence that no targets were reached.
+	if err == nil && (input.Universe == nil || input.Reached == nil || input.NotSelected == nil) {
+		err = errorf(apicode.ResultInput, "a selection names explicit universe, reached and not_selected arrays, even when empty")
+	}
 	if err == nil {
 		if invalid := citarget.ValidateSelection(input.Universe, input.Reached, input.NotSelected); invalid != nil {
 			err = errorf(apicode.ResultInput, "%v", invalid)

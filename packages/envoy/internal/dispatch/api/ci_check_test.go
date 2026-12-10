@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // The check run every ci_check of these tests names, and the negative control a check CI proves
@@ -535,4 +537,150 @@ func TestSettlementRefusesEachBrokenCIRepoABrowserPeerWrites(t *testing.T) {
 	writeBrowserDocument(t, documents, id, documentMarkdown(t, handler, id)+"\nLater.\n")
 	settle("an edit elsewhere")
 	assertSettled("an edit elsewhere settled")
+}
+
+// Each selector combination a check proved by a Bazel target cannot carry is refused on every
+// route that writes a document, 400 INVALID_CI_CHECK naming the block and the selector it reads,
+// and the refused write leaves the document as it was. A check holding a recorded result does not
+// become a target's through a replacement, a retype, a rebuild or a new block under its id, while
+// the same selectors are written under a fresh id.
+func TestEveryDocumentWriteRefusesABrokenTargetCheck(t *testing.T) {
+	// Not parallel: pmdoc.CreateStagedForTest sets the process-wide permission to create staged elements.
+	restore := pmdoc.CreateStagedForTest()
+	defer restore()
+	const target = `ci_target="//example:checks_test"`
+	const kept = target + ` negative_control="Fail the target."`
+	for _, row := range []struct {
+		name, markdown, attribute, value string
+		attributes                       map[string]any
+	}{
+		{"case without target", `ci_test="TestA/sub"`, "ci_test", "TestA/sub", map[string]any{"ci_test": "TestA/sub"}},
+		{"configuration row 12 without target", `ci_config="race"`, "ci_config", "race", map[string]any{"ci_config": "race"}},
+		{"job cannot carry configuration", ciCheckKept + ` ci_config="race"`, "ci_config", "race", map[string]any{"ci_check": ciCheckRun, "ci_config": "race", "negative_control": ciCheckNegativeControl}},
+		{"target and job", kept + ` ci_check="go-test"`, "ci_target", "//example:checks_test", map[string]any{"ci_target": "//example:checks_test", "ci_check": "go-test", "negative_control": "Fail the target."}},
+		{"target pattern", `ci_target="//example/..." negative_control="Fail."`, "ci_target", "//example/...", map[string]any{"ci_target": "//example/...", "negative_control": "Fail."}},
+		{"target wildcard", `ci_target="//example:*" negative_control="Fail."`, "ci_target", "//example:*", map[string]any{"ci_target": "//example:*", "negative_control": "Fail."}},
+		{"relative target", `ci_target=":checks_test" negative_control="Fail."`, "ci_target", ":checks_test", map[string]any{"ci_target": ":checks_test", "negative_control": "Fail."}},
+		{"manual run", kept + ` run="bazel test //example:checks_test"`, "ci_target", "//example:checks_test", map[string]any{"ci_target": "//example:checks_test", "run": "bazel test //example:checks_test", "negative_control": "Fail the target."}},
+		{"after merge", kept + ` when="after_merge"`, "ci_target", "//example:checks_test", map[string]any{"ci_target": "//example:checks_test", "when": "after_merge", "negative_control": "Fail the target."}},
+		{"no negative control", target, "ci_target", "//example:checks_test", map[string]any{"ci_target": "//example:checks_test"}},
+		{"common configuration alone", kept + ` ci_config="ci"`, "ci_target", "//example:checks_test", map[string]any{"ci_target": "//example:checks_test", "ci_config": "ci", "negative_control": "Fail the target."}},
+		{"configured manual run", kept + ` ci_config="race" run="bazel test"`, "ci_target", "//example:checks_test", map[string]any{"ci_target": "//example:checks_test", "ci_config": "race", "run": "bazel test", "negative_control": "Fail the target."}},
+		{"configured after merge", kept + ` ci_config="race" when="after_merge"`, "ci_target", "//example:checks_test", map[string]any{"ci_target": "//example:checks_test", "ci_config": "race", "when": "after_merge", "negative_control": "Fail the target."}},
+		{"configured no negative control", target + ` ci_config="race"`, "ci_target", "//example:checks_test", map[string]any{"ci_target": "//example:checks_test", "ci_config": "race"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			handler, _, broken := newBrokenTestServer(t)
+			issue := createInteractionIssue(t, handler, "TCW", "Target check write rules", "A spec\n")
+			document := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckOrdinary))
+			id := document.Artifact.ID
+			before := documentMarkdown(t, handler, id)
+			added := before + "\n" + ciCheckBlock("c2", row.markdown)
+			for _, route := range []struct {
+				name string
+				call func() *httptest.ResponseRecorder
+			}{
+				{"issue spec", func() *httptest.ResponseRecorder {
+					return createIssueRequest(t, handler, map[string]any{"project": "TCW", "title": "Refused", "spec": ciCheckBlock("c2", row.markdown)})
+				}},
+				{"new document", func() *httptest.ResponseRecorder {
+					return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{"name": "other.md", "content": ciCheckBlock("c2", row.markdown)}, "alice")
+				}},
+				{"replacement", func() *httptest.ResponseRecorder { return uploadVerification(t, handler, issue.Key, added) }},
+				{"insert", func() *httptest.ResponseRecorder {
+					return applyOp(t, handler, id, map[string]any{"op": "insert", "after": "end", "markdown": ciCheckBlock("c2", row.markdown)})
+				}},
+				{"rebuild", func() *httptest.ResponseRecorder {
+					broken.failNextLoad(id)
+					return dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild", map[string]any{"markdown": added}, "alice")
+				}},
+			} {
+				t.Run(route.name, func(t *testing.T) {
+					expectRefusal(t, route.name, route.call(), http.StatusBadRequest, "INVALID_CI_CHECK", "c2", row.attribute, row.value)
+				})
+			}
+			expectRefusal(t, "retype", applyOp(t, handler, id, map[string]any{
+				"op": "retype", "block": "c1", "type": "check", "attributes": row.attributes,
+			}), http.StatusBadRequest, "INVALID_CI_CHECK", "c1", row.attribute, row.value)
+			if after := documentMarkdown(t, handler, id); after != before {
+				t.Fatalf("refused write changed the document: %q, want %q", after, before)
+			}
+		})
+	}
+	t.Run("a recorded result cannot become target evidence", func(t *testing.T) {
+		handler, _, broken := newBrokenTestServer(t)
+		issue := createInteractionIssue(t, handler, "TCO", "Existing manual evidence", "A spec\n")
+		document := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckOrdinary))
+		id := document.Artifact.ID
+		if response := recordResult(t, handler, issue.Key, resultBody("c1", "pass", headCommit, nil)); response.Code != http.StatusCreated {
+			t.Fatalf("record ordinary result: %d %s", response.Code, response.Body.String())
+		}
+		before := documentMarkdown(t, handler, id)
+		identity := []string{"c1", "ci_target", "//example:checks_test"}
+		expectRefusal(t, "replacement adopting a manual result", uploadVerification(t, handler, issue.Key, ciCheckBlock("c1", kept)), http.StatusBadRequest, "INVALID_CI_CHECK", identity...)
+		expectRefusal(t, "retype adopting a manual result", applyOp(t, handler, id, map[string]any{"op": "retype", "block": "c1", "type": "check", "attributes": map[string]any{"ci_target": "//example:checks_test", "negative_control": "Fail the target."}}), http.StatusBadRequest, "INVALID_CI_CHECK", identity...)
+		broken.failNextLoad(id)
+		expectRefusal(t, "rebuild adopting a manual result", dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild", map[string]any{"markdown": ciCheckBlock("c1", kept)}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", identity...)
+		if after := documentMarkdown(t, handler, id); after != before {
+			t.Fatalf("manual-evidence adoption changed the document: %q, want %q", after, before)
+		}
+		if response := applyOp(t, handler, id, map[string]any{"op": "insert", "after": "end", "markdown": ciCheckBlock("c3", kept)}); response.Code != http.StatusOK {
+			t.Fatalf("the same selectors under a fresh block id: %d %s", response.Code, response.Body.String())
+		}
+		if check := checkOf(t, readResults(t, handler, issue.Key), "c3"); check.CITarget != "//example:checks_test" || len(check.Results) != 0 {
+			t.Fatalf("the fresh target check reads %+v, want its target and no result", check)
+		}
+		if response := applyOp(t, handler, id, map[string]any{"op": "delete", "block": "c1"}); response.Code != http.StatusOK {
+			t.Fatalf("delete recorded block: %d %s", response.Code, response.Body.String())
+		}
+		expectRefusal(t, "reusing the recorded block id", applyOp(t, handler, id, map[string]any{"op": "insert", "after": "end", "markdown": ciCheckBlock("c1", kept)}), http.StatusBadRequest, "INVALID_CI_CHECK", identity...)
+	})
+}
+
+// targetSelectorRoundTrip writes every target selector through a retype, a replacement and a
+// rebuild and reads them back as written; each v1 and v2 manual-result route and dry run refuses
+// the target check with CHECK_PROVED_BY_CI and stores no evidence, and a job-only check is still
+// written beside it.
+func targetSelectorRoundTrip(t *testing.T) {
+	handler, database, broken := newBrokenTestServer(t)
+	issue := createInteractionIssue(t, handler, "TCR", "Target selectors round trip", "A spec\n")
+	document := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "Intro.\n\n"+ciCheckBlock("target", ciCheckOrdinary))
+	id := document.Artifact.ID
+	attributes := map[string]any{"ci_target": "@@//example:checks_test", "ci_test": "TestA/sub", "ci_config": "race natslive", "negative_control": "Fail the target."}
+	markdown := `ci_target="@@//example:checks_test" ci_test="TestA/sub" ci_config="race natslive" negative_control="Fail the target."`
+	if response := applyOp(t, handler, id, map[string]any{"op": "retype", "block": "target", "type": "check", "attributes": attributes}); response.Code != http.StatusOK {
+		t.Fatalf("valid retype: %d %s", response.Code, response.Body.String())
+	}
+	if response := uploadVerification(t, handler, issue.Key, "Intro.\n\n"+ciCheckBlock("target", markdown)); response.Code != http.StatusCreated {
+		t.Fatalf("valid replacement: %d %s", response.Code, response.Body.String())
+	}
+	broken.failNextLoad(id)
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild", map[string]any{"markdown": "Intro.\n\n" + ciCheckBlock("target", markdown)}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("valid rebuild: %d %s", response.Code, response.Body.String())
+	}
+	check := checkOf(t, readResults(t, handler, issue.Key), "target")
+	if check.CITarget != "@@//example:checks_test" || check.CITest != "TestA/sub" || check.CIConfig != "race natslive" {
+		t.Fatalf("selectors did not round trip as written: %+v", check)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		for _, suffix := range []string{"", "/dry-run"} {
+			for _, role := range []string{"tester", "implementer"} {
+				t.Run(version+suffix+"/"+role, func(t *testing.T) {
+					response := dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/results"+suffix, resultBody("target", "pass", headCommit, map[string]any{"role": role}), "alice")
+					if code, text := refusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" || !strings.Contains(text, "target") {
+						t.Fatalf("manual result accepted: %d %s", response.Code, response.Body.String())
+					}
+				})
+			}
+		}
+	}
+	if check := checkOf(t, readResults(t, handler, issue.Key), "target"); len(check.Results) != 0 || resultEventsOn(t, database, issue.Key) != 0 {
+		t.Fatalf("refused manual results left stored evidence: %+v", check.Results)
+	}
+	if response := applyOp(t, handler, id, map[string]any{"op": "insert", "after": "end", "markdown": ciCheckBlock("legacy", ciCheckKept)}); response.Code != http.StatusOK {
+		t.Fatalf("legacy job-only check: %d %s", response.Code, response.Body.String())
+	}
+	if check := checkOf(t, readResults(t, handler, issue.Key), "legacy"); check.CICheck != ciCheckRun || check.CITarget != "" {
+		t.Fatalf("job-only check changed: %+v", check)
+	}
 }

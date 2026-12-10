@@ -19,8 +19,13 @@ func TestTargetSelectorsAreReadBeforeTheyCanBeCreated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read staged selectors: %v", err)
 	}
-	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) {
-		t.Fatalf("create staged selectors: %v, want schema refusal", err)
+	// The refusal names the first selector in the order the check declares, the order its markdown
+	// renders, on every write: the block's values are a map, whose order changes between reads.
+	first := Element{Kind: AttributeElement, Block: "check", Name: "ci_target"}.String()
+	for range 64 {
+		if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), first) {
+			t.Fatalf("create staged selectors: %v, want schema refusal naming %s", err, first)
+		}
 	}
 	if _, err := ParseForWrite(markdown+"\nMore.\n", stored); err != nil {
 		t.Fatalf("edit beside stored selectors: %v", err)

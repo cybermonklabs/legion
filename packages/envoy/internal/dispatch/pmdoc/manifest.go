@@ -574,7 +574,10 @@ func DocumentSince(doc *Node) int {
 
 // eachElement calls yield with each element of m that nodes hold, in document order, until yield
 // returns false: each node, mark and typed block, each attribute a typed block holds a value for,
-// and each enum attribute's value. It reports whether yield never returned false.
+// and each enum attribute's value. A typed block's attributes come in the order its type declares
+// them, the order the renderer writes them in its markdown, and then each name the type does not
+// declare, sorted: the values are a map, and a refusal naming the first element must name the
+// same one on every read. It reports whether yield never returned false.
 func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) bool {
 	for _, node := range nodes {
 		if node == nil {
@@ -584,15 +587,39 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 			if !yield(Element{Kind: TypedBlockElement, Name: node.Type}) {
 				return false
 			}
-			for name, value := range node.Attrs.Block {
+			attribute := func(name string, value any) bool {
 				if value == nil {
-					continue
+					return true
 				}
 				if !yield(Element{Kind: AttributeElement, Block: node.Type, Name: name}) {
 					return false
 				}
 				if choice, ok := value.(string); ok && typ.Attributes.Get(name).Kind == BlockAttributeEnum {
-					if !yield(Element{Kind: ChoiceElement, Block: node.Type, Attribute: name, Name: choice}) {
+					return yield(Element{Kind: ChoiceElement, Block: node.Type, Attribute: name, Name: choice})
+				}
+				return true
+			}
+			declared := 0
+			for _, schema := range typ.Attributes {
+				value, held := node.Attrs.Block[schema.Name]
+				if !held {
+					continue
+				}
+				declared++
+				if !attribute(schema.Name, value) {
+					return false
+				}
+			}
+			if declared < len(node.Attrs.Block) {
+				undeclared := make([]string, 0, len(node.Attrs.Block)-declared)
+				for name := range node.Attrs.Block {
+					if !typ.Attributes.Has(name) {
+						undeclared = append(undeclared, name)
+					}
+				}
+				slices.Sort(undeclared)
+				for _, name := range undeclared {
+					if !attribute(name, node.Attrs.Block[name]) {
 						return false
 					}
 				}

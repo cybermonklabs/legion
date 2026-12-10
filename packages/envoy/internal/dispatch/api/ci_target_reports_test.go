@@ -1,8 +1,13 @@
 package api
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 )
 
 // These reports are semantic inputs, not captured runner output. The caller names
@@ -21,30 +26,112 @@ func targetReportBody(commit string) map[string]any {
 func TestTargetReportAuthenticationAndAttribution(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		changes []func(map[string]any)
-		commit  string
-		want    int
+		name, base, commit, tree, event, job string
+		changes                              []func(map[string]any)
+		want                                 int
+		setup                                func(*actionsResultsRig)
 	}{
-		{name: "A1 pull request binds the verified head", changes: []func(map[string]any){workflowRefs(actionsCIWorkflowPath)}, commit: actionsPullHead, want: http.StatusCreated},
+		{name: "A1 pull request binds the verified head", changes: []func(map[string]any){workflowRefs(actionsCIWorkflowPath)}, commit: actionsPullHead, tree: actionsMergeCommit, event: "pull_request", job: "go-checks", want: http.StatusCreated},
 		{name: "A1 caller cannot choose another head", changes: []func(map[string]any){workflowRefs(actionsCIWorkflowPath)}, commit: actionsOtherCommit, want: http.StatusForbidden},
-		{name: "A2 merge group keeps its own tree", changes: []func(map[string]any){queueRun}, commit: actionsQueueCommit, want: http.StatusCreated},
-		{name: "A3 scheduled target can pass", changes: []func(map[string]any){scheduledRun}, commit: actionsScheduleCommit, want: http.StatusCreated},
+		{name: "A2 merge group keeps its own tree", changes: []func(map[string]any){queueRun}, commit: actionsQueueCommit, tree: actionsQueueCommit, event: "merge_group", job: "go-checks", want: http.StatusCreated},
+		{name: "A2 merge group cannot report a member head", changes: []func(map[string]any){queueRun}, commit: actionsPullHead, want: http.StatusForbidden},
+		{name: "A3 and A4 scheduled whole-unit run stores its actual targets and infers no selection", changes: []func(map[string]any){scheduledRun}, commit: actionsScheduleCommit, tree: actionsScheduleCommit, event: "schedule", job: "go-checks", want: http.StatusCreated},
+		{name: "A5 review entry retains called job identity", base: actionsProbeReviewClaims, commit: actionsReviewHead, tree: actionsReviewMerge, event: "pull_request_review", job: "probe / probe", want: http.StatusCreated},
+		{name: "A6 admitted reusable invocation", changes: []func(map[string]any){workflowRefs(actionsCalledWorkflowPath), func(claims map[string]any) { claims["check_run_id"] = fmt.Sprint(actionsCalledCheckRun) }}, commit: actionsPullHead, tree: actionsMergeCommit, event: "pull_request", job: "envoy-go / envoy-go", want: http.StatusCreated},
+		{name: "A6 admitted docs invocation keeps its own job", changes: []func(map[string]any){workflowRefs(".github/workflows/docs-site.yaml")}, commit: actionsPullHead, tree: actionsMergeCommit, event: "pull_request", job: "docs / build-share", want: http.StatusCreated, setup: func(rig *actionsResultsRig) {
+			rig.github.workflows[actionsMergeCommit][actionsCIWorkflowPath] += "  docs:\n    uses: ./.github/workflows/docs-site.yaml\n"
+			rig.github.workflows[actionsMergeCommit][".github/workflows/docs-site.yaml"] = "jobs:\n  build:\n    name: build-share\n    runs-on: ubuntu-latest\n    steps:\n      - run: bazel test //docs/site:build\n"
+			rig.github.checkRuns[actionsOwnCheckRun] = specCheckRunAnswer{name: "docs / build-share", headSHA: actionsPullHead}
+		}},
+		{name: "A8 wrong repository", changes: []func(map[string]any){func(claims map[string]any) { claims["repository"] = "example/other" }, workflowRefs(actionsCIWorkflowPath)}, commit: actionsPullHead, want: http.StatusForbidden},
+		{name: "A8 unverified check run", changes: []func(map[string]any){workflowRefs(actionsCIWorkflowPath), func(claims map[string]any) { claims["check_run_id"] = "999" }}, commit: actionsPullHead, want: http.StatusForbidden},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newActionsResultsRig(t)
-			token := rig.actionsToken(t, actionsProbeOwnClaims, row.changes...)
-			response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-targets", targetReportBody(row.commit), token)
+			if row.setup != nil {
+				row.setup(rig)
+			}
+			base := row.base
+			if base == "" {
+				base = actionsProbeOwnClaims
+			}
+			reviewTestedOn(actionsReviewMainCommit, "behind")(rig.github)
+			token := rig.actionsToken(t, base, row.changes...)
+			response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-targets", completeTargetReportBody(row.commit), token)
 			if response.Code != row.want {
 				t.Fatalf("target report status=%d body=%s, want %d", response.Code, response.Body.String(), row.want)
 			}
+			var count int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from ci_target_reports`).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if row.want != http.StatusCreated {
+				if count != 0 {
+					t.Fatalf("refused identity left %d target headers", count)
+				}
+				return
+			}
+			if count != 1 {
+				t.Fatalf("accepted report stored %d headers", count)
+			}
+			var encoded []byte
+			var commit string
+			if err := rig.database.Pool.QueryRow(t.Context(), `select header,commit_sha from ci_target_reports`).Scan(&encoded, &commit); err != nil {
+				t.Fatal(err)
+			}
+			var header citarget.Header
+			if err := json.Unmarshal(encoded, &header); err != nil {
+				t.Fatal(err)
+			}
+			if commit != row.commit || header.Repository != actionsRepository || header.Commit != row.commit ||
+				header.TestedTree != row.tree || header.EventName != row.event || header.Job != row.job || header.JobName == "" || header.RunID == 0 || header.RunAttempt != 1 || header.CheckRunID == 0 {
+				t.Fatalf("verified identity lost: %s, want commit=%s tree=%s event=%s job=%s", encoded, row.commit, row.tree, row.event, row.job)
+			}
+			var selections int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from ci_selection_reports`).Scan(&selections); err != nil {
+				t.Fatal(err)
+			}
+			if selections != 0 {
+				t.Fatalf("actual reports inferred %d nonselection snapshots", selections)
+			}
+			ordinary := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": actionsProject, "title": "Forbidden", "spec": "No write.\n"}, token)
+			if ordinary.Code != http.StatusForbidden {
+				t.Fatalf("results credential wrote an ordinary route: %d %s", ordinary.Code, ordinary.Body.String())
+			}
 		})
 	}
+	t.Run("A8 identical retry remains evidence and contradictory retry is atomic", func(t *testing.T) {
+		rig := newActionsResultsRig(t)
+		body := completeTargetReportBody(actionsPullHead)
+		token := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath))
+		for range 2 {
+			response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-targets", body, token)
+			if response.Code != http.StatusCreated {
+				t.Fatalf("identical delivery: %d %s", response.Code, response.Body.String())
+			}
+		}
+		body["records"].([]any)[0].(map[string]any)["status"] = "FAILED"
+		valid := targetReportBody(actionsPullHead)["records"].([]any)[0].(map[string]any)
+		valid["id"].(map[string]any)["label"] = "//example:other_test"
+		body["records"] = append([]any{valid}, body["records"].([]any)...)
+		refused := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-targets", body, token)
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "RESULT_CONTRADICTS" {
+			t.Fatalf("contradictory retry: %d %s", refused.Code, refused.Body.String())
+		}
+		var headers, rows int
+		if err := rig.database.Pool.QueryRow(t.Context(), `select (select count(*) from ci_target_reports),(select count(*) from ci_target_rows)`).Scan(&headers, &rows); err != nil {
+			t.Fatal(err)
+		}
+		if headers != 2 || rows != 2 {
+			t.Fatalf("refused retry partially stored: headers=%d rows=%d, want 2/2", headers, rows)
+		}
+	})
 }
 
 func TestSelectionReportIsAnExplicitComplement(t *testing.T) {
 	t.Parallel()
 	selectionRecordedComparisonRows(t)
+	selectionAtomicComplementRows(t)
 	rig := newActionsResultsRig(t)
 	token := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath))
 	body := map[string]any{
@@ -56,4 +143,102 @@ func TestSelectionReportIsAnExplicitComplement(t *testing.T) {
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("overlapping selected and not-selected sets: status=%d body=%s, want 400", response.Code, response.Body.String())
 	}
+}
+
+func selectionAtomicComplementRows(t *testing.T) {
+	t.Helper()
+	for _, row := range []struct {
+		name   string
+		change func(map[string]any)
+	}{
+		{"partial complement", func(body map[string]any) { body["not_selected"] = []string{} }},
+		{"missing universe", func(body map[string]any) { delete(body, "universe"); body["not_selected"] = []string{} }},
+		{"null universe", func(body map[string]any) { body["universe"] = nil; body["not_selected"] = []string{} }},
+		{"missing reached set", func(body map[string]any) { delete(body, "reached") }},
+		{"null reached set", func(body map[string]any) { body["reached"] = nil }},
+		{"missing not-selected set", func(body map[string]any) {
+			delete(body, "not_selected")
+			body["reached"] = []string{"//example:checks_test"}
+		}},
+		{"null not-selected set", func(body map[string]any) {
+			body["not_selected"] = nil
+			body["reached"] = []string{"//example:checks_test"}
+		}},
+		{"nonmember reached target", func(body map[string]any) { body["reached"] = []string{"//example:not_a_member_test"} }},
+		{"overlapping sets", func(body map[string]any) { body["reached"] = []string{"//example:checks_test"} }},
+		{"repeated universe member", func(body map[string]any) {
+			body["universe"] = append(body["universe"].([]any), body["universe"].([]any)[0])
+		}},
+		{"missing configuration", func(body map[string]any) { delete(body, "configuration") }},
+		{"oversized universe", func(body map[string]any) {
+			universe, notSelected := make([]any, citarget.MaxRecords+1), make([]string, citarget.MaxRecords+1)
+			for index := range universe {
+				label := fmt.Sprintf("//example:case_%d_test", index)
+				universe[index], notSelected[index] = map[string]any{"label": label, "tags": []string{}}, label
+			}
+			body["universe"], body["not_selected"] = universe, notSelected
+		}},
+	} {
+		t.Run("A8 atomic selection refusal "+row.name, func(t *testing.T) {
+			rig := newActionsResultsRig(t)
+			rig.github.parents[actionsMergeCommit] = []string{actionsScheduleCommit, actionsPullHead}
+			rig.github.compares["main..."+actionsScheduleCommit] = "behind"
+			token := targetChangesToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
+			body := selectionBody(actionsPullHead, actionsMergeCommit, actionsScheduleCommit, "")
+			row.change(body)
+			response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-selections", body, token)
+			if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "RESULT_INPUT" {
+				t.Fatalf("invalid selection accepted: %d %s", response.Code, response.Body.String())
+			}
+			var headers, rows int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select (select count(*) from ci_selection_reports),(select count(*) from ci_selection_rows)`).Scan(&headers, &rows); err != nil {
+				t.Fatal(err)
+			}
+			if headers != 0 || rows != 0 {
+				t.Fatalf("refused snapshot partially stored: headers=%d rows=%d", headers, rows)
+			}
+			if row.name == "oversized universe" && !strings.Contains(response.Body.String(), fmt.Sprint(citarget.MaxRecords)) {
+				t.Fatalf("batch refusal omits its bound: %s", response.Body.String())
+			}
+		})
+	}
+	t.Run("A7 held-back reached target remains selected", func(t *testing.T) {
+		rig := newActionsResultsRig(t)
+		rig.github.parents[actionsMergeCommit] = []string{actionsScheduleCommit, actionsPullHead}
+		rig.github.compares["main..."+actionsScheduleCommit] = "behind"
+		token := targetChangesToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
+		body := selectionBody(actionsPullHead, actionsMergeCommit, actionsScheduleCommit, "")
+		body["reached"], body["not_selected"] = []string{"//example:checks_test"}, []string{}
+		response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-selections", body, token)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("held-back reached selection: %d %s", response.Code, response.Body.String())
+		}
+		var selected bool
+		var base string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select r.selected,h.base_sha from ci_selection_reports h join ci_selection_rows r on r.report_id=h.id`).Scan(&selected, &base); err != nil {
+			t.Fatal(err)
+		}
+		if !selected || base != actionsScheduleCommit {
+			t.Fatalf("held-back target lost reached/base facts: selected=%t base=%s", selected, base)
+		}
+	})
+	t.Run("A8 explicit empty snapshot is valid", func(t *testing.T) {
+		rig := newActionsResultsRig(t)
+		rig.github.parents[actionsMergeCommit] = []string{actionsScheduleCommit, actionsPullHead}
+		rig.github.compares["main..."+actionsScheduleCommit] = "behind"
+		token := targetChangesToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
+		body := selectionBody(actionsPullHead, actionsMergeCommit, actionsScheduleCommit, "")
+		body["universe"], body["reached"], body["not_selected"] = []any{}, []string{}, []string{}
+		response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-selections", body, token)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("explicit empty snapshot: %d %s", response.Code, response.Body.String())
+		}
+		var headers, rows int
+		if err := rig.database.Pool.QueryRow(t.Context(), `select (select count(*) from ci_selection_reports),(select count(*) from ci_selection_rows)`).Scan(&headers, &rows); err != nil {
+			t.Fatal(err)
+		}
+		if headers != 1 || rows != 0 {
+			t.Fatalf("empty snapshot invented target evidence: headers=%d rows=%d", headers, rows)
+		}
+	})
 }
