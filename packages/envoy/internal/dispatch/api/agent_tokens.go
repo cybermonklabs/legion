@@ -141,6 +141,8 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 	if !ok {
 		return
 	}
+	// PLANTED FAULT R19: the mint takes read off the set before it picks the token's table, so a read-only token is kept in agent_tokens as a token that writes.
+	scopes = slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return scope == model.ScopeRead })
 	// Each statement names its table in its own text (agentTokenInsert).
 	insert := `insert into agent_tokens ` + agentTokenInsert
 	if slices.Contains(scopes, model.ScopeRead) {
