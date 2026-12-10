@@ -150,7 +150,7 @@ test("dialChannelNats keeps the broker token renewed until it is stopped", async
   await Bun.sleep(2_500)
   expect(fake.reconnects()).toBe(1)
   expect(broker.minted).toHaveLength(minted)
-}, 15_000)
+})
 
 test("a pod session registered past the trade deadline still comes up, admitted", async () => {
   // #4153's rule: a trade made before the pod's registration is retried for as long as the session

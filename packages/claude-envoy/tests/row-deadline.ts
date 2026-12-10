@@ -8,10 +8,11 @@
  * its own `ROW_TIMEOUT_MS` to `untilTheGuard` instead, and the open-asks scan its row's
  * `SCAN_ROW_LIMIT_MS` (`./hook-wait-sites.ts`).
  *
- * These waits give up `NAMED_BEFORE_GUARD_MS` before their guard, counted from `rowStarted`.
- * `beforeTheGuard` names the fact it waited for and what the child wrote. Rows on the command's
- * guard wait through `@legion/test-fixtures/wait` instead, and can still use `collected` to read
- * child output.
+ * These waits give up `NAMED_BEFORE_GUARD_MS` before their guard, counted from `rowStarted`, and
+ * `beforeTheGuard` names the fact it waited for and what the child wrote. In a row on the
+ * command's longer guard they still give up inside `ROW_GUARD_MS`. A wait through
+ * `@legion/test-fixtures/wait` ends at the row's deadline instead, and `collected` still reads
+ * child output for it.
  */
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import type { Subprocess } from "bun"
@@ -45,11 +46,11 @@ export function collected(stream: ReadableStream<Uint8Array>): {
   return { text: () => text, ended }
 }
 
-/** The milliseconds left until a wait here gives up, `NAMED_BEFORE_GUARD_MS` before the row's
- *  guard: the deadline to hand a wait that names itself when it gives up (`waitFor`, an MCP
- *  `connect`'s `timeout`), so it fails by its own name where Bun's line would name nothing.
- *  `guardMs` is the limit the row states, `ROW_GUARD_MS` unless the row states another, such as
- *  the 600 s of a row that chains whole server steps (`ROW_TIMEOUT_MS`, `./reopen-server.ts`). */
+/** The milliseconds left until a wait here gives up, `NAMED_BEFORE_GUARD_MS` before `guardMs`
+ *  from the row's start: the timeout to hand a request that names itself when it gives up (an MCP
+ *  `connect`'s or request's `timeout`), so it fails by its own name where Bun's line would name
+ *  nothing. `guardMs` is `ROW_GUARD_MS` unless the caller names another, such as the 600 s of a
+ *  row that chains whole server steps (`ROW_TIMEOUT_MS`, `./reopen-server.ts`). */
 export function untilTheGuard(guardMs: number = ROW_GUARD_MS): number {
   return Math.max(0, rowStartedAt + guardMs - NAMED_BEFORE_GUARD_MS - performance.now())
 }

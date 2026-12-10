@@ -5,11 +5,12 @@
 // process, which stands in for the `codex` process: the session record names this process and
 // a stand-in `codex` binary that writes each `codex queue` it is asked for to a file, which is how
 // every line reaches an idle Codex session (`../src/codex/codex-delivery`).
-import { expect, test } from "bun:test"
+import { beforeEach, expect, test } from "bun:test"
 import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { waitFor } from "./channel-session-harness"
 import {
   CODEX_QUEUED,
@@ -26,6 +27,10 @@ const CONTROL = agentStreamControlSubject(SESSION)
 const DIRECT = legacyAgentSubject(SESSION)
 const QUEUED = CODEX_QUEUED
 const codexSession = codexSessionFor(SESSION)
+
+// Every row keeps its own guard, `ROW_TIMEOUT_MS`, above the command's, and declares it for its
+// waits (`useRowGuard`), so each wait ends at the row's deadline under that guard.
+beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
 
 test(
   "a Codex session's NATS connection closed for good is dialed again: the relay reopens on a new connection at a new epoch, and the end of the outage is told once",

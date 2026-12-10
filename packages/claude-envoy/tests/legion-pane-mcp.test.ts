@@ -1,4 +1,4 @@
-import { beforeEach, expect, setDefaultTimeout, test } from "bun:test"
+import { beforeEach, expect, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { join, resolve } from "node:path"
@@ -14,7 +14,7 @@ import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { connectedToServer } from "./mcp-connect"
-import { ROW_GUARD_MS, rowStarted, untilTheGuard } from "./row-deadline"
+import { rowStarted, untilTheGuard } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
@@ -24,7 +24,6 @@ const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
 beforeEach(rowStarted)
-setDefaultTimeout(ROW_GUARD_MS)
 
 // The run's root holds the inbox socket, which stands in for the bridge's: Go binds that one
 // (packages/daemon/internal/claudebridge/inbox.go), so it holds to the 107 bytes a socket path holds
@@ -45,11 +44,11 @@ async function daemonFixture(name: string): Promise<Record<string, unknown>> {
 // environment. It registers once the transcript exists, claims the claim token's role, says
 // ready, offers the `legion` tool beside the Envoy tools, advertises the Send (steer) the bridge
 // serves, and hands an Envoy delivery to the inbox. The server runs with Bun's transpiler cache off
-// (`./transpiler-cache.ts`). Each wait on it ends at the row's deadline (`waitFor`), and each of its
-// MCP requests gives up by name 5 s inside the row's hang guard, this file's default
-// (`ROW_GUARD_MS`, 120 s; `untilTheGuard`, `./row-deadline.ts`), where a fixed 20 s and 5 s waits
-// stood before: the start that writes that cache into an empty HOME first is what failed the other
-// server rows (`envoy-channel-mcp.test.ts`).
+// (`./transpiler-cache.ts`): a start that writes that cache into an empty HOME is what failed the
+// other server rows (`envoy-channel-mcp.test.ts`). The row runs on the command's guard: each wait
+// on the server ends at the row's deadline (`waitFor`), and its `initialize` and each MCP request
+// give up by name 5 s inside `ROW_GUARD_MS`'s 120 s from the row's start (`untilTheGuard`,
+// `./row-deadline.ts`), both before that guard.
 test("a Legion pane's server registers on its transcript, claims its role, serves the legion tool and delivers through the inbox", async () => {
   const root = await mkdtemp(join(rootParent, rootPrefix))
   const configDir = join(root, "claude")

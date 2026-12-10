@@ -9,6 +9,7 @@
 import { expect, test } from "bun:test"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { nkeys } from "nats"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -68,9 +69,12 @@ async function sessionMod(
   return { mod, notices }
 }
 
+// A row that keeps its own guard, `ROW_TIMEOUT_MS`, above the command's, declares it for its waits
+// first (`useRowGuard`), so each wait ends at the row's deadline under that guard.
 test(
   "a NATS connection closed for good while the session runs is dialed again: the outage is told once naming why, and the relay reopens on the new connection",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const run = await startServer()
     const { broker, gate, stderr, state } = run
     const { mod, notices } = await sessionMod(run)
@@ -180,6 +184,7 @@ test(
 test(
   "a stop while the server dials a new NATS connection ends the dials, and the server exits leaving no connection open",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const run = await startServer()
     const { broker, gate, server, stderr, state } = run
     try {
@@ -305,6 +310,7 @@ test("a reopen refused for good under an nkey seed is dialed again at the next h
 test(
   "under the session's broker token a connection closed for good is reopened presenting a token, and a /clear after it moves the new connection to the new id",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const tokens = await sessionBroker()
     const next = "ses_reopen_next"
     const started = await startServer({ nonce: "fake-nonce", env: tokens.env }).catch(
@@ -384,6 +390,7 @@ test(
 test(
   "a /clear while the NATS connection is closed for good waits for the new connection and completes on it",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const run = await startServer()
     const { broker, gate, stderr, state } = run
     const next = "ses_reopen_next"

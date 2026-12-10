@@ -1031,7 +1031,7 @@ test("a pointer prompt the engine holds past the row window still has its row st
 
   expect((await rowReported(`prompt-row-${promptRows}`)).wrote).toBe("pointer")
   await turn("turn-after-slow-pointer", 1)
-}, 20_000)
+})
 
 test("session.state answers the interactive flag, current main-loop turn and unreleased row ids", async () => {
   const { server } = started()

@@ -8,7 +8,7 @@
  * a stand-in that serves the socket's wire and the broker's token exchange on one origin
  * (`@legion/envoy-client/test/relay-socket-stand-in`).
  */
-import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
@@ -19,7 +19,6 @@ import {
   startRelaySocketStandIn,
 } from "@legion/envoy-client/test/relay-socket-stand-in"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModEvent } from "../hooks/mod-protocol"
 import { startAgentStream } from "../src/agent-stream-runner"
@@ -38,10 +37,6 @@ import {
   waitFor,
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
-
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS)
 
 isolatePaneEnvironment()
 
@@ -336,7 +331,7 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
   } finally {
     await session.shutdown()
   }
-}, 30_000)
+})
 
 // A session on the relay socket is relayed no task frame: only an edge listener serves the socket,
 // and an edge listener runs no task relay. A reopen of the socket takes the subject again on the
@@ -395,4 +390,4 @@ test("a reopen of the relay socket takes the relay subject again and tells the s
   } finally {
     await session.shutdown()
   }
-}, 30_000)
+})

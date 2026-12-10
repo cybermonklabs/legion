@@ -3,7 +3,7 @@
  * (INFRA-1026): the session's own user turn, a command, a pick or a side turn, and the card every
  * refusal keeps.
  */
-import { expect, jest, setDefaultTimeout, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
@@ -26,7 +26,6 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled as waitSettled } from "@legion/test-fixtures/wait"
 import {
@@ -66,10 +65,6 @@ import {
 } from "../src/user-turn-state"
 import { beforeTheRowsDeadline } from "./before-the-rows-deadline"
 import { settled, waitFor } from "./channel-session-harness"
-
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS)
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`

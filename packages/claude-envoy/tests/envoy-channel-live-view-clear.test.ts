@@ -6,8 +6,9 @@
 // connection is admitted as one id at a time, it took no subject at all once the old id's was
 // refused. The server's own adoption of the `/clear` (`adoptHandoff`) moves it. Whole processes:
 // the mod is `./fake-mod`, and the registration is held until it has reported the `/clear`.
-import { expect, test } from "bun:test"
+import { beforeEach, expect, test } from "bun:test"
 import { agentStreamControlSubject } from "@legion/contracts"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import {
@@ -20,6 +21,10 @@ import {
 
 const BEFORE = "ses_view_before_clear"
 const AFTER = "ses_view_after_clear"
+
+// Every row keeps its own guard, `ROW_TIMEOUT_MS`, above the command's, and declares it for its
+// waits (`useRowGuard`), so each wait ends at the row's deadline under that guard.
+beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
 
 /**
  * A Claude Code channel server for session `BEFORE` whose mod reports a `/clear` to `AFTER` while

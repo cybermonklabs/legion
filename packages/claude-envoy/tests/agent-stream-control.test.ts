@@ -888,4 +888,4 @@ test("a control subscription that ends on a live connection is taken again a sec
   await Bun.sleep(1_500)
   expect(takes(cleared)).toBe(1)
   expect(live.nats.liveSubscriptions(cleared)).toBe(0)
-}, 15_000)
+})

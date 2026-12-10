@@ -2,7 +2,7 @@
 // its NATS credential, which the session's own broker token makes a start can meet) closes the mod
 // link's socket and exits non-zero, and a server whose parent is gone (its stdin at end of file)
 // exits too, rather than living on with its socket bound for a session nobody runs.
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { existsSync, realpathSync } from "node:fs"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
@@ -12,7 +12,6 @@ import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { fakeHost } from "./fake-nats-server"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
-import { ROW_GUARD_MS } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const require = createRequire(import.meta.url)
@@ -21,11 +20,9 @@ const NATS_PROTOCOL = require.resolve("nats/lib/nats-base-client/protocol.js")
 const NATS_CONNECTION = realpathSync(require.resolve("@legion/envoy-client/nats-connection"))
 const DIAL_TIMEOUT_MS = await natsDialTimeoutMs()
 
-// Each row waits on what the server does, with no deadline of its own, so its only bound is a hang
-// guard far above any real duration (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`). Fixed limits of
-// 20 s and 30 s stood here before, and each row overran its own with its file on one CPU that 200
-// busy loops share, where the rows take what they take.
-setDefaultTimeout(ROW_GUARD_MS)
+// Each row runs on the command's guard. A wait for the server's start (`startedTo`) has no duration
+// of its own and ends at the row's deadline, which that guard sets, so a start that a loaded
+// machine slows takes what it takes.
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
@@ -379,9 +376,9 @@ async function stopWhileTheDialWaits(lateMs: number): Promise<void> {
   // What decides the row is how the server ended, not when. A correct stop ends the start's wait
   // on the dial, and the process exits 0 through its own SIGTERM handler while the dial still
   // waits. A server with no handler is killed by the signal. A stop that leaves the dial's wait
-  // alone waits on a dial that never ends, and the row's own timeout fails it. A server started
-  // without the preload holds nothing. The row's own timeout is its only bound, against a process
-  // that never ends.
+  // alone waits on a dial that never ends, and the command's guard ends the row. A server started
+  // without the preload holds nothing. That guard is the row's only bound, against a process that
+  // never ends.
   expect(exitEvent(started), started.stderr()).toBe("exit 0")
   const dial =
     started.dialHoldRecord === undefined
@@ -397,10 +394,6 @@ test("a stop asked for while the dial waits on a mute hub exits 0, its socket re
 
 // The same stop from a parent that waits a second longer than the dial's timeout before it sends
 // it. Without the hold, the dial ends at its timeout and is dialed again before the stop comes.
-test(
-  "a stop a late parent asks for while the dial waits on a mute hub exits 0, its socket removed",
-  async () => {
-    await stopWhileTheDialWaits(DIAL_TIMEOUT_MS + 1_000)
-  },
-  DIAL_TIMEOUT_MS + 1_000 + ROW_GUARD_MS,
-)
+test("a stop a late parent asks for while the dial waits on a mute hub exits 0, its socket removed", async () => {
+  await stopWhileTheDialWaits(DIAL_TIMEOUT_MS + 1_000)
+})

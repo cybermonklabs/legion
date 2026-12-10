@@ -522,52 +522,48 @@ test("a timer that clears the wake after a Stop repeats the background work that
 
 // No handler waits for the report a timer sends after it clears the wake, so the `Stop`'s 3 s
 // bound does not cut it off: a daemon slower than that still takes it.
-test(
-  "the report a timer sends after clearing the wake is not cut off at the turn-end bound",
-  async () => {
-    // The `Stop`'s report is answered at once. The timer's is held until the case releases it,
-    // and fails as `fetch` does if its caller aborts it.
-    const signals: (AbortSignal | undefined)[] = []
-    let release: ((answer: Response) => void) | undefined
-    const activity = (init: RequestInit | undefined): Response | Promise<Response> => {
-      const signal = init?.signal ?? undefined
-      signals.push(signal)
-      if (signals.length === 1) return new Response(null, { status: 204 })
-      const answer = Promise.withResolvers<Response>()
-      signal?.addEventListener("abort", () => answer.reject(signal.reason), { once: true })
-      release = answer.resolve
-      return answer.promise
-    }
-    // The restored count makes the settle's reminder a timer's.
-    const { endpoint, reports, lines, close } = await harness({
-      record: recorded("active", 1),
-      claim: implementer,
-      owed: owesNothing,
-      activity,
-    })
-    try {
-      expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })).toEqual({})
-      await waitFor(async () => reports.length === 2, "the timer's report")
-      expect(reports[1]?.activity.phase).toEqual({ nextReminderAt: null })
+test("the report a timer sends after clearing the wake is not cut off at the turn-end bound", async () => {
+  // The `Stop`'s report is answered at once. The timer's is held until the case releases it,
+  // and fails as `fetch` does if its caller aborts it.
+  const signals: (AbortSignal | undefined)[] = []
+  let release: ((answer: Response) => void) | undefined
+  const activity = (init: RequestInit | undefined): Response | Promise<Response> => {
+    const signal = init?.signal ?? undefined
+    signals.push(signal)
+    if (signals.length === 1) return new Response(null, { status: 204 })
+    const answer = Promise.withResolvers<Response>()
+    signal?.addEventListener("abort", () => answer.reject(signal.reason), { once: true })
+    release = answer.resolve
+    return answer.promise
+  }
+  // The restored count makes the settle's reminder a timer's.
+  const { endpoint, reports, lines, close } = await harness({
+    record: recorded("active", 1),
+    claim: implementer,
+    owed: owesNothing,
+    activity,
+  })
+  try {
+    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })).toEqual({})
+    await waitFor(async () => reports.length === 2, "the timer's report")
+    expect(reports[1]?.activity.phase).toEqual({ nextReminderAt: null })
 
-      // A real wait past the turn-end bound: the bound is a real `setTimeout` inside
-      // `withBound`, and a bound that does not fire gives nothing to await.
-      await Bun.sleep(ACTIVITY_REPORT_BOUND_MS + 300)
-      expect(signals).toHaveLength(2)
-      expect(signals[1]?.aborted).toBe(false)
+    // A real wait past the turn-end bound: the bound is a real `setTimeout` inside
+    // `withBound`, and a bound that does not fire gives nothing to await.
+    await Bun.sleep(ACTIVITY_REPORT_BOUND_MS + 300)
+    expect(signals).toHaveLength(2)
+    expect(signals[1]?.aborted).toBe(false)
 
-      release?.(new Response(null, { status: 204 }))
-      // A report that lands writes nothing, so this is one of the file's fixed waits.
-      await Bun.sleep(20)
-      expect(
-        lines.filter((line) => line.includes("activity report did not reach the daemon")),
-      ).toEqual([])
-    } finally {
-      await close()
-    }
-  },
-  ACTIVITY_REPORT_BOUND_MS + 10_000,
-)
+    release?.(new Response(null, { status: 204 }))
+    // A report that lands writes nothing, so this is one of the file's fixed waits.
+    await Bun.sleep(20)
+    expect(
+      lines.filter((line) => line.includes("activity report did not reach the daemon")),
+    ).toEqual([])
+  } finally {
+    await close()
+  }
+})
 
 // INFRA-945: every settle tells the daemon what this session is doing, so the idle rule can
 // decide whether the pane's pod may be released. A turn ending with a background task of the
@@ -1372,9 +1368,7 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
   expect(second.told).toBe(0)
   const third = await launch(second.record, "true")
   expect(third.told).toBe(1)
-  // Three launches, each a server's start. This row's own 20 s ends it before its waits' deadline
-  // (`waitFor`: the command's guard less a margin) would.
-}, 20_000)
+})
 
 test("the architect notice a resumed worker's reminder earns names what the worker last said before its relaunch", async () => {
   const before = await harness({

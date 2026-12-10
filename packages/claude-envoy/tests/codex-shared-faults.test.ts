@@ -374,7 +374,7 @@ describe("the standby a shared app server's owner or hook starts", () => {
       launcher.kill()
       await launcher.exited
     }
-  }, 30_000)
+  })
 
   test("keeps a reopened oversized log bounded after its next overflow", async () => {
     const standbyModule = resolve(import.meta.dir, "../src/codex/codex-standby.ts")
@@ -473,7 +473,7 @@ describe("a shared owner's standby startup failures", () => {
   const stops: (() => Promise<void>)[] = []
   afterEach(async () => {
     for (const stop of stops.splice(0).reverse()) await stop()
-  }, 30_000)
+  })
 
   type Mode = "throw" | "error-exit" | "exit" | "zero" | "signal" | "hold" | "recover"
   const Snapshot = z.object({
@@ -881,7 +881,7 @@ describe("a shared owner's standby startup failures", () => {
     seen = await run.tick(306_250)
     expect(seen.attempts).toHaveLength(13)
     expect(seen.warnings.at(-1)).toContain("trying again in 2 s")
-  }, 60_000)
+  })
 
   test("counts overlapping error and exit once, and treats every unpublished exit as a failed start", async () => {
     const run = await ownerFixture("standby-events", "error-exit")
@@ -915,7 +915,7 @@ describe("a shared owner's standby startup failures", () => {
     expect(seen.warnings).toHaveLength(6)
     expect(seen.warnings.at(-1)).toContain("trying again in 32 s")
     expect(run.registrations).toHaveLength(1)
-  }, 30_000)
+  })
 
   for (const inFlight of [false, true]) {
     test(`shutdown bypasses standby backoff${inFlight ? " after an in-flight normal provision" : ""} and keeps a loaded thread reachable`, async () => {
@@ -972,7 +972,7 @@ describe("a shared owner's standby startup failures", () => {
       }
       expect(await run.whoami()).toMatchObject({ session_id: run.thread })
       expect(run.registeredInstance()).toBe(successorInstance)
-    }, 30_000)
+    })
   }
 
   test("shutdown bounds a live standby that never publishes and reports the failed handoff", async () => {
@@ -1006,7 +1006,7 @@ describe("a shared owner's standby startup failures", () => {
         registeredInstance: null,
       },
     ])
-  }, 30_000)
+  })
 
   test("an ended thread deregisters before a loaded sibling's unpublished successor reaches its deadline", async () => {
     const run = await ownerFixture("shutdown-ended-before-deadline", "throw")
@@ -1048,7 +1048,7 @@ describe("a shared owner's standby startup failures", () => {
       await stopping
     }
     expect(run.stderr()).toContain("shutdown startup deadline")
-  }, 30_000)
+  })
 })
 
 describe("a standby still waiting for ownership when Codex stops the app server", () => {

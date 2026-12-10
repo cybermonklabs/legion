@@ -164,6 +164,5 @@ describe("the Codex server's NATS CONNECT", () => {
       expect(signed).toBe(true)
       expect(thumbprint(jwk)).toBe(minted?.jkt ?? "")
     },
-    60_000,
   )
 })

@@ -72,6 +72,5 @@ describe("the Codex server's stderr", () => {
       expect(printed).toContain("the subject token was not minted for <withheld>")
       expect(printed).not.toContain(shown)
     },
-    60_000,
   )
 })

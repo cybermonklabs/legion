@@ -27,7 +27,9 @@ const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
  *  step of a row that is stuck. A row that took 25.8 s alone took longer than an earlier 15 s bound
  *  beside other suites at a load of thousands. */
 export const PROCESS_WAIT_MS = 120_000
-/** Each row's: above its chain of waits, so a stuck wait names its step before the runner does. */
+/** The guard of a row that chains whole server steps, above the command's: the row passes it to
+ *  `test` (or its file to `setDefaultTimeout`) and declares it for its waits (`useRowGuard`), so a
+ *  stuck wait names its step at the row's deadline under it, before the runner does. */
 export const ROW_TIMEOUT_MS = 600_000
 
 /** The fake mod of `run`'s session `sessionId`, once the server's mod socket answers its hello.

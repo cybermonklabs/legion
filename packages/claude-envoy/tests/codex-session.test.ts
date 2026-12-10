@@ -599,7 +599,7 @@ describe("the Codex live view", () => {
     await Bun.sleep(1_500)
     expect(takes(renewed)).toBe(1)
     expect(nats.liveSubscriptions(renewed)).toBe(0)
-  }, 15_000)
+  })
 })
 
 /** The Dispatch message every frame of these rows delivers. */

@@ -5,8 +5,9 @@
 // connection for good on a repeated authorization refusal under an nkey seed, which
 // `FakeNatsServer.closeClients` sends; the hub stops answering PINGs as the start reads the
 // listener's interests, the step before its flush, so the flush is waiting when the close lands.
-import { expect, test } from "bun:test"
+import { beforeEach, expect, test } from "bun:test"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { nkeys } from "nats"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines"
 import { waitFor } from "./channel-session-harness"
@@ -54,6 +55,10 @@ const GAVE_UP = "envoy-channel: gave up opening a new NATS connection"
 const nothingLine = INBOUND_UNAVAILABLE_LINES.no_relay.line("\u0000")
 const RECEIVES_NOTHING = nothingLine.slice(0, nothingLine.indexOf("\u0000"))
 const RECEIVES_AGAIN = INBOUND_RESTORED_LINES.no_relay.line
+
+// Every row keeps its own guard, `ROW_TIMEOUT_MS`, above the command's, and declares it for its
+// waits (`useRowGuard`), so each wait ends at the row's deadline under that guard.
+beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
 
 async function startWithPendingFlush(host: Host): Promise<ReopenServer> {
   const seed = new TextDecoder().decode(nkeys.createUser().getSeed())

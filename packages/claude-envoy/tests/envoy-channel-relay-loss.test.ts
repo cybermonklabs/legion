@@ -120,7 +120,7 @@ test("a relay subscription the server ends with an error is told as an outage na
   } finally {
     await session.shutdown()
   }
-}, 30_000)
+})
 
 // The relay subject is taken again only once the server has answered a flush behind the
 // subscribe: a flush lost to a redial (rejected) or one that never comes back (timed out) says
@@ -210,7 +210,7 @@ for (const lost of [
     } finally {
       await session.shutdown()
     }
-  }, 30_000)
+  })
 }
 
 test("a connection closed for good between a /clear's deregistration and its registration tells the outage once, and the /clear completes on the new connection", async () => {
@@ -290,7 +290,7 @@ test("a connection closed for good between a /clear's deregistration and its reg
   } finally {
     await session.shutdown()
   }
-}, 30_000)
+})
 
 // The window a loaded machine opens (dispatch://INFRA-3904, the reopen row "a /clear while the NATS
 // connection is closed for good"): a heartbeat queued in the registry chain while the connection
@@ -301,7 +301,6 @@ test("a connection closed for good between a /clear's deregistration and its reg
 // own facts, never by time passing, counts the handoff reads made in it (a row whose window never
 // opened fails by name), and checks the one report against what the listener and the replacement
 // connection hold when it is written: the new id registered and its relay subscribed there.
-const WINDOW_ROW_MS = 30_000
 
 /** The report's state as each write of it happens, and a window row's wait for that report. */
 function windowRow(session: string, next: string, second: FakeNats, registered: readonly string[]) {
@@ -335,191 +334,181 @@ function windowRow(session: string, next: string, second: FakeNats, registered: 
   }
 }
 
-test(
-  "a /clear read by a heartbeat held behind a registry write as the new connection opens waits for that connection's set-up, then completes and is reported once",
-  async () => {
-    const SESSION = "ses_clear_window"
-    const NEXT = "ses_clear_window_next"
-    const TOPIC = "notifications.dispatch.issue.DSP-1"
-    const directory = scratchState()
-    const handoff = sessionHandoffFile(directory, 781)
-    await writeSessionHandoff(handoff, SESSION)
-    const first = new FakeNats()
-    const second = new FakeNats()
-    const reopened = Promise.withResolvers<void>()
-    const reopenAsked = Promise.withResolvers<void>()
-    let held: PromiseWithResolvers<void> | undefined
-    const heldAsked = Promise.withResolvers<void>()
-    /** Each extra heartbeat a failed heartbeat armed, for the row to run when it chooses. */
-    const retries: (() => void)[] = []
-    const registered: string[] = []
-    let registeredAtReopen: number | undefined
-    /** Handoff reads that found the `/clear` after the replacement had connected and before its
-     *  set-up registered anything: reads made in the window. */
-    let windowReads = 0
-    const readHandoff = sessionIdentity.readSessionHandoff
-    const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
-      const read = await readHandoff(file)
-      if (
-        read === NEXT &&
-        second.subscriptions.has(deliverSubject(SESSION)) &&
-        registered.length === registeredAtReopen
-      ) {
-        windowReads += 1
-      }
-      return read
-    })
-    const row = windowRow(SESSION, NEXT, second, registered)
-    const session = await startChannelSession(
-      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
-        connection: first,
-        notifier: new FakeNotifier(),
-        heartbeatMs: 25,
-        handoffPid: 781,
-        scheduleRetry: (run) => {
-          retries.push(run)
-          return () => undefined
-        },
-        reopen: async () => {
-          reopenAsked.resolve()
-          await reopened.promise
-          return { connection: second }
-        },
-        client: recordingClient([], {
-          subscribe: async (input) => {
-            registered.push(input.sessionID)
-            return noInterest(input.sessionID)
-          },
-          unsubscribe: async () => {
-            if (held === undefined) return
-            heldAsked.resolve()
-            await held.promise
-          },
-        }),
-      }),
-    )
-    try {
-      expect((await session.follow([TOPIC])).added).toEqual([TOPIC])
-      await first.closeForGood(
-        serverRefusal("AUTHORIZATION_VIOLATION", "'Authorization Violation'"),
-      )
-      await settled("the replacement connection's reopen callback", reopenAsked.promise)
-      await writeSessionHandoff(handoff, NEXT)
-      // A heartbeat in the outage fails, as the registration has no relay, and arms its one retry.
-      await waitFor(
-        async () => retries.length > 0,
-        "a retry armed by a failed heartbeat",
-        () => JSON.stringify({ registered }),
-      )
-      // A held registry write keeps the chain busy. The retry's heartbeat enters the chain behind
-      // it at once, as the call returns; a heartbeat already in flight now can only be waiting
-      // behind that write too.
-      held = Promise.withResolvers<void>()
-      const unfollowed = session.unfollow([TOPIC])
-      await settled("the unsubscribe entering the held registry callback", heldAsked.promise)
-      retries.at(-1)?.()
-      registeredAtReopen = registered.length
-      reopened.resolve()
-      // The replacement has connected once it takes the relay subject on it, which `reopenFor`
-      // does as it takes the connection, before it queues its own set-up behind that heartbeat.
-      await waitFor(
-        async () => second.subscriptions.has(deliverSubject(SESSION)),
-        "the replacement connection taken",
-        () => JSON.stringify({ registered }),
-      )
-      expect(registered).not.toContain(NEXT)
-      held.resolve()
-      expect((await unfollowed).removed).toEqual([TOPIC])
-      await row.completed()
-      if (windowReads === 0) {
-        throw new Error("no heartbeat read the /clear in the window: the row opened no window")
-      }
-      expect(row.atReport).toEqual([{ registered: true, relay: true }])
-    } finally {
-      reads.mockRestore()
-      row.stderr.mockRestore()
-      await session.shutdown()
+test("a /clear read by a heartbeat held behind a registry write as the new connection opens waits for that connection's set-up, then completes and is reported once", async () => {
+  const SESSION = "ses_clear_window"
+  const NEXT = "ses_clear_window_next"
+  const TOPIC = "notifications.dispatch.issue.DSP-1"
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, 781)
+  await writeSessionHandoff(handoff, SESSION)
+  const first = new FakeNats()
+  const second = new FakeNats()
+  const reopened = Promise.withResolvers<void>()
+  const reopenAsked = Promise.withResolvers<void>()
+  let held: PromiseWithResolvers<void> | undefined
+  const heldAsked = Promise.withResolvers<void>()
+  /** Each extra heartbeat a failed heartbeat armed, for the row to run when it chooses. */
+  const retries: (() => void)[] = []
+  const registered: string[] = []
+  let registeredAtReopen: number | undefined
+  /** Handoff reads that found the `/clear` after the replacement had connected and before its
+   *  set-up registered anything: reads made in the window. */
+  let windowReads = 0
+  const readHandoff = sessionIdentity.readSessionHandoff
+  const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
+    const read = await readHandoff(file)
+    if (
+      read === NEXT &&
+      second.subscriptions.has(deliverSubject(SESSION)) &&
+      registered.length === registeredAtReopen
+    ) {
+      windowReads += 1
     }
-  },
-  WINDOW_ROW_MS,
-)
+    return read
+  })
+  const row = windowRow(SESSION, NEXT, second, registered)
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: first,
+      notifier: new FakeNotifier(),
+      heartbeatMs: 25,
+      handoffPid: 781,
+      scheduleRetry: (run) => {
+        retries.push(run)
+        return () => undefined
+      },
+      reopen: async () => {
+        reopenAsked.resolve()
+        await reopened.promise
+        return { connection: second }
+      },
+      client: recordingClient([], {
+        subscribe: async (input) => {
+          registered.push(input.sessionID)
+          return noInterest(input.sessionID)
+        },
+        unsubscribe: async () => {
+          if (held === undefined) return
+          heldAsked.resolve()
+          await held.promise
+        },
+      }),
+    }),
+  )
+  try {
+    expect((await session.follow([TOPIC])).added).toEqual([TOPIC])
+    await first.closeForGood(serverRefusal("AUTHORIZATION_VIOLATION", "'Authorization Violation'"))
+    await settled("the replacement connection's reopen callback", reopenAsked.promise)
+    await writeSessionHandoff(handoff, NEXT)
+    // A heartbeat in the outage fails, as the registration has no relay, and arms its one retry.
+    await waitFor(
+      async () => retries.length > 0,
+      "a retry armed by a failed heartbeat",
+      () => JSON.stringify({ registered }),
+    )
+    // A held registry write keeps the chain busy. The retry's heartbeat enters the chain behind
+    // it at once, as the call returns; a heartbeat already in flight now can only be waiting
+    // behind that write too.
+    held = Promise.withResolvers<void>()
+    const unfollowed = session.unfollow([TOPIC])
+    await settled("the unsubscribe entering the held registry callback", heldAsked.promise)
+    retries.at(-1)?.()
+    registeredAtReopen = registered.length
+    reopened.resolve()
+    // The replacement has connected once it takes the relay subject on it, which `reopenFor`
+    // does as it takes the connection, before it queues its own set-up behind that heartbeat.
+    await waitFor(
+      async () => second.subscriptions.has(deliverSubject(SESSION)),
+      "the replacement connection taken",
+      () => JSON.stringify({ registered }),
+    )
+    expect(registered).not.toContain(NEXT)
+    held.resolve()
+    expect((await unfollowed).removed).toEqual([TOPIC])
+    await row.completed()
+    if (windowReads === 0) {
+      throw new Error("no heartbeat read the /clear in the window: the row opened no window")
+    }
+    expect(row.atReport).toEqual([{ registered: true, relay: true }])
+  } finally {
+    reads.mockRestore()
+    row.stderr.mockRestore()
+    await session.shutdown()
+  }
+})
 
 // The same window opened during the handoff read itself: the connection is live as a heartbeat
 // starts to read the handoff file, and closes for good, and its replacement connects, while that
 // read is awaited. A check of the loss made before the read passes and lets the `/clear` adopt on
 // the replacement before its set-up; only a check after the read sees the loss.
-test(
-  "a /clear whose handoff read spans a close for good and the replacement's connect waits for that connection's set-up, then completes and is reported once",
-  async () => {
-    const SESSION = "ses_clear_read"
-    const NEXT = "ses_clear_read_next"
-    const directory = scratchState()
-    const handoff = sessionHandoffFile(directory, 782)
-    await writeSessionHandoff(handoff, SESSION)
-    const first = new FakeNats()
-    const second = new FakeNats()
-    const reopened = Promise.withResolvers<void>()
-    const reopenAsked = Promise.withResolvers<void>()
-    const registered: string[] = []
-    const row = windowRow(SESSION, NEXT, second, registered)
-    let armed = false
-    let spanned = 0
-    const readHandoff = sessionIdentity.readSessionHandoff
-    const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
-      const read = await readHandoff(file)
-      if (armed && read === NEXT) {
-        armed = false
-        await first.closeForGood(
-          serverRefusal("AUTHORIZATION_VIOLATION", "'Authorization Violation'"),
-        )
-        await reopenAsked.promise
-        reopened.resolve()
-        await waitFor(
-          async () => second.subscriptions.has(deliverSubject(SESSION)),
-          "the replacement connection taken during the handoff read",
-          () => JSON.stringify({ registered }),
-        )
-        spanned += 1
-      }
-      return read
-    })
-    const session = await startChannelSession(
-      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
-        connection: first,
-        notifier: new FakeNotifier(),
-        heartbeatMs: 25,
-        handoffPid: 782,
-        reopen: async () => {
-          reopenAsked.resolve()
-          await reopened.promise
-          return { connection: second }
-        },
-        client: recordingClient([], {
-          subscribe: async (input) => {
-            registered.push(input.sessionID)
-            return noInterest(input.sessionID)
-          },
-        }),
-      }),
-    )
-    try {
-      armed = true
-      await writeSessionHandoff(handoff, NEXT)
-      await row.completed()
-      if (spanned !== 1) {
-        throw new Error(
-          `the close and the replacement's connect spanned ${spanned} handoff reads, not 1`,
-        )
-      }
-      expect(row.atReport).toEqual([{ registered: true, relay: true }])
-    } finally {
-      reads.mockRestore()
-      row.stderr.mockRestore()
-      await session.shutdown()
+test("a /clear whose handoff read spans a close for good and the replacement's connect waits for that connection's set-up, then completes and is reported once", async () => {
+  const SESSION = "ses_clear_read"
+  const NEXT = "ses_clear_read_next"
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, 782)
+  await writeSessionHandoff(handoff, SESSION)
+  const first = new FakeNats()
+  const second = new FakeNats()
+  const reopened = Promise.withResolvers<void>()
+  const reopenAsked = Promise.withResolvers<void>()
+  const registered: string[] = []
+  const row = windowRow(SESSION, NEXT, second, registered)
+  let armed = false
+  let spanned = 0
+  const readHandoff = sessionIdentity.readSessionHandoff
+  const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
+    const read = await readHandoff(file)
+    if (armed && read === NEXT) {
+      armed = false
+      await first.closeForGood(
+        serverRefusal("AUTHORIZATION_VIOLATION", "'Authorization Violation'"),
+      )
+      await reopenAsked.promise
+      reopened.resolve()
+      await waitFor(
+        async () => second.subscriptions.has(deliverSubject(SESSION)),
+        "the replacement connection taken during the handoff read",
+        () => JSON.stringify({ registered }),
+      )
+      spanned += 1
     }
-  },
-  WINDOW_ROW_MS,
-)
+    return read
+  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: first,
+      notifier: new FakeNotifier(),
+      heartbeatMs: 25,
+      handoffPid: 782,
+      reopen: async () => {
+        reopenAsked.resolve()
+        await reopened.promise
+        return { connection: second }
+      },
+      client: recordingClient([], {
+        subscribe: async (input) => {
+          registered.push(input.sessionID)
+          return noInterest(input.sessionID)
+        },
+      }),
+    }),
+  )
+  try {
+    armed = true
+    await writeSessionHandoff(handoff, NEXT)
+    await row.completed()
+    if (spanned !== 1) {
+      throw new Error(
+        `the close and the replacement's connect spanned ${spanned} handoff reads, not 1`,
+      )
+    }
+    expect(row.atReport).toEqual([{ registered: true, relay: true }])
+  } finally {
+    reads.mockRestore()
+    row.stderr.mockRestore()
+    await session.shutdown()
+  }
+})
 
 // A relay subscription that ends while a heartbeat's registration is still on the wire queues a
 // registration behind it, which names the outage. Shutdown then closes the relay and sends the
@@ -588,4 +577,4 @@ test("a registration queued behind a held listener call as the session shuts dow
     held.resolve()
     await session.shutdown()
   }
-}, 30_000)
+})

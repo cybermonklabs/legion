@@ -6,6 +6,7 @@ import { agentStreamControlSubject } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settled as waitSettled } from "@legion/test-fixtures/wait"
 import pkg from "../package.json" with { type: "json" }
 import { LIVE_VIEW_READ_FAILED } from "../src/agent-stream-runner"
@@ -645,9 +646,12 @@ test("control: inbound-off: an envoy_role_set claim the listener answers with no
   expect(await readPersistedRole(record)).toMatchObject({ role: "reviewer" })
 })
 
+// The two rows below keep their own guard, `ROW_TIMEOUT_MS`, above the command's, and declare it
+// for their waits first (`useRowGuard`), so each wait ends at the row's deadline under that guard.
 test(
   "the live view's reads the stop's close of the mod link ends say nothing on stderr",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const sessionId = "ses_view_at_stop"
     const run = await startReopenServer({
       sessionId,
@@ -693,6 +697,7 @@ test(
 test(
   "control: a live view read that fails with no stop begun says so on stderr",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const sessionId = "ses_view_no_stop"
     const run = await startReopenServer({
       sessionId,

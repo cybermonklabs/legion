@@ -54,7 +54,6 @@ const enabled = activeCase !== undefined && codex !== undefined && database !== 
 /** A Held run: each separate standby (`--codex-standby`) waits until the app server has exited. */
 const held = activeCase?.endsWith("-held") === true
 const bound = 10_000
-const setupBound = 480_000
 const peer = `codex-shared-peer-${process.pid}`
 
 type Item = Record<string, unknown>
@@ -2492,7 +2491,7 @@ scenario("own-process", async () => {
 
 describe("the Envoy plugin on the real Codex binary", () => {
   if (enabled) {
-    beforeAll(setup, setupBound)
+    beforeAll(setup)
     afterAll(async () => {
       for (const socket of sockets) socket.close()
       for (const { server } of controls.values()) server.close()
@@ -2574,76 +2573,70 @@ describe("the Envoy plugin on the real Codex binary", () => {
     }, 60_000)
   }
   for (const { name, run } of scenarios) {
-    test.skipIf(!enabled || activeCase !== name)(
-      name,
-      async () => {
-        // Set once the run's served-by lines are printed, so its failure path never prints them a
-        // second time.
-        let servedPrinted = false
-        try {
-          const unknown: Unknown[] = [...((await run()) ?? [])]
-          // Close model intake and join every callback before the case can pass.
-          await model?.stop()
-          await Promise.all(pendingModelRequests)
-          if (modelFailure !== undefined) throw modelFailure
-          if (titleRequests.length > 0 || ephemeralThreads.size > 0) {
-            await observeCaseThreads()
-            await roster()
-          }
-          // One read of the launch log for both, so a pass with no served-by line cannot escape.
-          const started = launches()
-          const why = printServedBy(started) ?? noPluginServer(started)
-          servedPrinted = true
-          if (why !== undefined) unknown.push({ marker: VERSION_UNKNOWN, reason: why })
-          // Only a run that passed every check reads UNKNOWN by these, no plugin server among them:
-          // a failure stands, unless another or an unreadable version served it (below).
-          for (const { marker, reason } of unknown) console.error(`${marker}: ${reason}`)
-          if (unknown.length > 0) {
-            throw new Error(
-              `this run is UNKNOWN: ${unknown.map(({ reason }) => reason).join("; ")}`,
+    test.skipIf(!enabled || activeCase !== name)(name, async () => {
+      // Set once the run's served-by lines are printed, so its failure path never prints them a
+      // second time.
+      let servedPrinted = false
+      try {
+        const unknown: Unknown[] = [...((await run()) ?? [])]
+        // Close model intake and join every callback before the case can pass.
+        await model?.stop()
+        await Promise.all(pendingModelRequests)
+        if (modelFailure !== undefined) throw modelFailure
+        if (titleRequests.length > 0 || ephemeralThreads.size > 0) {
+          await observeCaseThreads()
+          await roster()
+        }
+        // One read of the launch log for both, so a pass with no served-by line cannot escape.
+        const started = launches()
+        const why = printServedBy(started) ?? noPluginServer(started)
+        servedPrinted = true
+        if (why !== undefined) unknown.push({ marker: VERSION_UNKNOWN, reason: why })
+        // Only a run that passed every check reads UNKNOWN by these, no plugin server among them:
+        // a failure stands, unless another or an unreadable version served it (below).
+        for (const { marker, reason } of unknown) console.error(`${marker}: ${reason}`)
+        if (unknown.length > 0) {
+          throw new Error(`this run is UNKNOWN: ${unknown.map(({ reason }) => reason).join("; ")}`)
+        }
+      } catch (error) {
+        if (!servedPrinted) {
+          // A failure that another or an unreadable version served counts for no version, as a
+          // pass does: the check reads it as UNKNOWN. A failure with no plugin server stands,
+          // since no other version is in evidence, so this asks printServedBy alone.
+          try {
+            const why = printServedBy()
+            if (why !== undefined) console.error(`${VERSION_UNKNOWN}: ${why}`)
+          } catch (cause) {
+            console.error(
+              `${VERSION_UNKNOWN}: which versions served the plugin servers is unknown: ${String(cause)}`,
             )
           }
-        } catch (error) {
-          if (!servedPrinted) {
-            // A failure that another or an unreadable version served counts for no version, as a
-            // pass does: the check reads it as UNKNOWN. A failure with no plugin server stands,
-            // since no other version is in evidence, so this asks printServedBy alone.
-            try {
-              const why = printServedBy()
-              if (why !== undefined) console.error(`${VERSION_UNKNOWN}: ${why}`)
-            } catch (cause) {
-              console.error(
-                `${VERSION_UNKNOWN}: which versions served the plugin servers is unknown: ${String(cause)}`,
-              )
-            }
-          }
-          const rows = await roster().catch((cause: unknown) => ({ error: String(cause) }))
-          console.error(`rosters: ${JSON.stringify(rows)}`)
-          for (const log of [serverLog, hookErrors]) {
-            if (existsSync(log)) {
-              console.error(readFileSync(log, "utf8").split("\n").slice(-15).join("\n"))
-            }
-          }
-          for (const home of homes) {
-            if (existsSync(home.pluginData)) {
-              const state = [...new Bun.Glob("codex-sessions/**/*").scanSync(home.pluginData)]
-              console.error(`Codex hook records in ${home.codexHome}: ${state.join(", ")}`)
-            }
-            const log = join(home.codexHome, "app-server-daemon", "daemon.stderr.log")
-            if (!existsSync(log)) continue
-            const lines = readFileSync(log, "utf8").trim().split("\n")
-            for (const line of lines
-              .filter((text) => /envoy-channel|hook|ERROR/.test(text))
-              .slice(-12)) {
-              console.error(line)
-            }
-          }
-          const observed = requests.map(({ number, thread, turn }) => ({ number, thread, turn }))
-          console.error(`model requests: ${JSON.stringify(observed)}`)
-          throw error
         }
-      },
-      180_000,
-    )
+        const rows = await roster().catch((cause: unknown) => ({ error: String(cause) }))
+        console.error(`rosters: ${JSON.stringify(rows)}`)
+        for (const log of [serverLog, hookErrors]) {
+          if (existsSync(log)) {
+            console.error(readFileSync(log, "utf8").split("\n").slice(-15).join("\n"))
+          }
+        }
+        for (const home of homes) {
+          if (existsSync(home.pluginData)) {
+            const state = [...new Bun.Glob("codex-sessions/**/*").scanSync(home.pluginData)]
+            console.error(`Codex hook records in ${home.codexHome}: ${state.join(", ")}`)
+          }
+          const log = join(home.codexHome, "app-server-daemon", "daemon.stderr.log")
+          if (!existsSync(log)) continue
+          const lines = readFileSync(log, "utf8").trim().split("\n")
+          for (const line of lines
+            .filter((text) => /envoy-channel|hook|ERROR/.test(text))
+            .slice(-12)) {
+            console.error(line)
+          }
+        }
+        const observed = requests.map(({ number, thread, turn }) => ({ number, thread, turn }))
+        console.error(`model requests: ${JSON.stringify(observed)}`)
+        throw error
+      }
+    })
   }
 })
