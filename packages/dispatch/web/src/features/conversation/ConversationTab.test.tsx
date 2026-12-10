@@ -484,6 +484,90 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
   }
 });
 
+/** How tall each card stands in `readsOfOneScroll`. */
+const STACKED_CARD_HEIGHT = 100;
+
+/**
+ * The elements whose rects one scroll of the reader's reads, down a Conversation of `cards`
+ * message cards, and the card the focus is in. happy-dom lays nothing out, so each card stands
+ * `STACKED_CARD_HEIGHT` px tall one under the other down the page, an element inside a card
+ * where its card stands, and the window is scrolled to the last ten cards, every card above
+ * them out of the view. The focus is on the first card's Pin, far above the view, so the
+ * reader's scroll names that card and the anchor keeps the first card in view in its stead
+ * (`rowToKeep`).
+ */
+async function readsOfOneScroll(cards: number): Promise<{ focused: Element; read: unknown[] }> {
+  const stub = stubLists({
+    messages: Array.from({ length: cards }, (_, index) =>
+      thread(
+        message(`message-${index}`, {
+          created_at: new Date(Date.UTC(2026, 8, 9) + index * 1000).toISOString(),
+        })
+      )
+    ),
+  });
+  const order = new Map<Element, number>();
+  const rects = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const card = this.closest("[data-turn]");
+    const index = card === null ? undefined : order.get(card);
+    return index === undefined
+      ? new DOMRect()
+      : new DOMRect(0, index * STACKED_CARD_HEIGHT - window.scrollY, 100, STACKED_CARD_HEIGHT);
+  });
+  const scrollTo = (y: number) =>
+    Object.defineProperty(window, "scrollY", { configurable: true, value: y, writable: true });
+  scrollTo(0);
+  const queryClient = newQueryClient();
+  queryClient.setQueryData<UserState>(["user-state"], { "CORE-1": issueState() });
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  try {
+    // The list is drawn a few cards a step, and the scroll comes once every card is drawn. The
+    // wait counts the cards by their attribute: a text query walks every node of the page.
+    await waitFor(() => expect(document.querySelectorAll("[data-turn]")).toHaveLength(cards));
+    const drawn = [...document.querySelectorAll<HTMLElement>("[data-turn]")];
+    for (const [index, card] of drawn.entries()) order.set(card, index);
+    const focused = drawn[0] as HTMLElement;
+    const at = (cards - 10) * STACKED_CARD_HEIGHT + STACKED_CARD_HEIGHT / 2;
+    scrollTo(at);
+    // The browser's scroll event for the page at the last ten cards, which user-event has no
+    // form for: the tab reads that the reader has left the newest card.
+    fireEvent.scroll(document);
+    act(() => {
+      within(focused).getByRole("button", { name: "Pin" }).focus({ preventScroll: true });
+    });
+
+    // The reader turns the wheel, which makes the scroll that follows theirs; user-event has no
+    // wheel.
+    fireEvent.wheel(document, { deltaY: STACKED_CARD_HEIGHT });
+    scrollTo(at + STACKED_CARD_HEIGHT);
+    rects.mockClear();
+    // The browser's scroll event for the reader's scroll, which user-event has no form for.
+    fireEvent.scroll(document);
+    return { focused, read: [...rects.mock.contexts] };
+  } finally {
+    view.unmount();
+    rects.mockRestore();
+    stub.restore();
+  }
+}
+
+test(
+  "a reader's scroll with the focus above the view reads rects by the cards in view, not by the cards above it",
+  withScrollY(async () => {
+    const short = await readsOfOneScroll(100);
+    const long = await readsOfOneScroll(400);
+    // The scroll read the focus's card, which it names, and so looked for the card to keep in
+    // its stead.
+    expect(short.read).toContain(short.focused);
+    expect(long.read).toContain(long.focused);
+    // Four times the cards above the view cost a binary search over their tops two reads more,
+    // where a walk down every card above the view would read 300 more.
+    expect(long.read.length).toBeLessThanOrEqual(short.read.length + 4);
+  })
+);
+
 test("agent authors render the registry title and fall back to a short id", async () => {
   const stub = stubLists({
     agents: [agent("0123456789abcdef", "Planner")],
