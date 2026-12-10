@@ -185,10 +185,13 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // A role no session holds is held for its architect while that architect's claim can hold it
 // again, or while its claim has ended (no claim, failed or retired) and a start that brings it
 // work is queued, or, with no claim, it has just made one (architectComing), and finishes
-// undelivered once nobody will. Any other failure is the row's, retried on its backoff. A notice of
-// a pod that no path can read writes how each ending that finishes its row ended on the store's
-// record of that read (noReaderNoticeEnded); where the re-hold queues a copy, the copy writes the
-// record when it ends, and where it queues none, the re-hold writes it (reholdNotice). A delivery
+// undelivered once nobody will. The listener's refusal of the message itself
+// (notify.ErrMessageRefused) is returned as the run's failure and ends the row at that run, with one
+// ERROR line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused). Any
+// other failure is the row's, retried on its backoff. A notice of a pod that no path can read writes
+// how each ending handled here that finishes its row ended on the store's record of that read
+// (noReaderNoticeEnded); where the re-hold queues a copy, the copy writes the record when it ends,
+// and where it queues none, the re-hold writes it (reholdNotice). A delivery
 // writes nothing over a report of the same publish's failed forward that a re-hold already
 // handled, since an earlier listener can send that report before its answer reaches this
 // executor (noReaderNoticeDelivered).

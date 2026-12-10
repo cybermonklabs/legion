@@ -151,6 +151,9 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //     inside the hour. A refused publish stores nothing, so the one publish a session takes is the
 //     one it is handed, and a retry of a publish whose answer was lost is stored once, under the
 //     row's own key (record.OutboxKey), which every attempt sends;
+//   - the listener refused the message itself (notify.ErrMessageRefused): the error is returned,
+//     and the row ends at that run with one ERROR line and no follow-up of the kind
+//     (messageRefused, permanentRefusal, finishRefused);
 //   - every other failure: the error is returned, wrapped with the message's subject, and the row
 //     keeps its retry.
 //
@@ -165,13 +168,19 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 // message past its hour, and each message names its move back or its phases, so its reader judges
 // which round it was for.
 //
-// Six other executors publish to a role's topic, each with its own rules for what the publisher
-// answers: updateAsk, through publishToRole, ends the row for a topic with no holder and retries
-// every other failure; deliverNotice, an architect's notice, holds the row for
-// a topic with no holder while the owning architect can hold its role again (noticeAnswered);
-// roleMessage ends the row for a topic with no holder, waits for a holder the listener calls
-// unresponsive (notify.ErrHolderUnresponsive), and ends the row for a holder that refuses the
-// delivery mode (notify.ErrRefusedByHolder) or a forward the listener's own NATS grant denies
+// All nine executors that publish to a role's topic, these three among them, end a row whose
+// message the listener refuses for itself (notify.ErrMessageRefused) at that run, with one ERROR
+// line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused): no notice,
+// no message on the issue, not the one an undelivered hook prompt writes either. The listener
+// refuses the same message the same way however often it is sent, so a retry would never end.
+//
+// The six other executors each have their own rules for the publisher's other answers:
+// updateAsk, through publishToRole, ends the row for a topic with no holder and retries every
+// other failure; deliverNotice, an architect's notice, holds the row for a topic with no holder
+// while the owning architect can hold its role again (noticeAnswered); roleMessage ends the row
+// for a topic with no holder, waits for a holder the listener calls unresponsive
+// (notify.ErrHolderUnresponsive), and ends the row for a holder that refuses the delivery mode
+// (notify.ErrRefusedByHolder) or a forward the listener's own NATS grant denies
 // (notify.ErrPublishDenied); mergeQueueRemoval, the merger's message of a removal from the merge
 // queue, holds the row for a topic with no holder and for an unresponsive holder while the
 // merger's claim has neither failed nor retired, and retries every other failure

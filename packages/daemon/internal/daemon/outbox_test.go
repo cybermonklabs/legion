@@ -1431,6 +1431,153 @@ func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	}
 }
 
+// The listener counts a message's size before it resolves the message's role, so a role message
+// too large for NATS to take whole meets the listener's own 413 whether or not anyone holds the
+// role. That 413, and the listener's own 400, refuse the message itself (notify.ErrMessageRefused),
+// which the listener answers the same way however often the message is sent, so the row ends
+// (permanentRefusal) rather than retrying it on its backoff for ever. Each answer comes from a
+// listener answering as the real one does and is read by the real publisher, and the row's fate
+// is what settle does with execute's answer. The controls: the 404 of a role nobody holds still
+// ends the row, finished rather than refused, and a 503 the bus did not answer is still retried.
+func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
+	t.Parallel()
+	row := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())
+	row.ID = 62
+	// fate is what settle does with a run's answer: finish the row, finish it refused, or retry it.
+	fate := func(err error) string {
+		switch {
+		case err == nil:
+			return "finished"
+		case permanentRefusal(row, err):
+			return "finished refused"
+		default:
+			return "retried"
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge,
+			`{"error":"too large to publish whole: a message of 2097331 bytes, its headers included, against the server's max payload of 1048576 bytes"}`,
+			"finished refused"},
+		{"the listener's 400 for a required field", http.StatusBadRequest,
+			`{"error":"message is required","expected":["message"]}`, "finished refused"},
+		{"control: the 404 of a role nobody holds", http.StatusNotFound,
+			`{"error":"no holder for role implementer","reason":"unclaimed","claim_revision":0}`, "finished"},
+		{"control: the 503 of a bus that did not answer", http.StatusServiceUnavailable,
+			`{"error":"envoy: the message bus did not answer: context deadline exceeded"}`, "retried"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		runner := &outbox{log: quietLogger(), notices: notify.New(server.URL, ""), dispatch: &outboxDispatch{}}
+		err := runner.execute(context.Background(), row)
+		server.Close()
+		if got := fate(err); got != tc.want {
+			t.Errorf("a role message answered %s: %s (%v), want %s", tc.name, got, err, tc.want)
+		}
+	}
+}
+
+// Every kind the lanes run is decided here as a message to one role or as no such message: the
+// kinds whose executor publishes to a role's topic answer WaitsForRole true, and every other kind
+// false. The kinds are read from the outbox's own lanes (record.OutboxLanes), so a kind added to a
+// lane, a new lane's among them, fails this test until somebody writes it below with its answer,
+// and a kind written below that no lane runs fails it too.
+func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
+	t.Parallel()
+	decided := map[record.OutboxKind]bool{
+		// The architect's notice, published to the architect that owns the issue.
+		record.OutboxKindNotice: true,
+		// The controller's notice, published to the controller's role topic.
+		record.OutboxKindControllerNotice: true,
+		// The merger's message that its pull request left the queue, and a merge forward's message.
+		record.OutboxKindMergeQueueRemoval: true,
+		record.OutboxKindMergeForward:      true,
+		// The kept messages to one worker: a hook's words, the end of its phase and a review cap.
+		record.OutboxKindHookPrompt: true,
+		record.OutboxKindPhaseEnded: true,
+		record.OutboxKindCapPrompt:  true,
+		// A message to one claim's role, and an update round's ask to a role in the issue's pod.
+		record.OutboxKindRoleMessage: true,
+		record.OutboxKindUpdateAsk:   true,
+		// GitHub reads apply facts; any role message those facts queue is another row.
+		record.OutboxKindMergeQueueRead:        false,
+		record.OutboxKindConflictConfirm:       false,
+		record.OutboxKindPullRequestLinkRead:   false,
+		record.OutboxKindPullRequestBranchRead: false,
+		// A supervise row starts, stops or tells a claim through its machine, not a role's topic.
+		record.OutboxKindSupervise: false,
+		// Seeds read Dispatch and apply facts, publishing no role message themselves.
+		record.OutboxKindGateSeed:         false,
+		record.OutboxKindPendingBasisSeed: false,
+		record.OutboxKindReparentSeed:     false,
+		// Issue and workspace lifecycle rows change records or resources, not role topics.
+		record.OutboxKindLingerClose:     false,
+		record.OutboxKindIssueSuspend:    false,
+		record.OutboxKindWorkspaceRemove: false,
+		record.OutboxKindIssueBundle:     false,
+		record.OutboxKindIssueRelease:    false,
+		// Branch rows create or move branches on GitHub, publishing to no role.
+		record.OutboxKindIssueBranch: false,
+		record.OutboxKindTaskBranch:  false,
+		// Check rows and a retro's bound apply facts; any role's work is queued in its own row.
+		record.OutboxKindCheckWake:  false,
+		record.OutboxKindCheckLook:  false,
+		record.OutboxKindCheckBound: false,
+		record.OutboxKindRetroBound: false,
+		// These write a status or a message on the Dispatch issue, not to a role.
+		record.OutboxKindDispatchStatus:  false,
+		record.OutboxKindDispatchMessage: false,
+		// These publish metadata or a document to Dispatch, not to a role.
+		record.OutboxKindGatedStepsPublish:        false,
+		record.OutboxKindProjectControllerPublish: false,
+		record.OutboxKindDesignGatesPublish:       false,
+		record.OutboxKindRoleHoldersPublish:       false,
+		record.OutboxKindCloseWaitPublish:         false,
+		// A claim release writes Dispatch's claim and publishes no role message.
+		record.OutboxKindClaimRelease: false,
+		// These read Dispatch or GitHub and apply facts, publishing no role message themselves.
+		record.OutboxKindDesignChanges: false,
+		record.OutboxKindCloseRead:     false,
+		record.OutboxKindMergeRead:     false,
+		// Records write the history of work to Dispatch, not to a role.
+		record.OutboxKindStepRecord: false,
+		record.OutboxKindPlanRecord: false,
+		// State events publish on the project's state topic, never a role's.
+		record.OutboxKindStateChange:    false,
+		record.OutboxKindStateAdmission: false,
+		record.OutboxKindStateBoot:      false,
+	}
+	run := map[record.OutboxKind]bool{}
+	for _, lane := range record.OutboxLanes() {
+		for _, kind := range record.LaneKinds(lane) {
+			run[kind] = true
+			want, ok := decided[kind]
+			if !ok {
+				t.Errorf("%s runs on the %s lane and nobody decided whether it waits for its role: write it in this test, with its answer of WaitsForRole", kind, lane)
+				continue
+			}
+			if got := kind.WaitsForRole(); got != want {
+				t.Errorf("%s.WaitsForRole() = %t, want %t", kind, got, want)
+			}
+		}
+	}
+	for kind := range decided {
+		if !run[kind] {
+			t.Errorf("this test decides %s, which no lane runs", kind)
+		}
+	}
+	if record.OutboxKind("unsupported").WaitsForRole() {
+		t.Error(`OutboxKind("unsupported").WaitsForRole() = true, want false for a kind that is not one`)
+	}
+}
+
 // A role message only informs - of a CI settlement, a design gate's move, an approved round stuck
 // on its merge state - so a role whose pod was released is told nothing and is not woken for it:
 // the row ends before any publish. Published, it would meet the listener's answer for a role

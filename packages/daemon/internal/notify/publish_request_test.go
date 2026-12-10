@@ -111,7 +111,7 @@ func excerptOf(value json.RawMessage) string {
 }
 
 // capturedReading is how Publish reads an answer of the publish route, and so what a role-notice
-// outbox row does with it (the daemon's noticeAnswered).
+// outbox row does with it (the daemon's noticeAnswered, permanentRefusal and finishRefused).
 type capturedReading int
 
 const (
@@ -129,14 +129,15 @@ const (
 	// readNotDelivered is ErrNotDelivered with the reason and the holder its body names: held
 	// again under the same key for receipt_timeout, retried under it for delivery_failed.
 	readNotDelivered
-	// readMessageRefused is ErrMessageRefused with the answer's status: retried.
+	// readMessageRefused is ErrMessageRefused with the answer's status: the row ends refused.
 	readMessageRefused
 	// readRetried is a plain error: retried on the row's backoff under the same dedupe key.
 	readRetried
 )
 
-// endsParksOrHolds is the name of each error by which a role-notice outbox row is finished, waits
-// or is held for the architect rather than published again under its key, and "" for none.
+// endsParksOrHolds names the four typed answers this test distinguishes from ErrNotDelivered,
+// ErrMessageRefused and plain failures. It does not decide the row's fate: noticeAnswered and
+// settle do.
 func endsParksOrHolds(err error) string {
 	var refused ErrRefusedByHolder
 	var denied ErrPublishDenied
@@ -157,9 +158,12 @@ func endsParksOrHolds(err error) string {
 // holder each 200 names, read from its body's holder; ErrNoHolder, ErrHolderUnresponsive,
 // ErrRefusedByHolder naming the holder for 403-capability apart from ErrPublishDenied for
 // 403-publish-denied, ErrNotDelivered with its reason and holder, and ErrMessageRefused with the
-// answer's status; and for every answer the row publishes again under its key, the 503s that say
-// the message may be stored among them, an error that is none of the four that finish, park or
-// hold the row. Each fixture is replayed by a stand-in listener as it was captured.
+// answer's status. A plain error, the 503s that say the message may be stored among them, matches
+// none of those typed answers. ErrNotDelivered and ErrMessageRefused also match none of the four
+// answers endsParksOrHolds names: their own assertions check their reason and holder, or status.
+// The daemon's noticeAnswered handles an ErrNotDelivered by its reason; permanentRefusal and
+// finishRefused end an ErrMessageRefused. Each fixture is replayed by a stand-in listener as it
+// was captured.
 //
 // The controls: the parser that reads the holder from another key fails on 200-holder; one that
 // reads every 403 as the holder's capability refusal fails on 403-publish-denied; one that reads
