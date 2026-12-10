@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
 import { PRESET_ORDER } from "../../web/src/features/issue-page/page-words";
+import { BODY_FRAME_TUPLES } from "../layout-issue-routes";
 import { layoutReadsOf, layoutWidthsOf } from "../layout-reads";
-import { BODY_FRAME_TUPLES, layoutCases, layoutRoutes, layoutUnread } from "../layout-routes";
+import { layoutCases, layoutRoutes, layoutUnread } from "../layout-routes";
 import { reviewRoutes } from "../review-routes";
 
 describe("the layout layer's route list", () => {

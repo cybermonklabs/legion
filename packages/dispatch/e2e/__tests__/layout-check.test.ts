@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { loadRetryingNetworkChange } from "../layout-check";
 import type { IssueBoxEntry, IssueSnapshot } from "../layout-issue-measure";
+import { BODY_FRAME_TUPLES } from "../layout-issue-routes";
 import {
   judgeGrowth,
   judgeIssueGeometry,
@@ -17,7 +18,7 @@ import {
   layoutWidthsOf,
   requiredGroupsOf,
 } from "../layout-reads";
-import { BODY_FRAME_TUPLES, type LayoutCase, layoutCases, layoutRoutes } from "../layout-routes";
+import { type LayoutCase, layoutCases, layoutRoutes } from "../layout-routes";
 import { waitForQuietRequests } from "../layout-settle";
 import type { ListPart, WidthReading } from "../layout-width-measure";
 

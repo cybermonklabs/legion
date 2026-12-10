@@ -77,13 +77,12 @@ import {
   userHeaders,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { STRESS_LABELS, WHOLE_TEXT } from "./layout-issue-routes";
 import {
   AGENT_PICTURE,
   AGENT_REPLY_OPENING,
   ARCHITECTURE_REPO,
   type LayoutSeed,
-  STRESS_LABELS,
-  WHOLE_TEXT,
 } from "./layout-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { dateIssueBack, setNextIssueNumber } from "./seed";

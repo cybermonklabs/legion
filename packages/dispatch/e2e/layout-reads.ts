@@ -2,14 +2,13 @@
  *  states (`layoutReadsOf`), and the time its row gets for them (`layoutRowTimeoutMs`), counted
  *  from that same list so the time follows the reads. `checkLayout` (`e2e/layout-check.ts`) runs
  *  the plan. */
+import { BODY_FRAME_TUPLES, LIVE_BODY_WIDTHS } from "./layout-issue-routes";
 import { LAYOUT_WIDTHS } from "./layout-measure";
 import {
-  BODY_FRAME_TUPLES,
   ISSUE_DETAILS_GROUPS,
   type LayoutCase,
   type LayoutRoute,
   type LayoutState,
-  LIVE_BODY_WIDTHS,
 } from "./layout-routes";
 
 /** The groups a reading of `route` must mark: the route's own, and in a state the state's too,

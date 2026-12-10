@@ -88,7 +88,8 @@ export type LayoutBreachKind = LayoutBreach["kind"] | "group-missing";
 
 /** 360 and 900 px sample phone and tablet layouts. At 1280, 1440, 1920, 2560 and 3840 px the
  *  check measures space, column insets and capped blocks. It compares exempt boxes at 1440 and
- *  3840 px. See `ISSUE_PAGE_WIDTHS` in `layout-routes.ts` for the new issue page's extra samples. */
+ *  3840 px. See `ISSUE_PAGE_WIDTHS` in `layout-issue-routes.ts` for the new issue page's extra
+ *  samples. */
 export const LAYOUT_WIDTHS = [360, 900, 1280, 1440, 1920, 2560, 3840] as const;
 
 export interface LayoutReading {
