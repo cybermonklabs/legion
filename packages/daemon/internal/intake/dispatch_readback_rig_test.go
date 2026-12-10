@@ -374,7 +374,7 @@ func (r *readBack) openFailure(seq uint64) (record.IntakeFailure, bool) {
 // decoded message it gives up at its bound after 21 deliveries, and answers the record.
 func (r *readBack) givenUp(subject string, data []byte, seq uint64) record.IntakeFailure {
 	r.t.Helper()
-	decoded, err := decodeMessage(subject, "ACME", capturedRepositories, data, nil)
+	decoded, err := decodeMessage(subject, "ACME", capturedRepositories, nil, data, nil)
 	if err != nil {
 		r.t.Fatalf("decode the message to give up: %v", err)
 	}
@@ -717,7 +717,7 @@ func sessionActor(id string) map[string]any {
 // decodedEnvelope is the fact the live decoder reads from envelope on subject, for project ACME.
 func decodedEnvelope(t *testing.T, subject string, envelope []byte) Fact {
 	t.Helper()
-	decoded, err := decodeMessage(subject, "ACME", capturedRepositories, envelope, nil)
+	decoded, err := decodeMessage(subject, "ACME", capturedRepositories, nil, envelope, nil)
 	if err != nil {
 		t.Fatalf("decode the envelope on %s: %v", subject, err)
 	}

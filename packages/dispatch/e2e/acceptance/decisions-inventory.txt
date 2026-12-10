@@ -420,6 +420,7 @@ docs/rollbacks/sections/rolling-back-the-upgrade.md	no
 docs/rollbacks/sections/rolling-back-this-release.md	no
 docs/rollbacks/sections/rolling-out-and-rolling-back-the-release-whose-status-writes-name-their-reading.md	no
 docs/site/.gitignore	no
+docs/site/BUILD.bazel	no
 docs/site/README.md	no
 docs/site/astro.config.mjs	no
 docs/site/generators/broker-cli.sh	no
@@ -1983,6 +1984,7 @@ docs/testing/a-dispatch-unit-test-runs-in-random-order.md	no
 docs/testing/a-document-test-that-waits-for-a-rooms-appends.md	no
 docs/testing/a-fake-http-server-whose-client-gives-up-on-requests.md	no
 docs/testing/a-file-a-test-runs.md	no
+docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md	no
 docs/testing/a-go-test-that-opens-a-nats-client.md	no
 docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md	no
 docs/testing/a-legion-gh-test-that-spends-a-sessions-rest-budget.md	no
@@ -2009,6 +2011,7 @@ docs/testing/a-writer-a-test-holds.md	no
 docs/testing/bun-tests.md	no
 docs/testing/containers-a-test-starts.md	no
 docs/testing/gos-package-deadline.md	no
+docs/testing/running-tests-with-bazel.md	no
 docs/testing/the-act-rule-of-a-dispatch-unit-test.md	no
 docs/testing/the-cpu-time-of-each-test-binary.md	no
 docs/testing/the-fixtures-a-test-takes-rather-than-copies.md	no
@@ -2027,7 +2030,7 @@ packages/contracts/README.md	no
 packages/contracts/fixtures/classification/README.md	no
 packages/daemon/internal/githubtest/testdata/captured/README.md	no
 packages/daemon/internal/notify/testdata/publish/README.md	no
-packages/daemon/internal/prompts/code_precedence_test.go	no
+packages/daemon/internal/prompts/BUILD.bazel	no
 packages/daemon/internal/prompts/common_part_test.go	no
 packages/daemon/internal/prompts/controller_test.go	no
 packages/daemon/internal/prompts/go/architect-common.md	no
@@ -2042,7 +2045,6 @@ packages/daemon/internal/prompts/go/planner.md	no
 packages/daemon/internal/prompts/go/reviewer.md	no
 packages/daemon/internal/prompts/go/tester.md	no
 packages/daemon/internal/prompts/go/worker-common.md	no
-packages/daemon/internal/prompts/part_rules_test.go	no
 packages/daemon/internal/prompts/prompts.go	no
 packages/daemon/internal/prompts/prompts_test.go	no
 packages/daemon/internal/prompts/roles/architect-root.md	no
@@ -2098,6 +2100,7 @@ packages/pi-legion/scripts/skill-scenarios/worlds/separate-pod/repo/README.md	no
 packages/pi-shared/AGENTS.md	no
 packages/proof-editor/AGENTS.md	no
 skills/AGENTS.md	no
+skills/BUILD.bazel	no
 skills/agent-secrets/SKILL.md	no
 skills/agent-secrets/references/store-a-secret.md	no
 skills/approval-review/SKILL.md	no
@@ -2135,7 +2138,6 @@ skills/legion-controller/references/daily-report.md	no
 skills/legion-controller/references/escalation.md	no
 skills/legion-controller/references/finding-asks-steps.md	no
 skills/legion-controller/references/finding-asks.md	no
-skills/legion-controller/references/merge-holds.md	no
 skills/legion-controller/references/operations-steps.md	no
 skills/legion-controller/references/operations.md	no
 skills/legion-controller/references/park-asks.md	no
@@ -2163,7 +2165,6 @@ skills/legion-worker/references/pr-body.md	no
 skills/legion-worker/references/results.md	no
 skills/legion-worker/references/review-threads.md	no
 skills/legion-worker/references/stop-rules.md	no
-skills/legion-worker/references/tools-steps.md	no
 skills/legion-worker/references/tools.md	no
 skills/legion-worker/references/withheld-capability.md	no
 skills/outside-message/SKILL.md	no

@@ -175,7 +175,7 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 					pair := readBackPair(t, "issue-updated")
 					subject, envelope = pair.subject, pair.envelope
 				}
-				decoded, err := decodeMessage(subject, "RANK", nil, envelope, r.run.spec.RankWatch)
+				decoded, err := decodeMessage(subject, "RANK", nil, nil, envelope, r.run.spec.RankWatch)
 				if err != nil || decoded.Fact == nil {
 					t.Fatalf("decode duplicate cue = %+v, %v", decoded, err)
 				}

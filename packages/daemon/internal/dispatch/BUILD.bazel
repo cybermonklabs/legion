@@ -32,6 +32,7 @@ go_test(
         "hash_gate_test.go",
         "issue_event_test.go",
         "keyed_test.go",
+        "links_test.go",
         "marked_status_write_test.go",
         "priority_test.go",
         "project_event_test.go",

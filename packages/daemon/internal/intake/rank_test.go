@@ -28,7 +28,7 @@ func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := envelopeJSON(t, "dispatch-206", "dispatch", fmt.Sprintf(`{"id":206,"project":"CAPTURE","seq":6,"type":%q,"payload":%s}`, tc.typ, tc.payload))
-			got, err := decodeMessage("notifications.dispatch.project.CAPTURE."+tc.typ, "CAPTURE", nil, data, nil)
+			got, err := decodeMessage("notifications.dispatch.project.CAPTURE."+tc.typ, "CAPTURE", nil, nil, data, nil)
 			if err != nil || !reflect.DeepEqual(got.Fact, tc.want) {
 				t.Fatalf("decodeMessage = %v, %v, want %v and no error", got.Fact, err, tc.want)
 			}
@@ -49,7 +49,7 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 	const subject = "notifications.dispatch.issue.OTHER.OTHER-7.issue.updated"
 	for _, watched := range []bool{false, true} {
 		calls := 0
-		got, err := decodeMessage(subject, "CAPTURE", nil, data, func(key string, blockers []string) bool {
+		got, err := decodeMessage(subject, "CAPTURE", nil, nil, data, func(key string, blockers []string) bool {
 			calls++
 			if key != "OTHER-7" || !slices.Equal(blockers, []string{"CAPTURE-3"}) {
 				t.Errorf("RankWatch = %q, %v, want OTHER-7 and CAPTURE-3", key, blockers)
@@ -71,7 +71,7 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 	// Another project's message is never this daemon's give-up: one that does not decode is no
 	// fact, with or without the watch.
 	for _, watch := range []func(string, []string) bool{nil, func(string, []string) bool { return true }} {
-		if got, err := decodeMessage(subject, "CAPTURE", nil, []byte("not an envelope"), watch); err != nil || got.Fact != nil {
+		if got, err := decodeMessage(subject, "CAPTURE", nil, nil, []byte("not an envelope"), watch); err != nil || got.Fact != nil {
 			t.Errorf("watch %t: decoded %+v, %v, want no fact and no error", watch != nil, got, err)
 		}
 	}
