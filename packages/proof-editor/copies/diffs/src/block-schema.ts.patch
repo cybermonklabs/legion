@@ -84,7 +84,7 @@
 + * The manifest's numbers of the node or mark `name` of the Proof schema (a typed block is a
 + * node), or undefined when the manifest names none.
 + */
-+function elementVersions(
++export function elementVersions(
 +  schema: BlockSchema,
 +  kind: "node" | "mark",
 +  name: string

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,6 +21,185 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
+
+// A meaning transaction must override an inherited generic-plan policy even after a
+// statement is cached, and release the connection with its original policy intact.
+func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
+	t.Parallel()
+	_, database, deps := newTestServer(t, testServerOptions{})
+	database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_generic_plan"
+	})
+	deps.Store = database
+	ctx := context.Background()
+	tx, err := directServer(deps).beginMeaningScan(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	const prepared = "meaning_value_aware_cache"
+	if _, err := tx.Conn().Prepare(ctx, prepared, searchQueryMeaningScoped); err != nil {
+		t.Fatal(err)
+	}
+	vector := embed.Literal(queryVector())
+	arguments := searchMeaningQueryArguments(
+		searchParameters{text: "cached meaning", project: "CACHE", limit: 5}, queryVector(), (&fakeEmbedder{}).Identity())
+	literals := make([]string, len(arguments))
+	for index, argument := range arguments {
+		literals[index] = searchSplitLiteral(t, argument, vector)
+	}
+	explain := "explain (analyze, format json) execute " + prepared + "(" +
+		strings.Join(searchSplitValues(literals, vector), ", ") + ")"
+	for execution := 1; execution <= 6; execution++ {
+		var raw []byte
+		if err := tx.QueryRow(ctx, explain).Scan(&raw); err != nil {
+			t.Fatalf("execution %d: %v", execution, err)
+		}
+		explaintest.OnePlan(t, raw)
+	}
+	var generic, custom int64
+	if err := tx.QueryRow(ctx,
+		"select generic_plans, custom_plans from pg_prepared_statements where name = $1", prepared).Scan(&generic, &custom); err != nil {
+		t.Fatal(err)
+	}
+	if generic != 0 || custom != 6 {
+		t.Errorf("after execution 6: generic=%d custom=%d, want 0 generic and 6 value-aware plans", generic, custom)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var restored string
+	if err := database.Pool.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored != "force_generic_plan" {
+		t.Fatalf("pooled plan policy = %q, want its original force_generic_plan", restored)
+	}
+	keyword, err := directServer(deps).beginKeywordScan(ctx, 15*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = keyword.Rollback(ctx) }()
+	if err := keyword.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored != "force_generic_plan" {
+		t.Fatalf("keyword plan policy = %q, want its unchanged force_generic_plan", restored)
+	}
+}
+
+// A large project among small ones must retain the message HNSW walk without the
+// artificial planner switches the one-row index-shape test below needs.
+func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
+	t.Parallel()
+	_, database, _ := newTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	// Identical vectors let HNSW pack many row IDs into one graph node; the
+	// shared and partial graphs can then have inverted sizes on different runs.
+	// Give every row a distinct, repeatable vector near the query instead.
+	random := rand.New(rand.NewPCG(8426, 6601))
+	vector := queryVector()
+	vectors := make([]string, 25201)
+	for index := range vectors {
+		for axis := 1; axis < 64; axis++ {
+			vector[axis] = float32(0.08 * random.NormFloat64())
+		}
+		vectors[index] = embed.Literal(vector)
+	}
+	identity := (&fakeEmbedder{}).Identity()
+	for _, step := range []struct {
+		sql  string
+		args []any
+		want int64
+	}{
+		{`insert into projects (key, name, default_assignee)
+		  select key, key, 'alice' from (
+		    select 'CACHE' as key union all
+		    select 'CACHES' || n from generate_series(1, 100) n
+		  ) p`, nil, 101},
+		{`insert into issues (key, project_key, number, title, created_by, rank)
+		  select key || '-1', key, 1, 'A cache-plan owner', '{"kind":"user","id":"alice"}', 'A'
+		  from projects where key = 'CACHE' or key like 'CACHES%'`, nil, 101},
+		{`insert into messages (issue_key, author, body)
+		  select 'CACHE-1', '{"kind":"user","id":"alice"}'::jsonb, 'A cached window ' || n
+		  from generate_series(1, 5000) n
+		  union all
+		  select key || '-1', '{"kind":"user","id":"alice"}', 'A small scope'
+		  from projects where key like 'CACHES%'`, nil, 5100},
+		{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		  select 'message_block', 'message/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
+		         $1, ($2::text[])[(row_number() over (order by m.issue_key, m.body))::int]::vector, now(), array['b1']
+		  from messages m join issues i on i.key = m.issue_key
+		  where i.project_key = 'CACHE' or i.project_key like 'CACHES%'
+		  order by m.issue_key, m.body`, []any{identity, vectors[:5100]}, 5100},
+		{`update embeddings e set embedding = v.embedding::vector, model = $1,
+		         embedded_hash = e.content_hash, embedded_at = now()
+		  from (select id, ($2::text[])[(row_number() over (order by id))::int] as embedding
+		          from embeddings where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')) v
+		  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201]}, 101},
+		{`insert into comments (issue_key, author, body)
+		  select 'CACHE-1', '{"kind":"user","id":"alice"}', 'Another vector kind ' || n
+		  from generate_series(1, 20000) n`, nil, 20000},
+		{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		  select 'comment_block', 'comment/' || c.id || '#b1', c.body, md5(c.body), md5(c.body),
+		         $1, ($2::text[])[(row_number() over (order by c.body))::int]::vector, now(), array['b1']
+		  from comments c where c.issue_key = 'CACHE-1'
+		  order by c.body`, []any{identity, vectors[5201:]}, 20000},
+	} {
+		tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tag.RowsAffected() != step.want {
+			t.Fatalf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
+		t.Fatal(err)
+	}
+	var fixture string
+	if err := database.Pool.QueryRow(ctx, `select jsonb_build_object(
+	  'settings', (select jsonb_object_agg(name, setting) from pg_settings where name in
+	    ('random_page_cost','seq_page_cost','effective_cache_size','shared_buffers','work_mem',
+	     'max_parallel_workers_per_gather','cpu_tuple_cost','cpu_index_tuple_cost',
+	     'cpu_operator_cost','default_statistics_target','jit')),
+	  'relations', (select jsonb_agg(jsonb_build_object('name', relname, 'pages', relpages, 'tuples', reltuples))
+	    from pg_class where oid in ('embeddings'::regclass, 'embeddings_cosine'::regclass,
+	      'embeddings_cosine_message_block'::regclass)),
+	  'kind_stats', (select jsonb_build_object('values', most_common_vals::text, 'frequencies', most_common_freqs::text)
+	    from pg_stats where schemaname='public' and tablename='embeddings' and attname='kind')
+	)`).Scan(&fixture); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("analyzed planner fixture: %s", fixture)
+	parameters := searchParameters{text: "unmatchedlexeme", project: "CACHE", limit: 5,
+		kinds: searchNoKind &^ (1 << searchMessageKind)}
+	statement := parameters.kinds.statements().meaningScoped
+	settings := []string{
+		"set local hnsw.ef_search = 400",
+		"set local hnsw.iterative_scan = relaxed_order",
+		"set local plan_cache_mode = force_custom_plan",
+	}
+	arguments := searchMeaningQueryArguments(parameters, queryVector(), identity)
+	opaque := strings.Replace(statement, searchQOpener(12, true), searchQOpener(12, false), 1)
+	if opaque == statement {
+		t.Fatal("the fixture did not replace the live query-parameter CTE")
+	}
+	control := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, opaque, settings, arguments...)
+	for _, node := range explaintest.Nodes(t, control) {
+		if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 {
+			t.Fatal("the fixture's materialized-parameter control already walks the kind index")
+		}
+	}
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, settings, arguments...)
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 && node.Rows > 0 {
+			return
+		}
+	}
+	t.Fatalf("the large project's message arm never walked embeddings_cosine_message_block:\n%s", plan)
+}
 
 // TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan proves each meaning candidate CTE's own
 // shape - `order by embedding <=> $qvec limit $k` against embeddings alone, with no shared window
