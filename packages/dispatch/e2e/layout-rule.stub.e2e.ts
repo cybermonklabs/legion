@@ -44,6 +44,12 @@ for (const layoutCase of layoutCases) {
     });
     await page.context().addInitScript(() => {
       const log = (line: string) => console.log(`DIAG_BAND ${Math.round(performance.now())} ${line}`);
+      // DIAG ONLY, control: the browser's scroll anchoring off on the page's scroller.
+      document.addEventListener("DOMContentLoaded", () => {
+        const style = document.createElement("style");
+        style.textContent = "html, body { overflow-anchor: none !important; }";
+        document.head.append(style);
+      });
       const where = () => (new Error().stack ?? "").split("\n").slice(2, 7).map((l) => l.trim().slice(0, 140)).join(" <- ");
       let flips = 0;
       const wrap = (owner: object, name: string) => {
