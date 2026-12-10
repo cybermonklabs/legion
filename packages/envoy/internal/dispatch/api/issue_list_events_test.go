@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"testing"
 
@@ -24,6 +26,32 @@ func rawLoggedEventHead(t *testing.T, event rawLoggedEvent) (int64, string) {
 		t.Fatalf("decode event type of %v: %v", event, err)
 	}
 	return id, kind
+}
+
+// nextLoggedEvent is sub's next event frame on client, as its raw JSON members.
+func nextLoggedEvent(t *testing.T, client *socketClient, sub string) rawLoggedEvent {
+	t.Helper()
+	frame := eventFeedEvent(t, client, sub)
+	var event rawLoggedEvent
+	if err := json.Unmarshal(frame.Event, &event); err != nil {
+		t.Fatalf("decode %s's event %s: %v", sub, frame.Event, err)
+	}
+	return event
+}
+
+// asLoggedEvent is value, an event the server hands a reader, as its raw JSON members once
+// encoded as the server encodes it.
+func asLoggedEvent(t *testing.T, value any) rawLoggedEvent {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("encode the event %+v: %v", value, err)
+	}
+	var event rawLoggedEvent
+	if err := json.Unmarshal(encoded, &event); err != nil {
+		t.Fatalf("decode the event %s: %v", encoded, err)
+	}
+	return event
 }
 
 func eventIssueListJSON(list *model.EventIssueList) string {
@@ -88,20 +116,10 @@ func TestEventsOfAnIssueCarryItsListFields(t *testing.T) {
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	handler := rig.handler
 
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": "EIL", "name": "EIL project",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
-	}
+	createTestProject(t, handler, "EIL")
 	createIssue := func(fields map[string]any) string {
 		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", fields, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create issue %v: status=%d body=%s", fields, response.Code, response.Body.String())
-		}
-		return decodeBody[struct {
-			Key string `json:"key"`
-		}](t, response).Key
+		return createdIssue(t, fmt.Sprintf("create issue %v", fields), dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", fields, "alice")).Key
 	}
 
 	doc := createProjectDocument(t, handler, "EIL", "Standalone notes", "# Standalone\n\nNo issue owner.\n")
@@ -189,13 +207,8 @@ func TestEventsOfAnIssueCarryItsListFields(t *testing.T) {
 	}
 
 	globalLog := decodeBody[[]rawLoggedEvent](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/events/log", nil, "alice"))
-	globalWant := map[int64]*model.EventIssueList{}
-	for id, list := range issueWant {
-		globalWant[id] = list
-	}
-	for id, list := range docWant {
-		globalWant[id] = list
-	}
+	globalWant := maps.Clone(issueWant)
+	maps.Copy(globalWant, docWant)
 	projectCreated := int64(0)
 	for _, event := range globalLog {
 		if id, kind := rawLoggedEventHead(t, event); kind == "project.created" {
@@ -230,9 +243,7 @@ func TestEventsOfAnIssueCarryItsListFields(t *testing.T) {
 			name: "GET /api/v2/issues/{key}/events",
 			want: issueWant,
 			read: func(t *testing.T) []rawLoggedEvent {
-				return decodeBody[struct {
-					Items []rawLoggedEvent `json:"items"`
-				}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+child+"/events", nil, "alice")).Items
+				return decodeBody[page[rawLoggedEvent]](t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+child+"/events", nil, "alice")).Items
 			},
 		},
 		{
@@ -246,9 +257,7 @@ func TestEventsOfAnIssueCarryItsListFields(t *testing.T) {
 			name: "GET /api/v2/artifacts/{id}/events",
 			want: docWant,
 			read: func(t *testing.T) []rawLoggedEvent {
-				return decodeBody[struct {
-					Items []rawLoggedEvent `json:"items"`
-				}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+doc.ID+"/events", nil, "alice")).Items
+				return decodeBody[page[rawLoggedEvent]](t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+doc.ID+"/events", nil, "alice")).Items
 			},
 		},
 		{
@@ -262,9 +271,7 @@ func TestEventsOfAnIssueCarryItsListFields(t *testing.T) {
 			name: "GET /api/v2/events",
 			want: globalWant,
 			read: func(t *testing.T) []rawLoggedEvent {
-				return decodeBody[struct {
-					Items []rawLoggedEvent `json:"items"`
-				}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/events", nil, "alice")).Items
+				return decodeBody[page[rawLoggedEvent]](t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/events", nil, "alice")).Items
 			},
 		},
 		{
@@ -276,11 +283,7 @@ func TestEventsOfAnIssueCarryItsListFields(t *testing.T) {
 				head := eventHead(t, rig.database)
 				var replayed []rawLoggedEvent
 				for id := resumeAfter; id < head; {
-					var event rawLoggedEvent
-					frame := eventFeedEvent(t, client, "resumed")
-					if err := json.Unmarshal(frame.Event, &event); err != nil {
-						t.Fatalf("decode replayed event %s: %v", frame.Event, err)
-					}
+					event := nextLoggedEvent(t, client, "resumed")
 					id, _ = rawLoggedEventHead(t, event)
 					replayed = append(replayed, event)
 				}
@@ -299,15 +302,7 @@ func TestEventsOfAnIssueCarryItsListFields(t *testing.T) {
 				if err != nil {
 					t.Fatalf("load comment.created event: %v", err)
 				}
-				encoded, err := json.Marshal(created)
-				if err != nil {
-					t.Fatalf("encode reread event: %v", err)
-				}
-				var raw rawLoggedEvent
-				if err := json.Unmarshal(encoded, &raw); err != nil {
-					t.Fatalf("decode reread event: %v", err)
-				}
-				return []rawLoggedEvent{raw}
+				return []rawLoggedEvent{asLoggedEvent(t, created)}
 			},
 		},
 	}
@@ -327,11 +322,7 @@ func TestEventsOfAnIssueCarryItsListFields(t *testing.T) {
 		var live []rawLoggedEvent
 		liveComment := int64(0)
 		for id := headBefore; id < headAfter; {
-			var event rawLoggedEvent
-			frame := eventFeedEvent(t, client, "live")
-			if err := json.Unmarshal(frame.Event, &event); err != nil {
-				t.Fatalf("decode live event %s: %v", frame.Event, err)
-			}
+			event := nextLoggedEvent(t, client, "live")
 			var kind string
 			id, kind = rawLoggedEventHead(t, event)
 			var payload struct {

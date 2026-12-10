@@ -57,11 +57,9 @@ func readRecordedSnapshotsAfter(t *testing.T, database *store.Store, afterID int
 
 func assertAPIEventLogMatchesPriorityPresence(t *testing.T, handler http.Handler, afterID int64, snapshots []recordedEventSnapshot) {
 	t.Helper()
-	page := decodeBody[struct {
-		Items []rawLoggedEvent `json:"items"`
-	}](t, dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v2/events?after=%d", afterID), nil, "alice"))
+	logged := decodeBody[page[rawLoggedEvent]](t, dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v2/events?after=%d", afterID), nil, "alice"))
 	byID := map[int64]rawLoggedEvent{}
-	for _, item := range page.Items {
+	for _, item := range logged.Items {
 		id, _ := rawLoggedEventHead(t, item)
 		byID[id] = item
 	}
@@ -94,6 +92,17 @@ func assertAPIEventLogMatchesPriorityPresence(t *testing.T, handler http.Handler
 	}
 }
 
+// requireNoStoredPriority fails the test for each issue-owned event of snaps whose stored
+// issue_list holds resolved_priority, each failure naming the event after what.
+func requireNoStoredPriority(t *testing.T, what string, snaps []recordedEventSnapshot) {
+	t.Helper()
+	for _, snap := range snaps {
+		if snap.issueKey != nil && snap.sqlHasPriority {
+			t.Errorf("%s %d (%s on %s) stored resolved_priority (%s), want absent", what, snap.id, snap.kind, *snap.issueKey, snap.rawIssueList)
+		}
+	}
+}
+
 // TestEventsOfAPriorityOrParentWriteCarryNoResolvedPriority inventories every production writer of
 // issues.priority and issues.parent_key — PATCH priority, PATCH reparent between two parents,
 // PATCH priority+close with open asks and claim, status-only reopen with restorable asks followed
@@ -106,20 +115,10 @@ func TestEventsOfAPriorityOrParentWriteCarryNoResolvedPriority(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{parentStatusRule: true})
 
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": "PRIO", "name": "Priority test project",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
-	}
+	createTestProject(t, handler, "PRIO")
 	createIssue := func(fields map[string]any) string {
 		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", fields, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create issue %v: status=%d body=%s", fields, response.Code, response.Body.String())
-		}
-		return decodeBody[struct {
-			Key string `json:"key"`
-		}](t, response).Key
+		return createdIssue(t, fmt.Sprintf("create issue %v", fields), dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", fields, "alice")).Key
 	}
 	patchIssue := func(key string, fields map[string]any) {
 		t.Helper()
@@ -151,6 +150,16 @@ func TestEventsOfAPriorityOrParentWriteCarryNoResolvedPriority(t *testing.T) {
 		}
 		return false
 	}
+	// requireEventsOn fails the test unless snaps hold each of wants, an issue key and an event
+	// type on it; where follows the event in the failure.
+	requireEventsOn := func(t *testing.T, where string, snaps []recordedEventSnapshot, wants ...[2]string) {
+		t.Helper()
+		for _, want := range wants {
+			if !hasEvent(snaps, want[0], want[1]) {
+				t.Fatalf("expected %s on %s%s, got %+v", want[1], want[0], where, snaps)
+			}
+		}
+	}
 
 	t.Run("1 PATCH priority on issue with inheriting child omits resolved_priority on both", func(t *testing.T) {
 		after := eventHead(t, database)
@@ -160,11 +169,7 @@ func TestEventsOfAPriorityOrParentWriteCarryNoResolvedPriority(t *testing.T) {
 		if !hasEvent(snaps, parent, "issue.updated") || !hasEvent(snaps, inheritingChild, "issue.updated") {
 			t.Fatalf("expected issue.updated on %s and %s, got %+v", parent, inheritingChild, snaps)
 		}
-		for _, snap := range snaps {
-			if snap.issueKey != nil && snap.sqlHasPriority {
-				t.Errorf("event %d (%s on %s) stored resolved_priority (%s), want absent", snap.id, snap.kind, *snap.issueKey, snap.rawIssueList)
-			}
-		}
+		requireNoStoredPriority(t, "event", snaps)
 	})
 
 	t.Run("2 PATCH reparent between two parents omits resolved_priority on moved, both unchanged parents and inheriting descendant", func(t *testing.T) {
@@ -172,21 +177,13 @@ func TestEventsOfAPriorityOrParentWriteCarryNoResolvedPriority(t *testing.T) {
 		patchIssue(movedMid, map[string]any{"parent": reparentTarget})
 		snaps := readRecordedSnapshotsAfter(t, database, after)
 		assertAPIEventLogMatchesPriorityPresence(t, handler, after, snaps)
-		for _, want := range [][2]string{
-			{movedMid, "issue.updated"},
-			{oldParent, "child.removed"},
-			{reparentTarget, "child.added"},
-			{movedLeaf, "issue.updated"},
-		} {
-			if !hasEvent(snaps, want[0], want[1]) {
-				t.Fatalf("expected %s on %s, got %+v", want[1], want[0], snaps)
-			}
-		}
-		for _, snap := range snaps {
-			if snap.issueKey != nil && snap.sqlHasPriority {
-				t.Errorf("event %d (%s on %s) stored resolved_priority (%s), want absent", snap.id, snap.kind, *snap.issueKey, snap.rawIssueList)
-			}
-		}
+		requireEventsOn(t, "", snaps,
+			[2]string{movedMid, "issue.updated"},
+			[2]string{oldParent, "child.removed"},
+			[2]string{reparentTarget, "child.added"},
+			[2]string{movedLeaf, "issue.updated"},
+		)
+		requireNoStoredPriority(t, "event", snaps)
 	})
 
 	t.Run("3 PATCH priority and close with open ask and claim omits resolved_priority on every event", func(t *testing.T) {
@@ -194,21 +191,13 @@ func TestEventsOfAPriorityOrParentWriteCarryNoResolvedPriority(t *testing.T) {
 		patchIssue(closingIssue, map[string]any{"priority": 2, "status": "done"})
 		snaps := readRecordedSnapshotsAfter(t, database, after)
 		assertAPIEventLogMatchesPriorityPresence(t, handler, after, snaps)
-		for _, want := range [][2]string{
-			{closingIssue, "ask.resolved"},
-			{closingIssue, "issue.closed"},
-			{closingIssue, "issue.released"},
-			{closeParent, "child.status"},
-		} {
-			if !hasEvent(snaps, want[0], want[1]) {
-				t.Fatalf("expected %s on %s, got %+v", want[1], want[0], snaps)
-			}
-		}
-		for _, snap := range snaps {
-			if snap.issueKey != nil && snap.sqlHasPriority {
-				t.Errorf("event %d (%s on %s) stored resolved_priority (%s), want absent", snap.id, snap.kind, *snap.issueKey, snap.rawIssueList)
-			}
-		}
+		requireEventsOn(t, "", snaps,
+			[2]string{closingIssue, "ask.resolved"},
+			[2]string{closingIssue, "issue.closed"},
+			[2]string{closingIssue, "issue.released"},
+			[2]string{closeParent, "child.status"},
+		)
+		requireNoStoredPriority(t, "event", snaps)
 	})
 
 	t.Run("4 status-only reopen with restorable and retained-resolution asks keeps stored priority, followed by separate marked priority PATCH", func(t *testing.T) {
@@ -231,16 +220,12 @@ func TestEventsOfAPriorityOrParentWriteCarryNoResolvedPriority(t *testing.T) {
 		}
 		reopenSnaps := readRecordedSnapshotsAfter(t, tree.database, afterReopen)
 		assertAPIEventLogMatchesPriorityPresence(t, tree.handler, afterReopen, reopenSnaps)
-		for _, want := range [][2]string{
-			{reopened.Key, "ask.opened"},
-			{reopened.Key, "ask.resolved"},
-			{reopened.Key, "issue.updated"},
-			{tree.root, "child.status"},
-		} {
-			if !hasEvent(reopenSnaps, want[0], want[1]) {
-				t.Fatalf("expected %s on %s, got %+v", want[1], want[0], reopenSnaps)
-			}
-		}
+		requireEventsOn(t, "", reopenSnaps,
+			[2]string{reopened.Key, "ask.opened"},
+			[2]string{reopened.Key, "ask.resolved"},
+			[2]string{reopened.Key, "issue.updated"},
+			[2]string{tree.root, "child.status"},
+		)
 		for _, snap := range reopenSnaps {
 			if snap.issueKey != nil && !snap.sqlHasPriority {
 				t.Errorf("status-only reopen event %d (%s on %s) omitted resolved_priority (%s), want stored value",
@@ -259,12 +244,7 @@ func TestEventsOfAPriorityOrParentWriteCarryNoResolvedPriority(t *testing.T) {
 		if !hasEvent(prioritySnaps, reopened.Key, "issue.updated") {
 			t.Fatalf("expected issue.updated on %s after priority PATCH", reopened.Key)
 		}
-		for _, snap := range prioritySnaps {
-			if snap.issueKey != nil && snap.sqlHasPriority {
-				t.Errorf("post-reopen priority event %d (%s on %s) stored resolved_priority (%s), want absent",
-					snap.id, snap.kind, *snap.issueKey, snap.rawIssueList)
-			}
-		}
+		requireNoStoredPriority(t, "post-reopen priority event", prioritySnaps)
 	})
 
 	t.Run("5 status-change unlink_children omits resolved_priority on every event of the unlink step", func(t *testing.T) {
@@ -293,39 +273,20 @@ func TestEventsOfAPriorityOrParentWriteCarryNoResolvedPriority(t *testing.T) {
 		}
 		unlinkSnaps := readRecordedSnapshotsBetween(t, rig.database, before, unlinkEnd)
 		assertAPIEventLogMatchesPriorityPresence(t, rig.handler, before, unlinkSnaps)
-		for _, want := range [][2]string{
-			{detachedChild, "issue.updated"},
-			{detachedChild, "comment.created"},
-			{detachParent, "child.removed"},
-			{detachedGrandchild, "issue.updated"},
-		} {
-			if !hasEvent(unlinkSnaps, want[0], want[1]) {
-				t.Fatalf("expected %s on %s in unlink step, got %+v", want[1], want[0], unlinkSnaps)
-			}
-		}
-		for _, snap := range unlinkSnaps {
-			if snap.issueKey != nil && snap.sqlHasPriority {
-				t.Errorf("unlink step event %d (%s on %s) stored resolved_priority (%s), want absent",
-					snap.id, snap.kind, *snap.issueKey, snap.rawIssueList)
-			}
-		}
+		requireEventsOn(t, " in unlink step", unlinkSnaps,
+			[2]string{detachedChild, "issue.updated"},
+			[2]string{detachedChild, "comment.created"},
+			[2]string{detachParent, "child.removed"},
+			[2]string{detachedGrandchild, "issue.updated"},
+		)
+		requireNoStoredPriority(t, "unlink step event", unlinkSnaps)
 	})
 
 	t.Run("6 RunParentStatusFixAtBoot unlinking broken done-parent open-child pair omits resolved_priority on every event", func(t *testing.T) {
 		fixHandler, fixDB, fixDeps, _ := newRegisteredTestServer(t, testServerOptions{parentStatusRule: false})
-		if response := dispatchRequest(t, fixHandler, http.MethodPost, "/api/v1/projects", map[string]string{
-			"key": "FIXP", "name": "Parent status fix project",
-		}, "alice"); response.Code != http.StatusCreated {
-			t.Fatalf("create FIXP project: status=%d body=%s", response.Code, response.Body.String())
-		}
+		createTestProject(t, fixHandler, "FIXP")
 		file := func(fields map[string]any) string {
-			response := dispatchRequest(t, fixHandler, http.MethodPost, "/api/v1/issues", fields, "alice")
-			if response.Code != http.StatusCreated {
-				t.Fatalf("create %v: status=%d body=%s", fields, response.Code, response.Body.String())
-			}
-			return decodeBody[struct {
-				Key string `json:"key"`
-			}](t, response).Key
+			return createdIssue(t, fmt.Sprintf("create %v", fields), dispatchRequest(t, fixHandler, http.MethodPost, "/api/v1/issues", fields, "alice")).Key
 		}
 		doneParent := file(map[string]any{"project": "FIXP", "title": "Done parent", "priority": 1})
 		openChild := file(map[string]any{"project": "FIXP", "title": "Open child", "parent": doneParent})
@@ -342,22 +303,13 @@ func TestEventsOfAPriorityOrParentWriteCarryNoResolvedPriority(t *testing.T) {
 		}
 		snaps := readRecordedSnapshotsAfter(t, fixDB, after)
 		assertAPIEventLogMatchesPriorityPresence(t, fixHandler, after, snaps)
-		for _, want := range [][2]string{
-			{openChild, "issue.updated"},
-			{openChild, "comment.created"},
-			{doneParent, "child.removed"},
-			{grandchild, "issue.updated"},
-		} {
-			if !hasEvent(snaps, want[0], want[1]) {
-				t.Fatalf("expected boot fix %s on %s, got %+v", want[1], want[0], snaps)
-			}
-		}
-		for _, snap := range snaps {
-			if snap.issueKey != nil && snap.sqlHasPriority {
-				t.Errorf("boot fix event %d (%s on %s) stored resolved_priority (%s), want absent",
-					snap.id, snap.kind, *snap.issueKey, snap.rawIssueList)
-			}
-		}
+		requireEventsOn(t, " in boot fix", snaps,
+			[2]string{openChild, "issue.updated"},
+			[2]string{openChild, "comment.created"},
+			[2]string{doneParent, "child.removed"},
+			[2]string{grandchild, "issue.updated"},
+		)
+		requireNoStoredPriority(t, "boot fix event", snaps)
 	})
 
 	t.Run("7 POST create with parent and create with own priority omit resolved_priority", func(t *testing.T) {
@@ -373,11 +325,7 @@ func TestEventsOfAPriorityOrParentWriteCarryNoResolvedPriority(t *testing.T) {
 				if !hasEvent(snaps, created, "issue.created") {
 					t.Fatalf("expected issue.created for %s", created)
 				}
-				for _, snap := range snaps {
-					if snap.issueKey != nil && snap.sqlHasPriority {
-						t.Errorf("create event %d (%s) stored resolved_priority (%s), want absent", snap.id, snap.kind, snap.rawIssueList)
-					}
-				}
+				requireNoStoredPriority(t, "create event", snaps)
 			})
 		}
 	})

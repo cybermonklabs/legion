@@ -3,7 +3,6 @@ package api
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -41,17 +40,11 @@ func readIssueView(t *testing.T, handler http.Handler, target, login string) iss
 
 func viewIssue(t *testing.T, handler http.Handler, project, title, assignee string, labels ...string) string {
 	t.Helper()
-	issue := createdIssue(t, title, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": project, "title": title, "assignee": assignee, "labels": labels, "force": true,
-	}, "alice"))
-	return issue.Key
+	return createdIssue(t, title, createIssueUnder(t, handler, project, title, "", map[string]any{"assignee": assignee, "labels": labels})).Key
 }
 
 func viewKeys(answer issueViewPage) []string {
-	keys := make([]string, 0, len(answer.Items))
-	for _, issue := range answer.Items {
-		keys = append(keys, issue.Key)
-	}
+	keys := summaryKeys(answer.Items)
 	slices.Sort(keys)
 	return keys
 }
@@ -266,10 +259,7 @@ func TestServerTimingIsSetOnlyWithTestHooks(t *testing.T) {
 			response := dispatchRequest(t, mux, http.MethodGet, target, nil, "alice")
 			assertIssueServerTiming(t, response, enabled, delay)
 			if response.Code == http.StatusOK {
-				request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
-				request.Header.Set("If-None-Match", response.Header().Get("ETag"))
-				cached := httptest.NewRecorder()
-				mux.ServeHTTP(cached, request)
+				cached := readHierarchyFeed(t, mux, target, "alice", response.Header().Get("ETag"))
 				if cached.Code != http.StatusNotModified || cached.Body.Len() != 0 {
 					t.Errorf("conditional read %s: %d %s, want empty 304", target, cached.Code, cached.Body.String())
 				}
@@ -552,27 +542,11 @@ func TestIssueListV2WalksAnIndexForCreation(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `analyze issues; analyze issue_resolved`); err != nil {
 		t.Fatal(err)
 	}
-	trace.take()
-	request := newDispatchRequest(t, http.MethodGet, "/api/v2/issues?sort=-created&limit=7&offset=5000", nil, "alice")
-	request = request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("creation page: %d %s", response.Code, response.Body.String())
-	}
-	sent, _ := trace.take()
-	listings := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !strings.Contains(statement.sql, "listed.in_page") })
-	if len(listings) != 1 {
-		t.Fatalf("creation page sent %d listing statements, want one", len(listings))
-	}
-	_, text := analyzePlan(t, database, listings[0].sql, listings[0].arguments...)
-	var plans []struct {
-		Plan pagePlanNode `json:"Plan"`
-	}
-	if err := json.Unmarshal([]byte(text), &plans); err != nil || len(plans) != 1 {
-		t.Fatalf("decode the creation plan (%v):\n%s", err, text)
-	}
-	requirePageWalk(t, plans[0].Plan, "issues_created_order")
+	target := "/api/v2/issues?sort=-created&limit=7&offset=5000"
+	tracedRead(t, handler, trace, target)
+	listing := tracedListing(t, trace, target)
+	plan, text := analyzePlan(t, database, listing.sql, listing.arguments...)
+	requirePageWalk(t, plan, "issues_created_order")
 	if t.Failed() {
 		t.Logf("the creation plan:\n%s", text)
 	}
@@ -595,44 +569,20 @@ func TestIssueListV2WalksAnIndexForGroupedOrders(t *testing.T) {
 	seedIndexWalkCorpus(t, handler, database, issues)
 	for _, order := range issueViewIndexedOrders {
 		t.Run(order.sort+"/"+order.group, func(t *testing.T) {
-			trace.take()
 			target := "/api/v2/issues?sort=" + order.sort + "&group=" + order.group + "&limit=7"
-			request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
-			request = request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			if response.Code != http.StatusOK {
-				t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
-			}
+			response := tracedRead(t, handler, trace, target)
 			if answer := decodeBody[issueViewPage](t, response); len(answer.Items) != 7 || answer.Total != issues {
 				t.Fatalf("GET %s answered %d issues of %d, want 7 of %d", target, len(answer.Items), answer.Total, issues)
 			}
-			sent, _ := trace.take()
-			listings := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !strings.Contains(statement.sql, "listed.in_page") })
-			if len(listings) != 1 {
-				t.Fatalf("GET %s sent %d listing statements, want one", target, len(listings))
-			}
-			listing := storetest.TracedStatement{SQL: listings[0].sql, Args: listings[0].arguments}
+			sent := tracedListing(t, trace, target)
+			listing := storetest.TracedStatement{SQL: sent.sql, Args: sent.arguments}
 			for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 				t.Run(mode, func(t *testing.T) {
 					plan, raw := explainCrossRankPage(t, database, listing, mode)
-					var page *analyzedNode
-					for _, node := range plan.everyNode() {
-						if node.SubplanName == "CTE page" {
-							found := node
-							page = &found
-						}
-					}
-					if page == nil || page.NodeType != "Limit" || page.Rows != 7 || !crossRankPageReadsIndex(*page, order.index) {
+					if page := pageTerm(plan); page == nil || page.NodeType != "Limit" || page.Rows != 7 || !crossRankPageReadsIndex(*page, order.index) {
 						t.Errorf("the page's limit does not read %s in order", order.index)
 					}
-					var plans []struct {
-						Plan pagePlanNode `json:"Plan"`
-					}
-					if err := json.Unmarshal([]byte(raw), &plans); err != nil || len(plans) != 1 {
-						t.Fatalf("decode the plan of %s (%v):\n%s", target, err, raw)
-					}
-					requirePageWalk(t, plans[0].Plan, order.index)
+					requirePageWalk(t, plan, order.index)
 					if t.Failed() {
 						t.Logf("the plan of %s under %s:\n%s", target, mode, raw)
 					}
@@ -667,6 +617,47 @@ func seedIndexWalkCorpus(t *testing.T, handler http.Handler, database *store.Sto
 	if _, err := database.Pool.Exec(context.Background(), `analyze issues; analyze issue_resolved`); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// tracedRead reads target as alice on a request trace counts (countedRead), once trace holds no
+// statement sent before it, and fails the test unless the answer is 200.
+func tracedRead(t *testing.T, handler http.Handler, trace *speedTrace, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	trace.take()
+	request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+	request = request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
+	}
+	return response
+}
+
+// tracedListing is the one listing statement, the text that answers listed.in_page, with its
+// arguments, that trace holds since tracedRead read target: none, or more than one, fails the
+// test.
+func tracedListing(t *testing.T, trace *speedTrace, target string) speedStatement {
+	t.Helper()
+	sent, _ := trace.take()
+	listings := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !strings.Contains(statement.sql, "listed.in_page") })
+	if len(listings) != 1 {
+		t.Fatalf("GET %s sent %d listing statements, want one", target, len(listings))
+	}
+	return listings[0]
+}
+
+// pageTerm is the node that begins plan's `page` term, the last of them where the plan holds
+// more than one, and nil where it holds none.
+func pageTerm(plan analyzedNode) *analyzedNode {
+	var page *analyzedNode
+	for _, node := range plan.everyNode() {
+		if node.SubplanName == "CTE page" {
+			found := node
+			page = &found
+		}
+	}
+	return page
 }
 
 // A page read after a position deep in an order an index holds reads that index from the
@@ -710,45 +701,21 @@ func TestIssueListV2SeeksItsIndexFromAPosition(t *testing.T) {
 			if len(byOffset.Items) != limit+1 {
 				t.Fatalf("GET %s at offset %d answered %d issues of %d, want %d", list, deep, len(byOffset.Items), total, limit+1)
 			}
-			want := make([]string, 0, limit)
-			for _, issue := range byOffset.Items[1:] {
-				want = append(want, issue.Key)
-			}
-			trace.take()
+			want := summaryKeys(byOffset.Items[1:])
 			target := fmt.Sprintf("%s&limit=%d&after=%s", list, limit, url.QueryEscape(issueRowPosition(t, byOffset.Items[0], order.sort, order.group)))
-			request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
-			request = request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			if response.Code != http.StatusOK {
-				t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
-			}
-			answer := decodeBody[issueViewPage](t, response)
-			got := make([]string, 0, len(answer.Items))
-			for _, issue := range answer.Items {
-				got = append(got, issue.Key)
-			}
+			answer := decodeBody[issueViewPage](t, tracedRead(t, handler, trace, target))
+			got := summaryKeys(answer.Items)
 			if !slices.Equal(got, want) || answer.Total != total || answer.Offset != 0 {
 				t.Fatalf("GET %s answered %v, total %d at offset %d, want %v, the rows after offset %d, total %d at offset 0",
 					target, got, answer.Total, answer.Offset, want, deep, total)
 			}
-			sent, _ := trace.take()
-			listings := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !strings.Contains(statement.sql, "listed.in_page") })
-			if len(listings) != 1 {
-				t.Fatalf("GET %s sent %d listing statements, want one", target, len(listings))
-			}
-			listing := storetest.TracedStatement{SQL: listings[0].sql, Args: listings[0].arguments}
+			sent := tracedListing(t, trace, target)
+			listing := storetest.TracedStatement{SQL: sent.sql, Args: sent.arguments}
 			for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 				t.Run(mode, func(t *testing.T) {
 					plan, raw := explainCrossRankPage(t, database, listing, mode)
 					requireSeekFromPosition(t, plan, order.index, 2*limit)
-					var plans []struct {
-						Plan pagePlanNode `json:"Plan"`
-					}
-					if err := json.Unmarshal([]byte(raw), &plans); err != nil || len(plans) != 1 {
-						t.Fatalf("decode the plan of %s (%v):\n%s", target, err, raw)
-					}
-					requirePageWalk(t, plans[0].Plan, order.index)
+					requirePageWalk(t, plan, order.index)
 					if t.Failed() {
 						t.Logf("the plan of %s under %s:\n%s", target, mode, raw)
 					}
@@ -779,13 +746,7 @@ const seekFromPositionBuffers = 24
 // buffer read at all is no plan of that kind, and fails.
 func requireSeekFromPosition(t *testing.T, plan analyzedNode, index string, bound float64) {
 	t.Helper()
-	var page *analyzedNode
-	for _, node := range plan.everyNode() {
-		if node.SubplanName == "CTE page" {
-			found := node
-			page = &found
-		}
-	}
+	page := pageTerm(plan)
 	if page == nil {
 		t.Fatal("the plan computes no page term")
 	}
@@ -898,28 +859,14 @@ func TestIssueListV2RefusesAPositionItCannotRead(t *testing.T) {
 	}
 }
 
-// pagePlanNode is what requirePageWalk reads of one node of an `EXPLAIN (ANALYZE, FORMAT JSON)`
-// plan: the index it reads, the `with` term it scans or whose subplan it begins, its sort keys, a
-// one-time filter that proves its input empty, and how many times it ran.
-type pagePlanNode struct {
-	NodeType      string         `json:"Node Type"`
-	SubplanName   string         `json:"Subplan Name"`
-	IndexName     string         `json:"Index Name"`
-	CTEName       string         `json:"CTE Name"`
-	OneTimeFilter string         `json:"One-Time Filter"`
-	SortKey       []string       `json:"Sort Key"`
-	Loops         float64        `json:"Actual Loops"`
-	Plans         []pagePlanNode `json:"Plans"`
-}
-
 // term is the `with` term whose subplan node begins, if it begins one.
-func (node pagePlanNode) term() (string, bool) {
+func (node analyzedNode) term() (string, bool) {
 	return strings.CutPrefix(node.SubplanName, "CTE ")
 }
 
 // within visits node and every node below it, stopping at the subplan of another term, whose
 // nodes are that term's own.
-func (node pagePlanNode) within(visit func(pagePlanNode)) {
+func (node analyzedNode) within(visit func(analyzedNode)) {
 	visit(node)
 	for _, child := range node.Plans {
 		if _, begins := child.term(); !begins {
@@ -929,15 +876,15 @@ func (node pagePlanNode) within(visit func(pagePlanNode)) {
 }
 
 // reads reports whether node, or a node within it, scans one of the terms in terms.
-func (node pagePlanNode) reads(terms map[string]bool) bool {
+func (node analyzedNode) reads(terms map[string]bool) bool {
 	found := false
-	node.within(func(below pagePlanNode) { found = found || terms[below.CTEName] })
+	node.within(func(below analyzedNode) { found = found || terms[below.CTEName] })
 	return found
 }
 
 // provablyEmpty reports whether the planner proved that node answers no row: every input below it
 // ends at a Result whose one-time filter is false, as for a term a request gates off.
-func (node pagePlanNode) provablyEmpty() bool {
+func (node analyzedNode) provablyEmpty() bool {
 	if node.NodeType == "Result" && node.OneTimeFilter == "false" {
 		return true
 	}
@@ -960,11 +907,11 @@ func (node pagePlanNode) provablyEmpty() bool {
 // neither rule: the generic plan keeps the terms of every filter, those a request gates off with
 // their Sorts among them, and never runs a gated one, where the plan made for the arguments drops
 // them.
-func requirePageWalk(t *testing.T, root pagePlanNode, index string) {
+func requirePageWalk(t *testing.T, root analyzedNode, index string) {
 	t.Helper()
-	terms := map[string]pagePlanNode{}
-	var collect func(pagePlanNode)
-	collect = func(node pagePlanNode) {
+	terms := map[string]analyzedNode{}
+	var collect func(analyzedNode)
+	collect = func(node analyzedNode) {
 		if name, begins := node.term(); begins {
 			terms[name] = node
 		}
@@ -981,7 +928,7 @@ func requirePageWalk(t *testing.T, root pagePlanNode, index string) {
 	for len(queue) > 0 {
 		name := queue[0]
 		queue = queue[1:]
-		terms[name].within(func(node pagePlanNode) {
+		terms[name].within(func(node analyzedNode) {
 			if _, known := terms[node.CTEName]; known && !selection[node.CTEName] {
 				selection[node.CTEName] = true
 				queue = append(queue, node.CTEName)
@@ -999,15 +946,15 @@ func requirePageWalk(t *testing.T, root pagePlanNode, index string) {
 	}
 	read := false
 	for name := range selection {
-		terms[name].within(func(node pagePlanNode) {
+		terms[name].within(func(node analyzedNode) {
 			read = read || node.IndexName == index
 		})
 	}
 	if !read {
 		t.Errorf("page selection (terms %v) does not read %s", slices.Sorted(maps.Keys(selection)), index)
 	}
-	var check func(node pagePlanNode, term string)
-	check = func(node pagePlanNode, term string) {
+	var check func(node analyzedNode, term string)
+	check = func(node analyzedNode, term string) {
 		if name, begins := node.term(); begins {
 			term = name
 		}

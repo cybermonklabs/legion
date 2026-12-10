@@ -54,11 +54,12 @@ type plannedEvent struct {
 func everyAppendPath() []plannedEvent {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	issue := model.NewIssueEventPayload(model.Issue{Key: "PP-2", Project: "PP"}, model.ReferenceChanges{})
+	commentAndUpdate := commentAndIssueEventOf("PP-2")
 	return []plannedEvent{
-		{name: "comment", event: model.Event{IssueKey: new("PP-2"), Type: "comment.created", Actor: alice, Payload: map[string]any{}}},
+		commentAndUpdate[0],
 		{name: "message with thread logins", event: model.Event{IssueKey: new("PP-2"), Type: "message.created", Actor: alice, Payload: model.MessageEventPayload{}}, logins: IssueLoginsOf("PP-2")},
 		{name: "ask with opened event id", event: model.Event{IssueKey: new("PP-2"), Type: "ask.opened", Actor: alice, Payload: model.AskEventPayload{}}},
-		{name: "issue update with owner seq", event: model.Event{IssueKey: new("PP-2"), Type: "issue.updated", Actor: alice, Payload: issue}},
+		commentAndUpdate[1],
 		{name: "issue close with owner timestamp", event: model.Event{IssueKey: new("PP-2"), Type: "issue.closed", Actor: alice, Payload: issue}},
 	}
 }

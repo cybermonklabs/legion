@@ -35,6 +35,7 @@ import (
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 func TestSizesTakeProjectsAndIssues(t *testing.T) {
+	t.Parallel()
 	if defaults := newSizes(1, sizeCounts{}); defaults.Projects != 10 || defaults.Issues != 20_000 {
 		t.Errorf("default sizes = %d projects, %d issues, want 10 and 20000", defaults.Projects, defaults.Issues)
 	}
@@ -79,6 +80,7 @@ func TestSizesTakeProjectsAndIssues(t *testing.T) {
 		}
 	})
 	t.Run("the flags set the stored counts", func(t *testing.T) {
+		t.Parallel()
 		database := storetest.Open(t)
 		var stdout, stderr bytes.Buffer
 		code := run(t.Context(), []string{"--database-url", databaseURLOf(t, database),
@@ -98,6 +100,7 @@ func TestSizesTakeProjectsAndIssues(t *testing.T) {
 		{1, 1, 0}, {24, 1, 0}, {1, 2, 2}, {24, 2, 0},
 	} {
 		t.Run(fmt.Sprintf("%d projects and %d issues seed and report", row.projects, row.issues), func(t *testing.T) {
+			t.Parallel()
 			database := storetest.Open(t)
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{"--database-url", databaseURLOf(t, database),

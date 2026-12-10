@@ -44,12 +44,7 @@ func seedHierarchyTree(t *testing.T, handler http.Handler, database *store.Store
 	createTestProject(t, handler, "AA", "BB", "CC")
 	issue := func(project, title, parent string, extra map[string]any) string {
 		t.Helper()
-		body := map[string]any{"project": project, "title": title, "force": true}
-		if parent != "" {
-			body["parent"] = parent
-		}
-		maps.Copy(body, extra)
-		return createdIssue(t, title, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, hierarchyMember)).Key
+		return createdIssue(t, title, createIssueUnder(t, handler, project, title, parent, extra)).Key
 	}
 	var tree hierarchyTree
 	tree.p = issue("AA", "p", "", nil)
@@ -93,15 +88,12 @@ func hierarchyRows(t *testing.T, handler http.Handler, target, login string) map
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s as %s at %d: %d %s", target, login, offset, response.Code, response.Body.String())
 		}
-		page := decodeBody[struct {
-			Items []map[string]json.RawMessage `json:"items"`
-			Total int                          `json:"total"`
-		}](t, response)
-		if total >= 0 && page.Total != total {
-			t.Fatalf("GET %s as %s: total %d at offset %d, %d before", target, login, page.Total, offset, total)
+		answer := decodeBody[page[map[string]json.RawMessage]](t, response)
+		if total >= 0 && answer.Total != total {
+			t.Fatalf("GET %s as %s: total %d at offset %d, %d before", target, login, answer.Total, offset, total)
 		}
-		total = page.Total
-		for _, row := range page.Items {
+		total = answer.Total
+		for _, row := range answer.Items {
 			var key string
 			if err := json.Unmarshal(row["key"], &key); err != nil {
 				t.Fatalf("GET %s: a row's key: %v", target, err)
@@ -111,7 +103,7 @@ func hierarchyRows(t *testing.T, handler http.Handler, target, login string) map
 			}
 			rows[key] = row
 		}
-		if len(page.Items) == 0 {
+		if len(answer.Items) == 0 {
 			break
 		}
 	}
@@ -122,9 +114,7 @@ func hierarchyRows(t *testing.T, handler http.Handler, target, login string) map
 }
 
 func hierarchyKeys(rows map[string]map[string]json.RawMessage) []string {
-	keys := slices.Collect(maps.Keys(rows))
-	slices.Sort(keys)
-	return keys
+	return slices.Sorted(maps.Keys(rows))
 }
 
 // hierarchyJSON is value as the server encodes it, for a comparison with a raw member.
@@ -285,11 +275,7 @@ func seedHierarchyEventTree(t *testing.T, handler http.Handler, database *store.
 	createTestProject(t, handler, "AA", "CC")
 	issue := func(project, title, parent string) string {
 		t.Helper()
-		body := map[string]any{"project": project, "title": title, "force": true}
-		if parent != "" {
-			body["parent"] = parent
-		}
-		return createdIssue(t, title, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, hierarchyMember)).Key
+		return createdIssue(t, title, createIssueUnder(t, handler, project, title, parent, nil)).Key
 	}
 	var tree hierarchyEventTree
 	tree.p = issue("AA", "p", "")
@@ -338,11 +324,7 @@ func liveEventsNamed(t *testing.T, client *socketClient, sub string, ids ...int6
 	t.Helper()
 	held := map[int64]rawLoggedEvent{}
 	for len(held) < len(ids) {
-		frame := eventFeedEvent(t, client, sub)
-		var event rawLoggedEvent
-		if err := json.Unmarshal(frame.Event, &event); err != nil {
-			t.Fatalf("decode %s's event %s: %v", sub, frame.Event, err)
-		}
+		event := nextLoggedEvent(t, client, sub)
 		if id, _ := rawLoggedEventHead(t, event); slices.Contains(ids, id) {
 			held[id] = event
 		}
@@ -399,9 +381,7 @@ func TestEveryEventReadCutsAHiddenParentForItsReader(t *testing.T) {
 	}
 	items := func(t *testing.T, response *httptest.ResponseRecorder) []rawLoggedEvent {
 		t.Helper()
-		return decodeBody[struct {
-			Items []rawLoggedEvent `json:"items"`
-		}](t, response).Items
+		return decodeBody[page[rawLoggedEvent]](t, response).Items
 	}
 	for _, login := range []string{hierarchyOutside, hierarchyMember} {
 		want := wants[login]
@@ -449,14 +429,7 @@ func TestEveryEventReadCutsAHiddenParentForItsReader(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		encoded, err := json.Marshal(mentionFrameEvent(created, stored))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var frame rawLoggedEvent
-		if err := json.Unmarshal(encoded, &frame); err != nil {
-			t.Fatal(err)
-		}
+		frame := asLoggedEvent(t, mentionFrameEvent(created, stored))
 		requireCut(t, "the mention frame", frame, "null", "[]")
 		unknown := created
 		unknown.IssueList = &model.EventIssueList{Status: "todo", Labels: []string{}, Parent: model.KnownParent(&tree.c3)}
@@ -512,13 +485,11 @@ func feedParent(t *testing.T, body []byte) string {
 	t.Helper()
 	var events []rawLoggedEvent
 	if err := json.Unmarshal(body, &events); err != nil {
-		var page struct {
-			Items []rawLoggedEvent `json:"items"`
-		}
-		if err := json.Unmarshal(body, &page); err != nil {
+		var listed page[rawLoggedEvent]
+		if err := json.Unmarshal(body, &listed); err != nil {
 			t.Fatalf("decode the feed %s: %v", body, err)
 		}
-		events = page.Items
+		events = listed.Items
 	}
 	for _, event := range events {
 		if _, kind := rawLoggedEventHead(t, event); kind == "comment.created" {
@@ -601,11 +572,7 @@ func TestALiveSubscriptionThatLosesAProjectCutsTheNextEvent(t *testing.T) {
 		t.Helper()
 		comment := createThreadComment(t, rig.handler, tree.g2, map[string]any{"body": body}, hierarchyMember)
 		for {
-			frame := eventFeedEvent(t, client, "live")
-			var event rawLoggedEvent
-			if err := json.Unmarshal(frame.Event, &event); err != nil {
-				t.Fatalf("decode %s: %v", frame.Event, err)
-			}
+			event := nextLoggedEvent(t, client, "live")
 			var payload struct {
 				ID string `json:"id"`
 			}

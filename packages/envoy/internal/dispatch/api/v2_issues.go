@@ -726,12 +726,6 @@ func readIssuePosition(raw *string, filters issueFiltersV2) ([]any, error) {
 		return nil, errorf(apicode.InvalidQuery, "after and route_status are alternatives: a route_status page is cut by offset after the route roster's read, so it reads no position")
 	}
 	sort, group := filters.Sort.Field, filters.Group
-	if sort == "" {
-		sort = "status"
-	}
-	if group == "" {
-		group = "none"
-	}
 	names, held := issueListPositionFields[[2]string{sort, group}]
 	if !held {
 		return nil, fmt.Errorf("read a position of sort=%s group=%s: issueListPositions holds no position of the order", sort, group)
@@ -784,7 +778,7 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if !viewer.All && !slices.Contains(viewer.Sees, key) {
+	if !viewer.SeesProject(key) {
 		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
@@ -824,21 +818,15 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			assignees = append(assignees, model.CanonicalLogin(value))
 		}
 	}
-	labels, err := normalizeLabels(filters.Label, labelFilterLimit)
+	labels, err := normalizedLabelKeys(filters.Label)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	for index, label := range labels {
-		labels[index] = labelKey(label)
-	}
-	withoutLabels, err := normalizeLabels(filters.WithoutLabel, labelFilterLimit)
+	withoutLabels, err := normalizedLabelKeys(filters.WithoutLabel)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	for index, label := range withoutLabels {
-		withoutLabels[index] = labelKey(label)
 	}
 	labelsFrom, labelsTo := labelFoldMap(append(labels, withoutLabels...))
 	// Each window is judged as the caller wrote it, before rounding, as GET /api/v1/issues judges
@@ -868,13 +856,14 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	// issueListFiltersV2's $20 and $26 are the same viewer twice: its visibility argument, which
 	// the hierarchy filters and each row's parent and ancestors read (access.ProjectClause), and
 	// the projects it sees, which the list's own visibility test reads beside the argument's "all"
-	// (issueListAccessFilterV2).
+	// (issueListAccessFilterV2), and which the answer's visible_projects names.
+	seen := access.SeenProjects(viewer)
 	arguments := []any{projects, parseStatusFilter(filters.Status), parent,
 		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
 		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo), advances, noAdvances, anyAdvances,
 		filters.Moved, filters.Own, labelsFrom, labelsTo, store.MicrosecondCeiling(filters.UpdatedTo), keys,
 		access.VisibilityArgument(viewer), assignees, unassigned, withoutLabels, filters.Roots, ancestor,
-		access.SeenProjects(viewer)}
+		seen}
 	if filters.Pinned {
 		arguments = append(arguments, login)
 	}
@@ -891,7 +880,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		// A Whole-subtree page reads the walk below the anchor by key in every order, rank's
 		// included (subtreeListingTextsV2).
 		texts = subtreeListingTextsV2(order)
-	case filters.Sort.Field == "rank" && (filters.Group == "" || filters.Group == "none"):
+	case filters.Sort.Field == "rank" && filters.Group == "none":
 		scope, direction := rankScope(min(len(projects), int(rankScopeProjects))), 0
 		if filters.Sort.Descending {
 			direction = 1
@@ -931,11 +920,9 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	if !inSQL {
 		answer = pageOf(issues, filters.pageQuery)
 	}
-	visibleProjects := viewer.Sees
+	visibleProjects := seen
 	if viewer.All {
 		visibleProjects = nil
-	} else if visibleProjects == nil {
-		visibleProjects = []string{}
 	}
 	WriteJSON(w, http.StatusOK, issueListPageV2{page: answer, VisibleProjects: visibleProjects})
 }

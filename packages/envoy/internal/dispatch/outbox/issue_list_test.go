@@ -54,25 +54,11 @@ func assertPublishedIssueList(t *testing.T, what string, event map[string]json.R
 	}
 }
 
+// appendPendingPriorityEvent appends event as appendEvent does, in a batch marked as one whose
+// events omit resolved_priority (store.WriteBatch.MarkResolvedPriorityPending).
 func appendPendingPriorityEvent(t *testing.T, database *store.Store, broker *events.Broker, event model.Event) model.Event {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin tx: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	var appended model.Event
-	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-		batch.MarkResolvedPriorityPending()
-		return broker.QueueAppend(batch, event, func(written model.Event) { appended = written })
-	}); err != nil {
-		t.Fatalf("append marked event: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit marked event: %v", err)
-	}
-	return appended
+	return appendEventsInBatch(t, database, broker, (*store.WriteBatch).MarkResolvedPriorityPending, event)[0]
 }
 
 // TestIssueListSnapshotSurvivesPublicationAndFallback exercises normal batch publication,

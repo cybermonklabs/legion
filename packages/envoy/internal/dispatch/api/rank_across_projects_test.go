@@ -248,8 +248,9 @@ func TestRankAcrossProjects(t *testing.T) {
 						return compareRankListRows(a, b)
 					}}}
 					// after reads the page after ranked[9], its position in the rank order written
-					// from the row's own fields, rank,created_at,key (checkRankListAfterPage).
-					position := strings.Join([]string{ranked[9].Rank, ranked[9].CreatedAt.Format(time.RFC3339Nano), ranked[9].Key}, ",")
+					// from the row's own fields as a client writes it (issueRowPosition,
+					// checkRankListAfterPage).
+					position := issueRowPosition(t, ranked[9], "rank", "none")
 					rows["after"] = []rankListFilterRow{{query: url.Values{"after": {position}}}}
 					requireRankListRefusal(t, handler, "/api/v2/issues?"+url.Values{"sort": {"rank"}, "after": {position}, "offset": {"7"}}.Encode(), "INVALID_QUERY")
 				}
@@ -536,12 +537,8 @@ func testCrossRankOrderedPagePlan(t *testing.T) {
 				for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 					t.Run(mode, func(t *testing.T) {
 						plan, raw := explainCrossRankPage(t, r.db, *listing, mode)
-						var page *analyzedNode
+						page := pageTerm(plan)
 						for _, node := range plan.everyNode() {
-							if node.SubplanName == "CTE page" {
-								copy := node
-								page = &copy
-							}
 							if node.NodeType == "Sort" || node.NodeType == "Incremental Sort" {
 								if node.Rows > 250 {
 									t.Errorf("%s produces %.0f rows, want at most 250\n%s", node.name(), node.Rows, raw)

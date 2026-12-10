@@ -7,6 +7,8 @@
 // them tie.
 package api
 
+//ci:reads packages/dispatch/web/src/features/issues-list/testdata/list-order-ties.json TestTheListOrderFixtureIsTheServersAnswer
+
 import (
 	"bytes"
 	"encoding/json"
@@ -148,14 +150,14 @@ func TestTheListOrderFixtureIsTheServersAnswer(t *testing.T) {
 	// What the creates left running ends first, so no event appended later moves an update time.
 	settle()
 	for _, issue := range listOrderCorpus {
-		updated := listOrderInstant(t, issue.updated)
+		updated := parseTimestamp(t, issue.updated)
 		var closed any
 		if issue.status == "done" {
 			closed = updated
 		}
 		seedExec(t, database, "list order fixture "+issue.key, `update issues
 			set rank = $2, created_at = $3, updated_at = $4, status = $5, closed_at = $6, priority = $7
-			where key = $1`, issue.key, issue.rank, listOrderInstant(t, issue.created), updated, issue.status, closed, issue.priority)
+			where key = $1`, issue.key, issue.rank, parseTimestamp(t, issue.created), updated, issue.status, closed, issue.priority)
 	}
 
 	got := listOrderFixture{Comment: listOrderFixtureComment}
@@ -185,16 +187,6 @@ func TestTheListOrderFixtureIsTheServersAnswer(t *testing.T) {
 	}
 }
 
-// listOrderInstant is text, an RFC 3339 time of the corpus, as the instant SQL sets.
-func listOrderInstant(t *testing.T, text string) time.Time {
-	t.Helper()
-	instant, err := time.Parse(time.RFC3339Nano, text)
-	if err != nil {
-		t.Fatalf("read the corpus time %q: %v", text, err)
-	}
-	return instant
-}
-
 // readListOrder reads the list of sort and group whole, a page at a time by offset, each row as
 // the fixture holds it: the answer's own JSON value of each field compareListIssues reads.
 func readListOrder(t *testing.T, handler http.Handler, sort, group string) []listOrderFixtureRow {
@@ -208,10 +200,7 @@ func readListOrder(t *testing.T, handler http.Handler, sort, group string) []lis
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
 		}
-		answer := decodeBody[struct {
-			Items []map[string]json.RawMessage `json:"items"`
-			Total int                          `json:"total"`
-		}](t, response)
+		answer := decodeBody[page[map[string]json.RawMessage]](t, response)
 		for _, item := range answer.Items {
 			field := func(name string) json.RawMessage {
 				value, ok := item[name]
@@ -252,7 +241,7 @@ func requireListOrderCorpus(t *testing.T, sort, group string, rows []listOrderFi
 		var text string
 		decode(raw, &text)
 		answered, err := time.Parse(time.RFC3339Nano, text)
-		return err == nil && answered.Equal(listOrderInstant(t, want))
+		return err == nil && answered.Equal(parseTimestamp(t, want))
 	}
 	seen := make(map[string]bool, len(rows))
 	for index, row := range rows {

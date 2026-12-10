@@ -26,10 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// issueStatusOrderSQL derives the SQL ordering from Dispatch's canonical lifecycle.
-func issueStatusOrderSQL() string {
+// issueStatusOrderSQL is the case over subject, an issue's status, that orders it by Dispatch's
+// canonical lifecycle: model.IssueStatuses in order from 1.
+func issueStatusOrderSQL(subject string) string {
 	var order strings.Builder
-	order.WriteString("case i.status")
+	order.WriteString("case " + subject)
 	for index, status := range model.IssueStatuses {
 		fmt.Fprintf(&order, "\n\t\twhen '%s' then %d", status, index+1)
 	}
@@ -37,7 +38,7 @@ func issueStatusOrderSQL() string {
 	return order.String()
 }
 
-var issueStatusCase = issueStatusOrderSQL()
+var issueStatusCase = issueStatusOrderSQL("i.status")
 
 // The listing has four statement texts: unpaged and paged, each of them pinned or not
 // (issueSummaryQuery writes them). A request that names a page and no route_status filter runs
@@ -64,12 +65,12 @@ var (
 // order, which GET /api/v2/issues alone takes (positionSeeks). /api/v2 answers no listing at a cut
 // (v2AsOf), so it has no text for one.
 var (
-	listIssuesV2Query            = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, false, false, true, listingWalk, issueListOrdering{}, "", listingRowsV2)
-	listPinnedIssuesV2Query      = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, false, false, true, listingWalk, issueListOrdering{}, "", listingRowsV2)
-	listIssuesV2PageQuery        = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, true, false, true, listingWalk, issueListOrdering{}, "", listingRowsV2)
-	listPinnedIssuesV2PageQuery  = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, true, false, true, listingWalk, issueListOrdering{}, "", listingRowsV2)
-	listIssuesV2AfterQuery       = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, true, true, true, listingWalk, issueListOrdering{}, "", listingRowsV2)
-	listPinnedIssuesV2AfterQuery = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, true, true, true, listingWalk, issueListOrdering{}, "", listingRowsV2)
+	listIssuesV2Query            = issueListingQuery(listingForm{readAdvances: true}, listingWalk, issueListOrdering{}, "", listingRowsV2)
+	listPinnedIssuesV2Query      = issueListingQuery(listingForm{pinned: true, readAdvances: true}, listingWalk, issueListOrdering{}, "", listingRowsV2)
+	listIssuesV2PageQuery        = issueListingQuery(listingForm{paged: true, readAdvances: true}, listingWalk, issueListOrdering{}, "", listingRowsV2)
+	listPinnedIssuesV2PageQuery  = issueListingQuery(listingForm{pinned: true, paged: true, readAdvances: true}, listingWalk, issueListOrdering{}, "", listingRowsV2)
+	listIssuesV2AfterQuery       = issueListingQuery(listingForm{paged: true, after: true, readAdvances: true}, listingWalk, issueListOrdering{}, "", listingRowsV2)
+	listPinnedIssuesV2AfterQuery = issueListingQuery(listingForm{pinned: true, paged: true, after: true, readAdvances: true}, listingWalk, issueListOrdering{}, "", listingRowsV2)
 )
 
 // listingShapes are the texts of one source a listing of the present picks from (pick): the
@@ -118,10 +119,10 @@ func listingShapesV1(source issueListingSource) listingShapes {
 func listingShapesV2(source issueListingSource, order issueListOrdering) listingShapes {
 	return listingShapesOf(func(pinned, paged, after bool) string {
 		pageProject := ""
-		if after && order.sort.Field == "created" && (order.group == "" || order.group == "none") {
+		if after && order.ungroupedCreation() {
 			pageProject = issueListProjectFilterV2
 		}
-		return issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, pinned, paged, after, true, source, order, pageProject, listingRowsV2)
+		return issueListingQuery(listingForm{pinned: pinned, paged: paged, after: after, readAdvances: true}, source, order, pageProject, listingRowsV2)
 	}, true)
 }
 
@@ -194,6 +195,18 @@ func (order issueListOrdering) needsPriority() bool {
 	return order.sort.Field == "priority" || order.group == "priority"
 }
 
+// ungrouped reports whether order groups by nothing: group=none, or the zero order the package's
+// default texts are built with (listIssuesV2Query and the five beside it).
+func (order issueListOrdering) ungrouped() bool {
+	return order.group == "" || order.group == "none"
+}
+
+// ungroupedCreation reports whether order is a creation order that groups by nothing, whose page
+// reads issues_created_order (issueListFilteredForOrder, and listingShapesV2 after a position).
+func (order issueListOrdering) ungroupedCreation() bool {
+	return order.sort.Field == "created" && order.ungrouped()
+}
+
 // issueOrderField is one field of a /api/v2 listing order (issueListOrdering.fields): its name in
 // the order's position (issueListPositions, issuePositionValues), the expression the order sorts
 // by over the issue aliased i, whether it descends, and where a null sorts, empty for a field that
@@ -202,6 +215,16 @@ type issueOrderField struct {
 	name, expression string
 	descending       bool
 	nulls            string
+}
+
+// term is the field's term of an order over expression, the field's own or a column that holds
+// it: expression, then the field's direction and where its null sorts.
+func (field issueOrderField) term(expression string) string {
+	direction := " asc"
+	if field.descending {
+		direction = " desc"
+	}
+	return expression + direction + field.nulls
 }
 
 // fields are the fields order sorts by, in its order, priority the expression of the priority
@@ -274,17 +297,13 @@ func rankOrderFields(clause string) []issueOrderField {
 }
 
 func (order issueListOrdering) sql(priority string) string {
-	if !order.sort.Descending && (order.sort.Field == "" || order.sort.Field == "status") && (order.group == "" || order.group == "none") {
+	if !order.sort.Descending && (order.sort.Field == "" || order.sort.Field == "status") && order.ungrouped() {
 		return issueListOrder
 	}
 	fields := order.fields(priority)
 	terms := make([]string, len(fields))
 	for index, field := range fields {
-		direction := " asc"
-		if field.descending {
-			direction = " desc"
-		}
-		terms[index] = field.expression + direction + field.nulls
+		terms[index] = field.term(field.expression)
 	}
 	return strings.Join(terms, ", ")
 }
@@ -353,9 +372,7 @@ var issuePositionValues = func() map[string]issuePositionValue {
 		"status": {
 			words: "a lifecycle status",
 			parse: func(value string) (any, bool) { return value, slices.Contains(model.IssueStatuses, value) },
-			bound: func(parameter string) string {
-				return strings.Replace(issueStatusCase, "case i.status", "case "+parameter+"::text", 1)
-			},
+			bound: func(parameter string) string { return issueStatusOrderSQL(parameter + "::text") },
 		},
 		"priority": {
 			words: "a priority from 0 to 3 or none",
@@ -528,7 +545,7 @@ func subtreeListingTextsV2(order issueListOrdering) listingTexts {
 	}
 	shapes := func(source issueListingSource) listingShapes {
 		return listingShapesOf(func(pinned, paged, after bool) string {
-			return issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, pinned, paged, after, true, source, order, "", listingRowsSubtreeV2)
+			return issueListingQuery(listingForm{pinned: pinned, paged: paged, after: after, readAdvances: true}, source, order, "", listingRowsSubtreeV2)
 		}, true)
 	}
 	texts, _ := subtreeListingsV2.LoadOrStore(order, listingTexts{
@@ -670,7 +687,7 @@ func (s *server) listingSource(ctx context.Context, namesAdvances bool) issueLis
 // source is where the text reads the `advances` filter's members, each row's `advances`, and each
 // row's components, repository and priority from (issueListingSource).
 func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSource) string {
-	return issueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, pinned, paged, false, readAdvances, source, issueListOrdering{}, "", listingRowsV1)
+	return issueListingQuery(listingForm{pinned: pinned, paged: paged, readAdvances: readAdvances}, source, issueListOrdering{}, "", listingRowsV1)
 }
 
 // issueListingSource is where a listing text reads the `advances` filter's members and each
@@ -738,34 +755,46 @@ var listingValuesResolved = listingValues{
 const issueResolvedJoin = `left join issue_resolved res on res.issue_key = i.key
 	` + refs.IssueRepoDefaultJoin
 
-// issueListingQuery is issueSummaryQuery over filters, the where clause of `matched`, which
-// binds parameters $1 to $parameters, and priorityTerms, the priority filter's terms over the same
-// project arm (issuePriorityFilterTermsOver): the pinned login and the page bind the parameters
-// after them. /api/v1 passes issueListFilters and issuePriorityFilterTerms, /api/v2
-// issueListFiltersV2 and issuePriorityFilterTermsV2, so the two versions run one statement shape.
+// listingForm is which of a source's texts issueListingQuery writes: pinned lists the reader's
+// pinned issues alone, paged cuts the page in SQL, after reads the page after a position of the
+// order (a paged text), and readAdvances reads each row's `advances` relations, which only the
+// speed test's text leaves out (issueSummaryQuery's readAdvances).
+type listingForm struct {
+	pinned, paged, after, readAdvances bool
+}
+
+// issueListingQuery is issueSummaryQuery over shape, the version's rows (listingRows): its
+// filters, the where clause of `matched`, which binds parameters $1 to its parameters, and its
+// priorityTerms, the priority filter's terms over the same project arm
+// (issuePriorityFilterTermsOver): the pinned login and the page bind the parameters after them.
+// /api/v1 passes listingRowsV1, over issueListFilters and issuePriorityFilterTerms, and /api/v2
+// listingRowsV2 or listingRowsSubtreeV2, over issueListFiltersV2 and issuePriorityFilterTermsV2,
+// so the two versions run one statement shape; shape also holds the terms its filters read, the
+// parent each row answers, whether each row answers its cut ancestors, and whether the text is a
+// Whole-subtree page's. form is which text of source it writes (listingForm).
 // order is the shared page/answer ordering; its zero value keeps the v1/default lifecycle order.
 // A present page that reads an ordered index (newIssueOrderedListingTexts: a rank page, and a
 // /api/v2 page of every project whose order holds an index of its own, groupedIssueListsV2) reads
 // that index before resolving any issue, under pageProject, the predicate of its project arm,
 // which the index scan reads with the other filters fenced per candidate (fencedPageFilters);
 // pageProject is empty for a page that orders and cuts the filtered rows. Its count is a separate
-// read in this statement, under the same snapshot. shape is the version's rows (listingRows): the
-// terms its filters read, the parent each row answers, whether each row answers its cut
-// ancestors, and whether the text is a Whole-subtree page's.
+// read in this statement, under the same snapshot.
 //
-// after writes the paged text that reads the page after a position of order (readIssuePosition):
-// its values bind the parameters after the page's offset, one for each field of the order, and
-// the page term alone reads past them (positionSeeks), so the count, `matched`, `filtered` and the
-// empty page's row read every issue the filters match, and a position past the last row answers
-// that row and the count. An indexed page reads past the position beside its fenced filters, by
-// seeks written for an index (positionSeeks' indexed, and inclusive where pageProject is
-// oneProjectPredicate), and where the order's directions part it into several seeks it reads each
-// from the index and the union of them in the order, each a range of the index held in that order.
-func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, after, readAdvances bool, source issueListingSource, order issueListOrdering, pageProject string, shape listingRows) string {
+// form.after writes the paged text that reads the page after a position of order
+// (readIssuePosition): its values bind the parameters after the page's offset, one for each field
+// of the order, and the page term alone reads past them (positionSeeks), so the count, `matched`,
+// `filtered` and the empty page's row read every issue the filters match, and a position past the
+// last row answers that row and the count. An indexed page reads past the position beside its
+// fenced filters, by seeks written for an index (positionSeeks' indexed, and inclusive where
+// pageProject is oneProjectPredicate), and where the order's directions part it into several
+// seeks it reads each from the index and the union of them in the order, each a range of the
+// index held in that order.
+func issueListingQuery(form listingForm, source issueListingSource, order issueListOrdering, pageProject string, shape listingRows) string {
+	filters, priorityTerms := shape.filters, shape.priorityTerms
 	indexedPage := pageProject != ""
-	parameter := parameters + 1
+	parameter := shape.parameters + 1
 	pinnedJoin := ""
-	if pinned {
+	if form.pinned {
 		pinnedJoin = fmt.Sprintf("\n\t\tjoin user_issue_state s on s.issue_key = i.key and s.login = $%d and s.pinned", parameter)
 		parameter++
 	}
@@ -774,7 +803,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	// `filtered`, which carry every column the walk reads, for the unpaged text, and the page's
 	// issues by their keys for the paged one.
 	seed := "filtered i"
-	if paged {
+	if form.paged {
 		seed = "subjects s join issues i on i.key = s.key"
 	}
 	// walked are the terms of a text that reads its rows' values over one walk up their chains:
@@ -792,13 +821,13 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	switch source {
 	case listingStored:
 		filterTerms, advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
-		if !paged {
+		if !form.paged {
 			filtered = issueListFilteredByProbe
 		}
 		walk, valueTerms = walked(issueComponentsTermsOn)
 	case listingResolved:
 		filterTerms, advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
-		if !paged {
+		if !form.paged {
 			filtered = issueListFilteredByProbe
 		}
 		values, valueTerms = listingValuesResolved, issueComponentsTermsResolved
@@ -812,11 +841,11 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 		walk, valueTerms = walked(issueComponentsTermsOn)
 	}
 	advancesColumns := issueAdvancesColumns
-	if !readAdvances {
+	if !form.readAdvances {
 		advancesColumns = issueAdvancesColumnsUnread
 	}
 	pagePriority, priorityJoin := "", ""
-	if order.needsPriority() && paged {
+	if order.needsPriority() && form.paged {
 		if order.storedPriority || source == listingResolved {
 			pagePriority = "sort_priority.priority"
 			priorityJoin = "left join issue_resolved sort_priority on sort_priority.issue_key = i.key"
@@ -842,7 +871,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	if shape.ancestors {
 		columns += ",\n\t       " + issueListAncestorsCutV2
 	}
-	if paged {
+	if form.paged {
 		rowColumns, rows, from = `i.key, i.status, i.rank, i.created_at`, "listed", "listed join issues i on i.key = listed.key"
 		if order.group == "project" {
 			rowColumns += ", i.project_key"
@@ -854,7 +883,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 			rowColumns += ", i.priority"
 		}
 		var seeks []string
-		if after {
+		if form.after {
 			seeks = positionSeeks(order.fields(pagePriority), parameter+2, indexedPage, pageProject == oneProjectPredicate)
 		}
 		if indexedPage {
@@ -875,11 +904,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 				selected, merged := make([]string, len(fields)), make([]string, len(fields))
 				for index, field := range fields {
 					column := fmt.Sprintf("seek_%d", index+1)
-					direction := " asc"
-					if field.descending {
-						direction = " desc"
-					}
-					selected[index], merged[index] = field.expression+" as "+column, "seek."+column+direction+field.nulls
+					selected[index], merged[index] = field.expression+" as "+column, field.term("seek."+column)
 				}
 				leaves := make([]string, len(seeks))
 				for index, seek := range seeks {
@@ -920,10 +945,10 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 		}
 	}
 	terms := valueTerms
-	if readAdvances {
+	if form.readAdvances {
 		terms = advancesTerms + `, ` + terms
 	}
-	if paged && order.sort.Field == "created" && (order.group == "" || order.group == "none") {
+	if form.paged && order.ungroupedCreation() {
 		// The page must see the ordered base relation, not the materialized ctid array.
 		// Count and page inline the same predicates under this statement's one snapshot.
 		filtered = issueListFilteredForOrder
@@ -942,7 +967,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	), ` + walk + terms + `
 	select ` + columns + `
 	from ` + from + `
-	` + issueSummaryJoins(readAdvances, values) + `
+	` + issueSummaryJoins(form.readAdvances, values) + `
 	order by ` + answerOrder + `
 `
 }
@@ -1152,6 +1177,14 @@ var issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTe
 // issueSubtreeTermV2) keep that clause over $20.
 var issueListAccessFilterV2 = access.SeenProjectClause("i.project_key", "$20", "$26")
 
+// issueListScopeFilterV2 is project, a /api/v2 listing's project predicate, beside the list's own
+// visibility test (issueListAccessFilterV2): the project arm of the priority filter's candidates
+// in every /api/v2 text (issuePriorityFilterTermsV2, issuePriorityOrderTermsV2, and
+// newIssueOrderedListingTexts' for its own project predicate).
+func issueListScopeFilterV2(project string) string {
+	return project + ` and ` + issueListAccessFilterV2
+}
+
 // issueListFiltersV2Parameters is the last parameter issueListFiltersV2 binds: $26, the projects
 // the reader sees (issueListAccessFilterV2).
 const issueListFiltersV2Parameters = 26
@@ -1213,28 +1246,42 @@ var issueListAncestorsCutV2 = `(select stored_chain.ancestors[1:coalesce((
 		), cardinality(stored_chain.ancestors))]
 		from issue_resolved stored_chain where stored_chain.issue_key = i.key)`
 
-// listingRows is what one version's listing text answers on each row and reads its rows from,
-// beside its filters (issueListingQuery): the WITH members its filters read, written first with
-// the comma after them ("" for none); the column each row answers as its parent; whether each row
-// answers its cut ancestors in a trailing column (issueListAncestorsCutV2, which scanIssuePage and
+// listingRows is what one version's listing text filters, answers on each row and reads its rows
+// from (issueListingQuery): its filters, the where clause of `matched`, which binds $1 to
+// $parameters; priorityTerms, the priority filter's terms over the same project arm
+// (issuePriorityFilterTermsOver); the WITH members its filters read, written first with the comma
+// after them ("" for none); the column each row answers as its parent; whether each row answers
+// its cut ancestors in a trailing column (issueListAncestorsCutV2, which scanIssuePage and
 // scanIssueSummaries read when told to); and, for a Whole-subtree page, that `matched` reads the
 // walk's issues by key rather than scanning issues (issueListFilteredOverSubtree).
 type listingRows struct {
-	terms     string
-	parent    string
-	ancestors bool
-	subtree   bool
+	filters, priorityTerms string
+	parameters             int
+	terms                  string
+	parent                 string
+	ancestors              bool
+	subtree                bool
 }
 
 var (
-	// listingRowsV1 is /api/v1's: no term, each row's stored parent, and no ancestors.
-	listingRowsV1 = listingRows{parent: "i.parent_key"}
-	// listingRowsV2 is the rows of every /api/v2 page but a Whole-subtree one: the walk its
-	// filters read, and each row's parent and ancestors cut for its reader.
-	listingRowsV2 = listingRows{terms: issueSubtreeTermV2 + `, `, parent: issueListParentCutV2, ancestors: true}
+	// listingRowsV1 is /api/v1's: its filters, no term, each row's stored parent, and no
+	// ancestors.
+	listingRowsV1 = listingRows{
+		filters: issueListFilters, priorityTerms: issuePriorityFilterTerms, parameters: issueListFiltersParameters,
+		parent: "i.parent_key",
+	}
+	// listingRowsV2 is the rows of every /api/v2 page but a Whole-subtree one: /api/v2's filters,
+	// the walk they read, and each row's parent and ancestors cut for its reader.
+	listingRowsV2 = listingRows{
+		filters: issueListFiltersV2, priorityTerms: issuePriorityFilterTermsV2, parameters: issueListFiltersV2Parameters,
+		terms: issueSubtreeTermV2 + `, `, parent: issueListParentCutV2, ancestors: true,
+	}
 	// listingRowsSubtreeV2 is a Whole-subtree page's (ancestor=, subtreeListingTextsV2):
 	// listingRowsV2's rows, read from the walk below the anchor.
-	listingRowsSubtreeV2 = listingRows{terms: issueSubtreeTermV2 + `, `, parent: issueListParentCutV2, ancestors: true, subtree: true}
+	listingRowsSubtreeV2 = listingRows{
+		filters: issueListFiltersV2, priorityTerms: issuePriorityFilterTermsV2, parameters: issueListFiltersV2Parameters,
+		terms: issueSubtreeTermV2 + `, `, parent: issueListParentCutV2, ancestors: true, subtree: true,
+	}
 )
 
 // issueListProjectFilter and issueListOpenFilter are the project ($1) and `open` ($6) arms of
@@ -1314,25 +1361,21 @@ type issueOrderedListingTexts struct {
 // replaces the version's project arm (issueListProjectFilter, issueListProjectFilterV2), and
 // noProjectPredicate drops the project argument. Each paged text reads its page from issues in
 // order into the page limit, /api/v2's that read the page after a position from that position
-// (issueListingQuery's after), and its count and every other text read the filters as
+// (issueListingQuery's form.after), and its count and every other text read the filters as
 // issueListingQuery writes them.
 func newIssueOrderedListingTexts(v2 bool, project string, order issueListOrdering) issueOrderedListingTexts {
-	filters, projectArm, parameters, rows := issueListFilters, issueListProjectFilter, issueListFiltersParameters, listingRowsV1
+	rows, projectArm, priorityProject := listingRowsV1, issueListProjectFilter, project
 	if v2 {
-		filters, projectArm, parameters, rows = issueListFiltersV2, issueListProjectFilterV2, issueListFiltersV2Parameters, listingRowsV2
+		rows, projectArm, priorityProject = listingRowsV2, issueListProjectFilterV2, issueListScopeFilterV2(project)
 	}
-	filters = strings.Replace(filters, projectArm, project, 1)
-	priorityProject := project
-	if v2 {
-		priorityProject += ` and ` + issueListAccessFilterV2
-	}
-	priorityTerms := issuePriorityFilterTermsOver(priorityProject, false)
+	rows.filters = strings.Replace(rows.filters, projectArm, project, 1)
+	rows.priorityTerms = issuePriorityFilterTermsOver(priorityProject, false)
 	// Removing the project argument leaves $2 as the first placeholder in the shared filters
 	// and joins. Renumber the finished text once so PostgreSQL has no untyped, unused $1. The
 	// highest placeholder is the last value of a position, after the pinned login and the page.
 	var withoutProject *strings.Replacer
 	if project == noProjectPredicate {
-		highest := parameters + 3 + len(order.fields(""))
+		highest := rows.parameters + 3 + len(order.fields(""))
 		pairs := make([]string, 0, 2*highest)
 		for parameter := highest; parameter > 1; parameter-- {
 			pairs = append(pairs, fmt.Sprintf("$%d", parameter), fmt.Sprintf("$%d", parameter-1))
@@ -1344,7 +1387,7 @@ func newIssueOrderedListingTexts(v2 bool, project string, order issueListOrderin
 		if paged && source != listingAtCut {
 			pageProject = project
 		}
-		text := issueListingQuery(filters, priorityTerms, parameters, pinned, paged, after, true, source, order, pageProject, rows)
+		text := issueListingQuery(listingForm{pinned: pinned, paged: paged, after: after, readAdvances: true}, source, order, pageProject, rows)
 		if withoutProject != nil {
 			text = withoutProject.Replace(text)
 		}
@@ -1744,11 +1787,12 @@ func issuePriorityFilterTermsOver(projectFilter string, ordering bool) string {
 }
 
 // issuePriorityFilterTerms are the priority filter's terms of /api/v1's listing, and
-// issuePriorityFilterTermsV2 those of /api/v2's, each over its version's project arm.
+// issuePriorityFilterTermsV2 those of /api/v2's, each over its version's project arm, /api/v2's
+// beside the list's own visibility test (issueListScopeFilterV2).
 var (
 	issuePriorityFilterTerms   = issuePriorityFilterTermsOver(issueListProjectFilter, false)
-	issuePriorityFilterTermsV2 = issuePriorityFilterTermsOver(issueListProjectFilterV2+` and `+issueListAccessFilterV2, false)
-	issuePriorityOrderTermsV2  = issuePriorityFilterTermsOver(issueListProjectFilterV2+` and `+issueListAccessFilterV2, true)
+	issuePriorityFilterTermsV2 = issuePriorityFilterTermsOver(issueListScopeFilterV2(issueListProjectFilterV2), false)
+	issuePriorityOrderTermsV2  = issuePriorityFilterTermsOver(issueListScopeFilterV2(issueListProjectFilterV2), true)
 )
 
 // issueSummaryColumns are the columns a listing row scans, in issueSummaryRow's order, around
@@ -2110,6 +2154,20 @@ func normalizeLabels(values []string, limit labelLimit) ([]string, error) {
 	return labels, nil
 }
 
+// normalizedLabelKeys are the keys (labelKey) of the labels a listing's label filter names,
+// held to labelFilterLimit and folded as normalizeLabels folds them, which the filters compare
+// with each issue's labels through the fold map (labelFoldMap).
+func normalizedLabelKeys(values []string) ([]string, error) {
+	labels, err := normalizeLabels(values, labelFilterLimit)
+	if err != nil {
+		return nil, err
+	}
+	for index, label := range labels {
+		labels[index] = labelKey(label)
+	}
+	return labels, nil
+}
+
 func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if refuseListingFilterAtCut(w, r) {
 		return
@@ -2137,13 +2195,10 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	project := strings.TrimSpace(query.Get("project"))
 	statuses := parseStatusFilter(query["status"])
 	parent := strings.TrimSpace(query.Get("parent"))
-	labels, err := normalizeLabels(query["label"], labelFilterLimit)
+	labels, err := normalizedLabelKeys(query["label"])
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	for index, label := range labels {
-		labels[index] = labelKey(label)
 	}
 	labelsFrom, labelsTo := labelFoldMap(labels)
 	// Each time bound is read under its literal key rather than through a helper taking the key,
