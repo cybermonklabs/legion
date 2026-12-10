@@ -112,7 +112,7 @@ func oweVersion(t *testing.T, tx pgx.Tx, document string, number int, cut cutTex
 }
 
 // owedVersionOf is the version reference_excerpt_owed holds for document, 0 where it holds no row.
-func owedVersionOf(t *testing.T, q Queryer, document string) int {
+func owedVersionOf(t *testing.T, q store.Queryer, document string) int {
 	t.Helper()
 	var version int
 	if err := q.QueryRow(context.Background(), `
@@ -137,7 +137,7 @@ func writeOwedRow(t *testing.T, q Execer, document string, version int) {
 // servedBy is what this build's StoredExcerpts, or the release before's where mains is set
 // (storedExcerptsOf), serves document for each of targets for a reader who sees all: "block:
 // text", or "" where it serves none.
-func servedBy(t *testing.T, q Queryer, mains bool, document string, targets []string) map[string]string {
+func servedBy(t *testing.T, q store.Queryer, mains bool, document string, targets []string) map[string]string {
 	t.Helper()
 	served := make(map[string]string, len(targets))
 	for _, target := range targets {
@@ -163,7 +163,7 @@ func cutAnswers(cut cutText, targets []string) map[string]string {
 
 // driftOf is the drift (DriftedExcerptsAt) at the moment at, nil for the database's now(), with a
 // limit of limit documents.
-func driftOf(t *testing.T, q Queryer, limit int, at *time.Time) []ExcerptDrift {
+func driftOf(t *testing.T, q store.Queryer, limit int, at *time.Time) []ExcerptDrift {
 	t.Helper()
 	drifted, err := DriftedExcerptsAt(context.Background(), q, limit, at)
 	if err != nil {

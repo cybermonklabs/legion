@@ -96,6 +96,7 @@ jobs:
       - name: Test the private-name rules' port against the frozen script
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: private-names-port
           changes: ${{ inputs.ci-ok-changes }}
           unit: private-names-port
