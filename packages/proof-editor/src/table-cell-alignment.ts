@@ -140,7 +140,9 @@ function headersToCopy(table: ProseMirrorNode, pos: number, before: ProseMirrorN
  * (`updateYFragment`). So the plugin gives such a header cell a copy of itself, which stores
  * "none" where the header stored nothing and writes nothing where it stored "none" already. Each
  * copy is made once (`copiedHeaders`), so a header already written is not copied again at the next
- * keystroke. A load makes every cell anew and writes "none" into each, so it copies nothing.
+ * keystroke. It copies nothing at a load: a `setMarkdown` or `setDocumentJSON` load replaces every
+ * cell, so y-prosemirror writes "none" into each one that stored nothing, and the live document's
+ * bind from Yjs writes nothing until the first edit, which this plugin then handles.
  */
 export const noneInHeaderCells = $prose(
   () =>
