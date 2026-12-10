@@ -8,4 +8,4 @@ body: |-
   stored in the stream, or delivered to the watching session before the replacement process starts.
 time: 2026-12-10T18:11:27Z
 custom:
-    Issue: killed-publisher-tap-freeze
+    Issue: pr8711
