@@ -256,7 +256,8 @@ jobs:
       # The built site, generated reference pages and copied media captions include no private
       # deployment repository, company, internal host or Tailscale MagicDNS host. ci-job-lint.yaml
       # checks the sources, on a pull request and on a merge group alike. A pull request's own
-      # workflow files run this file, so the job holds no secret and the check runs public-only;
+      # workflow files run this file, so the job holds no secret but the three cache secrets
+      # ci.yaml's call passes, which only setup-bazel reads, and the check runs public-only;
       # docs-pages.yaml's site_names job checks the site it deploys for the deployment's own term
       # list too, in a job of its own. The check runs where the site unit ran, or for a caller that
       # lists no unit: a run that did not build the site changed none of the bytes it checks. It

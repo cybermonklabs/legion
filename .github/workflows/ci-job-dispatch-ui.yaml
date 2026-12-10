@@ -123,11 +123,13 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # Frozen sample: 2026-11-26T04:30:20Z to 2026-12-03T04:30:20Z, with 1,033 successful queue runs
     # plus saved successful jobs from other runs. The 863 s job spent 34 s in Zsh, leaving 829 s.
-    # This measurement does not guarantee future run times.
+    # This measurement does not guarantee future run times. It predates the remote cache, whose
+    # start waits at most 30 s (setup-bazel's BAZEL_REMOTE_WAIT_SECONDS) and whose drain, after the
+    # last step, at most 60 s.
     # https://github.com/cybermonklabs/legion/actions/runs/46490968302/job/142112855767
-    timeout-minutes: 16 # 829 s + 60 s for Zsh + 60 s for the cache drain = 949 s < 960 s.
+    timeout-minutes: 17 # 829 s + 60 s for Zsh + 30 s for the cache start + 60 s for the cache drain = 979 s < 1020 s.
     env:
-      JOB_TIMEOUT_MINUTES: 16 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 17 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: dispatch-ui/dispatch-ui-harness
       BAZEL_TARGETS: >-
         //packages/dispatch:bun_test_harness

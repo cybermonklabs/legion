@@ -227,7 +227,7 @@ readonly log_awk='
 # Prints three counts from bazel-remote's log: the uploads it accepted and has not shown finished,
 # less those it dropped; those whose every finished upload failed; and those it dropped because
 # its upload queue was full. An accepted upload is a blob Bazel wrote (a ByteStream write, a CAS put
-# or an action cache put) other than the empty blob, which bazel-remote never sends. An S3 UPLOAD
+# or an action cache put) other than the empty blob in the CAS, which bazel-remote never sends. An S3 UPLOAD
 # line for its key shows it finished, with OK or the error that failed it, and an S3 DOWNLOAD that
 # found it in the bucket shows it there. A drop names no blob, so the drops are taken off as a
 # count: a blob dropped twice is taken off twice, which can end the wait before another blob's
@@ -262,7 +262,7 @@ drain_counts() {
     }
     index($0, "GRPC AC PUT ") {
       split(after("GRPC AC PUT "), field, " ")
-      if (field[2] == "OK" && hex64(field[1]) && field[1] != empty) accepted["ac:" field[1]] = 1
+      if (field[2] == "OK" && hex64(field[1])) accepted["ac:" field[1]] = 1
       next
     }
     index($0, "S3 UPLOAD ") {
