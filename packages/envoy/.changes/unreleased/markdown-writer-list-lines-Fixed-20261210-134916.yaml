@@ -10,7 +10,7 @@ body: |-
   two. A paragraph's final hard breaks are written as nothing, where a backslash was written that
   read back as text. Inside a list item, a sublist whose only item is empty, written right after a
   table, now takes a blank line where its marker alone would read as one more row of the table or
-  as an underline of the words before it. The renderer version is now 7, so renderings stored
+  as an underline of the words before it. The renderer version is now 8, so renderings stored
   before this release are rendered again.
 time: 2026-12-10T13:49:16Z
 custom:

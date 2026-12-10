@@ -42,75 +42,92 @@ function withoutEmptyParagraph(item: ProseMirrorNode): ProseMirrorNode {
 }
 
 /** Whether `item` is a task whose first child is an empty paragraph and whose second child is a
- *  bullet list or an ordered list: the shape Tab makes when it moves an item into an emptied task. */
-function isEmptiedTaskOverSublist(item: ProseMirrorNode): boolean {
+ *  bullet list, an ordered list or a heading: the shape Tab makes when it moves an item into an
+ *  emptied task, and the shape a task over a heading takes when its words are deleted. */
+function isEmptiedTaskOverSublistOrHeading(item: ProseMirrorNode): boolean {
+  const second = item.maybeChild(1)?.type.name;
   return (
     item.attrs.checked != null &&
     opensWithEmptyParagraph(item) &&
-    isListType(item.maybeChild(1)?.type.name)
+    (isListType(second) || second === "heading")
   );
 }
 
 /**
- * Whether `item` writes its sublist on its marker's line, without its empty first paragraph.
- * Three things must hold.
- * Its first child is an empty paragraph.
- * Its second child is a bullet list, or an ordered list that starts at 1.
- * The first line of that list's first item holds more than list markers
- * (`firstLineHoldsMarkersAlone`).
+ * Whether `item` writes its second block on its marker's line, without its empty first paragraph.
+ * Its first child must be an empty paragraph, and its second child one of these:
+ * - a heading, of any level;
+ * - a bullet list, or an ordered list that starts at 1, whose first item's first line holds more
+ *   than list markers (`firstLineHoldsMarkersAlone`).
+ *
+ * The empty paragraph is written as nothing, so an item that writes its second block on the next
+ * line has its marker alone on its first line, and a bare marker interrupts no paragraph: under
+ * another item's words, as in `* p\n  *\n    ## x`, the marker reads back as more of those words
+ * and the heading as a block of the outer item, unless a blank line stands before the marker:
+ * `nonInterruptingSublistJoin` writes one there, and the outer item then reads back spread.
+ * On the marker's line, the heading's first line holds the heading's marks or text, so the line
+ * interrupts a paragraph, and remark writes no blank line before the item's first block.
+ *
+ * A sublist's first line interrupts a paragraph only where both conditions on the list hold,
+ * because CommonMark decides once per line whether the line interrupts a paragraph.
+ * So in `* P\n  * *`, the outer marker interrupts the paragraph `P`, but the inner marker has
+ * nothing after it and cannot: the line reads back as an item that holds the text `*`.
+ * An ordered list that starts at another number cannot either, so `* P\n  * 2. B` reads back as
+ * an item that holds the text `2. B`.
+ * The condition on the first item also keeps this writer from writing `* * *`, which reads back
+ * as a rule.
+ *
  * A task is no exception.
  * `sublistOnMarkerLineSchema` writes a task whose first child is an empty paragraph and whose
- * second child is a bullet list or an ordered list as a plain item, so this rule takes it as any
- * other item, also as the first item of a sublist.
+ * second child is a bullet list, an ordered list or a heading as a plain item, so this rule takes
+ * it as any other item, also as the first item of a sublist.
  * A task's box cannot stand before a line break: remark's task writer puts the box after the
  * marker, and with nothing after the marker the box lands at the start of the next line.
  * No Markdown reads an empty task back as a task.
  * The Go renderer writes every task whose first paragraph is empty as a plain item, whatever
  * follows that paragraph (render.go, `list`).
- * The last two conditions matter because CommonMark decides once per line whether the line
- * interrupts a paragraph.
- * So in `* P\n  * *`, the outer marker interrupts the paragraph `P`, but the inner marker has
- * nothing after it and cannot: the line reads back as an item that holds the text `*`.
- * An ordered list that starts at another number cannot either, so `* P\n  * 2. B` reads back as
- * an item that holds the text `2. B`.
- * The last condition also keeps this writer from writing `* * *`, which reads back as a rule.
- * It copies `writesSublistOnMarkerLine` in the Go renderer
- * (packages/envoy/internal/dispatch/pmdoc/render.go), whose `list` writes an empty first
- * paragraph as nothing and such a sublist on the marker's line.
+ *
+ * It copies `list` in the Go renderer (packages/envoy/internal/dispatch/pmdoc/render.go), which
+ * writes an empty first paragraph as nothing (`opensWithUnwrittenParagraph`) and the next block
+ * on the marker's line, but a list only where its `writesSublistOnMarkerLine` holds, which the
+ * condition on a list here copies.
  * Go writes every other list on the line after a bare marker line, but for the first item of a
  * list right after a table's last row (`listAfterTable`), which this writer copies
  * (`opensListRightAfterTable`).
- * Before a block that is not a list, Go writes that block on the marker's line
- * (`opensWithUnwrittenParagraph`).
- * This writer does that only for the block of a spread first sub-item under an item's words
- * (`withSpreadSubItemsOnMarkerLine`).
- * Before any other block, an empty first paragraph keeps a bare marker line, with the block on
- * the line after it: `nonInterruptingSublistJoin` writes no blank line between them, and a blank
- * line before the marker when the item opens a sublist under an item's words, but for a task.
+ * This writer writes a heading and such a sublist on the marker's line, and the block of a spread
+ * first sub-item under an item's words (`withSpreadSubItemsOnMarkerLine`).
+ * Before any other block, such as a code block or a footnote definition, an empty first paragraph
+ * keeps a bare marker line, with the block on the line after it: `nonInterruptingSublistJoin`
+ * writes no blank line between them, and a blank line before the marker when the item opens a
+ * sublist under an item's words, but for a task.
  */
-function writesSublistOnMarkerLine(item: ProseMirrorNode): boolean {
+function writesSecondBlockOnMarkerLine(item: ProseMirrorNode): boolean {
   if (!opensWithEmptyParagraph(item)) return false;
-  const sublist = item.maybeChild(1);
+  const second = item.maybeChild(1);
+  if (second?.type.name === "heading") return true;
   const first =
-    sublist?.type.name === "bullet_list" ||
-    (sublist?.type.name === "ordered_list" && sublist.attrs.order === 1)
-      ? sublist.firstChild
+    second?.type.name === "bullet_list" ||
+    (second?.type.name === "ordered_list" && second.attrs.order === 1)
+      ? second.firstChild
       : null;
   return first !== null && !firstLineHoldsMarkersAlone(first);
 }
 
 /**
  * Whether the first line `item` writes holds list markers alone: the item opens with an empty
- * paragraph and does not write its sublist on its marker's line (`writesSublistOnMarkerLine`), so
- * nothing follows its marker on that line.
+ * paragraph and does not write its second block on its marker's line
+ * (`writesSecondBlockOnMarkerLine`), so nothing follows its marker on that line.
+ * An item that writes a heading there holds the heading's first line after its marker, so an
+ * empty item over a sublist whose first item is such an item writes `* * ## x`.
  * The Go renderer's `firstLineHoldsMarkersAlone` (render.go) takes such an item only where its
  * empty paragraph stands alone or before a list: Go writes every other block after an empty first
- * paragraph on the marker's line, where this writer leaves the marker alone on its line.
+ * paragraph on the marker's line, where this writer leaves the marker alone on its line before
+ * any block but a heading.
  * The two functions call each other one list level deeper each time, so the document's depth
  * bounds them.
  */
 function firstLineHoldsMarkersAlone(item: ProseMirrorNode): boolean {
-  return opensWithEmptyParagraph(item) && !writesSublistOnMarkerLine(item);
+  return opensWithEmptyParagraph(item) && !writesSecondBlockOnMarkerLine(item);
 }
 
 /**
@@ -135,7 +152,7 @@ interface OpenMdastNodes {
  * a list that stands on the line right after a table's last row: in the list item around that
  * list, the block right before it is a table, and that item is tight, so remark writes the two on
  * consecutive lines (`joinDefaults` in mdast-util-to-markdown).
- * Where `writesSublistOnMarkerLine` does not hold, `item` would write its marker alone on that
+ * Where `writesSecondBlockOnMarkerLine` does not hold, `item` would write its marker alone on that
  * line, and the block on the lines after it.
  * A marker alone interrupts no paragraph, and goldmark, whose block parser Go's reader keeps,
  * reads the table as a paragraph first, so Go's reader would take that line as one more row of
@@ -225,14 +242,15 @@ function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode 
 
 /**
  * The task-aware list item, with four changes to how it is written.
- * A task whose first child is an empty paragraph and whose second child is a bullet list or an
- * ordered list is written as a plain item (`writesSublistOnMarkerLine` says why); every other task
- * is written as the preset writes it.
- * Where `writesSublistOnMarkerLine` holds, it hands remark the item without its empty first
- * paragraph, and remark writes the sublist's first line after the item's marker, as in
- * `* P\n  * * B`.
- * The browser and the Go reader both read an item that opens with a list as holding an empty
- * paragraph first, so the item reads back as it was.
+ * A task whose first child is an empty paragraph and whose second child is a bullet list, an
+ * ordered list or a heading is written as a plain item (`writesSecondBlockOnMarkerLine` says why);
+ * every other task is written as the preset writes it.
+ * Where `writesSecondBlockOnMarkerLine` holds, it hands remark the item without its empty first
+ * paragraph, and remark writes the heading or the sublist's first line after the item's marker,
+ * as in `* ## x`, `* x\\\n  a\n  -` and `* P\n  * * B`.
+ * It changes only what is written: the document keeps the item's empty first paragraph.
+ * The browser and the Go reader both read an item that opens with a heading or a list as holding
+ * an empty paragraph first, so the item reads back as it was.
  * Where `opensListRightAfterTable` holds, it hands remark the item without its empty first
  * paragraph too, so that no marker stands alone on the line right after a table's last row.
  * A spread first sub-item that opens with another block after the item's words is handed to
@@ -249,11 +267,11 @@ export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchem
       toMarkdown: {
         ...spec.toMarkdown,
         runner(state, node) {
-          const item = isEmptiedTaskOverSublist(node)
+          const item = isEmptiedTaskOverSublistOrHeading(node)
             ? node.type.create({ ...node.attrs, checked: null }, node.content, node.marks)
             : node;
           const written =
-            writesSublistOnMarkerLine(item) || opensListRightAfterTable(state, item)
+            writesSecondBlockOnMarkerLine(item) || opensListRightAfterTable(state, item)
               ? withoutEmptyParagraph(item)
               : item;
           spec.toMarkdown.runner(state, withSpreadSubItemsOnMarkerLine(written));
@@ -417,7 +435,7 @@ function continuesTable(block: FlowNode): boolean {
  * with an empty paragraph, followed by nothing or by another block, which the rule above puts on
  * the line after the marker. A bare marker interrupts no paragraph. An item
  * `sublistOnMarkerLineSchema` writes on its marker's line reaches remark without its empty
- * paragraph, so it opens with its list, or a spread item with its block
+ * paragraph, so it opens with its heading or its list, or a spread item with its block
  * (`withSpreadSubItemsOnMarkerLine`), and is not of this kind.
  * On the line after the paragraph's text, such a list would read back as more of that text, or
  * with `-` as a setext underline that makes the paragraph a heading.
@@ -456,8 +474,9 @@ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
   if (left.type !== "paragraph" || right.type !== "list") return;
   if (right.ordered && (right.start ?? 1) !== 1) return 1;
   // The first item's first line is a bare marker when it still opens with an empty paragraph.
-  // `sublistOnMarkerLineSchema` hands remark an item that writes its list or its block on the
-  // marker's line without its empty paragraph, so it opens with that here and takes no blank line.
+  // `sublistOnMarkerLineSchema` hands remark an item that writes its heading, its list or its block
+  // on the marker's line without its empty paragraph, so it opens with that here and takes no
+  // blank line.
   const first = right.children.at(0);
   const opening = first?.children.at(0);
   if (!isEmptyMdastParagraph(opening)) return;

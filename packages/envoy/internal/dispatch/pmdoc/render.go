@@ -25,7 +25,7 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
-// Version 7 writes a list item that opens with an empty paragraph before a list it cannot write on
+// Version 8 writes a list item that opens with an empty paragraph before a list it cannot write on
 // its marker's line (writesSublistOnMarkerLine) as its marker alone, the list on the lines after it,
 // since a line of markers alone, as `- - - `, reads as a thematic break; writes a blank line between
 // a list item's paragraph and a list after it whose first line holds list markers alone
@@ -34,6 +34,8 @@ import (
 // (writeInlineText), where an empty line would end the quote; and writes no break for a
 // paragraph's final run of hard breaks (childrenAsWritten), since CommonMark has no form for a hard
 // break at the end of a block: a backslash there reads back as text.
+//
+// Version 7 writes a hard break before inline HTML in a setext heading as in a paragraph.
 //
 // Version 6 writes a paragraph line with its colon escaped where the browser editor's reading
 // would refuse it as a directive after whitespace it trims, such as a no-break space.
@@ -47,7 +49,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 7
+const RendererVersion = 8
 
 type renderer struct {
 	b                bytes.Buffer
@@ -72,9 +74,9 @@ type renderer struct {
 	// 0 before any such line.
 	htmlLine int
 	// breakLineHTML is each html node of the tree being written that stands on the line a hard
-	// break node opens, in a paragraph outside a table cell, in the tree as the caller gave it
-	// (htmlOnBreakLines): indentHTMLLine judges the line of those alone, and writeInlineHTML
-	// their later lines.
+	// break node opens, in a paragraph outside a table cell or in a heading of level 1 or 2, in the
+	// tree as the caller gave it (htmlOnBreakLines): indentHTMLLine judges the line of those alone,
+	// and writeInlineHTML their later lines.
 	breakLineHTML map[*Node]bool
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
@@ -718,8 +720,9 @@ func opensWithUnwrittenParagraph(item *Node) bool {
 // thematic break as well, as `- - - ` is. Any other list after the empty paragraph is written on the
 // line after the item's marker alone, except where that marker would stand alone on the line right
 // after a table (list). The browser editor's writer holds the same rule
-// (packages/proof-editor/src/empty-list-paragraph.ts), but writes every block that is not such a
-// list on a line of its own, where this writer writes it on the marker's line.
+// (packages/proof-editor/src/empty-list-paragraph.ts), but writes a block that is neither such a
+// list nor a heading on a line of its own, but for the cases that file names, where this writer
+// writes it on the marker's line.
 func writesSublistOnMarkerLine(item *Node) bool {
 	return opensWithUnwrittenParagraph(item) && isList(item.Children[1]) && opensAfterParagraphAlone(item.Children[1])
 }
