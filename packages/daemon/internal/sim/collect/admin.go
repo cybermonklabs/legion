@@ -637,7 +637,8 @@ func (f auditFamily) phrase(since string) string {
 // keeps of each entry; GitHub's actor, request and token members are left out.
 var auditKeys = []string{"@timestamp", "action", "repo", "branch", "user", "invitee", "permission", "old_repo_permission",
 	"new_repo_permission", "old_permissions", "team", "name_was", "integration", "repository_selection", "permissions",
-	"repositories_added_names", "permissions_added", "permissions_upgraded", "permissions_unchanged",
+	"repositories_added_names", "repositories_removed_names", "permissions_added", "permissions_upgraded",
+	"permissions_downgraded", "permissions_removed", "permissions_unchanged",
 	"old_default_repository_permission", "new_default_repository_permission", "ruleset_id", "ruleset_name",
 	"ruleset_source_type", "ruleset_enforcement", "ruleset_old_enforcement", "ruleset_conditions", "ruleset_rules",
 	"ruleset_bypass_actors", "ruleset_conditions_added", "ruleset_conditions_deleted", "ruleset_conditions_updated",

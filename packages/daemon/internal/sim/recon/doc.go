@@ -14,7 +14,8 @@
 // The latest such entry supplies its collection-time membership.
 // Other App permission sets do not establish a reviewer level and stay unread.
 // Organization base changes use old_default_repository_permission.
-// Permission upgrades use {"old":"read","new":"write"} values in the permissions_upgraded map; a value without old remains unread.
+// App version updates restore each permission's old level, the "old" member of its value in permissions_upgraded, permissions_downgraded or permissions_removed, over permissions_unchanged and drop permissions_added.
+// GitHub may omit an empty change map, and may write a change as a bare level string, as an upgrade's new level alone; a permission whose change has no old value is left out of the previous set, and only a contents change without an old value leaves the App's level unread.
 //
 // RequiredChecks unions classic protection with active rulesets.
 // Ref patterns support literals, * within one path component, ** across slashes, ~ALL and ~DEFAULT_BRANCH; exclusions override inclusions.

@@ -312,8 +312,8 @@ func TestSnapshotSkipsUncreatedPullsOutsideQueueAndWaiting(t *testing.T) {
 		{name: "unknown creation", at: before, zeroCreated: true, want: true, missing: []string{"created", "head_sha", "open"}},
 		{name: "unrecorded creation", at: before, unrecorded: true, want: true, missing: []string{"head_sha", "open"}},
 		{name: "at reach start", at: after, workAt: moment(t, "10:00:00")},
-		{name: "before reach", at: after, workAt: moment(t, "09:59:59"), want: true, unread: true, missing: []string{"head_sha", "base_branch", "open", "issue_attribution_and_rank", "queue_head_sha"}},
-		{name: "after reach", at: after, workAt: moment(t, "14:00:01"), want: true, unread: true, missing: []string{"head_sha", "base_branch", "open", "issue_attribution_and_rank", "queue_head_sha"}},
+		{name: "before reach", at: after, workAt: moment(t, "09:59:59"), want: true, missing: []string{"observation_coverage", "head_sha", "base_branch", "open", "issue_attribution_and_rank", "queue_head_sha"}},
+		{name: "after reach", at: after, workAt: moment(t, "14:00:01"), want: true, missing: []string{"observation_coverage", "head_sha", "base_branch", "open", "issue_attribution_and_rank", "queue_head_sha"}},
 		{name: "zero reached moment", want: true, unread: true, missing: []string{"observation_coverage", "head_sha", "base_branch", "open", "issue_attribution_and_rank", "queue_head_sha"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -362,6 +362,120 @@ func TestSnapshotSkipsUncreatedPullsOutsideQueueAndWaiting(t *testing.T) {
 				if !slices.Contains(missing[20], field) {
 					t.Errorf("missing fields = %v; want %s", missing[20], field)
 				}
+			}
+		})
+	}
+}
+
+// A pull request whose work clock ran past the input reach while the moment itself lies inside it
+// is unread, naming observation_coverage; the repository and the pull requests read at the moment
+// stay read.
+func TestSnapshotLeavesOnlyAnOutOfReachPullUnread(t *testing.T) {
+	t.Parallel()
+	w := fixture(t, "merge-window")
+	r := &Rule{}
+	if err := r.ObserveWindow(&w); err != nil {
+		t.Fatal(err)
+	}
+	at := moment(t, "10:45:00")
+	pulls := []sim.QueuePull{{Number: 10, Head: "h0000001"}, {Number: 20, Head: "h0000002", WorkAt: moment(t, "14:00:01")}}
+	in, missing := r.snapshot(sim.Queue{Repo: repository}, pulls, nil, at, nil)
+	if in.ReadAt == nil || !in.ReadAt.Equal(at) {
+		t.Fatalf("ReadAt = %v; want %v", in.ReadAt, at)
+	}
+	if len(in.PullRequests) != 2 || in.PullRequests[0].Number != 10 || in.PullRequests[1].Number != 20 {
+		t.Fatalf("pulls = %+v; want #10 and #20", in.PullRequests)
+	}
+	read, unreached := in.PullRequests[0], in.PullRequests[1]
+	if read.FactsHead != "h0000001" || read.BaseRef != "main" {
+		t.Fatalf("in-reach pull lost its read facts: %+v", read)
+	}
+	// The feed names observation_coverage (unsupported) and queue_head_sha for every pull request
+	// it reads too, so only the out-of-reach pull's own unread facts tell the two apart.
+	for _, field := range []string{"head_sha", "base_branch", "open", "issue_attribution_and_rank"} {
+		if slices.Contains(missing[10], field) {
+			t.Errorf("in-reach pull missing = %v; want no %s", missing[10], field)
+		}
+	}
+	for _, field := range []string{"observation_coverage", "head_sha", "base_branch", "open", "issue_attribution_and_rank", "queue_head_sha"} {
+		if !slices.Contains(missing[20], field) {
+			t.Errorf("out-of-reach pull missing = %v; want %s", missing[20], field)
+		}
+	}
+	if unreached.FactsHead != "" || unreached.BaseRef != "" || unreached.IssueKey != "" || !slices.Contains(unreached.Unread, bridge.UnreadState) {
+		t.Fatalf("out-of-reach pull kept facts: %+v", unreached)
+	}
+	verdicts := evaluated(t, in, at)
+	if got := verdicts[10]; slices.Contains(got.Unread, "GitHub not read yet") {
+		t.Fatalf("in-reach verdict = %+v; want the repository read", got)
+	}
+	if got := verdicts[20]; got.Kind != bridge.NotJudged || slices.Contains(got.Unread, "GitHub not read yet") ||
+		!strings.Contains(got.Line, "the state of #20 at h000000 not read") {
+		t.Fatalf("out-of-reach verdict = %+v; want its own state unread", got)
+	}
+}
+
+// A pull request the record merges at or before the replay's start is never the run's to merge,
+// so no moment holds it as a subject, whatever moment its work stands at, and it leaves the
+// repository read; only a read or timeline gap or an unplaced work clock, which leave that merge
+// unread, keep it. One the record merges after the start stays a subject the run has not merged:
+// the run's merge wins over the record's.
+func TestSnapshotOmitsPullsMergedBeforeTheReplay(t *testing.T) {
+	t.Parallel()
+	early, at := moment(t, "09:30:00"), moment(t, "10:45:00")
+	for _, row := range []struct {
+		name               string
+		merged, workAt, at time.Time
+		gap                string
+		unplaced           bool
+		want               bool
+	}{
+		{name: "merged before the replay", merged: early, at: at},
+		{name: "merged at the replay's start", merged: moment(t, "10:00:00"), at: at},
+		{name: "work before the input reach", merged: early, workAt: early, at: at},
+		{name: "pull read gap", merged: early, at: at, gap: "pull-request", want: true},
+		{name: "timeline gap", merged: early, at: at, gap: "timeline", want: true},
+		{name: "unplaced work clock", merged: early, at: at, unplaced: true, want: true},
+		{name: "merged after the replay's start", merged: moment(t, "11:25:00"), at: moment(t, "11:30:00"), want: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := fixture(t, "merge-window")
+			p := &w.Repositories[repository].PullRequests[1]
+			if !row.merged.After(w.From) {
+				p.Created, p.Heads, p.QueueStays = moment(t, "09:00:00"), p.Heads[:1], nil
+				p.Heads[0].At = p.Created
+			}
+			p.Merged = row.merged.In(time.FixedZone("offset", 3600))
+			if row.gap != "" {
+				w.Unreadable = []window.UnreadableInput{{Kind: row.gap, Subject: repository + "#20"}}
+			}
+			r := &Rule{}
+			if err := r.ObserveWindow(&w); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.merged[repository][20]; !got.Equal(row.merged) || got.Location() != time.UTC {
+				t.Fatalf("merge = %v; want %v in UTC", got, row.merged)
+			}
+			var unread map[int]bool
+			if row.unplaced {
+				unread = map[int]bool{20: true}
+			}
+			pulls := []sim.QueuePull{{Number: 20, Head: "h0000002", WorkAt: row.workAt}}
+			in, missing := r.snapshot(sim.Queue{Repo: repository}, pulls, nil, row.at, unread)
+			if in.ReadAt == nil || !in.ReadAt.Equal(row.at) {
+				t.Fatalf("ReadAt = %v; want %v", in.ReadAt, row.at)
+			}
+			if !row.want {
+				if len(in.PullRequests) != 0 || len(missing) != 0 {
+					t.Fatalf("pull merged before the replay was included: %+v, missing=%v", in.PullRequests, missing)
+				}
+				return
+			}
+			if len(in.PullRequests) != 1 || in.PullRequests[0].Number != 20 {
+				t.Fatalf("pull was not preserved: %+v", in.PullRequests)
+			}
+			if row.merged.After(w.From) && in.PullRequests[0].FactsHead != "h0000004" {
+				t.Fatalf("pull merged after the start was not read as recorded: %+v", in.PullRequests[0])
 			}
 		})
 	}
@@ -434,8 +548,8 @@ func TestSnapshotProjectsOnlyTheKeptPullsOncePerMoment(t *testing.T) {
 		{Number: 10, Head: "h0000001"},
 	}
 	inErr, missingErr := r.snapshot(q, pullsWithErr, nil, at, nil)
-	if inErr.ReadAt != nil {
-		t.Fatalf("out-of-reach pull kept ReadAt = %v", inErr.ReadAt)
+	if inErr.ReadAt == nil || !inErr.ReadAt.Equal(at) {
+		t.Fatalf("out-of-reach pull left the repository unread: ReadAt = %v", inErr.ReadAt)
 	}
 	numbers = numbers[:0]
 	for _, p := range inErr.PullRequests {
@@ -447,7 +561,7 @@ func TestSnapshotProjectsOnlyTheKeptPullsOncePerMoment(t *testing.T) {
 	if inErr.PullRequests[0].FactsHead != "h0000004" || inErr.PullRequests[1].FactsHead != "" || inErr.PullRequests[2].FactsHead != "h0000001" {
 		t.Fatalf("errored moment corrupted sibling pulls: %+v", inErr.PullRequests)
 	}
-	for _, field := range []string{"head_sha", "base_branch", "open", "issue_attribution_and_rank", "queue_head_sha"} {
+	for _, field := range []string{"observation_coverage", "head_sha", "base_branch", "open", "issue_attribution_and_rank", "queue_head_sha"} {
 		if !slices.Contains(missingErr[60], field) {
 			t.Errorf("errored pull missing = %v; want %s", missingErr[60], field)
 		}
@@ -1158,6 +1272,7 @@ func TestRecordedWindowGapKindsAffectOnlyNamedFacts(t *testing.T) {
 	}
 	type gapCase struct {
 		name, kind, subject, reason string
+		owner                       string
 		pullRead, timeline, unread  bool
 		dropped                     bool
 		extra                       string
@@ -1181,6 +1296,11 @@ func TestRecordedWindowGapKindsAffectOnlyNamedFacts(t *testing.T) {
 		{name: "repository empty", kind: "repository"},
 		{name: "ancestor", kind: "ancestor", subject: "ACME-0"},
 		{name: "gate-history", kind: "gate-history", subject: "ACME-1"},
+		// An owner's unread audit log, for want of the admin grant or of one family, names the
+		// owner; the builder scopes it to that owner's recorded facts, so no repository is unread.
+		{name: "audit of another owner", kind: "audit", owner: "sjawhar", reason: "no-admin-grant"},
+		{name: "audit of the owner", kind: "audit", owner: "acme", reason: "no-admin-grant"},
+		{name: "audit family", kind: "audit", owner: "acme", subject: "team", reason: "http-403"},
 		{name: "unknown kind", kind: "new-gap-kind", subject: repository, unread: true, extra: "unreadable_kind:new-gap-kind"},
 	}
 	for _, kind := range []string{"boot", "pause", "hold", "linger", "entry", "move", "turn", "slot", "future-kind"} {
@@ -1188,7 +1308,7 @@ func TestRecordedWindowGapKindsAffectOnlyNamedFacts(t *testing.T) {
 	}
 	for _, row := range cases {
 		t.Run(row.name, func(t *testing.T) {
-			got := observe(&window.UnreadableInput{Kind: row.kind, Subject: row.subject, Reason: row.reason})
+			got := observe(&window.UnreadableInput{Kind: row.kind, Subject: row.subject, Reason: row.reason, Owner: row.owner})
 			if (got.in.ReadAt == nil) != row.unread || got.in.QueueReadAt == nil || !got.in.QueueReadAt.Equal(at) {
 				t.Fatalf("read clocks: %+v; repository unread=%t", got.in, row.unread)
 			}

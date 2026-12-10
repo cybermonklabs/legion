@@ -44,6 +44,7 @@ type Rule struct {
 	gaps          map[string]*gaps
 	books         map[string]*questionBook
 	created       map[string]map[int]time.Time
+	merged        map[string]map[int]time.Time
 	seen          map[string]map[int]enteredHead
 	from          time.Time
 	reachStart    time.Time
@@ -145,6 +146,7 @@ func (r *Rule) ObserveWindow(w *window.Window) error {
 	r.gaps = make(map[string]*gaps, len(repos))
 	r.books = make(map[string]*questionBook, len(repos))
 	r.created = make(map[string]map[int]time.Time, len(repos))
+	r.merged = make(map[string]map[int]time.Time, len(repos))
 	r.reads = make(map[string][]time.Time, len(repos))
 	for _, repo := range repos {
 		feed, err := windowfeed.New(w, []string{repo})
@@ -159,13 +161,17 @@ func (r *Rule) ObserveWindow(w *window.Window) error {
 		r.feeds[repo], r.gaps[repo] = feed, classifyGaps(repo, view.Unreadable)
 		r.books[repo] = newQuestionBook()
 		pulls := w.Repositories[repo].PullRequests
-		created := make(map[int]time.Time, len(pulls))
+		created, merged := make(map[int]time.Time, len(pulls)), make(map[int]time.Time)
 		for i := range pulls {
-			if p := &pulls[i]; !p.Created.IsZero() {
+			p := &pulls[i]
+			if !p.Created.IsZero() {
 				created[p.Number] = p.Created.UTC()
 			}
+			if !p.Merged.IsZero() {
+				merged[p.Number] = p.Merged.UTC()
+			}
 		}
-		r.created[repo] = created
+		r.created[repo], r.merged[repo] = created, merged
 		r.reads[repo] = w.Repositories[repo].CompleteReads
 	}
 	r.issues, r.blocking = w.Issues, blockingOf(w.Issues)
@@ -266,7 +272,7 @@ func (r *Rule) Close() error {
 		}
 	}
 	r.readers = nil
-	r.created = nil
+	r.created, r.merged = nil, nil
 	if r.scratchParent != "" {
 		err = errors.Join(err, os.RemoveAll(r.scratchParent))
 		r.scratchParent = ""
@@ -857,6 +863,12 @@ func classifyGaps(repo string, unreadable []window.UnreadableInput) *gaps {
 			window.FactRequiredChecks, window.FactReviewerPermission:
 			// Recorded-fact failures are scoped and timed in Repository.UnreadSpans.
 			// Their feed entries affect the named fact, never the whole repository.
+		case "audit":
+			// An owner's audit log unread in full, or for want of its admin grant, leaves that
+			// owner's reconstructions unknown: the builder records them as timed required-checks
+			// and reviewer-permission UnreadSpans of the owner's repositories, or records no such
+			// fact course, which the feed names missing. The entry names an owner, not a
+			// repository, so it never makes this or any other repository unread.
 		case "base-branch":
 			// The feed's base_branch missing field already makes pull bases unknown.
 		case "ancestor":
@@ -1136,10 +1148,14 @@ func projectPulls(view windowfeed.View) map[int]projectedPull {
 // A repository whose record holds complete reads is read at the newest of them by at, its queue
 // too, and not read yet before the first (windowfeed's CompleteRead); any other repository stays
 // read at the moment itself, and every pull names repository_read_times missing (readTimes). A
-// read gap leaves the repository unread whatever its reads (classifyGaps). A pull request unread
-// names is one whose work clock does not place it at at (pullsAt): its head, whether it is open
-// and its queue head are not read, it stays in the snapshot, and no creation time or close takes
-// it out.
+// read gap leaves the repository unread whatever its reads (classifyGaps). A pull request outside
+// the run's queue and waiting entries whose recorded merge falls at or before the replay's start
+// is no subject: the run never merges it, so the record's merge stands at every moment. A pull
+// request unread names is one whose work clock does not place it at at (pullsAt): its head,
+// whether it is open and its queue head are not read, it stays in the snapshot, and no creation
+// time, close or merge takes it out. A pull request whose work clock reached a moment outside the
+// input reach while at lies inside it is not read either, and names observation_coverage: the
+// repository and every other pull request stay read.
 func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]enteredHead, at time.Time, unread map[int]bool) (bridge.SnapshotInput, map[int][]string) {
 	type candidate struct {
 		pull    sim.QueuePull
@@ -1151,12 +1167,19 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 	kept := make([]candidate, 0, len(pulls))
 	var atNumbers []int
 	var otherNumbers map[time.Time][]int
+	lacks := r.gaps[q.Repo]
 	for _, pull := range pulls {
 		reached := pull.Reached(at).UTC().Round(0)
 		queued := slices.IndexFunc(q.Entries, func(e sim.QueueEntry) bool { return e.PullRequest == pull.Number })
 		waiting := slices.ContainsFunc(q.Waiting, func(e sim.QueueEntry) bool { return e.PullRequest == pull.Number })
 		if queued < 0 && !waiting {
 			if pull.Merged {
+				continue
+			}
+			// A merge the record holds at or before the replay's start stands for the whole run;
+			// a pull read or timeline gap or an unplaced work clock leaves it unread.
+			gap := lacks.pull(pull.Number)
+			if merged := r.merged[q.Repo][pull.Number]; !unread[pull.Number] && !gap.read && !gap.timeline && !merged.IsZero() && !merged.After(r.from) {
 				continue
 			}
 			// Outside input reach, missing observations must remain unknown.
@@ -1184,7 +1207,6 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 			in.ReadAt, in.QueueReadAt, repoMissing = read, read, nil
 		}
 	}
-	lacks := r.gaps[q.Repo]
 	if lacks != nil {
 		repoMissing = append(repoMissing, lacks.missing...)
 		if lacks.unread {
@@ -1192,6 +1214,7 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 		}
 	}
 	byMoment := make(map[time.Time]map[int]projectedPull, 1+len(otherNumbers))
+	var unreached map[time.Time]bool
 	if feed == nil {
 		in.ReadAt = nil
 		repoMissing = append(repoMissing, windowfeed.Missing{Field: "observation_coverage"})
@@ -1206,12 +1229,18 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 			applyMissing(&in, nil, repoMissing, false)
 			byMoment[entryAt] = projectPulls(view)
 		}
+		// A moment the feed refuses lies outside the input reach: only the pull requests read at
+		// it go unread (unreached), not the repository read at at.
 		for m, numbers := range otherNumbers {
-			if view, err := feed.Select(q.Repo, m, numbers, nil); err != nil {
-				in.ReadAt = nil
-			} else {
-				byMoment[m] = projectPulls(view)
+			view, err := feed.Select(q.Repo, m, numbers, nil)
+			if err != nil {
+				if unreached == nil {
+					unreached = make(map[time.Time]bool, len(otherNumbers))
+				}
+				unreached[m] = true
+				continue
 			}
+			byMoment[m] = projectPulls(view)
 		}
 	}
 	missing := make(map[int][]string)
@@ -1222,10 +1251,12 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 			// No read of the pull request was made, so the record holds none of its facts.
 			held = false
 		}
-		// A run's merge wins over the recorded merge. Only an observed non-merge
-		// close removes a pull outside the run's queue and waiting entries.
+		// A run's merge wins over a recorded merge after the replay's start. Only an observed
+		// non-merge close, or an observed merge at or before that start, removes a pull outside
+		// the run's queue and waiting entries.
 		unplaced := unread[c.pull.Number]
-		if c.queued < 0 && !c.waiting && held && !gap.timeline && !unplaced && observed.open != nil && !*observed.open && observed.merged == nil {
+		if c.queued < 0 && !c.waiting && held && !gap.timeline && !unplaced && observed.open != nil && !*observed.open &&
+			(observed.merged == nil || !observed.merged.After(r.from)) {
 			continue
 		}
 		p := bridge.SnapshotPullRequest{PullRequest: observed.facts}
@@ -1243,6 +1274,9 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 			}
 			fields = append(fields, windowfeed.Missing{Field: "head_sha"}, windowfeed.Missing{Field: "base_branch"},
 				windowfeed.Missing{Field: "open"}, windowfeed.Missing{Field: "issue_attribution_and_rank"}, windowfeed.Missing{Field: "queue_head_sha"})
+			if unreached[c.reached] {
+				fields = append(fields, windowfeed.Missing{Field: "observation_coverage"})
+			}
 		} else {
 			p.FactsHead, p.BaseRef = observed.headSHA, observed.recordedBase
 			fields = append(fields, observed.missing...)

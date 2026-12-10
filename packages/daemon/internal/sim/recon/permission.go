@@ -209,8 +209,8 @@ func (s *permissionState) seedSelected(app *permissionApp, entries []AuditEntry)
 		}
 		switch e.Action {
 		case "integration_installation.repositories_added", "integration_installation.repositories_removed":
-			var names []string
-			if e.decode("repositories_added_names", &names) != nil || names == nil {
+			names, err := changedRepositories(e)
+			if err != nil {
 				return
 			}
 			if slices.Contains(names, s.repository) {
@@ -417,7 +417,13 @@ func (s *permissionState) markApp(integration, why string) {
 	}
 }
 
+// permissionFamily reports whether action may change a repository grant. An organization
+// invitation grants nothing: org.add_member records its acceptance, and an email invitation
+// names no user an undo could place.
 func permissionFamily(action string) bool {
+	if action == "org.invite_member" || action == "org.cancel_invitation" {
+		return false
+	}
 	return (strings.HasPrefix(action, "repo.") && strings.Contains(action, "member")) ||
 		strings.HasPrefix(action, "team.") ||
 		(strings.HasPrefix(action, "org.") && (strings.Contains(action, "member") || strings.Contains(action, "collaborator") || strings.HasPrefix(action, "org.update_default"))) ||
@@ -606,9 +612,16 @@ func (s *permissionState) undoApp(e AuditEntry, before int) {
 	case "integration_installation.unsuspend":
 		app.Suspended = true
 	case "integration_installation.repositories_added", "integration_installation.repositories_removed":
-		var names []string
-		if err := e.decode("repositories_added_names", &names); err != nil || names == nil {
-			fail("missing or invalid repositories_added_names")
+		if e.Action == "integration_installation.repositories_removed" && app.Selection == "all" && e.text("repository_selection") == "all" &&
+			!e.has("repositories_removed_names") && !e.has("repositories_added_names") {
+			// GitHub records a repository deleted from the organization as a removal naming no
+			// repository from each installation that reaches all its repositories: such an
+			// installation reaches this repository before the entry as after it.
+			return
+		}
+		names, err := changedRepositories(e)
+		if err != nil {
+			fail(err.Error())
 			return
 		}
 		if !slices.Contains(names, s.repository) {
@@ -631,31 +644,74 @@ func (s *permissionState) undoApp(e AuditEntry, before int) {
 	}
 }
 
+// changedRepositories reads the repositories a repositories_added or repositories_removed entry
+// names: an addition's repositories_added_names, and a removal's repositories_removed_names, or
+// its repositories_added_names where it has no repositories_removed_names.
+func changedRepositories(e AuditEntry) ([]string, error) {
+	key := "repositories_added_names"
+	if e.Action == "integration_installation.repositories_removed" {
+		if e.has("repositories_removed_names") {
+			key = "repositories_removed_names"
+		} else if !e.has(key) {
+			return nil, errors.New("missing repositories_removed_names and repositories_added_names")
+		}
+	}
+	var names []string
+	if err := e.decode(key, &names); err != nil || names == nil {
+		return nil, errors.New("missing or invalid " + key)
+	}
+	return names, nil
+}
+
+// previousAppPermissions undoes a version_updated entry: the permissions before it are the
+// unchanged ones, with each changed permission's old level restored and each added one left out.
+// GitHub omits a map of changes it has nothing to put in, and writes an upgrade's new level
+// alone. A changed permission with no old level is left out of the previous permissions, but
+// contents, the one permission a reviewer level reads, leaves the entry unplaceable.
 func previousAppPermissions(e AuditEntry) (map[string]string, error) {
 	var unchanged map[string]string
 	if err := e.decode("permissions_unchanged", &unchanged); err != nil || unchanged == nil {
 		return nil, errors.New("missing or invalid permissions_unchanged")
 	}
-	var upgraded map[string]json.RawMessage
-	if err := e.decode("permissions_upgraded", &upgraded); err != nil || upgraded == nil {
-		return nil, errors.New("missing or invalid permissions_upgraded")
-	}
-	for _, name := range slices.Sorted(maps.Keys(upgraded)) {
-		raw := upgraded[name]
-		var change struct {
-			Old string `json:"old"`
+	for _, key := range []string{"permissions_upgraded", "permissions_downgraded", "permissions_removed"} {
+		changed, err := optionalPermissions(e, key)
+		if err != nil {
+			return nil, err
 		}
-		if json.Unmarshal(raw, &change) != nil || change.Old == "" {
-			return nil, fmt.Errorf("permissions_upgraded %s has no old value", name)
+		for _, name := range slices.Sorted(maps.Keys(changed)) {
+			var change struct {
+				Old string `json:"old"`
+			}
+			switch {
+			case json.Unmarshal(changed[name], &change) == nil && change.Old != "":
+				unchanged[name] = change.Old
+			case name == "contents":
+				return nil, fmt.Errorf("%s %s has no old value", key, name)
+			default:
+				delete(unchanged, name)
+			}
 		}
-		unchanged[name] = change.Old
 	}
-	var added map[string]json.RawMessage
-	if err := e.decode("permissions_added", &added); err != nil || added == nil {
-		return nil, errors.New("missing or invalid permissions_added")
+	added, err := optionalPermissions(e, "permissions_added")
+	if err != nil {
+		return nil, err
 	}
 	for name := range added {
 		delete(unchanged, name)
 	}
 	return unchanged, nil
+}
+
+// optionalPermissions decodes a version_updated entry's map of permissions under key. GitHub
+// omits a map it has nothing to put in, so an absent key is empty, but a present one must hold a
+// map.
+func optionalPermissions(e AuditEntry, key string) (map[string]json.RawMessage, error) {
+	if !e.has(key) {
+		return nil, nil
+	}
+	var permissions map[string]json.RawMessage
+	if err := e.decode(key, &permissions); err != nil || permissions == nil {
+		return nil, errors.New("invalid " + key)
+	}
+	return permissions, nil
 }

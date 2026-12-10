@@ -1063,6 +1063,7 @@ Only the facts named by a gap kind become unknown:
 | `commits`, `commit-pulls` | No extra effect: the feed's own `base_sha` missing field describes what is unknown of the base course |
 | `branch-rules`, `ruleset`, `ruleset-history` | These legacy gaps concern queue settings, not the separately reconstructed required-context course; a refused history route does not override a readable reconstruction, and replay queue caps remain settings of the run |
 | `draft`, `head`, `base`, `stack`, `checks`, `statuses`, `required-checks`, `reviewer-permission` | The builder stores these failures as timed `unreadSpans`; the feed withholds the affected fact and names its subject and source reason, without failing the repository closed |
+| `audit`, owner | The builder stores an owner's audit log unread in full, or for want of the admin grant, as timed `required-checks` and `reviewer-permission` `unreadSpans` of that owner's repositories, or records no such fact course and the feed names it missing; no repository becomes unread |
 | `base-branch` | No extra effect: the feed's `base_branch` missing field already makes each pull's base unknown |
 | `repository`, reason `renamed` | No effect: this is the old name, and facts remain under the canonical name |
 | `repository`, any other reason, subject exactly a recorded repository | That repository is unread (`ReadAt = nil`); the feed already drops a repository gap naming an unrecorded repository |
