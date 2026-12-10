@@ -429,6 +429,14 @@ class _Evidence:
             covered.update(map(_request_key, witness["request_ids"]))
         return all(_request_key(request) in covered for request in requests)
 
+    def phase_valid(self, phase, binding):
+        """Use the producer adapter's existing phase predicate.
+
+        A public-consumer adapter overrides this capability instead of
+        synthesizing producer-only source or controlled-attempt inputs.
+        """
+        return _phase_valid(self, phase, binding)
+
 
 def _read_projection(read):
     return {key: read[key] for key in ("scope", "request", "family_id", "request_shape_digest", "started_at",
@@ -510,7 +518,8 @@ def _exclusion_valid(evidence, exclusion, binding):
                        and source.get("all_instrumented_job_identities")
                        and source.get("item_scoped_request_identities") == [] for source in sources)
         if exclusion["phase"] is not None:
-            return _phase_valid(evidence, exclusion["phase"], binding)
+            return (kernel.json_equal(exclusion["phase"]["run"], exclusion["run"])
+                    and evidence.phase_valid(exclusion["phase"], binding))
     except (_Missing, KeyError, ValueError):
         pass
     return False
