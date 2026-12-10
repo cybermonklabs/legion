@@ -40,7 +40,17 @@ const ISSUE: WaitingIssue = {
     approval: { ...artifact.approval, carries_version: null },
   })),
 };
-const ASKS: readonly IssueAskRow[] = asksOpenBody;
+// The captured requests follow original approvals too, so their copied approvals hold null.
+const ASKS: readonly IssueAskRow[] = asksOpenBody.map((ask) => ({
+  ...ask,
+  approval:
+    ask.approval === null
+      ? null
+      : {
+          ...ask.approval,
+          approved: { ...ask.approval.approved, carries_version: null },
+        },
+}));
 const DECISIONS = decisionsBody as IssueDecisions;
 const CHANGES: readonly Comment[] = changesBody;
 const COVERAGE: IssueCoverage = coverageBody;

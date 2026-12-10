@@ -77,7 +77,7 @@ func TestADropByAPersonScopedBrokerTokenUnderTheBaseStays(t *testing.T) {
 		},
 	})
 	previous.waitHealthy(t)
-	if announced := announcedBaseCommit(t, ctx, database); announced != baseline {
+	if announced := announcedBuildCommit(t, ctx, database, "base release"); announced != baseline {
 		t.Fatalf("the base release announced the build %s, want BASELINE_SHA's %s", announced, baseline)
 	}
 	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"PSD","name":"A person's drop"}`, http.StatusCreated)

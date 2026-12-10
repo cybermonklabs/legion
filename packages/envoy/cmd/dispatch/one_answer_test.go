@@ -55,15 +55,15 @@ var answerWordAttributes = []string{"selected", "answer"}
 // once the answer has answered, short enough that waiting it out costs the run nothing.
 const oneAnswerSettleDelay = 300 * time.Millisecond
 
-// announcedBaseCommit waits for the base release serving the database alone to announce its build
-// and answers the commit it announced, which is not this head's stamp.
-func announcedBaseCommit(t *testing.T, ctx context.Context, database *pgx.Conn) string {
+// announcedBuildCommit waits for the build serving the database alone to announce its commit,
+// which is not this head's stamp. what names the build in a failure.
+func announcedBuildCommit(t *testing.T, ctx context.Context, database *pgx.Conn, what string) string {
 	t.Helper()
 	var commit string
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
 		if err := database.QueryRow(ctx, `select coalesce((select commit from server_build_announcements order by seq desc limit 1), '')`).Scan(&commit); err != nil {
-			t.Fatalf("read the base release's announcement: %v", err)
+			t.Fatalf("read the %s's announcement: %v", what, err)
 		}
 		if commit != "" {
 			break
@@ -71,7 +71,7 @@ func announcedBaseCommit(t *testing.T, ctx context.Context, database *pgx.Conn) 
 		time.Sleep(200 * time.Millisecond)
 	}
 	if commit == "" || commit == headBuildStamp {
-		t.Fatalf("the base release announced the build %q, want its own stamp, which is not this head's %q", commit, headBuildStamp)
+		t.Fatalf("the %s announced the build %q, want its own stamp, which is not this head's %q", what, commit, headBuildStamp)
 	}
 	return commit
 }
@@ -544,7 +544,7 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	// The base release writes two asks before the upgrade, and the test captures them.
 	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	previous.waitHealthy(t)
-	baseCommit := announcedBaseCommit(t, ctx, database)
+	baseCommit := announcedBuildCommit(t, ctx, database, "base release")
 	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"ONE","name":"One answer"}`, http.StatusCreated)
 	carriedIssue, carriedSpec := createCensusIssue(t, previous, "ONE", "Asks the base release wrote",
 		"# Carried\n\n:::ask{#carried urgency=\"med\" multiple=\"false\"}\nCarry the ask forward?\n\n- Ship: Now.\n- Hold: Later.\n:::\n\n"+carriedSourceBlock)

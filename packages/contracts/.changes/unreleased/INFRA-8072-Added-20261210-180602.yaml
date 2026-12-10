@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Approval-request and document-retirement schemas accept integer or null `carries_version`
+  on copied approvals, and accept its absence in requests and events from older builds.
+time: 2026-12-10T18:06:02Z
+custom:
+  Issue: INFRA-8072

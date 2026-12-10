@@ -1,8 +1,19 @@
 //go:build basebuild
 
-// The basebuild tag, and how a test of it is run: store_census_test.go. This file's test reads the
-// base release the Verification document's preamble builds once per head (baseRelease), and is
-// run as
+// The basebuild tag, and how a test of it is run: store_census_test.go. This test's legacy fixture
+// is written by the legacy producer RESTORE_PRODUCER_SHA, from that commit's own source and stamped with it, at
+// $TMPDIR/restore-producer-dispatch. It is not BASELINE_SHA or $TMPDIR/base-dispatch, which remain
+// the fixed comparison baseline. named_builds_test.go records all build identities and checks the
+// legacy producer's required original commit. From packages/envoy, build the legacy producer before the run:
+//
+//	export RESTORE_PRODUCER_SHA=e0bf5265e3e2287d5370c810804873390272ed94
+//	source=$(mktemp -d) && git -C ../.. archive "$RESTORE_PRODUCER_SHA" | tar -x -C "$source"
+//	(cd "$source/packages/envoy" && go build -ldflags "-X main.buildCommit=$RESTORE_PRODUCER_SHA" -o "$TMPDIR/restore-producer-dispatch" ./cmd/dispatch)
+//
+// With HEAD_SHA, BASELINE_SHA, $TMPDIR/base-dispatch and DISPATCH_TEST_DATABASE_URL set as the
+// named-build harness describes, the legacy producer first creates every legacy case through real
+// routes on the test's empty database. It stops before any head migration or restore runs. The
+// exact native test, run before broader proof jobs, is
 //
 //	go test -tags basebuild -timeout 30m ./cmd/dispatch -run '^TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments$' -count=1 -v
 
@@ -22,7 +33,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -298,15 +308,14 @@ func requireEveryAskBlockKept(t *testing.T, ctx context.Context, database *pgx.C
 }
 
 // The restore says what it does to the approval of each document it changes, and carries or
-// supersedes each by one rule (c-restore-approvals), over rows the base
-// release wrote:
+// supersedes each by one rule (c-restore-approvals), over rows the legacy producer wrote:
 //
 //   - issue A: a person approved the spec while it held two answered asks and three it keeps, one
 //     answered, one open and one declined; an agent then removed the first ask's block and
 //     restated the ask in a decisions.md section (the main shape), and moved the second ask's
 //     block into the decisions.md (the second shape), whose own approval a person gave. The
 //     restore is the spec's first accepted write on a fleet of this one build, so its one version
-//     restores both blocks and cuts the base release's server-owned attributes of every ask block
+//     restores both blocks and cuts the legacy producer's server-owned attributes of every ask block
 //     to the ones a version keeps (R10: the state, who answered and when, never the answer's
 //     words), and the approval carries across that combined version, naming the version the
 //     person approved; the blocks stand in the `## Decisions` part, in place of the pointer line.
@@ -335,26 +344,27 @@ func requireEveryAskBlockKept(t *testing.T, ctx context.Context, database *pgx.C
 //     held it under, so the one difference no case carries is the words: the restore supersedes
 //     the approval for them alone (sameAskBytes, restoredAskBlocks) and reports it.
 //
-// The dry run writes nothing (`--dry-run`). Over the database the base release left, which has
+// The dry run writes nothing (`--dry-run`). Over the database the legacy producer left, which has
 // this build's migrations still to apply, it refuses and applies none; once they are applied, the
-// step's first phase still owes every ask row the base release wrote, which it would commit, so
+// step's first phase still owes every ask row the legacy producer wrote, which it would commit, so
 // it refuses again and states none. Once that phase has run, it restores both asks of A and rolls
 // every issue back, leaving both documents, both approvals, the ask nodes, the events and the
 // tuples as they were.
 func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	ctx := context.Background()
+	builds := prepareNamedBuilds(t, restoreProducerBuild)
 	databaseURL := storetest.Empty(t)
-	base := baseRelease(t)
-	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
 	database, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("connect to the run's database: %v", err)
 	}
 	defer database.Close(ctx)
 
-	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
-	previous.waitHealthy(t)
-	baseCommit := announcedBaseCommit(t, ctx, database)
+	previous := builds.start(t, restoreProducerBuild, databaseURL, dispatchOptions{SettleDelay: oneAnswerSettleDelay})
+	producerCommit := announcedBuildCommit(t, ctx, database, "legacy producer")
+	if producer := builds.build(t, restoreProducerBuild); producerCommit != producer.Commit {
+		couldNotRun(t, fmt.Sprintf("%s's legacy producer announced %s, want %s", restoreProducerBuild.variable, producerCommit, producer.Commit))
+	}
 	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"RST","name":"The restore"}`, http.StatusCreated)
 	pointer := func(issue string) map[string]string {
 		return map[string]string{"op": "insert", "after": "end",
@@ -377,7 +387,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	approvedA := approveAndCapture(t, ctx, previous, database, issueA, specA, "spec A")
 	for _, name := range []string{"state", "answered_by", "answered_at", "selected", "answer"} {
 		if !strings.Contains(approvedA.markdown, " "+name+`="`) {
-			t.Fatalf("the base release's approved spec A holds no %s on its ask blocks:\n%s", name, approvedA.markdown)
+			t.Fatalf("the legacy producer's approved spec A holds no %s on its ask blocks:\n%s", name, approvedA.markdown)
 		}
 	}
 	agentEdits(t, previous, specA, remove("q-main"), remove("q-moved"))
@@ -399,8 +409,8 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	settledDocument(t, ctx, previous, database, decisionsB)
 
 	// Issue C: approved after its ask left. Before the approval an agent puts into spec C a copy of
-	// the answered ask of questions.md - the same id, question, options and urgency - which the base
-	// release settles as a copy of that ask, as seed-decisions.sh's copies.md is settled: no row
+	// the answered ask of questions.md - the same id, question, options and urgency - which the legacy
+	// producer settles as a copy of that ask, as seed-decisions.sh's copies.md is settled: no row
 	// names it, and its block holds copied_from naming that ask and copied_from_document naming
 	// questions.md. The restore writes a version of spec C, so that version holds the copy.
 	issueC, specC := createCensusIssue(t, previous, "RST", "Approved after the move", "# Approved after the move\n\n"+restoreAsk("q-c", "Which census runs first?"))
@@ -420,7 +430,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	}
 	if copied := askBlockText(approvedC.markdown, copyBlock); copyRows != 0 || !strings.Contains(copied, ` copied_from="`+copiedAsk+`"`) ||
 		!strings.Contains(copied, ` copied_from_document="`) || !strings.Contains(copied, ` state="answered"`) {
-		t.Fatalf("the base release settled the block %s of spec C under %d ask rows and wrote it as:\n%s\nwant a copy no row names, answered, naming the ask %s of questions.md and its document",
+		t.Fatalf("the legacy producer settled the block %s of spec C under %d ask rows and wrote it as:\n%s\nwant a copy no row names, answered, naming the ask %s of questions.md and its document",
 			copyBlock, copyRows, copied, copiedAsk)
 	}
 	// The version the person approved never held the ask: the restore is what returns it, and the
@@ -471,7 +481,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	}
 
 	// Issue F: approved while its ask was open; an agent rewords the open ask's question in the
-	// spec, which its row takes, another person answers the new words - so the base release's own
+	// spec, which its row takes, another person answers the new words - so the legacy producer's own
 	// carry, which follows the approver's own answer, leaves the approval at the words it approved
 	// - and the agent then removes the answered ask's block.
 	issueF, specF := createCensusIssue(t, previous, "RST", "Reworded before the answer", "# Reworded before the answer\n\n:::requirement{#r-f}\nThe census counts each move.\n:::\n\n"+
@@ -500,8 +510,8 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	}
 	settledDocument(t, ctx, previous, database, specF)
 	agentEdits(t, previous, specF, remove("q-f"))
-	t.Logf("the base release %s wrote the fixture: spec A approved at version %d, its decisions.md at version %d, B at %d, C at %d, D at %d, E at %d, F at %d",
-		baseCommit, approvedA.version, approvedDecisions.version, approvedB.version, approvedC.version, approvedD.version, approvedE.version, approvedF.version)
+	t.Logf("the legacy producer %s=%s wrote the fixture: spec A approved at version %d, its decisions.md at version %d, B at %d, C at %d, D at %d, E at %d, F at %d",
+		restoreProducerBuild.variable, producerCommit, approvedA.version, approvedDecisions.version, approvedB.version, approvedC.version, approvedD.version, approvedE.version, approvedF.version)
 	stopProcess(t, previous)
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(500 * time.Millisecond) {
 		var live int
@@ -512,11 +522,11 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%d processes still read live after the base release stopped", live)
+			t.Fatalf("%d processes still read live after the legacy producer stopped", live)
 		}
 	}
 
-	// The dry run writes nothing. Over the database the base release left, this build's migrations
+	// The dry run writes nothing. Over the database the legacy producer left, this build's migrations
 	// are still to apply: it refuses and applies none.
 	asksOfA := []string{mainAsk, movedAsk, keptAsk}
 	beforeWrites := readDatabaseWrites(t, ctx, database)
@@ -530,8 +540,8 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	if after := readDocumentState(t, ctx, database, specA, asksOfA...); after != beforeSpec {
 		t.Fatalf("after the refused dry run spec A reads %+v, want it as it was: %+v", after, beforeSpec)
 	}
-	// Once the migrations are applied, the step's first phase still owes every ask row the base
-	// release wrote, which it would commit: it refuses again and states none.
+	// Once the migrations are applied, the step's first phase still owes every ask row the legacy
+	// producer wrote, which it would commit: it refuses again and states none.
 	migrated, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open the run's database: %v", err)
@@ -542,7 +552,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	}
 	beforeWrites = readDatabaseWrites(t, ctx, database)
 	if beforeWrites.unmarkedAsks == 0 {
-		t.Fatal("no ask row the base release wrote waits for the step's first phase")
+		t.Fatal("no ask row the legacy producer wrote waits for the step's first phase")
 	}
 	if code, printed := runRestoreExit(t, ctx, databaseURL, true); code != 1 || !strings.Contains(printed, docs.ErrDryRunOwesBackfill.Error()) {
 		t.Fatalf("the dry run over a database whose first phase is owed exited %d and printed:\n%s\nwant exit 1 refusing it", code, printed)
@@ -591,9 +601,8 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 		afterRestore[document.id] = readDocumentState(t, ctx, database, document.id).latest
 	}
 
-	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
+	current := builds.start(t, headBuild, databaseURL, dispatchOptions{SettleDelay: oneAnswerSettleDelay,
 		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
-	current.waitHealthy(t)
 
 	// The copy in spec C, read from the ask the fixture made it of: every version the restore wrote
 	// of spec C holds the block copyBlock with copied_from naming that ask, copied_from_document
@@ -671,14 +680,15 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	// A: one combined version of the spec, carried; the decisions.md's approval superseded.
 	lineA := restoreLine(t, out, issueA)
 	if !strings.Contains(lineA, "restored=2 moved=1") || !strings.Contains(lineA, "spec_approval=carried") ||
-		!strings.Contains(lineA, "superseded=dispatch://"+issueA+"/artifact/decisions-md/review=") {
+		!strings.Contains(lineA, "superseded=dispatch://"+issueA+"/artifact/decisions-md/review=") ||
+		!strings.Contains(lineA, "/approved_version="+strconv.Itoa(approvedDecisions.version)+"/carries_version=null/") {
 		t.Fatalf("the restore printed %q for %s, want two asks restored, one moved out of the decisions.md, the spec's approval carried and the decisions.md's superseded", lineA, issueA)
 	}
 	numberA, markdownA := latestMarkdown(t, current, specA)
 	requireApprovedNow(t, current, specA, "spec A")
 	for _, name := range []string{"selected", "answer"} {
 		if strings.Contains(markdownA, " "+name+`="`) {
-			t.Fatalf("the restored spec A still holds the base release's %s on an ask block:\n%s", name, markdownA)
+			t.Fatalf("the restored spec A still holds the legacy producer's %s on an ask block:\n%s", name, markdownA)
 		}
 	}
 	for _, block := range []string{"q-main", "q-moved", "q-kept"} {
@@ -760,7 +770,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	lineE := restoreLine(t, out, issueE)
 	if !strings.Contains(lineE, "spec_approval=superseded") || !strings.Contains(lineE, "superseded=dispatch://"+issueE+"/spec/review=") ||
 		!strings.Contains(lineE, "asks=dispatch://"+issueE+"/ask/"+edited) || !strings.Contains(lineE, "/nodes=dispatch://"+issueE+"/spec#b-") ||
-		!strings.Contains(lineE, "approved_version="+strconv.Itoa(approvedE.version)) {
+		!strings.Contains(lineE, "approved_version="+strconv.Itoa(approvedE.version)+"/carries_version=null/") {
 		t.Fatalf("the restore printed %q for %s, want the spec's approval of version %d superseded and reported with the ask %s and its node", lineE, issueE, approvedE.version, edited)
 	}
 	_, markdownE := latestMarkdown(t, current, specE)
@@ -777,7 +787,8 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	lineF := restoreLine(t, out, issueF)
 	if !strings.Contains(lineF, "restored=1 moved=0 new_ids=0") || !strings.Contains(lineF, "spec_approval=superseded") ||
 		!strings.Contains(lineF, "superseded=dispatch://"+issueF+"/spec/review=") || !strings.Contains(lineF, "asks=dispatch://"+issueF+"/ask/"+reworded) ||
-		!strings.Contains(lineF, "/nodes=dispatch://"+issueF+"/spec#b-q-f") || !strings.Contains(lineF, "approved_version="+strconv.Itoa(approvedF.version)) {
+		!strings.Contains(lineF, "/nodes=dispatch://"+issueF+"/spec#b-q-f") ||
+		!strings.Contains(lineF, "approved_version="+strconv.Itoa(approvedF.version)+"/carries_version=null/") {
 		t.Fatalf("the restore printed %q for %s, want the ask returned under q-f and the spec's approval of version %d superseded for its words, reported with the ask %s", lineF, issueF, approvedF.version, reworded)
 	}
 	_, markdownF := latestMarkdown(t, current, specF)

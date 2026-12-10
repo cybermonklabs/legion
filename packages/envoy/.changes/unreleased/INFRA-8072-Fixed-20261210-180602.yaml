@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Approval requests, superseded-approval advice, document retirement events and restore reports
+  keep `carries_version` from the stored review, with null for an approval that is no carry.
+  A migration fills matching stored requests and preserves the field when older builds write
+  requests during a rolling release. Before its backfill, the migration refuses, applying nothing,
+  when `asks` is above 1 GiB with its indexes and TOAST, or when a stored request without the field
+  names a review identity it cannot read.
+time: 2026-12-10T18:06:02Z
+custom:
+  Issue: INFRA-8072

@@ -578,7 +578,8 @@ func runDecisionsStep(ctx context.Context, name string, convert bool, args []str
 // or, for an ask it would move, from the decisions document while the step ran, each as
 // ask@person@v<version>; what became of the document's sections; whether it retired the
 // document; the versions it wrote; what became of the spec's approval; and each approval it
-// superseded, with the asks, as their nodes and their blocks, whose restore superseded it.
+// superseded, with its review's version and carried version (or null), and the asks, as their
+// nodes and their blocks, whose restore superseded it.
 //
 // kept for one release: decisions-step
 func writeDecisionIssue(w io.Writer, name string, issue docs.DecisionIssue, dryRun bool) {
@@ -597,8 +598,8 @@ func writeDecisionIssue(w io.Writer, name string, issue docs.DecisionIssue, dryR
 	}
 	superseded := make([]string, 0, len(issue.Superseded))
 	for _, approval := range issue.Superseded {
-		superseded = append(superseded, fmt.Sprintf("%s/review=%s/approved_version=%d/asks=%s/nodes=%s",
-			approval.Document, approval.Approval.ReviewID, approval.Approval.ApprovedVersion,
+		superseded = append(superseded, fmt.Sprintf("%s/review=%s/approved_version=%d/carries_version=%s/asks=%s/nodes=%s",
+			approval.Document, approval.Approval.ReviewID, approval.Approval.ApprovedVersion, approval.CarriesVersionText(),
 			strings.Join(approval.Asks, ","), strings.Join(approval.Nodes, ",")))
 	}
 	approval := issue.SpecApproval

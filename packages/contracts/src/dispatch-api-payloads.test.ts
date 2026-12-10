@@ -4,9 +4,12 @@ import path from "node:path";
 import { z } from "zod";
 import {
   AskAnsweredEventPayloadSchema,
+  AskApprovalApprovedSchema,
+  AskApprovalSchema,
   AskEditEventPayloadSchema,
   AskEventPayloadSchema,
   AskFollowerEventPayloadSchema,
+  DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
   ProjectSchema,
@@ -517,4 +520,64 @@ test("message rows and written events accept deliveries with or without withdraw
   expect(
     MessageWithdrawnEventPayloadSchema.safeParse({ ...receipt, body: "not carried" }).success
   ).toBe(false);
+});
+
+test("a retired document's superseded approval accepts a carried version, null and older events", () => {
+  const superseded = {
+    review_id: "review-1",
+    approved_version: 3,
+    approved_by: { kind: "user", id: "alice" },
+    kind: "person",
+  } as const;
+  const payload = {
+    artifact_id: "document-1",
+    ref_key: "dispatch://DSP-1/artifact/decisions-md",
+    name: "decisions.md",
+    reason: "The spec now holds these decisions.",
+    superseded_approval: superseded,
+    versions_through: 3,
+  };
+  for (const carry of [{ carries_version: 1 }, { carries_version: null }, {}]) {
+    const shape = { ...payload, superseded_approval: { ...superseded, ...carry } };
+    expect(DocumentRetiredEventPayloadSchema.parse(shape)).toEqual(shape);
+  }
+  for (const carries_version of [1.5, "1", false]) {
+    expect(
+      DocumentRetiredEventPayloadSchema.safeParse({
+        ...payload,
+        superseded_approval: { ...superseded, carries_version },
+      }).success
+    ).toBe(false);
+  }
+});
+
+test("an approval request accepts a carried version, null and older approvals", () => {
+  const approved = {
+    version: 3,
+    at: "2026-12-10T00:00:00Z",
+    by: { kind: "user", id: "alice" },
+  } as const;
+  const approval = {
+    artifact_id: "document-1",
+    name: "spec.md",
+    version: 4,
+    requested_version: 4,
+  };
+  for (const carry of [{ carries_version: 1 }, { carries_version: null }, {}]) {
+    const shape = { ...approved, ...carry };
+    expect(AskApprovalApprovedSchema.parse(shape)).toEqual(shape);
+    expect(AskApprovalSchema.parse({ ...approval, approved: shape })).toEqual({
+      ...approval,
+      approved: shape,
+    });
+  }
+  for (const carries_version of [1.5, "1", false]) {
+    expect(AskApprovalApprovedSchema.safeParse({ ...approved, carries_version }).success).toBe(
+      false
+    );
+    expect(
+      AskApprovalSchema.safeParse({ ...approval, approved: { ...approved, carries_version } })
+        .success
+    ).toBe(false);
+  }
 });

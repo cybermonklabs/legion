@@ -220,7 +220,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	// ── The base release writes the corpus. ──
 	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	previous.waitHealthy(t)
-	baseCommit := announcedBaseCommit(t, ctx, database)
+	baseCommit := announcedBuildCommit(t, ctx, database, "base release")
 	for _, project := range []string{"GONE", "GSA", "GSB"} {
 		previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"`+project+`","name":"`+project+` project"}`, http.StatusCreated)
 	}

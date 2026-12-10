@@ -5063,6 +5063,26 @@ the rebuilt `asks_approval_kind_check` then requires the array, each entry held 
 Every statement locks `asks` alone, the index build taking `SHARE`, so an ask write waits for it;
 it refuses no stored row and rewrites only the approval blobs it fills in, and its census answers `0`.
 
+Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `asks.approval.approved.carries_version` from the stored review.
+Its trigger, `asks_normalize_approved_carries_version`, runs before an insert or an update of `approval`, for an approval ask whose `approved` is an object missing that member.
+It fills only when exactly one approved review matches the document id, version, exact timestamp and actor id.
+The value is that review's `carries_version`, JSON null for a review that is no carry, including a plan review.
+An explicit member, null included, is never overwritten.
+The backfill updates `approval` alone through the same trigger; events are never rewritten.
+A well-formed identity matching zero or several reviews keeps the member absent in storage, and an ask read answers it null.
+The trigger also leaves an unreadable identity unchanged: a document id that is no UUID, a version that is no valid integer, a time that is no valid RFC 3339 timestamp, or an actor id that is no nonempty string.
+One function, `asks_approved_review_identity_readable`, reads an identity for the trigger and for the migration's refusal below.
+The migration has no pre-deploy census; it refuses inside its own transaction, after creating the trigger and before the backfill, so a refused deploy applies nothing of it and records no version.
+It refuses first when `pg_total_relation_size('asks')`, the heap, indexes and TOAST together, is above 1 GiB (SQLSTATE `54000`); exactly 1 GiB is admitted, and the size is read before any row is scanned.
+The backfill is one unbounded update under a lock that holds off every ask write, so a larger table needs a batched fill in place of this migration.
+It then refuses any stored approval request that lacks the member and whose identity is unreadable (SQLSTATE `23514`), naming how many and up to 20 ask ids.
+Unmatched or ambiguous well-formed identities, and a request with an explicit member over an unreadable identity, are not refusals.
+To clear an unreadable request, set its member explicitly on the release still serving, to the version its review carries or to null, for example `update asks set approval = jsonb_set(approval, '{approved,carries_version}', 'null') where id = '<id>';`, and deploy again.
+Creating the trigger takes `SHARE ROW EXCLUSIVE` on `asks`, and the update takes `ROW EXCLUSIVE`, held until the migration commits; the runner bounds lock waits to five seconds.
+`artifact_reviews` is read only, under `ACCESS SHARE`, through its document-leading index.
+The release before reads past the added member, and the trigger fills a missing member on its later writes during a roll.
+Rolling back the image needs no schema rollback; the `.down.sql` drops the trigger and both functions and keeps every filled member.
+
 Migration `20261102110200_artifact_review_kinds` gives `artifact_reviews` a not-null `kind` defaulted `person`, the other value being `plan_review`:
 the approval a plan review records of a plan version (`POST /api/v1/artifacts/{id}/plan-reviews`), which no human is ever asked to give.
 A plan review's state is `approved`, so `0120`'s trigger gives its row a sequence as it gives every other review one, and the approval goes stale at a later version exactly as a spec's does.
@@ -6467,6 +6487,9 @@ Phase 3 holds a lock of its own, apart from the one a booting process waits for,
 The restore's and the conversion's carry of the spec's approval (`restoreCase`, `conversionCase` in `docs/approval_carry_cases.go`) reach the step's own versions alone, which carry the step's mark, and take out only what that write added: its ask blocks, its decisions, the `shaped` pointers it gave an answered ask, and the pointer line it took out.
 An agent's write making the same change carries nothing by them, and neither does an agent's change the step's version keeps.
 `envoy-dispatch restore-answered-asks --project <KEY> [--dry-run]` runs the first two phases and then the restore alone for one project, and `envoy-dispatch convert-decisions --project <KEY> [--dry-run]` runs them and then the whole third phase; each waits for the step's lock, runs whatever `DISPATCH_TEST_HOLD_DECISIONS_STEP` says, refuses to run the third phase while another commit is live (exit 1), and prints one line for each issue it touched (`issue=… restored=… moved=… new_ids=… declined=… declined_asks=<ask>@<person>@v<version>,… decisions=… readings=… dropped=… removed=… left=… retired=… spec_version=… decisions_version=… other_versions=… spec_approval=… superseded=… dry_run=…`): `declined` counts the asks the restore did not write back because a person removed them, and `removed` the sections deleted because the ask they cite is one a person removed.
+Each `superseded` entry is `<document>/review=<id>/approved_version=<N>/carries_version=<N-or-null>/asks=<ask-addresses>/nodes=<block-addresses>`, with entries separated by semicolons.
+`approved_version` is the superseded review's version; `carries_version` is the version that review carries, or the literal `null` for an approval that is no carry.
+The `dispatch: decisions step superseded an approval` log records the same `approved_version` and `carries_version` values beside the document, review, asks and nodes.
 An issue the third phase left for its block index prints `<command>: issue=<KEY> left: <reason>` and makes the command exit 1, since work is still owed.
 Where it touched no issue, left none and none failed, it prints one line saying so (`issues=0 project=<KEY> dry_run=…`), so a run that owed nothing reads apart from one that printed nothing; a `--project` that names no row of `projects` by its exact key is refused (exit 2, naming it) before any phase runs.
 `--dry-run` writes nothing: it applies no migration, refuses (exit 1) while the database has a migration of this build to apply or the first phase owes a row, runs no catch-up, and rolls back the rewrite of the gated steps and each issue's transaction.
@@ -10636,7 +10659,9 @@ Each item below names a path with its method and identity, then its purpose.
   A closed issue's document is `409 ISSUE_CLOSED`, before any other 409; an issue's plan is `409 PLAN_APPROVED_BY_REVIEW`, as its plan review approves it, and a project `plan.md` is no plan.
   The question is `Approve <name> (version <N>)?`, or `Approve <name> (version <N>) and <name> (version <N>)?` for a request naming two documents, followed by the optional `summary` (blank is `400 SUMMARY_INPUT`;
   past the ask cap at the longest version a request can reach, ten digits, is `400 CAP_EXCEEDED` naming `summary`).
-  A request on a document a human approved earlier names that approval in `ask.approval.approved` (`{version, at, by}`); a first request carries no `approved` key.
+  A request on a document a human approved earlier names that approval in `ask.approval.approved` (`{version, carries_version, at, by}`); a first request carries no `approved` key.
+  `carries_version` is the stored review's carried version, null for an approval that is no carry or whose review is unknown.
+  Older requests and events may omit the member; readers accept its absence as null.
   One open approval row follows every document version in place, rewording its question and emitting `ask.edited`; while its `requested_version` is below the new version it waits on the agent.
   A row waiting on the human keeps its turn, quietly, at a settlement's version that holds the text of the named one, byte for byte or, for a named version another renderer version stored or none stamped, as Dispatch renders that text now, or that holds that text but for the server-owned attributes of its ask blocks, each block agreeing with its ask, as the version a person's answer, resolve, decline or an issue's reopen writes when that is its whole change;
   a version a route writes (a named version, an upload, an edit) moves it to the agent whatever its bytes.
@@ -11015,6 +11040,10 @@ Each item below names a path with its method and identity, then its purpose.
   The payload of the `artifact.approved` or `artifact.changes_requested` a review appends holds it beside `kind`, and a document's `approval` holds its latest review's.
   The key is on every review, null included, and a Dispatch released before it writes none, which is how a reader tells the two apart.
   A review that such a release writes while a release rolls is filled by the insert trigger of migration `20261130181700`, by the rule its back-fill fills earlier reviews by.
+  The same value appears in an approval request's `ask.approval.approved`, write advice's `superseded_approval`, and the `superseded_approval` of a `document.retired` payload.
+  Each copied approval holds `carries_version`, null for an approval that is no carry, including a plan review; a legacy request whose review cannot be matched also reads it null.
+  Older events may omit that member and remain readable.
+  With no superseded approval, write advice still omits `superseded_approval`, and a retirement payload still holds `superseded_approval: null`.
 
 - `/api/v1/artifacts/{id}/plan-reviews` (POST; cookie, trusted header, or bearer)
 

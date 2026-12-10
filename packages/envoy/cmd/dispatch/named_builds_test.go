@@ -5,13 +5,16 @@
 // commit the run names, each proved to serve that commit before a test reads an answer from it.
 //
 // A run names each commit by its full id in an environment variable: HEAD_SHA for the head,
-// BASELINE_SHA for the baseline (testbaseline.Variable), and ROLLBACK_SHA for a rollback, which
-// only a test that asks for one reads. Whoever starts the run gives each commit as that input.
-// The baseline and a rollback are binaries the run builds before the test, each from its commit's
-// own source and stamped with it, at $TMPDIR/base-dispatch and $TMPDIR/rollback-dispatch
-// (releaseBinary). A test of this run is a build Job's run once the head is a commit, from a clean
-// checkout of that commit: the Job builds the baseline from the baseline's own source and names
-// both commits. From packages/envoy, with the test's name for <Test>:
+// BASELINE_SHA for the baseline (testbaseline.Variable), ROLLBACK_SHA for a rollback, and
+// RESTORE_PRODUCER_SHA for the legacy producer. A test reads the last two only
+// when it asks for them. Whoever starts the run gives each commit as that input.
+// The baseline, a rollback and the legacy producer are binaries the run builds before the test,
+// each from its commit's own source and stamped with it, at $TMPDIR/base-dispatch,
+// $TMPDIR/rollback-dispatch and $TMPDIR/restore-producer-dispatch (releaseBinary). The legacy producer
+// makes legacy state and is never substituted for the comparison baseline. A test of this run is
+// a build Job's run once the head is a commit, from a clean checkout of that commit: the Job
+// builds the baseline from the baseline's own source and names both commits. From packages/envoy,
+// with the test's name for <Test>:
 //
 //	export BASELINE_SHA=<the baseline's full commit id> HEAD_SHA=$(git rev-parse HEAD)
 //	source=$(mktemp -d) && git -C ../.. archive "$BASELINE_SHA" | tar -x -C "$source"
@@ -90,12 +93,26 @@ const (
 // its file under $TMPDIR and what releaseBinary calls it.
 type buildRole struct {
 	name, variable, release, what string
+	// pinnedCommit restricts a historical fixture producer to its original release. It is a
+	// required input's expected value, never a default for an absent input.
+	pinnedCommit string
 }
 
 var (
 	headBuild     = buildRole{name: "head", variable: headVariable}
 	baselineBuild = buildRole{name: "baseline", variable: testbaseline.Variable, release: "base-dispatch", what: "base release"}
 	rollbackBuild = buildRole{name: "rollback", variable: rollbackVariable, release: "rollback-dispatch", what: "rollback release"}
+
+	// The original restore fixture uses the first parent of the merge of the release that took
+	// answers out of markdown: c1e91541bd92bfc7f58a6dc5270645fdfc030035. That parent's
+	// setAskServerAttributes still writes selected and answer, and its routes create decisions.md.
+	restoreProducerBuild = buildRole{
+		name:         "restore-producer",
+		variable:     "RESTORE_PRODUCER_SHA",
+		release:      "restore-producer-dispatch",
+		what:         "legacy producer",
+		pinnedCommit: "e0bf5265e3e2287d5370c810804873390272ed94",
+	}
 )
 
 // fullCommitID is a commit named by its whole id, SHA-1 or SHA-256, as git rev-parse prints it:
@@ -140,10 +157,11 @@ type namedBuildRun struct {
 }
 
 // prepareNamedBuilds readies the head and the baseline for t, and each build of also
-// (rollbackBuild): it reads every input first and fails the run naming each one that is missing,
-// then holds each commit to the checkout, builds the head between two reads of the checkout's files
-// against HEAD_SHA's tree, and records each binary's digest and each commit's archive's. It starts
-// no process: the test chooses the database and the order (namedBuildRun.start).
+// (rollbackBuild or restoreProducerBuild): it reads every input first and fails the run naming
+// each one that is missing or differs from a role's pinned commit, then holds each commit to the
+// checkout, builds the head between two reads of the checkout's files against HEAD_SHA's tree,
+// and records each binary's digest and each commit's archive's. It starts no process: the test
+// chooses the database and the order (namedBuildRun.start).
 func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 	t.Helper()
 	roles := append([]buildRole{headBuild, baselineBuild}, also...)
@@ -158,6 +176,9 @@ func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 		case !fullCommitID.MatchString(commit):
 			missing = append(missing, fmt.Sprintf("%s=%q is no full commit id: name the %s build's commit as git rev-parse prints it, which no branch or tag can move",
 				role.variable, commit, role.name))
+		case role.pinnedCommit != "" && commit != role.pinnedCommit:
+			missing = append(missing, fmt.Sprintf("%s=%s is not the %s build's required original producer %s",
+				role.variable, commit, role.name, role.pinnedCommit))
 		}
 		for _, other := range roles[:index] {
 			if commit != "" && commits[other.name] == commit {
@@ -169,7 +190,7 @@ func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 		if role.release != "" {
 			binary, err := releaseBinary(role.what, role.release, role.variable)
 			if err != nil {
-				missing = append(missing, err.Error())
+				missing = append(missing, fmt.Sprintf("%s: %v", role.variable, err))
 			}
 			binaries[role.name] = binary
 		}

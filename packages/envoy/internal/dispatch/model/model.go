@@ -1736,12 +1736,13 @@ type DocumentRetiredEventPayload struct {
 	VersionsThrough    int64               `json:"versions_through"`
 }
 
-// SupersededApproval is an approval a write ended rather than carried: the review that gave it,
-// the version it approved, who gave it and of which kind (docs' ReviewKindPerson,
-// ReviewKindPlanReview).
+// SupersededApproval is an approval a write ended rather than carried: its review, the
+// version holding it, the version it carries (null for any approval that is no carry,
+// including a plan review), who gave it and of which kind (docs' ReviewKindPerson, ReviewKindPlanReview).
 type SupersededApproval struct {
 	ReviewID        string `json:"review_id"`
 	ApprovedVersion int    `json:"approved_version"`
+	CarriesVersion  *int   `json:"carries_version"`
 	ApprovedBy      Actor  `json:"approved_by"`
 	Kind            string `json:"kind"`
 }
@@ -2530,12 +2531,14 @@ func (approval *AskApproval) Document(artifactID string) *AskApprovalDocument {
 	return nil
 }
 
-// AskApprovalApproved is the approval a request follows: the version a human approved, when
-// (RFC 3339 UTC, the review's created_at) and who.
+// AskApprovalApproved is the approval a request follows: the version holding it, the
+// version it carries (null for any approval that is no carry, including a plan review),
+// when (RFC 3339 UTC, the review's created_at) and who.
 type AskApprovalApproved struct {
-	Version int    `json:"version"`
-	At      string `json:"at"`
-	By      Actor  `json:"by"`
+	Version        int    `json:"version"`
+	CarriesVersion *int   `json:"carries_version"`
+	At             string `json:"at"`
+	By             Actor  `json:"by"`
 }
 
 // AskEditPrevious is the mutable content of an ask before an edit.

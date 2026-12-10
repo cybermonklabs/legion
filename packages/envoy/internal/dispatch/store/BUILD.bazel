@@ -79,6 +79,7 @@ go_test(
         "artifact_reviews_carries_version_test.go",
         "ask_blocks_migrations_test.go",
         "asks_anchor_artifact_id_migration_test.go",
+        "asks_approved_carries_version_migration_test.go",
         "attribution_reading_migration_test.go",
         "block_id_key_migrations_test.go",
         "block_index_migrations_test.go",

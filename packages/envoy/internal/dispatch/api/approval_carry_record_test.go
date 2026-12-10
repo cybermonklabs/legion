@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // Dispatch records its own carry of an approval as a carry: the review a carry writes in a
@@ -286,6 +290,248 @@ func TestACarriedApprovalIsRecordedAsACarryOnEachCarryPath(t *testing.T) {
 			carried := path.carry(t)
 			requireReviewCarriedWith(t, carried.handler, carried.artifactID, carried.version, carried.from, carried.reason, nil)
 			requireRecordedCarry(t, carried.handler, carried.issueKey, carried.artifactID, carried.version, "artifact.approved", "person", strconv.Itoa(carried.carries))
+		})
+	}
+}
+
+// Each copy of an approval keeps the review's carries_version, including an explicit null
+// for an approval that Dispatch did not carry. Read JSON members so absence is not mistaken
+// for null, on the stored ask, its opening event, write advice and the retirement event.
+func TestEveryApprovalShapeAnswersTheVersionItsApprovalCarries(t *testing.T) {
+	t.Parallel()
+	for _, carried := range []bool{false, true} {
+		for _, shape := range []string{"ask", "upload", "retirement"} {
+			t.Run(fmt.Sprintf("carried=%t/%s", carried, shape), func(t *testing.T) {
+				t.Parallel()
+				handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
+				issue := createInteractionIssue(t, handler, "TEST", "Copies of an approval", restoreSpec)
+				spec := issue.PrimaryArtifactID
+				review := reviewDocument(t, handler, spec, "alice", "approved", "")
+				version, want := 1, "null"
+				if carried {
+					agentEdit(t, handler, spec, 2, replaceOp("behind a flag.", "behind a flag and a canary."))
+					agentEdit(t, handler, spec, 3, replaceOp("behind a flag and a canary.", "behind a flag."))
+					requireReviewCarriedWith(t, handler, spec, 3, 1, restoreSentence(1), nil)
+					version, want = 3, strconv.Itoa(review.Version)
+				}
+				requireRecordedCarry(t, handler, issue.Key, spec, version, "artifact.approved", "person", want)
+
+				switch shape {
+				case "ask":
+					reviseDocument(t, handler, spec, "behind a flag.", "behind a flag and a canary.", version+1)
+					ask := requestApproval(t, handler, spec)
+					type followedApproval struct {
+						Approval struct {
+							Approved map[string]json.RawMessage `json:"approved"`
+						} `json:"approval"`
+					}
+					read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, "alice")
+					if read.Code != http.StatusOK {
+						t.Fatalf("read the approval request: status=%d body=%s", read.Code, read.Body.String())
+					}
+					members := decodeBody[struct {
+						Ask followedApproval `json:"ask"`
+					}](t, read).Ask.Approval.Approved
+					if got := carriesVersionOf(t, "the approval request read", members); got != want {
+						t.Errorf("the approval request read holds carries_version %s, want %s", got, want)
+					}
+					found := 0
+					for _, event := range carryEvents(t, handler, issue.Key) {
+						if event.Type != "ask.opened" {
+							continue
+						}
+						payload := decodePayload[struct {
+							ID string `json:"id"`
+							followedApproval
+						}](t, event)
+						if payload.ID != ask.ID {
+							continue
+						}
+						found++
+						if got := carriesVersionOf(t, "the ask.opened payload", payload.Approval.Approved); got != want {
+							t.Errorf("the ask.opened payload holds carries_version %s, want %s", got, want)
+						}
+					}
+					if found != 1 {
+						t.Fatalf("found %d ask.opened events for %s, want one", found, ask.ID)
+					}
+				case "upload":
+					uploaded := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+						"actor": sessionActor(), "name": "spec.md", "content": restoreSpec + "\nA different requirement.\n",
+						"precondition": uploadBase(t, handler, spec),
+					})
+					if uploaded.Code != http.StatusOK && uploaded.Code != http.StatusCreated {
+						t.Fatalf("upload the superseding version: status=%d body=%s", uploaded.Code, uploaded.Body.String())
+					}
+					superseded := decodeBody[struct {
+						Advice struct {
+							Superseded map[string]json.RawMessage `json:"superseded_approval"`
+						} `json:"advice"`
+					}](t, uploaded).Advice.Superseded
+					if got := carriesVersionOf(t, "the upload's superseded_approval", superseded); got != want {
+						t.Errorf("the upload's superseded_approval holds carries_version %s, want %s", got, want)
+					}
+				case "retirement":
+					retirement := retireTestDocument(t, database, spec)
+					found := 0
+					for _, event := range carryEvents(t, handler, issue.Key) {
+						if event.Type != model.DocumentRetiredEventType || event.Seq != retirement.Event.Seq {
+							continue
+						}
+						found++
+						payload := decodePayload[struct {
+							Superseded map[string]json.RawMessage `json:"superseded_approval"`
+						}](t, event)
+						if got := carriesVersionOf(t, "the document.retired payload's superseded_approval", payload.Superseded); got != want {
+							t.Errorf("the document.retired payload's superseded_approval holds carries_version %s, want %s", got, want)
+						}
+					}
+					if found != 1 {
+						t.Fatalf("found %d document.retired events at seq %d, want the retirement's one", found, retirement.Event.Seq)
+					}
+				}
+			})
+		}
+	}
+}
+
+// An older build encodes approval without carries_version on both its insert and its
+// hand-back update. The database fills it from the named review, not from the previous
+// request's value. An explicit key is never overwritten, and an unmatched approval stays
+// absent in storage while the ask read answers null.
+func TestAnOlderBuildsApprovalRequestTakesTheVersionItsApprovalCarries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
+	issue := createInteractionIssue(t, handler, "TEST", "An older build's approval requests", restoreSpec)
+	spec := issue.PrimaryArtifactID
+	original := reviewDocument(t, handler, spec, "alice", "approved", "")
+	agentEdit(t, handler, spec, 2, replaceOp("behind a flag.", "behind a flag and a canary."))
+	agentEdit(t, handler, spec, 3, replaceOp("behind a flag and a canary.", "behind a flag."))
+	requireReviewCarriedWith(t, handler, spec, 3, 1, restoreSentence(1), nil)
+	reviseDocument(t, handler, spec, "behind a flag.", "behind a flag and a canary.", 4)
+	request := requestApproval(t, handler, spec)
+	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+request.ID, nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("read the request to copy: status=%d body=%s", read.Code, read.Body.String())
+	}
+	template := decodeBody[struct {
+		Ask model.Ask `json:"ask"`
+	}](t, read).Ask
+	author, err := encodeJSON(template.Author)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options, err := encodeJSON(template.Options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedApproval, err := json.Marshal(*template.Approval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Copy the real approval's encoding, then remove the one member the older build
+	// does not know, rather than spelling another approval shape in the test.
+	olderApproval := func(t *testing.T) map[string]any {
+		t.Helper()
+		var approval map[string]any
+		if err := json.Unmarshal(encodedApproval, &approval); err != nil {
+			t.Fatal(err)
+		}
+		delete(approval["approved"].(map[string]any), "carries_version")
+		return approval
+	}
+	insert := func(t *testing.T, id string, approval []byte) {
+		t.Helper()
+		// The insert in openApprovalAsk, including its node columns. These older
+		// writes have no node; the compatibility projection accepts that.
+		if _, err := database.Pool.Exec(ctx, `
+			insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, approval, created_at, node_kind, node_address)
+			values ($1, $2, $3, $4, $5, $6, false, 'high', null, 'approval', $7, $8, $9, $10)
+		`, id, template.IssueKey, template.ArtifactID, author, template.Question, options, approval, template.CreatedAt, nil, nil); err != nil {
+			t.Fatalf("the older build's insert: %v", err)
+		}
+		// Ask reads require the opening event's identity even for an older row.
+		appendAskEventAsAnEarlierRelease(t, database, issue.Key, "ask.opened", map[string]any{"id": id})
+	}
+	for _, tc := range []struct {
+		name   string
+		insert bool
+		change func(map[string]any)
+		stored string
+		read   string
+	}{
+		{name: "insert", insert: true, stored: "1", read: "1"},
+		{name: "rewrite", stored: "1", read: "1"},
+		{name: "explicit integer", change: func(approved map[string]any) { approved["carries_version"] = 42 }, stored: "42", read: "42"},
+		{name: "explicit null", change: func(approved map[string]any) { approved["carries_version"] = nil }, stored: "null", read: "null"},
+		{name: "another review", change: func(approved map[string]any) {
+			approved["version"], approved["at"], approved["by"] = original.Version, timestampValue(original.CreatedAt), original.Actor
+		}, stored: "null", read: "null"},
+		{name: "unmatched", change: func(approved map[string]any) { approved["at"] = "2000-01-01T00:00:00Z" }, read: "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			approval := olderApproval(t)
+			approved := approval["approved"].(map[string]any)
+			if tc.change != nil {
+				tc.change(approved)
+			}
+			encoded, err := json.Marshal(approval)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := uuid.NewString()
+			if tc.insert {
+				insert(t, id, encoded)
+			} else {
+				previous := olderApproval(t)
+				previous["approved"].(map[string]any)["carries_version"] = 99
+				initial, err := json.Marshal(previous)
+				if err != nil {
+					t.Fatal(err)
+				}
+				insert(t, id, initial)
+				// The hand-back update in handBackApprovalAsk, word for word.
+				if _, err := database.Pool.Exec(ctx, `
+					update asks a
+					set approval = $2, handed_back_reply_id = (select lr.id from (`+newestReply+`) lr)
+					where a.id = $1
+				`, id, encoded); err != nil {
+					t.Fatalf("the older build's hand-back update: %v", err)
+				}
+			}
+			var stored []byte
+			if err := database.Pool.QueryRow(ctx, `select approval -> 'approved' from asks where id = $1`, id).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			var members map[string]json.RawMessage
+			if err := json.Unmarshal(stored, &members); err != nil {
+				t.Fatal(err)
+			}
+			if tc.stored == "" {
+				if _, present := members["carries_version"]; present {
+					t.Errorf("the unmatchable approval stores a carries_version key: %s", stored)
+				}
+			} else if got := carriesVersionOf(t, "the older build's stored approval", members); got != tc.stored {
+				t.Errorf("the older build's stored approval holds carries_version %s, want %s", got, tc.stored)
+			}
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+id, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("read the older build's request: status=%d body=%s", response.Code, response.Body.String())
+			}
+			var answer struct {
+				Ask struct {
+					Approval struct {
+						Approved map[string]json.RawMessage `json:"approved"`
+					} `json:"approval"`
+				} `json:"ask"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+				t.Fatal(err)
+			}
+			if got := carriesVersionOf(t, "the older build's request read", answer.Ask.Approval.Approved); got != tc.read {
+				t.Errorf("the older build's request read holds carries_version %s, want %s", got, tc.read)
+			}
 		})
 	}
 }

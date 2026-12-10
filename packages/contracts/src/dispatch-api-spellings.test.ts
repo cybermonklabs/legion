@@ -277,8 +277,12 @@ const DIFFERENCES = SPELLED_TWICE.map(({ name, declaredName, schema }) =>
  * every approval, so the document requires it; the bus reads it as optional, because a Dispatch
  * older than that field sends none, and the key's absence is how a reader tells that Dispatch
  * from one that records the carry.
+ *
+ * `AskApprovalApproved.carries_version` follows the same rule: the server always writes the
+ * review's carried version or null, while requests and retained events from older builds may
+ * omit it.
  */
-const TOLERATED_ABSENCES = 25;
+const TOLERATED_ABSENCES = 26;
 
 /**
  * How many fields the bus reading requires and the document declares optional. That is the

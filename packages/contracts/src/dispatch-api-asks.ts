@@ -151,10 +151,16 @@ export const InboxDocumentSchema = z
 
 export type InboxDocument = z.output<typeof InboxDocumentSchema>;
 
-/** The approval an approval request follows: the version a human approved, when (RFC 3339 UTC,
- *  the review's `created_at`) and who. */
+/** The approval an approval request follows: the version holding it, the version it carries
+ *  (null for an approval that is no carry), when (RFC 3339 UTC, the review's `created_at`) and who.
+ *  Older builds and events may omit `carries_version`; readers take its absence as null. */
 export const AskApprovalApprovedSchema = z
-  .strictObject({ version: z.number().int(), at: z.string(), by: ActorSchema })
+  .strictObject({
+    version: z.number().int(),
+    carries_version: z.number().int().nullable().optional(),
+    at: z.string(),
+    by: ActorSchema,
+  })
   .readonly();
 
 /** What an approval ask names: `documents`, one entry per document the request covers, each at

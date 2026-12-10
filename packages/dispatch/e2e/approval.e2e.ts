@@ -278,6 +278,7 @@ async function approveThenChange(
   expect(edited.advice?.superseded_approval).toEqual({
     approved_by: "alice",
     approved_version: 1,
+    carries_version: null,
     version: 2,
   });
   expect((await getArtifact(id, { login: "alice" })).approval).toMatchObject({

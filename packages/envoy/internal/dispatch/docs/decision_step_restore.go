@@ -163,7 +163,8 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 		for _, superseded := range result.Superseded {
 			s.log().Info("dispatch: decisions step superseded an approval",
 				"issue", issue, "document", superseded.Document, "review", superseded.Approval.ReviewID,
-				"approved_version", superseded.Approval.ApprovedVersion, "asks", superseded.Asks, "nodes", superseded.Nodes)
+				"approved_version", superseded.Approval.ApprovedVersion, "carries_version", superseded.CarriesVersionText(),
+				"asks", superseded.Asks, "nodes", superseded.Nodes)
 		}
 		for _, rebuilt := range result.Rebuilt {
 			s.log().Info("dispatch: decisions step rebuilt a document's history past the decode cap",

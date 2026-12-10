@@ -40,8 +40,8 @@ import (
 // carries a standing approval across it.
 // A request for approval is an ask of kind "approval" with fixed options, so it reaches the
 // human through the Inbox like any question; one opened on a document with an
-// earlier approval carries that approval's version, time and approver
-// (approval.approved: version, at, by). Answering it, or reviewing from
+// earlier approval carries that approval's version, carried version, time and approver
+// (approval.approved: version, carries_version, at, by). Answering it, or reviewing from
 // the document header, writes the review (docs.QueueReview) and emits
 // artifact.approved / artifact.changes_requested on the document's owner.
 
@@ -972,9 +972,10 @@ func approvalAfterRequest(approval model.ArtifactApproval, ask model.Ask) model.
 
 // openApprovalAsk queues the insert of the approval request naming documents, asking question,
 // the index of its parts and the append of its ask.opened event; the requester follows it. A
-// document a human approved before carries that approval's version, time and approver on the
-// request (approval.approved), so the human reads what the re-approval follows; a first request
-// carries none. The approval named is the first document's, the one the request was opened on.
+// document a human approved before carries that approval's version, carries_version, time and
+// approver on the request (approval.approved), so the human reads what the re-approval follows;
+// a first request carries none. The approval named is the first document's, the one the request
+// was opened on.
 // createdAt is the transaction's now(), which the caller read with the approval before the write,
 // and scope the request's question map document, read beside it (approvalScope).
 // The event is filled in once Commit has run the write phase (queueLoggedEvent), and so is the
@@ -1003,7 +1004,10 @@ func (s *server) openApprovalAsk(
 		return nil, nil, err
 	}
 	if approved != nil {
-		approval.Approved = &model.AskApprovalApproved{Version: approved.Version, At: timestampValue(approved.CreatedAt), By: approved.Actor}
+		approval.Approved = &model.AskApprovalApproved{
+			Version: approved.Version, CarriesVersion: approved.CarriesVersion,
+			At: timestampValue(approved.CreatedAt), By: approved.Actor,
+		}
 	}
 	ask := model.Ask{
 		ID:         rowID,
