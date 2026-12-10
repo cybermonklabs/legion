@@ -1,5 +1,6 @@
 // The delete of a session's consumer: the one body every delete this listener makes goes
-// through (deleteConsumer), the goroutine a deregistration hands its own delete to
+// through (deleteConsumer), the rewrite of the session's entry after its repair created the
+// consumer again (rewriteAfterDelete), the goroutine a deregistration hands its own delete to
 // (deleteAfterAnswer), and the shutdown's wait for those goroutines (awaitDeletes). The fields
 // that wait counts and holds off (deleteMu, deletes, deletesOff) stay where the type they
 // belong to is declared (sessionDelivery, session_delivery.go).
@@ -28,6 +29,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 // awaitDeletes stops starting consumer deletes off a handler's goroutine and waits, within ctx,
@@ -148,8 +150,15 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // nothing, and the registration's own read, which is after that entry write and so after this
 // delete took the consumer, finds the consumer gone and creates it again itself.
 //
+// A repair that created the consumer again created it at a new start, and the listener that
+// answers the session's heartbeats, which may be another, hears of that only where a pull of its
+// relay meets the delete; so this delete then writes the session's entry back unchanged
+// (rewriteAfterDelete), which sends that listener to the full path through the revision it
+// compares. The rest of the repair's ends that leave the consumer other than that listener last
+// saw it ask for the same rewrite themselves (repairRegistered).
+//
 // One budget on the delivery's clock covers the record read, the delete and the resume record it
-// writes first, and the record read and create that may follow them.
+// writes first, the record read and create that may follow them, and that rewrite.
 //
 // A listener whose NATS user may not manage session consumers deletes nothing while its refusal
 // episode stands (grantRefused): the delete would be refused, and the episode's one warning has
@@ -199,9 +208,39 @@ func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, s
 	if m.beforeDeleteRepair != nil {
 		m.beforeDeleteRepair(sessionID)
 	}
-	m.repairRegistered(ctx, d, sessionID, floor, repairAfterDelete)
+	repair := m.repairRegistered(ctx, d, sessionID, floor, repairAfterDelete)
 	if m.afterDeleteRepairFence != nil {
 		m.afterDeleteRepairFence(sessionID)
 	}
+	if repair.created {
+		m.rewriteAfterDelete(ctx, d, sessionID)
+	}
 	return true
+}
+
+// rewriteAfterDelete writes sessionID's entry back unchanged once this listener's repair after a
+// delete created its consumer again, so the listener that answers the session, whose
+// compare-and-swap at the revision it keeps is then lost, registers it in full and names the
+// consumer's new start (session.SessionRegistry.RewriteUnchanged, each compare-and-swap counted
+// on envoy_session_consumer_repair_rewrites_total as it is sent). It runs after the repair's
+// fence has ended, so a fence that ended settled has read the row again before the first attempt.
+//
+// A refusal means another write of the entry landed between the attempt's read and its write,
+// which may be that listener's own write at the revision it kept, and a lost answer cannot show
+// whether the unchanged bytes landed, so each is read and written again at once; an attempt
+// whose read failed is made again too. It ends when a write lands with its answer, when the entry
+// is gone, since nothing then keeps the session, or when ctx, the delete's own budget, ends, each
+// failed attempt writing its line. A rewrite that has not landed when ctx ends, at its deadline
+// or at the stop's cancel of the key-value loops' context, goes to the listener's pending
+// rewrites (sessionRewrites), which go on trying it on a context of their own, and which the
+// ordered stop waits for before the main client's drain.
+func (m *sessionDelivery) rewriteAfterDelete(ctx context.Context, d *listenerDeps, sessionID string) {
+	for ctx.Err() == nil {
+		_, outcome, err := d.sessions.RewriteUnchanged(ctx, sessionID, m.checkCounters.SessionConsumerRepairRewrites)
+		if outcome == session.RewriteLanded || outcome == session.RewriteEntryGone {
+			return
+		}
+		logRewriteFailed(m.logger, sessionID, outcome, err)
+	}
+	m.rewrites.ask(sessionID)
 }

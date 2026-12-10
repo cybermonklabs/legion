@@ -2044,6 +2044,13 @@ func main() {
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
 	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, os.Exit)
 	delivery.checkCounters = checkCounters
+	// The rewrites of a session's entry that a cause this listener meets, for a session another
+	// listener may answer, asks for (sessionRewrites). They are built before /v1 serves, since a
+	// request can meet such a cause before the key-value loops start, and run on a context of
+	// their own, which the stop does not cancel: it waits for them once every work that can ask for
+	// one has ended (stopListener).
+	rewrites := newSessionRewrites(sessions, clock.Real(), checkCounters.SessionConsumerRepairRewrites, logger)
+	delivery.rewrites = rewrites
 	// A test build's registration consumer call bound (storeRequestWait); 0 in every deployed build,
 	// which keeps sessionConsumerCallTimeout.
 	delivery.registrationCallBudget = storeRequestWait()
@@ -2114,6 +2121,7 @@ func main() {
 		caches:    caches,
 		known:     known,
 		stopWakes: stopWakeReports,
+		rewrites:  rewrites,
 	}
 
 	// From here a SIGTERM or SIGINT is an ordered shutdown: /v1 serves from the next step, and the
@@ -2537,13 +2545,16 @@ type listenerParts struct {
 // has to cover stopBudget, and a pod of this listener grants listenerGraceMargin above it;
 // TestListenerPodGracesCoverTheStopBudget holds the rendered pods to both.
 const (
-	// stopHTTPGrace bounds the first part of the stop: seven waits run under the one context it
+	// stopHTTPGrace bounds the first part of the stop: eight waits run under the one context it
 	// opens, in this order - an edge listener's relay sockets' close frames (relaySockets.stop,
 	// every socket at once, each write bounded at relaySocketCloseGrace), the relays' stop, the
 	// HTTP server's shutdown, the consumer deletes still in flight, the session-consumer drain,
-	// the wait for a self-health rebuild still running (loops.monitorDone) and the wait for each
-	// KV bucket pass still running (loops.kvLoopsDone). The last two are the ones that most
-	// plausibly spend it on a loaded node, so whoever sizes this number reads them too.
+	// the wait for a self-health rebuild still running (loops.monitorDone), the wait for each
+	// KV bucket pass still running (loops.kvLoopsDone) and the wait for each rewrite of a
+	// session's entry still pending (sessionRewrites.await), whose retries the stop has sent with
+	// no wait between them since its start (sessionRewrites.stopping). The last three are the
+	// ones that most plausibly spend it on a loaded node or an unreachable bucket, so whoever
+	// sizes this number reads them too.
 	stopHTTPGrace = 10 * time.Second
 	// stopLaneDrain is what roleLane.drain is given for the role lane's own client.
 	stopLaneDrain = 3 * time.Second
@@ -2587,6 +2598,12 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if loops.stop != nil {
 		loops.stop()
 	}
+	// The rewrites of a session's entry still pending try again at once from here, with no wait
+	// between attempts, so one waiting out its backoff spends what the stop's budget leaves rather
+	// than what the waits below leave of it. They are still taken: the stop of the key-value loops
+	// just above hands a delete's rewrite to them, and each work the steps below wait for can ask
+	// for one.
+	parts.rewrites.stopping()
 	if parts.stopWakes != nil {
 		parts.stopWakes()
 	}
@@ -2642,6 +2659,13 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 			logger.Warn("a KV bucket pass still running at shutdown")
 		}
 	}
+	// Every work that can ask for a rewrite of a session's entry has ended - the HTTP server's
+	// requests, the relays, the consumer deletes in flight and the key-value loops' passes - so
+	// the rewrites take no more, and the stop waits for those pending, within what is left of the
+	// HTTP stop's budget, before the main client's drain closes the bucket's connection they write
+	// through. A rewrite still pending at that bound ends with its line, which names its session.
+	parts.rewrites.close()
+	parts.rewrites.await(shutdownCtx)
 	// The role lane drains before the main client: a delivery still in its handler, and each role
 	// forward, publishes through the main client and reads the caches stopped below. Core NATS
 	// retries nothing, so a delivery still blocked at the deadline is lost, as one sent while no

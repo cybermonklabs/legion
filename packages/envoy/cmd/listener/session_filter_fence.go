@@ -239,14 +239,31 @@ var (
 	errFilterOlderRow    = errors.New("the filter left on the consumer is an older interest row's than the bucket holds")
 )
 
-// fenceFilterWrite records local unconfirmed ends beside the common fence. A late mark also
-// invalidates a full registration whose lock has already been released.
+// fenceFilterWrite is the fence (the package's fenceFilterWrite) with this listener's own acts at
+// an end that leaves the filter unconfirmed (filterUnconfirmed). A late mark also invalidates a
+// full registration whose lock has already been released.
 func (m *sessionDelivery) fenceFilterWrite(ctx context.Context, registry *store.Registry, sessionID, after string, write func() (uint64, filterWriteOutcome)) error {
 	err := fenceFilterWrite(ctx, m.logger, registry, sessionID, after, write)
-	if errors.Is(err, errFilterUnjudged) || errors.Is(err, errFilterOlderRow) {
-		m.registrations.mark(sessionID, causeFilterUnconfirmed)
+	if filterLeftUnconfirmed(err) {
+		m.filterUnconfirmed(sessionID)
 	}
 	return err
+}
+
+// filterLeftUnconfirmed reports whether err, a fence's end, leaves the consumer on a filter the
+// bucket's newest row does not ask for, or one nobody judged.
+func filterLeftUnconfirmed(err error) bool {
+	return errors.Is(err, errFilterUnjudged) || errors.Is(err, errFilterOlderRow)
+}
+
+// filterUnconfirmed is what this listener does where a write of sessionID's consumer filter ends
+// unconfirmed: it marks the session, so the heartbeat this listener answers after it runs the full
+// path, and asks for the rewrite of the session's entry (sessionRewrites), which sends the
+// listener that answers the session, wherever it runs, to the full path through the revision it
+// compares.
+func (m *sessionDelivery) filterUnconfirmed(sessionID string) {
+	m.registrations.mark(sessionID, causeFilterUnconfirmed)
+	m.rewrites.ask(sessionID)
 }
 
 // rowMovedUnder reports whether the interest row the bucket answered at revision newest was
@@ -357,7 +374,7 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 	defer cancel()
 	unlock, err := m.locks.lockWithin(ctx, sessionID)
 	if err != nil {
-		m.registrations.mark(sessionID, causeFilterUnconfirmed)
+		m.filterUnconfirmed(sessionID)
 		m.logger.Warn("session consumer filter left unchanged: the session's lock was not free within the filter write's budget; the session's next heartbeat sets it",
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return fmt.Errorf("the session's lock was not free within the filter write's budget: %w", err)
@@ -374,6 +391,10 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 	case !errors.Is(last, bus.ErrReconnecting):
 		return end
 	case end == nil:
+		// The last pass's call did not answer, so the consumer may still hold the filter an earlier
+		// write left, though the fence found the row that pass read the newest: the pass marked
+		// the session, and the entry's rewrite tells the listener that answers it.
+		m.rewrites.ask(sessionID)
 		return last
 	default:
 		return fmt.Errorf("%w: %w", last, end)
@@ -424,7 +445,10 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 	}
 	if err != nil {
 		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			// The fence turns a settled pass into nil, so the rewrite is asked for here, where
+			// the missing consumer is met: the listener that answers the session creates it.
 			m.registrations.mark(sessionID, causeConsumerMissingOffRelay)
+			m.rewrites.ask(sessionID)
 			return 0, filterWriteSettled, nil
 		}
 		m.logger.Warn("session consumer filter update failed",

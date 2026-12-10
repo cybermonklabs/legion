@@ -483,10 +483,16 @@ func newCauseCaseOn(t *testing.T, url string, cfg causeRigConfig, wireSubjects .
 	return c
 }
 
-// second builds rig B: a listener of the same server that does not hold the durable binding.
+// second builds rig B: a listener of the same server that does not hold the durable binding, whose
+// session delivery holds the rewrites main gives every listener (wireSessionRewrites). A cause B
+// meets for a session A answers reaches A through B's rewrite of the session's entry, which runs on
+// goroutines of B's own, so a row awaits B's rewrites before A's next heartbeat. B's session bucket
+// keeps the wrap a row asks for in cfg, which newRewriteRigWith's own wrap would replace.
 func (c *causeCase) second(t *testing.T, cfg causeRigConfig) *causeRig {
 	t.Helper()
-	return newCauseRig(t, c.url, false, cfg)
+	b := newCauseRig(t, c.url, false, cfg)
+	wireSessionRewrites(t, b)
+	return b
 }
 
 // register sends s's heartbeat to rig A and requires want of it.
@@ -1180,6 +1186,8 @@ func plantFilterUnconfirmed(t *testing.T) {
 	}
 	b.hooks.afterFilterUpdate.set(nil)
 	requireCauseLogged(t, b, s, causeFilterUnjudged, unjudged)
+	// B's unjudged write reaches A through B's rewrite of the entry, made off this goroutine.
+	b.deps.consumers.rewrites.await(testwait.Context(t))
 	c.fullThenUnchanged(t, s, "an unsubscribe's filter write left unjudged on a second listener")
 }
 
@@ -1203,7 +1211,8 @@ func plantConsumerMissing(t *testing.T) {
 // registration of s on rig A lands between B's read of the deleted entry and B's delete of the
 // consumer, so B's repair after the delete runs (deleteConsumer). arm sets the fault of B's repair
 // once the delete is answered, and disarm clears it once the repair's fence has ended; either may
-// be nil.
+// be nil. It returns once the rewrites of the entry B's repair asked for have ended, since those
+// are how B's delete and repair reach A.
 func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm, disarm func()) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1239,6 +1248,7 @@ func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm
 	if !b.deps.consumers.deleteConsumer(ctx, b.deps, s.id, nil) {
 		t.Fatalf("the second listener's delete of the consumer of %s did not reach its repair", s.id)
 	}
+	b.deps.consumers.rewrites.await(ctx)
 }
 
 // The consumer missing, met outside the relay: a second listener's repair after its delete whose
@@ -1522,6 +1532,9 @@ func plantFormerHolderUnnarrowed(t *testing.T) {
 		causeClaim(t, rig, claimant, causeControllerRole)
 		rig.hooks.afterFilterUpdate.set(nil)
 		requireCauseLogged(t, rig, s, causeFormerUnnarrowed, unnarrowed)
+		// A narrowing left undone on a second listener reaches A through B's rewrite of the
+		// entry too, made off this goroutine; the answering listener holds no rewrites.
+		rig.deps.consumers.rewrites.await(testwait.Context(t))
 		c.awaitCachedRow(t, s, "the takeover", func(topics []string) bool { return !slices.Contains(topics, roleTopic) })
 		c.fullThenUnchanged(t, s, "a takeover of the session's controller role whose narrowing was left undone "+where)
 	}

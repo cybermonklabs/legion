@@ -535,6 +535,16 @@ const (
 // answers filterWriteSessionGone and the fence reports the one case that leaves something
 // behind - a pass of this repair that wrote a filter before that delete - in a line of its own.
 //
+// After a delete (repairAfterDelete) the listener that answers the session's heartbeats, which
+// may be another, need not hear what this repair did, so the session's entry is rewritten
+// unchanged, which sends that listener to the full path through the revision it compares: a pass
+// that builds no target, or whose create failed or did not answer, asks for that rewrite where it
+// meets it (sessionRewrites), the rewrite's own leader read deciding whether the entry stands; and
+// a repair whose pass created the consumer leaves the rewrite to the delete, which makes it once
+// this returns (deleteConsumer), so it asks for none at a fence end left unconfirmed either. The
+// steps of a repair after a registration ask for none: the registration's entry write moved the
+// revision.
+//
 // The result records the last target revision, whether its consumer call was confirmed, whether
 // any pass created a consumer, and the fence's end. Callers answer as before, but cannot retain
 // an unconfirmed registration.
@@ -543,7 +553,14 @@ const (
 // or not whatever this call did, and the session's next registration repairs the consumer again.
 func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64, after string) repairResult {
 	var result repairResult
-	result.err = m.fenceFilterWrite(ctx, d.registry, sessionID, after, func() (uint64, filterWriteOutcome) {
+	// askAfterDelete asks for the rewrite of the session's entry where this repair follows a
+	// delete (the doc above).
+	askAfterDelete := func() {
+		if after == repairAfterDelete {
+			m.rewrites.ask(sessionID)
+		}
+	}
+	result.err = fenceFilterWrite(ctx, m.logger, d.registry, sessionID, after, func() (uint64, filterWriteOutcome) {
 		if m.beforeRepairPlan != nil {
 			m.beforeRepairPlan()
 		}
@@ -555,6 +572,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		switch found {
 		case registeredRecordGone:
 			m.registrations.mark(sessionID, causeDeleteRepairReadFailed)
+			askAfterDelete()
 			// The session is gone: the bucket holds no record of it, so no heartbeat of it
 			// registers again and nothing sets a filter this repair leaves. Whether a pass of
 			// it left one is the fence's own to know and to report (filterWriteSessionGone).
@@ -567,6 +585,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			return 0, filterWriteSettled
 		case registeredReadFailed:
 			m.registrations.mark(sessionID, causeDeleteRepairReadFailed)
+			askAfterDelete()
 			// What the bucket holds went unread, so this pass plans nothing and puts no filter
 			// anywhere; what stands is what the pass before it left (registeredTarget).
 			return 0, filterWriteNotMade
@@ -580,6 +599,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		switch {
 		case err != nil:
 			m.registrations.mark(sessionID, causeConsumerUnconfirmed)
+			askAfterDelete()
 			m.logger.Warn("listener could not repair the consumer of a session the bucket holds a record for",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter),
 				slog.Uint64("consumer_start", want.start), slog.String("error", err.Error()))
@@ -606,6 +626,14 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		}
 		return want.revision, filterWriteLanded
 	})
+	switch {
+	case !filterLeftUnconfirmed(result.err):
+	case after == repairAfterDelete && result.created:
+		// The delete's own rewrite carries this end to the listener that answers the session.
+		m.registrations.mark(sessionID, causeFilterUnconfirmed)
+	default:
+		m.filterUnconfirmed(sessionID)
+	}
 	return result
 }
 

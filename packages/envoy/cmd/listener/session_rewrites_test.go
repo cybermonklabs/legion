@@ -95,14 +95,24 @@ func newRewriteRigWith(t *testing.T, url string, owns, proxied bool, cfg causeRi
 		cfg.storeOptions = []store.OpenOption{store.WithRequestWait(rewriteReadBound)}
 	}
 	r.causeRig = newCauseRig(t, url, owns, cfg)
-	r.rewrites = newSessionRewrites(r.harness.sessions, clock.Real(), r.deps.checkCounters.SessionConsumerRepairRewrites, r.harness.config.logger)
-	r.deps.consumers.rewrites = r.rewrites
-	t.Cleanup(func() {
-		r.rewrites.stopping()
-		r.rewrites.close()
-		r.rewrites.await(testwait.Context(t))
-	})
+	r.rewrites = wireSessionRewrites(t, r.causeRig)
 	return r
+}
+
+// wireSessionRewrites gives rig's session delivery the rewrites main gives every listener
+// (sessionRewrites, on the real clock, counted on the rig's own
+// envoy_session_consumer_repair_rewrites_total), stopped, closed and awaited at the row's end as
+// the ordered stop does, and answers them.
+func wireSessionRewrites(t *testing.T, rig *causeRig) *sessionRewrites {
+	t.Helper()
+	rewrites := newSessionRewrites(rig.harness.sessions, clock.Real(), rig.deps.checkCounters.SessionConsumerRepairRewrites, rig.harness.config.logger)
+	rig.deps.consumers.rewrites = rewrites
+	t.Cleanup(func() {
+		rewrites.stopping()
+		rewrites.close()
+		rewrites.await(testwait.Context(t))
+	})
+	return rewrites
 }
 
 // window opens a rewriteWindow on the rig's writes of keys.
