@@ -1910,7 +1910,10 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	if !errors.As(err, &tooLarge) {
 		return err
 	}
-	return m.publishTooLargeNotice(ctx, run.sessionID, out, msg, streamID, tooLarge)
+	if noticeErr := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, streamID, tooLarge); noticeErr != nil {
+		return noticeErr
+	}
+	return err
 }
 
 // relayFrameHeader is the header of the frame of a message stored on subject at stream sequence
