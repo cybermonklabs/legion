@@ -10,8 +10,8 @@ Run each from this directory.
 
 - `bun test`; one file: `bun test src/dispatch-tools.test.ts`.
 - `bun run typecheck` and `bun run lint`.
-- `bun run gen:go` rewrites the files `scripts/gen-go.ts` generates; `bun run check:go` names a
-  stale one and writes nothing.
+- `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
+  `bun run check:go` names a stale one and writes nothing.
 - `bun run gen:api` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts`
   again; every `bun install` at the repository root already does (the root `package.json`'s
   postinstall).
@@ -22,19 +22,26 @@ Change the source and regenerate; never edit these by hand.
 
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
   envelope), `internal/contracts/generated.go` (its aliases and every shared constant),
-  `internal/contracts/dispatch_tools_generated.go` (from `src/dispatch-tools.ts`),
+  `internal/contracts/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
+  and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`) and
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
   server embeds), and here `src/block-schema.generated.ts`.
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
-- `schemas/dispatch-openapi.json` (`/api/v1`) and `schemas/dispatch-openapi-v2.json` (`/api/v2`)
-  are reflected from Dispatch's Go route table. In `packages/envoy`,
-  `go run ./cmd/dispatch openapi --check` compares each with a fresh render and prints the command
-  that rewrites it.
-  A conflict in either document resolves by running `go run ./cmd/dispatch openapi` in
+- `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`)
+  hold one generated file per path and component, plus fixed metadata.
+  In `packages/envoy`, `go run ./cmd/dispatch openapi` updates those entries.
+  `go run ./cmd/dispatch openapi --check` refuses a changed, missing or extra entry.
+  A conflict in an entry resolves by running `go run ./cmd/dispatch openapi` in
   `packages/envoy` after the sources merge and build, never by hand, and CI's `envoy-go-build`
-  job checks both with `--check`.
+  job checks both trees with `--check`.
+  Every root `bun install` and `bun run gen:api` assembles the ignored
+  `schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json` from them.
+  The assembled bytes match the Go emitter.
+  Bazel's install skips that postinstall, so each Bun target that reads an assembled document
+  runs `scripts/gen-api.ts` first in its copy (`GEN_API` in `bazel/bun/defs.bzl`).
+  Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles` package.
 - `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` are rendered from those
   documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add
   a route never edit one generated file. Every `bun install` renders both, and so does the
@@ -43,8 +50,8 @@ Change the source and regenerate; never edit these by hand.
   `bun run gen:api` after a pull or a branch switch that changes a document. Only type checks read
   the modules: `src/dispatch-api.ts` and `src/dispatch-api-v2.ts` re-export them with
   `export type *`, so a type check in a tree that never ran `bun install` fails naming one.
-- `scripts/adopt-api-layout.sh` takes the modules out of a merge of main into a branch made while
-  they were committed, with git or jj.
+- `scripts/adopt-api-layout.sh` removes the generated aggregates and TypeScript modules
+  from a merge of main into an older branch, with git or jj.
 
 ## GitHub Topic Hierarchy
 

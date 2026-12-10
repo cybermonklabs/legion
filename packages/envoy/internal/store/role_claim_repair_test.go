@@ -177,6 +177,24 @@ func rolesBySession(t *testing.T, reg *Registry) map[string][]string {
 	return held
 }
 
+// TestRolesOfMatchesTheRoleViewForNamedSessions compares the two reads of the same claims.
+func TestRolesOfMatchesTheRoleViewForNamedSessions(t *testing.T) {
+	t.Parallel()
+	rig := newRepairRig(t, func(roles natsgo.KeyValue) {
+		putRoleClaim(t, roles, "reviewer", "ses_a", repairBaseNow)
+		putRoleClaim(t, roles, "architect", "ses_a", repairBaseNow)
+		putRoleClaim(t, roles, "planner", "ses_b", repairBaseNow)
+		putRoleClaim(t, roles, "tester", "ses_c", repairBaseNow)
+	})
+	ids := []string{"ses_a", "ses_b", "ses_missing"}
+	want := rolesBySession(t, rig.reg)
+	delete(want, "ses_c")
+	got, err := rig.reg.RolesOf(ids)
+	if err != nil || !maps.EqualFunc(got, want, slices.Equal) {
+		t.Fatalf("RolesOf(%v) = %v, %v; want %v", ids, got, err, want)
+	}
+}
+
 // The repair runs often enough to finish inside its bound, and the registry's watcher arms its
 // scheduled read at the very interval the constant names, so the constant is what runs. That the
 // bound leaves a claim the copy lost two heartbeats of the live window to be renewed in is the

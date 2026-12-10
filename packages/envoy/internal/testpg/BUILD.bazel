@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "testpg",
@@ -10,5 +10,28 @@ go_library(
         "@com_github_docker_docker//api/types/container",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go//wait",
+    ],
+)
+
+# The Postgres image pin the jobs' pull-test-images steps read (its consts input), for their step
+# targets (//.github/ci/jobs).
+# keep
+exports_files(
+    [
+        "testpg.go",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
+)
+
+go_test(
+    name = "testpg_test",
+    srcs = ["textsearch_test.go"],
+    embed = [":testpg"],
+    deps = [
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
     ],
 )

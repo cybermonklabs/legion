@@ -2,11 +2,11 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
 
-# Job daemon-go: the Stage 1 live proof (`bash scripts/e2e/stage1-skeleton.sh`). It builds the
-# daemon's legion with the host go, checks its vcs stamp against the checkout's HEAD and boots it
-# with tmux on the Postgres LEGION_E2E_PG_DSN names (job daemon-go sets it to its service), else on
-# a container of its own, in the checkout: no-sandbox. Its data is legion's sources (go_srcs) and
-# the files its lines read.
+# Job daemon-go (unit daemon-go/legs): the Stage 1 live proof (`bash
+# scripts/e2e/stage1-skeleton.sh`). It builds the daemon's legion with the host go, checks its vcs
+# stamp against the checkout's HEAD and boots it on the job's Postgres (LEGION_E2E_PG_DSN) with
+# tmux, in the checkout: no-sandbox. Its data is legion's sources (go_srcs) and the files its
+# lines read.
 # keep
 harness_test(
     name = "stage1_skeleton_test",
@@ -35,10 +35,8 @@ go_srcs(
     deps = ["//packages/daemon/cmd/legion"],
 )
 
-# Job test: the daemon contract order script's test (`bash scripts/daemon-contract-order.test.sh`).
-# Its cases read scratch fixtures of their own: clones of a git repository it builds and, for its
-# adapter cases, a directory that is none. Those cases run a copy of
-# bazel/go/contract-order-status.sh beside a copy of the script.
+# Job test (unit test/test): the daemon contract order script's test. Its cases read scratch git
+# repositories and run a copy of bazel/go/contract-order-status.sh beside the order script.
 harness_test(
     name = "daemon_contract_order_test",
     src = "daemon-contract-order.test.sh",
@@ -48,11 +46,12 @@ harness_test(
     ],
 )
 
-# Job test: the red-at-base tool's test (`bash scripts/red-at-base.test.sh`). The tool builds its
-# two Go programs out of scripts/red-at-base with the host go and runs go test and bun test over a
-# scratch repository, with GOPROXY=off and GOWORK=off, under the host's build cache (GOCACHE),
-# which the sandbox mounts read-only, so no-sandbox; the Go and the Bun it runs are the host's,
-# which job test installs from the daemon's go.mod and .bun-version (both in its data).
+# Job test (unit test/test): the red-at-base tool's test (`bash
+# scripts/red-at-base.test.sh`). The tool builds its two Go programs out of scripts/red-at-base
+# with the host go and runs go test and bun test over a scratch repository, with GOPROXY=off and
+# GOWORK=off, under the job's build cache (GOCACHE), which the sandbox mounts read-only, so
+# no-sandbox; the Go and the Bun it runs are the ones the job installs from the daemon's go.mod
+# and .bun-version (both in its data).
 harness_test(
     name = "red_at_base_test",
     timeout = "long",
@@ -66,10 +65,12 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Not a target: daemon-contract-convert.test.sh, which no job runs.
+# Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
+# EXCLUDED).
 
-# Job test: the third-party notices' test (`bun test scripts/third-party-notices.test.ts` from the
-# root). It lists the typeface the Dispatch web app ships and reads its package.json and license.
+# Job test (unit test/test): the third-party notices' test (`bun test
+# scripts/third-party-notices.test.ts` from the root). It lists the typeface the Dispatch web app
+# ships and reads its package.json and license.
 bun_test(
     name = "bun_test_third_party_notices",
     srcs = ["third-party-notices.test.ts"],
@@ -82,8 +83,8 @@ bun_test(
     script = None,
 )
 
-# Job test: the semantic line-break checker's test (`bun test scripts/semantic-line-breaks.test.ts`
-# from the root), which spawns the checker.
+# Job test (unit test/test): the semantic line-break checker's test (`bun test
+# scripts/semantic-line-breaks.test.ts` from the root), which spawns the checker.
 bun_test(
     name = "bun_test_semantic_line_breaks",
     srcs = ["semantic-line-breaks.test.ts"],
@@ -93,8 +94,8 @@ bun_test(
     script = None,
 )
 
-# Job tooling-checks: the guides' semantic line breaks (`bun test
-# scripts/semantic-line-breaks.guides.test.ts` from the root), over the guides it enumerates.
+# Job tooling-checks (unit tooling-checks/tooling-checks): the guides' semantic line breaks (`bun
+# test scripts/semantic-line-breaks.guides.test.ts` from the root), over the guides it enumerates.
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     srcs = ["semantic-line-breaks.guides.test.ts"],
@@ -102,6 +103,7 @@ bun_test(
     data = [
         "e2e/README.md",
         "semantic-line-breaks.ts",
+        ":e2e_files",
         "//:reads_scripts_guides",
         "//packages/envoy:reads_scripts_guides",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",
@@ -110,9 +112,9 @@ bun_test(
     script = None,
 )
 
-# Job tooling-checks: the typecheck of the guides' layout checker and its tests
-# (`bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json` from the root). Its data are the
-# files that project includes, whose two kubernetes patterns may match none.
+# Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the guides' layout
+# checker and its tests (`bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json` from the root).
+# Its data are the files that project includes, whose two kubernetes patterns may match none.
 bun_script_test(
     name = "typecheck_guide_layout",
     command = [
@@ -189,16 +191,47 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The scripts the image targets' builds copy (//packages/daemon:worker_image,
-# //packages/envoy:merge_window_image, //packages/envoy:smoke_image).
+# Files the step targets of //.github/ci/jobs read (the worker image's contract-order step, the
+# files .github/scripts/check-ci-images.sh reads image references out of), and the scripts the
+# image targets' builds copy (//packages/daemon:worker_image, //packages/envoy:merge_window_image,
+# //packages/envoy:smoke_image).
 # keep
 exports_files(
     [
         "assemble-third-party-notices.sh",
+        "daemon-contract-order.sh",
+        "e2e/burstable-kind.sh",
+        "e2e/claude-backend-tmux.sh",
+        "e2e/controller-sweep-kind.sh",
+        "e2e/issue-pod-start-kind.sh",
+        "e2e/share-volumes-kind.sh",
+        "e2e/stage1-skeleton.sh",
+        "e2e/tar-pin.sh",
         "go-third-party-notices.sh",
     ],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//scripts/approval-eval:all_files",
+        "//scripts/conflicts:all_files",
+        "//scripts/dispatch:all_files",
+        "//scripts/e2e/lib:all_files",
+        "//scripts/github-apps:all_files",
+        "//scripts/red-at-base:all_files",
+        "//scripts/search-measure:all_files",
+        "//scripts/sessions:all_files",
+    ],
+    visibility = ["//visibility:public"],
 )

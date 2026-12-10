@@ -36,24 +36,16 @@ const (
 // each open request, each issue whose merge read was pending, and each issue whose confirmation
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. Twenty-two migrations stand above it. The
-// store is migrated through the outbox kinds' 20261203030347, so it holds five of them, and their
-// ways back run before this one, newest first: the outbox kinds', which writes outbox_kind_check
-// again from its table, the stacked merge record's 20261203030000_merged_into_issue_base, the
-// branch refusals' and 20261202072700_pull_requests_by_task's, which write no check, and the task
-// copies', which writes the check again last, over the seeded merge read, which both lists keep.
-// The following list is a version-order schema inventory, not a way-back execution sequence.
-// The store holds no migration above 20261203030347, so none of the seventeen above it,
-// 20261203085337_phase_step_key, 20261203110224_claim_session_agent,
-// 20261203131223_step_suspension_and_delivery_agent, 20261203182604_pod_resume_claim,
-// 20261203182606_release_suspends_claims, 20261204000100_task_held, 20261204000200_step_wait,
-// 20261204000201_waited_starts, 20261204000300_delivery_branch, 20261204000400_tree_run,
-// 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
-// 20261205154717_claim_starting_since, 20261205174728_release_cyber_policy_holds,
-// 20261205212853_claim_launch_failure_times, 20261205224500_pod_releases_issue_suspending and
-// 20261207001429_production_check_of_each_merge.
-// The index of pod releases has no way back and stays; the others' ways back would run before
-// theirs, newest release first.
+// the merge-unread notices, and keeps every other notice.
+// The store is migrated through the outbox kinds' 20261203030347, so it holds five migrations above
+// this one, and their ways back run before this one, newest first: the outbox kinds', which writes
+// outbox_kind_check again from its table, the stacked merge record's
+// 20261203030000_merged_into_issue_base, the branch refusals' and
+// 20261202072700_pull_requests_by_task's, which write no check, and the task copies', which writes
+// the check again last, over the seeded merge read, which both lists keep.
+// No later migration's way back runs here; in a real rollback each one the store recorded runs
+// before theirs, newest release first, and one with no way back, such as the index of pod
+// releases, stays.
 // It is then exactly the store the release before migrated, every migration below this one, which
 // is the store that release boots on.
 //
@@ -174,8 +166,9 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // this one run first, newest release first, as a rollback past them runs them:
 // 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then
 // 20261203131223_step_suspension_and_delivery_agent (runTheClaimTokenWaysBack), then those from
-// the tree run's down to the task copies' (runTheWaysBackFromTheTreeRunThroughTheTaskCopies). So
-// the release before done-by-checks is the database of every migration below 20261201223437.
+// the tree run's down to the task copies' (runTheWaysBackFromTheTreeRunThroughTheTaskCopies).
+// So the release before done-by-checks is the database of every migration below
+// 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.

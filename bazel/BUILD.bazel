@@ -1,3 +1,78 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# The scripts of ci.yaml's first job and the shared target-pattern / `bazel query` module:
+# affected.sh asks bazel-diff which test targets a change
+# reaches, bazel-select.sh writes the job's answer, and .github/actions/bazel-test runs
+# bazel-select.sh's leg verb; bazel_patterns.py is imported by bazel-select.sh, the CI checks and
+# packages/envoy/scripts/database-skips-targets.py.
+exports_files(
+    [
+        "affected.sh",
+        "bazel-select.sh",
+        "bazel_patterns.py",
+        "cache-fill.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Job test: bazel-select.sh's answer for each event and each case that runs a job whole, over
+# bazel-diff's answers (captured in the pod) and event payloads, with a stand-in Bazel that
+# answers bazel query over the test targets testdata/select/tests.txt
+# lists; and .github/actions/bazel-test's run step over that answer's files, and with none. The
+# answer reads the job each output selects through ci_ok_classes.py, which runs ci-ok-classes.jq.
+# The merge-group rows of a group behind another take the plan's base from the base step's own
+# script, edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh.
+harness_test(
+    name = "bazel_select_test",
+    src = "bazel-select.test.sh",
+    data = [
+        "bazel-select.sh",
+        "bazel_patterns.py",
+        "//.github/actions/bazel-test:all_files",
+        "//.github/scripts:ci-ok-classes.jq",
+        "//.github/scripts:ci_ok_classes.py",
+        "//.github/scripts:ci_router_outputs.py",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//.github/scripts:test-lib.sh",
+    ] + glob(["testdata/select/**"]),
+)
+
+# Job test: coverage-list.py, which compares the tests a run ran with the tests the head's targets
+# hold (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip): each
+# shape of a run's record, the lines of the first daily run's logs and records that only a log
+# shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a
+# Lake library, a Bun file with no test case, a shell harness a step runs by its path), a run's BEP
+# files with a stand-in Bazel that answers its one query from
+# testdata/coverage-list/bep/query.jsonl, and --compare over lists and checkouts the harness writes.
+harness_test(
+    name = "coverage_list_test",
+    src = "coverage-list.test.sh",
+    data = [
+        "bazel_patterns.py",
+        "coverage-list.py",
+        "//.github/scripts:ci-ok-classes.jq",
+        "//.github/scripts:ci_ok_classes.py",
+        "//.github/scripts:go_legs.py",
+        "//.github/scripts:test-lib.sh",
+    ] + glob([
+        "testdata/coverage-list/**",
+        "testdata/coverage-list-native/**",
+    ]),
+)
+
+# Job test: bazel/cache-fill.sh's matrix, platforms, repository and build verbs over fixture units
+# and a stand-in Bazel, holding one shared repository cache per OS and architecture and per-job
+# disk caches.
+harness_test(
+    name = "cache_fill_test",
+    src = "cache-fill.test.sh",
+    data = [
+        "cache-fill.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

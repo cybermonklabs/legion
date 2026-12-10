@@ -742,21 +742,30 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 }
 
 // RequestOnConnection makes request, a JetStream request on client's connection that waits on the
-// context it is handed (a nats.Context option of the legacy JetStream context), in the caller's
-// goroutine: it answers request's own answer, ctx's error when ctx ends first, and an error
-// wrapping ErrRequestLostWithConnection as soon as the connection is lost (replaced, closed, or
+// context it is handed (a nats.Context option of the legacy JetStream context): it answers
+// request's own answer, ctx's error when ctx ends first, and an error wrapping
+// ErrRequestLostWithConnection as soon as the connection is lost (replaced, closed, or
 // reconnected in place) before the answer comes, so a caller that retries sends it again on the
 // connection that came back at once rather than at the request's deadline. A close, and so the
 // replacement that follows one, and a ForceReconnect are the exception: nats.go fails the waiting
 // request itself before it runs the callback the watch hears, with nats.ErrConnectionClosed after
 // a close and nats.ErrDisconnected after a ForceReconnect (BoundedOn), and this answers that error
-// when it comes before the watch sees the event. The context request is handed ends at that loss,
-// and request returns when its context ends, so nothing it sent waits on past this call. It takes
-// no deadline of its own: a deadline ctx carries is request's bound, and a request on a context
-// without one waits the JetStream context's MaxWait, as it does without this. A client with no
-// connection hands request ctx itself. The watch's read of the connection waits for nats.go's
-// connection lock, so it is made within ctx (watchConnectionWithin): a read ctx ends first sends
-// nothing and answers as a wait for a reconnecting connection that ctx ended.
+// when it comes before the watch sees the event. The context request is handed ends with ctx and
+// at that loss.
+//
+// request is waited for within ctx as Bounded waits for a call on a nil conn.
+// After its context ends, a nats.go request takes the connection lock to remove its reply entry
+// (nats.go@v1.55.0 context.go:75-79). nats.go holds that lock during a reconnect's dial and
+// handshake, and during a write to a socket whose peer has stopped reading. request may still
+// run after RequestOnConnection returns, so it must not change state its caller can then read or
+// reuse.
+//
+// It takes no deadline of its own: a deadline ctx carries is request's bound, and a request on a
+// context without one waits the JetStream context's MaxWait, as it does without this. A client with
+// no connection hands request ctx itself, on the caller's goroutine. The watch's read of the
+// connection waits for nats.go's connection lock, so it is made within ctx
+// (watchConnectionWithin): a read ctx ends first sends nothing and answers as a wait for a
+// reconnecting connection that ctx ended.
 func RequestOnConnection[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	watch, read := client.watchConnectionWithin(ctx)
 	if !read {
@@ -768,7 +777,7 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	value, err := request(requestCtx)
+	value, _, err := Bounded(ctx, nil, func() (T, error) { return request(requestCtx) })
 	if err != nil && ctx.Err() == nil && lostWithConnection(requestCtx) {
 		var zero T
 		return zero, fmt.Errorf("bus: a JetStream call: %w", ErrRequestLostWithConnection)
@@ -1090,8 +1099,9 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // reconnect's handshake would otherwise hold the check past its budget. A call on a bucket
 // handle that must also end at its connection's loss is BoundedOn, which waits for the connection
 // as this does before it starts the call.
-// A stored JetStream publish (sendStored) and a legacy JetStream read (namedRead) pass a nil conn
-// too: nats.go takes its connection lock to remove the request's reply entry when ctx ends.
+// A stored JetStream publish (sendStored), a legacy JetStream read (namedRead) and the request
+// RequestOnConnection makes pass a nil conn too: nats.go takes its connection lock to remove the
+// request's reply entry when ctx ends.
 //
 // Once call has started, answered is false when ctx ended first, and err is then ctx's error; the
 // abandoned call runs on to its own end and its answer is dropped. So a write or a delete that was

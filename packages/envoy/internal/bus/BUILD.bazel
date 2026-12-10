@@ -165,6 +165,7 @@ go_test(
         "registration_lost_test.go",
         "release_test.go",
         "remote_nats_test.go",
+        "request_cancel_lock_test.go",
         "request_denied_window_test.go",
         "request_lost_disconnect_line_test.go",
         "request_lost_test.go",
@@ -187,7 +188,11 @@ go_test(
         "session_consumer_went_back_test.go",
         "session_consumer_whole_loss_test.go",
         "session_consumers_test.go",
+        "session_pull_concurrent_test.go",
         "session_pull_forged_test.go",
+        "session_pull_interrupted_drain_test.go",
+        "session_pull_late_confirm_test.go",
+        "session_pull_reconnect_drain_test.go",
         "session_reply_test.go",
         "settings_test.go",
         "sever_hooks_test.go",
@@ -238,6 +243,7 @@ go_test(
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -268,7 +274,7 @@ go_test(
     ],
 )
 
-# The one test the race build cannot run (//go:build !race), for the envoy-go-race-impossible job.
+# The one test the race build cannot run (//go:build !race), for envoy-go's race-impossible unit.
 # keep
 go_test_part(
     name = "bus_norace_test",

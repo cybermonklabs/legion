@@ -81,3 +81,13 @@ filegroup(
     srcs = ["testdata/head-refs.json"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
+
+# What //packages/envoy/scripts/build-dispatch-build.sh copies of this package when it builds the
+# tree at HEAD for dispatch-two-builds-same: its testdata
+# (//.github/ci/jobs:dispatch-two-builds-same_steps).
+# keep
+filegroup(
+    name = "head_build_inputs",
+    srcs = glob(["testdata/**"]),
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)

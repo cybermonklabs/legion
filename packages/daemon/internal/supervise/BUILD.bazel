@@ -189,6 +189,7 @@ go_test(
         "sessionloss_test.go",
         "sessionmissing_test.go",
         "sessionrun_test.go",
+        "sign_off_queue_test.go",
         "spawn_agent_test.go",
         "stale_contract_test.go",
         "stallbackstop_test.go",
@@ -223,7 +224,7 @@ go_test(
         "//packages/daemon/internal/stream:all_files",  # keep
     ],
     embed = [":supervise"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",

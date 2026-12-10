@@ -4,15 +4,19 @@ go_library(
     name = "storetest",
     srcs = [
         "causes.go",
+        "check_rows.go",
         "clones.go",
+        "document_storage.go",
         "holds.go",
         "large_arguments.go",
         "leases.go",
+        "linked.go",
         "locks.go",
         "log.go",
         "machine_login_revocations.go",
         "plans.go",
         "question_map_revisions.go",
+        "rollback.go",
         "second.go",
         "send_request_key_column.go",
         "sent.go",
@@ -65,6 +69,7 @@ go_test(
     name = "storetest_test",
     srcs = [
         "admin_late_test.go",
+        "built_test.go",
         "clones_test.go",
         "filled_test.go",
         "jit_test.go",
@@ -115,7 +120,7 @@ go_test(
     }),
 )
 
-# The package whole without the race detector, alone on a runner (the envoy-go-alone job), where
+# The package whole without the race detector, alone on a runner (envoy-go's alone unit), where
 # its xid window rows judge their gaps.
 # keep
 go_test_part(
@@ -136,7 +141,8 @@ exports_files(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list.
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
 # keep
 filegroup(
     name = "tree",

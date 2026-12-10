@@ -38,6 +38,7 @@ go_library(
         "role_handover.go",
         "role_holder.go",
         "role_keep.go",
+        "role_keep_lanes.go",
         "role_keep_sweep.go",
         "role_lane.go",
         "role_lane_refusal.go",
@@ -139,6 +140,7 @@ go_test(
         "delivery_role_forward_test.go",
         "delivery_role_stale_holder_test.go",
         "delivery_unplaceable_test.go",
+        "deployed_dispatch_compatibility_test.go",
         "dispatch_kept_role_test.go",
         "dispatch_kept_second_mention_test.go",
         "dispatch_post_keep_test.go",
@@ -205,6 +207,7 @@ go_test(
         "interest_record_unreadable_test.go",
         "interest_record_unreadable_write_test.go",
         "interest_subject_list_test.go",
+        "interest_subject_query_test.go",
         "issuer_health_test.go",
         "key_taken_header_test.go",
         "known_session_handoff_test.go",
@@ -254,6 +257,7 @@ go_test(
         "registration_budget_test.go",
         "registration_known_record_test.go",
         "registration_left_out_log_test.go",
+        "registration_loss_test.go",
         "relay_socket_caller_test.go",
         "relay_socket_fixture_test.go",
         "relay_socket_fragments_test.go",
@@ -286,9 +290,14 @@ go_test(
         "role_handoff_leader_only_test.go",
         "role_handoff_session_copy_behind_test.go",
         "role_keep_claim_test.go",
+        "role_keep_end_confirm_test.go",
+        "role_keep_for_test.go",
+        "role_keep_frames_test.go",
         "role_keep_handover_test.go",
         "role_keep_handover_warn_test.go",
         "role_keep_hour_test.go",
+        "role_keep_lane_holdback_test.go",
+        "role_keep_lanes_test.go",
         "role_keep_loss_test.go",
         "role_keep_outbox_expiry_test.go",
         "role_keep_outbox_mode_test.go",
@@ -364,6 +373,7 @@ go_test(
         "session_filter_left_out_test.go",
         "session_filter_narrowed_test.go",
         "session_filter_reduction_test.go",
+        "session_ids_query_test.go",
         "session_read_fault_test.go",
         "session_relay_lapsed_record_test.go",
         "session_relay_passed_test.go",
@@ -372,6 +382,7 @@ go_test(
         "session_relay_reply_session_test.go",
         "session_relay_restart_test.go",
         "session_relay_resume_test.go",
+        "session_relay_stop_test.go",
         "session_relay_test.go",
         "session_relay_token_test.go",
         "session_relay_too_large_test.go",
@@ -388,6 +399,7 @@ go_test(
         "silent_cut_test.go",
         "slowbody_test.go",
         "soft_claim_copy_behind_test.go",
+        "source_refusal_test.go",
         "start_credential_wait_test.go",
         "start_later_connects_test.go",
         "start_time_gauge_test.go",
@@ -420,17 +432,17 @@ go_test(
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
-        "//packages/envoy:infra/README.md",  # keep
-        "//packages/envoy:infra/docs/nats-hub.md",  # keep
-        "//packages/envoy:infra/gcp/clusteredhub_listener.go",  # keep
-        "//packages/envoy:infra/gcp/testdata/clustered-hub-listener-pod.golden",  # keep
-        "//packages/envoy:infra/gcp/testdata/dispatch-listener-pod.golden",  # keep
+        "//packages/envoy/infra:README.md",  # keep
+        "//packages/envoy/infra:docs/nats-hub.md",  # keep
+        "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
+        "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
+        "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
         # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
         # the callers of bus.WithCredentialWait.
         "//packages/envoy:tree",  # keep
     ],
     embed = [":listener_lib"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -484,6 +496,7 @@ go_test(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/roles",
+        "//packages/envoy/internal/routing",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/store",
@@ -494,6 +507,7 @@ go_test(
         "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "@com_authelia_provider_oauth2//handler/rfc9449",
         "@com_github_google_uuid//:uuid",

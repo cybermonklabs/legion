@@ -27,6 +27,7 @@ go_test(
     embed = [":notes"],
     deps = [
         "//packages/envoy/internal/runnerlog",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
     ],
 )
