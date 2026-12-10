@@ -49,6 +49,7 @@ import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-t
 import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
+import { pastTheDeadline } from "./mcp-connect"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -829,11 +830,13 @@ describe("a shared owner's standby startup failures", () => {
         await waitSettled("the end of the owner's stderr", readStderr)
         return seen
       },
+      // The call's own signal ends a second past the row's deadline (`pastTheDeadline`), so the
+      // poll or `settled` that waits on it gives up first, naming its fact.
       whoami: () =>
         callSharedCodexTool(
           join(stateDirectory, "codex-servers", String(process.pid)),
           { args: {}, name: "envoy_whoami", thread },
-          AbortSignal.timeout(10_000),
+          AbortSignal.timeout(pastTheDeadline()),
         ),
       tick: async (time: number, options: { mode?: Mode; exit?: boolean; kill?: boolean } = {}) => {
         const count = snapshots.length + 1
@@ -952,7 +955,12 @@ describe("a shared owner's standby startup failures", () => {
         "the loaded thread's runtime on the shutdown successor",
         () => JSON.stringify(stopped),
       )
-      expect(await run.whoami()).toMatchObject({ session_id: run.thread })
+      expect(
+        await waitSettled(
+          "the loaded thread's runtime's answer to envoy_whoami on the shutdown successor",
+          run.whoami(),
+        ),
+      ).toMatchObject({ session_id: run.thread })
       const successorInstance = run.registeredInstance()
       if (successorInstance === undefined) throw new Error("the successor has no registration")
       expect(successorInstance).toMatch(/^[0-9a-f]{32}$/)
@@ -970,7 +978,12 @@ describe("a shared owner's standby startup failures", () => {
           registeredInstance: successorInstance,
         })
       }
-      expect(await run.whoami()).toMatchObject({ session_id: run.thread })
+      expect(
+        await waitSettled(
+          "the loaded thread's runtime's second answer to envoy_whoami on the shutdown successor",
+          run.whoami(),
+        ),
+      ).toMatchObject({ session_id: run.thread })
       expect(run.registeredInstance()).toBe(successorInstance)
     })
   }

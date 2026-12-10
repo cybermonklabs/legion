@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -12,22 +12,13 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { waitFor } from "./channel-session-harness"
 import { startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
-import {
-  connectedBeforeTheDeadline,
-  connectedToServer,
-  pastTheDeadline,
-  toolAnswer,
-} from "./mcp-connect"
+import { connectedBeforeTheDeadline, pastTheDeadline, toolAnswer } from "./mcp-connect"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { natsGate } from "./nats-gate"
 import { ROW_TIMEOUT_MS } from "./reopen-server"
-import { rowStarted, untilTheGuard } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
-
-// Marks each row's start for the dial row's `untilTheGuard` waits (`./row-deadline.ts`).
-beforeEach(rowStarted)
 
 /**
  * Aborted by the file's `afterEach` once the row running now has ended, at its guard included,
@@ -112,15 +103,11 @@ test("a session home's mod socket fits however deep TMPDIR is", async () => {
 
 // Each row below starts a channel server of its own, with Bun's transpiler cache off
 // (`./transpiler-cache.ts`), and waits for what that server does: its answer to `initialize`
-// (`connectedBeforeTheDeadline`, or `connectedToServer` for the dial row), each later step and each
-// MCP request, until the row's deadline (`@legion/test-fixtures/wait`; the dial row keeps its own
-// 600 s and declares it for its waits, `useRowGuard`), or, for the dial row's `initialize` and
-// requests, 5 s inside that 600 s (`untilTheGuard`, `./row-deadline.ts`), so a step that never
-// comes fails naming itself before Bun's line would. The session-home row starts no server. The
-// first two rows had 5 s waits and a 20 s limit, and at loads of 720 to 1,150 the first row's
-// server, writing that cache into its empty HOME, had not started within them; the dial row's
-// `initialize` had the MCP SDK's 60 s inside its 600 s, and at a load of 1,200 to 1,400 it failed
-// there at 99 s (dispatch://INFRA-3904).
+// (`connectedBeforeTheDeadline`), each later step and each MCP request, until the row's deadline
+// (`@legion/test-fixtures/wait`; the dial row keeps its own 600 s and declares it for its waits,
+// `useRowGuard`), with each request's own timeout a second past that deadline (`pastTheDeadline`,
+// `./mcp-connect.ts`), so a step that never comes fails naming itself before Bun's line would. The
+// session-home row starts no server.
 
 // What Claude Code sees over MCP, with Dispatch configured: the Envoy tools and nothing else, since
 // agents reach Dispatch through the `dispatch` command the plugin's bin/ puts on the Bash tool's
@@ -441,11 +428,13 @@ test(
     transport.stderr?.on("data", (chunk: Buffer | string) => {
       stderr += String(chunk)
     })
-    // Each request waits for its answer until the row's named deadline, not the MCP SDK's 60 s.
+    // Each request times out a second past the row's deadline (`pastTheDeadline`), not at the MCP
+    // SDK's 60 s, so a poll that asks it gives up first, naming its fact. A rejection is read as
+    // its text, and the poll asks again.
     const whoami = () =>
       client
         .callTool({ name: "envoy_whoami", arguments: {} }, undefined, {
-          timeout: untilTheGuard(ROW_TIMEOUT_MS),
+          timeout: pastTheDeadline(),
         })
         .then(
           () => "answered",
@@ -455,7 +444,7 @@ test(
     const state = () => `the tool last said: ${answer}; the server's stderr: ${stderr}`
 
     try {
-      await connectedToServer(client, transport, () => stderr, ROW_TIMEOUT_MS)
+      await connectedBeforeTheDeadline(client, transport, () => stderr)
       await waitFor(
         async () => {
           answer = await whoami()
