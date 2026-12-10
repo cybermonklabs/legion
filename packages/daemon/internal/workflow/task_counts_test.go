@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
@@ -99,13 +100,79 @@ func TestAnUpgradedLegacyRunsCapAndHooksKeepTheirCounts(t *testing.T) {
 }
 
 // twoTasksAtReview is the plan of tasks a and b, each `implementer reviewer` with agents of its own,
-// named on its plan steps (seedTasks; a: impl-a and rev-x, b: impl-b and reviewer-2), both running
-// at their review, and c, needing both, waiting.
+// named on its plan steps (seedTasks; a: implementer-2 and reviewer-2, b: implementer-3 and
+// reviewer-3), both running at their review, and c, needing both, waiting. Each name of a and b is
+// a numbered name of its step's role (claim.AgentOfRole), so each step of a and b starts on a claim
+// of its own (record.StepRunClaim), and neither task's start waits for the other's agent.
 func twoTasksAtReview() []planTask {
 	return []planTask{
-		{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"impl-a", "rev-x"}, state: record.TaskRunning, place: stepPlace(2)},
-		{id: "b", steps: []string{"implementer:b", "reviewer:br"}, agents: []claim.Agent{"impl-b", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
+		{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
+		{id: "b", steps: []string{"implementer:b", "reviewer:br"}, agents: []claim.Agent{"implementer-3", "reviewer-3"}, state: record.TaskRunning, place: stepPlace(2)},
 		{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting},
+	}
+}
+
+// Two tasks of one issue keep their own return counts and hook recipients. Task b returns once
+// and task a returns three times before a reaches the review-round cap. Before a's fifth return,
+// b starts the role's newest reviewer run: that run must not receive a's hook prompt.
+func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Reviewing)
+	seedTasks(t, pool, root.Key, root.Generation, twoTasksAtReview()...)
+	seedTaskPRs(t, pool, root.Key, "a")
+
+	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewRejected, changesBody)
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
+	for range 2 {
+		taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+		taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
+	}
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	if a := tasks["a"].Counts; a.Rounds != 3 || a.Pass != 3 {
+		t.Fatalf("task a counts %d rounds and %d passes, want 3 and 3: its own three returns", a.Rounds, a.Pass)
+	}
+	if b := tasks["b"].Counts; b.Rounds != 1 || b.Pass != 1 {
+		t.Fatalf("task b counts %d rounds and %d passes, want 1 and 1: its own one return", b.Rounds, b.Pass)
+	}
+	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 ||
+		!strings.HasPrefix(notices[0].Reason, "task a: ") ||
+		!strings.Contains(notices[0].Reason, "review_round_cap=3:") ||
+		!strings.Contains(notices[0].Reason, " 3 rounds counted,") {
+		t.Fatalf("the pr-blocked notices of %s = %+v, want one cap=3 notice naming task a and its 3 counted rounds, and no notice for b", root.Key, notices)
+	}
+
+	// A role-wide lookup would select b's reviewer, whose start raised the highest entry.
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+	if run := entryOf(t, pool, root.Key, claim.RoleReviewer); run.Ref.Place().Task != "b" {
+		t.Fatalf("the reviewer's newest run is of task %q before a's fifth return, want b's: the case's premise", run.Ref.Place().Task)
+	}
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
+
+	prompted := map[claim.Role]claim.Token{}
+	for _, prompt := range hookPrompts(t, pool) {
+		if !strings.HasPrefix(prompt.Prompt, "task a: ") {
+			t.Fatalf("the hook prompt %+v names no task a: want each prompt of a's fifth return to name task a", prompt)
+		}
+		if _, twice := prompted[prompt.Role]; twice {
+			t.Fatalf("the hook prompted the %s twice: %+v", prompt.Role, hookPrompts(t, pool))
+		}
+		prompted[prompt.Role] = prompt.Claim
+	}
+	want := map[claim.Role]claim.Token{
+		claim.RoleImplementer: agentClaim(t, root.Key, "implementer-2"),
+		claim.RoleReviewer:    agentClaim(t, root.Key, "reviewer-2"),
+	}
+	if !maps.Equal(prompted, want) {
+		t.Fatalf("the hook prompted %v at a's fifth return, want a's implementer and a's reviewer alone: %v", prompted, want)
+	}
+	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 {
+		t.Fatalf("the pr-blocked notices of %s = %+v, want the one of a: review_round_cap tells each value once", root.Key, notices)
 	}
 }
 
@@ -133,12 +200,15 @@ func TestTheIssuesMessagesOfATasksCountsNameTheTask(t *testing.T) {
 		taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
 	}
 
-	// The cap prompts the agents of task a and says so, and the message ends naming the task.
-	capped := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." +
-		" Legion prompted the impl-a and the rev-x of task a to agree on one list of every finding still open," +
-		" which the impl-a records on the issue and closes with one final patch. Task: a."
-	if messages, _ := capPosts(t, pool); !sameStrings(messages, []string{capped}) {
-		t.Fatalf("the cap's messages on %s = %q, want the one message %q, naming task a", root.Key, messages, capped)
+	// The cap's one message keeps its fixed start, with a's counts; names a's own agents, by the
+	// claims a's steps ran on, as the agents it prompted and the one that writes the final patch;
+	// and ends naming task a.
+	capStart := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted."
+	if messages, _ := capPosts(t, pool); len(messages) != 1 || !strings.HasPrefix(messages[0], capStart) ||
+		!strings.Contains(messages[0], " prompted the implementer-2 and the reviewer-2 of task a ") ||
+		!strings.Contains(messages[0], " which the implementer-2 records ") || !strings.HasSuffix(messages[0], " Task: a.") {
+		t.Fatalf("the cap's messages on %s = %q, want one message that starts %q, names a's implementer-2 and reviewer-2 as prompted"+
+			" and a's implementer-2 as the writer, and ends %q", root.Key, messages, capStart, " Task: a.")
 	}
 	fired := "Legion hook work-back fired at 5 moves back: reviewing to implementing. Prompted: implementer, reviewer. Task: a."
 	if posted := firingMessages(t, pool); !sameStrings(posted, []string{fired}) {
