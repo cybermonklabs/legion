@@ -311,7 +311,7 @@ func (w *driveWorld) expireLinkedAccount(t *testing.T) {
 	// The refresh token expires past the run (pastTheRun), staged state: one that lapsed before the
 	// read would end the link rather than refresh it.
 	tokens := githuboauth.Tokens{AccessToken: "replaced-access-token-not-a-secret", RefreshToken: driveRefreshToken, AccessExpiresIn: time.Hour, RefreshExpiresIn: pastTheRun}
-	if err := connections.CompleteLink(ctx, claim, githuboauth.User{ID: 7001, Login: "ada-on-github"}, tokens); err != nil {
+	if err := connections.CompleteLink(ctx, claim, githuboauth.User{ID: 7001, Login: "ada-on-github"}, tokens, nil); err != nil {
 		t.Fatalf("complete the link of %s's GitHub account: %v", drivePerson, err)
 	}
 	expired, err := w.raw.Pool.Exec(ctx, `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'

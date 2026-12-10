@@ -215,8 +215,6 @@ func TestTheGitHubLinkCallbackRelaysOnlyASignedStateToAServedOrigin(t *testing.T
 			t.Errorf("the callback's headers: %v, want Referrer-Policy: no-referrer and Cache-Control: no-store", response.Header())
 		}
 	}
-	generation := linkGeneration
-	binding := githubLinkBinding(linkPrincipal, &generation)
 	sign := func(state githubLinkState) string {
 		t.Helper()
 		signed, err := signValue(testSigningKey, githubLinkStateFormat, githubLinkStatePurpose, state)
@@ -239,8 +237,8 @@ func TestTheGitHubLinkCallbackRelaysOnlyASignedStateToAServedOrigin(t *testing.T
 	}
 	for name, state := range map[string]string{
 		"a state altered by one byte":          string(altered),
-		"a lapsed state":                       sign(githubLinkState{Nonce: "n", Origin: linkOrigin, Binding: binding, Exp: time.Now().Add(-time.Second).Unix()}),
-		"a state naming an origin not served":  sign(githubLinkState{Nonce: "n", Origin: "https://elsewhere.example", Binding: binding, Exp: time.Now().Add(time.Minute).Unix()}),
+		"a lapsed state":                       sign(githubLinkState{Nonce: "n", Origin: linkOrigin, Exp: time.Now().Add(-time.Second).Unix()}),
+		"a state naming an origin not served":  sign(githubLinkState{Nonce: "n", Origin: "https://elsewhere.example", Exp: time.Now().Add(time.Minute).Unix()}),
 		"a sign-in state, signed for another":  signIn,
 		"a state of no format the link writes": "gs1.e30." + strings.Repeat("A", 43),
 	} {

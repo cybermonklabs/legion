@@ -109,9 +109,9 @@ var linkSettings = GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSe
 
 // A verified browser principal's same-origin link start goes to GitHub's authorization with the
 // App's client id, the one callback, a state and the S256 challenge of the verifier its flow
-// cookie holds. The state is signed for its own purpose and names the initiating origin, a digest
-// of the principal and the source session generation, a nonce and the ten-minute expiry, and no
-// person. The flow cookie is signed for a purpose of its own and binds the same nonce, the
+// cookie holds. The state is signed for its own purpose and names the initiating origin, a nonce
+// and the ten-minute expiry and nothing else: no person and no digest of one, since it travels in
+// URLs. The flow cookie is signed for a purpose of its own and binds the same nonce, the
 // verifier, the person, their principal, the session generation and the origin, for the same ten
 // minutes, HttpOnly and SameSite=Strict below /auth/github. Neither value opens as the other or as
 // a sign-in state, and a second start draws a fresh nonce and verifier.
@@ -164,12 +164,13 @@ func TestBrowserPrincipalTheLinkStartBindsItsStateAndFlowToTheInitiatingPrincipa
 	if !openValue(testSigningKey, githubLinkStateFormat, githubLinkStatePurpose, signed, &state) {
 		t.Fatalf("the state %q does not open as a link state", signed)
 	}
-	generation := linkGeneration
-	if state.Nonce != flow.Nonce || state.Origin != linkOrigin || state.Exp != flow.Exp || state.Binding != githubLinkBinding(linkPrincipal, &generation) {
-		t.Errorf("the state is %+v, want the flow's nonce and expiry, %s, and the digest of %+v at generation %d", state, linkOrigin, linkPrincipal, linkGeneration)
+	if state.Nonce != flow.Nonce || state.Origin != linkOrigin || state.Exp != flow.Exp {
+		t.Errorf("the state is %+v, want the flow's nonce and expiry and %s", state, linkOrigin)
 	}
-	if state.Binding == githubLinkBinding(linkPrincipal, nil) || state.Binding == githubLinkBinding(auth.Principal{Issuer: linkPrincipal.Issuer, Subject: "subject-b"}, &generation) {
-		t.Error("the state's digest does not tell the session generation or the subject apart")
+	var fields map[string]any
+	if !openValue(testSigningKey, githubLinkStateFormat, githubLinkStatePurpose, signed, &fields) || len(fields) != 3 ||
+		fields["nonce"] == nil || fields["origin"] == nil || fields["exp"] == nil {
+		t.Errorf("the state carries %v, want its nonce, its origin and its expiry alone", fields)
 	}
 	if openValue(testSigningKey, githubLinkFlowFormat, githubLinkFlowPurpose, signed, &githubLinkFlow{}) ||
 		openValue(testSigningKey, githubLinkStateFormat, githubLinkStatePurpose, cookie.Value, &githubLinkState{}) {

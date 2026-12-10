@@ -94,10 +94,21 @@ func (s *GitHubConnections) ClaimLink(ctx context.Context, nonce, person string,
 // still the one the flow started from; the write moves that generation and the token generation
 // on, and clears any refresh claim, so no proof, refresh or completion of the generation before
 // it stands. Where the row is gone or the generation moved, nothing is written
-// (ErrGitHubLinkEnded). It answers nil once the write commits and reads nothing after it, so no
-// later failure can make the caller revoke tokens the connection holds; on an error the tokens are
-// the caller's to revoke. A caller reads the connection it wrote with Get.
-func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkClaim, user githuboauth.User, tokens githuboauth.Tokens) error {
+// (ErrGitHubLinkEnded).
+//
+// A relink, a flow started while the principal was connected, writes over that connection's token
+// pair. After the claimed row's delete, in the order Unlink takes the two, it reads under the
+// row's lock the sealed access token and the GitHub account of the connected row it replaces, and
+// once the write commits, where provider is given, it revokes that access token at GitHub
+// (GitHubProvider.Revoke), opened for the account it was sealed for, which may be another than
+// user: that token alone, never the App's whole grant for the user. A revocation that fails, and
+// a token no signing key of the set opens any more, are logged without the token and change
+// nothing of the answer.
+//
+// It answers nil once the write commits and reads nothing of the database after it, so no later
+// failure can make the caller revoke tokens the connection holds; on an error nothing is revoked
+// and the tokens are the caller's to revoke. A caller reads the connection it wrote with Get.
+func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkClaim, user githuboauth.User, tokens githuboauth.Tokens, provider GitHubProvider) error {
 	key := githubauthority.ReaderKey{Issuer: claim.Principal.Issuer, Subject: claim.Principal.Subject, GitHubUserID: user.ID}
 	access, refresh := s.sealTokens(githubConnectionOwner(key), tokens)
 	accessExpires, refreshExpires := expiresAfter(claim.ClaimedAt, tokens.AccessExpiresIn), expiresAfter(claim.ClaimedAt, tokens.RefreshExpiresIn)
@@ -114,6 +125,9 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 	if taken.RowsAffected() == 0 {
 		return ErrGitHubLinkEnded
 	}
+	// The connected row a relink replaces, whose access token is revoked once the write commits.
+	var replaced *string
+	var replacedUserID *int64
 	args := []any{key.Issuer, key.Subject, user.ID, user.Login, access, refresh, accessExpires, refreshExpires}
 	statement := `update github_connections set state = 'connected', github_user_id = $3, github_login = $4,
 		access_token = $5, refresh_token = $6, access_expires_at = $7, refresh_expires_at = $8,
@@ -129,6 +143,12 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 			on conflict (issuer, subject) do nothing`
 	} else {
 		args = append(args, claim.ConnectionGeneration)
+		err = tx.QueryRow(ctx, `select access_token, github_user_id from github_connections
+			where issuer = $1 and subject = $2 and state = 'connected' and connection_generation = $3 for update`,
+			key.Issuer, key.Subject, claim.ConnectionGeneration).Scan(&replaced, &replacedUserID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("read the GitHub connection the link replaces: %w", err)
+		}
 	}
 	written, err := tx.Exec(ctx, statement, args...)
 	if err != nil {
@@ -139,6 +159,10 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the GitHub link completion: %w", err)
+	}
+	if provider != nil && replaced != nil && replacedUserID != nil {
+		replacedKey := githubauthority.ReaderKey{Issuer: key.Issuer, Subject: key.Subject, GitHubUserID: *replacedUserID}
+		s.revoke(ctx, provider, replacedKey, *replaced, "the token a GitHub relink replaced")
 	}
 	return nil
 }

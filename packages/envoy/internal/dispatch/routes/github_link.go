@@ -2,16 +2,13 @@ package routes
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -118,15 +115,13 @@ const (
 const githubLinkTTL = githubLinkMaxAge * time.Second
 
 // githubLinkState is the state a link start sends GitHub, which GitHub returns to the one
-// callback: signed for githubLinkStatePurpose, so the callback trusts the origin it names, and it
-// names no person, since it travels in URLs. Binding is the digest of the initiating principal and
-// session generation (githubLinkBinding), which the flow cookie carries in full; Nonce ties it to
-// that one flow cookie and to its pending row.
+// callback: signed for githubLinkStatePurpose, so the callback trusts the origin it names. It
+// travels in URLs, so it names no person and carries no digest of one: Nonce ties it to the one
+// flow cookie that names the person (githubLinkFlow) and to that flow's pending row.
 type githubLinkState struct {
-	Nonce   string `json:"nonce"`
-	Origin  string `json:"origin"`
-	Binding string `json:"binding"`
-	Exp     int64  `json:"exp"`
+	Nonce  string `json:"nonce"`
+	Origin string `json:"origin"`
+	Exp    int64  `json:"exp"`
 }
 
 // githubLinkFlow is a link in flight as the browser that started it carries it, in the
@@ -144,18 +139,6 @@ type githubLinkFlow struct {
 	Generation *int64 `json:"generation,omitempty"`
 	Origin     string `json:"origin"`
 	Exp        int64  `json:"exp"`
-}
-
-// githubLinkBinding is the digest a link's state carries of what its flow binds: the principal's
-// issuer and subject and the source session generation, each length-prefixed so no value's text
-// can end where another's would begin.
-func githubLinkBinding(principal auth.Principal, generation *int64) string {
-	text := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
-	if generation != nil {
-		text += "g" + strconv.FormatInt(*generation, 10)
-	}
-	digest := sha256.Sum256([]byte(text))
-	return base64.RawURLEncoding.EncodeToString(digest[:])
 }
 
 // verifyGitHubLinkState returns the link state signed carries when its MAC verifies under any key
@@ -192,16 +175,15 @@ func setNoStoreNoReferrer(header http.Header) {
 //
 // A verified principal is sent to GitHub's authorization (303) with the App's client id, the one
 // registered callback as redirect_uri, a state signed for this purpose alone (githubLinkState:
-// the initiating origin, a digest of the principal and the source session generation, a nonce and
-// the ten-minute expiry) and the S256 challenge of a fresh PKCE verifier. The PKCE verifier and
-// the rest of what the completion proves travel in the browser's signed flow cookie
-// (githubLinkFlow), not in any process: whichever process the browser comes back to completes
-// it. Where the server keeps GitHub connections, the start also records the flow's nonce as
-// pending for the principal at its current connection generation (store's StartLink), which the
-// completion takes once and an unlink ends; that record is what bounds the flow to ten minutes on
-// the database's clock and refuses its replay. A server that keeps no connections records
-// nothing, and no completion links there. Starting again starts a fresh flow under a nonce of its
-// own.
+// the initiating origin, a nonce and the ten-minute expiry) and the S256 challenge of a fresh
+// PKCE verifier. The PKCE verifier and the rest of what the completion proves travel in the
+// browser's signed flow cookie (githubLinkFlow), not in any process: whichever process the
+// browser comes back to completes it. Where the server keeps GitHub connections, the start also
+// records the flow's nonce as pending for the principal at its current connection generation
+// (store's StartLink), which the completion takes once and an unlink ends; that record is what
+// bounds the flow to ten minutes on the database's clock and refuses its replay. A server that
+// keeps no connections records nothing, and no completion links there. Starting again starts a
+// fresh flow under a nonce of its own.
 func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
 		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "a GitHub account link starts from a person's verified browser sign-in, and this request carries a machine credential")
@@ -239,7 +221,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	generation := r.sourceGeneration(req)
 	exp := r.now().Add(githubLinkTTL).Unix()
 	state, err := signValue(r.ctx.SigningKey, githubLinkStateFormat, githubLinkStatePurpose, githubLinkState{
-		Nonce: nonce, Origin: origin, Binding: githubLinkBinding(principal, generation), Exp: exp,
+		Nonce: nonce, Origin: origin, Exp: exp,
 	})
 	if err != nil {
 		writeCodeError(w, http.StatusInternalServerError, "state", codeGitHubLinkStartFailed)
@@ -299,7 +281,7 @@ func (r *router) authGitHubCallback(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	state, ok := verifyGitHubLinkState(r.ctx.SigningKey, signed, r.now())
-	if !ok || state.Binding == "" || !r.ctx.hosts.serves(state.Origin) {
+	if !ok || !r.ctx.hosts.serves(state.Origin) {
 		writeCodeError(w, http.StatusBadRequest, "invalid or expired GitHub link state; start again in Settings", codeGitHubLinkStateInvalid)
 		return
 	}
@@ -380,8 +362,8 @@ func (r *router) authGitHubRelay(w http.ResponseWriter, _ *http.Request) {
 //   - the browser's flow cookie and the state, each verifying for its own purpose and not lapsed,
 //     naming one nonce and this origin: 400 GITHUB_LINK_STATE_INVALID otherwise, which a browser
 //     that never started the flow (another person's browser, the other hostname) gets;
-//   - the same person, principal and session generation as the start (the flow, and the state's
-//     digest of them): 403 GITHUB_LINK_PERSON_CHANGED otherwise;
+//   - the same person, principal and session generation as the start (the flow): 403
+//     GITHUB_LINK_PERSON_CHANGED otherwise;
 //   - the flow's pending row, which it takes in one statement (store's ClaimLink), so a replay, a
 //     flow past its ten minutes on the database's clock, and one an unlink ended get 400
 //     GITHUB_LINK_STATE_INVALID.
@@ -390,13 +372,14 @@ func (r *router) authGitHubRelay(w http.ResponseWriter, _ *http.Request) {
 // the flow's PKCE verifier and the one registered callback, read the numeric GitHub account the
 // token acts for from GitHub's /user (never a login the browser sends), and write the sealed
 // connection (store's CompleteLink), which an unlink or another generation change since the start
-// defeats. GitHub's refusal of the code or of the token at /user is 400 GITHUB_LINK_REFUSED, a
-// completion an unlink or a revocation overtook is 409 GITHUB_LINK_ENDED, and GitHub not answering,
-// or answering with no token or account, is 502 GITHUB_LINK_FAILED; a token no connection keeps is
-// revoked at GitHub. A server whose link is unconfigured, or that keeps no connections, answers 503
-// GITHUB_LINK_UNCONFIGURED. A completed link answers 200 {"ok": true}, which the relay document
-// follows to Settings. Every answer sends Cache-Control: no-store and Referrer-Policy:
-// no-referrer, and none carries a token.
+// defeats; a relink over a connected account revokes at GitHub the access token it replaces, with
+// the route's own GitHub client. GitHub's refusal of the code or of the token at /user is 400
+// GITHUB_LINK_REFUSED, a completion an unlink or a revocation overtook is 409 GITHUB_LINK_ENDED,
+// and GitHub not answering, or answering with no token or account, is 502 GITHUB_LINK_FAILED; a
+// token no connection keeps is revoked at GitHub. A server whose link is unconfigured, or that
+// keeps no connections, answers 503 GITHUB_LINK_UNCONFIGURED. A completed link answers 200
+// {"ok": true}, which the relay document follows to Settings. Every answer sends Cache-Control:
+// no-store and Referrer-Policy: no-referrer, and none carries a token.
 func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	setNoStoreNoReferrer(w.Header())
 	http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
@@ -429,14 +412,13 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusBadRequest, "the completion needs the code and the state GitHub's callback carried", codeGitHubLinkParamsInvalid)
 		return
 	}
-	flow, state, ok := r.githubLinkInFlight(req, signed)
+	flow, ok := r.githubLinkInFlight(req, signed)
 	if !ok {
 		writeCodeError(w, http.StatusBadRequest, "no GitHub link this browser started at this address matches the completion; start again in Settings", codeGitHubLinkStateInvalid)
 		return
 	}
 	generation := r.sourceGeneration(req)
-	if flow.Email != email || flow.Issuer != principal.Issuer || flow.Subject != principal.Subject || !sameGeneration(flow.Generation, generation) ||
-		subtle.ConstantTimeCompare([]byte(state.Binding), []byte(githubLinkBinding(principal, generation))) != 1 {
+	if flow.Email != email || flow.Issuer != principal.Issuer || flow.Subject != principal.Subject || !sameGeneration(flow.Generation, generation) {
 		slog.Warn("dispatch: a GitHub account link was completed by another person or session than started it", "email", email)
 		writeCodeError(w, http.StatusForbidden, "this GitHub link was started by another person or session; start again in Settings", codeGitHubLinkPersonChanged)
 		return
@@ -464,7 +446,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		writeGitHubLinkFailure(w, email, "read the account at /user", err)
 		return
 	}
-	if err := connections.CompleteLink(work, claim, user, tokens); err != nil {
+	if err := connections.CompleteLink(work, claim, user, tokens, client); err != nil {
 		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
 		if errors.Is(err, store.ErrGitHubLinkEnded) {
 			writeCodeError(w, http.StatusConflict, "the GitHub link was ended while it completed; start again in Settings", codeGitHubLinkEnded)
@@ -478,25 +460,25 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// githubLinkInFlight is the flow req's browser carries in its flow cookie and the state signed,
-// where each verifies for its own purpose under the server's keys and has not lapsed, both name
-// one nonce, and both name the origin req came to (hostOrigins.publicOrigin): the browser started
-// that very flow at this address.
-func (r *router) githubLinkInFlight(req *http.Request, signed string) (githubLinkFlow, githubLinkState, bool) {
+// githubLinkInFlight is the flow req's browser carries in its flow cookie, where the cookie and
+// the state signed each verify for its own purpose under the server's keys and have not lapsed,
+// both name one nonce, and both name the origin req came to (hostOrigins.publicOrigin): the
+// browser started that very flow at this address.
+func (r *router) githubLinkInFlight(req *http.Request, signed string) (githubLinkFlow, bool) {
 	now := r.now()
 	var flow githubLinkFlow
 	cookie, err := req.Cookie(githubLinkCookie)
 	if err != nil || !openValue(r.ctx.SigningKey, githubLinkFlowFormat, githubLinkFlowPurpose, cookie.Value, &flow) {
-		return githubLinkFlow{}, githubLinkState{}, false
+		return githubLinkFlow{}, false
 	}
 	state, ok := verifyGitHubLinkState(r.ctx.SigningKey, signed, now)
 	origin := r.ctx.hosts.publicOrigin(req)
 	if !ok || flow.Nonce == "" || flow.Verifier == "" || now.Unix() >= flow.Exp ||
 		subtle.ConstantTimeCompare([]byte(state.Nonce), []byte(flow.Nonce)) != 1 ||
 		origin == "" || state.Origin != origin || flow.Origin != origin {
-		return githubLinkFlow{}, githubLinkState{}, false
+		return githubLinkFlow{}, false
 	}
-	return flow, state, true
+	return flow, true
 }
 
 // sameGeneration reports whether two session generations are one: both none, or both the same.
