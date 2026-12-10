@@ -28,10 +28,13 @@ func compactHarness(t *testing.T, backend func(claim.Role) runtime.Backend) *har
 }
 
 // compactHarnessLogging is compactHarness with the routes logging to log, for a row that reads
-// what a route wrote there; nil is the default logger compactHarness's routes use.
+// what a route wrote there; nil is the default logger compactHarness's routes use. Its machines
+// read each launch's activity report from the store (supervise.Deps.ClaimActivity), as the
+// daemon's do, set before any claim is made, since a machine takes its deps then.
 func compactHarnessLogging(t *testing.T, backend func(claim.Role) runtime.Backend, log *slog.Logger) *harness {
 	t.Helper()
 	h := newHarness(t)
+	h.supervisor.deps.ClaimActivity = h.store.ClaimActivity
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,

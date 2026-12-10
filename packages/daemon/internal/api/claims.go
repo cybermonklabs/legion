@@ -42,6 +42,12 @@ type Supervisor interface {
 	// operator answer about one claim reads it here (operatorAnswer), as the listing of them all
 	// reads it with the claims. A claim the store no longer holds has the zero record.
 	Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error)
+	// Post queues ev for the claim's machine, which decides it on its own feed after the request
+	// that posted it has been answered, and reports whether it was delivered: false for a claim
+	// the daemon does not supervise and for supervision that is stopping. The activity route posts
+	// a stale claim's refresh this way once its process reports that nothing of its own runs
+	// (activity), so the refresh is decided outside the reporter's request.
+	Post(token claim.Token, ev supervise.Event) bool
 }
 
 // register is the agent's first call: its pane's boot token, and the session it became. The token
@@ -212,9 +218,17 @@ func (s *server) promptAgentsList() []string {
 // ready and sends the first task; the daemon queues none for an issue of another project, whose
 // rows only that project's daemon runs. A queue the daemon could not write refuses the ready with
 // 503, so no task goes before the publication is queued, and the plugin tries the ready again.
+//
+// A claim on another plugin contract than this daemon's is served here as any other, and a body
+// the route cannot decode is refused 400 naming why, from it as from anyone. The plugin stops its
+// process on a 4xx answer to the boot's ready, as it does on one to its registration, and the
+// automatic refresh of such a claim waits for the work its process reported
+// (supervise.ReplacementHold), so a refused ready would end the very work the refresh waits for.
+// The ready changes no work: the machine holds a stale claim's task back from its process
+// (supervise's staleRefusesClaim, sendPending).
 func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	var req claim.ReadyRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
 	) || !s.requireGeneration(w, r, req.Generation) {
 		return
@@ -222,9 +236,6 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	m, _, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
 	ctx, decided := s.decision(r, req.ClaimToken)
@@ -453,28 +464,43 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 
 // activity is a live role's session reporting what it is doing, after each of its turns and
 // whenever the report's content changes (INFRA-945), so the idle rule can decide whether the
-// session's pod may be released. It decides nothing about the claim, so it posts no request to
-// the claim's machine: the report is written onto the claim's row alone
-// (store.Store.PutClaimActivity, reached through Options.ClaimActivity), where a machine's own
-// write never carries it and a launch's write clears it, and where a report older than the one
-// recorded is dropped rather than written. It is written onto the launch whose secret
-// authenticated it — the generation read with the capability check — and nowhere else.
+// session's pod may be released. The report is written onto the claim's row alone
+// (store.Store.PutClaimActivity), where a machine's own write never carries it and a launch's
+// write clears it, and where a report older than the one recorded is dropped rather than written.
+// It is written onto the launch whose secret authenticated it — the generation read with the
+// capability check — and nowhere else.
 //
-// It refuses exactly as its siblings do — a blank field with the field's name, a claim this
-// daemon does not hold or a wrong secret with claim.InvalidSecret, a stale plugin with the
-// stale-contract 409 — and answers 204, as ready and exit do. A relaunch can move the claim on
-// after the check, while the report is on its way to the store, and what the report is answered
-// then depends on when the store's statement began (store.Store.PutClaimActivity). One that began
-// after the launch's write committed finds no row at its launch and is refused with
-// claim.InvalidSecret too, since its secret was that launch's. One whose update waited behind the
-// row lock that write held writes nothing, since the update checks the generation again against
-// the row the launch committed, and answers 204, since the store answers from the row as the
-// statement found it. Neither is written onto the new launch. A report the daemon cannot write is
-// a 500 the session's next one replaces: a claim with no report after its last turn is never
-// released, so nothing lost here costs anything but a release.
+// The report of a claim whose recorded plugin contract is not this daemon's and which a relaunch
+// can move onto the current one (supervise.StaleRefusesCalls), in a turn or not, is handed to the
+// claim's machine (supervise.RequestActivity, storeStaleActivity), which writes it in the order of
+// its own decisions and fences it by its launch and then its session (supervise's
+// recordActivity). The automatic refresh of such a claim waits for the work its process reported
+// (supervise.ReplacementHold), so this report is how the end of that work reaches the refresh:
+// once it says nothing of the process's own runs and the claim is in no turn, the route posts the
+// machine the claim's refresh (supervise.StalePlugin, trigger `activity`) through Supervisor.Post
+// before it answers. The machine decides the post on its own feed, so nothing is relaunched inside
+// this request, and a post the supervisor does not take is left to the next sweep; a claim in a
+// turn has its refresh marked for that turn's end by the machine itself. Every other claim's
+// report is written by the route directly (storeActivity) and posts nothing, since it decides
+// nothing about the claim.
+//
+// It refuses as its siblings do — a blank field with the field's name, and a body it cannot decode
+// with 400, from a stale claim as from any other — and a claim this daemon does not hold or a wrong
+// secret with claim.InvalidSecret, as it does a stale claim's report of another session than the
+// claim's or of a launch the claim has left. It answers 204, for a report written and for one
+// dropped as older, as ready and exit do. A relaunch can move the claim on after the check, while
+// the report is on its way to the store, and what the report is answered then depends on when the
+// store's statement began (store.Store.PutClaimActivity). One that began after the launch's write
+// committed finds no row at its launch and is refused with claim.InvalidSecret too, since its
+// secret was that launch's. One whose update waited behind the row lock that write held writes
+// nothing, since the update checks the generation again against the row the launch committed, and
+// answers 204, since the store answers from the row as the statement found it. Neither is written
+// onto the new launch. A report the daemon cannot write is a 500 the session's next one replaces:
+// a claim with no report after its last turn is never released, so nothing lost here costs
+// anything but a release.
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	var req claim.ActivityRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
 	) {
 		return
@@ -488,25 +514,67 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
+	stale := supervise.StaleRefusesCalls(held, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
+	var stored bool
+	if stale {
+		stored = s.storeStaleActivity(w, r, m, held.Generation, req)
+	} else {
+		stored = s.storeActivity(w, r, held.Generation, req)
+	}
+	if !stored {
 		return
 	}
+	if stale && !req.Activity.BackgroundWork.Running && m.Claim().State != supervise.StateWorking {
+		s.supervisor.Post(req.ClaimToken, supervise.StalePlugin{Claim: req.ClaimToken, Trigger: "activity"})
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// storeActivity writes req's report onto launch generation of its claim through the store
+// (Options.ClaimActivity) and reports whether the store held the claim at that launch, having
+// answered the refusal where it did not or where the write failed.
+func (s *server) storeActivity(w http.ResponseWriter, r *http.Request, generation uint64, req claim.ActivityRequest) bool {
 	if s.claimActivity == nil {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon has no store to record session activity in")
-		return
+		return false
 	}
-	known, err := s.claimActivity.PutClaimActivity(r.Context(), req.ClaimToken, held.Generation, req.Activity)
+	known, err := s.claimActivity.PutClaimActivity(r.Context(), req.ClaimToken, generation, req.Activity)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: a session's activity report was not recorded", "claim", req.ClaimToken,
 			"session", req.SessionID)
 		s.refuse(w, r, http.StatusInternalServerError, "record session activity: "+err.Error())
-		return
+		return false
 	}
 	if !known {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
+		return false
 	}
-	w.WriteHeader(http.StatusNoContent)
+	return true
+}
+
+// storeStaleActivity hands req's report to m, the machine of a claim on another plugin contract,
+// at launch generation (supervise.RequestActivity), and reports whether the machine wrote it or
+// dropped it as older than the one the claim's row holds, having answered the refusal otherwise:
+// claim.InvalidSecret for a report the machine's fence finds of another session or of a launch the
+// claim has left, or one the store no longer holds at that launch, and the machine's own answer
+// for anything else, a 500 for a write the store refused among them (claimFailure). The decision is
+// the machine's and runs to its end, behind any decision the machine is in, whether or not the
+// caller is still there (decision).
+func (s *server) storeStaleActivity(w http.ResponseWriter, r *http.Request, m *supervise.Machine, generation uint64, req claim.ActivityRequest) bool {
+	ctx, decided := s.decision(r, req.ClaimToken)
+	defer decided()
+	err := m.Handle(ctx, supervise.RequestActivity{
+		Claim: req.ClaimToken, Generation: generation, Session: req.SessionID, Activity: req.Activity,
+	})
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, claim.InvalidSecret):
+		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+	default:
+		s.claimFailure(w, r, "activity", req.ClaimToken, err)
+	}
+	return false
 }
 
 // ReleaseRecord is one release of an issue pod as a reader of the records sees it: the run it
@@ -746,9 +814,10 @@ func (s *server) refuseBadBody(w http.ResponseWriter, r *http.Request, err error
 // identityCheck is readBody's lenient fallback for a route family that has a caller to name: it
 // reads body's identity fields leniently (unknown fields ignored) and, when they authenticate a
 // caller whose recorded contract differs from this daemon's, writes the stale-plugin refusal and
-// reports true. A route with no stale identity (register, the operator routes, the
-// controller secret and GitHub-credential routes) passes no check: any undecodable body there
-// gets refuseBadBody.
+// reports true. A route with no stale identity (register, the operator routes, the controller
+// secret and GitHub-credential routes) passes no check, and neither do ready and activity, which
+// serve a stale claim: any undecodable body there gets refuseBadBody, from a stale caller as from
+// any other.
 type identityCheck func(w http.ResponseWriter, r *http.Request, body []byte) bool
 
 // readBody decodes the request's one JSON object strictly, refusing a member the route does not
@@ -840,9 +909,9 @@ func (s *server) logStaleRefusal(r *http.Request, identityKey, identityValue str
 		"route", r.URL.Path, identityKey, identityValue, "pluginContract", got, "daemonApiVersion", DaemonAPIVersion())
 }
 
-// refuseIfStaleClaim is the claim-route refusal shape (ready, exit): the sentence-only refusal
-// naming both contracts, by way of claim.Refusal, which a claim route already answers with on any
-// other refusal.
+// refuseIfStaleClaim is the claim-route refusal shape (exit, the secret form of turn-outcome,
+// release-records, owed): the sentence-only refusal naming both contracts, by way of
+// claim.Refusal, which a claim route already answers with on any other refusal.
 func (s *server) refuseIfStaleClaim(w http.ResponseWriter, r *http.Request, c supervise.Claim) bool {
 	got, stale := s.staleClaim(c)
 	if !stale {
@@ -866,8 +935,9 @@ func (s *server) refuseIfStaleClaimFailure(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
-// claimSecretCheck is readBody's identity check for ready and exit: {claimToken, secret},
-// authenticated exactly as authenticated does.
+// claimSecretCheck is readBody's identity check for the claim routes that refuse a stale caller
+// (exit, the secret form of turn-outcome, release-records, owed) and for ready-for-update:
+// {claimToken, secret}, authenticated exactly as authenticated does.
 func (s *server) claimSecretCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	var id struct {
 		ClaimToken claim.Token `json:"claimToken"`

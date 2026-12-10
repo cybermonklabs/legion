@@ -1460,7 +1460,8 @@ func reflectEqualBody(shaped any, body map[string]string) bool {
 // The header decides the shape and nothing else: a caller that states a contract other than this
 // daemon's own is answered on a claim route and on a grant-bearing route exactly as it is today,
 // the stale-caller refusal reading the contract the claim's registration recorded rather than the
-// header's number.
+// header's number. The claim route is the secret form of claims/turn-outcome, which refuses a
+// stale claim; its ready is in the drain and is served, header or none.
 func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 	h, logs := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -1471,13 +1472,20 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
 	wantRefusal(t,
-		h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-			ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
+		h.request(http.MethodPost, "/legion/v1/claims/turn-outcome", claim.TurnOutcomeRequest{
+			AgentCaller: claim.AgentCaller{ClaimToken: token, SessionID: session, Secret: current.Secret},
+			Generation:  current.Generation, Sequence: 1, Outcome: claim.TurnClean,
 		}, stated),
 		http.StatusConflict, claim.StalePluginContract(recorded, DaemonAPIVersion()).Message)
 	refused(t, h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
 		SessionID: session, Secret: current.Secret, Tree: "LEGION-208", Issue: "LEGION-208",
 	}, stated), http.StatusConflict, "STALE_PLUGIN_CONTRACT")
+	if ready := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
+	}, stated); ready.Code != http.StatusNoContent {
+		t.Errorf("ready from the stale claim stating contract %d = %d, want 204: a stale claim's ready is served; body %s",
+			ServingFloor, ready.Code, ready.Body)
+	}
 
 	logged := logs.String()
 	if !strings.Contains(logged, fmt.Sprintf(`"pluginContract":%d`, recorded)) {

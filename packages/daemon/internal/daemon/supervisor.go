@@ -442,6 +442,13 @@ func (s *supervisor) post(token claim.Token, ev supervise.Event) bool {
 	return true
 }
 
+// Post is post for the API's routes (api.Supervisor): the activity route posts a stale claim's
+// refresh here once its process reports that nothing of its own runs, and the claim's machine
+// decides it on its own feed.
+func (s *supervisor) Post(token claim.Token, ev supervise.Event) bool {
+	return s.post(token, ev)
+}
+
 // drained puts the stream's mark (stream.Drained) in token's inbox behind every event posted to it
 // before, and the machine's feeder closes done once it has handled them (add). A claim the daemon
 // does not supervise, or supervision that is stopping, has nothing left to handle: done is closed

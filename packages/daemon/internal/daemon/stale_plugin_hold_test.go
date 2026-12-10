@@ -149,6 +149,22 @@ func heldAt(t *testing.T, d *daemon, rt *fake.Runtime, logs *syncBuffer, w heldW
 	}
 }
 
+// resentAs is the delivery id under which token's machine sent delivery out again when it took
+// back a confirmation in doubt (supervise.ResentInDoubtLine, sentAs). It requires one such line.
+func resentAs(t *testing.T, logs *syncBuffer, token claim.Token, delivery string) string {
+	t.Helper()
+	var sent []string
+	for _, line := range loggedLines(t, logs.String(), supervise.ResentInDoubtLine) {
+		if line["claim"] == string(token) && line["delivery"] == delivery {
+			sent = append(sent, fmt.Sprint(line["sentAs"]))
+		}
+	}
+	if len(sent) != 1 {
+		t.Fatalf("%s's machine took back %s %d times, want once: %v", token, delivery, len(sent), sent)
+	}
+	return sent[0]
+}
+
 // A stale worker whose refresh its process's report of running work holds is refreshed once that
 // process reports the work has ended: exactly one relaunch, a resume of the session its claim
 // recorded, with the task it held still waiting for the next process. Two rows, by where the
@@ -158,7 +174,12 @@ func heldAt(t *testing.T, d *daemon, rt *fake.Runtime, logs *syncBuffer, w heldW
 //     machine its refresh (supervise.StalePlugin, trigger `activity`) after its 204;
 //   - in a turn: the plugin sends a turn's end report before the host publishes the turn's end,
 //     so the report lands while the claim works, and the turn's end raises the refresh
-//     (supervise's afterTurn).
+//     (supervise's afterTurn). The daemon booted over a claim holding a task it never confirmed,
+//     so the restart's question reads the agent's turn as possibly that task's
+//     (supervise.AwaitsResultLine, event "restart question"), and the turn's end waits out the
+//     bound of that doubt (supervise.TimerRestoredResult, one Timeouts.RPC) before afterTurn
+//     raises the refresh: after such a restart the refresh comes one RPC timeout after the turn's
+//     end, not at once.
 //
 // The orphan sweep is an hour out, so the relaunch each row waits for is the one the report or
 // the turn's end raises, well inside one sweep interval and the pacing's own wait, which this
@@ -181,6 +202,10 @@ func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 			rt, logs, bound := fake.NewRuntime(), &syncBuffer{}, &built{}
 			o := fakeRuntime(rt, bound)
 			o.orphanSweep = time.Hour
+			if tc.inTurn {
+				// The restored-result bound is a timer, which the rig's still clock never fires.
+				o.clock = supervise.RealClock{}
+			}
 
 			d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 			heldAt(t, d, rt, logs, w, "boot")
@@ -205,9 +230,11 @@ func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 				t.Fatalf("the report that nothing runs any more: %v", err)
 			}
 
+			// The claim is published at generation 2 and launching before its launch calls the
+			// runtime, so the wait is for the resume itself too.
 			testwait.Eventually(t, "the refresh of "+string(w.token)+" once its work has ended", func() bool {
 				c := d.claim(w.token)
-				return c.Generation == 2 && c.State == string(supervise.StateLaunching)
+				return c.Generation == 2 && c.State == string(supervise.StateLaunching) && len(resumesOf(rt, w.token)) > 0
 			})
 			resumes := resumesOf(rt, w.token)
 			if len(resumes) != 1 {
@@ -216,8 +243,15 @@ func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 			if spec := resumes[0].Spec; spec.ResumeSessionFile != w.sessionFile || spec.Generation != 2 {
 				t.Fatalf("resumed %+v, want the recorded session %s at generation 2", spec, w.sessionFile)
 			}
-			if p := storedClaim(t, cfg, w.token).Pending; p == nil || p.ID != "outbox:1" {
-				t.Fatalf("the task after the refresh = %+v, want outbox:1 still waiting for the process the refresh starts", p)
+			// The task waits under the id it was seeded with, except where the restart's doubt was
+			// taken back: that sends the same task out again under a new delivery id, which the
+			// take-back's line names (supervise.ResentInDoubtLine, sentAs).
+			want := "outbox:1"
+			if tc.inTurn {
+				want = resentAs(t, logs, w.token, "outbox:1")
+			}
+			if p := storedClaim(t, cfg, w.token).Pending; p == nil || p.ID != want || p.Task != "implement the plan" {
+				t.Fatalf("the task after the refresh = %+v, want %s, the task it held, still waiting for the process the refresh starts", p, want)
 			}
 			if budgets := d.claim(w.token).Budgets; budgets.LaunchFailures != 0 || budgets.Deaths != 0 {
 				t.Fatalf("the refresh charged %+v, want nothing", budgets)

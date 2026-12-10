@@ -61,6 +61,7 @@ go_library(
         "contract_20261207143754_reviewer-no-auto-maintenance.go",
         "contract_20261208050656_unread-merger-completion.go",
         "contract_20261209150614_retired-merger-retries.go",
+        "contract_20261210095826_stale-plugin-drain.go",
         "contracts.go",
         "controller.go",
         "credentials.go",
