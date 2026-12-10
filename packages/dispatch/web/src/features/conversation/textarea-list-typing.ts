@@ -1,7 +1,5 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 
-import { quotedBlankLine } from "./textarea-list-move";
-import type { NewlineEdit } from "./textarea-list-newline";
 import {
   caretLineItem,
   innerLead,
@@ -11,7 +9,9 @@ import {
   type Located,
   lineStart,
   markerLine,
+  type NewlineEdit,
   probeAfter,
+  quotedBlankLine,
   withProbes,
 } from "./textarea-list-source";
 
@@ -19,9 +19,8 @@ import {
  * Typing planning: the edit for words typed or put in at the start of an item's words where the
  * item opens, on its own marker line, with the marker of its sublist's first item, as after the
  * first `- ` of `- - Bravo` (`listTypingEdit`). The edit has the newline key's shape
- * (`NewlineEdit`, from `textarea-list-newline.ts`). Reading the source is
- * `textarea-list-source.ts`'s; catching the box's inputs and making the edit is
- * `textarea-list-keys.ts`'s.
+ * (`NewlineEdit`). Reading the source, and that shape, are `textarea-list-source.ts`'s; catching
+ * the box's inputs and making the edit is `textarea-list-keys.ts`'s.
  */
 
 /** Whether the item `found`, whose marker `head` reads, has its words start at `place` and its

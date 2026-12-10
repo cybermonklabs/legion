@@ -37,6 +37,7 @@ import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "..
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
 import {
+  listEditRuns,
   listenListTyping,
   type NewlineKey,
   textareaListKey,
@@ -354,10 +355,13 @@ export function MentionField({
   };
   // Record the native `beforeinput` type and selection so `mapSpans` can follow cuts, drags,
   // pastes and drops. React's `onBeforeInput` uses `textInput`, which has no input type and does
-  // not fire for deletions. List typing reads the event after this listener. Its native command
-  // fires only `input`, so the original paste or drop record stays pending until `changed`
-  // consumes it. If that selection does not explain the list edit, `mapSpans` uses the actual
-  // before/after text difference (`editRange`) while keeping the paste or drop input type.
+  // not fire for deletions. List typing reads the event after this listener, and may write a
+  // paste's or a drop's words with its own native command. Chromium and Firefox fire only `input`
+  // for that command, so the paste's or the drop's record stays pending until `changed` consumes
+  // it. WebKit also fires `beforeinput` for it, as every engine is to (`listEditRuns`): while the
+  // command runs, its record keeps the pending paste's or drop's input type, with the command's
+  // range. Where the range recorded does not explain the change, `mapSpans` reads it from the
+  // texts before and after (`editRange`), still with the paste's or the drop's input type.
   const bodyFieldRef = useCallback((node: HTMLTextAreaElement | null) => {
     element.current = node;
     if (node === null) return;
@@ -368,7 +372,12 @@ export function MentionField({
         start = Math.max(0, start - 1);
       if (start === end && input.inputType === "deleteContentForward")
         end = Math.min(node.value.length, end + 1);
-      pendingTextEdit.current = { inputType: input.inputType, range: { end, start } };
+      const recorded = pendingTextEdit.current?.inputType;
+      const inputType =
+        listEditRuns() && (recorded === "insertFromPaste" || recorded === "insertFromDrop")
+          ? recorded
+          : input.inputType;
+      pendingTextEdit.current = { inputType, range: { end, start } };
     };
     const pickerKeyDown = (event: globalThis.KeyboardEvent) => pickerKey.current(event);
     node.addEventListener("beforeinput", recordEdit);

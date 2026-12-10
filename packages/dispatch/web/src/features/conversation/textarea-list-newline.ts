@@ -1,12 +1,5 @@
 import { afterOpeners, splitMarks, unitEdge } from "./textarea-list-inline";
-import {
-  changesNothing,
-  itemTabEdit,
-  joinEdits,
-  moveItem,
-  quotedBlankLine,
-  shiftLines,
-} from "./textarea-list-move";
+import { changesNothing, itemTabEdit, joinEdits, moveItem, shiftLines } from "./textarea-list-move";
 import {
   caretLineItem,
   contentIndent,
@@ -24,7 +17,9 @@ import {
   marker,
   markerLine,
   markerWidth,
+  type NewlineEdit,
   nextMarker,
+  quotedBlankLine,
   quotePrefixLength,
   type SourceEdit,
 } from "./textarea-list-source";
@@ -33,15 +28,9 @@ import {
  * Newline planning: the edit the newline key makes on a list item's own line, which splits the
  * item, or moves out or ends an empty one, and where the caret then stands (`listNewlineEdit`,
  * `emptyItemEdit`). The item moves it shares with Tab are in `textarea-list-move.ts`, the reading
- * of the source in `textarea-list-source.ts` and the marks it splits in
- * `textarea-list-inline.ts`. Making the edit in the box is `textarea-list-keys.ts`'s.
+ * of the source and the edit's shape (`NewlineEdit`) in `textarea-list-source.ts` and the marks
+ * it splits in `textarea-list-inline.ts`. Making the edit in the box is `textarea-list-keys.ts`'s.
  */
-
-/** The newline key's edit of a box's text: `text` for `start`..`end`, and the caret's offset in
- *  the new text. */
-export interface NewlineEdit extends SourceEdit {
-  readonly caret: number;
-}
 
 /** Moves each later line, up to `end`, of the item whose marker `head` reads inside `quotes`
  *  quotes so that it stays in the item the newline key starts on a new marker line, by adding the
@@ -232,7 +221,7 @@ function otherBullet(text: string, start: number, head: ListMarker): string | un
  *  (`itemPlace`) and none in the blanks after them, and where a caret inside a construct the list
  *  keys keep whole stands at its nearer edge, or before it where it goes on past the marker line
  *  (`unitEdge`). The item is the one whose words the caret stands in, an inner item where markers
- *  share the line (`caretItem`). It splits the item: the next item of that list, with the item's
+ *  share the line (`caretLineItem`). It splits the item: the next item of its list, with the item's
  *  indent and kind of marker, takes what follows the caret and every later line the item held. A
  *  numbered item counts on. After a task's words, or inside them, the new item gets an empty
  *  box. Inside marked words, each mark the caret stands in closes before the new line and opens
@@ -336,7 +325,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     let closed = 0;
     if (inner !== undefined) {
       const before = text.slice(inner.wordsStart, place);
-      const cut = inner.wordsStart + before.replace(/[\p{Zs}\t\n\f\r]+$/u, "").length;
+      const cut = inner.wordsStart + before.trimEnd().length;
       if (cut === inner.wordsStart) return undefined;
       edits.push({ end: cut, start: cut, text: closers });
       closed = closers.length;
@@ -414,22 +403,24 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // The editor's caret stands before the blanks after it, at the start of the new item's
     // words, so the blanks go after the new marker, and after a task's new box, and the caret
     // ends before them. GFM's flanking rules use Unicode whitespace, unlike list padding, which
-    // uses only spaces and tabs. Non-code marks close before the whitespace before the caret and
+    // uses only spaces and tabs: micromark, which reads the box's text as the Proof editor does,
+    // takes it as JavaScript's `\s` (`unicodeWhitespace`,
+    // https://github.com/micromark/micromark/blob/main/packages/micromark-util-character/dev/index.js),
+    // which `trimEnd` trims too. Non-code marks close before the whitespace before the caret and
     // reopen after the whitespace after it; a code span keeps it. After a task's new box all of
     // it is words and moves nothing. After a marker only the leading spaces and tabs widen its
     // padding (`markerWidth`), so later lines move right as far. Padding that reaches five columns
     // is one column to CommonMark, and the rest code, so there only those spaces and tabs go;
-    // Unicode whitespace after them stays as words before the reopened marks.
+    // Unicode whitespace after them stays as words before the reopened marks. Each slice read
+    // here lies on the marker line, so none holds a line break.
     let cut = place;
     const blanks = inner?.code
       ? ""
-      : ((inner === undefined ? /^[ \t]*/ : /^[\p{Zs}\t\f\r]*/u).exec(
-          text.slice(place, head.end)
-        )?.[0] ?? "");
+      : ((inner === undefined ? /^[ \t]*/ : /^\s*/).exec(text.slice(place, head.end))?.[0] ?? "");
     const resume = place + blanks.length;
     if (inner !== undefined && !inner.code) {
       const before = text.slice(inner.wordsStart, place);
-      cut = inner.wordsStart + before.replace(/[\p{Zs}\t\n\f\r]+$/u, "").length;
+      cut = inner.wordsStart + before.trimEnd().length;
       if (cut === inner.wordsStart || resume === inner.wordsEnd) return undefined;
     }
     const paddingEnd = /^[ \t]*/.exec(blanks)?.[0].length ?? 0;
@@ -444,8 +435,10 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     edits.push({ end: resume, start: cut, text: `${line}${kept}${reopenLater ? "" : openers}` });
     lineCaret = cut + line.length;
     // With no blank first, the words typed there take the marks the new item's words open with,
-    // but the editor's code mark does not reach words typed right before the code.
-    if (kept === "" && !reopenLater) {
+    // but the editor's code mark does not reach words typed right before the code. Where the
+    // marks open on a later line (`reopenLater`), the kept whitespace holds more than spaces and
+    // tabs, so it is never empty.
+    if (kept === "") {
       const reopened = openers.length - (inner?.code ? inner.open.length : 0);
       lineCaret += reopened + afterOpeners(text, nodes, resume) - resume;
     }
@@ -463,20 +456,25 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     }
   }
   if (reopenLater && inner !== undefined) {
-    // Reopen at the next words, after each line's indent, any move of it, and non-code whitespace.
+    // Reopen at the next words, after each line's indent, any move of it, and whitespace. The
+    // mark is never a code span: the split inside words reopens later only outside code, and one
+    // at the end of the marker line's words never falls inside a code span that goes on past the
+    // line, which the list keys keep whole (`unitEdge`).
     let next = text.indexOf("\n", head.end) + 1;
     let at = next;
     while (next > 0 && next < inner.wordsEnd) {
       const nextEnd = text.indexOf("\n", next);
       const line = text.slice(next, nextEnd === -1 ? text.length : nextEnd);
       const indent = indentation(line, found.quotes).indentEnd;
-      const blanks = inner.code
-        ? 0
-        : (/^[\p{Zs}\t\f\r]*/u.exec(line.slice(indent))?.[0].length ?? 0);
+      const blanks = /^\s*/.exec(line.slice(indent))?.[0].length ?? 0;
       at = next + indent + blanks;
       if (nextEnd === -1 || at < nextEnd) break;
       next = nextEnd + 1;
     }
+    // Where nothing but blanks stands between there and the end of the mark's words, the mark
+    // would open again around none: the newline is the browser's own, as where the words after
+    // the caret on its line are nothing but blanks.
+    if (at >= inner.wordsEnd) return undefined;
     edits.push({ end: at, start: at, text: openers });
     edits.sort((a, b) => a.start - b.start);
   }

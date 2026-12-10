@@ -10,10 +10,12 @@ import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 import {
   blockWords,
   gfmItems,
+  gfmTree,
   itemWords,
   type MarkdownNode,
 } from "../../__tests__/markdown-list-items";
 import { listNewlineEdit } from "./textarea-list-newline";
+import type { NewlineEdit } from "./textarea-list-source";
 import { listTabEdit } from "./textarea-list-tab";
 import { listTypingEdit } from "./textarea-list-typing";
 
@@ -29,37 +31,65 @@ export function applyEdit(
   return text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
 }
 
+/** The engines whose events for `document.execCommand` the stand-in fires
+ *  (`standInExecCommand`): Chromium's, which Firefox's match, and WebKit's. */
+export const COMMAND_ENGINES = ["Chromium", "WebKit"] as const;
+
+/** An engine whose events for `document.execCommand` the stand-in fires (`COMMAND_ENGINES`). */
+export type CommandEngine = (typeof COMMAND_ENGINES)[number];
+
 /** Stands in for `document.execCommand`, which happy-dom lacks. Each command replaces the
- *  selection, puts the caret after its text and fires one non-cancelable `input`, no `beforeinput`.
- *  The WPT `input-events/input-events-exec-command.html` asserts insertText's event type and data
- *  and the absence of `beforeinput`. It does not test delete; its `deleteContentBackward` input
- *  here follows Chromium. The element's own `value` setter writes under React's setter, as a
- *  native edit does, so React reads the `input` as a change. Returns the recorded commands and
- *  the step that restores the original command. */
-export function standInExecCommand(field: HTMLTextAreaElement) {
+ *  selection, puts the caret after its text and fires one non-cancelable `input`. In Chromium,
+ *  the default, it fires no `beforeinput`: the WPT `input-events/input-events-exec-command.html`
+ *  (https://wpt.fyi/results/input-events/input-events-exec-command.html) asserts insertText's
+ *  event type and data and the absence of `beforeinput`. In WebKit, which fails that test, it
+ *  first fires a cancelable `beforeinput` with the command's input type and data, and one a
+ *  listener cancels stops the command, which then returns false. The WPT does not test delete;
+ *  its `deleteContentBackward` input here follows Chromium. The element's own `value` setter
+ *  writes under React's setter, as a native edit does, so React reads the `input` as a change. A
+ *  command run from a listener of another's events nests in it, which no list edit does: past
+ *  four levels the stand-in throws an error naming the nesting, so a box that takes its own
+ *  command's `beforeinput` as typing fails at once rather than nesting until memory runs out.
+ *  Returns the recorded commands and the step that restores the original command. */
+export function standInExecCommand(field: HTMLTextAreaElement, engine: CommandEngine = "Chromium") {
   const commands: (readonly [string, string | undefined])[] = [];
   const original = document.execCommand;
   const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
   if (setValue === undefined) throw new Error("A textarea has no value setter to write with");
+  /** The command's `beforeinput` or `input`, as the browser fires it. */
+  const commandInput = (type: string, command: string, text: string) => {
+    const input = new InputEvent(type, {
+      bubbles: true,
+      cancelable: type === "beforeinput",
+      data: text,
+      inputType: command === "insertText" ? "insertText" : "deleteContentBackward",
+    });
+    // happy-dom turns null data into "", unlike the browser's deletion event.
+    if (command === "delete") Object.defineProperty(input, "data", { value: null });
+    return input;
+  };
+  let nesting = 0;
   Object.defineProperty(document, "execCommand", {
     configurable: true,
     value: (command: string, _showUi?: boolean, value?: string) => {
       commands.push([command, value]);
-      const { selectionEnd, selectionStart, value: before } = field;
-      const text = command === "insertText" ? (value ?? "") : "";
-      setValue.call(field, before.slice(0, selectionStart) + text + before.slice(selectionEnd));
-      field.setSelectionRange(selectionStart + text.length, selectionStart + text.length);
-      const inputType = command === "insertText" ? "insertText" : "deleteContentBackward";
-      const input = new InputEvent("input", {
-        bubbles: true,
-        cancelable: false,
-        data: text,
-        inputType,
-      });
-      // happy-dom turns null data into "", unlike the browser's deletion event.
-      if (command === "delete") Object.defineProperty(input, "data", { value: null });
-      field.dispatchEvent(input);
-      return true;
+      if (nesting >= 4) {
+        throw new Error(`execCommand("${command}") ran nested in ${nesting} commands' events`);
+      }
+      nesting++;
+      try {
+        const text = command === "insertText" ? (value ?? "") : "";
+        const cancelled =
+          engine === "WebKit" && !field.dispatchEvent(commandInput("beforeinput", command, text));
+        if (cancelled) return false;
+        const { selectionEnd, selectionStart, value: before } = field;
+        setValue.call(field, before.slice(0, selectionStart) + text + before.slice(selectionEnd));
+        field.setSelectionRange(selectionStart + text.length, selectionStart + text.length);
+        field.dispatchEvent(commandInput("input", command, text));
+        return true;
+      } finally {
+        nesting--;
+      }
     },
   });
   const restore = () => {
@@ -161,12 +191,17 @@ export function itemRuns(markdown: string): readonly (readonly [boolean | null, 
   return items;
 }
 
+/** `text` with the newline key's or list typing's `edit` made to it: its `text` in place of
+ *  `start`..`end`, and the caret where the edit puts it. */
+export function applyNewlineEdit(text: string, edit: NewlineEdit) {
+  return { caret: edit.caret, text: text.slice(0, edit.start) + edit.text + text.slice(edit.end) };
+}
+
 /** The text and caret after the newline key with the caret at `caret`, or undefined where the
  *  key is the browser's own newline. */
 export function pressNewline(text: string, caret = text.length) {
   const edit = listNewlineEdit(text, caret);
-  if (edit === undefined) return undefined;
-  return { caret: edit.caret, text: text.slice(0, edit.start) + edit.text + text.slice(edit.end) };
+  return edit === undefined ? undefined : applyNewlineEdit(text, edit);
 }
 
 /** `text` with `Zed` typed at `caret`, where the newline key left the caret. */
@@ -180,15 +215,7 @@ export function typeZed(text: string, caret: number): string {
 export function typeMore(text: string, caret: number): string {
   const typing = listTypingEdit(text, caret, "More");
   if (typing === undefined) return `${text.slice(0, caret)}More${text.slice(caret)}`;
-  return text.slice(0, typing.start) + typing.text + text.slice(typing.end);
-}
-
-/** `markdown` as GFM reads it, with its task items: a task's box is none of its item's words. */
-export function gfmTree(markdown: string): MarkdownNode {
-  return fromMarkdown(markdown, {
-    extensions: [gfmTaskListItem()],
-    mdastExtensions: [gfmTaskListItemFromMarkdown()],
-  });
+  return applyNewlineEdit(text, typing).text;
 }
 
 /** The blocks GFM reads in each item of the first list of `markdown` that holds an item whose own

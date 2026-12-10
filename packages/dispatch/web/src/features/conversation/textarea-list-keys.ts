@@ -5,8 +5,8 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { moveTheBox } from "../doc/readers-place";
 import { diffRange } from "./block-spans";
 import { changesNothing } from "./textarea-list-move";
-import { listNewlineEdit, type NewlineEdit } from "./textarea-list-newline";
-import type { SourceEdit } from "./textarea-list-source";
+import { listNewlineEdit } from "./textarea-list-newline";
+import type { NewlineEdit, SourceEdit } from "./textarea-list-source";
 import { listSelectionTabEdit } from "./textarea-list-tab";
 import { listTypingEdit } from "./textarea-list-typing";
 
@@ -14,8 +14,9 @@ import { listTypingEdit } from "./textarea-list-typing";
  * The box's input handling for lists: the key handlers a host calls for Tab and Shift+Tab
  * (`textareaListKey`) and for its newline key (`textareaListNewline`), and the native listeners
  * that read typing, pastes, drops and an input method's words (`listenListTyping`). Each makes its
- * edit as one native command, whose undo the browser keeps. It plans no edit: the plans are
- * `textarea-list-tab.ts`'s, `textarea-list-newline.ts`'s and `textarea-list-typing.ts`'s.
+ * edit as one native command, whose undo the browser keeps (`listCommand`), and tells a host that
+ * records each edit's input type when that command runs (`listEditRuns`). It plans no edit: the
+ * plans are `textarea-list-tab.ts`'s, `textarea-list-newline.ts`'s and `textarea-list-typing.ts`'s.
  */
 
 /** Whether a box takes no typing now: disabled, read only, or inside a part marked disabled, as a
@@ -46,6 +47,39 @@ function exceedsMaxLength(field: HTMLTextAreaElement, edit: SourceEdit): boolean
   );
 }
 
+/** Whether the list's own native command runs now (`listCommand`). Chromium and Firefox fire only
+ *  `input` for `execCommand`, but WebKit also fires a cancelable `beforeinput` for it, with the
+ *  command's input type and words, which fails WPT's `input-events/input-events-exec-command.html`
+ *  (https://wpt.fyi/results/input-events/input-events-exec-command.html), and the W3C Editing WG
+ *  resolved at TPAC 2026 that every engine should fire it, Chromium and Firefox to change
+ *  (https://github.com/w3c/editing/issues/200). That input is the list's own edit, never typing
+ *  to take in its place (`typeWords`), which would run the command again inside itself. */
+let listCommandRuns = false;
+
+/** Whether the list's own native command runs now, for a host that records each edit's input
+ *  type from the box's `beforeinput`: in an engine that fires one for the command, the command
+ *  stands in for the paste or the drop whose words it writes, and the host keeps that input's
+ *  type (`listCommandRuns`). */
+export function listEditRuns(): boolean {
+  return listCommandRuns;
+}
+
+/** Runs the native `command` on the box's selection, `insertText` with `text` or `delete`, as one
+ *  edit whose undo the browser keeps, with `listCommandRuns` set while it runs, and returns
+ *  whether the browser made it. */
+function listCommand(
+  field: HTMLTextAreaElement,
+  command: "delete" | "insertText",
+  text?: string
+): boolean {
+  listCommandRuns = true;
+  try {
+    return field.ownerDocument.execCommand(command, false, text);
+  } finally {
+    listCommandRuns = false;
+  }
+}
+
 /** Makes a list edit of the box's text, `text` for `start`..`end`, as one native command, whose
  *  undo the browser keeps: insertText, or delete where `text` is empty. The caret then goes to
  *  `caret`; where the browser refuses the command the selection goes back where it was. Returns
@@ -59,9 +93,7 @@ function makeListEdit(field: HTMLTextAreaElement, edit: NewlineEdit): boolean {
   // alone included, closes that typing first, so undo restores the words typed before the edit.
   field.setSelectionRange(edit.start, edit.end);
   const made =
-    edit.text === ""
-      ? field.ownerDocument.execCommand("delete")
-      : field.ownerDocument.execCommand("insertText", false, edit.text);
+    edit.text === "" ? listCommand(field, "delete") : listCommand(field, "insertText", edit.text);
   if (!made) {
     field.setSelectionRange(selectionStart, selectionEnd);
     return false;
@@ -123,7 +155,7 @@ export function textareaListKey(
   }
   // Selecting a range separates consecutive native commands into individual undo steps.
   field.setSelectionRange(edit.start, edit.end);
-  const inserted = field.ownerDocument.execCommand("insertText", false, edit.replacement);
+  const inserted = listCommand(field, "insertText", edit.replacement);
   if (inserted) {
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd), selectionDirection);
     moveTheBox(field, scrollTop - field.scrollTop);
@@ -186,11 +218,11 @@ function inputWords(event: InputEvent): string | undefined {
  *  edit for them there, the box makes it (`makeListEdit`) in place of the browser's own input. An
  *  edit that adds nothing, as for blanks alone, makes no command, so it adds no undo step, and
  *  the input is cancelled with the text and the caret as they were. Any other input is the
- *  browser's: an input of another kind, of a composition or over a selection, any input in a box
- *  that takes no typing now, and one past the box's `maxLength`, which the browser's own input
- *  cuts to what fits. */
+ *  browser's: an input of another kind, of a composition or over a selection, the input of the
+ *  list's own command (`listCommandRuns`), any input in a box that takes no typing now, and one
+ *  past the box's `maxLength`, which the browser's own input cuts to what fits. */
 function typeWords(event: InputEvent, field: HTMLTextAreaElement): void {
-  if (!WORDS_INPUTS.has(event.inputType)) return;
+  if (listCommandRuns || !WORDS_INPUTS.has(event.inputType)) return;
   const { selectionStart, selectionEnd } = field;
   if (selectionStart !== selectionEnd || leftAlone(event, field)) return;
   const data = inputWords(event);

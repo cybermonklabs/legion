@@ -8,7 +8,16 @@ import {
 } from "@legion/proof-editor/testing";
 
 import { gfmItems } from "../../__tests__/markdown-list-items";
-import { applyEdit, expectMarked, markedBox, standInExecCommand } from "./textarea-list-fixture";
+import {
+  applyEdit,
+  applyNewlineEdit,
+  COMMAND_ENGINES,
+  type CommandEngine,
+  expectMarked,
+  markedBox,
+  standInExecCommand,
+  typeZed,
+} from "./textarea-list-fixture";
 import { listenListTyping } from "./textarea-list-keys";
 import { listTabEdit } from "./textarea-list-tab";
 import { listTypingEdit } from "./textarea-list-typing";
@@ -62,19 +71,6 @@ async function editorTabTyping(markdown: string, index: number, typed: string) {
   return typeInItem(tab.doc, index, typed);
 }
 
-/** `text` with `edit` made to it, and where the caret then stands. */
-function applyTyping(
-  text: string,
-  edit: {
-    readonly start: number;
-    readonly end: number;
-    readonly text: string;
-    readonly caret: number;
-  }
-) {
-  return { caret: edit.caret, text: text.slice(0, edit.start) + edit.text + text.slice(edit.end) };
-}
-
 // On a line of two markers the outer item's content opens with its sublist, and the document
 // editor holds an empty paragraph before that sublist, where the caret at the start of the outer
 // item's words, right before the inner marker, stands. Words typed there go into that paragraph,
@@ -110,7 +106,7 @@ for (const [before, item, after] of [
     const edit = listTypingEdit(text, caret, "Zed");
     expect(edit).toBeDefined();
     if (edit === undefined) throw new Error("No typing edit");
-    expect(applyTyping(text, edit)).toEqual({ caret: caret + 3, text: after });
+    expect(applyNewlineEdit(text, edit)).toEqual({ caret: caret + 3, text: after });
     const editor = await editorTyping(text, item, "Zed");
     expect(editor.empty).toBe(true);
     expect(gfmItems(editor.saved).some(([words]) => words === "Zed")).toBe(true);
@@ -154,7 +150,7 @@ for (const [before, item, after] of [
     expect(edit).toBeDefined();
     if (edit === undefined) throw new Error("No typing edit");
     expect([edit.start, edit.end]).toEqual([to - "Zed".length, to - "Zed".length]);
-    expect(applyTyping(text, edit)).toEqual({ caret: to, text: typed });
+    expect(applyNewlineEdit(text, edit)).toEqual({ caret: to, text: typed });
     const editor = await editorTyping(text, item, "Zed");
     expect(editor.empty).toBe(true);
     expect(gfmItems(typed)).toEqual(gfmItems(editor.saved));
@@ -243,7 +239,7 @@ for (const [before, tabbed, typed, items] of [
       const edit = listTypingEdit(text, tab.map(caret), "Zed");
       expect(edit).toBeDefined();
       if (edit === undefined) throw new Error("No typing edit");
-      expect(applyTyping(text, edit)).toEqual(after);
+      expect(applyNewlineEdit(text, edit)).toEqual(after);
     }
     for (let caret = text.lastIndexOf("\n", place) + 1; caret <= place; caret++) {
       const edit = listTypingEdit(text, caret, "Zed");
@@ -296,8 +292,9 @@ for (const [before, item] of [
     const text = before.replace("|", "");
     expect(listTypingEdit(text, caret, "Zed")).toBeUndefined();
     if (item === null) return;
-    const typed = `${text.slice(0, caret)}Zed${text.slice(caret)}`;
-    expect(gfmItems(typed)).toEqual(gfmItems((await editorTyping(text, item, "Zed")).saved));
+    expect(gfmItems(typeZed(text, caret))).toEqual(
+      gfmItems((await editorTyping(text, item, "Zed")).saved)
+    );
   });
 }
 
@@ -418,7 +415,7 @@ for (const [text, carets, after, items] of [
       expect(edit).toBeDefined();
       if (edit === undefined) throw new Error("No typing edit");
       expect([edit.start, edit.end]).toEqual([place, place]);
-      expect(applyTyping(text, edit)).toEqual({ caret: place + "Zed".length, text: after });
+      expect(applyNewlineEdit(text, edit)).toEqual({ caret: place + "Zed".length, text: after });
       expect(gfmItems(after)).toEqual(items);
       const editor = await editorTyping(text, 1, "Zed");
       expect(editor.empty).toBe(true);
@@ -530,14 +527,16 @@ const WAYS = waysOf("Zed");
 /** Each way the words ` Zed`, a blank and then a word, reach the caret (`waysOf`). */
 const BLANK_WAYS = waysOf(" Zed");
 
-/** Puts list typing (`listenListTyping`) and the stand-in command (`standInExecCommand`) on
- *  `field` for `check`, which reads the commands the box ran, and takes both off after it. */
+/** Puts list typing (`listenListTyping`) and the stand-in command (`standInExecCommand`), with
+ *  `engine`'s events, on `field` for `check`, which reads the commands the box ran, and takes both
+ *  off after it. */
 function withListTyping(
   field: HTMLTextAreaElement,
-  check: (commands: readonly (readonly [string, string | undefined])[]) => void
+  check: (commands: readonly (readonly [string, string | undefined])[]) => void,
+  engine: CommandEngine = "Chromium"
 ): void {
   const stopListTyping = listenListTyping(field);
-  const { commands, restore } = standInExecCommand(field);
+  const { commands, restore } = standInExecCommand(field, engine);
   try {
     check(commands);
   } finally {
@@ -549,24 +548,31 @@ function withListTyping(
 // The first character typed there, or before the outer item's words on their line, goes in at the
 // start of those words, with the inner marker's new line and indent, as one native insertText, and
 // the box takes it in place of the browser's own typing. The caret then stands after the typed
-// character, where the next characters are the browser's own typing. `|` marks the caret before
-// and after the typing.
-for (const [before, command, after] of [
-  ["- Alpha\n|- - Bravo", "Z\n  ", "- Alpha\n- Z|\n  - Bravo"],
-  ["- Alpha\n-| - Bravo", "Z\n  ", "- Alpha\n- Z|\n  - Bravo"],
-  ["- Alpha\n- |- Bravo", "Z\n  ", "- Alpha\n- Z|\n  - Bravo"],
-  ["|> 1. - Bravo", "Z\n>    ", "> 1. Z|\n>    - Bravo"],
-] as const) {
-  test(`typing before the inner marker makes one insertText and leaves the caret after the typed words: ${JSON.stringify(before)}`, () => {
-    const field = markedBox(before);
-    withListTyping(field, (commands) => {
-      expect(typeInto(field, "Z")).toBe(true);
-      expect(commands).toEqual([["insertText", command]]);
-      expectMarked(field, after);
-      expect(typeInto(field, "e")).toBe(false);
-      expect(commands).toHaveLength(1);
+// character, where the next characters are the browser's own typing. Where the engine fires a
+// `beforeinput` for that insertText, as WebKit does, that input is the command's own, which the box
+// takes as no typing. `|` marks the caret before and after the typing.
+for (const engine of COMMAND_ENGINES) {
+  for (const [before, command, after] of [
+    ["- Alpha\n|- - Bravo", "Z\n  ", "- Alpha\n- Z|\n  - Bravo"],
+    ["- Alpha\n-| - Bravo", "Z\n  ", "- Alpha\n- Z|\n  - Bravo"],
+    ["- Alpha\n- |- Bravo", "Z\n  ", "- Alpha\n- Z|\n  - Bravo"],
+    ["|> 1. - Bravo", "Z\n>    ", "> 1. Z|\n>    - Bravo"],
+  ] as const) {
+    test(`typing before the inner marker makes one insertText and leaves the caret after the typed words in ${engine}: ${JSON.stringify(before)}`, () => {
+      const field = markedBox(before);
+      withListTyping(
+        field,
+        (commands) => {
+          expect(typeInto(field, "Z")).toBe(true);
+          expect(commands).toEqual([["insertText", command]]);
+          expectMarked(field, after);
+          expect(typeInto(field, "e")).toBe(false);
+          expect(commands).toHaveLength(1);
+        },
+        engine
+      );
     });
-  });
+  }
 }
 
 // Words that reach the caret at the start of a line of two markers, or right before its inner

@@ -16,6 +16,7 @@ import {
   lineStart,
   markerWidth,
   nextMarker,
+  quotedBlankLine,
   type SourceEdit,
   sameList,
   selectionMarker,
@@ -132,12 +133,6 @@ export function joinsList(
   );
 }
 
-/** A blank line inside the quotes of the line that starts at `start`, whose marker `head` reads:
- *  the line's quotes, with no blank after the last, and a line break. */
-export function quotedBlankLine(text: string, start: number, head: ListMarker): string {
-  return `${text.slice(start, start + head.prefixEnd).replace(/[ \t]+$/, "")}\n`;
-}
-
 /** Shift+Tab on the items of `list` at the indexes `lifted`, in order: each moves out to the
  *  marker column of `parent`, the item the list stands in, and the items after it, up to the
  *  next one lifted, move with their subtrees to its content column, so they stay at their level
@@ -155,19 +150,20 @@ export function quotedBlankLine(text: string, start: number, head: ListMarker): 
  *  line, its marker on a line of its own or after `parent`'s, a blank line after it would end
  *  it, empty, and leave the blocks out of the list: the blank lines between its marker line and
  *  the blocks go, so they stay in it. Where `apart`, as for the newline key on that item
- *  (`emptyItemEdit`), the blocks go in an item of their own right after it, as the Proof
- *  editor's Enter lifts the item and puts its parent's later blocks in a new item that copies
- *  `parent`: its marker is the next of the lifted item's list where that item goes on `parent`'s
- *  list (`sameList`), else the next of `parent`'s (`nextMarker`), and a paragraph there takes
- *  `parent`'s task box, as GFM reads one (`afterTaskBox`). That marker takes the first block's
- *  indent up to `parent`'s content column. Indented code keeps its blanks past that column after
- *  the marker; any other block but a paragraph moves left by them instead, its later lines as far
- *  as that column, so the marker keeps its own padding and the blocks after it stay in the new
- *  item, and a fence's code keeps its own. Past item 999999999, which no marker follows,
- *  no new item goes there, and the blocks stay in the lifted item, as Shift+Tab keeps them: the
- *  key still moves the item out. Where the lifted item goes on `parent`'s list, on a line of its
- *  own, the blank lines before it go too, so no blank line separates it from the item before it.
- *  Adds the changes to `edits` and returns where the last line it moves ends. */
+ *  (`emptyItemEdit` in `textarea-list-newline.ts`), the blocks go in an item of their own right
+ *  after it, as the Proof editor's Enter lifts the item and puts its parent's later blocks in a
+ *  new item that copies `parent`: its marker is the next of the lifted item's list where that
+ *  item goes on `parent`'s list (`sameList`), else the next of `parent`'s (`nextMarker`), and a
+ *  paragraph there takes `parent`'s task box, as GFM reads one (`afterTaskBox`). That marker
+ *  takes the first block's indent up to `parent`'s content column. Indented code keeps its
+ *  blanks past that column after the marker; any other block but a paragraph moves left by them
+ *  instead, its later lines as far as that column, so the marker keeps its own padding and the
+ *  blocks after it stay in the new item, and a fence's code keeps its own. Past item 999999999,
+ *  which no marker follows, no new item goes there, and the blocks stay in the lifted item, as
+ *  Shift+Tab keeps them: the key still moves the item out. Where the lifted item goes on
+ *  `parent`'s list, on a line of its own, the blank lines before it go too, so no blank line
+ *  separates it from the item before it. Adds the changes to `edits` and returns where the last
+ *  line it moves ends. */
 export function liftItems(
   text: string,
   list: List,
@@ -335,8 +331,8 @@ export function joinEdits(
  *  `start`. The item, and the item it moves by, can be one whose marker follows another's on its
  *  line (`selectionMarker`); Shift+Tab on such an item reads the paragraph, if any, that its line
  *  opens right after (`lineParagraph`, `liftItems`). Where `apart`, as for the newline key on an
- *  empty last item (`emptyItemEdit`), Shift+Tab puts the parent's blocks after the item's list in
- *  an item of their own after it (`liftItems`). */
+ *  empty last item (`emptyItemEdit` in `textarea-list-newline.ts`), Shift+Tab puts the parent's
+ *  blocks after the item's list in an item of their own after it (`liftItems`). */
 export function itemTabEdit(
   text: string,
   start: number,

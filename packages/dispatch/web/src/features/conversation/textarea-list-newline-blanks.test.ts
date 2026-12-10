@@ -1,6 +1,7 @@
 /**
  * The newline key before blanks that go after the new marker: the blanks after the caret in
- * marked words, Unicode whitespace among them, and between plain words.
+ * marked words, Unicode whitespace among them, and between plain words; and the key left to the
+ * browser where a split mark would keep nothing but blanks on one side.
  */
 
 import { expect, test } from "bun:test";
@@ -8,10 +9,11 @@ import { expect, test } from "bun:test";
 import { gfmItems } from "../../__tests__/markdown-list-items";
 import { itemRuns, pressNewline, typeZed } from "./textarea-list-fixture";
 
-// GFM's mark flanking uses Unicode whitespace too: it stays outside the closed and reopened
-// marks, but only leading ASCII spaces and tabs widen marker padding. A Unicode space starts the
-// new item's words and moves no later line; an ASCII blank after it is words too. A code span
-// keeps both kinds of whitespace inside the code.
+// GFM's mark flanking uses Unicode whitespace too, as micromark reads it: JavaScript's `\s`, the
+// byte order mark U+FEFF among it. It stays outside the closed and reopened marks, but only
+// leading ASCII spaces and tabs widen marker padding. A Unicode space starts the new item's words
+// and moves no later line; an ASCII blank after it is words too. A code span keeps both kinds of
+// whitespace inside the code.
 // The spaces after the caret in marked words go after the new marker and before the marks opened
 // again, and the caret ends before them, as between plain words: they widen the marker's padding,
 // so the item's child list moves right as far and stays in the new item, before and after typing,
@@ -54,7 +56,7 @@ for (const [before, at, after, caret, items, runs, typed, typedRuns] of [
       [null, [["Kid", ""]]],
     ],
   ],
-  ...(["\u00a0", "\u3000"] as const).flatMap(
+  ...(["\u00a0", "\u3000", "\ufeff"] as const).flatMap(
     (space) =>
       [
         [
@@ -495,7 +497,7 @@ for (const [before, at, after, caret, items, runs, typed, typedRuns] of [
       [null, [["Kid", ""]]],
     ],
   ],
-  ...(["\u00a0", "\u3000"] as const).flatMap(
+  ...(["\u00a0", "\u3000", "\ufeff"] as const).flatMap(
     (space) =>
       [
         [
@@ -819,5 +821,20 @@ for (const [before, at, after, caret, items, typed] of [
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
     expect(gfmItems(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
+// Where a split of a mark would leave it nothing but blanks on one side, the newline key is the
+// browser's own: before the caret, after it on its line, and after it past the line's end, where
+// the next line holds nothing but blanks before the mark's words end, so the mark would open again
+// around none. `|` marks the caret.
+for (const before of [
+  "- [\u00a0 |Bold](https://x.y)",
+  "- [Bold| \u00a0](https://x.y)",
+  "- [Bold|\u00a0\n\u00a0](https://x.y)",
+  "- [Bold|\n](https://x.y)",
+] as const) {
+  test(`the newline key stays the browser's own where a split mark keeps nothing but blanks on one side: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toBeUndefined();
   });
 }

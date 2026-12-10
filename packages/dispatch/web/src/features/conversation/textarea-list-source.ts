@@ -9,9 +9,10 @@ import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
  * How the list keys read a list's Markdown source: the tree they read (`ITEM_WORDS`), the item a
  * line or a caret stands in (`locateLine`, `caretLineItem`), a marker and its columns
  * (`markerLine`, `marker`, `selectionMarker`), the probes that show a bare marker's list context
- * (`withProbes`), and the paragraph an item's line opens right after or continues
- * (`lineParagraph`, `lineContinuesParagraph`). It plans no edit: the item moves both keys plan
- * with are in `textarea-list-move.ts`, the places in an item's words in
+ * (`withProbes`), the paragraph an item's line opens right after or continues (`lineParagraph`,
+ * `lineContinuesParagraph`), and the blank line inside a line's quotes (`quotedBlankLine`). It
+ * plans no edit, but names the shapes of the plans' edits (`SourceEdit`, `NewlineEdit`): the item
+ * moves both keys plan with are in `textarea-list-move.ts`, the places in an item's words in
  * `textarea-list-inline.ts`, and each key's plan in `textarea-list-tab.ts`,
  * `textarea-list-newline.ts` and `textarea-list-typing.ts`.
  */
@@ -29,7 +30,7 @@ export type Inline = Extract<Block, { type: "paragraph" }>["children"][number];
 
 /** CommonMark with GFM's strikethrough and bare web addresses, so that the list keys read the
  *  marks and the units of an item's words as the Proof editor holds them (`splitMarks`,
- *  `unitAround`). A task's box stays words, as the list keys read it, and no other GFM construct
+ *  `unitEdge`). A task's box stays words, as the list keys read it, and no other GFM construct
  *  changes which lines are list items. The bare addresses' transform, which finds a few more of
  *  them in the text after the parse, is left out: it leaves the links it makes, and the text
  *  around them, with no place in the source. */
@@ -223,10 +224,18 @@ export function selectionMarker(
   };
 }
 
+/** A change of a box's text that a list edit is made of: `text` for `start`..`end`. */
 export interface SourceEdit {
   readonly start: number;
   readonly end: number;
   readonly text: string;
+}
+
+/** A list edit of a box's text that also puts the caret: `text` for `start`..`end`, and the
+ *  caret's offset in the new text. The newline key (`listNewlineEdit`) and list typing
+ *  (`listTypingEdit`) plan it, and `textarea-list-keys.ts` makes it. */
+export interface NewlineEdit extends SourceEdit {
+  readonly caret: number;
 }
 
 /** Content put after a bare marker, at `at`, so that CommonMark shows the marker's list context. */
@@ -563,6 +572,12 @@ export function caretLineItem(
 export function innerLead(text: string, start: number, head: ListMarker): string {
   const quoteSpace = head.needsQuoteSpace && head.indent > 0 ? 1 : 0;
   return `${text.slice(start, start + head.prefixEnd)}${" ".repeat(head.indent + quoteSpace)}`;
+}
+
+/** A blank line inside the quotes of the line that starts at `start`, whose marker `head` reads:
+ *  the line's quotes, with no blank after the last, and a line break. */
+export function quotedBlankLine(text: string, start: number, head: ListMarker): string {
+  return `${text.slice(start, start + head.prefixEnd).replace(/[ \t]+$/, "")}\n`;
 }
 
 /** Whether CommonMark lets the item whose marker `head` reads start on the line right after a

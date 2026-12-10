@@ -4,9 +4,9 @@ import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
 /**
  * How a test reads the list items CommonMark finds in Markdown, from the tree
- * `mdast-util-from-markdown` builds, and with `gfmItems` GitHub's task items too, so that every
- * test that reads them names an item by the same words. `paragraphWords`, `blockWords` and
- * `firstItem` read the words and blocks of a tree each test parses with its own options.
+ * `mdast-util-from-markdown` builds, and with `gfmTree` and `gfmItems` GitHub's task items too, so
+ * that every test that reads them names an item by the same words. `paragraphWords`, `blockWords`
+ * and `firstItem` read the words and blocks of a tree each test parses with its own options.
  */
 
 /** A node of the tree `fromMarkdown` builds, as far as a list reader looks into it. */
@@ -67,9 +67,17 @@ export function markdownItems(markdown: string): MarkdownItems {
 }
 
 /** A node of the tree GFM reads, with a list item's box: checked, unchecked, or null for none. */
-interface TaskNode extends MarkdownNode {
+export interface TaskNode extends MarkdownNode {
   readonly checked?: boolean | null;
   readonly children?: readonly TaskNode[];
+}
+
+/** `markdown` as GFM reads it, with its task items: a task's box is none of its item's words. */
+export function gfmTree(markdown: string): TaskNode {
+  return fromMarkdown(markdown, {
+    extensions: [gfmTaskListItem()],
+    mdastExtensions: [gfmTaskListItemFromMarkdown()],
+  });
 }
 
 /** A list item GFM reads: its own words, its parent item's words or null for an item in no other
@@ -82,8 +90,8 @@ export type GfmItem = readonly [
   checked: boolean | null,
 ];
 
-/** The list items GFM reads in `markdown`, in document order. A task's box is no words of its
- *  item. */
+/** The list items GFM reads in `markdown` (`gfmTree`), in document order. A task's box is no
+ *  words of its item. */
 export function gfmItems(markdown: string): readonly GfmItem[] {
   const items: GfmItem[] = [];
   const walk = (node: TaskNode, parent: string | null, depth: number) => {
@@ -92,13 +100,6 @@ export function gfmItems(markdown: string): readonly GfmItem[] {
     if (words !== undefined) items.push([words, parent, inner, node.checked ?? null]);
     for (const child of node.children ?? []) walk(child, words ?? parent, inner);
   };
-  walk(
-    fromMarkdown(markdown, {
-      extensions: [gfmTaskListItem()],
-      mdastExtensions: [gfmTaskListItemFromMarkdown()],
-    }),
-    null,
-    0
-  );
+  walk(gfmTree(markdown), null, 0);
   return items;
 }

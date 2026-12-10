@@ -21,7 +21,7 @@ import * as readersPlace from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { type BlockSpans, mapSpans } from "./block-spans";
 import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
-import { standInExecCommand } from "./textarea-list-fixture";
+import { COMMAND_ENGINES, standInExecCommand } from "./textarea-list-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -327,66 +327,77 @@ function dragWords(field: HTMLTextAreaElement, start: number, end: number, at: n
 }
 
 // A block whose words were cut and are pasted before the inner marker of a line of two markers,
-// where the list's own command writes them in place of the paste, still comes back. The command
-// fires no `beforeinput`, so the paste's record names the change it makes, and a paste is what
-// `mapSpans` puts a held block back for.
-test("a block's words cut and pasted before the inner marker of a line of two markers keep the block", async () => {
-  const before = "Zed\n\n- Alpha\n- - Bravo";
-  const changes: MentionFieldChange[] = [];
-  const user = userEvent.setup();
-  const { restore } = renderField(undefined, false, { body: before, changes });
-  const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
-  const { restore: restoreCommand } = standInExecCommand(field);
-  try {
-    // The cut of Zed's block, and then the paste of Zed before the inner marker.
-    await user.click(field);
-    field.setSelectionRange(0, "Zed\n\n".length);
-    await user.cut();
-    expect(field.value).toBe("- Alpha\n- - Bravo");
-    field.setSelectionRange("- Alpha\n- ".length, "- Alpha\n- ".length);
-    await user.paste("Zed");
-    expect(field.value).toBe("- Alpha\n- Zed\n  - Bravo");
-    expect(changes.map((change) => change.inputType)).toEqual(["deleteByCut", "insertFromPaste"]);
-    const spans = spansAfter(before, changes);
-    expect(spans.held).toEqual([]);
-    expect(spans.live).toContainEqual({
-      end: "- Alpha\n- Zed".length,
-      id: "b1",
-      start: "- Alpha\n- ".length,
-    });
-  } finally {
-    restoreCommand();
-    restore();
-  }
-});
+// where the list's own command writes them in place of the paste, still comes back: the paste's
+// record names the change the command makes, and a paste is what `mapSpans` puts a held block
+// back for. Chromium's command fires no `beforeinput`, so the record stays the paste's own;
+// WebKit's fires one, whose record keeps the paste's input type.
+for (const engine of COMMAND_ENGINES) {
+  test(`a block's words cut and pasted before the inner marker of a line of two markers keep the block in ${engine}`, async () => {
+    const before = "Zed\n\n- Alpha\n- - Bravo";
+    const changes: MentionFieldChange[] = [];
+    const user = userEvent.setup();
+    const { restore } = renderField(undefined, false, { body: before, changes });
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const { restore: restoreCommand } = standInExecCommand(field, engine);
+    try {
+      // The cut of Zed's block, and then the paste of Zed before the inner marker.
+      await user.click(field);
+      field.setSelectionRange(0, "Zed\n\n".length);
+      await user.cut();
+      expect(field.value).toBe("- Alpha\n- - Bravo");
+      field.setSelectionRange("- Alpha\n- ".length, "- Alpha\n- ".length);
+      await user.paste("Zed");
+      expect(field.value).toBe("- Alpha\n- Zed\n  - Bravo");
+      expect(changes.map((change) => change.inputType)).toEqual(["deleteByCut", "insertFromPaste"]);
+      const spans = spansAfter(before, changes);
+      expect(spans.held).toEqual([]);
+      expect(spans.live).toContainEqual({
+        end: "- Alpha\n- Zed".length,
+        id: "b1",
+        start: "- Alpha\n- ".length,
+      });
+    } finally {
+      restoreCommand();
+      restore();
+    }
+  });
+}
 
-// The list command changes the dropped text before React reads the drop. The original drop
-// record must survive, and its source selection must fall back to the text diff for span mapping.
-test("a block's words dragged before the inner marker of a line of two markers keep the block", async () => {
-  const before = "Zed\n\n- Alpha\n- - Bravo";
-  const changes: MentionFieldChange[] = [];
-  const user = userEvent.setup();
-  const { restore } = renderField(undefined, false, { body: before, changes });
-  const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
-  const { restore: restoreCommand } = standInExecCommand(field);
-  try {
-    await user.click(field);
-    act(() => dragWords(field, 0, "Zed".length, "\n\n- Alpha\n- ".length));
-    expect(field.value).toBe("\n\n- Alpha\n- Zed\n  - Bravo");
-    expect(changes.map((change) => change.inputType)).toEqual(["deleteByDrag", "insertFromDrop"]);
-    expect(changes[1]?.range).toEqual({ end: 0, start: 0 });
-    const spans = spansAfter(before, changes);
-    expect(spans.held).toEqual([]);
-    expect(spans.live).toContainEqual({
-      end: "\n\n- Alpha\n- Zed".length,
-      id: "b1",
-      start: "\n\n- Alpha\n- ".length,
-    });
-  } finally {
-    restoreCommand();
-    restore();
-  }
-});
+// The list command changes the dropped text before React reads the drop. The drop's input type
+// must survive, and since the range recorded does not explain the change from the text before
+// the drop, span mapping falls back to the text diff. That range is the drop's own selection
+// where the command fires no `beforeinput`, as in Chromium, and the command's where it fires one,
+// as in WebKit.
+for (const engine of COMMAND_ENGINES) {
+  test(`a block's words dragged before the inner marker of a line of two markers keep the block in ${engine}`, async () => {
+    const before = "Zed\n\n- Alpha\n- - Bravo";
+    const changes: MentionFieldChange[] = [];
+    const user = userEvent.setup();
+    const { restore } = renderField(undefined, false, { body: before, changes });
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const { restore: restoreCommand } = standInExecCommand(field, engine);
+    try {
+      await user.click(field);
+      act(() => dragWords(field, 0, "Zed".length, "\n\n- Alpha\n- ".length));
+      expect(field.value).toBe("\n\n- Alpha\n- Zed\n  - Bravo");
+      expect(changes.map((change) => change.inputType)).toEqual(["deleteByDrag", "insertFromDrop"]);
+      const command = "\n\n- Alpha\n- Zed".length;
+      expect(changes[1]?.range).toEqual(
+        engine === "WebKit" ? { end: command, start: command } : { end: 0, start: 0 }
+      );
+      const spans = spansAfter(before, changes);
+      expect(spans.held).toEqual([]);
+      expect(spans.live).toContainEqual({
+        end: "\n\n- Alpha\n- Zed".length,
+        id: "b1",
+        start: "\n\n- Alpha\n- ".length,
+      });
+    } finally {
+      restoreCommand();
+      restore();
+    }
+  });
+}
 
 test("a growing inline field re-places an unchanged active option but same-height edits do not", async () => {
   const user = userEvent.setup();

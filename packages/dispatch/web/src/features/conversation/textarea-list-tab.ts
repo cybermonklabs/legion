@@ -42,7 +42,7 @@ import {
  */
 
 /** Moves the item whose words the caret stands in, an inner item where markers share its line
- *  (`caretItem`), with its source subtree, and on lift adopts its later siblings at their old
+ *  (`caretLineItem`), with its source subtree, and on lift adopts its later siblings at their old
  *  depth and the blocks after its list in its parent item. A caret before the item's words on its
  *  marker line stands in that item, and `map` puts it where the Proof editor's caret stands, which
  *  has no place before the words: at their start (`itemPlace`), past the opening delimiters of the
@@ -115,7 +115,7 @@ function touchesItem(
 
 /** The tree the moves of the selection `from`..`to` are planned in, how an offset of the source it
  *  was parsed from maps onto `text`, and the lines of `bare` markers. A bare marker on a line of
- *  the selection that is no item is probed as `locateLine` probes it, and kept where the probe
+ *  the selection that is no item is probed as `caretLineItem` probes it, and kept where the probe
  *  makes it an item in another item. One parse with every probe reads them all; where it keeps
  *  only some, a last parse holds those alone. `tree` is `text`'s own, with no probe. */
 function selectionTree(text: string, from: number, to: number, tree: readonly Block[]) {

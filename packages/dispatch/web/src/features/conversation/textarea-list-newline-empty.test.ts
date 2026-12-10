@@ -11,9 +11,10 @@ import {
   blockWords,
   firstItem,
   gfmItems,
+  gfmTree,
   type MarkdownNode,
 } from "../../__tests__/markdown-list-items";
-import { gfmTree, listBlocks, pressNewline, typeZed } from "./textarea-list-fixture";
+import { listBlocks, pressNewline, typeZed } from "./textarea-list-fixture";
 
 /** The blocks GFM reads in the first list item of `markdown`, in order: each paragraph as its
  *  words, a task's box not among them, and each other block as its type. */

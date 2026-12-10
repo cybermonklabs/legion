@@ -10,12 +10,15 @@ import { expect, test } from "bun:test";
 import { gfmItems, markdownItems } from "../../__tests__/markdown-list-items";
 import {
   applyListKey,
+  COMMAND_ENGINES,
+  expectMarked,
   itemDepth,
+  markedBox,
   pressNewline,
   standInExecCommand,
   typeZed,
 } from "./textarea-list-fixture";
-import { textareaListNewline } from "./textarea-list-keys";
+import { listenListTyping, textareaListNewline } from "./textarea-list-keys";
 import { listNewlineEdit } from "./textarea-list-newline";
 
 /** The text after the newline key with the caret at `caret`, or undefined where the key is the
@@ -543,6 +546,28 @@ for (const [value, at, command, after, caret] of [
       expect([field.selectionStart, field.selectionEnd]).toEqual([caret, caret]);
     } finally {
       restore();
+    }
+  });
+}
+
+// The newline key's command is the box's own edit, never typing for list typing to take in its
+// place, whichever events the engine fires for it: at the start of a line of two markers, where
+// list typing has an edit for the command's words were they typed (`listTypingEdit`), the key
+// still makes its one insertText, though WebKit fires a `beforeinput` for it. `|` marks the caret
+// before and after the key.
+for (const engine of COMMAND_ENGINES) {
+  test(`the newline key's command is no typing at a line of two markers in ${engine}`, () => {
+    const field = markedBox("- |- Bravo");
+    const stopListTyping = listenListTyping(field);
+    const { commands, restore } = standInExecCommand(field, engine);
+    try {
+      const event = new KeyboardEvent("keydown", { cancelable: true, key: "Enter", keyCode: 13 });
+      expect(textareaListNewline(event, field, "Enter")).toBe(true);
+      expect(commands).toEqual([["insertText", "\n- "]]);
+      expectMarked(field, "- \n- |- Bravo");
+    } finally {
+      restore();
+      stopListTyping();
     }
   });
 }
