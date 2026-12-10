@@ -2119,14 +2119,26 @@ func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, row
 
 // resumeTaskOn is the resume task of the step of s's task, as it is composed: ResumeTask with none
 // of a send's decorations. Default steps keep the generic phase resume: their stored rows
-// identify the worker, but no owner supplied a task block. rows is the issue's phases rows where
-// the caller read them, nil for none (standingPart).
+// identify the worker, but no owner supplied a task block, so it names no task, step or report.
+// It still names the task's pull requests, as a start does (pullRequestText): its own and, for the
+// task that works the issue's links, each it links. rows is the issue's phases rows where the
+// caller read them, nil for none (standingPart).
 func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, error) {
 	if s.walk.Version.Source == record.PlanSourceDefault {
 		at, err := taskWorkingCopy(s.issue, s.workPhase(), s.walk.Branch, e.cfg.WorkspaceDir)
 		if err != nil {
 			return "", err
 		}
+		pr, err := e.scopePullRequestRow(ctx, tx, s)
+		if err != nil {
+			return "", err
+		}
+		pull, links, err := e.pullRequestText(ctx, tx, s, pr)
+		if err != nil {
+			return "", err
+		}
+		at.pull = pull
+		at.links = links
 		return resumeText(s.issue, at), nil
 	}
 	at, err := e.standingPart(ctx, tx, s, rows)

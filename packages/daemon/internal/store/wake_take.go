@@ -269,23 +269,23 @@ func ownTokenSQL(project, issue, role string) string {
 // token from a row of its own rather than the start's would read a no-claim start of one role as
 // another's.
 func startNamesClaim(token string) string {
-	return `(` + startClaimSQL + ` = ` + token + `)`
+	return `(` + string(startClaimSQL) + ` = ` + token + `)`
 }
 
-// startOwnTokenSQL is the own token of an outbox start's own role (ClaimOf), built from the start's
-// own row `outbox` the way the claims table holds it (ownTokenSQL over the start's issue, project
-// and role columns): the claim a start that names none acts on.
-var startOwnTokenSQL = ownTokenSQL("lower(split_part(outbox.issue, '-', 1))", "outbox.issue", "coalesce(outbox.payload->>'role', '')")
+// startOwnTokenSQL is the own token of an outbox start's own role (ClaimOf), built once at init
+// from the start's own row `outbox` the way the claims table holds it (ownTokenSQL over the
+// start's issue, project and role columns): the claim a start that names none acts on.
+var startOwnTokenSQL = builtSQL(ownTokenSQL("lower(split_part(outbox.issue, '-', 1))", "outbox.issue", "coalesce(outbox.payload->>'role', '')"))
 
-// startClaimSQL is the claim a start acts on: its payload's claim, else its role's own.
-// The start selectors and idle view share SuperviseRequest.ClaimOf's rule through it.
-var startClaimSQL = `coalesce(nullif(outbox.payload->>'claim', ''), ` + startOwnTokenSQL + `)`
+// startClaimSQL is the claim a start acts on, built once at init: its payload's claim, else its
+// role's own. The start selectors and idle view share SuperviseRequest.ClaimOf's rule through it.
+var startClaimSQL = builtSQL(`coalesce(nullif(outbox.payload->>'claim', ''), ` + string(startOwnTokenSQL) + `)`)
 
 // startNamesClaimIn is startNamesClaim for any claim of tokens, an SQL expression of a text[]: a
 // start that names no claim is read by the role's own claim among tokens, and only it (ClaimOf),
 // its own token built from the start's own row (startOwnTokenSQL), not from a correlated claims row.
 func startNamesClaimIn(tokens string) string {
-	return `(` + startClaimSQL + ` = any(` + tokens + `))`
+	return `(` + string(startClaimSQL) + ` = any(` + tokens + `))`
 }
 
 // StartQueued is whether the outbox holds a `start` that brings issue's role back at generation:

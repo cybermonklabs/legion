@@ -207,16 +207,19 @@ func (s rollBackStore) recordID(place string) string {
 
 // wayBack runs the way back an operator runs with the daemon stopped. A rollback past the release
 // that records each step runs the ways back of the migrations above it that the store recorded
-// first, newest release first, since a rollback undoes the newest release first. Two of them
-// reshape a table the step records' block or the release before reads, and run here, in that
-// order: the release that stores one row for each run of a step
-// (docs/rollbacks/20261207052831_step_runs.md), the newest, which folds step_starts back to one row
-// for each place and names its claim agent again, as the earlier release reads it, and the release
-// that keys a phases row by its step (docs/rollbacks/20261203085337_phase_step_key.md), which writes
-// the key (issue, role) again: the earlier release's upsert of a phases row names it, and no unique
-// index of the newer key answers it. The following list is the schema's inventory of nineteen
-// migrations stamped above the key of a phases row by its step, not a way-back execution sequence;
-// they are recorded here too, in stamp order:
+// first, newest release first, since a rollback undoes the newest release first. Three of them run
+// here, in that order: the release that gives an earlier reviewer's decision its run
+// (docs/rollbacks/20261210084214_legacy_reviewer_runs.md), the newest, which deletes its version
+// row alone, so the roll forward applies it again after the step runs, whose run rows it reads; and
+// two that reshape a table the step records' block or the release before reads: the release that
+// stores one row for each run of a step (docs/rollbacks/20261207052831_step_runs.md), which folds
+// step_starts back to one row for each place and names its claim agent again, as the earlier
+// release reads it, and the release that keys a phases row by its step
+// (docs/rollbacks/20261203085337_phase_step_key.md), which writes the key (issue, role) again: the
+// earlier release's upsert of a phases row names it, and no unique index of the newer key answers
+// it. The following list is the schema's inventory of nineteen migrations stamped above the key of
+// a phases row by its step, not a way-back execution sequence; they are recorded here too, in stamp
+// order:
 // 20261203110224_claim_session_agent, 20261203131223_step_suspension_and_delivery_agent,
 // 20261203182604_pod_resume_claim, 20261203182606_release_suspends_claims, 20261204000100_task_held,
 // 20261204000200_step_wait, 20261204000201_waited_starts, 20261204000300_delivery_branch,
@@ -256,23 +259,26 @@ func (s rollBackStore) recordID(place string) string {
 // queued supervise starts and claim_agent_from_steps, which 20261203110224_claim_session_agent
 // creates over step_starts and plan_steps and whose way back drops it. None of rollBackStore's
 // tests seeds a supervise row, a cap_prompt row, a pending delivery, a pod resume or a release, or
-// calls the function, and the three ways back here, the roll forward and each test of them read
+// calls the function, and the four ways back here, the roll forward and each test of them read
 // only issues, phases, step_starts, step_starts_rollback and the outbox's step records; the roll
-// forward then applies only the three migrations these ways back re-arm (rollForward).
+// forward then applies only the four migrations these ways back re-arm (rollForward), and the
+// legacy reviewer runs' writes a run only for a reviewer's phases row that holds a decision, which
+// none of rollBackStore's tests seeds.
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
+	s.exec(wayBackOf(s.t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
 	s.exec(wayBackOf(s.t, stepRunsVersion, stepRunsRelease))
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))
 	s.exec(wayBackOf(s.t, migrations.StepRecordsRollForward, stepRecordsRelease))
 }
 
-// rollForward is the newer image's Migrate, which applies the three migrations the way back
-// re-armed: the roll forward, the key of a phases row by its step, and one row for each run of a
-// step.
+// rollForward is the newer image's Migrate, which applies the four migrations the way back
+// re-armed: the roll forward, the key of a phases row by its step, one row for each run of a step,
+// and the ended run of an earlier reviewer's decision.
 func (s rollBackStore) rollForward() {
 	s.t.Helper()
-	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 3 {
-		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the three the way back re-armed", applied, err)
+	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 4 {
+		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the four the way back re-armed", applied, err)
 	}
 }
 

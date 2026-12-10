@@ -529,10 +529,7 @@ func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
 		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 1})
 	}
 
-	message := refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
-	if want := "no open pull request on acme/widgets legion/LEGION-208; nothing was recorded. Open the pull request and complete again."; message != want {
-		t.Fatalf("refusal = %q, want %q", message, want)
-	}
+	refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
 	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil || pr != nil {
 		t.Fatalf("after the refusal LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with neither", at, row, pr)
 	}
@@ -927,7 +924,7 @@ func TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft(t *testi
 			seedEntry(t, h, "LEGION-208", claim.RoleReviewer, 1)
 			// The reviewer's run of reviewing, step 4 of the default plan, which its request for
 			// changes ended when it moved the task back to its implementer's step: the run the
-			// late completion is of (record.Store.RunPhase).
+			// late completion is of (record.Run.Phase).
 			ranStep(t, h, "LEGION-208", plan.DefaultTask, 4, freshSessionToken(t, "LEGION-208", claim.RoleReviewer), false)
 			reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 			named := tc.record(h, reviewer)

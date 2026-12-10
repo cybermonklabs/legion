@@ -640,7 +640,7 @@ func TestAFurtherCompletionAfterATakenBehindCompletionIsAnsweredAsNoLongerTheRol
 // that entry the entry fence answers HANDOFF_NOT_CURRENT_PHASE, as it answers any role at a phase
 // it does not work (intake.EntryFence's guard for admitted). Level with it the completion goes on
 // to the workflow, which refuses the architect before it reads the phase the completion is of
-// (record.Store.RunPhase, where the architect runs no run at admitted, so the route takes the
+// (record.Run.Phase of its claim's run, where the architect runs no run at admitted, so the route takes the
 // phase its task stands in). The control is the same behind completion at accepting, which the
 // architect worked before this change too: there the fence reads on and refuses it for its
 // entry. Every one of them leaves the issue where it stood and the row on its entry.

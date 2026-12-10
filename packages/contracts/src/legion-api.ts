@@ -1042,6 +1042,50 @@ const legionIssue = z.object({
   key: nonEmptyString.optional(),
   generation: z.number().int().nonnegative().optional(),
   phase: z.enum(LEGION_PHASES),
+  /** The phase a completion by the claim named in `GET /legion/v1/issues/{key}/record?claim=<token>`
+   * is of (entry 20261207105549 (completion-phase)): the phase of the stored run that claim runs,
+   * or last ran, at the issue's generation, else for an architect claim the phase its task stands
+   * in, which the daemon's completion route reads that claim's completion against. It describes
+   * the completion and grants no right to complete it. Present only on a record whose query names
+   * a stored claim of that issue in the daemon's project for which the daemon selects a phase:
+   * none is guessed for another claim with no stored run or a claim of no task of the plan, which
+   * still reads `completionRetroReport`. Absent from every issue of the state and from a record
+   * whose query names no such claim. A caller below
+   * that entry is served the record without the key. `handoff_complete` reads it to find the
+   * handoff record it reports (`packages/pi-shared/src/handoff-record.ts`). The fourteen words are
+   * the phases the daemon stores, frozen at that entry, which is why they are listed here rather
+   * than taken from `LEGION_PHASES`. */
+  completionPhase: z
+    .enum([
+      "admitted",
+      "awaiting_person",
+      "awaiting_children",
+      "planning",
+      "implementing",
+      "testing",
+      "reviewing",
+      "step",
+      "accepting",
+      "retro",
+      "merging",
+      "verifying",
+      "done",
+      "held",
+    ])
+    .optional(),
+  /** Exactly whether servedRetroRun identifies a no-phase retro for the named stored claim
+   * (entry 20261207105549). A retained marker can remain true after a report for rated replays.
+   * Without that marker, matching the retained turn's generation/entry requires an open retro
+   * and becomes false when it closes. An unrated call after a report follows the phase/refusal
+   * route. This never overrides completionPhase or exposes the run number or report authority.
+   * It can be present without completionPhase. A POST recomputes the selection from its own
+   * snapshot, so a state change after this GET can change the outcome.
+   * False describes a valid claim serving none. Absence is not a proven false: no matching
+   * recorded issue/claim or an older reader. Global/unclaimed records omit both metadata keys.
+   * `handoff_complete` reads it before it asks for a phase: a rated completion with no verdict
+   * whose record says true is posted as that retro's report
+   * (`packages/pi-shared/src/legion-phase-ops.ts`). */
+  completionRetroReport: z.boolean().optional(),
   /** The role of the deployment that works the issue's running step, where the issue stands at
    * `step` or its hold took it out of `step` (the deployment roles' contract entry): no phase
    * names such a role, so the phase alone does not say who works the issue. Absent at every other
@@ -1306,26 +1350,6 @@ const legionIssue = z.object({
    * none, and a caller whose contract is below that entry is served every issue without it (the
    * daemon's `withoutClaimLeft`), which is why a reader takes it as optional. */
   claimLeft: legionClaimLeft.optional(),
-  /** The phase a completion by the claim the caller names is of (the completion-phase entry,
-   * `api.Issue.CompletionPhase`): the phase of the run that claim runs, or last ran, at the
-   * issue's generation, which the completion route reads that claim's completion against. Only
-   * `GET /legion/v1/issues/{key}/record?claim=<token>` writes it: absent where the caller names no
-   * claim or names one that runs no run at the issue's generation, from every issue of the state,
-   * and from every record the route serves a caller below the entry (the daemon's
-   * `withoutCompletionPhase`), which is why a reader takes it as optional. `handoff_complete`
-   * reads it to find the handoff record it reports (`packages/pi-shared/src/handoff-record.ts`). */
-  completionPhase: z
-    .enum([
-      "planning",
-      "implementing",
-      "testing",
-      "reviewing",
-      "accepting",
-      "retro",
-      "merging",
-      "step",
-    ])
-    .optional(),
   /** `api.Issue.StartWaitsForPod`: each start that waits for the issue's pod, built before the
    * deployment defined the role of its step or without the slot of its claim, or, for a start on a
    * task's own branch, by a daemon whose shim cannot adopt that branch, which runs no process of
@@ -2181,13 +2205,15 @@ export const legionStateMessage = z
 
 export type LegionStateMessage = z.output<typeof legionStateMessage>;
 
-/** `api.Issue` again, as the body of `GET /legion/v1/issues/{key}/record` (contract 193): one
- * issue's record, equal field for field to the value the whole-project body holds under
- * `issues.<key>`, but for `completionPhase`, which the route adds for a caller that names its
- * claim (`?claim=<token>`, the completion-phase entry) and the state never carries. It is the very
- * schema `LegionStateResponse` reads that value with, so the two readers cannot drift apart. The
- * daemon answers 404 with the code `RECORD_NOT_FOUND` for an issue it records nothing of, which
- * is the client's absent-record branch and no body at all. */
+/** `api.Issue`, the body of `GET /legion/v1/issues/{key}/record` (contract 193).
+ * An unclaimed record equals the whole-project body's `issues.<key>` value field for field.
+ * A query naming a stored claim of this issue (`?claim=<token>`) can also carry completionPhase
+ * and completionRetroReport (entry 20261207105549). The former describes the claim's phase
+ * completion. The latter is exactly servedRetroRun's descriptor: a retained marker can outlast a
+ * report, but the retained-turn fallback ends when the retro closes. Absence is not a proven
+ * false. Neither grants authority, and global issues carry neither key. Older strict callers
+ * receive neither key. Both answers use the same issue schema.
+ * An unrecorded issue returns 404 RECORD_NOT_FOUND, the client's absent-record branch. */
 export const LegionIssueRecordResponse = legionIssue;
 
 /** `api.Health`, the body of `GET /healthz` (contract 193): that the daemon is serving, and the
@@ -2837,10 +2863,14 @@ const legionPodUpdateRounds = z.object({
 
 /** `api.OperatorClaims`, the body of `GET /legion/v1/operator/claims`, in token order, with what
  * the daemon's last pod-update sweep decided beside the claims. The Go CLI reads this answer and
- * the plugin's client parses it nowhere, so its fields stay required. */
+ * the plugin's client parses it nowhere, so its fields stay required. `next` (contract entry
+ * 20261205113131 operator-claims-page) is the token of a page's last claim where more claims
+ * follow, the `after` of the next page's request; the last page, and every answer that is no page,
+ * carry none. */
 export const LegionOperatorClaimsResponse = z.object({
   claims: z.array(LegionOperatorClaimResponse),
   pod_update_rounds: legionPodUpdateRounds,
+  next: nonEmptyString.optional(),
 });
 
 export const LegionGrantResponse = z.object({
@@ -3497,13 +3527,15 @@ export const LegionDefectWithdrawResponse = z.object({
   defect: nonEmptyString.optional(),
   state: nonEmptyString.optional(),
 });
-/** What plugin code takes the value of in one issue's record: `legion-phase-ops.ts` reads the
- * issue's phase for a fieldless `handoff_complete`, and hands its pull request and the phase of
- * the claim's completion (`completionPhase`, which the record route writes for the claim the
- * tool names) to `handoff-record.ts`, which reads that phase to find the handoff record the
- * completion reports, and that pull request's state and head to let an implementer's completion
- * in implementing through at the merged head once GitHub deleted the branch; a named check report
- * reads no record.
+/** What plugin code takes the value of in one issue's record: `legion-phase-ops.ts` reads, for a
+ * fieldless `handoff_complete` read for its claim, whether the claim serves a retro of no phase
+ * (`completionRetroReport`), which sends a rated completion with no verdict as that retro's
+ * report, and otherwise hands the issue's phase, its pull request and the phase of the claim's
+ * completion (`completionPhase`) to `handoff-record.ts`, which reads that phase to find the
+ * handoff record the completion reports, the issue's phase to tell a phase the claim's run has
+ * left, and that pull request's state and head to let an implementer's completion in implementing
+ * through at the merged head once GitHub deleted the branch; the record route writes both
+ * completion keys for the claim the tool names, and a named check report reads no record.
  * The controller's `read_state` summary (`pi-legion/src/tools.ts`) reads each issue's status, hold
  * reason, slot and design gate, and the spec step's entry in its gated steps (its step, status and
  * basis). It also reads the state and both turn times of the architect's claim and every worker's
@@ -3519,6 +3551,7 @@ export const LegionDefectWithdrawResponse = z.object({
 const ISSUE_RECORD_READS = [
   "phase",
   "completionPhase",
+  "completionRetroReport",
   "pullRequest",
   "pullRequest.state",
   "pullRequest.head",

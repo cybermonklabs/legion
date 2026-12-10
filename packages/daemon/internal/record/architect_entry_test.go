@@ -117,7 +117,7 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIsOnItsRun(t *tes
 
 	// The entry its worker took is the claim's own record of the turn that confirmed that task,
 	// and it is read back for the architect as for the tester.
-	claims, err := st.Claims(ctx)
+	claims, err := st.EveryClaimOfProject(ctx, issue.Project)
 	must(t, err)
 	served := map[claim.Token]supervise.Claim{}
 	for _, held := range claims {

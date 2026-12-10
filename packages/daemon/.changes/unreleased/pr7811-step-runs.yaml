@@ -37,9 +37,11 @@ body: |-
   Held notices and journal entries name the task for every plan, including the default plan
   given to a legacy issue. Their labels no longer depend on the number of tasks in the plan.
   A claim's reports resolve only runs that store that claim, not runs whose current plan names the
-  same logical agent. Production-check starts, retirement, close and look-id repair use the
-  checking run's claim at the check's recorded task and generation, including an ended numbered
-  agent's run after the merge.
+  same logical agent, and only runs of the issue's current generation: a run of an earlier
+  generation is not the claim's run there, even while the store still holds it open.
+  Production-check starts, retirement, close and look-id repair use the checking run's claim at
+  the check's recorded task and generation, including an ended numbered agent's run after the
+  merge.
   Entry and silence repairs judge pending deliveries, queued starts and finished merges at the
   selected task's phase, not the issue's aggregate phase. A worker waiting on its own task is
   neither resent work nor reported silent because another task stands at an earlier phase.
@@ -57,9 +59,21 @@ body: |-
   the stored run's actual claim and the task's hold, while keeping each queued row's lease and
   position in the admission line.
   The claim-qualified record route (`GET /legion/v1/issues/<key>/record?claim=<token>`) serves
-  `completionPhase`, the phase of that claim's current or latest run in the issue's generation.
-  The completion pane reads that field instead of deriving a phase from the role and the issue.
-  Contract entry `20261207105549_completion-phase` adds the field and omits it for older clients.
+  `completionPhase` as the phase of that stored claim's current or latest run in the issue's
+  generation, or, for an architect's claim with no run there whose phase is known, the phase its
+  task stands in; it names no phase for any other claim with no such run and for a claim of no
+  task of the plan, where it read the phase the stored role works before. `completionRetroReport`,
+  whether the claim serves a retro of no phase, is served beside it, a valid claim serving none
+  reading false, also where no phase is named. The completion route selects the same way from its
+  own snapshot, and reads the completion's stored claim there; where it names no phase it judges
+  an older plugin's completion against the phase its task stands in, as the workflow does.
+  The completion pane reads both fields: a rated completion with no verdict whose record says the
+  claim serves a retro of no phase is that retro's report, and every other completion reports the
+  handoff of the phase `completionPhase` names. A record that names no phase is refused in the
+  pane, so the pane needs a daemon from contract entry `20261207105549_completion-phase`, which
+  omits both fields for older clients.
+  `record.Store.RunPhase` is removed: each reader takes a run's phase with `record.Run.Phase` on
+  the run it resolved.
   A parent released from its child hold regains its review-bound slot from the released task's
   standing, not the stale held copy.
   Owner sign-offs are kept in `step_sign_offs`, separate from step runs. Their first move into

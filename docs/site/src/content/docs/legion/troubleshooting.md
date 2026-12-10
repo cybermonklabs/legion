@@ -1086,9 +1086,32 @@ about two thirds of the rate, about 5 a minute at the default, so a hundred clai
 twenty minutes. A wake for a role that has an Envoy message waiting, the relaunch of a role whose
 own process died, and the merger's start after an architect signs off an issue wait in a first
 queue that the pacing lets out ahead of the rest, which keep one turn in four
-([legion.yaml](/legion/legion/running-legion/#legionyaml)); the line `supervise: wake ran` of a
-wake that queue let out names why in `reason` (`message`, `death` or `sign-off`). A restart
-forgets each waiting wake's place. The launches it finds unfinished, a
+([legion.yaml](/legion/legion/running-legion/#legionyaml)).
+The line `supervise: wake ran` of a wake that queue let out names its current `reason` (`message`,
+`death` or `sign-off`) when one stands; a restored first-queue position whose old reason cleared
+names none.
+An issue's numeric priority gives no wake a preference.
+
+A controller's or operator's suspension or stop keeps a waiting launch's queue position in memory.
+The machine saves its queue, join sequence, original join time and original join turn.
+A resume, retry or fresh session returns the next launch before later joins of its queue.
+A kept first-queue place survives clearing a charged death. A current first-queue reason,
+including sign-off, promotes a kept second-queue place. A let-out that wins the race with the
+suspension or stop spends the place.
+
+The place ends at the claim's next let-out or ready agent.
+The operator's direct retry of a launch that still waits runs immediately, without a paced turn.
+The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
+sequence orders only launches of equal rank in that queue. A launch of higher effective delivery
+rank goes first there.
+
+A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
+The entry is its join, a later message or sign-off mark, or the return of a kept place. The bound
+holds while it stays in that queue until its let-out. `k` counts first-queue let-outs ahead of it
+in that interval, including returned kept places. An older kept place can delay a newer one.
+The log's `joinedAt` and `turnsWaited` count from the original join.
+
+A daemon restart forgets each waiting wake's place. The launches it finds unfinished, a
 claim launching with no process, and the relaunches of processes the previous daemon found dead go
 back into the pacing's two queues, each queue in one order, the order their tasks were queued, the
 oldest first, so among those a claim that waited before the restart goes ahead of work owed after
@@ -1117,12 +1140,20 @@ jitter spreads a
 single wake around it, by about 4 intervals at 200 turns ahead. A change to the queues can move
 that moment earlier or later, so two reads can name two moments: for example, a wake ahead of it
 in its own queue that leaves moves it earlier, and a wake that joins the first queue while it
-waits in the second moves it later. The daemon logs both: the wake's own line when it runs,
-`supervise: wake ran`, names the `dueAtJoin` it was first given, how much `laterThanDue` its work
-started, read as the work starts rather than at the pacing's let-out, and the wakes that went
-ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile; a `turnLate` there is a turn,
-or the daemon's decision after it, that came more than one interval late. A `catch-up` names the
-same fields, its work starting when the outbox publishes it.
+waits in the second moves it later.
+The daemon logs both: the wake's own line when it runs, `supervise: wake ran`, names `dueAtJoin`, `passedBy`, `leftAhead` and `laterThanDue` for a recorded wait at the latest join.
+`dueAtJoin` is that join's due moment.
+`laterThanDue` measures how much later than that the work started, read as the work starts rather than at the pacing's let-out.
+`passedBy` counts wakes that went ahead after that join.
+`leftAhead` counts wakes ahead that gave their place up.
+For a returned kept place, these four fields describe the wait at its return, not its original join.
+
+A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
+`joinedAt` and `turnsWaited` still describe the original join.
+
+A `turnLate` there is a turn, or the daemon's decision after it, that came more than one interval late.
+A `catch-up` that waited names the same fields, its work starting when the outbox publishes it.
+It names `letOutAt` but no `joinedAt`, since its notice records no join.
 To see why one claim waits, read its lines in the daemon's log: `supervise: this launch waits for
 its turn in the wake pacing` when it joined, with the turns and both queues ahead of it, and
 `supervise: the launch waiting for its turn in the wake pacing was dropped` with the `cause`, where
@@ -2106,20 +2137,27 @@ These arrive as messages on the Dispatch issue:
   `squash_merge_commit_message` reads, and asks no person. A merge GitHub refuses is the merger's to decide
   on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
   re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back
-  for a change to the change's own logic, or tell the architect what only a person can change. A pull
-  request a person already merged needs nothing: the daemon reads that merge and closes the
-  issue — or, for a root whose tree still runs, once the last other issue of that tree is done or
-  parked.
+  for a change to the change's own logic, or tell the architect what only a person can change.
+  A pull request a person already merged needs no second merge.
+  The issue still runs its ordinary remaining task steps before `verifying`, then waits for
+  [the close conditions](/legion/legion/concepts/#the-close).
 - **An implementer's completion refused `HANDOFF_NO_PULL_REQUEST`.** The implementer's completion
   of implementing reads GitHub, as the implement App, for the open pull request on the issue's
-  branch, `legion/<KEY>`. The issue moves on only on a pull request open at the completion's
-  commit, or one the daemon recorded merged. One the daemon has not recorded yet (its opened
-  webhook lost or still waiting) is recorded there and the issue moves on. A pull request merged
-  while the issue was in `implementing` already told the architect (`pr-merged`), and the
-  completion is applied and moves the issue on. With none, the completion is refused and nothing
-  is recorded: `no open pull request on <owner>/<repo> legion/<KEY>; nothing was recorded. Open
-  the pull request and complete again.` The implementer opens it and completes again at the same
-  commit. With the open pull request at another head, the completion is refused too, and nothing
+  branch, `legion/<KEY>`. For ordinary PR-based task work, a completion moves the issue on only
+  on a pull request open at the completion's commit, or its own pull request recorded merged.
+  One the daemon has not recorded yet (its opened webhook lost or still waiting) is recorded there
+  and the completion moves the issue on. An own pull request merged before `merging` keeps the
+  ordinary remaining task steps. With no eligible own pull request, the completion is refused
+  and nothing is recorded. Use the matching remedy:
+
+  - For repository work, open a new pull request and complete on it.
+  - For a next change after a retained predecessor merge, with no own pull request and only an
+    external record corrected, send the architect the exact changed record, version and evidence,
+    then stop. Create no empty commit or pull request and claim no completion.
+    Follow the [independent-result procedure](/legion/legion/concepts/#a-next-change-without-a-pull-request).
+    This route does not accept `handoff_complete` without a pull request.
+
+  With the open pull request at another head, the completion is refused too, and nothing
   is recorded: `the open pull request #<n> on <owner>/<repo> legion/<KEY> is at head <head>, not
   at this completion's commit <commit>; nothing was recorded. If <head> holds <commit>, stand on
   it (…), write the handoff record with head set to <head>, and complete again. If <commit> is
@@ -2667,14 +2705,18 @@ legion/<KEY>, so <KEY> stays in implementing.` The daemon's read of that issue �
 every handoff — found an issue in `implementing` whose implementer recorded its handoff, with no
 open or merged pull request recorded and none GitHub lists open on its branch. That happens
 when the implementer's completion was applied without GitHub's answer (the read failed), or when
-the pull request was closed without merging since. A pull request merged since tells the architect
-`pr-merged` instead, and the implementer's completion moves the issue on it. The issue stays in
-`implementing` until a pull request is open on the branch at the handoff commit. The implementer
-opens it, and the daemon records it from its webhook or its next read of the issue. The daemon
-then moves the issue to its task's next step, or to its merge and its retro where implementing is
-the last step. When the work should not go on, the architect decides the issue's phase as for a pull
-request closed without merging. The notice comes once per handoff commit, from whichever read
-finds it first.
+the pull request was closed without merging since. An own pull request merged since tells the architect
+`pr-merged` instead, and the implementer's completion moves the issue on it.
+
+For a next change after a retained predecessor merge, with no own pull request and only an external record corrected,
+the architect uses the [independent-result procedure](/legion/legion/concepts/#a-next-change-without-a-pull-request).
+Do not open an empty pull request or claim a completion for that route.
+
+For ordinary PR-based work, the issue stays in `implementing` until a pull request is open on the branch at the handoff commit.
+The implementer opens it, and the daemon records it from its webhook or its next read of the issue.
+The daemon then moves the issue to its task's next step, or to its merge and its retro where implementing is the last step.
+When the work should not go on, the architect decides the issue's phase as for a pull request closed without merging.
+The notice comes once per handoff commit, from whichever read finds it first.
 
 The same notice tells of a completion that waits on a pull request open at another head:
 `<KEY>'s implementer completed at <commit>, and its pull request #<n> on <owner>/<repo>

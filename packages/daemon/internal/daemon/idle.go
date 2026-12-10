@@ -241,28 +241,25 @@ func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
 	podUID := w.runningPod(issue)
 	// The release's line and the wake of its lane are hooks of the mark's commit, so a mark whose
 	// reply is lost and that the store says committed still says so and still wakes its lane, and
-	// so are a left pod's close's (closedLeftPod). The kept pod's record stays after the
-	// transaction: it is a write of its own.
-	var marked bool
-	err := store.Transact(ctx, w.idleStore.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		marked, err = w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-			view.PodUID = podUID
-			decision = workflow.IdleRelease(view, now, w.idlePeriod, image, repositoryDrifted)
-			since, found := view.QuietSince()
-			quiet = found && now.Sub(since) >= w.idlePeriod
-			holding = view.Holding
-			switch {
-			case decision.Close:
-				return leftPodCloseRows(view, decision, now)
-			case !decision.Release:
-				return store.IdleReleaseMark{}, nil
-			}
-			return idleReleaseRows(view, decision, now)
-		})
-		if err != nil || !marked {
-			return err
+	// so are a left pod's close's (closedLeftPod). The kept pod's record stays after the release:
+	// it is a write of its own. The release decides on a read-only snapshot first and takes the
+	// fact lock only where that decision writes rows (store.ReleaseIdleIssue), so decide can run
+	// twice: it sets every value it reports on each call, and the values after the call are those
+	// of the decision that counts.
+	marked, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+		view.PodUID = podUID
+		decision = workflow.IdleRelease(view, now, w.idlePeriod, image, repositoryDrifted)
+		since, found := view.QuietSince()
+		quiet = found && now.Sub(since) >= w.idlePeriod
+		holding = view.Holding
+		switch {
+		case decision.Close:
+			return leftPodCloseRows(view, decision, now)
+		case !decision.Release:
+			return store.IdleReleaseMark{}, nil
 		}
+		return idleReleaseRows(view, decision, now)
+	}, func(ctx context.Context) error {
 		if decision.Close {
 			return w.closedLeftPod(ctx, issue, decision, holding)
 		}
@@ -359,10 +356,8 @@ func (w *workflowRuntime) releaseUnownedPods(ctx context.Context) {
 // longer holds ends the pass here. That order is this rule's own economy, not a nicety: this
 // release changes no claim, so an issue it has released keeps every claim stopped and stands in
 // the candidate answer for ever. Deciding it inside a transaction would cost one
-// store.ReleaseIdleIssue a minute for ever, and that transaction opens by taking the daemon's
-// global fact serializer (treelifecycle.Serialize) — the same lock the intake takes for every
-// fact, which is the very cost the candidate filter exists to avoid. On the INFRA deployment at
-// 2026-11-10 21:23Z, 33 of the project's issues stood in that state.
+// store.ReleaseIdleIssue a minute for ever. On one deployment, 33 of the project's issues stood in
+// that state.
 //
 // Such a pass still ends an open hold streak of the pod, and reads whether there is one first
 // (store.OpenPodHold): a pod with no streak is left alone, since an update that matches no row
@@ -404,47 +399,43 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	var byOperator, byController []string
 	podUID := w.runningPod(issue)
 	// The mark's line and the wake of its lane are hooks of its commit, as the idle pass's are. The
-	// pass counts the release from what Transact answers, never from a hook, so a hook the watcher
-	// runs later changes no count of a pass.
-	var marked bool
-	err := store.Transact(ctx, w.idleStore.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		marked, err = w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-			// The read above, before the transaction, found the Sandbox, and the rule is asked first
-			// on that answer, as it is on the pod a decline on record is read against.
-			view.PodUID = podUID
-			if !view.PauseUnused && podLacksAllRoles(w.idleRuntime, issue, view.PauseRolesOnly) {
-				view.PauseUnused = true
-			}
-			decision = workflow.UnownedPodRelease(view, now, w.idlePeriod, true)
-			if decision.TurnsOnKeptVolume() {
-				// Two reads of the runtime are made under the transaction's lock, and only of a pod
-				// the rule would otherwise release with a read or hold for a read that failed, which
-				// is rare. The first asks for the Sandbox again, since a release of this pod can have
-				// finished since the read above, and only the runtime can say so (the doc comment
-				// above). The rule holds a Sandbox gone now as unowned_sandbox_gone before it reads
-				// the volume, so the second read is made only of a Sandbox still there: whether it
-				// keeps a volume the issue's next pod mounts, which the release keeps and so needs
-				// no read of and holds for no failed one (pods.IdleView.KeptVolume). That answer is
-				// a read of the runtime's informer's Sandbox that decodes the claim templates
-				// (internal/runtime/sandbox's IssueKeepsVolume), which no pass's tick pays.
-				_, present := w.idleRuntime.IssueSandbox(issue)
-				view.KeptVolume = present && w.idleRuntime.IssueKeepsVolume(issue, now)
-				decision = workflow.UnownedPodRelease(view, now, w.idlePeriod, present)
-			}
-			since, found := view.QuietSince()
-			quiet = found && now.Sub(since) >= w.idlePeriod
-			holding = view.Holding
-			waiting, heldFor = view.StartsWaitingForPod, view.HeldFor
-			byOperator, byController = heldSuspensions(view)
-			if !decision.Release {
-				return store.IdleReleaseMark{}, nil
-			}
-			return unownedReleaseRows(view, decision, now)
-		})
-		if err != nil || !marked {
-			return err
+	// pass counts the release from what ReleaseIdleIssue answers, never from a hook, so a hook the
+	// watcher runs later changes no count of a pass. decide can run twice, on the snapshot and
+	// again under the lock (store.ReleaseIdleIssue): it sets every value it reports on each call.
+	marked, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+		// The read above, before the release, found the Sandbox, and the rule is asked first on
+		// that answer, as it is on the pod a decline on record is read against.
+		view.PodUID = podUID
+		if !view.PauseUnused && podLacksAllRoles(w.idleRuntime, issue, view.PauseRolesOnly) {
+			view.PauseUnused = true
 		}
+		decision = workflow.UnownedPodRelease(view, now, w.idlePeriod, true)
+		if decision.TurnsOnKeptVolume() {
+			// Two reads of the runtime are made in the decision, and only of a pod the rule would
+			// otherwise release with a read or hold for a read that failed, which is rare; the
+			// decision that counts makes them under the fact lock. The first asks for the Sandbox
+			// again, since a release of this pod can have finished since the read above, and only
+			// the runtime can say so (the doc comment above). The rule holds a Sandbox gone now as
+			// unowned_sandbox_gone before it reads the volume, so the second read is made only of a
+			// Sandbox still there: whether it keeps a volume the issue's next pod mounts, which the
+			// release keeps and so needs no read of and holds for no failed one
+			// (pods.IdleView.KeptVolume). That answer is a read of the runtime's informer's Sandbox
+			// that decodes the claim templates (internal/runtime/sandbox's IssueKeepsVolume), which
+			// no pass's tick pays.
+			_, present := w.idleRuntime.IssueSandbox(issue)
+			view.KeptVolume = present && w.idleRuntime.IssueKeepsVolume(issue, now)
+			decision = workflow.UnownedPodRelease(view, now, w.idlePeriod, present)
+		}
+		since, found := view.QuietSince()
+		quiet = found && now.Sub(since) >= w.idlePeriod
+		holding = view.Holding
+		waiting, heldFor = view.StartsWaitingForPod, view.HeldFor
+		byOperator, byController = heldSuspensions(view)
+		if !decision.Release {
+			return store.IdleReleaseMark{}, nil
+		}
+		return unownedReleaseRows(view, decision, now)
+	}, func(ctx context.Context) error {
 		store.OnCommit(ctx, func() {
 			// The line that ends this release is the teardown's, and it is the release's one Info
 			// line, whoever waits on it; the mark is a Debug line here for that reason.
@@ -599,27 +590,26 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 	var decision workflow.IdleDecision
 	var quiet, holding bool
 	podUID := w.runningPod(issue)
-	var closed, gone bool
-	err := store.Transact(ctx, w.idleStore.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		closed, err = w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-			view.PodUID = podUID
-			decision = workflow.LeftPodClose(view, now, w.idlePeriod)
-			since, found := view.QuietSince()
-			quiet = found && now.Sub(since) >= w.idlePeriod
-			holding = view.Holding
-			if !decision.Close {
-				return store.IdleReleaseMark{}, nil
-			}
-			if _, present := w.idleRuntime.IssueSandbox(issue); !present {
-				gone = true
-				return store.IdleReleaseMark{}, nil
-			}
-			return leftPodCloseRows(view, decision, now)
-		})
-		if err != nil || !closed {
-			return err
+	var gone bool
+	// decide can run twice, on the snapshot and again under the lock (store.ReleaseIdleIssue): it
+	// sets every value it reports on each call, gone included, so a Sandbox gone at the second
+	// read is what the pass reports.
+	closed, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+		view.PodUID = podUID
+		decision = workflow.LeftPodClose(view, now, w.idlePeriod)
+		since, found := view.QuietSince()
+		quiet = found && now.Sub(since) >= w.idlePeriod
+		holding = view.Holding
+		gone = false
+		if !decision.Close {
+			return store.IdleReleaseMark{}, nil
 		}
+		if _, present := w.idleRuntime.IssueSandbox(issue); !present {
+			gone = true
+			return store.IdleReleaseMark{}, nil
+		}
+		return leftPodCloseRows(view, decision, now)
+	}, func(ctx context.Context) error {
 		return w.closedLeftPod(ctx, issue, decision, holding)
 	})
 	if err != nil {

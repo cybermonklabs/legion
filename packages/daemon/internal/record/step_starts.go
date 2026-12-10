@@ -116,8 +116,9 @@ const (
 // move back. The run's start moment (Run.StartedAt) is when the entry was raised. A new
 // generation's clear empties the two texts and keeps the rest (Store.ClearGeneration). The zero
 // RunEntry is a start that raised no entry: the owner's acceptance, the boot's open of an
-// uncounted run whose run before it raised none, a promotion's start of a step whose worker it does
-// not start, a retro opened after a close.
+// uncounted run whose run before it, of the task's generation, raised none (or, of an earlier
+// generation, whose step's phases row holds none: OpenUncountedStep), a promotion's start of a step
+// whose worker it does not start, a retro opened after a close.
 type RunEntry struct {
 	Entry     int64
 	Task      string
@@ -299,12 +300,12 @@ type RunStart struct {
 
 // runRole is the role the run's step runs as, of a row of step_starts named by its table's name, as
 // the run stores it (pods.RunRoleSQL, Run.Role).
-var runRole = pods.RunRoleSQL("step_starts")
+var runRole = builtSQL(pods.RunRoleSQL("step_starts"))
 
 // runColumns is every column of step_starts in the order scanRun reads them, and the role that
 // works the run (runRole) last. Each statement that reads them names the table step_starts with no
 // alias, as runRole names it.
-var runColumns = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
+var runColumns builtSQL = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
 	entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, started_at, run, record, start_totals,
 	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, ` + runRole
 
@@ -419,7 +420,7 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 		from (select 1) one
 		left join lateral (select plan.artifact_id, plan.version from issue_plans plan
 			where plan.issue = $1 and plan.generation = $2 order by plan.version desc limit 1) given on true
-		returning `+runColumns,
+		returning `+string(runColumns),
 		task.issue, int64(task.generation), task.id, place.Kind, place.Position, starts, string(start.Claim), at, kept,
 		start.Entry.Entry, storetext.Text(start.Entry.Task), storetext.Text(start.Entry.Given), string(start.Entry.From), start.Entry.MovedBack,
 		branch, prRepo, prNumber, textOf(written.StartCommit)))
@@ -455,7 +456,7 @@ func (s *Postgres) Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, 
 	if ref.zero() {
 		return Run{}, false, fmt.Errorf("read %s: %w", ref.describe(), errNoRun)
 	}
-	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts where `+runKey, ref.keyArgs()...))
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts where `+runKey, ref.keyArgs()...))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read %s: %w", ref.describe(), err)
 	}
@@ -464,7 +465,7 @@ func (s *Postgres) Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, 
 
 // RunOfNotice resolves an owner-step notice against the issue's current generation.
 func (s *Postgres) RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error) {
-	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
 		where issue = $1 and generation = (select generation from issues where key = $1)
 			and task = $2 and kind = $3 and place = $4 and starts = $5`,
 		issue, step.Task, step.Kind, step.Place, step.Starts))
@@ -478,7 +479,7 @@ func (s *Postgres) RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, ste
 // LatestRun is the latest run of place on issue, the one of the highest count of starts, whatever
 // its generation and its mark, and true; the zero Run and false where the place has none.
 func (s *Postgres) LatestRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (Run, bool, error) {
-	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
 		where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1`, issue, place.Task, place.Kind, place.Place))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read the latest run of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
@@ -495,7 +496,7 @@ func (s *Postgres) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	runs, err := queryRuns(ctx, tx, `select `+runColumns+` from step_starts
+	runs, err := queryRuns(ctx, tx, `select `+string(runColumns)+` from step_starts
 		where issue = any($1) and run = 'open' order by issue, task, kind, place, starts`, issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the open runs of %v: %w", issues, err)
@@ -510,7 +511,7 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	runs, err := queryRuns(ctx, tx, `select distinct on (issue, task, kind, place) `+runColumns+`
+	runs, err := queryRuns(ctx, tx, `select distinct on (issue, task, kind, place) `+string(runColumns)+`
 		from step_starts where issue = any($1) order by issue, task, kind, place, starts desc`, issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the latest runs of %v: %w", issues, err)
@@ -526,8 +527,8 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 // open run: where it works two, of two tasks, the read is refused, naming both, so the caller names
 // the run another way.
 func (s *Postgres) OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (Run, bool, error) {
-	runs, err := queryRuns(ctx, tx, `select `+runColumns+` from step_starts
-		where issue = $1 and run = 'open' and `+runRole+` = $2 order by task, kind, place, starts limit 2`, issue, string(role))
+	runs, err := queryRuns(ctx, tx, `select `+string(runColumns)+` from step_starts
+		where issue = $1 and run = 'open' and `+string(runRole)+` = $2 order by task, kind, place, starts limit 2`, issue, string(role))
 	switch {
 	case err != nil:
 		return Run{}, false, fmt.Errorf("read the open run of %s's %s: %w", issue, role, err)
@@ -549,8 +550,8 @@ func (s *Postgres) OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, r
 // several tasks are refused, naming their runs, rather than guessing which task's worker to use.
 // It answers the zero Run and false where role ran nothing at that generation on the named task.
 func (s *Postgres) LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, role claim.Role) (Run, bool, error) {
-	runs, err := queryRuns(ctx, tx, `select distinct on (task) `+runColumns+` from step_starts
-		where issue = $1 and generation = $2 and ($3 = '' or task = $3) and `+runRole+` = $4
+	runs, err := queryRuns(ctx, tx, `select distinct on (task) `+string(runColumns)+` from step_starts
+		where issue = $1 and generation = $2 and ($3 = '' or task = $3) and `+string(runRole)+` = $4
 		order by task, run = 'open' desc, started_at desc nulls last, starts desc, kind, place limit 2`,
 		issue, int64(generation), task, string(role))
 	switch {
@@ -565,14 +566,16 @@ func (s *Postgres) LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, g
 	return runs[0], true, nil
 }
 
-// RunOfClaim is the run of issue that token runs, and true: its open run, and where it runs none
-// open, its latest run at generation, the issue's generation, whose start wrote the latest moment,
-// a run whose start wrote none coming after every one that wrote one. It is the zero Run and false
-// where token runs no such run. A fact a claim reports names the claim and not its run, and its task
-// is the task of that run: a report while the run is open, and a late report, after the run's end,
-// of the run that ended (its task's step moved on, or a stop ended it), at the issue's generation,
-// since a run of an earlier one is no work of the issue as it stands. A claim that runs two open
-// runs, a keyed agent of two tasks, answers the one whose start came last.
+// RunOfClaim is the run of issue at generation, the issue's generation, that token runs, and true:
+// its open run there, and where it runs none open there, its latest run there, whose start wrote
+// the latest moment, a run whose start wrote none coming after every one that wrote one. It is the
+// zero Run and false where token runs no run at generation. A fact a claim reports names the claim
+// and not its run, and its task is the task of that run: a report while the run is open, and a late
+// report, after the run's end, of the run that ended (its task's step moved on, or a stop ended
+// it). A run of an earlier generation is no work of the issue as it stands, even one the store
+// still holds open, so it neither hides the claim's run at generation nor stands for one where the
+// claim ran none. A claim that runs two open runs at generation, a keyed agent of two tasks,
+// answers the one whose start came last.
 //
 // A run token runs is one that names token (Run.Claim): a start runs its step on the claim the
 // plan's agent of that step works under (StepRunClaim, PlaceAgents), a second agent of a
@@ -580,8 +583,8 @@ func (s *Postgres) LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, g
 // the claim a run stores is the claim that reports it. A plan step's agent name is no claim: a
 // keyed agent of the implementer named on a tester step runs that step on the tester's claim.
 func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error) {
-	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
-		where issue = $1 and claim = $2 and (run = 'open' or generation = $3)
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
+		where issue = $1 and generation = $3 and claim = $2
 		order by run = 'open' desc, started_at desc nulls last, starts desc, task, kind, place limit 1`,
 		issue, string(token), int64(generation)))
 	if err != nil {
@@ -594,7 +597,7 @@ func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, gene
 // the run of issue at generation that names token (Run.Claim, as RunOfClaim reads it) whose start
 // raised entry, the latest start of such runs first. Entry numbers count per issue and role.
 func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, entry int64) (Run, bool, error) {
-	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
 		where issue = $1 and generation = $3 and claim = $2 and entry = $4
 		order by started_at desc nulls last, starts desc, task, kind, place limit 1`,
 		issue, string(token), int64(generation), entry))
@@ -604,31 +607,21 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 	return run, found, nil
 }
 
-// RunPhase is the phase of the run of issue that token runs, or last ran, at generation
-// (RunOfClaim), and true: the phase of that run's place on its task's line, read from the role the
-// run stores (Run.Role, pods.RunPhase): retro at a retro, merging at a merge, and at a step the
-// phase its role runs as (plan.RunsAs, as PhaseAt reads it on the task's Line): planning,
-// implementing, testing, reviewing, accepting at the key owner's acceptance, and step at a step of a
-// role the deployment defines. A run keeps the role it started as, so a run whose place a later
-// version of the plan gave another role, or whose step it took off the task's line, is of the phase
-// it ran as. It is "" and false where token runs no such run, and for a run of a step no plan step
-// named when the store's upgrade filled it (store migration 20261207052831), whose role is "".
-// Run.Phase is the shared rule: the workflow's reportedRun and the completion route read that
-// rule on the run they resolved, and the record route reads it here through RunOfClaim.
-func (s *Postgres) RunPhase(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (phase.Phase, bool, error) {
-	run, ran, err := s.RunOfClaim(ctx, tx, issue, generation, token)
-	if err != nil || !ran {
-		return "", false, err
-	}
-	at, ok := run.Phase()
-	return at, ok, nil
-}
-
-// Phase is the phase of the run's stored role and place, independent of later plan changes.
+// Phase is the phase of the run's stored role and place, independent of later plan changes: the
+// phase of that run's place on its task's line, read from the role the run stores (Run.Role,
+// pods.RunPhase): retro at a retro, merging at a merge, and at a step the phase its role runs as
+// (plan.RunsAs, as PhaseAt reads it on the task's Line): planning, implementing, testing,
+// reviewing, accepting at the key owner's acceptance, and step at a step of a role the deployment
+// defines. A run keeps the role it started as, so a run whose place a later version of the plan
+// gave another role, or whose step it took off the task's line, is of the phase it ran as. It is
+// "" and false for a run of a step no plan step named when the store's upgrade filled it (store
+// migration 20261207052831), whose role is "". It is the shared rule of the phase a completion is
+// of: the workflow's reportedRun, the completion route and the claimed record each read it on the
+// run they resolved (RunOfClaim, RunOfEntry).
 func (r Run) Phase() (phase.Phase, bool) { return pods.RunPhase(r.Ref.kind, r.Role) }
 
 // StepStands says whether token runs an open run of issue at generation whose place's phase is at
-// (pods.RunPhase, the phase RunPhase reads of a run, from the role it stores) and whose task is not
+// (pods.RunPhase, the phase Run.Phase reads of a run, from the role it stores) and whose task is not
 // held: its task row is neither held nor stopped (plan_tasks.state; a held task's run stays open
 // while its hold stands, and a stop ends its task's run), and a run with no plan rows has no task
 // row to hold. It is the one check of whether a delivery or a start queued for the phase at, on run
@@ -638,7 +631,7 @@ func (r Run) Phase() (phase.Phase, bool) { return pods.RunPhase(r.Ref.kind, r.Ro
 // acting. It reads the runs and the task rows, never the copy of the issue's phase.
 func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
 	var stands bool
-	if err := tx.QueryRow(ctx, stepStandsSQL, issue, int64(generation), string(token), string(at)).Scan(&stands); err != nil {
+	if err := tx.QueryRow(ctx, string(stepStandsSQL), issue, int64(generation), string(token), string(at)).Scan(&stands); err != nil {
 		return false, fmt.Errorf("read whether %s runs a step of %s at %s at generation %d: %w", token, issue, at, generation, err)
 	}
 	return stands, nil
@@ -646,7 +639,7 @@ func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, gene
 
 // stepStandsSQL reads the same task/run fence that admission and the slot-wait reader apply to
 // queued starts, without a selected plan task for a claim's delivery.
-var stepStandsSQL = `select ` + pods.StepStandsSQL("$1", "$2", "$3", "$4", "")
+var stepStandsSQL = builtSQL(`select ` + pods.StepStandsSQL("$1", "$2", "$3", "$4", ""))
 
 // queryRuns is every run query answers on args, each read by scanRun.
 // Callers add their read's context only on failure.
@@ -829,7 +822,7 @@ func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef, endCommit
 		return Run{}, false, fmt.Errorf("end %s: %w", ref.describe(), errNoRun)
 	}
 	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `update step_starts set run = 'ended', end_commit = $7 where `+runKey+` and run = 'open'
-		returning `+runColumns, ref.keyArgs(endCommit)...))
+		returning `+string(runColumns), ref.keyArgs(endCommit)...))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("end %s: %w", ref.describe(), err)
 	}
@@ -841,14 +834,16 @@ func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef, endCommit
 // place with no run, a step that started under the release before this one deployed, and at the
 // count after the latest run's where that run reads RunUncounted, a step an earlier release started
 // after a rollback, which it marks ended first, so the record of the run that row counted keeps its
-// own id. The run it opens stands for that one, so it keeps the entry that run holds, which the
-// store's upgrade filled from the phases row that stands for its step (store migration
-// 20261207052831), where start names none: the entry the earlier release raised is the one its
-// worker stands on. A place with no run has no run to keep it from, so there the run takes the
-// entry facts of that row, as that upgrade's fill takes them for a run it finds (legacyRowEntry): the release
-// before raised its worker's entry on that row, and every reader of this release reads it from the
-// run. No start read the run's agent, so the run keeps no start totals, and no owner-step of it has
-// reached anybody. The run's end is then the end of an open run (EndRun), under the id of that
+// own id. The run it opens stands for that one, so where start names no entry it keeps the entry
+// that run holds when that run is of the task's generation, which the store's upgrade filled from
+// the phases row that stands for its step (store migration 20261207052831): the entry the earlier
+// release raised is the one its worker stands on. A run of an earlier generation holds no entry of
+// the task's (that fill gave it 0), and a place with no run has no run to keep one from, so there
+// the run takes the entry facts of that row, as that upgrade's fill takes them for a run of the
+// task's generation it finds (legacyRowEntry): the release before raised its worker's entry on that
+// row, and every reader of this release reads it from the run. An entry start names is the run's
+// in every case. No start read the run's agent, so the run keeps no start totals, and no owner-step
+// of it has reached anybody. The run's end is then the end of an open run (EndRun), under the id of that
 // count, and the next start of the place counts one more. It queues nothing. It answers false, and
 // writes nothing, where the place's latest run is open or ended: a start of this release counted
 // that run, or a boot before this one opened it. A start that names no claim is refused, as
@@ -884,8 +879,14 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID
 			return false, fmt.Errorf("%s: end %s: %w", describe, latest.describe(), err)
 		}
 		starts = latest.starts + 1
-		if start.Entry == (RunEntry{}) {
+		switch {
+		case start.Entry != (RunEntry{}):
+		case latest.task.generation == task.generation:
 			start.Entry = kept
+		default:
+			if start.Entry, err = legacyRowEntry(ctx, tx, task.issue, task.generation, place.StepPlace(task.id)); err != nil {
+				return false, fmt.Errorf("%s: %w", describe, err)
+			}
 		}
 	}
 	if _, err := insertRun(ctx, tx, describe, task, place, starts, start); err != nil {
@@ -900,8 +901,9 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID
 // that role's row of no step, which stood for the step's row until the step's entry moved it there
 // (RoleRowAt's rule at that release, Store.MovePhaseToStep); the zero RunEntry where that row holds
 // no entry or there is no such row. It reads the columns store migration 20261207052831's fill
-// copies onto each run it finds, from the same row by the same rule, so a run the boot opens for a place with no run
-// (OpenUncountedStep) holds what the release before's worker stood on. No write of this release
+// copies onto each run of the current generation it finds, from the same row by the same rule, so a
+// run the boot opens for a place with no run, or after an uncounted run of an earlier generation
+// (OpenUncountedStep), holds what the release before's worker stood on. No write of this release
 // changes a worker's entry columns (Postgres.PutPhase), so what it reads is what that release wrote.
 func legacyRowEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, place StepPlace) (RunEntry, error) {
 	var entry RunEntry
