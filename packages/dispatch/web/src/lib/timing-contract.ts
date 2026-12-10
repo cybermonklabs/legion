@@ -20,6 +20,10 @@ export const TIMING_ACTION = {
 export const RUM_MARKS = Object.values(TIMING_MARK);
 export type TimingMarkName = (typeof RUM_MARKS)[number];
 
+/** This action counts deletes rather than measuring time. Keep it outside `RUM_MARKS`, which
+ *  expert-path uses both to query Datadog and to project timing events. */
+export const DELIBERATE_DELETE_MARK = "dispatch.editor.deliberate-delete";
+
 export const TIMED_WRITE_ROUTES = {
   [TIMING_MARK.liveSend]: DISPATCH_TIMING_POST_ROUTES.live,
   [TIMING_MARK.askAnswer]: DISPATCH_TIMING_POST_ROUTES.askAnswer,
@@ -159,7 +163,7 @@ type DisplaySample = {
   round_trip_ms: number;
 };
 
-export type TimingMarkContexts = Record<
+type TimingMarkContexts = Record<
   WritePressName,
   NamedPressTiming<MeasuredRequest, OverBoundRequest>
 > & {
@@ -178,6 +182,15 @@ export type TimingMarkContexts = Record<
   [TIMING_MARK.display]: DisplaySample & RenderTiming;
   [TIMING_MARK.displayMissing]: { count: 1; reason: DisplayMissingReason };
 };
+/** The two kinds of another writer's content removed by the deliberate-delete log. */
+export type DeliberateDeleteCase = "fresh-character" | "paste";
+type CountMarkContexts = {
+  // The case alone: no document text, no block ID and no item ID.
+  [DELIBERATE_DELETE_MARK]: { case: DeliberateDeleteCase };
+};
+/** Every mark `rumMark` sends, with its context. */
+export type RumMarkContexts = TimingMarkContexts & CountMarkContexts;
+export type RumMarkName = keyof RumMarkContexts;
 type Fields<T> = T extends unknown ? keyof T : never;
 /** RUM input is unknown until the report checks the fields it uses. */
 export type RawTimingContext = Readonly<

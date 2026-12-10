@@ -132,8 +132,7 @@ function startUpstream(name: DispatchProcess) {
 
 const a = startUpstream("a");
 const b = startUpstream("b");
-/** The proxy of the row that runs, its port, and its origin, which `beforeEach` of the
- *  "round-robin proxy" block below sets. */
+/** The proxy of the row that runs, its port, and its origin, which `startProxy` below sets. */
 let proxy: Subprocess<"ignore", "pipe", "inherit"> | undefined;
 let proxyPort = 0;
 let origin = "";
@@ -180,54 +179,60 @@ function openSocket(headers: Record<string, string>) {
   return { closed, received, socket };
 }
 
+/** Starts the row's proxy as the harness runs it, with `env` beside its ports, after the two
+ *  upstreams forget the row before; sets `proxy`, `proxyPort` and `origin` once it listens. */
+async function startProxy(env: Record<string, string>) {
+  a.seen.length = 0;
+  b.seen.length = 0;
+  a.hookStatus = 200;
+  b.hookStatus = 200;
+  // With DISPATCH_E2E_PORT unset the proxy binds a port the OS chooses, and names it in the
+  // line it logs once it listens.
+  const started = Bun.spawn(["bun", proxyScript], {
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: childHome,
+      TMPDIR: tmpdir(),
+      DISPATCH_E2E_PORT_A: String(a.server.port),
+      DISPATCH_E2E_PORT_B: String(b.server.port),
+      DISPATCH_E2E_PROCESSES: "2",
+      ...env,
+    },
+    stderr: "inherit",
+    stdout: "pipe",
+  });
+  proxy = started;
+  const listens = /round-robin proxy on http:\/\/127\.0\.0\.1:(\d+) /;
+  const decoder = new TextDecoder();
+  const reader = started.stdout.getReader();
+  let logged = "";
+  let listening: RegExpExecArray | null = null;
+  while (listening === null) {
+    const { done, value } = await reader.read();
+    if (done) throw new Error(`the proxy exited before it listened: ${logged}`);
+    logged += decoder.decode(value);
+    listening = listens.exec(logged);
+  }
+  reader.releaseLock();
+  proxyPort = Number(listening[1]);
+  origin = `http://127.0.0.1:${proxyPort}`;
+}
+
+/** Stops the row's proxy. One the runner killed already, as one whose row timed out, has exited,
+ *  and its stop returns at once. */
+async function stopProxy() {
+  proxy?.kill();
+  await proxy?.exited;
+  proxy = undefined;
+}
+
 describe("round-robin proxy", () => {
   // Each row starts a proxy of its own and stops it after, because once a row passes its timeout
   // Bun's test runner sends SIGTERM to every process a row or hook of the file started that still
   // runs (https://github.com/oven-sh/bun/issues/46373), so a proxy the rows shared failed every
   // row after a slow one. A new proxy starts with empty logs and both alternations at A.
-  beforeEach(async () => {
-    a.seen.length = 0;
-    b.seen.length = 0;
-    a.hookStatus = 200;
-    b.hookStatus = 200;
-    // With DISPATCH_E2E_PORT unset the proxy binds a port the OS chooses, and names it in the
-    // line it logs once it listens.
-    const started = Bun.spawn(["bun", proxyScript], {
-      env: {
-        PATH: process.env.PATH ?? "",
-        HOME: childHome,
-        TMPDIR: tmpdir(),
-        DISPATCH_E2E_PORT_A: String(a.server.port),
-        DISPATCH_E2E_PORT_B: String(b.server.port),
-        DISPATCH_E2E_PROCESSES: "2",
-      },
-      stderr: "inherit",
-      stdout: "pipe",
-    });
-    proxy = started;
-    const listens = /round-robin proxy on http:\/\/127\.0\.0\.1:(\d+) /;
-    const decoder = new TextDecoder();
-    const reader = started.stdout.getReader();
-    let logged = "";
-    let listening: RegExpExecArray | null = null;
-    while (listening === null) {
-      const { done, value } = await reader.read();
-      if (done) throw new Error(`the proxy exited before it listened: ${logged}`);
-      logged += decoder.decode(value);
-      listening = listens.exec(logged);
-    }
-    reader.releaseLock();
-    proxyPort = Number(listening[1]);
-    origin = `http://127.0.0.1:${proxyPort}`;
-  });
-
-  // A proxy the runner killed already, as one whose row timed out, has exited, and its stop
-  // returns at once.
-  afterEach(async () => {
-    proxy?.kill();
-    await proxy?.exited;
-    proxy = undefined;
-  });
+  beforeEach(() => startProxy({}));
+  afterEach(stopProxy);
 
   test("alternates requests between A and B, forwarding Host and Origin unchanged", async () => {
     const answers = [];
@@ -552,6 +557,86 @@ describe("round-robin proxy", () => {
     expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
     expect(await answeredBy("/who")).toBe("b");
     expect(a.seen).toEqual([]);
+  });
+
+  test("without the RUM fixture, the event list is empty and a beacon is forwarded", async () => {
+    const events = await get("/_proxy/rum-events");
+    expect(events.status).toBe(200);
+    expect(await events.json()).toEqual([]);
+    const beacon = await Bun.fetch(`${origin}/api/v2/rum`, { body: "{}", method: "POST" });
+    expect([beacon.status, await beacon.text()]).toEqual([200, "a"]);
+  });
+});
+
+describe("the RUM fixture's receiver", () => {
+  // A proxy of each row's own, for the reason the block above gives, started as the harness starts
+  // it for a run whose servers forward their RUM to it (`rumInputs` in e2e/harness-listeners.ts).
+  beforeEach(() => startProxy({ DISPATCH_E2E_RUM_FIXTURE: "1" }));
+  afterEach(stopProxy);
+
+  const inboxView = { type: "view", view: { id: "view-1", name: "/" } };
+  /** An action as the SDK sends a `rumMark`: the mark's name and its context. */
+  const deleteAction = (kind: string) => ({
+    action: { target: { name: "dispatch.editor.deliberate-delete" }, type: "custom" },
+    context: { case: kind },
+    type: "action",
+  });
+  /** Posts `events` as one batch, a JSON line each, as Dispatch's forward does: with no browser
+   *  header. */
+  const beacon = (events: readonly unknown[], headers: Record<string, string> = {}) =>
+    Bun.fetch(`${origin}/api/v2/rum`, {
+      body: events.map((event) => JSON.stringify(event)).join("\n"),
+      headers,
+      method: "POST",
+    });
+  const kept = async () => {
+    const response = await get("/_proxy/rum-events");
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+
+  test("keeps each event of each batch it accepts, its context included, and lists them in order", async () => {
+    // 202 for a batch that holds the app's Inbox view, 204 for any other.
+    expect((await beacon([inboxView, deleteAction("fresh-character")])).status).toBe(202);
+    expect((await beacon([deleteAction("paste")])).status).toBe(204);
+    expect(await kept()).toEqual([
+      inboxView,
+      deleteAction("fresh-character"),
+      deleteAction("paste"),
+    ]);
+    // The receiver answers each beacon itself and forwards none.
+    expect(await proxyRequests()).toEqual([]);
+    expect([...a.seen, ...b.seen]).toEqual([]);
+  });
+
+  test("keeps nothing of a batch it refuses", async () => {
+    const batch = [deleteAction("paste")];
+    // A browser's own post, which two-builds.multiprocess.e2e.ts sends from the page.
+    const browserHeaders: Record<string, string>[] = [
+      { Origin: origin },
+      { "Sec-Fetch-Mode": "cors" },
+      { Cookie: "session=1" },
+      { Authorization: "Bearer token" },
+    ];
+    for (const headers of browserHeaders) {
+      expect((await beacon(batch, headers)).status).toBe(403);
+    }
+    expect((await get("/api/v2/rum")).status).toBe(405);
+    // A malformed line refuses the whole batch, including events before it.
+    const unparsed = `${JSON.stringify(deleteAction("paste"))}\n{`;
+    expect(
+      (await Bun.fetch(`${origin}/api/v2/rum`, { body: unparsed, method: "POST" })).status
+    ).toBe(400);
+    expect(await kept()).toEqual([]);
+  });
+
+  test("/_proxy/reset empties the list, which answers GET only", async () => {
+    expect((await beacon([deleteAction("fresh-character")])).status).toBe(204);
+    expect((await Bun.fetch(`${origin}/_proxy/rum-events`, { method: "POST" })).status).toBe(405);
+    expect((await Bun.fetch(`${origin}/_proxy/reset`, { method: "POST" })).status).toBe(204);
+    expect(await kept()).toEqual([]);
+    expect((await beacon([inboxView])).status).toBe(202);
+    expect(await kept()).toEqual([inboxView]);
   });
 });
 
