@@ -6,6 +6,7 @@ An ask JSON file holds its authored question, option labels/descriptions and ans
 A Markdown file used by an ask case supplies the question alone; it is the same file the corresponding document case reads.
 `crlf-document.json` is a JSON string whose decoded value is the document's exact CRLF source.
 It does not depend on a checkout preserving literal carriage returns.
+`biome.json` leaves this directory out: `main.json` holds each input file's SHA-256 at the capture, so a formatter that rewrote a source's bytes would break the baseline.
 
 ## Capture on the pinned main
 

@@ -406,7 +406,6 @@ GROUPS = [
         "TestStoredOrderSnapshotOverAnUnstoredEdit",
         "TestStoredTextReadReadsARoomHoldingAnUnstoredUpdate",
         "TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion",
-        "TestTaskProgressIsCountedAtStartAndThenNothingRuns",
         "TestTheBackfillsStaleMarkLeavesARetiredDocumentUnmarked",
         "TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID",
         "TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument",
