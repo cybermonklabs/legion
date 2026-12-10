@@ -53,18 +53,20 @@ rm -rf packages/claude-envoy/dist packages/claude-envoy/legion
 tar -xf "$TEST_TMPDIR/claude-envoy-built.tar" -C packages/claude-envoy --no-same-owner
 """
 
-# Job claude-envoy (unit claude-envoy/claude-envoy): the documented package lint command.
-# Biome discovers the root configuration and this package's nested root:false configuration.
-# The package's asNeeded semicolons and stricter rules still apply.
-# Declare the root configuration and ignore file for the hermetic copy as well:
-# --config-path must name a root configuration, not this nested one.
+# Job claude-envoy (unit claude-envoy/claude-envoy): `bun run lint --diagnostic-level=warn
+# --max-diagnostics=none`, with this package's biome.json named on the command line
+# (--config-path). That file is self-contained (`"root": false`, no `extends`); unnamed, Biome
+# would check the copy under the root biome.json, whose formatting differs (the root's
+# `"semicolons": "always"`, this file's `"asNeeded"`): named, it is the one configuration Biome
+# reads, so the root biome.json and .gitignore are no input of this target.
 bun_script_test(
     name = "lint",
     bun_args = [
         "--diagnostic-level=warn",
         "--max-diagnostics=none",
+        "--config-path=biome.json",
     ],
-    data = _PACKAGE + ["//:biome_config"],
+    data = _PACKAGE,
 )
 
 # Job claude-envoy (unit claude-envoy/claude-envoy): the typecheck (`bun run typecheck`:
