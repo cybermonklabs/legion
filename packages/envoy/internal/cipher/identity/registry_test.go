@@ -3,6 +3,7 @@ package identity_test
 import (
 	"context"
 	"crypto"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -48,8 +49,8 @@ type verifier struct {
 	issuer string
 }
 
-func (v verifier) Kind() identity.Kind { return v.kind }
-func (v verifier) Issuer() string      { return v.issuer }
+func (v verifier) Kind() identity.Kind         { return v.kind }
+func (v verifier) TakesIssuer(iss string) bool { return iss == v.issuer }
 func (v verifier) VerifyCaller(context.Context, string) (identity.Caller, error) {
 	return identity.Caller{}, nil
 }
@@ -170,7 +171,7 @@ func TestPolicyListsEveryProvidersListings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
-	if got, ok := registry.Policy().Listed("stub:listed"); !ok || got != listing {
+	if got, ok := registry.Policy().Listed("stub:listed"); !ok || !reflect.DeepEqual(got, listing) {
 		t.Errorf("Policy().Listed(stub:listed) = %+v, %t; want %+v", got, ok, listing)
 	}
 	if _, ok := registry.Policy().Listed("other:listed"); !ok {

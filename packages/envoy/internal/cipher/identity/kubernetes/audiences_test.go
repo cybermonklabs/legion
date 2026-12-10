@@ -23,12 +23,8 @@ func audiences(t *testing.T) audienceRig {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "cluster-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
-	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
-	}
 	p, err := kubernetes.New(kubernetes.Config{
-		Issuer: issuer.URL(), Keys: keys,
+		Issuers:  []oidc.NamedIssuer{{URL: issuer.URL()}},
 		Accounts: []kubernetes.AccountEntry{{Account: workerAccount, Project: project, Person: person}},
 	})
 	if err != nil {
