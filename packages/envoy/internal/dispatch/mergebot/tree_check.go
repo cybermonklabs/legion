@@ -87,7 +87,7 @@ func (b *Bot) treeStep(ctx context.Context, repo string) {
 	}
 	b.mu.Unlock()
 	reads := treeReadBudget(TreeReconcileReadsPerStep)
-	pass := treePass{Bot: b, TreeGitHub: budgetedTreeReads{TreeCheckReads: b.TreeGitHub, reads: &reads}, reads: &reads}
+	pass := treePass{Bot: b, TreeGitHub: budgetedTreeReads{inner: b.TreeGitHub, reads: &reads}, reads: &reads}
 	seen := make(map[uuid.UUID]bool)
 	resume := func() bool {
 		// Select one oldest row at a time: exhausting the budget must not rotate unread rows.
