@@ -21,8 +21,9 @@ body: |-
   `read_failed`, while other repositories' results and checks with none in the failed repository
   keep their answers, and `pass_stands` follows the newest deciding result unless a newer unknown
   precedes it (`not_placed`).
-  A branch result's `read_failed` names a linked repository only where the result is of that
-  repository and its discovery failed, and names none for the issue's own repository.
+  A branch result left `unknown` for `read_failed` by a failed discovery names a linked repository
+  only where the result is of that repository and its discovery failed, and names none for the
+  issue's own repository.
   A closed, unmerged pull request's incomplete attribution no longer fails a discovery.
   Before, such a failure could drop an open head from the comparison in silence and turn the
   check's `no` into `yes`.

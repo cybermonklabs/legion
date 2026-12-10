@@ -53,8 +53,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"With a known merge, only results of a repository whose discovery failed become unknown for " +
 			"read_failed, while other repositories' results and checks with none in the failed repository keep " +
 			"their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes " +
-			"it (not_placed). A result's read_failed names a linked repository in repo only where the result " +
-			"is of that repository and its discovery failed, and names none for the issue's own repository. " +
+			"it (not_placed). A result left unknown for read_failed by a failed discovery names a linked " +
+			"repository in repo only where the result is of that repository and its discovery failed, " +
+			"and names none for the issue's own repository. " +
 			"Each result carries commit_stands " +
 			"(at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked " +
 			"repository is decided by that repository: a before_merge one by the pull request heads compared with, and " +
