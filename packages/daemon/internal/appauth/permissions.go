@@ -39,10 +39,8 @@ import (
 // check run and a comment (docs/solutions/legion/one-role-keyed-table-decides-which-github-app-acts.md).
 //
 // workflows:write is in both sets because each App has a role that needs it: the implement App's
-// implementer pushes a pull request's change, and the review App's architect is the role that
-// queues the pull request, an enqueue that needs it whichever App pushed the workflow file. The
-// review App's set already holds contents:write wherever it reaches, so workflows:write adds no
-// new kind of harm to it.
+// implementer pushes a pull request's change, and the review App's architect queues the pull
+// request, an enqueue GitHub refuses without it whichever App pushed the workflow file.
 //
 // attestations:read is in both sets, because a role reads the attestations of an artifact, such
 // as to check that an image was built from the default branch, and no role makes one: a release
