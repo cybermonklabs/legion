@@ -767,31 +767,33 @@ def answer():
 
 
 # -------------------------------------------------------- report-selection
-def report_selection():
-    """Observe the existing answer and head graph; never select affectedness again."""
-    try:
-        plan_record = json.loads((SELECT_DIR / "plan.json").read_text())
-        answer_record = json.loads((SELECT_DIR / "answer.json").read_text())
-        compared = json.loads((SELECT_DIR / "comparison.json").read_text())
-    except (OSError, ValueError) as error:
-        raise Failed(f"no readable selector/comparison snapshot: {error}") from error
-    if plan_record.get("mode") != "query" or answer_record.get("mode") != "query":
-        raise Failed("whole or failed selection makes no nonselection claim")
-    if compared.get("base") != plan_record.get("base") or compared.get("tested_tree") != plan_record.get("head"):
-        raise Failed("the comparison record does not bind the selector's tested tree and exact base")
-    if git("rev-parse", "HEAD").stdout.strip() != plan_record.get("head"):
-        raise Failed("the checkout moved after the selector read its tested graph")
-    runs = {}
-    units = read_units(runs)
-    producers = [(job, unit, entry) for job, own in sorted(units.items()) for unit, entry in sorted(own.items())
-                 if any(step.get("command") == "test" for run in runs[job][unit] for step in run["steps"])]
-    query_text = " + ".join(f"tests({expression(entry['patterns'])})" for _, _, entry in producers)
-    if not query_text:
-        raise Failed("the workflow model names no executing test unit")
+def configuration_groups(units, runs):
+    """{configuration: {(job, unit): entry}}: each executing test unit under the --config set of
+    each of its test steps' declared flags, as citarget.ConfigurationKey writes a set (names but
+    ci, sorted, space-joined, "" for none). A unit whose test steps declare two sets is in both."""
+    groups = {}
+    for job, own in sorted(units.items()):
+        for unit, entry in sorted(own.items()):
+            for run in runs[job][unit]:
+                for step in run["steps"]:
+                    if step.get("command") != "test":
+                        continue
+                    try:
+                        names = bazel_patterns.configurations(step["flags"])
+                    except ValueError as error:
+                        raise Failed(f"{run['workflow']} job {run['job']} runs {job}/{unit} with flags "
+                                     f"{' '.join(step['flags'])!r}: {error}") from error
+                    groups.setdefault(" ".join(names), {})[(job, unit)] = entry
+    return groups
+
+
+def captured_universe(producers, path):
+    """{label: tags}: the tested graph's test rules the producers' patterns expand to, with
+    `tests(...)` in one `bazel query`, whose answer is kept at path."""
+    query_text = " + ".join(f"tests({expression(entry['patterns'])})" for entry in producers.values())
     tags = {}
-    graph_path = SELECT_DIR / "head-test-graph.jsonl"
     try:
-        with graph_path.open("w") as captured:
+        with path.open("w") as captured:
             for line in bazel_patterns.query_lines(query_text, output="streamed_jsonproto"):
                 captured.write(line + "\n")
                 row = json.loads(line)
@@ -805,30 +807,56 @@ def report_selection():
                 tags[label] = sorted(attributes.get("tags", {}).get("stringListValue", []))
     except (bazel_patterns.QueryFailed, OSError, ValueError) as error:
         raise Failed(f"the tested graph could not be captured: {error}") from error
-    graph = Graph(tags)
-    reached = set()
-    for job, unit, entry in producers:
-        for leg in answer_record.get("units", {}).get(job, {}).get(unit, []):
-            file = REACHED_DIR / job / f"{unit}.{leg}.txt"
-            try:
-                lines = [line.strip() for line in file.read_text().splitlines() if line.strip()]
-            except OSError as error:
-                raise Failed(f"the selector named an unreadable reached-target file {file}: {error}") from error
-            if lines[:1] == ["whole"]:
-                selected = graph.evaluate(lines[1:], every_positive_names=True)
-                if selected is None:
-                    raise Failed(f"the recorded whole-unit patterns of {job}/{unit} cannot be expanded in its tested graph")
-            else:
-                selected = set(lines)
-            if not selected <= tags.keys():
-                raise Failed(f"{job}/{unit} reached targets outside the captured test universe")
-            reached.update(selected)
-    snapshot = {"commit": "", "tested_tree": compared["tested_tree"], "base": compared["base"],
-                "comparison_head": compared.get("comparison_head", ""), "configuration": "ci",
-                "universe": [{"label": label, "tags": tags[label]} for label in sorted(tags)],
-                "reached": sorted(reached), "not_selected": sorted(tags.keys() - reached)}
+    return tags
+
+
+def report_selection():
+    """Observe the existing answer and head graph, one snapshot for each --config set; never
+    select affectedness again."""
+    try:
+        plan_record = json.loads((SELECT_DIR / "plan.json").read_text())
+        answer_record = json.loads((SELECT_DIR / "answer.json").read_text())
+        compared = json.loads((SELECT_DIR / "comparison.json").read_text())
+    except (OSError, ValueError) as error:
+        raise Failed(f"no readable selector/comparison snapshot: {error}") from error
+    if plan_record.get("mode") != "query" or answer_record.get("mode") != "query":
+        raise Failed("whole or failed selection makes no nonselection claim")
+    if compared.get("base") != plan_record.get("base") or compared.get("tested_tree") != plan_record.get("head"):
+        raise Failed("the comparison record does not bind the selector's tested tree and exact base")
+    if git("rev-parse", "HEAD").stdout.strip() != plan_record.get("head"):
+        raise Failed("the checkout moved after the selector read its tested graph")
+    runs = {}
+    groups = configuration_groups(read_units(runs), runs)
+    if not groups:
+        raise Failed("the workflow model names no executing test unit")
+    snapshots = []
+    for number, (configuration, producers) in enumerate(sorted(groups.items()), start=1):
+        tags = captured_universe(producers, SELECT_DIR / f"head-test-graph.{number}.jsonl")
+        graph = Graph(tags)
+        reached = set()
+        for job, unit in producers:
+            for leg in answer_record.get("units", {}).get(job, {}).get(unit, []):
+                file = REACHED_DIR / job / f"{unit}.{leg}.txt"
+                try:
+                    lines = [line.strip() for line in file.read_text().splitlines() if line.strip()]
+                except OSError as error:
+                    raise Failed(f"the selector named an unreadable reached-target file {file}: {error}") from error
+                if lines[:1] == ["whole"]:
+                    selected = graph.evaluate(lines[1:], every_positive_names=True)
+                    if selected is None:
+                        raise Failed(f"the recorded whole-unit patterns of {job}/{unit} cannot be expanded in its tested graph")
+                else:
+                    selected = set(lines)
+                if not selected <= tags.keys():
+                    raise Failed(f"{job}/{unit} reached targets outside the captured test universe "
+                                 f"of the configuration {configuration!r}")
+                reached.update(selected)
+        snapshots.append({"commit": "", "tested_tree": compared["tested_tree"], "base": compared["base"],
+                          "comparison_head": compared.get("comparison_head", ""), "configuration": configuration,
+                          "universe": [{"label": label, "tags": tags[label]} for label in sorted(tags)],
+                          "reached": sorted(reached), "not_selected": sorted(tags.keys() - reached)})
     destination = SELECT_DIR / "selection.json"
-    destination.write_text(json.dumps(snapshot, separators=(",", ":"), sort_keys=True) + "\n")
+    destination.write_text(json.dumps(snapshots, separators=(",", ":"), sort_keys=True) + "\n")
     output([("selection_report", str(destination))])
 
 

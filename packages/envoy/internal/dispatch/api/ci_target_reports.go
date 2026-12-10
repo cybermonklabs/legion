@@ -22,12 +22,16 @@ type ciReportStored struct {
 }
 
 func (s *server) recordCITargets(w http.ResponseWriter, r *http.Request) {
-	var input ciTargetReportInput
+	// A present empty configuration is plain; an absent or null member is not.
+	var input struct {
+		ciTargetReportInput
+		Configuration *string `json:"configuration"`
+	}
 	body, err := readJSONBody(r, &input, maxJSONRequestBytes, errJSONTooLarge)
 	if err == nil && len(undeclaredMembers(&input, body)) > 0 {
 		err = errorf(apicode.ResultInput, "target reports take observations only, not caller-selected identity")
 	}
-	if err == nil && (!resultCommitSHA.MatchString(input.Commit) || strings.TrimSpace(input.Unit) == "" || strings.TrimSpace(input.Invocation) == "") {
+	if err == nil && (!resultCommitSHA.MatchString(input.Commit) || strings.TrimSpace(input.Unit) == "" || input.Configuration == nil || strings.TrimSpace(input.Invocation) == "") {
 		err = errorf(apicode.ResultInput, "a target report names commit, unit, configuration and invocation")
 	}
 	if err == nil {
@@ -44,7 +48,7 @@ func (s *server) recordCITargets(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	header.Unit, header.Configuration, header.Invocation = input.Unit, citarget.ConfigurationKey(input.Configuration), input.Invocation
+	header.Unit, header.Configuration, header.Invocation = input.Unit, citarget.ConfigurationKey(*input.Configuration), input.Invocation
 	report := citarget.Report{Header: header, Records: input.Records, Summaries: input.Summaries}
 	id, err := s.appendCITargetReport(r.Context(), r.PathValue("key"), report)
 	if err != nil {
@@ -55,12 +59,15 @@ func (s *server) recordCITargets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
-	var input ciSelectionReportInput
+	var input struct {
+		ciSelectionReportInput
+		Configuration *string `json:"configuration"`
+	}
 	body, err := readJSONBody(r, &input, maxJSONRequestBytes, errJSONTooLarge)
 	if err == nil && len(undeclaredMembers(&input, body)) > 0 {
 		err = errorf(apicode.ResultInput, "selection reports take observations only, not caller-selected identity")
 	}
-	if err == nil && (!resultCommitSHA.MatchString(input.Commit) || !resultCommitSHA.MatchString(input.Base) || !resultCommitSHA.MatchString(input.TestedTree)) {
+	if err == nil && (!resultCommitSHA.MatchString(input.Commit) || !resultCommitSHA.MatchString(input.Base) || !resultCommitSHA.MatchString(input.TestedTree) || input.Configuration == nil) {
 		err = errorf(apicode.ResultInput, "a selection names commit, tested_tree, compared base and configuration")
 	}
 	if err == nil {
@@ -86,7 +93,7 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	header.ComparisonHead = input.ComparisonHead
-	header.Configuration = citarget.ConfigurationKey(input.Configuration)
+	header.Configuration = citarget.ConfigurationKey(*input.Configuration)
 	for index := range input.Universe {
 		input.Universe[index].Label = citarget.NormalizeLabel(input.Universe[index].Label)
 		input.Universe[index].Selected = slices.ContainsFunc(input.Reached, func(label string) bool { return citarget.NormalizeLabel(label) == input.Universe[index].Label })

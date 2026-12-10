@@ -516,30 +516,57 @@ func playwrightCases(data []byte) ([]citarget.Case, error) {
 	return cases, nil
 }
 
-// readSelectionFile accepts only a complete explicit snapshot. A missing or
-// malformed file is not an empty selection and can never authorize base reuse.
-func readSelectionFile(path, commit string) (citarget.SelectionReportInput, error) {
+// readSelectionFile accepts only a nonempty array of complete snapshots, one
+// per declared configuration set. An unreadable file authorizes no base reuse.
+func readSelectionFile(path, commit string) ([]citarget.SelectionReportInput, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return citarget.SelectionReportInput{}, err
+		return nil, err
 	}
 	defer file.Close()
-	var input citarget.SelectionReportInput
+	var snapshots []struct {
+		citarget.SelectionReportInput
+		// Presence matters: an explicit empty string means the plain set.
+		Configuration *string `json:"configuration"`
+	}
 	decoder := json.NewDecoder(bufio.NewReader(file))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil {
-		return input, err
+	if err := decoder.Decode(&snapshots); err != nil {
+		return nil, fmt.Errorf("read selection snapshot array: %w", err)
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
-		return input, fmt.Errorf("selection file has trailing or malformed JSON")
+		return nil, fmt.Errorf("selection file has trailing or malformed JSON")
 	}
-	if input.Commit != "" && input.Commit != commit {
-		return input, fmt.Errorf("selection file names another head than the verified check-run head")
+	if len(snapshots) == 0 {
+		return nil, fmt.Errorf("selection file must hold at least one complete snapshot")
 	}
-	input.Commit = commit
-	if !commitSHA.MatchString(input.TestedTree) || !commitSHA.MatchString(input.Base) || input.Configuration == "" {
-		return input, fmt.Errorf("selection snapshot needs tested_tree, exact base and configuration")
+	inputs := make([]citarget.SelectionReportInput, 0, len(snapshots))
+	seen := map[string]bool{}
+	for index, snapshot := range snapshots {
+		input := snapshot.SelectionReportInput
+		if snapshot.Configuration == nil {
+			return nil, fmt.Errorf("selection snapshot %d needs a configuration member (empty for plain)", index+1)
+		}
+		input.Configuration = citarget.ConfigurationKey(*snapshot.Configuration)
+		if seen[input.Configuration] {
+			return nil, fmt.Errorf("selection file repeats configuration %q", input.Configuration)
+		}
+		seen[input.Configuration] = true
+		if input.Commit != "" && input.Commit != commit {
+			return nil, fmt.Errorf("selection snapshot %d names another head than the verified check-run head", index+1)
+		}
+		input.Commit = commit
+		if !commitSHA.MatchString(input.TestedTree) || !commitSHA.MatchString(input.Base) {
+			return nil, fmt.Errorf("selection snapshot %d needs tested_tree and exact base", index+1)
+		}
+		if input.Universe == nil || input.Reached == nil || input.NotSelected == nil {
+			return nil, fmt.Errorf("selection snapshot %d needs explicit universe, reached and not_selected arrays", index+1)
+		}
+		if err := citarget.ValidateSelection(input.Universe, input.Reached, input.NotSelected); err != nil {
+			return nil, fmt.Errorf("selection snapshot %d: %w", index+1, err)
+		}
+		inputs = append(inputs, input)
 	}
-	return input, citarget.ValidateSelection(input.Universe, input.Reached, input.NotSelected)
+	return inputs, nil
 }

@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
@@ -11,12 +15,19 @@ import (
 
 func TestBazelReporterMatchesCapturedRecords(t *testing.T) {
 	t.Parallel()
+	configurations, err := os.ReadFile("testdata/recorded-run/envoy-client/configs.json")
+	if err != nil || string(configurations) != "[]\n" {
+		t.Fatalf("captured unit's declared flags give the plain set: %q, %v", configurations, err)
+	}
 	batches, err := readBazelResults("testdata/recorded-run/envoy-client", "envoy-client", "fec63b02f49734b0fcf9d820b8faf4bacf0c2cd3")
 	if err != nil {
 		t.Fatal(err)
 	}
 	records := map[string]citarget.Record{}
 	for _, batch := range batches {
+		if batch.Configuration != "" {
+			t.Fatalf("plain invocation configuration=%q, want empty", batch.Configuration)
+		}
 		for _, record := range batch.Records {
 			records[record.ID.Label] = record
 		}
@@ -104,5 +115,157 @@ func TestPlaywrightCasesKeepProjectsRetriesAndSkips(t *testing.T) {
 	}
 	if passes != 4 || skips != 2 {
 		t.Fatalf("captured eventual outcomes: %d pass, %d skip; %+v", passes, skips, cases)
+	}
+}
+
+func TestBazelTargetReportsUseDeclaredConfigurations(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, raw, want string
+	}{
+		{"plain", `[]`, ""},
+		{"race", `["race"]`, "race"},
+		{"natslive race", `["natslive","race"]`, "natslive race"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			directory := t.TempDir()
+			fixture, err := filepath.Abs("testdata/recorded-run/envoy-client")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"bep.json", "test-results.jsonl", "testlogs"} {
+				if err := os.Symlink(filepath.Join(fixture, name), filepath.Join(directory, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeFile(t, filepath.Join(directory, "configs.json"), row.raw)
+			batches, err := readBazelResults(directory, "any-unit-name", otherSHA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(batches) == 0 {
+				t.Fatal("readable captured target results produced no report")
+			}
+			for _, batch := range batches {
+				if batch.Configuration != row.want {
+					t.Fatalf("declared flags %s give configuration %q, want %q", row.raw, batch.Configuration, row.want)
+				}
+				payload, err := json.Marshal(batch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var members map[string]json.RawMessage
+				if err := json.Unmarshal(payload, &members); err != nil {
+					t.Fatal(err)
+				}
+				if string(members["configuration"]) != fmt.Sprintf("%q", row.want) {
+					t.Fatalf("report omits or changes the configuration member: %s", payload)
+				}
+			}
+		})
+	}
+}
+
+func TestBazelSelectionReportsEachDeclaredConfiguration(t *testing.T) {
+	t.Parallel()
+	path := "testdata/configured-selection.json"
+	inputs, err := readSelectionFile(path, otherSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"", "race", "natslive race"}
+	if len(inputs) != len(want) {
+		t.Fatalf("selection file produced %d reports, want three", len(inputs))
+	}
+	for index, input := range inputs {
+		if input.Configuration != want[index] || input.Commit != otherSHA ||
+			input.TestedTree != "1111111111111111111111111111111111111111" ||
+			input.Base != "2222222222222222222222222222222222222222" {
+			t.Fatalf("snapshot %d changed identity: %+v", index, input)
+		}
+		selected := index == 0
+		if (len(input.Reached) == 1) != selected || (len(input.NotSelected) == 1) == selected {
+			t.Fatalf("snapshot %d changed its explicit complement: %+v", index, input)
+		}
+	}
+	stub := newStub(t)
+	command := "env CI_REPORT_STUB_DIR=" + stub.dir + " CI_REPORT_STUB_MODE=store " + stub.path
+	var stdout, stderr bytes.Buffer
+	if code := runBazelReports("", path, "", otherSHA, "ACME", command, &stdout, &stderr); code != 0 {
+		t.Fatalf("selection reporter exited %d: %s", code, stderr.String())
+	}
+	calls := stub.calls(t)
+	lines := parseLines(t, stdout.String())
+	if len(calls) != 3 || len(lines) != 3 {
+		t.Fatalf("three snapshots gave %d calls and %d outcomes: %s", len(calls), len(lines), stdout.String())
+	}
+	for index, call := range calls {
+		if !slices.Equal(call.args, []string{"result", "--project", "ACME", "--bazel-selection-file", "-"}) {
+			t.Fatalf("snapshot %d bypassed the existing transport: %v", index, call.args)
+		}
+		var sent map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(call.stdin), &sent); err != nil {
+			t.Fatal(err)
+		}
+		if string(sent["configuration"]) != fmt.Sprintf("%q", want[index]) {
+			t.Fatalf("snapshot %d sent another or absent configuration: %s", index, call.stdin)
+		}
+		if lines[index].Check != fmt.Sprintf("Bazel selection configuration %q", want[index]) || lines[index].Outcome != "reported" {
+			t.Fatalf("snapshot %d outcome does not name its configuration: %+v", index, lines[index])
+		}
+	}
+}
+
+func TestBazelSelectionRefusesIncompleteOrRepeatedSnapshots(t *testing.T) {
+	t.Parallel()
+	fixture, err := os.ReadFile("testdata/configured-selection.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw []json.RawMessage
+	if err := json.Unmarshal(fixture, &raw); err != nil {
+		t.Fatal(err)
+	}
+	first := string(raw[0])
+	for _, row := range []struct {
+		name, content, want string
+		missing             bool
+	}{
+		{name: "missing", missing: true, want: "no such file"},
+		{name: "malformed", content: `[{"configuration":`, want: "snapshot array"},
+		{name: "empty file", content: "", want: "snapshot array"},
+		{name: "empty array", content: `[]`, want: "at least one"},
+		{name: "null array", content: `null`, want: "at least one"},
+		{name: "single object", content: first, want: "snapshot array"},
+		{name: "trailing JSON", content: string(fixture) + `{}`, want: "trailing"},
+		{name: "repeated plain", content: "[" + first + "," + first + "]", want: `repeats configuration ""`},
+		{name: "repeated normalized set", content: "[" + string(raw[2]) + "," + strings.Replace(string(raw[2]), `"natslive race"`, `"race natslive"`, 1) + "]", want: `repeats configuration "natslive race"`},
+		{name: "absent configuration", content: "[" + strings.Replace(first, `"configuration": "",`, "", 1) + "]", want: "configuration member"},
+		{name: "null configuration", content: "[" + strings.Replace(first, `"configuration": ""`, `"configuration": null`, 1) + "]", want: "configuration member"},
+		{name: "malformed configuration", content: "[" + strings.Replace(first, `"configuration": ""`, `"configuration": []`, 1) + "]", want: "snapshot array"},
+		{name: "missing tested tree", content: "[" + strings.Replace(first, `"tested_tree": "1111111111111111111111111111111111111111",`, "", 1) + "]", want: "tested_tree and exact base"},
+		{name: "missing base", content: "[" + strings.Replace(first, `"base": "2222222222222222222222222222222222222222",`, "", 1) + "]", want: "tested_tree and exact base"},
+		{name: "another head", content: "[" + strings.Replace(first, `"commit": ""`, `"commit": "3333333333333333333333333333333333333333"`, 1) + "]", want: "another head"},
+		{name: "absent complement", content: "[" + strings.Replace(first, `"not_selected": []`, `"not_selected": null`, 1) + "]", want: "explicit universe"},
+		{name: "overlapping complement", content: "[" + strings.Replace(first, `"not_selected": []`, `"not_selected": ["//example:checks_test"]`, 1) + "]", want: "overlap"},
+		{name: "incomplete complement", content: "[" + strings.Replace(first, `"reached": ["//example:checks_test"]`, `"reached": []`, 1) + "]", want: "complete complement"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "selection.json")
+			if !row.missing {
+				writeFile(t, path, row.content)
+			}
+			inputs, err := readSelectionFile(path, otherSHA)
+			if err == nil || !strings.Contains(err.Error(), row.want) || inputs != nil {
+				t.Fatalf("invalid selection gave %+v, %v; want refusal containing %q", inputs, err, row.want)
+			}
+			var stdout, stderr bytes.Buffer
+			code := runBazelReports("", path, "", otherSHA, "ACME", "must-not-execute", &stdout, &stderr)
+			if code != 2 || stdout.Len() != 0 {
+				t.Fatalf("invalid selection attempted reporting: exit %d stdout=%s stderr=%s", code, &stdout, &stderr)
+			}
+		})
 	}
 }

@@ -35,6 +35,7 @@ func runBazelReports(directory, selection, unit, commit, project, command string
 		return 2
 	}
 	var payloads [][]byte
+	var configurations []string
 	flag := "--bazel-targets-file"
 	if directory != "" {
 		batches, err := readBazelResults(directory, unit, commit)
@@ -52,17 +53,20 @@ func runBazelReports(directory, selection, unit, commit, project, command string
 		}
 	} else {
 		flag = "--bazel-selection-file"
-		input, err := readSelectionFile(selection, commit)
+		inputs, err := readSelectionFile(selection, commit)
 		if err != nil {
 			say(stderr, "%v", err)
 			return 2
 		}
-		payload, err := json.Marshal(input)
-		if err != nil {
-			say(stderr, "%v", err)
-			return 2
+		for _, input := range inputs {
+			payload, err := json.Marshal(input)
+			if err != nil {
+				say(stderr, "%v", err)
+				return 2
+			}
+			payloads = append(payloads, payload)
+			configurations = append(configurations, input.Configuration)
 		}
-		payloads = append(payloads, payload)
 	}
 	calls := caller{cli: cli, project: project, commit: commit, env: callEnv(os.Environ()), bound: callBound, waitDelay: callWaitDelay}
 	failed, written, skipped := 0, 0, 0
@@ -80,7 +84,11 @@ func runBazelReports(directory, selection, unit, commit, project, command string
 			failed++
 			outcome = "failed"
 		}
-		line := checkLine{Check: fmt.Sprintf("Bazel report %d", index+1), Test: unit, Outcome: outcome, Exit: &reply.code, ResultID: reply.id, Why: withoutToken(reply.why, os.Getenv(resultsToken))}
+		check := fmt.Sprintf("Bazel report %d", index+1)
+		if selection != "" {
+			check = fmt.Sprintf("Bazel selection configuration %q", configurations[index])
+		}
+		line := checkLine{Check: check, Test: unit, Outcome: outcome, Exit: &reply.code, ResultID: reply.id, Why: withoutToken(reply.why, os.Getenv(resultsToken))}
 		if err := writeLine(stdout, line); err != nil {
 			say(stderr, "write reporting outcome: %v", err)
 			return 1

@@ -82,7 +82,7 @@ inputs:
     description: One captured Bazel invocation directory, with bep.json, test-results.jsonl and the referenced testlogs. Mutually exclusive with other modes.
     default: ''
   bazel-selection:
-    description: The existing selector's complete tested-graph snapshot and explicit complement. Mutually exclusive with other modes.
+    description: A JSON array of the existing selector's complete tested-graph snapshots and explicit complements, one per configuration set. Mutually exclusive with other modes.
     default: ''
   unit:
     description: The existing Bazel unit name, required with bazel-results.

@@ -215,7 +215,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.Var(&reports, "report", "a go test -json file of the job, given once for each file")
 	outcomesFlag := flags.String("outcomes-file", "", "a file of one line <check id>=<step outcome> for each check, in place of --report")
 	bazelResults := flags.String("bazel-results", "", "one captured Bazel invocation directory, in place of --report or --outcomes-file")
-	bazelSelection := flags.String("bazel-selection", "", "one complete selector snapshot, in place of other input modes")
+	bazelSelection := flags.String("bazel-selection", "", "a JSON array of complete selector snapshots, one per configuration set, in place of other input modes")
 	unit := flags.String("unit", "", "the existing CI unit of --bazel-results")
 	commitFlag := flags.String("commit", "", "the commit the results are for, whose spec files it reads; the checkout's HEAD when left out")
 	project := flags.String("project", "", "the key of the Dispatch project the results are for")

@@ -1,0 +1,4 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //packages/envoy-client:typecheck
+-----------------------------------------------------------------------------
+$ bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit

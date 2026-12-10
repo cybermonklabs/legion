@@ -40,6 +40,7 @@ trap 'rm -rf "$work"' EXIT
 # empty log is a run that called no Bazel at all.
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env python3
+import json
 import os
 import re
 import sys
@@ -96,7 +97,13 @@ def term(at):
 result, end = parse(0)
 if end != len(tokens):
     sys.exit(f"stand-in bazel: cannot read {text!r}")
-print("\n".join(sorted(result)))
+if "--output=streamed_jsonproto" in args:
+    tags = json.loads(Path(os.environ["STUB_TAGS"]).read_text()) if os.environ.get("STUB_TAGS") else {}
+    for label in sorted(result):
+        print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": "go_test",
+              "attribute": [{"name": "tags", "stringListValue": tags.get(label, [])}]}}))
+else:
+    print("\n".join(sorted(result)))
 STUB
 chmod +x "$work/bazel"
 
@@ -1265,5 +1272,112 @@ run_action_step "$run" "failure" 1
 check "a step handed changes that are no toJSON(needs.changes): exit 1" "$(is "$action_status" 1)"
 check "  naming the input, and running nothing" \
   "$(is "$(contains "$action_out" "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result")/$ran" true/)"
+
+echo "case: selection snapshots group actual test-step flags, including plain and multi-configuration units"
+root=$(repo selection-configurations)
+cat > "$root/.github/workflows/ci-job-daemon-go.yaml" <<'YAML'
+on: workflow_call
+jobs:
+  plain:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: daemon-go/plain[2]
+      BAZEL_TARGETS: //packages/daemon/internal/lookpath:lookpath_test //tools/models/cmd/models:models_test
+    steps:
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: plain
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: plain
+          list-only: 'true'
+          flags: --config=list-only-is-not-an-invocation
+  race:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: daemon-go/race
+      BAZEL_TARGETS: //packages/daemon/internal/lookpath:lookpath_test //packages/daemon/internal/admit:admit_test //tools/quality/internal/gitx:gitx_test
+    steps:
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: race
+          flags: --config=race --test_timeout=60
+  combined:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: daemon-go/combined
+      BAZEL_TARGETS: //packages/daemon/internal/lookpath:lookpath_test //packages/envoy/cmd/dispatch:dispatch_test
+    steps:
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: combined
+          flags: --config=race --config=natslive --config=ci --config=race
+  dual:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: daemon-go/dual
+      BAZEL_TARGETS: //packages/daemon/internal/workspace:workspace_test
+    steps:
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: dual
+          flags: --config race
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: dual
+          flags: --config natslive --config race
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: dual
+          command: build
+          flags: --config=build-is-not-a-test
+YAML
+git -C "$root" commit -qam 'declared configuration shapes'
+git -C "$root" tag -f base >/dev/null
+change "$root" packages/daemon/internal/lookpath/lookpath.go
+run_select "$root" merge_group "$MERGE_GROUP" go-leaf
+check "the selector answers the fixture without failing" "$(is "$status/$(value selector_failed)" 0/false)"
+jq -nc --arg base "$(git -C "$root" rev-parse base)" --arg tree "$(git -C "$root" rev-parse HEAD)" \
+  '{base:$base,tested_tree:$tree,comparison_head:""}' > "$root.run/select/comparison.json"
+printf '{"//packages/envoy/cmd/dispatch:dispatch_test":["external"]}\n' > "$root.run/tags.json"
+report_selection() {
+  selection_status=0
+  selection_out=$(cd "$root" && env BAZEL="$work/bazel" STUB_LOG="$root.run/queries.log" STUB_TESTS="$testdata/tests.txt" \
+    STUB_TAGS="$root.run/tags.json" BAZEL_SELECT_DIR="$root.run/select" BAZEL_REACHED_DIR="$root.run/reached" \
+    GITHUB_OUTPUT="$root.run/selection.out" "$select_script" report-selection 2>&1) || selection_status=$?
+}
+report_selection
+check "report-selection exits 0" "$(is "$selection_status" 0)"
+snapshots="$root.run/select/selection.json"
+check "one output file carries all three distinct configuration sets, including plain" \
+  "$(is "$(jq -c 'map(.configuration)' "$snapshots")" '["","natslive race","race"]')"
+check "the plain snapshot carries only the plain unit's universe and selector answer" \
+  "$(is "$(jq -c '.[] | select(.configuration=="") | [.universe | map(.label)] + [.reached,.not_selected]' "$snapshots")" '[["//packages/daemon/internal/lookpath:lookpath_test","//tools/models/cmd/models:models_test"],["//packages/daemon/internal/lookpath:lookpath_test"],["//tools/models/cmd/models:models_test"]]')"
+check "the combined snapshot includes the dual unit and keeps the dispatch target not selected" \
+  "$(is "$(jq -c '.[] | select(.configuration=="natslive race") | [.universe | map(.label)] + [.reached,.not_selected]' "$snapshots")" '[["//packages/daemon/internal/lookpath:lookpath_test","//packages/daemon/internal/workspace:workspace_test","//packages/envoy/cmd/dispatch:dispatch_test"],["//packages/daemon/internal/lookpath:lookpath_test","//packages/daemon/internal/workspace:workspace_test"],["//packages/envoy/cmd/dispatch:dispatch_test"]]')"
+check "the race snapshot has its own universe and includes the same dual unit" \
+  "$(is "$(jq -c '.[] | select(.configuration=="race") | [.universe | map(.label)] + [.reached,.not_selected]' "$snapshots")" '[["//packages/daemon/internal/admit:admit_test","//packages/daemon/internal/lookpath:lookpath_test","//packages/daemon/internal/workspace:workspace_test","//tools/quality/internal/gitx:gitx_test"],["//packages/daemon/internal/admit:admit_test","//packages/daemon/internal/lookpath:lookpath_test","//packages/daemon/internal/workspace:workspace_test"],["//tools/quality/internal/gitx:gitx_test"]]')"
+check "the tested graph's tags survive in the correct configuration" \
+  "$(is "$(jq -c '.[] | .universe[] | select(.label=="//packages/envoy/cmd/dispatch:dispatch_test") | .tags' "$snapshots")" '["external"]')"
+check "each snapshot binds the exact comparison and tested tree" \
+  "$(is "$(jq -c --arg base "$(git -C "$root" rev-parse base)" --arg tree "$(git -C "$root" rev-parse HEAD)" 'all(.base==$base and .tested_tree==$tree)' "$snapshots")" true)"
+check "the step outputs the single snapshot-array path" \
+  "$(file_is "$root.run/selection.out" "selection_report=$snapshots")"
+printf '//packages/daemon/internal/admit:admit_test\n' > "$root.run/reached/daemon-go/plain.1.txt"
+report_selection
+check "reached outside this group's universe refuses, even when another group includes it" \
+  "$(is "$selection_status/$(contains "$selection_out" 'reached targets outside the captured test universe')" 1/true)"
+printf '//packages/daemon/internal/lookpath:lookpath_test\n' > "$root.run/reached/daemon-go/plain.1.txt"
+printf '{"mode":"failed"}\n' > "$root.run/select/answer.json"
+report_selection
+check "a failed selector still makes no nonselection claim" \
+  "$(is "$selection_status/$(contains "$selection_out" 'whole or failed selection makes no nonselection claim')" 1/true)"
 
 summary "bazel/bazel-select.sh"

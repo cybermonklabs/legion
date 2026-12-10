@@ -53,3 +53,28 @@ a16f86411720afa03b805e290a23b2c81e3ce9a3a9bd2be81fd62d5ac416a411 graph/ci-tests.
 eeda57a01ff84f97c2387bf4e6672a516d3240989e34bb50520b298da052287c graph/units.json
 
 The genuine selective-run reached files, compared-base evidence and its own tested-source graph are under ../recorded-selection. A separate genuine Go nested pass/fail/skip runner capture is under ../capture-go. These inputs alone are not P1: the authenticated process comparison and its four independent controls have not run.
+
+Derived configuration metadata:
+The original run predates configs.json capture. envoy-client/configs.json was derived after the run from the unit's declared flags, not downloaded as an artifact of that run.
+git cat-file -e 6e635b0da87f65d49c26903ba7356cf35f47299a^{commit} did not find the tested tree in this clone.
+Workflow read at the checkpoint base: 56062baf91511b0a655ce79e7988cc7264980645, .github/workflows/ci-job-envoy-client.yaml.
+The envoy-client bazel-test step has no flags input, whose action default is empty.
+Exact command (from the repository root; its stdout was written unchanged to envoy-client/configs.json):
+(set -o pipefail; git show 56062baf91511b0a655ce79e7988cc7264980645:.github/workflows/ci-job-envoy-client.yaml | PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=bazel python3 -c 'import json,sys,yaml; from bazel_patterns import configurations; steps=yaml.safe_load(sys.stdin)["jobs"]["envoy-client"]["steps"]; step=next(s for s in steps if s.get("uses")=="./.github/actions/bazel-test" and s.get("with",{}).get("unit")=="envoy-client"); print(json.dumps(configurations(str(step.get("with",{}).get("flags", "")).split())))')
+Output: []
+
+Restored referenced logs:
+The checkpoint omitted all seven BEP-referenced test.log files. They were downloaded again from the original run's artifact, not regenerated or reconstructed.
+gh api repos/cybermonklabs/legion/actions/artifacts/16303805139
+gh run download 48337904700 --repo cybermonklabs/legion --name bazel-bep-envoy-client-envoy-client-1 --dir /legion/scratch/tmp/infra8642-selection-artifact.xbSvpg
+Run 48337904700, attempt 1; artifact 16303805139, bazel-bep-envoy-client-envoy-client-1; expired=false; expires_at=2027-03-09T15:33:54Z.
+GitHub-reported archive digest: sha256:f1288985c8f89b6d0af2004dd80aa7b14f824c48d8fdd617d37a512647792aa6.
+The downloaded bep.json and test-results.jsonl match the raw hashes above. Each test.log was copied byte-for-byte to its BEP-referenced fixture path. No projection was applied to these logs; their addresses are loopback or public test examples. The existing public BEP projection is unchanged.
+SHA-256 (relative to envoy-client/testlogs/):
+1f3020d4a91ecab5d5ea6f4cc93ee4182ecef4828087146b11c4005e8e2565ef .github/ci/jobs/envoy-client_steps/test.log
+ce60df7cd38506e0ab350d9eaf06b572a8762e88683a02689864958d2f9d4562 packages/contracts/build/test.log
+642065fc6939326612b63397f67384c61008ae676e09049f97d8bc51b860c063 packages/envoy/scripts/approve/typecheck/test.log
+ce4204afb2328fbd9d8ed0274c8a16e2218d8db0c9e48e2b59e2a0094960743f packages/envoy-client/build/test.log
+873e12c985458875cd75a462c25755fd3e82ff018722de738198b4bb8b88f62d packages/envoy-client/typecheck/test.log
+f64e9f1308de99a2edd8f5895c636287b53d3fb3ec0f9ffdaf87dbcd24a50ef4 packages/envoy-client/bun_test/test.log
+4744707a82c2886d3b08a9ef45af9036729c17ccd41696272de45cc76dbdf53f packages/envoy-client/bun_test_long/test.log
