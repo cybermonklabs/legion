@@ -1538,7 +1538,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		ServicesByAccount: cfg.ServicesByAccount,
 		ServiceEnrollers:  cfg.ServiceEnrollers,
 		PodOperators:      cfg.PodOperators,
-		AzureLoginSecret: cfg.AzureLoginSecret,
+		AzureLoginSecret:  cfg.AzureLoginSecret,
 		// Each type whose minter calls an endpoint the local stack stands in for carries that
 		// stand-in when the stack named it, and the real one otherwise: a minter left zero mints
 		// against GitHub, Google and Anthropic themselves.
