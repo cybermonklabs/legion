@@ -1207,8 +1207,6 @@ job_steps_test(
         "//.github/scripts:bun_test_run.py",
         "//.github/scripts:check-go-work-sum.sh",
         "//.github/scripts:ci-log-guard.sh",
-        "//.github/scripts:edited-migrations-base.sh",
-        "//.github/scripts:fetch-depth-if-shallow.sh",
         "//.github/scripts:gh-read.sh",
         "//.github/scripts:gh-read.test.sh",
         "//.github/scripts:harness-pool.sh",

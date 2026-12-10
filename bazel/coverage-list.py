@@ -1113,6 +1113,9 @@ def native_step_tests(checkout, step, *, list_live=True):
                 end = next((at for at, word in enumerate(command)
                             if word in ("|", "||", "&&") or word.startswith(">")), len(command))
                 lister = command[:end]
+                # The step's log guard (ci-log-guard.sh) wraps the lister; run the lister itself.
+                while lister[:1] in (["ci_log_guard"], ["ci_log_guard_stderr"]):
+                    lister = lister[1:]
                 if "${{" in " ".join(lister):
                     raise Failed(f"unresolved native go_legs.py inventory: {line}")
                 if not list_live:

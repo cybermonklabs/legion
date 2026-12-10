@@ -260,12 +260,8 @@ conclude() {
 # 2026-11-28 this route at 100 to a page answered HTTP 502 after 11 s on both tries for the 122
 # jobs of run 46179591750, where each of its five pages at 30 answered in 0.9 to 4.9 s.
 read_jobs() {
-  local jobs
-  if jobs=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=30" \
-    --jq '.jobs[] | [.name, .status, (.conclusion // "-"), (.run_attempt | tostring), .html_url] | @tsv'); then
-    [ -z "$jobs" ] || printf '%s\n' "$jobs"
-    return 0
-  fi
+  gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=30" \
+    --jq '.jobs[] | [.name, .status, (.conclusion // "-"), (.run_attempt | tostring), .html_url] | @tsv' && return 0
   echo "::warning::GitHub refused run $1's jobs at every attempt gh-read.sh made; reading again in $HOLD_POLL s" >&2
   return 1
 }

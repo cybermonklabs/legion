@@ -152,7 +152,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: plugin-pack
           flags: --test_timeout=900 --test_env=HOME
-
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

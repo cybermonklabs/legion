@@ -171,10 +171,12 @@ done
 # would otherwise be the container's 64 MB /dev/shm. `--user` keeps every file the run writes -
 # a new baseline, a diff, a trace - owned by the person who ran it, and `HOME=/tmp` gives that
 # uid, which the image has no home for, a writable one.
-# Marker writes must not kill this shell before its EXIT cleanup. ci_log_token already validates
-# the token, so an entropy failure stays closed. An unavailable log stream can be replaced by
-# /dev/null before any client runs. Test the real open, not a probe whose reader could disappear.
-# A caught PIPE handler survives a gone reader without changing docker's signal disposition.
+# `trap : PIPE` catches SIGPIPE, so a write to a log whose reader has gone fails and this shell
+# still reaches its EXIT cleanup, which stops the stack, and exits with the container's status.
+# `env --default-signal=PIPE` gives docker the default SIGPIPE back, also when this shell started
+# with SIGPIPE ignored, which a trap cannot undo. A token that cannot be made ends the run before
+# docker starts. A block that cannot be opened sends standard error to /dev/null before docker
+# writes to it, and a close that fails leaves the container's status as the script's.
 trap : PIPE
 log_token=$(ci_log_token) || exit 1
 ci_log_block_open "$log_token" || exec 2>/dev/null
@@ -191,7 +193,6 @@ env --default-signal=PIPE docker run --rm --network host --ipc=host --user "$(id
   ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f \
   node node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
   --project=visual --project=visual-phone "$@" >&2 || status=$?
-# Closing a log that lost its reader must not replace the container's status.
 ci_log_block_close "$log_token" || :
 
 # A failed run says where a failed row's shots go, as what holds if a row ran and failed: the
@@ -215,9 +216,6 @@ ci_log_block_close "$log_token" || :
 # next word always, and those written with `[value]`, which take it only when it starts with no
 # dash, so never an `--output`, and which end a cluster of short options. A short option that
 # takes a value takes the rest of its cluster where there is one (`-Gx`), else the next word.
-# The status stays the container's even if the reader leaves during the run or the final note.
-# The caught PIPE handler also protects EXIT cleanup. env resets PIPE for docker even when this
-# shell itself entered with PIPE ignored, as the harness pool resets signals for its children.
 playwright_value_options=" --add-reporter --browser -c --config -g --grep -G --grep-invert --global-timeout -j --workers --last-failed-file --max-failures --output --project --repeat-each --reporter --retries --run-agents --shard --test-list --test-list-invert --timeout --trace --tsconfig --ui-host --ui-port --update-source-method "
 playwright_optional_options=" --debug --only-changed --shuffle -u --update-snapshots "
 if [ "$status" -ne 0 ]; then

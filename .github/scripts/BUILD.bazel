@@ -374,7 +374,6 @@ harness_test(
     ],
 )
 
-
 # Job test: the private-name check. Its merge-group case runs the pr-title step's script,
 # pr-title-check.sh, with the find-pr-payload.sh that one runs for the payloads, the
 # merge-group-entries.sh that one runs for the group's pull requests, and the
@@ -451,7 +450,6 @@ harness_test(
         "requires-network",
     ],
 )
-
 
 # Job test: the plugin-name check.
 harness_test(
@@ -665,7 +663,6 @@ harness_test(
         "test-lib.sh",
     ],
 )
-
 
 # Job test: the merge-group cancel decision.
 harness_test(
@@ -911,7 +908,6 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-
 # Job test: the Go CPU record's wrapper and runner. Its W12 case runs the host go's go test,
 # go run, go vet and go list through the wrapper over a scratch module that imports nothing, with a
 # build cache, module cache and GOFLAGS of its own; its runner cases read fixtures captured from
@@ -965,7 +961,6 @@ harness_test(
     ],
 )
 
-
 # Job test: the legion release build. Its build cases run the host go's go build for
 # linux/amd64 and darwin/arm64 over a scratch module, writing the job's build cache (GOCACHE):
 # no-sandbox, since the sandbox mounts that cache read-only.
@@ -974,8 +969,6 @@ harness_test(
     src = "release-build-legion.test.sh",
     data = [
         "ci-log-guard.sh",
-        "gh-read.sh",
-        "release-bump.sh",
         "release-build-legion.sh",
         "release-push.sh",
         "test-lib.sh",
@@ -1053,8 +1046,6 @@ harness_test(
     ],
     checkout = True,
     data = [
-        "gh-read.sh",
-        "ci-log-guard.sh",
         "ci-tools.sh",
         "//:.github/changelog-packages",
         "//:.github/ci-tools.yaml",

@@ -49,6 +49,8 @@
 # and .github/scripts/go-release-notices.sh runs link in that job's notices step and in
 # ci-caches.yaml's notices job.
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
 
 usage='usage: release-build-legion.sh [list <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | modules <os>/<arch> | link <os>/<arch>]'
 
@@ -71,8 +73,6 @@ go_build() {
 build() {
   local list target dir flags
   local -a each
-  # shellcheck source=.github/scripts/ci-log-guard.sh
-  . "$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
   # The stamp, here and not at the top: the modes, which lint runs, have none and need none.
   : "${LEGION_CONTRACT_ORDER:?is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit}"
   list=$("$(dirname -- "${BASH_SOURCE[0]}")/release-push.sh" legion-targets)
@@ -113,8 +113,6 @@ case $1 in
     else
       [ $# -eq 0 ] || refuse "link takes a target alone"
       flags=$(release_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
-      # shellcheck source=.github/scripts/ci-log-guard.sh
-      . "$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
       go_build "$target" "$flags" /dev/null
     fi
     ;;

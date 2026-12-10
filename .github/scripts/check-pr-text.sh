@@ -77,8 +77,6 @@ repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as ow
 script_dir=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
-# shellcheck source=.github/scripts/ci-log-guard.sh
-source "$script_dir/ci-log-guard.sh"
 text=$(mktemp -d)
 work=$(mktemp -d)
 trap 'rm -rf "$text" "$work"' EXIT

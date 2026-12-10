@@ -2036,18 +2036,7 @@ BUILD_PLUMBING = {
     "./.github/actions/ci-ok-report",
 }
 
-# The `run:` steps such a job may hold too: plumbing of that same image build, which a step's
-# own text cannot say and this list does. Keyed like NOT_A_BUILD_STEPS, by (workflow, job,
-# step `id:`) — a step's name is neither required nor unique — and pinning the full text of
-# every command the step runs, line by line as the step writes it (run_lines). An entry
-# matching no step or more than one fails, and so does one whose step's commands are no
-# longer the pinned ones, so a
-# step that grows work of its own is refused here rather than riding its entry.
-#
-# What may be listed: a step that prepares or publishes the image and reads no file of the
-# tree, or none that the job's trigger would owe a pattern for. What may not: work of the
-# job's own, which is what makes the job do more than build — the filter gating it then owes
-# that work's files, and rule 6's other direction must leave that trigger alone.
+# The ci_log_guard_stderr a step defines when it cannot source the library, as run_lines reads it.
 INLINE_GUARD = (
     'ci_log_guard_stderr() {',
     'local t s=0',
@@ -2060,6 +2049,18 @@ INLINE_GUARD = (
     '}',
 )
 
+# The `run:` steps such a job may hold too: plumbing of that same image build, which a step's
+# own text cannot say and this list does. Keyed like NOT_A_BUILD_STEPS, by (workflow, job,
+# step `id:`) — a step's name is neither required nor unique — and pinning the full text of
+# every command the step runs, line by line as the step writes it (run_lines). An entry
+# matching no step or more than one fails, and so does one whose step's commands are no
+# longer the pinned ones, so a
+# step that grows work of its own is refused here rather than riding its entry.
+#
+# What may be listed: a step that prepares or publishes the image and reads no file of the
+# tree, or none that the job's trigger would owe a pattern for. What may not: work of the
+# job's own, which is what makes the job do more than build — the filter gating it then owes
+# that work's files, and rule 6's other direction must leave that trigger alone.
 BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
     # (workflow file, job id, step id, the step's exact commands, why it is the build's plumbing)
     (

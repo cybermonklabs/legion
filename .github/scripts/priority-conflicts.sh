@@ -100,9 +100,9 @@
 #   GITHUB_REPOSITORY, GITHUB_SERVER_URL  as Actions sets them: the repository read and fetched.
 #   RUNNER_TEMP        where the fetch's repository is made.
 #
-# Every ::error:: and retained merge-group log goes to stderr; ordinary status lines go to stdout. A pull request's title is
-# written in an ::error:: line alone, escaped, and every other line names a pull request by its
-# number, so no title can start a line of the log.
+# Every ::error:: line and the merge-group-entries.sh log this script replays go to stderr, every
+# other line to stdout. A pull request's title is written in an ::error:: line alone, escaped, and
+# every other line names a pull request by its number, so no title can start a line of the log.
 #
 # Run from anywhere: .github/scripts/priority-conflicts.sh
 set -euo pipefail
@@ -262,8 +262,9 @@ if [ "$event_name" = pull_request ]; then
     fail "git could not write $change as one commit on its base, $unread"
 else
   # The group's pull requests, from merge-group-entries.sh run in the fetched repository, whose
-  # HEAD it reads as the group's head. Its output is replayed to stderr, including its ::error::
-  # line when it cannot answer, so nested fetch blocks stay on their marker stream.
+  # HEAD it reads as the group's head. Its stderr, with its ::error:: line when it does not answer,
+  # holds the stop-commands blocks of the fetches it runs, so it is replayed to stderr, the one
+  # stream a block may go on (ci-log-guard.sh).
   git -C "$repo" update-ref --no-deref HEAD "$head" ||
     fail "git could not point the fetched repository's HEAD at $head, $unread"
   if ! range=$(cd "$repo" && "$script_dir/merge-group-entries.sh" "$number" 2> "$work/entries.log"); then

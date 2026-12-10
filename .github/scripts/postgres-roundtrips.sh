@@ -13,8 +13,9 @@
 # $RUNNER_TEMP/go-test-events/pg/.
 # Exit 0 on success, 2 on incorrect usage, and 1 on other failures.
 set -euo pipefail
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/ci-log-guard.sh
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
+. "$script_dir/ci-log-guard.sh"
 
 usage() {
   printf '%s\n' '::error::usage: postgres-roundtrips.sh start [--alone] [--invocation <name>=<service>]... <service>=<container>:<host port>... | postgres-roundtrips.sh report' >&2
@@ -155,7 +156,6 @@ case ${1:-} in
   *) usage ;;
 esac
 
-script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$script_dir/../.." && pwd)
 # start checks the mode before it writes anything, including when RUNNER_TEMP is absent.
 runner_temp=${RUNNER_TEMP:-}

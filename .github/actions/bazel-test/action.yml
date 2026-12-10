@@ -328,7 +328,8 @@ runs:
               exit 1
             fi
             file="bazel-$UNIT-$LEG-${package//\//-}-$name-$run-$shard-$attempt.jsonl"
-            ci_log_guard_stderr go tool test2json -t -p "$path${package#"$module"}" < "$log" | jq -c --argjson elapsed "$elapsed" '
+            ci_log_guard_stderr go tool test2json -t -p "$path${package#"$module"}" < "$log" |
+              jq -c --argjson elapsed "$elapsed" '
                 del(.Time) |
                 if (.Test | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")
                 then .Elapsed = $elapsed else . end

@@ -325,9 +325,10 @@ paths = sorted((repo / ".github/workflows").glob("*.y*ml"))
 paths += sorted((repo / ".github/actions").glob("**/action.y*ml"))
 for path in paths:
     rel = path.relative_to(repo).as_posix()
-    if re.search(r"(?m)^\s*ci_log_guard_stderr\(\) \{", path.read_text()):
+    text = path.read_text()
+    if re.search(r"(?m)^\s*ci_log_guard_stderr\(\) \{", text):
         defined_files.add(rel)
-    document = yaml.safe_load(path.read_text()) or {}
+    document = yaml.safe_load(text) or {}
     holders = list((document.get("jobs") or {}).values()) + [document.get("runs") or {}]
     for holder in holders:
         if not isinstance(holder, dict):

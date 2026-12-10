@@ -277,7 +277,7 @@ fi
 # The default table: the import paths go list prints for DEFAULT_PACKAGES under the run's own
 # flags, less DEFAULT_EXCEPT, which the go list and go test below take as they take a pattern.
 if [ ${#packages[@]} -eq 0 ] || [ -n "$count_table" ]; then
-  ci_log_guard_stderr go list "${race[@]}" "${DEFAULT_PACKAGES[@]}" >"$work/default" 2>"$work/list" || {
+  go list "${race[@]}" "${DEFAULT_PACKAGES[@]}" >"$work/default" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
     echo "database-skips.sh: go list ${DEFAULT_PACKAGES[*]} failed, so no test ran and no skip was counted:" >&2
     ci_log_guard cat "$work/list"
@@ -301,7 +301,7 @@ if [ ${#packages[@]} -eq 0 ]; then
   packages=("${DEFAULT_PACKAGES[@]}")
   runs=("${table[@]}")
 elif [ -n "$count_table" ]; then
-  ci_log_guard_stderr go list "${race[@]}" "${packages[@]}" >"$work/given" 2>"$work/list" || {
+  go list "${race[@]}" "${packages[@]}" >"$work/given" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
     echo "database-skips.sh: go list ${packages[*]} failed, so no test ran and no skip was counted:" >&2
     ci_log_guard cat "$work/list"
@@ -327,7 +327,7 @@ fi
 if [ -n "$none" ]; then
   : >"$work/listed"
 else
-  ci_log_guard_stderr go list "${race[@]}" -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' "${runs[@]}" >"$work/listed" 2>"$work/list" || {
+  go list "${race[@]}" -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' "${runs[@]}" >"$work/listed" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
     echo "database-skips.sh: go list ${packages[*]} failed, so no test ran and no skip was counted:" >&2
     ci_log_guard cat "$work/list"
@@ -351,7 +351,7 @@ if [ -z "$report" ]; then
     artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/database-skips-XXXXXX")")
   fi
   pipeline_status=(0 0)
-  ci_log_guard_stderr go test -json -count=1 "${race[@]}" "${skip[@]}" -timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}" 2>"$work/stderr" | \
+  go test -json -count=1 "${race[@]}" "${skip[@]}" -timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}" 2>"$work/stderr" |
     tee "${artifacts[@]}" >"$report" || pipeline_status=("${PIPESTATUS[@]}")
   go_test_exit=${pipeline_status[0]}
   [ "${pipeline_status[1]}" -eq 0 ] || unknown "tee could not write the test events"

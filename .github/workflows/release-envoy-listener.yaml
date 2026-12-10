@@ -890,7 +890,7 @@ jobs:
               fi
             else
               echo "should_tag_latest=false" >> "$GITHUB_OUTPUT"
-              ci_log_guard_stderr printf 'latest already names descendant %s\n' "$latest_sha" >&2
+              echo "latest already names descendant $latest_sha"
             fi
           fi
 
