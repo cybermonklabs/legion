@@ -968,6 +968,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           KEEP: ${{ needs.dispatch-builds.outputs[matrix.build] }}
           REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
         run: .github/scripts/cache-superseded.sh build
 
   # The elan home ci-job-formal-models.yaml's Lean legs and ci-results.yaml's job formal-models

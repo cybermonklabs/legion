@@ -27,15 +27,16 @@
 #                          the same runner and Go, other module files, the hashless key included.
 #   build                  dispatch-builds-superseded: KEEP is a Dispatch build's key, the build,
 #                          the runner's OS and architecture, the script's 64-hex hash and the
-#                          40-hex commit. Deletes REF's entries of that build, OS and architecture
-#                          created before KEEP's, and every one of any other ref, whatever its age.
+#                          40-hex commit. Where main's current API head is SHA, deletes REF's
+#                          entries of that build, OS and architecture created before KEEP's.
+#                          With a valid head, deletes every one of any other ref, whatever its age.
 #
 # Its environment: KEEP (commit, hash, build); REF, the ref whose new entry is kept (github.ref),
 # whose entries alone the commit, commit-batch and hash modes read, where build mode reads every
-# ref's; SHA (commit and commit-batch modes, github.sha); and GH_TOKEN and GH_REPO for gh. None is
-# deleted unless the kept key (KEEP, or `<base>-$SHA` for each base in commit-batch mode) is among
-# REF's entries, so a save that did not land leaves the old entries in place. A cache key is text
-# any build that saves on a ref chose, so no key is split or printed
+# ref's; SHA (commit, commit-batch and build modes, github.sha); and GH_TOKEN and GH_REPO for gh.
+# None is deleted unless the kept key (KEEP, or `<base>-$SHA` for each base in commit-batch mode)
+# is among REF's entries, so a save that did not land leaves the old entries in place. A cache key
+# is text any build that saves on a ref chose, so no key is split or printed
 # raw: the list stays JSON, jq selects the numeric ids to delete, and each id is checked to be a
 # number before `gh cache delete` gets it, so a key holding a newline cannot add a line of its own,
 # such as `--all`, to that list. Each gh call waits out a
@@ -136,6 +137,7 @@ case "$mode" in
       delete "$family" "which the new entry supersedes"
     ;;
   build)
+    : "${SHA:?SHA must name the commit the fill built}"
     if ! [[ $KEEP =~ ^dispatch-(previous|first-rollout)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-[0-9a-f]{64}-[0-9a-f]{40}$ ]]; then
       echo "::error::the kept key does not have the shape dispatch-builds gives it, so nothing is deleted"
       exit 1
@@ -147,8 +149,22 @@ case "$mode" in
     # limit, far above what one build holds.
     entries=$(gh_wait_reset gh cache list --key "$prefix" --sort created_at --order desc --limit 1000 --json id,key,ref)
     kept "$entries" "$prefix" || exit 0
-    jq -r --arg keep "$KEEP" --arg ref "$REF" --arg prefix "$prefix" \
-      "$INDEXED"' | select((.key | startswith($prefix)) and (.ref != $ref or $at > $kept)) | .id' \
+    # Stale fills can save after a newer release; only the current main identity may prune main.
+    # An unknown main identity preserves every entry.
+    own=false
+    if ! head=$(gh_wait_reset gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha); then
+      echo "::warning::main's head could not be read, so no entry is deleted"
+      exit 0
+    elif ! [[ $head =~ ^[0-9a-f]{40}$ ]]; then
+      echo "::warning::main's head was read as no 40-hex commit, so no entry is deleted"
+      exit 0
+    elif [ "$head" != "$SHA" ]; then
+      echo "main's head is $head, not this run's commit $SHA, so no entry of $REF is deleted"
+    else
+      own=true
+    fi
+    jq -r --arg keep "$KEEP" --arg ref "$REF" --arg prefix "$prefix" --argjson own "$own" \
+      "$INDEXED"' | select((.key | startswith($prefix)) and (.ref != $ref or ($own and $at > $kept))) | .id' \
       <<<"$entries" | delete "$prefix" "which this repository keeps no more"
     ;;
 esac
