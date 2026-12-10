@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -411,6 +413,35 @@ func dropLookupAndHoldNext(relay *listenerRelay) {
 	relay.heldBy = nil
 }
 
+var errDiscoveryClockEnded = errors.New("the discovery clock ended")
+
+// discoveryCauseClock records when a caller reads the discovery context's ended error, and why.
+// Its context keeps the standard Err values; the cause distinguishes this clock from a bus timeout.
+type discoveryCauseClock struct {
+	*clocktest.Fake
+	once     sync.Once
+	observed chan error
+}
+
+func (c *discoveryCauseClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	bounded, cancel := c.Fake.WithTimeoutCause(ctx, d, errDiscoveryClockEnded)
+	return discoveryCauseContext{Context: bounded, clock: c}, cancel
+}
+
+type discoveryCauseContext struct {
+	context.Context
+	clock *discoveryCauseClock
+}
+
+func (ctx discoveryCauseContext) Err() error {
+	err := ctx.Context.Err()
+	if err == context.DeadlineExceeded {
+		cause := context.Cause(ctx.Context)
+		ctx.clock.once.Do(func() { ctx.clock.observed <- cause })
+	}
+	return err
+}
+
 func TestAKeptLaneLookupLostUntilItsWindowEndsEndsAtTheWindow(t *testing.T) {
 	t.Parallel()
 	relay, client, _ := laneLookupClient(t)
@@ -422,12 +453,15 @@ func TestAKeptLaneLookupLostUntilItsWindowEndsEndsAtTheWindow(t *testing.T) {
 			t.Fatalf("discovery deadlines = %v, want original deadline %v", armed, deadline)
 		}
 	}
-	cfg := listenerDeliveryHandlerConfig{client: client, clock: fake}
+	witness := &discoveryCauseClock{Fake: fake, observed: make(chan error, 1)}
+	cfg := listenerDeliveryHandlerConfig{client: client, clock: witness}
 	const role = "lookup-window"
 	trigger := bus.KeptRoleForSubjects(role)
 	relay.arm(trigger, 1)
-	ctx, cancel := context.WithCancel(context.Background())
+	parent, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	ctx, stop := clock.WithShownDeadline(parent)
+	defer stop()
 	done := startLaneLookup(ctx, cfg, role)
 	testwait.Receive(t, "the first lookup to reach the relay", relay.swallowed)
 	checkDeadline()
@@ -449,6 +483,14 @@ func TestAKeptLaneLookupLostUntilItsWindowEndsEndsAtTheWindow(t *testing.T) {
 	}
 	fake.Advance(roleKeepDrainWindow - 2*(roleKeepDrainWindow/3))
 	result := testwait.Receive(t, "discovery to end at its window", done)
+	select {
+	case cause := <-witness.observed:
+		if !errors.Is(cause, errDiscoveryClockEnded) {
+			t.Fatalf("the lookup observed discovery ending with cause %v, want the discovery clock", cause)
+		}
+	default:
+		t.Fatal("the lookup returned without observing the discovery clock's deadline")
+	}
 	if !errors.Is(result.err, context.DeadlineExceeded) || !slices.Equal(result.lanes, []keptLane{{role: role}}) {
 		t.Fatalf("lookup at window = %v, %v; want default lane and deadline error", result.lanes, result.err)
 	}
