@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
+import { useTextLeaf } from "./picker-dom";
 import { relativeTimeLabel } from "./relative-time";
 
 export const TICK_INTERVAL_MS = 30_000;
@@ -115,12 +116,7 @@ export function Timestamp({
   const tooltips = useTooltips();
   const page = usePageWords();
   useRelativeTimeTick(now === undefined);
-  // Inside `NoTooltips` an instant is a value the page draws whole, so it keeps `max-w-full` and
-  // breaks anywhere, as every value there does; outside it keeps the host's class alone.
-  const shownClassName =
-    page === null
-      ? className
-      : `${className === undefined ? "" : `${className} `}max-w-full [overflow-wrap:anywhere]`;
+  const shownClassName = timeClassName(className, page);
 
   const date = new Date(at);
   if (Number.isNaN(date.getTime())) {
@@ -154,5 +150,55 @@ export function Timestamp({
       )}
       {exact && !tooltips ? ` (${exactTimeLabel(date)})` : null}
     </time>
+  );
+}
+
+/** The class a `<time>` takes: inside `NoTooltips` an instant is a value the page draws whole, so
+ *  it keeps `max-w-full` and breaks anywhere, as every value there does; outside it keeps the
+ *  host's class alone. */
+function timeClassName(className: string | undefined, page: PageWords | null): string | undefined {
+  return page === null
+    ? className
+    : `${className === undefined ? "" : `${className} `}max-w-full [overflow-wrap:anywhere]`;
+}
+
+/**
+ * `Timestamp` for a host that removes no node between two keys, a reference picker row's detail
+ * line (`picker-dom.tsx`): the same `<time>`, relative words, `datetime`, `title` and page words,
+ * with its words one Text node it keeps (`useTextLeaf`), so a new instant, an instant the browser
+ * cannot read, or none changes words and attributes alone. With no `at` it draws no words and no
+ * instant, for a row that has no time to show, and its host hides it. It draws the long form
+ * alone, the one a picker row draws.
+ */
+export function KeptTimestamp({
+  at,
+  className,
+  now,
+}: {
+  readonly at: string | undefined;
+  readonly className?: string;
+  /** The clock reading the words are measured from (`TimestampProps.now`). */
+  readonly now?: number;
+}): ReactNode {
+  const tooltips = useTooltips();
+  const page = usePageWords();
+  useRelativeTimeTick(at !== undefined && now === undefined);
+  const date = at === undefined ? undefined : new Date(at);
+  const instant = date === undefined || Number.isNaN(date.getTime()) ? undefined : date;
+  const words =
+    at === undefined
+      ? ""
+      : instant === undefined
+        ? at
+        : (relativeTimeLabel(instant, now ?? Date.now()) ?? at);
+  const leaf = useTextLeaf<HTMLTimeElement>(words);
+  return (
+    <time
+      className={timeClassName(className, page)}
+      dateTime={instant === undefined ? undefined : at}
+      ref={leaf}
+      title={tooltips ? instant?.toLocaleString() : undefined}
+      {...(at === undefined ? undefined : page?.authorText)}
+    />
   );
 }

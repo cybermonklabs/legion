@@ -86,13 +86,14 @@ import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
+import { PositionalSlots, useKept, useTextLeaf } from "../refs/picker-dom";
 import type { PostDeletion } from "../refs/post-marks";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
-import { type ReferenceKeys, ReferenceTriggers } from "./ReferenceTriggers";
+import { type ReferenceKeys, ReferenceTriggers, SPARE_TRIGGER_ITEM } from "./ReferenceTriggers";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
@@ -415,6 +416,10 @@ const NO_COMMANDS: readonly AgentStreamCommand[] = [];
 /** The character that opens the slash list and starts the token a pick replaces or drops. */
 const SLASH = "/";
 
+/** A list of the composer's that shows: assistant-ui keeps each closed one mounted and hidden
+ *  (`forceMount`), and a closed list takes no key. */
+const OPEN_LIST = '[role="listbox"]:not([hidden])';
+
 /** Where the `/name` token that starts at `offset` ends: at the first space after the slash,
  *  else at the end of the message. The span a command pick replaces (`slashAtCaret`) and a mode
  *  pick drops. */
@@ -558,22 +563,47 @@ function matchingCommands(
     }));
 }
 
-/** One row of the list: a mode's label, or a command's name and its description, with a muted
- *  note where the row is a delivery mode or a command only the session's terminal runs. The
- *  highlighted row stays in view as the arrows move through a list taller than the popover. */
-function CommandItem({ index, item }: { index: number; item: Unstable_TriggerItem }): ReactNode {
-  const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
+/** One slot of the list (`PositionalSlots`, `features/refs/picker-dom.tsx`), for `item`, the
+ *  list's item at the slot's place: a mode's label, or a command's name and its description, with
+ *  a muted note where the row is a delivery mode or a command only the session's terminal runs.
+ *  The highlighted row stays in view as the arrows move through a list taller than the popover.
+ *  The label, the note and the description are kept, each hidden while the item has none, and
+ *  while the list holds no item at the slot's place the slot is hidden, its item the last one it
+ *  drew, spare (`SPARE_TRIGGER_ITEM`). */
+function CommandItem({
+  index,
+  item,
+}: {
+  index: number;
+  item: Unstable_TriggerItem | undefined;
+}): ReactNode {
+  const { highlightedIndex, items } = unstable_useTriggerPopoverScopeContext();
+  const kept = useKept(item);
+  const drawn = item !== undefined;
+  const highlighted = drawn && highlightedIndex === index;
+  const highlightedId = items[highlightedIndex]?.id;
   const row = useRef<HTMLButtonElement>(null);
+  // It runs whenever this slot comes to draw the highlighted row, a row a rerank moved here
+  // included, and whenever the highlighted row this slot draws is another one.
   useEffect(() => {
     const highlightedRow = row.current;
-    if (highlighted && highlightedRow !== null) placeInView(highlightedRow, { block: "nearest" });
-  }, [highlighted]);
+    if (highlighted && highlightedId !== undefined && highlightedRow !== null) {
+      placeInView(highlightedRow, { block: "nearest" });
+    }
+  }, [highlighted, highlightedId]);
   const note =
-    itemMode(item) !== undefined
-      ? "delivery mode"
-      : item.metadata?.terminalOnly === true
-        ? "terminal only"
-        : undefined;
+    item === undefined
+      ? undefined
+      : itemMode(item) !== undefined
+        ? "delivery mode"
+        : item.metadata?.terminalOnly === true
+          ? "terminal only"
+          : undefined;
+  const label = useTextLeaf<HTMLSpanElement>(item?.label ?? "");
+  const noted = useTextLeaf<HTMLSpanElement>(note ?? "");
+  const described = useTextLeaf<HTMLSpanElement>(item?.description ?? "");
+  // A slot is first drawn for an item (`PositionalSlots`), so it always keeps one.
+  if (kept === undefined) return null;
   return (
     // Below 1280 px, where a pointer of the device is coarse, the touch rule in `styles.css`
     // makes the button `inline-flex` with centred items. The two lines stack explicitly and
@@ -582,23 +612,29 @@ function CommandItem({ index, item }: { index: number; item: Unstable_TriggerIte
       className={`flex min-h-11 w-full flex-col rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
         highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
       }`}
+      hidden={!drawn}
       index={index}
-      item={item}
+      item={kept}
       // Keeps the caret in the message, so the person types on after picking.
       onMouseDown={(event) => event.preventDefault()}
       ref={row}
+      {...(drawn ? undefined : SPARE_TRIGGER_ITEM)}
     >
       <span className="flex items-baseline gap-2 self-stretch">
-        <span className={`font-medium ${textPrimaryOnSurface}`}>{item.label}</span>
-        {note === undefined ? null : (
-          <span className={`text-xs ${textOptionDescription}`}>{note}</span>
-        )}
+        <span className={`font-medium ${textPrimaryOnSurface}`} ref={label} />
+        <span
+          className={`text-xs ${textOptionDescription}`}
+          hidden={note === undefined}
+          ref={noted}
+        />
       </span>
-      {item.description === undefined ? null : (
-        // Whole, on as many lines as it takes (INFRA-812, R5): a row of this list is read to
-        // learn what the command does, and an ellipsis there hides the half that says it.
-        <span className={`self-stretch text-xs ${textOptionDescription}`}>{item.description}</span>
-      )}
+      {/* Whole, on as many lines as it takes (INFRA-812, R5): a row of this list is read to
+          learn what the command does, and an ellipsis there hides the half that says it. */}
+      <span
+        className={`self-stretch text-xs ${textOptionDescription}`}
+        hidden={item?.description === undefined}
+        ref={described}
+      />
     </ComposerPrimitive.Unstable_TriggerPopoverItem>
   );
 }
@@ -735,6 +771,9 @@ function SlashCommands({
       aria-label="Slash commands"
       char={SLASH}
       className={`absolute right-0 bottom-full left-0 z-10 mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
+      // The list stays mounted, hidden, while it is closed, and its rows are slots, so a key that
+      // narrows or closes it removes no node from the page (`features/refs/picker-dom.tsx`).
+      forceMount
       matcher={matcher}
     >
       <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatter} />
@@ -744,10 +783,16 @@ function SlashCommands({
         onPickMode={onPickMode}
         triggerOffset={triggerOffset}
       />
-      <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents">
-        {(items) =>
-          items.map((item, index) => <CommandItem index={index} item={item} key={item.id} />)
-        }
+      <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents" forceMount>
+        {(items) => (
+          <PositionalSlots
+            count={items.length}
+            slot={(index) => {
+              const item: Unstable_TriggerItem | undefined = items[index];
+              return <CommandItem index={index} item={item} />;
+            }}
+          />
+        )}
       </ComposerPrimitive.Unstable_TriggerPopoverItems>
     </ComposerPrimitive.Unstable_TriggerPopover>
   );
@@ -1326,8 +1371,9 @@ export function AgentThread({
               onKeyDownCapture={(event) => {
                 referenceKeys.current?.(event);
                 if (event.key !== "Tab" && !armsListTabExit(event)) return;
-                // assistant-ui takes Tab in an open reference or command list on its bubble handler.
-                if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
+                // assistant-ui takes Tab in an open reference or command list on its bubble
+                // handler. A closed list stays mounted, hidden (`forceMount`), and is no list here.
+                if (!event.currentTarget.closest("form")?.querySelector(OPEN_LIST)) {
                   textareaListKey(event, event.currentTarget);
                 }
               }}

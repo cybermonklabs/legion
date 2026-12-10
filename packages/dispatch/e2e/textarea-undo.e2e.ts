@@ -1,7 +1,9 @@
 /** @stack real a run of typing in a Dispatch box comes back in one step of the browser's own
- *  undo, as in a plain textarea in the same browser. A picked reference, slash command, focused
- *  attachment append or Quote reply is a step of its own, and undo updates the saved draft. An
- *  attachment that arrives without focus leaves focus and native history alone. */
+ *  undo, as in a plain textarea in the same browser, also while a list beside the box changes,
+ *  closes or opens again: the reference and slash lists it types through, and who its mentions
+ *  name. A picked reference, slash command, focused attachment append or Quote reply is a step
+ *  of its own, and undo updates the saved draft. An attachment that arrives without focus leaves
+ *  focus and native history alone. */
 import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
 import {
   answerAsk,
@@ -16,10 +18,17 @@ import { askCard, inboxPane } from "./inbox-pane";
 import { seedAskThread } from "./inbox-threads";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { refPicker } from "./ref-picker";
+import { pickerRows, refPicker } from "./ref-picker";
 import { holdPosts, pasteFile, pastePicture } from "./sends";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
-import { OFF_ISSUE_PERSON, SESSION, SESSION_MENTION, seedWritingBoxes } from "./writing-boxes";
+import {
+  DOOR_ROWS,
+  OFF_ISSUE_PERSON,
+  QUERY,
+  SESSION,
+  SESSION_MENTION,
+  seedWritingBoxes,
+} from "./writing-boxes";
 
 /** Where a box stands: its text and its selection. */
 interface Reading {
@@ -111,6 +120,82 @@ function commentBox(page: Page): Locator {
 
 function liveComposer(page: Page): Locator {
   return page.getByTestId("agent-composer").locator("textarea");
+}
+
+/** One step of a row that types through a list: its edit, then what the row waits for the page
+ *  to show before the next step. */
+interface ListStep {
+  /** How the step makes its edit: `keys` typed a key at a time (the default), pressed as one key
+   *  (`press`), or written over the whole box as one edit (`fill`). */
+  readonly by?: "fill" | "press";
+  readonly keys: string;
+  readonly until?: () => Promise<void>;
+}
+
+/** Makes `step`'s edit in `field`, as both boxes of a row make it. */
+async function makeStep(field: Locator, { by, keys }: ListStep): Promise<void> {
+  if (by === "press") await field.press(keys);
+  else if (by === "fill") await field.fill(keys);
+  else await field.pressSequentially(keys);
+}
+
+/** Opens `box` on its page in the shared world, empty. */
+async function listBox(page: Page, box: "comment" | "agent live composer"): Promise<Locator> {
+  const world = await seedWritingBoxes();
+  await page.goto(
+    box === "comment" ? `/issues/${world.host}/conversation` : `/agents/${SESSION.session_id}/live`
+  );
+  const field = box === "comment" ? commentBox(page) : liveComposer(page);
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("");
+  return field;
+}
+
+/** Types `steps` into `field`, each step's keys then its wait, and undoes once: the box read after
+ *  the typing and after the undo, and how long each step's wait took. */
+async function typeThroughList(
+  field: Locator,
+  steps: readonly ListStep[]
+): Promise<{ readonly pauses: readonly number[]; readonly readings: readonly Reading[] }> {
+  await field.focus();
+  const pauses: number[] = [];
+  for (const step of steps) {
+    await makeStep(field, step);
+    const started = Date.now();
+    await step.until?.();
+    pauses.push(Date.now() - started);
+  }
+  const typed = await reading(field);
+  await field.press("ControlOrMeta+z");
+  return { pauses, readings: [typed, await reading(field)] };
+}
+
+/** The same steps in a plain textarea, on a page no script touches, in the same browser: each
+ *  step's keys, then the pause its wait took in Dispatch, then one undo, the box read after the
+ *  typing and after the undo. */
+async function plainThroughList(
+  browser: Browser,
+  steps: readonly ListStep[],
+  pauses: readonly number[]
+): Promise<Reading[]> {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.setContent('<!doctype html><textarea id="plain"></textarea>');
+    const field = page.locator("#plain");
+    await field.focus();
+    for (const [index, step] of steps.entries()) {
+      await makeStep(field, step);
+      // The plain box waits as long as Dispatch's list took to change after the same keys, so the
+      // two boxes get the same keys and the same pauses, whatever an engine makes of a pause.
+      await page.waitForTimeout(pauses[index] ?? 0);
+    }
+    const typed = await reading(field);
+    await field.press("ControlOrMeta+z");
+    return [typed, await reading(field)];
+  } finally {
+    await context.close();
+  }
 }
 
 // React wrote a controlled textarea's defaultValue on every change, which replaced its text node.
@@ -270,6 +355,135 @@ test("agent live composer: a typed run after a refused Send is one undo step", a
   await composer.getByRole("button", { exact: true, name: "Send" }).click({ force: true });
   await expect(composer.getByTestId("agent-composer-hint")).toHaveText("Type a message first.");
   await expectPlainUndo(browser, liveComposer(page));
+});
+
+for (const box of ["comment", "agent live composer"] as const) {
+  for (const door of ["[[", "@", "#"] as const) {
+    // A key that filtered the list's last row out took the row off the page and drew the note in
+    // its place, and Chromium ended the run of typing at that key.
+    // SLOW(>=2s): opens the box's page, types until its list empties, and undoes once.
+    test(`${box}: a typed run through a ${door} list that empties is one undo step @webkit @firefox`, async ({
+      browser,
+      page,
+    }) => {
+      const field = await listBox(page, box);
+      const list = refPicker(page);
+      const steps: ListStep[] = [
+        {
+          keys: `${door}${QUERY}`,
+          until: () => expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS[door]),
+        },
+        { by: "press", keys: "End" },
+        {
+          keys: "Z",
+          until: async () => {
+            await expect(list.getByRole("option")).toHaveCount(0);
+            await expect(list.getByTestId("ref-picker-empty")).toBeVisible();
+          },
+        },
+        { keys: "e" },
+      ];
+      const run = await typeThroughList(field, steps);
+      expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
+    });
+  }
+
+  // A list that closed took its rows and notes off the page, and Chromium ended the run of typing
+  // at the key that closed it.
+  // SLOW(>=2s): opens the box's page, types until its list closes and opens, and undoes once.
+  test(`${box}: a typed run through a list that closes and opens again is one undo step @webkit @firefox`, async ({
+    browser,
+    page,
+  }) => {
+    const field = await listBox(page, box);
+    const list = refPicker(page);
+    const steps: ListStep[] = [
+      {
+        keys: `@${QUERY}`,
+        until: () => expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["@"]),
+      },
+      { by: "press", keys: "End" },
+      // `@` keeps a space in its query, and the list shuts once nothing it lists matches it.
+      { keys: " q", until: () => expect(list).toHaveCount(0) },
+      {
+        keys: ` #${QUERY}`,
+        until: () => expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["#"]),
+      },
+    ];
+    const run = await typeThroughList(field, steps);
+    expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
+  });
+}
+
+// A key that narrowed the `/` list took a command's row off the page, and the key that closed it
+// took the list, and Chromium ended the run of typing at each.
+// SLOW(>=2s): opens the live view with two commands, types until its list closes, and undoes.
+test("agent live composer: a typed run through the / list as it narrows and closes is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  await seedWritingBoxes();
+  await publishAgentStreamFrame(
+    SESSION.session_id,
+    {
+      frames: [
+        {
+          commands: [
+            { description: "Compact the context", name: "compact", source: "builtin" },
+            { description: "Commit the staged changes", name: "commit", source: "builtin" },
+          ],
+          kind: "commands",
+          seq: 1,
+          v: 1,
+        },
+      ],
+      session_id: SESSION.session_id,
+      v: 1,
+    },
+    "replay"
+  );
+  await page.goto(`/agents/${SESSION.session_id}/live`);
+  const field = liveComposer(page);
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("");
+  const list = page.getByRole("listbox", { name: "Slash commands" });
+  const steps: ListStep[] = [
+    {
+      keys: "/com",
+      until: () => expect(list.getByRole("option")).toHaveText([/^\/compact/, /^\/commit/]),
+    },
+    { by: "press", keys: "End" },
+    { keys: "p", until: () => expect(list.getByRole("option")).toHaveText([/^\/compact/]) },
+    { keys: "Q", until: () => expect(list).toHaveCount(0) },
+    { keys: "e" },
+  ];
+  const run = await typeThroughList(field, steps);
+  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
+});
+
+// Removing the last written mention took its target list off the page and split the native
+// replacement group between the deletion and the next typed key.
+// SLOW(>=2s): opens the issue's Conversation, replaces a written mention and undoes once.
+test("comment: a typed run that replaces a written mention is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const field = await listBox(page, "comment");
+  const targets = page
+    .getByRole("form", { name: "Comment composer" })
+    .getByRole("list", { name: "Mention targets" });
+  const steps: ListStep[] = [
+    {
+      by: "fill",
+      keys: `Ask ${SESSION_MENTION}`,
+      until: () => expect(targets.getByRole("listitem")).toHaveCount(1),
+    },
+    { by: "press", keys: "ControlOrMeta+a" },
+    { by: "press", keys: "Backspace", until: () => expect(targets).toHaveCount(0) },
+    { keys: "x" },
+  ];
+  const run = await typeThroughList(field, steps);
+  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
 });
 
 for (const box of ["comment", "agent live composer"] as const) {

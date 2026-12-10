@@ -211,7 +211,7 @@ test("the caret inside a written mention opens no list, and Enter is the host's"
     // Back through the address and into the words: `[@Plan|ner](…)`.
     await user.keyboard("{ArrowLeft}".repeat(mention.length - "[@Plan".length));
     expect(field.selectionStart).toBe("[@Plan".length);
-    expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument();
+    expect(screen.queryByRole("listbox")).toBeNull();
 
     keys.fromField.length = 0;
     await user.keyboard("{Enter}");

@@ -1754,11 +1754,12 @@ test("an input method's Escape leaves the open mention picker open, and a plain 
 
     pressAsInputMethod(field, "Escape", {
       beforePlain: () => {
-        expect(screen.queryByTestId("ref-picker")).not.toBeNull();
+        expect(screen.queryByRole("listbox", { name: "References" })).not.toBeNull();
         expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
       },
     });
-    await waitFor(() => expect(screen.queryByTestId("ref-picker")).toBeNull());
+    // Closed, the list is hidden: no listbox is left for a reader or a key to reach.
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
     expect(field.value).toBe("hello @pla");
     expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
   } finally {
@@ -1787,7 +1788,7 @@ test("the Enter that confirms an input method's word picks no mention, and a pla
       pressAsInputMethod(field, "Enter", {
         beforePlain: () => {
           expect(field.value).toBe("@");
-          expect(screen.queryByTestId("ref-picker")).not.toBeNull();
+          expect(screen.queryByRole("listbox", { name: "References" })).not.toBeNull();
         },
       })
     ).toEqual({ composing: true, plain: false, safari: true });
@@ -3320,7 +3321,7 @@ test("a refused send's Retry asks what Send asks, and Discard takes the notice w
     await user.paste("@Planner hello");
     // `@` keeps the space in its query, and the picker shuts once nothing it lists matches it:
     // Escape is the box's again.
-    await waitFor(() => expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
     act(() => field.focus());
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Discard" }));
@@ -3539,7 +3540,7 @@ test("a send takes the Discard prompt with it and Escape raises none until the s
     await user.paste("@Planner hello");
     // `@` keeps the space in its query, and the picker shuts once nothing it lists matches it:
     // Escape is the box's again.
-    await waitFor(() => expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
     act(() => field.focus());
     await user.keyboard("{Escape}");
     expect(screen.getByRole("button", { name: "Discard" })).toBeDefined();
@@ -3652,7 +3653,7 @@ test("a send closes the reference picker open over its draft", async () => {
     await screen.findByTestId("ref-picker");
     await user.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(composerHeld()).toBe(true));
-    expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument();
+    expect(screen.queryByRole("listbox")).toBeNull();
 
     refused.reject(commentRefused);
     await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);

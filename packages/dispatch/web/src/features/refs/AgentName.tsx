@@ -14,6 +14,7 @@ import {
   type AgentVariant,
   drawnSessionName,
   isSessionActor,
+  type KeptSession,
   type RegistryTitles,
   resolveAgent,
   SessionAgentName,
@@ -65,6 +66,9 @@ type AgentNameProps = AgentSubject &
     className?: string;
     /** Inside a sentence: the link keeps its line box (`.dispatch-inline-link`, `styles.css`). */
     inline?: boolean;
+    /** Keeps a session's drawing for a host that removes no node between two keys, a reference
+     *  picker row (`KeptSession`). A person's or Dispatch's name takes no part in it. */
+    kept?: KeptSession;
     /** The words the session's state mark says, where its host words them (`AgentStateWords`):
      *  the issue page's box, on its target line and in its picker's agent rows
      *  (`RefPickerWords.marks`). With none, the mark's own (`SessionName.tsx`'s `STATE_WORDS`). */
@@ -133,6 +137,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
       <SessionAgentName
         className={props.className}
         inline={props.inline}
+        kept={props.kept}
         stateWords={props.stateWords}
         subject={{ sessionId: props.sessionId, storedTitle: props.storedTitle }}
         variant={props}
@@ -152,6 +157,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
     <SessionAgentName
       className={props.className}
       inline={props.inline}
+      kept={props.kept}
       stateWords={props.stateWords}
       subject={{ actor }}
       variant={props}

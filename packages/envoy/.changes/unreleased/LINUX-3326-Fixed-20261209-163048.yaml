@@ -4,12 +4,13 @@ body: |-
   of typed words, as a plain textarea does, where it took back one character. Picked references,
   slash commands, delivery modes, focused attachment references and Quote reply each make one
   native undo step. Quote reply still focuses its destination, and undo restores its saved draft.
-  Chromium ends a run of typing whenever a node leaves the page: React replaced
-  each box's text node on every change, the live composer measured itself through a hidden
-  textarea, and the reasons under Request changes, a reply's Send, Broadcast and the live Send
-  left the page at the first key. A patch of react-dom 19.2.8 keeps the text node, the live
-  composer fits itself, and those reasons stay, hidden; a pick is written as the browser's own
-  edit.
+  During typing, removing a node from the page can end Chromium's current undo group:
+  React replaced each box's text node on every change, the live composer measured itself through
+  a hidden textarea, and the reasons under Request changes, a reply's Send, Broadcast and the
+  live Send left the page at the first key. A patch of react-dom 19.2.8 keeps the text node,
+  the live composer fits itself, and those reasons stay, hidden. Reference and slash lists keep
+  their row slots and text nodes as their results change; a written mention's target list does
+  the same. A pick is written as the browser's own edit.
   Firefox keeps native undo while floating controls take or release room beneath a box:
   scrollers that need a spacer keep it mounted, and other scrollers use padding.
 time: 2026-12-09T16:30:48Z

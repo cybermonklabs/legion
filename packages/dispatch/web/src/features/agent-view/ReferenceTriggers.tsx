@@ -10,6 +10,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
+  type SyntheticEvent,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -23,6 +24,7 @@ import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme
 import { card } from "../../theme/shell-classes";
 import { replaceInTextarea } from "../conversation/textarea-edit";
 import { RefKindIcon } from "../refs/kind-icons";
+import { PositionalSlots, TextLeaf, useKept } from "../refs/picker-dom";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
   insertionText,
@@ -46,6 +48,11 @@ import { type RefPicker, useRefPicker } from "../refs/useRefPicker";
  * again, two keys assistant-ui leaves to the input: the composer hands them here first
  * (`ReferenceKeys`).
  *
+ * Each door's list stays mounted with the composer, hidden while the door is closed
+ * (`forceMount`), and draws its rows in slots (`features/refs/picker-dom.tsx`): a key that
+ * filters, reranks or empties the rows, or closes or opens a door, removes no node from the page,
+ * so the browser's undo takes back the whole run the person typed.
+ *
  * The `/` list stays its own (`AgentThread.tsx`'s `SlashCommands`): a slash command is the
  * characters a terminal reads, not a reference, and it is serialized as the person would type
  * it rather than as an address.
@@ -54,6 +61,26 @@ import { type RefPicker, useRefPicker } from "../refs/useRefPicker";
 /** What the composer's input hands the reference doors before assistant-ui reads the key: the
  *  doors stop the one key they serve themselves, and leave every other to the composer. */
 export type ReferenceKeys = (event: KeyboardEvent<HTMLTextAreaElement>) => void;
+
+/** Refuses a press on a spare slot of a trigger list: assistant-ui's own handler, composed after
+ *  the host's, runs only where the host's left the default alone (`composeEventHandlers`). */
+const refusePress = (event: SyntheticEvent): void => event.preventDefault();
+
+/**
+ * What a slot of an assistant-ui trigger list gives its `Unstable_TriggerPopoverItem` while the
+ * list holds no item at the slot's place (`features/refs/picker-dom.tsx`): the slot keeps the item
+ * it drew last, so it keeps its nodes, and these take away all that item would make of it there -
+ * its option role, its id, its highlight and selection, and the click and the pointer move that
+ * would pick it or highlight it. The `/` list's slots take it too (`AgentThread.tsx`).
+ */
+export const SPARE_TRIGGER_ITEM = {
+  "aria-selected": undefined,
+  "data-highlighted": undefined,
+  id: undefined,
+  onClick: refusePress,
+  onMouseMove: refusePress,
+  role: undefined,
+} as const;
 
 /** This box's row of the writing list: one box, one write - a message to this session. The
  *  picker reads from it whether a picked party is told (`delivers`). */
@@ -122,81 +149,93 @@ function doorMatcher(door: RefPickerDoor, doors: RefObject<Doors>): Unstable_Tri
   };
 }
 
-/** One row of the list: its kind's icon, its words, what it is or where it is under them, and
- *  the control that opens its parts where it holds any. */
-function RefRow({
+/**
+ * One slot of a door's list (`PositionalSlots`, `features/refs/picker-dom.tsx`), for `item`,
+ * assistant-ui's item at the slot's place, drawn as the picker's row for it (`row`): its kind's
+ * icon, its words, what it is or where it is under them, and the control that opens its parts
+ * where it holds any. While the list holds no drawn row at the slot's place the slot is hidden,
+ * and its item is the last one it drew, spare (`SPARE_TRIGGER_ITEM`): no option, no id and no
+ * press.
+ */
+function RefSlot({
   index,
   item,
   picker,
   row,
 }: {
   index: number;
-  item: Unstable_TriggerItem;
+  item: Unstable_TriggerItem | undefined;
   picker: RefPicker;
   /** The picker's row this item draws: its kind, and whether it holds parts. */
-  row: RefPickerRow;
+  row: RefPickerRow | undefined;
 }): ReactNode {
-  const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
+  const { highlightedIndex, items } = unstable_useTriggerPopoverScopeContext();
+  const kept = useKept(item);
+  const shown = item === undefined ? undefined : row;
+  const drawn = shown !== undefined;
+  const highlighted = drawn && highlightedIndex === index;
+  const highlightedId = items[highlightedIndex]?.id;
   const element = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // The picker is a popover with a scroll box of its own: this brings its highlighted row into
-    // that box, and moves no box the page's place-keeping watches.
-    if (highlighted) element.current?.scrollIntoView?.({ block: "nearest" });
-  }, [highlighted]);
+    // that box, and moves no box the page's place-keeping watches. It runs whenever this slot
+    // comes to draw the highlighted row, a row a rerank moved here included, and whenever the
+    // highlighted row this slot draws is another one.
+    if (highlighted && highlightedId !== undefined) {
+      element.current?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [highlighted, highlightedId]);
+  // A slot is first drawn for an item (`PositionalSlots`), so it always keeps one.
+  if (kept === undefined) return null;
   return (
     // The item draws as a `div` rather than assistant-ui's own button, for the reason
     // `RefPickerList`'s row is one: a row that holds parts carries the control that lists them,
     // and a button inside a button is no button at all. The item's own props - its option role,
-    // its highlight and the click that takes it - land on the `div`. A session's row has the
-    // session's full id as its title, as `RefPickerList`'s does: its name can be the short form
-    // `session:<8>…`, which two sessions may share.
-    <ComposerPrimitive.Unstable_TriggerPopoverItem asChild index={index} item={item}>
+    // its id, its highlight and the click that takes it - land on the `div`. A session's row has
+    // the session's full id as its title, as `RefPickerList`'s does: its name can be the short
+    // form `session:<8>…`, which two sessions may share.
+    <ComposerPrimitive.Unstable_TriggerPopoverItem
+      asChild
+      index={index}
+      item={kept}
+      // Keeps the caret in the message, so the person types on after picking a row or opening
+      // its parts.
+      onMouseDown={(event) => event.preventDefault()}
+      {...(drawn ? undefined : SPARE_TRIGGER_ITEM)}
+    >
       <div
-        aria-selected={highlighted}
         className={`flex min-h-11 w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
           highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
         }`}
-        data-ref-kind={row.kind}
-        // Keeps the caret in the message, so the person types on after picking a row or opening
-        // its parts.
-        onMouseDown={(event) => event.preventDefault()}
+        data-ref-kind={shown?.kind}
+        hidden={!drawn}
         ref={element}
-        role="option"
         tabIndex={-1}
-        title={row.kind === "agent" ? row.agent?.sessionId : undefined}
+        title={shown?.kind === "agent" ? shown.agent?.sessionId : undefined}
       >
-        <RefKindIcon kind={row.kind} />
+        <RefKindIcon kept kind={shown?.kind} />
         <span className="flex min-w-0 flex-1 flex-col">
-          <RefRowLabel row={row} />
-          <RefRowDetail className="self-stretch" row={row} />
+          <RefRowLabel row={shown} />
+          <RefRowDetail className="self-stretch" row={shown} />
         </span>
-        <RefPartsControl picker={picker} row={row} />
-        <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
+        <RefPartsControl picker={picker} row={shown} />
+        <TextLeaf
+          className="sr-only"
+          text={shown === undefined ? "" : ` ${REF_PICKER_DEFAULT_WORDS.kinds[shown.kind]}`}
+        />
       </div>
     </ComposerPrimitive.Unstable_TriggerPopoverItem>
   );
-}
-
-function refRows(
-  items: readonly Unstable_TriggerItem[],
-  rows: ReadonlyMap<string, RefPickerRow>,
-  picker: RefPicker
-): ReactNode[] {
-  return items.map((item, index) => {
-    const row = rows.get(item.id);
-    return row === undefined ? null : (
-      <RefRow index={index} item={item} key={item.id} picker={picker} row={row} />
-    );
-  });
 }
 
 /**
  * The door's own child: it tells the composer above which door is open, what has been typed
  * after it and which row assistant-ui has highlighted, so the picker reads its rows for that door
  * and ArrowRight knows whose parts to open, and it draws what the list is while it holds no rows.
- * Rendered whether the door is open or not, as every child of a trigger popover is, so everything
- * it draws is behind that check. A query with a space that nothing answers shuts the list, and
- * `onDismiss` keeps its trigger shut while the reader writes on.
+ * Rendered whether the door is open or not, as every child of a trigger popover is: its notes are
+ * kept, and say nothing while the door is closed (`RefPickerNotes`). A query with a space that
+ * nothing answers shuts the list, and `onDismiss` keeps its trigger shut while the reader writes
+ * on.
  */
 function DoorBody({
   door,
@@ -228,7 +267,7 @@ function DoorBody({
   useEffect(() => {
     onQuery(door, open ? query : undefined);
   }, [door, onQuery, open, query]);
-  // The door closing takes its rows with it.
+  // The door going with the composer takes its rows with it.
   useEffect(() => () => onQuery(door, undefined), [door, onQuery]);
   useLayoutEffect(() => {
     if (!open) return;
@@ -251,8 +290,7 @@ function DoorBody({
     pickerQuery,
     query,
   ]);
-  if (!open) return null;
-  return <RefPickerNotes picker={picker} />;
+  return <RefPickerNotes picker={picker} shown={open} />;
 }
 
 /**
@@ -444,13 +482,30 @@ export function ReferenceTriggers({
           aria-label="References"
           char={chars}
           className={`absolute right-0 bottom-full left-0 z-10 mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
+          // The list stays mounted, hidden, while its door is closed, and its rows are slots.
+          forceMount
           isLoading={picker.state === "loading"}
           key={chars}
           matcher={matchers[door]}
         >
           <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatters[door]} />
-          <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents">
-            {(shown) => refRows(shown, rows, picker)}
+          <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents" forceMount>
+            {(shown) => (
+              <PositionalSlots
+                count={shown.length}
+                slot={(index) => {
+                  const item: Unstable_TriggerItem | undefined = shown[index];
+                  return (
+                    <RefSlot
+                      index={index}
+                      item={item}
+                      picker={picker}
+                      row={item === undefined ? undefined : rows.get(item.id)}
+                    />
+                  );
+                }}
+              />
+            )}
           </ComposerPrimitive.Unstable_TriggerPopoverItems>
           <DoorBody
             door={door}
