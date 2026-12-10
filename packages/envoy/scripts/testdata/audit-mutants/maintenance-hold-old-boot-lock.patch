@@ -3,7 +3,7 @@
 # must fail: old-boot-lock-observations
 --- a/packages/envoy/internal/cipher/store/migrate.go
 +++ b/packages/envoy/internal/cipher/store/migrate.go
-@@ -197,6 +197,11 @@
+@@ -227,6 +227,11 @@
  	if err != nil || applied {
  		return err
  	}
@@ -12,6 +12,6 @@
 +		return err
 +	}
 +	defer func() { _ = release(context.Background()) }()
- 	if err := s.locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
+ 	if err := run.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
  		return err
  	}

@@ -60,7 +60,7 @@ func baseRunnerMigrate(ctx context.Context, s *Store, set fs.FS) error {
 	})
 }
 
-func TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory(t *testing.T) {
+func TestMigrateWidensTheBaseRunners58VersionsWithoutChangingTheirHistory(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
@@ -102,8 +102,8 @@ func TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory(t *tes
 		return got
 	}
 	before := read()
-	if len(before) != 57 {
-		t.Fatalf("base fixture records %d versions, want the 57 shipped numbered files", len(before))
+	if len(before) != 58 {
+		t.Fatalf("base fixture records %d versions, want the 58 shipped numbered files", len(before))
 	}
 	for i, row := range before {
 		if row.Version != int64(i+1) {
@@ -130,7 +130,7 @@ func TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory(t *tes
 	if err := baseRunnerMigrate(ctx, s, numbered); err != nil {
 		t.Fatalf("base runner boot over widened, expanded schema: %v", err)
 	}
-	if after := read(); len(after) != 58 || !reflect.DeepEqual(before, after[:57]) {
+	if after := read(); len(after) != 59 || !reflect.DeepEqual(before, after[:58]) {
 		t.Fatal("base runner changed numbered history or lost the new version")
 	}
 }

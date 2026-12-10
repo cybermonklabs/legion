@@ -88,7 +88,7 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 	selected := runtimeProperties(t, "migration-history", "serving-boot-skips-concurrent", "failed-concurrent-unrecorded", "old-boot-during-index", "old-boot-lock-observations", "invalid-index-retry", "work-pool-capacity-auth", "work-pool-token-redial", "migration-runner-exclusion", "migration-runner-idle", "migration-runner-backend-disposal")
 	module := filepath.Join(in.source, "packages/envoy")
 	if selected["migration-history"] {
-		judgeTargetTests(t, e, "migration-history", "named-target-tests", module, []string{"TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory", "TestMigrateAppliesLateTimestampFilesOnceInPendingOrder"}, nil, nil, "57 original identities, bigint widening and late timestamp order preserved")
+		judgeTargetTests(t, e, "migration-history", "named-target-tests", module, []string{"TestMigrateWidensTheBaseRunners58VersionsWithoutChangingTheirHistory", "TestMigrateAppliesLateTimestampFilesOnceInPendingOrder"}, nil, nil, "58 original identities, bigint widening and late timestamp order preserved")
 	}
 	if selected["serving-boot-skips-concurrent"] {
 		// Serving boot is Store.Migrate, which runs migrate: the function this real-PostgreSQL test drives.
