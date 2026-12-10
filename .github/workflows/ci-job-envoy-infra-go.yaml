@@ -138,6 +138,16 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
           flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1500 --test_env=TESTCONTAINERS_RYUK_DISABLED
+      # Hold each Bazel invocation's evidence complete, then keep it, including on failure.
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: Check the job kept go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-check
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -221,8 +231,12 @@ jobs:
       - name: Prove quoted GCP test callers
         run: scripts/quoted-path-control.sh
         working-directory: packages/envoy/infra
-      # Keep each Go run's test2json events, including on failure.
+      # Hold each Bazel invocation's evidence complete, then keep each Go run's test2json events,
+      # including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: Check the job kept go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-check
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload

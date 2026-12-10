@@ -123,6 +123,16 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-memory
           flags: --config=memory --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=3600 --local_test_jobs=1 --test_env=DISPATCH_TEST_DATABASE_URL
+      # Hold each Bazel invocation's evidence complete, then keep it, including on failure.
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: Check the job kept go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-check
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -175,6 +185,16 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: cistore
           flags: --config=memory --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=2400
+      # Hold each Bazel invocation's evidence complete, then keep it, including on failure.
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: Check the job kept go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-check
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

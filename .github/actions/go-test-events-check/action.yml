@@ -1,15 +1,30 @@
 name: Check the job kept go test events
 description: >-
-  The step of an envoy-go job that fails the job when it kept no test2json events: when
-  `$RUNNER_TEMP/go-test-events/` holds no `*.jsonl` file, the files that the job's go test runs
-  write their events to (docs/testing.md, "Which tests a CI job ran"). The upload after it,
-  "Upload the go test events" (.github/actions/go-test-events-upload), fails a job only where it
-  finds no file at all (`if-no-files-found: error`). In these jobs the step right before this
-  one, "Report the CPU time of each test binary" (.github/actions/go-cpu-report), runs under
+  The step of a Go job that fails the job when its go test events are missing, right before
+  "Upload the go test events" (.github/actions/go-test-events-upload), which fails a job only
+  where it finds no file at all (`if-no-files-found: error`). It reads
+  `$RUNNER_TEMP/go-test-events/` (docs/testing.md, "Which tests a CI job ran") in one of two ways.
+
+  Where the directory holds `bazel/invocations.jsonl`, the ledger .github/actions/bazel-test
+  appends each test invocation's identity to before Bazel starts, the step runs
+  .github/scripts/go-test-events-check.sh, which holds the evidence of every listed invocation
+  complete: its identity, matched to its BEP file; its selected targets, each configured; a whole
+  BEP file; every result and test summary of each configured go_test target; and, for each Go
+  result Bazel executed, its one mapped events file, whose package terminal is a pass or a fail
+  bound to that result's BEP duration. An invocation whose Go results were all reused, or that
+  selected no go_test target, needs no events file and claims no execution; a failed complete
+  result is evidence too. A missing or cut BEP file, a missing result, duration, mapping or events
+  file, a reused result with events, or two results with one events file fails the job, and the
+  step names the invocation and the result.
+
+  Otherwise the step fails the job when the directory holds no `*.jsonl` file, the files a job's
+  native go test runs write their events to. In the envoy-go jobs the step right before this one,
+  "Report the CPU time of each test binary" (.github/actions/go-cpu-report), runs under
   `if: always()` and saves the CPU record's `cpu/runner/stat-end.txt` in that directory, whether
   or not the record's start step ran, so the upload finds a file in every job that reaches that
   step. This step is the one that fails a job that kept no `*.jsonl`, so a run whose events were
   lost never reads as green.
+
   The calling step goes right before the upload, under the upload's own `if:`, so it runs
   wherever the upload runs, on a failed or cancelled job too.
 
@@ -20,6 +35,9 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        if [ -f "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl" ]; then
+          exec "$GITHUB_ACTION_PATH/../../scripts/go-test-events-check.sh" "$RUNNER_TEMP/go-test-events"
+        fi
         if ! compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null; then
           echo "::error::this job kept no test2json events, as $RUNNER_TEMP/go-test-events holds no *.jsonl file"
           exit 1

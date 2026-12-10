@@ -1,0 +1,6 @@
+//packages/envoy/scripts:database_skips_test
+//packages/envoy:go_vet_cipher_no_github
+//packages/envoy:go_vet_cipher_no_google
+//packages/envoy:go_vet_cipher_no_kubernetes
+//packages/envoy:go_vet_modellive_agentloop
+//packages/envoy:go_vet_moto_cipher

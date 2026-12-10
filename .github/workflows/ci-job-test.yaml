@@ -100,6 +100,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/harness_case_times.test.sh .github/scripts/harness_case_times.test.sh
       - name: Test the Go CPU record's reader
         run: .github/scripts/harness-pool.sh start .github/scripts/go_cpu_record.test.sh .github/scripts/go_cpu_record.test.sh
+      - name: Test the go test events check and the Bazel evidence it reads
+        run: .github/scripts/harness-pool.sh start .github/scripts/go-test-events-check.test.sh .github/scripts/go-test-events-check.test.sh
       - name: Test third-party notices
         run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts
       - name: Test the semantic line-break checker

@@ -142,6 +142,21 @@ harness_test(
     ],
 )
 
+# Job test: the go test events check and the bazel-test evidence it reads (the identity line, the
+# duration reading and the refusal of an events file another result wrote), each of its rows over
+# captured job artifacts or a labelled derivative of one (testdata/go-test-events-check/MANIFEST.md),
+# with stand-ins for bazel, go and bazel-select.sh. It reads the step bodies of both actions.
+harness_test(
+    name = "go_test_events_check_test",
+    src = "go-test-events-check.test.sh",
+    data = glob(["testdata/go-test-events-check/**"]) + [
+        "go-test-events-check.sh",
+        "test-lib.sh",
+        "//.github/actions:all_files",
+        "//.github/actions/bazel-test:all_files",
+    ],
+)
+
 # Job test: the Bun pin check.
 harness_test(
     name = "check_bun_version_test",
@@ -1213,6 +1228,15 @@ filegroup(
 # The shard job's wait script, named in its step target's data.
 exports_files(
     ["dispatch-browser-wait-for-store.sh"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
+)
+
+# The Bazel-evidence branch of .github/actions/go-test-events-check, which that action runs by its
+# path, named in the data of each job's _steps target whose steps use the action.
+exports_files(
+    ["go-test-events-check.sh"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
     ],
