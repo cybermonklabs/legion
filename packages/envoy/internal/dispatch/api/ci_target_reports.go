@@ -8,11 +8,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/checkrunjob"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
-	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
 type ciTargetReportInput = citarget.TargetReportInput
@@ -122,9 +119,13 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, ciReportStored{ID: id})
 }
 
-// ciReportIdentity reuses the Actions verifier, repository guard, event/base
-// checks and workflow job mapper used by the YAML-check route. These routes do
-// not require a .dispatch/spec check to name the producing job.
+// ciReportIdentity is the reporting identity of a target or selection report at commit, taken
+// from the verified CI run alone. A GitHub Actions token's run is verified as the YAML-check
+// route verifies it (verifyActionsRun), and a broker results token's from GitHub's run attempt
+// and tested merge (verifyBrokerReportRun); either check run maps to its job as that route maps
+// it (verifiedJob). These routes do not require a .dispatch/spec check to name the producing job.
+// A project that does not exist is 404 PROJECT_NOT_FOUND, a refusal of the registered route's
+// resource, never the router's NOT_FOUND.
 func (s *server) ciReportIdentity(r *http.Request, commit string) (citarget.Header, error) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -134,86 +135,26 @@ func (s *server) ciReportIdentity(r *http.Request, commit string) (citarget.Head
 	if credential == nil || !credential.ResultsOnly || credential.Actions == nil && credential.CI == nil {
 		return citarget.Header{}, errorf(apicode.ResultsScopeRequired, "only a verified CI job's results token or GitHub Actions token writes target or selection observations")
 	}
-	if _, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, r.PathValue("key")); err != nil {
+	ctx, project := r.Context(), r.PathValue("key")
+	if _, found, err := projectVisibility(ctx, s.deps.Store.Pool, project); err != nil {
 		return citarget.Header{}, err
 	} else if !found {
-		return citarget.Header{}, errorf(apicode.CIReportProjectNotFound, "the CI report's project is not known")
+		return citarget.Header{}, errProjectNotFound()
 	}
+	var verified verifiedRun
 	if credential.CI != nil {
-		return s.ciBrokerReportIdentity(r, commit, *credential.CI)
+		verified, err = s.verifyBrokerReportRun(ctx, project, commit, *credential.CI)
+	} else {
+		verified, err = s.verifyActionsRun(ctx, project, *credential.Actions, commit)
 	}
-	token := *credential.Actions
-	caller, isCaller := oauthwire.WorkflowPath(token.WorkflowRef, token.Repository, token.Ref)
-	workflow, isWorkflow := oauthwire.WorkflowPath(token.JobWorkflowRef, token.Repository, token.Ref)
-	file, inWorkflows := strings.CutPrefix(workflow, ".github/workflows/")
-	if !isCaller || !isWorkflow || !inWorkflows || file == "" || strings.Contains(file, "/") || !ciTargetProducer(caller, token.EventName) {
-		return citarget.Header{}, errorf(apicode.WorkflowNotCI, "this event and entry/reusable workflow pair is not a target-report producer")
-	}
-	ctx := r.Context()
-	if err := s.requireDefaultRepository(ctx, r.PathValue("key"), token.Repository); err != nil {
+	if err != nil {
 		return citarget.Header{}, err
 	}
-	reader := specresults.NewRepository(s.deps.GitHub, token.Repository)
-	var merged []string
-	review := token.EventName == "pull_request_review"
-	if token.EventName == "pull_request" || review {
-		merged, err = s.pullRequestBaseRefusal(ctx, reader, token)
-		if err != nil {
-			return citarget.Header{}, err
-		}
-	}
-	run := oauthwire.Run{Repository: token.Repository, SHA: token.SHA, CheckRun: token.CheckRun}
-	checkRun, err := s.specReads.CheckRun(ctx, reader, token.CheckRun)
+	job, _, err := s.verifiedJob(ctx, &verified)
 	if err != nil {
-		return citarget.Header{}, checkRunRefusal(err, run)
+		return citarget.Header{}, err
 	}
-	if commit != checkRun.HeadSHA {
-		return citarget.Header{}, errorf(apicode.CommitNotTheCheckRuns, "the report commit is not the verified check run's head")
-	}
-	if token.EventName != "pull_request" && !review && checkRun.HeadSHA != token.SHA {
-		return citarget.Header{}, errorf(apicode.CheckRunNotTheRuns, "the check run's head is not the verified run's tested tree")
-	}
-	if review && token.BaseRef == "" && (len(merged) != 2 || merged[1] != checkRun.HeadSHA) {
-		return citarget.Header{}, errorf(apicode.TestedHeadNotTheCheckRuns, "the tested merge tree does not bind this check run's head")
-	}
-	jobs, err := s.specReads.JobsAt(ctx, reader, token.JobWorkflowSHA, workflow)
-	if err != nil {
-		return citarget.Header{}, githubReadRefusal(err, "the producing job's workflow", "which maps the verified check run", apicode.WorkflowNotShown, apicode.WorkflowUnreadable)
-	}
-	var job string
-	if review {
-		calling, readErr := s.specReads.CallerAt(ctx, reader, token.WorkflowSHA, caller)
-		if readErr != nil {
-			return citarget.Header{}, githubReadRefusal(readErr, "the entry workflow", "which maps the verified calling job", apicode.WorkflowNotShown, apicode.WorkflowUnreadable)
-		}
-		job, err = checkrunjob.JobOfCalled(checkRun.Name, calling, jobs)
-	} else {
-		job, err = checkrunjob.JobOf(checkRun.Name, jobs)
-	}
-	if err != nil {
-		return citarget.Header{}, errorf(checkRunJobErrorCode(err), "%v", err)
-	}
-	return citarget.Header{Repository: strings.ToLower(token.Repository), Commit: checkRun.HeadSHA, TestedTree: token.SHA, Job: job, JobName: checkRun.Name, JobURL: checkRun.HTMLURL, RunID: token.ID, RunAttempt: token.Attempt, CheckRunID: token.CheckRun, EventName: token.EventName, Ref: token.Ref, JobWorkflow: workflow}, nil
-}
-
-// ciTargetProducer is exactly the four existing workflow/event pairs. An
-// inventoried producer outside them remains explicitly unreported.
-func ciTargetProducer(entry, event string) bool {
-	if entry == actionsResultWorkflow {
-		return event == "pull_request" || event == "merge_group" || event == "schedule"
-	}
-	return entry == actionsReviewWorkflow && event == "pull_request_review"
-}
-
-func (s *server) requireDefaultRepository(ctx context.Context, project, repository string) error {
-	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.deps.Store.Pool, s.deps.Renames, project, repository)
-	if err != nil {
-		return err
-	}
-	if !isDefault {
-		return errorf(apicode.RepositoryNotTheProjects, "the verified run's repository is not this project's default repository")
-	}
-	return nil
+	return verified.header(job), nil
 }
 
 // appendCITargetReport stores one atomic target batch. It takes the commit's target-capacity

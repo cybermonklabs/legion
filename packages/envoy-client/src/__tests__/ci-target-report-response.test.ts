@@ -72,8 +72,8 @@ for (const row of [
   {
     name: "unknown report project",
     status: 404,
-    code: "CI_REPORT_PROJECT_NOT_FOUND",
-    error: "the report project is not known",
+    code: "PROJECT_NOT_FOUND",
+    error: "project not found",
   },
   { name: "ordinary resource not found", status: 404, code: "NOT_FOUND", error: "not found" },
   {

@@ -81,6 +81,9 @@ func TestTargetReportAuthenticationAndAttribution(t *testing.T) {
 		{name: "A2 merge group cannot report a member head", changes: []func(map[string]any){queueRun}, commit: actionsPullHead, want: http.StatusForbidden, code: "COMMIT_NOT_THE_CHECK_RUNS"},
 		{name: "A3 and A4 scheduled whole-unit run stores its actual targets and infers no selection", changes: []func(map[string]any){scheduledRun}, commit: actionsScheduleCommit, tree: actionsScheduleCommit, event: "schedule", job: "go-checks", want: http.StatusCreated},
 		{name: "A5 review entry retains called job identity", base: actionsProbeReviewClaims, commit: actionsReviewHead, tree: actionsReviewMerge, event: "pull_request_review", job: "probe / probe", want: http.StatusCreated},
+		{name: "A5 review entered through another workflow than large-pr-lanes.yaml", base: actionsProbeReviewClaims, changes: []func(map[string]any){func(claims map[string]any) {
+			claims["workflow_ref"] = actionsRepository + "/" + actionsCIWorkflowPath + "@refs/pull/7753/merge"
+		}}, commit: actionsReviewHead, want: http.StatusForbidden, code: "WORKFLOW_NOT_LARGE_PR_LANES"},
 		{name: "A6 admitted reusable invocation", changes: []func(map[string]any){workflowRefs(actionsCalledWorkflowPath), func(claims map[string]any) { claims["check_run_id"] = fmt.Sprint(actionsCalledCheckRun) }}, commit: actionsPullHead, tree: actionsMergeCommit, event: "pull_request", job: "envoy-go / envoy-go", want: http.StatusCreated},
 		{name: "A6 admitted docs invocation keeps its own job", changes: []func(map[string]any){workflowRefs(".github/workflows/docs-site.yaml")}, commit: actionsPullHead, tree: actionsMergeCommit, event: "pull_request", job: "docs / build-share", want: http.StatusCreated, setup: func(rig *actionsResultsRig) {
 			rig.github.workflows[actionsMergeCommit][actionsCIWorkflowPath] += "  docs:\n    uses: ./.github/workflows/docs-site.yaml\n"

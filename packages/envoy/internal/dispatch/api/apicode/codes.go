@@ -838,9 +838,6 @@ var (
 	//
 	// ResultsScopeRequired refuses a credential but a CI job's results token.
 	ResultsScopeRequired = v1Only("RESULTS_SCOPE_REQUIRED", http.StatusForbidden)
-	// CIReportProjectNotFound distinguishes a registered report route's missing
-	// project from the router's own NOT_FOUND during the reader-first rollout.
-	CIReportProjectNotFound = v1Only("CI_REPORT_PROJECT_NOT_FOUND", http.StatusNotFound)
 	// CommitNotTheRuns refuses a result for another commit than the one the token's run tested.
 	CommitNotTheRuns = v1Only("COMMIT_NOT_THE_RUNS", http.StatusForbidden)
 	// RepositoryNotTheProjects refuses a run of a repository that is not the project's default

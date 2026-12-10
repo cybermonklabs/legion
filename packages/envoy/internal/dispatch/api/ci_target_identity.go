@@ -2,87 +2,89 @@ package api
 
 import (
 	"context"
-	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/checkrunjob"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
-// ciBrokerReportIdentity takes only the broker verifier's parsed run. The
-// broker's exact workflow grant remains the authority; the body chooses none
-// of repository, tested tree, job, run, attempt or check-run identity.
-func (s *server) ciBrokerReportIdentity(r *http.Request, commit string, run oauthwire.Run) (citarget.Header, error) {
-	ctx := r.Context()
-	workflow := run.Workflow
+// verifyBrokerReportRun verifies run, the broker verifier's parsed run of a results token, for a
+// target or selection report at commit to project. The broker's exact workflow grant remains the
+// authority; the body chooses none of repository, tested tree, job, run, attempt or check-run
+// identity. The token names no base_ref and no entry workflow, so the run's event and entry are
+// read from GitHub's run attempt, and a pull request's tested head and base from the merge commit
+// it tested. It answers the run, whose SHA is the tree it tested, and whose entry, read at that
+// tree, is the workflow file the attempt entered through.
+func (s *server) verifyBrokerReportRun(ctx context.Context, project, commit string, run oauthwire.Run) (verifiedRun, error) {
 	if !slices.Contains(actionsResultEvents, run.EventName) {
-		return citarget.Header{}, errorf(apicode.RunEventRefused, "this verified run event reports no target observations")
+		return verifiedRun{}, errorf(apicode.RunEventRefused, "this verified run event reports no target observations")
 	}
-	if err := s.requireDefaultRepository(ctx, r.PathValue("key"), run.Repository); err != nil {
-		return citarget.Header{}, err
+	if err := s.requireDefaultRepository(ctx, project, run.Repository); err != nil {
+		return verifiedRun{}, err
 	}
 	reader := specresults.NewRepository(s.deps.GitHub, run.Repository)
 	runContext, err := s.specReads.WorkflowRunContext(ctx, reader, run.ID, run.Attempt)
 	if err != nil {
-		return citarget.Header{}, githubReadRefusal(err, "the verified workflow run attempt", "which establishes its entry workflow and event", apicode.WorkflowNotShown, apicode.WorkflowUnreadable)
+		return verifiedRun{}, githubReadRefusal(err, "the verified workflow run attempt", "which establishes its entry workflow and event", apicode.WorkflowNotShown, apicode.WorkflowUnreadable)
 	}
 	if runContext.Event != run.EventName || !ciTargetProducer(runContext.Path, runContext.Event) {
-		return citarget.Header{}, errorf(apicode.WorkflowNotCI, "this verified run entered through an unadmitted workflow/event pair; no target report was stored")
+		return verifiedRun{}, errorf(apicode.WorkflowNotCI, "this verified run entered through an unadmitted workflow/event pair; no target report was stored")
 	}
 	checkRun, err := s.specReads.CheckRun(ctx, reader, run.CheckRun)
 	if err != nil {
-		return citarget.Header{}, checkRunRefusal(err, run)
+		return verifiedRun{}, checkRunRefusal(err, run)
 	}
 	if commit != checkRun.HeadSHA {
-		return citarget.Header{}, errorf(apicode.CommitNotTheCheckRuns, "the report commit is not the verified check run's head")
+		return verifiedRun{}, errorf(apicode.CommitNotTheCheckRuns, "the report commit is not the verified check run's head")
 	}
 	if runContext.HeadSHA != checkRun.HeadSHA {
-		return citarget.Header{}, errorf(apicode.CheckRunNotTheRuns, "the check-run head is not the head of the verified workflow run attempt")
+		return verifiedRun{}, errorf(apicode.CheckRunNotTheRuns, "the check-run head is not the head of the verified workflow run attempt")
 	}
 	if run.EventName == "pull_request" || run.EventName == "pull_request_review" {
 		parents, err := s.specReads.Parents(ctx, reader, run.SHA)
 		if err != nil {
-			return citarget.Header{}, githubReadRefusal(err, "the verified tested merge tree", "which binds the PR head and base", apicode.TestedBaseNotShown, apicode.TestedBaseUnreadable)
+			return verifiedRun{}, githubReadRefusal(err, "the verified tested merge tree", "which binds the PR head and base", apicode.TestedBaseNotShown, apicode.TestedBaseUnreadable)
 		}
 		if len(parents) != 2 || parents[1] != checkRun.HeadSHA {
-			return citarget.Header{}, errorf(apicode.TestedHeadNotTheCheckRuns, "the verified tested merge does not bind the check-run head")
+			return verifiedRun{}, errorf(apicode.TestedHeadNotTheCheckRuns, "the verified tested merge does not bind the check-run head")
 		}
 		branch, err := s.specReads.DefaultBranch(ctx, reader)
 		if err != nil {
-			return citarget.Header{}, githubReadRefusal(err, "the repository default branch", "which binds the tested PR base", apicode.DefaultBranchNotShown, apicode.DefaultBranchUnreadable)
+			return verifiedRun{}, githubReadRefusal(err, "the repository default branch", "which binds the tested PR base", apicode.DefaultBranchNotShown, apicode.DefaultBranchUnreadable)
 		}
 		contained, err := s.specReads.OnBranch(ctx, reader, branch, parents[0])
 		if err != nil {
-			return citarget.Header{}, githubReadRefusal(err, "the tested PR base", "which must belong to the default branch", apicode.TestedBaseNotShown, apicode.TestedBaseUnreadable)
+			return verifiedRun{}, githubReadRefusal(err, "the tested PR base", "which must belong to the default branch", apicode.TestedBaseNotShown, apicode.TestedBaseUnreadable)
 		}
 		if !contained {
-			return citarget.Header{}, errorf(apicode.TestedBaseNotDefault, "the PR's tested base is not a commit of the default branch")
+			return verifiedRun{}, errorf(apicode.TestedBaseNotDefault, "the PR's tested base is not a commit of the default branch")
 		}
 	} else if checkRun.HeadSHA != run.SHA {
-		return citarget.Header{}, errorf(apicode.CheckRunNotTheRuns, "the check-run head is not the verified run's tested tree")
+		return verifiedRun{}, errorf(apicode.CheckRunNotTheRuns, "the check-run head is not the verified run's tested tree")
 	}
-	jobs, err := s.specReads.JobsAt(ctx, reader, run.JobWorkflowSHA, workflow)
-	if err != nil {
-		return citarget.Header{}, githubReadRefusal(err, "the verified job workflow", "which maps this check run", apicode.WorkflowNotShown, apicode.WorkflowUnreadable)
+	return verifiedRun{reader: reader, run: run, checkRun: checkRun, entry: runContext.Path, entrySHA: run.SHA}, nil
+}
+
+// ciTargetProducer is exactly the four admitted workflow/event pairs, to which
+// verifyBrokerReportRun holds a broker run attempt's entry and event, as verifyActionsRun holds a
+// GitHub Actions token's run. An inventoried producer outside them remains explicitly unreported.
+func ciTargetProducer(entry, event string) bool {
+	if entry == actionsResultWorkflow {
+		return event == "pull_request" || event == "merge_group" || event == "schedule"
 	}
-	var job string
-	if run.EventName == "pull_request_review" {
-		calling, readErr := s.specReads.CallerAt(ctx, reader, run.SHA, runContext.Path)
-		if readErr != nil {
-			return citarget.Header{}, githubReadRefusal(readErr, "the entry workflow", "which maps the verified calling job", apicode.WorkflowNotShown, apicode.WorkflowUnreadable)
-		}
-		job, err = checkrunjob.JobOfCalled(checkRun.Name, calling, jobs)
-	} else {
-		job, err = checkrunjob.JobOf(checkRun.Name, jobs)
-	}
-	if err != nil {
-		return citarget.Header{}, errorf(checkRunJobErrorCode(err), "%v", err)
-	}
-	return citarget.Header{Repository: strings.ToLower(run.Repository), Commit: checkRun.HeadSHA, TestedTree: run.SHA, Job: job, JobName: checkRun.Name, JobURL: checkRun.HTMLURL, RunID: run.ID, RunAttempt: run.Attempt, CheckRunID: run.CheckRun, EventName: run.EventName, Ref: run.Ref, JobWorkflow: workflow}, nil
+	return entry == actionsReviewWorkflow && event == "pull_request_review"
+}
+
+// header is the reporting identity of a report from verified's run, whose check run job makes:
+// the run's repository in lower case, the check run's head as the reported commit beside the tree
+// the run tested, and the run, attempt, check run, event, ref and job workflow its credential
+// names.
+func (verified *verifiedRun) header(job string) citarget.Header {
+	run, checkRun := &verified.run, &verified.checkRun
+	return citarget.Header{Repository: strings.ToLower(run.Repository), Commit: checkRun.HeadSHA, TestedTree: run.SHA, Job: job, JobName: checkRun.Name, JobURL: checkRun.HTMLURL, RunID: run.ID, RunAttempt: run.Attempt, CheckRunID: run.CheckRun, EventName: run.EventName, Ref: run.Ref, JobWorkflow: run.Workflow}
 }
 
 // verifyCISelectionBase checks the comparison the existing selector recorded.

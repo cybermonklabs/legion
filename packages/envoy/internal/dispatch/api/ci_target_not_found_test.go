@@ -17,7 +17,7 @@ func TestReportResourceNotFoundIsNotMissingRoute(t *testing.T) {
 			}
 			response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/UNKNOWN/"+route, body, token)
 			refusal := decodeBody[refusalAnswer](t, response)
-			if response.Code != http.StatusNotFound || refusal.Code != "CI_REPORT_PROJECT_NOT_FOUND" {
+			if response.Code != http.StatusNotFound || refusal.Code != "PROJECT_NOT_FOUND" {
 				t.Fatalf("registered report route's resource refusal=%d %s; it must never be router NOT_FOUND", response.Code, response.Body.String())
 			}
 			var targets, selections int

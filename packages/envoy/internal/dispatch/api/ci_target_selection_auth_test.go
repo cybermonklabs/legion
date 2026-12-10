@@ -42,7 +42,7 @@ func selectionRecordedComparisonRows(t *testing.T) {
 		}},
 		{name: "A2 wrong merge base despite valid history", event: "merge_group", want: http.StatusForbidden, code: "TESTED_BASE_NOT_DEFAULT", change: func(body map[string]any, _ *actionsResultsRig) { body["base"] = actionsReviewMainCommit }},
 		{name: "A2 missing recorded comparison", event: "merge_group", want: http.StatusBadRequest, code: "RESULT_INPUT", change: func(body map[string]any, _ *actionsResultsRig) { body["comparison_head"] = "" }},
-		{name: "A4 unadmitted branch dispatch sends no selection", event: "workflow_dispatch", want: http.StatusForbidden, code: "WORKFLOW_NOT_CI"},
+		{name: "A4 unadmitted branch dispatch sends no selection", event: "workflow_dispatch", want: http.StatusForbidden, code: "RUN_EVENT_REFUSED"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newActionsResultsRig(t)
