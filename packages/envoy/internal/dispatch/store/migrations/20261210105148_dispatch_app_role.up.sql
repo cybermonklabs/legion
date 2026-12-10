@@ -80,8 +80,16 @@
 --
 -- dispatch_session_writes_since_person (20261210105051) is the read-only owner lookup a session
 -- write's advice counts its writes through (api's sessionWritesSinceHumanQuery), which the request
--- role calls directly. It keeps PUBLIC's EXECUTE, as the other owner lookups do, and dispatch_app
--- is granted EXECUTE on it here. No other function privilege changes.
+-- role calls directly. It keeps PUBLIC's EXECUTE, as the 37 owner lookups of
+-- 20261129182417_owner_lookups do, by the rule of store's reviewedPublicCalls, which lists it and
+-- them as readsOnly: a function that runs as its owner keeps that grant when it writes no table (it
+-- is stable, so Postgres runs its statements read-only, which
+-- TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable holds) and answers nothing the read login
+-- cannot read itself, and the read login reads every row of events through each policy's first
+-- arm. dispatch_project_rank_order loses the grant above because its own migration chose to have
+-- it reviewed in reviewedFunctionSecurity rather than admitted on reviewedPublicCalls, not by a
+-- rule this lookup breaks. dispatch_app is granted EXECUTE on dispatch_session_writes_since_person
+-- here. No other function privilege changes.
 --
 -- The question map's four revision tables (20261203165018) take the grant on every table, as every
 -- other table does: a request reads them under their policies (20261206023400 to 20261206023403),

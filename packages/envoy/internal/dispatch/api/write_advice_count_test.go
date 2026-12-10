@@ -388,8 +388,10 @@ func TestWriteAdviceCountsSessionWritesUpToTheCap(t *testing.T) {
 // each by an index condition that names issue_key, the first key column of each
 // (IndexKeys.RequireIndexKeyed), and to reading no more than the cap's number of rows and the
 // one row of the person's last event, every row its scans answered and every row a Filter or a
-// recheck removed counted (explaintest.ScanReads). Each failure names subject and prints the plan
-// through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
+// recheck removed counted (explaintest.ScanReads). Each failure names subject and the nodes of
+// the plan it judged - the scan it refuses, every scan of events where they read too many rows,
+// every node where none reads events - and prints the plan through t.Errorf, which is what a
+// control reads (explaintest.RequireControlFails).
 func requireAdviceCountThroughItsIndexes(t testing.TB, keys *explaintest.IndexKeys, plan json.RawMessage, subject string) {
 	t.Helper()
 	for _, index := range []string{adviceCountPersonIndex, adviceCountWritesIndex} {
@@ -411,21 +413,41 @@ func requireAdviceCountThroughItsIndexes(t testing.TB, keys *explaintest.IndexKe
 	}
 	t.Logf("%s reads:\n  %s", subject, strings.Join(reads, "\n  "))
 	if len(reads) == 0 {
-		t.Errorf("%s reads no event, so its plan shows nothing of how it reads them:\n%s", subject, plan)
+		t.Errorf("%s reads no event, so its plan shows nothing of how it reads them; its nodes are %s:\n%s",
+			subject, adviceCountNodes(explaintest.Nodes(t, plan), func(explaintest.Node) bool { return true }), plan)
 	} else if limit := float64(contracts.SessionWritesSinceHumanMax + 1); read > limit {
-		t.Errorf("%s reads %.0f rows of events, want at most %.0f, the cap and the person's last event:\n%s", subject, read, limit, plan)
+		t.Errorf("%s reads %.0f rows of events, want at most %.0f, the cap and the person's last event; its reads of events:\n  %s\n%s",
+			subject, read, limit, strings.Join(reads, "\n  "), plan)
 	}
+}
+
+// adviceCountNodes names each node of nodes, explaintest.Nodes' answer, that keep accepts, as a
+// failure message cites it (explaintest.Node.String), in the order the plan's walk meets them.
+func adviceCountNodes(nodes []explaintest.Node, keep func(explaintest.Node) bool) string {
+	var names []string
+	for _, node := range nodes {
+		if keep(node) {
+			names = append(names, node.String())
+		}
+	}
+	return strings.Join(names, ", ")
 }
 
 // requireAdviceCountThroughItsLookup holds plan, an analyzed plan of sessionWritesSinceHumanQuery
 // as the request role runs it, to the count's form under row security: it calls the count's
 // lookup (sessionWritesSinceHumanLookup), whose walk requireAdviceCountThroughItsIndexes holds,
 // and reads events itself only through events_pkey, by an index condition that names id, and no
-// more of its rows than the cap's number, the ids the lookup answers.
+// more of its rows than the cap's number, the ids the lookup answers. Each failure names subject
+// and the nodes of the plan it judged - where it calls no lookup, the nodes of the plan's top
+// level, every node that runs once with the plan rather than once per row in a SubPlan
+// (explaintest.Node.Subplan empty); the scan it refuses; every scan of events where they read too
+// many rows - and prints the plan.
 func requireAdviceCountThroughItsLookup(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string) {
 	t.Helper()
 	if !planCallsFunction(t, plan, sessionWritesSinceHumanLookup) {
-		t.Errorf("%s calls no %s, the walk of the session's writes it counts:\n%s", subject, sessionWritesSinceHumanLookup, plan)
+		top := adviceCountNodes(explaintest.Nodes(t, plan), func(node explaintest.Node) bool { return node.Subplan == "" })
+		t.Errorf("%s calls no %s, the walk of the session's writes it counts; its plan's top level runs %s:\n%s",
+			subject, sessionWritesSinceHumanLookup, top, plan)
 	}
 	keys.RequireIndexKeyed(t, plan, "events_pkey", subject, explaintest.CondRequired)
 	var read float64
@@ -443,7 +465,8 @@ func requireAdviceCountThroughItsLookup(t *testing.T, keys *explaintest.IndexKey
 	}
 	t.Logf("%s reads:\n  %s", subject, strings.Join(reads, "\n  "))
 	if limit := float64(contracts.SessionWritesSinceHumanMax); read > limit {
-		t.Errorf("%s reads %.0f rows of events, want at most %.0f, the ids its lookup answers:\n%s", subject, read, limit, plan)
+		t.Errorf("%s reads %.0f rows of events, want at most %.0f, the ids its lookup answers; its reads of events:\n  %s\n%s",
+			subject, read, limit, strings.Join(reads, "\n  "), plan)
 	}
 }
 

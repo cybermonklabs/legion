@@ -28,8 +28,14 @@
 -- Like the other owner lookups it is SQL, stable and parallel safe, with search_path pinned to
 -- pg_catalog, public and its table named by schema, and it writes nothing. It is declared at rows
 -- 100, the cap, so the statement over it is costed for the ids it answers rather than the thousand
--- a set-returning function is taken to answer. PUBLIC keeps its EXECUTE, as on the other owner
--- lookups, and the final role migration grants dispatch_app EXECUTE on it.
+-- a set-returning function is taken to answer. PUBLIC keeps its EXECUTE, as on the 37 owner
+-- lookups of 20261129182417_owner_lookups, by the rule of store's reviewedPublicCalls, which lists
+-- it and them as readsOnly: a function that runs as its owner keeps that grant when it writes no
+-- table (it is stable, so Postgres runs its statement read-only) and answers nothing the read
+-- login cannot read itself, and the read login reads every row of events through each policy's
+-- first arm. dispatch_project_rank_order (20261207104630) loses it because that migration chose to
+-- have it reviewed in reviewedFunctionSecurity rather than admitted on reviewedPublicCalls, not by
+-- a rule this lookup breaks. The final role migration grants dispatch_app EXECUTE on it.
 -- store.TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole and
 -- store.TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable hold how it runs, and
 -- api.TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole and
