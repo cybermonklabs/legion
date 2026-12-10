@@ -85,11 +85,11 @@ type completionPosition struct {
 }
 
 // roleRow is role's row where the task stands (record.PhaseRowAt, on the task's place, its steps
-// and the phase the completing task stands in, by the rule of record.RoleRowAt). The routes read
-// from it whether the row records its completion of that phase (record.PhaseRow.Completed, which
-// the owed route reads and the completion route does not), and, of the implementer's row, the
-// handoff record it last named for a file-backed phase (record.PhaseRow.LastHandoff). p holds an
-// issue.
+// and the phase the completing task stands in, by the rule of record.RoleRowAt). The owed route
+// reads from it whether the row records its completion of that phase (record.PhaseRow.Completed),
+// and the completion route reads it as the row of a completion of the phase the task stands in
+// (completionPosition.run) and for a merger's completion it attributes to no run
+// (recordedMergerCompletion). p holds an issue.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
 	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, p.standsAt())
 }

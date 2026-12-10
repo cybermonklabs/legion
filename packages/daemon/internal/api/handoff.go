@@ -683,10 +683,14 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 // reason (noRunCompletion); for a merger's completion of run 0, it first reads whether the record
 // shows the workflow accepted that completion (recordedMergerCompletion). It refuses a
 // completion of a run the issue has left HANDOFF_STALE_GENERATION (staleCompletion). It holds a
-// completion of the current run to the entry its role's run stands on (intake.EntryFence), which
-// runEntry names. The owed route (owedBy) reads the same answers for the first and the third term
-// of what a claim owes (record.PhaseOwed), so a claim it tells it owes a completion is one this
-// function attributes to the issue's current run and to the entry the role's run stands on.
+// completion of the current run to the entry of the run of the step the completion reports
+// (intake.EntryFence, completionPosition.run), which for a role at two steps can be another run
+// than the role's run where the task stands. runEntry is the entry of that run where the task
+// stands (completionPosition.roleEntry), which only the merger's exception below and its refusal
+// (heldTaskNotCurrent) read. The owed route (owedBy) reads the same answers for the first and the
+// third term of what a claim owes (record.PhaseOwed), so a claim it tells it owes a completion is
+// one this function attributes to the issue's current run and to the entry the role's run stands
+// on.
 //
 // The merger's merge can move its task to verifying before the merger completes it. Such a
 // completion is the merge's: the workflow records it while the issue owes it

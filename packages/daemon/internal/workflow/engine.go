@@ -1726,7 +1726,8 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		// The completion route reads the receipt to answer the same completion sent again from a
 		// claim that serves no run, after the claim's task was dropped or the next change cleared
 		// the row (api's recordedMergerCompletion). The entry it keeps is the one the merger's run
-		// raised (entryRunOn), the record of a worker's entry, never the frozen phases row's.
+		// raised (record.RowRun of its merge row), the record of a worker's entry, never the frozen
+		// phases row's.
 		if fact.Role == claim.RoleMerger && at == phase.Verifying && issue.MergerCompletionOwed {
 			if err := record.MarkMergerCompletion(ctx, e.store, tx, issue.Key, row.Claim, row.HandoffCommit, issue.Generation, entry.Entry.Entry); err != nil {
 				return intake.Result{}, err
