@@ -153,7 +153,6 @@ filegroup(
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
     [
-        "built-from.sh",
         "dispatch-read.sh",
         "pack-plugin.sh",
         "step-models-check.ts",
@@ -161,8 +160,13 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
-        "//scripts:__pkg__",
     ],
+)
+
+# The validator //scripts:red_at_base_test copies into its scratch repository.
+exports_files(
+    ["built-from.sh"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

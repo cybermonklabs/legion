@@ -159,20 +159,25 @@
 # With LEGION_E2E_PREBUILT_INPUTS set and not empty, an e2e line gets no mirror. The variable names
 # a record of prebuilt inputs (scripts/e2e/docs/claude-backend-tmux.md), which the line's script
 # checks with scripts/e2e/lib/built-from.sh --check-inputs, and whose dependencies output is an
-# installed checkout, named by its path and held to a digest of all it holds. So the tool, which
-# then needs jq, reads the record and checks that its production_revision is the base, that its
-# fixture_revision is the commit LEGION_E2E_PREBUILT_FIXTURE_REF names, and that the installed
-# checkout is at the base (its HEAD), so that its install is the base's. It copies each
-# node_modules tree of that checkout into the worktree, at the same path, as files of their own
-# (cp -a: each mode and the text of each link kept, nothing linked to the checkout), refuses a
-# link of the copies that is absolute or leads out of the worktree, and hands the script, in
-# LEGION_E2E_PREBUILT_INPUTS, a copy of the record in the tool's own directory whose one change is
-# outputs.dependencies.path, the worktree. stderr names the record and its copy, each with its
-# sha256, the installed checkout, the worktree, the recorded digest and each tree copied. A
-# refusal reads NO-TEST, and the script does not run. The copied script's own built-from.sh
-# --check-inputs then takes the recorded digest at the worktree, so a byte, mode, link or file
-# that differs from the record is refused there, before any case starts (NO-TEST). The tool
-# writes nothing into the record or the installed checkout, and records nothing anew.
+# installed checkout, named by its path and held to a digest of all it holds but its .git and .jj:
+# the files its install wrote and generated, which git ignores, as well as the tracked ones. So
+# the tool, which then needs jq, reads the record and checks that its production_revision is the
+# base, that its fixture_revision is the commit LEGION_E2E_PREBUILT_FIXTURE_REF names, and that
+# the installed checkout is at the base (its HEAD), so that its install is the base's. It copies
+# each untracked file and directory of that checkout that the repository's own ignore rules
+# ignore (git ls-files --others --ignored, with no excludes file of the user's), its node_modules
+# trees and the files its install generates among them, into the worktree at the same path, as
+# files of their own (cp -a: each mode and the text of each link kept, nothing linked to the
+# checkout). Before any copy it refuses a path the worktree holds already, a tracked file of the
+# base or a file the line copied, and after the copies, a link of them that is absolute or leads
+# out of the worktree. It hands the script, in LEGION_E2E_PREBUILT_INPUTS, a copy of the record in
+# the tool's own directory whose one change is outputs.dependencies.path, the worktree. stderr
+# names the record and its copy, each with its sha256, the installed checkout, the worktree, the
+# recorded digest and each entry copied. A refusal reads NO-TEST, and the script does not run. The
+# copied script's own built-from.sh --check-inputs then takes the recorded digest at the worktree,
+# so a byte, mode, link or file that differs from the record, or is missing, is refused there,
+# before any case starts (NO-TEST). The tool writes nothing into the record or the installed
+# checkout, and records nothing anew.
 #
 # What it writes. Nothing in the checkout's working tree: the worktree and each file of a run are
 # in the tool's own directory under TMPDIR, which must not be inside the checkout. git worktree add
@@ -497,16 +502,17 @@ prebuilt_refusal() {
   echo "   prebuilt inputs: $1" >&2
 }
 
-# stage_prebuilt_inputs: for an e2e line with LEGION_E2E_PREBUILT_INPUTS set, in place of the
-# mirror, each node_modules tree of the installed checkout the record names, copied into the
-# worktree, and a copy of the record that names the worktree, in prebuilt_environment; or result
-# set to NO-TEST at the first refusal (the header's "What a run reads").
+# stage_prebuilt_inputs <file>...: for an e2e line with LEGION_E2E_PREBUILT_INPUTS set, in place of
+# the mirror, each untracked ignored file and directory of the installed checkout the record names,
+# copied into the worktree, and a copy of the record that names the worktree, in
+# prebuilt_environment; or result set to NO-TEST at the first refusal (the header's "What a run
+# reads"). The files given are the line's own, which no copy may replace.
 stage_prebuilt_inputs() {
   local given=$LEGION_E2E_PREBUILT_INPUTS fixture_ref=${LEGION_E2E_PREBUILT_FIXTURE_REF:-}
   local derived="${prebuilt_dir}/inputs.json"
   local record fixture_commit revision dependencies_path dependencies_digest origin origin_head
-  local tmp_real tree at record_digest derived_digest
-  local -a entries=() trees=() links=() texts=() resolved=()
+  local tmp_real entry holder file at record_digest derived_digest
+  local -a entries=() staged=() links=() texts=() resolved=()
   if ! command -v jq >/dev/null; then
     prebuilt_refusal 'jq is not on PATH, and the tool reads the record with it'
     return 0
@@ -572,48 +578,66 @@ stage_prebuilt_inputs() {
     prebuilt_refusal "the installed checkout $origin is at ${origin_head:-no commit}, not the base $base_commit: its install is another arm's"
     return 0
   fi
-  # Its node_modules trees: each entry of that name, a directory or a link, outside the .git and
-  # .jj at its top and inside no other such tree, each to go where the worktree holds its parent
-  # directory and nothing of that name.
-  if ! mkdir -p -- "$prebuilt_dir" || ! (cd -- "$origin" && find . \( -path ./.git -o -path ./.jj \) -prune -o \
-    -name node_modules \( -type d -o -type l \) -prune -print0 | LC_ALL=C sort -z) >"${prebuilt_dir}/trees"; then
-    prebuilt_refusal "the tool could not list the node_modules trees of $origin"
+  # Its untracked files and directories that the repository's own ignore rules ignore: what its
+  # install wrote, its node_modules trees and the files it generates among them, which the
+  # dependencies digest holds with the rest of the checkout. A directory git lists whole is one
+  # entry. A .git or .jj at the top is none, since the digest leaves both out. Each entry goes where
+  # the worktree holds its parent directory and nothing at its path.
+  if ! mkdir -p -- "$prebuilt_dir" ||
+    ! (git -c core.excludesFile=/dev/null -C "$origin" ls-files -z --others --ignored --exclude-standard --directory |
+      LC_ALL=C sort -z) >"${prebuilt_dir}/ignored"; then
+    prebuilt_refusal "git could not list the untracked ignored files of $origin"
     return 0
   fi
-  mapfile -d '' -t entries <"${prebuilt_dir}/trees"
-  for tree in "${entries[@]}"; do
-    tree=${tree#./}
-    if [[ ! -d ${wt}/$(parent_directory "$tree") ]]; then
-      prebuilt_refusal "the worktree has no directory $(parent_directory "$tree") for the node_modules tree $tree of $origin"
+  mapfile -d '' -t entries <"${prebuilt_dir}/ignored"
+  for entry in "${entries[@]}"; do
+    entry=${entry%/}
+    case $entry in
+    .git | .git/* | .jj | .jj/*) continue ;;
+    esac
+    if [[ ! -d ${wt}/$(parent_directory "$entry") ]]; then
+      prebuilt_refusal "the worktree has no directory $(parent_directory "$entry") for $entry, an ignored entry of $origin"
       return 0
     fi
-    if [[ -e ${wt}/${tree} || -L ${wt}/${tree} ]]; then
-      prebuilt_refusal "the worktree holds $tree already, where the node_modules tree of $origin goes"
+    if [[ -e ${wt}/${entry} || -L ${wt}/${entry} ]]; then
+      holder='a tracked file of the base'
+      [[ -L ${wt}/${entry} || ! -d ${wt}/${entry} ]] || holder='a directory of the base'
+      for file in "$@"; do
+        if [[ $file == "$entry" ]]; then
+          holder='a file the line copied'
+          break
+        elif [[ $file == "$entry"/* ]]; then
+          holder="the directory of $file, a file the line copied"
+          break
+        fi
+      done
+      prebuilt_refusal "the staged path $entry, an ignored entry of $origin, would replace $holder"
       return 0
     fi
-    if ! inside "${wt}/${tree}"; then
-      prebuilt_refusal "$tree leads out of the worktree of the base, through a symlink of the base"
+    if ! inside "${wt}/${entry}"; then
+      prebuilt_refusal "$entry leads out of the worktree of the base, through a symlink of the base"
       return 0
     fi
-    trees+=("$tree")
+    staged+=("$entry")
   done
-  if ((${#trees[@]} == 0)); then
-    prebuilt_refusal "find found no node_modules tree in $origin"
+  if ((${#staged[@]} == 0)); then
+    prebuilt_refusal "git lists no untracked ignored file in $origin"
     return 0
   fi
-  # Each tree, copied as files of its own: links stay links with their text, and modes and the
+  # Each entry, copied as files of its own: links stay links with their text, and modes and the
   # hard links within a copy are kept. Nothing is linked to the installed checkout.
-  for tree in "${trees[@]}"; do
-    if ! cp -a -- "${origin}/${tree}" "${wt}/${tree}"; then
-      prebuilt_refusal "cp -a could not copy ${origin}/${tree} into the worktree"
+  for entry in "${staged[@]}"; do
+    if ! cp -a -- "${origin}/${entry}" "${wt}/${entry}"; then
+      prebuilt_refusal "cp -a could not copy ${origin}/${entry} into the worktree"
       return 0
     fi
-    echo "   copied the node_modules tree $tree of $origin" >&2
+    echo "   prebuilt inputs: copied $entry from $origin" >&2
   done
-  # The link rule: each link of the copies holds a relative target that resolves in the worktree.
-  # The links are resolved in one batch, since a store holds many.
-  if ! (cd -- "$wt" && find "${trees[@]/#/./}" -type l -printf '%p\0%l\0') >"${prebuilt_dir}/links"; then
-    prebuilt_refusal "find could not list the links of the node_modules trees copied into the worktree"
+  # The link rule: each link of the copies, an entry that is a link among them, holds a relative
+  # target that resolves in the worktree. The links are resolved in one batch, since a store holds
+  # many.
+  if ! (cd -- "$wt" && find "${staged[@]/#/./}" -type l -printf '%p\0%l\0') >"${prebuilt_dir}/links"; then
+    prebuilt_refusal "find could not list the links of the entries copied into the worktree"
     return 0
   fi
   mapfile -d '' -t entries <"${prebuilt_dir}/links"
@@ -623,13 +647,13 @@ stage_prebuilt_inputs() {
   done
   if ((${#links[@]} > 0)); then
     if ! (cd -- "$wt" && printf '%s\0' "${links[@]}" | xargs -0 realpath -m -z --) >"${prebuilt_dir}/resolved"; then
-      prebuilt_refusal "realpath could not resolve each link of the node_modules trees copied into the worktree"
+      prebuilt_refusal "realpath could not resolve each link of the entries copied into the worktree"
       return 0
     fi
     mapfile -d '' -t resolved <"${prebuilt_dir}/resolved"
   fi
   if ((${#resolved[@]} != ${#links[@]})); then
-    prebuilt_refusal "realpath resolved ${#resolved[@]} of the ${#links[@]} links of the node_modules trees copied into the worktree"
+    prebuilt_refusal "realpath resolved ${#resolved[@]} of the ${#links[@]} links of the entries copied into the worktree"
     return 0
   fi
   for ((at = 0; at < ${#links[@]}; at++)); do
@@ -661,7 +685,7 @@ stage_prebuilt_inputs() {
     echo "   prebuilt inputs: its copy for this line $derived, sha256 ${derived_digest%% *}"
     echo "   prebuilt inputs: the installed checkout $origin, staged at the worktree $wt_real"
     echo "   prebuilt inputs: the recorded dependencies sha256 $dependencies_digest"
-    echo "   prebuilt inputs: node_modules trees copied, ${#trees[@]}: ${trees[*]}"
+    echo "   prebuilt inputs: ignored entries staged, ${#staged[@]}: ${staged[*]}"
   } >&2
   prebuilt_environment=("LEGION_E2E_PREBUILT_INPUTS=$derived")
 }
@@ -1001,7 +1025,7 @@ for i in "${!kinds[@]}"; do
     # An e2e line with prebuilt inputs gets its copies of the installed checkout the record names in
     # place of the mirror (the header's "What a run reads"); every other line gets the mirror.
     if [[ $kind == e2e && -n ${LEGION_E2E_PREBUILT_INPUTS:-} ]]; then
-      stage_prebuilt_inputs
+      stage_prebuilt_inputs "${files[@]}"
     else
       mirror_installed_packages
     fi

@@ -46,23 +46,25 @@
 #   refused before any test runs, and a file named through a symlink of the base that leads out of
 #   the worktree is refused mid-run, after the lines before it have printed;
 # - on a second scratch repository of its own, with an installed checkout of its base made outside
-#   it as the guide's provisioning payload makes one, and recorded by the real
-#   scripts/e2e/lib/built-from.sh, an e2e line with LEGION_E2E_PREBUILT_INPUTS set gets, in place of
-#   the mirror, copies of that checkout's node_modules trees and a copy of the record that names
-#   its worktree, and a stand-in of the line's script runs the real built-from.sh --check-inputs
-#   before any case: the line reads GREEN, the record its script receives lies outside its
-#   worktree and differs from the record only in outputs.dependencies.path, and stderr names both
-#   records with their sha256; the installed checkout stays as it was while the script writes into
-#   its copy; two rows of one list each get copies of their own; a cmd line of the same list still
-#   gets the ordinary mirror of the checkout's own install; at the staged root the record, and one
-#   that names the installed checkout, are refused for naming another checkout, and a store linked
-#   to the installed checkout's, as the mirror links it, is refused by the digest; a byte, a link's
-#   text or a mode changed in the installed checkout after recording, a worktree made under umask
-#   077, and an ignored file outside node_modules that the record holds, each read NO-TEST by the
-#   digest; a record of the other arm, an installed checkout not at the base, another fixture
-#   revision and no fixture ref each read NO-TEST before any copy; an absolute link and a link out
-#   of the checkout each read NO-TEST before the script runs; and the tool leaves nothing behind
-#   there either.
+#   it as the guide's provisioning payload makes one, its install writing node_modules trees and,
+#   outside them, ignored generated files, and recorded by the real scripts/e2e/lib/built-from.sh,
+#   an e2e line with LEGION_E2E_PREBUILT_INPUTS set gets, in place of the mirror, copies of each
+#   untracked ignored file and directory of that checkout and a copy of the record that names its
+#   worktree, and a stand-in of the line's script runs the real built-from.sh --check-inputs before
+#   any case: the line reads GREEN, the record its script receives lies outside its worktree and
+#   differs from the record only in outputs.dependencies.path, and stderr names both records with
+#   their sha256 and each entry staged; the installed checkout stays as it was while the script
+#   writes into its copy; two rows of one list each get copies of their own; a cmd line of the same
+#   list still gets the ordinary mirror of the checkout's own install; at the staged root the
+#   record, and one that names the installed checkout, are refused for naming another checkout,
+#   and a store linked to the installed checkout's, as the mirror links it, is refused by the
+#   digest; a byte, a link's text or a mode changed in the installed checkout after recording, a
+#   worktree made under umask 077, and a generated file the record holds that the installed
+#   checkout lost after recording, each read NO-TEST by the digest; a record of the other arm, an
+#   installed checkout not at the base, another fixture revision, no fixture ref, and a file the
+#   line copies where the installed checkout holds an ignored one, each read NO-TEST before any
+#   copy; an absolute link and a link out of the checkout each read NO-TEST before the script runs;
+#   and the tool leaves nothing behind there either.
 set -euo pipefail
 
 # Hermetic: the developer's global and system git configuration (commit.gpgsign, core.hooksPath)
@@ -1408,10 +1410,12 @@ put() {
   chmod "$2" "${prebuilt_repo}/$1"
 }
 
-# install_packages <checkout> <version>: node_modules laid out as bun's isolated install lays it out,
-# with pad at the version given: a store in node_modules/.bun holding an executable file and plain
-# ones, relative links into it from the root and from the workspace packages/app, and relative
-# links to the workspace package packages/util.
+# install_packages <checkout> <version>: what an install leaves in a checkout, with pad at the
+# version given. node_modules is laid out as bun's isolated install lays it out: a store in
+# node_modules/.bun holding an executable file and plain ones, relative links into it from the root
+# and from the workspace packages/app, and relative links to the workspace package packages/util.
+# Outside node_modules are the files its postinstall generates, as the repository's postinstall
+# generates its API files: one the base ignores by its name, and an ignored output directory.
 install_packages() {
   local root=$1 version=$2 package
   package="node_modules/.bun/pad@${version}/node_modules/pad"
@@ -1427,6 +1431,10 @@ install_packages() {
   ln -s ../../packages/util "${root}/node_modules/@stand-in/util"
   ln -s "../../../node_modules/.bun/pad@${version}/node_modules/pad" "${root}/packages/app/node_modules/pad"
   ln -s ../../../util "${root}/packages/app/node_modules/@stand-in/util"
+  mkdir -p "${root}/packages/util/schemas"
+  printf '%s\n' "// generated by the install of pad ${version}" >"${root}/packages/util/api.generated.js"
+  printf '{ "generated_for": "%s" }\n' "$version" >"${root}/packages/util/schemas/openapi.json"
+  chmod 0644 "${root}/packages/util/api.generated.js" "${root}/packages/util/schemas/openapi.json"
 }
 
 # Oh My Pi's release archive, made first, since the base's worker.Dockerfile pins its digest.
@@ -1440,7 +1448,8 @@ omp_digest="$(sha256sum <"${outputs}/omp-v1.0.0-linux-x64.tar.gz")"
 # ---- the prebuilt base: what built-from.sh --check-inputs reads, a Go program and two workspaces ----
 git init -q -b main "$prebuilt_repo"
 put .gitignore 0644 'node_modules/
-/residue/'
+*.generated.js
+/packages/util/schemas/'
 put .bun-version 0644 "$(bun --version)"
 put .omp-pin 0644 'github:example/omp@1.0.0'
 put packages/daemon/docker/worker.Dockerfile 0644 "FROM scratch
@@ -1581,7 +1590,7 @@ printf '%s\n' 'the pi-envoy pack' >"${outputs}/pi-envoy.tgz"
 printf '%s\n' 'the pi-legion pack' >"${outputs}/pi-legion.tgz"
 chmod 0755 "${outputs}/claude"
 chmod 0644 "${outputs}/claude-envoy/dist/envoy-channel.js" "${outputs}/pi-envoy.tgz" "${outputs}/pi-legion.tgz"
-# The frozen install, inside the origin.
+# The frozen install, inside the origin, with the files its postinstall generates, before recording.
 install_packages "$origin" 1.0.0
 
 # built <name> <path>: an output of the prepared tree, bound as the guide's payload binds it.
@@ -1694,7 +1703,7 @@ expect_refused_before_copy() {
   expect_lines 1
   expect_verdict 1 NO-TEST "prebuilt inputs: $1"
   grep -qF "prebuilt inputs: $1" "${scratch}/err" || fail "expected stderr to say $1"
-  if grep -q 'copied the node_modules tree' "${scratch}/err"; then
+  if grep -q 'prebuilt inputs: copied ' "${scratch}/err"; then
     fail 'expected the refusal before any copy'
   fi
   [[ ! -e ${capture}/ran ]] || fail 'expected the script not to run'
@@ -1712,7 +1721,7 @@ prebuilt_checkout_before="$(tree_snapshot "$prebuilt_repo")"
 readonly origin_before prebuilt_checkout_before
 
 # ---- the prebuilt cases -----------------------------------------------------------------------------------
-case_name='prebuilt: an e2e line reads GREEN on copies of the origin'"'"'s node_modules and a copy of the record that names its worktree'
+case_name='prebuilt: an e2e line reads GREEN on copies of the origin'"'"'s ignored files and a copy of the record that names its worktree'
 run_prebuilt "$(list prebuilt-staged "e2e $stand_in staged,probe $staged_files")" \
   LEGION_E2E_PREBUILT_INPUTS="$record" LEGION_E2E_PREBUILT_FIXTURE_REF="$prebuilt_head"
 expect_status 1
@@ -1743,8 +1752,8 @@ grep -qF "the installed checkout ${origin_real}, staged at the worktree ${row_ro
   fail 'expected stderr to bind the origin to the worktree'
 grep -qF "the recorded dependencies sha256 ${dependencies_sha}" "${scratch}/err" ||
   fail 'expected stderr to name the recorded dependencies digest'
-grep -qF 'node_modules trees copied, 2: node_modules packages/app/node_modules' "${scratch}/err" ||
-  fail 'expected stderr to name the two node_modules trees copied'
+grep -qF 'ignored entries staged, 4: node_modules packages/app/node_modules packages/util/api.generated.js packages/util/schemas' \
+  "${scratch}/err" || fail 'expected stderr to name the four ignored entries staged: both node_modules trees and both generated ones'
 
 case_name='prebuilt: the copies are files of their own: the script wrote into its copy of the store, and the origin is as it was'
 [[ $(captured written.js) == *'// written by a row' ]] || fail 'expected the script to have written into its copy of the store'
@@ -1826,15 +1835,27 @@ prebuilt_umask=022
 expect_digest_refusal
 expect_prebuilt_nothing_left
 
-case_name='prebuilt: an ignored file outside node_modules that the record holds is not staged, and the digest refuses the worktree'
-mkdir -p "${origin}/residue"
-printf '%s\n' 'left by a build' >"${origin}/residue/left.txt"
-chmod 0644 "${origin}/residue/left.txt"
-record_inputs "${scratch}/prebuilt-residue.json" || fail 'expected the record of the origin with its residue to pass --check-inputs there'
-run_prebuilt "$(list prebuilt-residue "e2e $stand_in staged $staged_files")" \
-  LEGION_E2E_PREBUILT_INPUTS="${scratch}/prebuilt-residue.json" LEGION_E2E_PREBUILT_FIXTURE_REF="$prebuilt_head"
+# A generated file the record holds, removed from the origin after recording: the origin has it no
+# more to stage, and the staged root lacks it.
+case_name='prebuilt: an ignored file the record holds, missing at the staged root, is refused by the digest'
+readonly generated="${origin}/packages/util/api.generated.js"
+cp -p -- "$generated" "${scratch}/api.generated.js.recorded"
+rm -f -- "$generated"
+run_prebuilt "$(list prebuilt-missing "e2e $stand_in staged $staged_files")" \
+  LEGION_E2E_PREBUILT_INPUTS="$record" LEGION_E2E_PREBUILT_FIXTURE_REF="$prebuilt_head"
 expect_digest_refusal
-rm -rf -- "${origin}/residue"
+grep -qF 'ignored entries staged, 3: node_modules packages/app/node_modules packages/util/schemas' "${scratch}/err" ||
+  fail 'expected stderr to name the three ignored entries left to stage'
+cp -p -- "${scratch}/api.generated.js.recorded" "$generated"
+rm -f -- "${scratch}/api.generated.js.recorded"
+expect_prebuilt_nothing_left
+
+# The checkout holds the generated file of its own install too, so a line can name it and copy it.
+case_name='prebuilt: a staged path that would replace a file the line copied is refused before any copy'
+run_prebuilt "$(list prebuilt-collision "e2e $stand_in staged $staged_files packages/util/api.generated.js")" \
+  LEGION_E2E_PREBUILT_INPUTS="$record" LEGION_E2E_PREBUILT_FIXTURE_REF="$prebuilt_head"
+expect_refused_before_copy \
+  "the staged path packages/util/api.generated.js, an ignored entry of ${origin_real}, would replace a file the line copied"
 expect_prebuilt_nothing_left
 
 jq --arg revision "$prebuilt_head" '.production_revision = $revision' "$record" >"${scratch}/prebuilt-other-arm.json"
