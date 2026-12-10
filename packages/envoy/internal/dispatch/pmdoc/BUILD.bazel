@@ -249,6 +249,7 @@ go_test(
         anchored(WEB_FIXTURE),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
         # TestDifferentialScriptTakesTheNoBaseFactAlone runs the checkout's copy of it.
         "//packages/envoy/internal/dispatch/pmdoc/gen:differential.sh",  # keep
     ],
