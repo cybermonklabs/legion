@@ -224,7 +224,7 @@ var listsUnderTest = []listUnderTest{
 // stalledRowsFirst makes, on list, one row whose reason names TEAM-1 and then stalled rows whose
 // reasons name SLOW-1, newer and so read first. The stalled rows' pods and request objects are
 // made on the test goroutine, and their rows at most 8 at once. It wraps m's client of Dispatch,
-// which the caller's fixture made fresh (newProjectFixture), in a stand-in that holds every
+// which the caller's fixture made fresh (newProjectBroker), in a stand-in that holds every
 // question about SLOW until the question's context ends (stallFor with no hold), and answers the
 // stand-in, the TEAM row's id and the stalled rows' ids. The rows' creates leave that client's
 // cache empty: their pods name no person (restrictedPerson asks nothing) and their secrets carry
@@ -548,7 +548,7 @@ func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
 			{listRowsAtOnce, false},
 		} {
 			t.Run(fmt.Sprintf("%s, %d rows naming SLOW read first", c.name, k.stalled), func(t *testing.T) {
-				m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+				m, _ := newProjectBroker(t, proxyrules.Rules{}, publicTeam)
 				stall, team, slow := stalledRowsFirst(t, m, c, k.stalled)
 				capture := captureRecords(m)
 				listed := readPastOwnRowsClock(t, m, c, stall, func(events *testwait.Stream[rowEvent]) {

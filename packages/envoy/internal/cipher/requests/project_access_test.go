@@ -137,22 +137,35 @@ func jobPods(t *testing.T, m *Machine, lists ...string) []jobPod {
 	return pods
 }
 
-// newProjectFixture is newPlaceholderFixture on a broker that checks projects: its loader serves
-// projectSecrets (Loader.ProjectChecks), each name rules binds is behind its kind as a profile of
-// its own name (rulesProfiles), and Dispatch answers rows. The enrollment is a session of the
-// fixture's operator naming no project.
+// newProjectFixture is newPlaceholderFixture on a broker that checks projects (newProjectBroker).
+// The enrollment is a session of the fixture's operator naming no project.
 func newProjectFixture(t *testing.T, rules proxyrules.Rules, team projectaccesstest.Row) (m *Machine, enrollmentID string, key *ecdsa.PrivateKey, dispatch *projectaccesstest.Server) {
 	t.Helper()
 	return newProfiledProjectFixture(t, rulesProfiles(t, rules), team)
+}
+
+// newProjectBroker is newProjectFixture's broker with no enrollment, for a test whose sessions and
+// pods are all its own: its loader serves projectSecrets (Loader.ProjectChecks), each name rules
+// binds is behind its kind as a profile of its own name (rulesProfiles), and Dispatch answers rows.
+func newProjectBroker(t *testing.T, rules proxyrules.Rules, team projectaccesstest.Row) (m *Machine, dispatch *projectaccesstest.Server) {
+	t.Helper()
+	return newProfiledProjectBroker(t, rulesProfiles(t, rules), team)
 }
 
 // newProfiledProjectFixture is newProjectFixture serving file, a profiles file, whose kinds and the
 // proxy tags of the secrets it serves put names behind the proxy.
 func newProfiledProjectFixture(t *testing.T, file string, team projectaccesstest.Row) (m *Machine, enrollmentID string, key *ecdsa.PrivateKey, dispatch *projectaccesstest.Server) {
 	t.Helper()
+	m, dispatch = newProfiledProjectBroker(t, file, team)
+	enrollmentID, key = newEnrollment(t, m.Store, "session", "box-p-"+t.Name(), new(fixtureOperator), nil)
+	return m, enrollmentID, key, dispatch
+}
+
+// newProfiledProjectBroker is newProjectBroker serving file, a profiles file.
+func newProfiledProjectBroker(t *testing.T, file string, team projectaccesstest.Row) (m *Machine, dispatch *projectaccesstest.Server) {
+	t.Helper()
 	st := storetest.Open(t)
 	local := memory.New(append(fixtureSecrets(), projectSecrets()...)...)
-	enrollmentID, key = newEnrollment(t, st, "session", "box-p-"+t.Name(), new(fixtureOperator), nil)
 	loader := policytest.Loader(local, fixtureService)
 	loader.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, file, fixtureService)
@@ -173,7 +186,7 @@ func newProfiledProjectFixture(t *testing.T, file string, team projectaccesstest
 	}
 	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
 	m.AirlockProxyURL, m.ProxyRoots = testProxyURL, func() string { return testCACertificate }
-	return m, enrollmentID, key, answerFrom(t, m, dispatchRows(team))
+	return m, answerFrom(t, m, dispatchRows(team))
 }
 
 // answerFrom points m at a fresh Dispatch stand-in serving rows, through a fresh client, so no
