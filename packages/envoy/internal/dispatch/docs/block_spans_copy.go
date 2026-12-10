@@ -38,6 +38,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The copy's limits. copyBatchRows is the most rows one locked batch writes or reads, dependents
@@ -1168,7 +1169,7 @@ func (tick *copyTick) mismatched(ctx context.Context, document, step string, key
 }
 
 // readEntry reads document's owed entry on q: the pool, or a transaction of the copy.
-func readEntry(ctx context.Context, q refs.Queryer, document string) (copyEntry, error) {
+func readEntry(ctx context.Context, q store.Queryer, document string) (copyEntry, error) {
 	entry := copyEntry{found: true}
 	err := q.QueryRow(ctx, `
 		select generation, rehold from document_block_spans_owed where artifact_id = $1

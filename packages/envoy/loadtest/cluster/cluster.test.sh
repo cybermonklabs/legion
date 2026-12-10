@@ -348,10 +348,10 @@ perm_bits() {
 
 # The suite's one wait, scripts/e2e/lib/proof-wait.sh's wait_for, which ends at once where its fact
 # can no longer come, naming the fact, through fail (above), and keeps its last poll in work; and
-# its guard, proof_guard_from_env, which is the pool's bound for the suite: envoy-go-checks queues
-# this suite in .github/scripts/harness-pool.sh with --minutes and hands it the pool's
-# HARNESS_POOL_DEADLINE_MS as LEGION_PROOF_DEADLINE_MS, the suite's start plus that bound less
-# 30 s, and each wait gives up at that moment, naming its fact, before the pool ends the suite.
+# its guard, proof_guard_from_env, which is Bazel's bound for the suite: the target cluster_test
+# runs each part through bazel/sh/harness.sh --deadline LEGION_PROOF_DEADLINE_MS, which exports the
+# part's start plus its test timeout less 30 s, and each wait gives up at that moment, naming its
+# fact, before Bazel ends the part.
 # Run anywhere else, with no such deadline set, the suite has no wall-time guard: each wait ends
 # on its fact, and whoever runs the suite owns its hang guard. Case (gg) holds both. The
 # stop_watchdog guards of cases (dd) and (ee), around calls of cluster.sh's own bounded waits, end

@@ -31,7 +31,7 @@ var seededReader = model.Actor{Kind: "user", ID: "alice"}
 // and two equal empty answers would hold nothing.
 type blockHistoryRead struct {
 	name string
-	read func(ctx context.Context, q Queryer) (string, error)
+	read func(ctx context.Context, q store.Queryer) (string, error)
 }
 
 // blockHistoryReads are the readers of this package whose statements read document_block_history,
@@ -45,7 +45,7 @@ func blockHistoryReads(document refstest.SeededDocument) []blockHistoryRead {
 	node := func(block string) string { return document.RefKey + "#" + block }
 	nothing := errors.New("the reader read nothing of the seeded history")
 	return []blockHistoryRead{
-		{"BlockTextAt", func(ctx context.Context, q Queryer) (string, error) {
+		{"BlockTextAt", func(ctx context.Context, q store.Queryer) (string, error) {
 			read, err := BlockTextAt(ctx, q, document.ID, seededDeleted, refstest.SeededVersions-1)
 			if err != nil {
 				return "", err
@@ -55,14 +55,14 @@ func blockHistoryReads(document refstest.SeededDocument) []blockHistoryRead {
 			}
 			return fmt.Sprintf("%q, removed at %d, earliest %d", *read.Text, read.RemovedVersion, read.Earliest), nil
 		}},
-		{"CurrentBlockText", func(ctx context.Context, q Queryer) (string, error) {
+		{"CurrentBlockText", func(ctx context.Context, q store.Queryer) (string, error) {
 			current, err := CurrentBlockText(ctx, q, document.ID, seededKept)
 			if err == nil && current == "" {
 				err = nothing
 			}
 			return current, err
 		}},
-		{"RemovedBlockNode (blockFirstVersion)", func(ctx context.Context, q Queryer) (string, error) {
+		{"RemovedBlockNode (blockFirstVersion)", func(ctx context.Context, q store.Queryer) (string, error) {
 			removed, err := RemovedBlockNode(ctx, q, model.GraphNode{ID: document.ID}, node(seededDeleted), seededDeleted, refstest.SeededVersions)
 			if err != nil {
 				return "", err
@@ -72,7 +72,7 @@ func blockHistoryReads(document refstest.SeededDocument) []blockHistoryRead {
 			}
 			return fmt.Sprintf("made by %v, last held at %d", removed.MadeBy, *removed.ParentVersion), nil
 		}},
-		{"loadBlockNodes (blockFirstVersion)", func(ctx context.Context, q Queryer) (string, error) {
+		{"loadBlockNodes (blockFirstVersion)", func(ctx context.Context, q store.Queryer) (string, error) {
 			nodes := map[[2]string]resolvedNode{}
 			if err := loadBlockNodes(ctx, q, seededReader, BlockNodeKind, false, []string{node(seededKept)}, nodes); err != nil {
 				return "", err
@@ -83,7 +83,7 @@ func blockHistoryReads(document refstest.SeededDocument) []blockHistoryRead {
 			}
 			return fmt.Sprintf("made by %v", loaded.MadeBy), nil
 		}},
-		{"recordedBlockTexts", func(ctx context.Context, q Queryer) (string, error) {
+		{"recordedBlockTexts", func(ctx context.Context, q store.Queryer) (string, error) {
 			recorded, err := recordedBlockTexts(ctx, q, document.ID,
 				[]string{seededKept, seededKept, seededDeleted}, []int{1, 3, refstest.SeededVersions})
 			if err == nil && len(recorded) != 2 {
@@ -91,14 +91,14 @@ func blockHistoryReads(document refstest.SeededDocument) []blockHistoryRead {
 			}
 			return written(recorded), err
 		}},
-		{"blockPrefixCandidates", func(ctx context.Context, q Queryer) (string, error) {
+		{"blockPrefixCandidates", func(ctx context.Context, q store.Queryer) (string, error) {
 			found, err := blockPrefixCandidates(ctx, q, &seededReader, Scope{Document: document.RefKey, Version: refstest.SeededVersions}, "ITEM-00", origins)
 			if err == nil && len(found) == 0 {
 				err = nothing
 			}
 			return fmt.Sprintf("%+v", found), err
 		}},
-		{"blockShortIDCandidates", func(ctx context.Context, q Queryer) (string, error) {
+		{"blockShortIDCandidates", func(ctx context.Context, q store.Queryer) (string, error) {
 			ids := []ShortID{
 				{Kind: "block", Scope: Scope{Document: document.RefKey, Version: refstest.SeededVersions}, Prefix: "item-00"},
 				{Kind: "block", Scope: Scope{Document: document.RefKey, Version: 2}, Prefix: refstest.SeededList},
@@ -110,7 +110,7 @@ func blockHistoryReads(document refstest.SeededDocument) []blockHistoryRead {
 			}
 			return fmt.Sprintf("%+v then %+v", found[ids[0]], found[ids[1]]), err
 		}},
-		{"BlockTexts", func(ctx context.Context, q Queryer) (string, error) {
+		{"BlockTexts", func(ctx context.Context, q store.Queryer) (string, error) {
 			texts, _, err := BlockTexts(ctx, q, seededReader, []Target{
 				{Kind: BlockNodeKind, ID: node(seededKept)}, {Kind: BlockNodeKind, ID: node(refstest.SeededList)},
 			})
@@ -119,7 +119,7 @@ func blockHistoryReads(document refstest.SeededDocument) []blockHistoryRead {
 			}
 			return written(texts), err
 		}},
-		{"OutermostContainers", func(ctx context.Context, q Queryer) (string, error) {
+		{"OutermostContainers", func(ctx context.Context, q store.Queryer) (string, error) {
 			block := DocumentBlock{ArtifactID: document.ID, BlockID: seededKept}
 			outermost, err := OutermostContainers(ctx, q, []DocumentBlock{block})
 			if err != nil {
@@ -131,7 +131,7 @@ func blockHistoryReads(document refstest.SeededDocument) []blockHistoryRead {
 			}
 			return container, nil
 		}},
-		{"OutermostContainerAt", func(ctx context.Context, q Queryer) (string, error) {
+		{"OutermostContainerAt", func(ctx context.Context, q store.Queryer) (string, error) {
 			container, held, stated, err := OutermostContainerAt(ctx, q, DocumentBlock{ArtifactID: document.ID, BlockID: seededKept}, 2)
 			if err == nil && !(held && stated) {
 				err = nothing

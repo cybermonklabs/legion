@@ -130,7 +130,9 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 	return id
 }
 
-func registryRows(t *testing.T, q RowQuerier, id string) (process, excerpt, keyword, blockSpans bool) {
+// registryRows reports in one read whether the process and each of its three registration tables
+// hold id.
+func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, blockSpans bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select exists (select from server_processes where instance = $1),
@@ -266,7 +268,7 @@ func TestRegistrationChangesAreAtomic(t *testing.T) {
 			if sc.upgraded {
 				processestest.DeregisterMainProcess(t, database)
 			}
-			requireRows := func(q RowQuerier, id, what string, want bool) {
+			requireRows := func(q store.Queryer, id, what string, want bool) {
 				t.Helper()
 				process, excerpt, keyword, blockSpans := registryRows(t, q, id)
 				if process != want || excerpt != want || keyword != want || blockSpans != want {

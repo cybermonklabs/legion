@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "blocktexttest",
+    srcs = [
+        "history.go",
+        "shaped.go",
+        "sizing.go",
+    ],
+    embedsrcs = [
+        "testdata/legion-worker-skill.md",
+        "testdata/workspace-management-design.md",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/refs/blocktexttest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "blocktexttest_test",
+    srcs = ["history_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":blocktexttest",
+        "//packages/envoy/internal/dispatch/refs/refstest",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)

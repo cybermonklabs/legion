@@ -4700,7 +4700,7 @@ func writeVersionAsThisBuild(ctx context.Context, conn *pgx.Conn, document strin
 // inBothTables answers an error unless document_block_texts and document_block_spans each hold
 // block at version of document as want, the spans read through the contract view's text
 // expression (spansReadText).
-func inBothTables(ctx context.Context, q refs.Queryer, document, block string, version int, want string) error {
+func inBothTables(ctx context.Context, q store.Queryer, document, block string, version int, want string) error {
 	var old, spans *string
 	if err := q.QueryRow(ctx, `
 		select (select text from document_block_texts where artifact_id = $1 and block_id = $2 and version = $3),
@@ -4887,7 +4887,7 @@ func explainOf(ctx context.Context, tx pgx.Tx, statement string, args ...any) (s
 }
 
 // spanBlocks is the block ids of document's rows in document_block_spans, as q reads them.
-func spanBlocks(ctx context.Context, q refs.Queryer, document string) (map[string]bool, error) {
+func spanBlocks(ctx context.Context, q store.Queryer, document string) (map[string]bool, error) {
 	rows, err := q.Query(ctx, `select block_id from document_block_spans where artifact_id = $1`, document)
 	if err != nil {
 		return nil, fmt.Errorf("read the spans rows of %s: %w", document, err)

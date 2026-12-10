@@ -1,12 +1,5 @@
 package textcheck
 
-// This test reads the plan record's migration through migrations.WayBack, which reads the
-// store's migrations as the one above does, and internal/store's plan_ratings_way_back_test.go,
-// which runs that migration's way back, reads no text outside its package, so the guide and the
-// rollback files are this one's rows.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestThePlanRatingsWayBackIsOneTextInTheHeaderAndTheGuide (`packages/daemon/internal/textcheck/way_back_doc_test.go#assertIsTheGuidesBlock`, through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`) and TestThePlanRecordMigrationsEntryLinksItsWayBack (entryLinkTo of shippedPages)
-//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestThePlanRatingsWayBackIsOneTextInTheHeaderAndTheGuide (`packages/daemon/internal/textcheck/way_back_doc_test.go#assertIsTheGuidesBlock`, through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`) and TestThePlanRecordMigrationsEntryLinksItsWayBack (entryLinkTo of shippedPages)
-
 import "testing"
 
 // The way back of the release that rates each plan stands in two files: the header of store
@@ -15,8 +8,7 @@ import "testing"
 // each plan", which is where an operator reads it at a rollback. internal/store's
 // TestThePlanRatingsWayBackLeavesWhatTheReleaseBeforeReads runs the header's block over pending
 // rows and reads what it leaves; this test holds the migration page's block to that one, so the
-// block an operator runs is the block that test proves. The split keeps the migration page out of
-// the daemon Go lane's filter, as the phase entry's way back does (way_back_doc_test.go).
+// block an operator runs is the block that test proves.
 //
 // The header's block is read by the one reader of a migration's way back (migrations.WayBack),
 // which internal/store's test runs, so the text held to the migration page is the text that test

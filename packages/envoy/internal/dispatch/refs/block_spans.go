@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // BlockSpan is how one block text of a document version is stored in document_block_spans: as its
@@ -243,7 +245,7 @@ type versionRow struct {
 // long, each range into arrays of one row, and matched here: so the read probes neither table once
 // for each row whatever plan the database makes of a join, and a version of 2,000 rows comes back
 // as one row of arrays.
-func readVersionRows(ctx context.Context, q Queryer, artifactID string, version int) ([]versionRow, error) {
+func readVersionRows(ctx context.Context, q store.Queryer, artifactID string, version int) ([]versionRow, error) {
 	var ids, storedIDs, heldIn []string
 	var texts, storedTexts []*string
 	var starts, lengths []int32

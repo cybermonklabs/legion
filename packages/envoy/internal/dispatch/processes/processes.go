@@ -175,11 +175,6 @@ func (p Process) PredatesFleetColumns() bool { return p.SchemaVersion == 0 }
 // Build names the build p serves: "commit " and its commit, "unstamped" for an unstamped build.
 func (p Process) Build() string { return "commit " + cmp.Or(p.Commit, "unstamped") }
 
-// Querier is what Live reads through: the shared pool, or a transaction its caller already holds.
-type Querier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
 // selectLive reads every row whose heartbeat is within the live window of the database's now(),
 // the oldest process first, with its keyword registration (missing reads as 0) and whether it
 // registered a row in server_process_excerpts_owed_by_document.
@@ -237,20 +232,12 @@ const selectEarlierKeywordSpecVectors = `
 		where heartbeat_at > now() - make_interval(secs => $1)
 			and coalesce((select k.keyword_spec_vectors from server_process_keyword_spec_vectors k where k.instance = server_processes.instance), 0) = 0)`
 
-// RowQuerier is what EarlierKeywordSpecVectors reads through: the shared pool, or a transaction
-// its caller already holds, as each batch of the keyword table's pass reads the fleet in its own
-// transaction, after the lock on the fill's cursor row. earlierInFleet reads through it for
-// EarlierLegionIntake's pool too.
-type RowQuerier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
 // EarlierKeywordSpecVectors reports whether a process whose keyword registration reads 0 (no
 // row, or a row at 0) has heartbeated within store.OwnerLockLegacyWindow of the database's now(),
 // the window in which the owner lock counts a row of an earlier build, so until that row is
 // deregistered or pruned (PruneAge). A build that registered only the unused
 // server_processes.keyword_spec_vectors column also has no registration row and counts here.
-func EarlierKeywordSpecVectors(ctx context.Context, db RowQuerier) (bool, error) {
+func EarlierKeywordSpecVectors(ctx context.Context, db store.Queryer) (bool, error) {
 	return earlierInFleet(ctx, db, selectEarlierKeywordSpecVectors,
 		"read whether a Dispatch process of a build that reads no narrowed keyword version is in the fleet")
 }
@@ -258,7 +245,7 @@ func EarlierKeywordSpecVectors(ctx context.Context, db RowQuerier) (bool, error)
 // earlierInFleet answers query, an owner lock's fleet read of an earlier build
 // (selectEarlierLegionIntake, selectEarlierKeywordSpecVectors), over store.OwnerLockLegacyWindow,
 // through db; a failed read's error starts with what, which names the read.
-func earlierInFleet(ctx context.Context, db RowQuerier, query, what string) (bool, error) {
+func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (bool, error) {
 	var earlier bool
 	if err := db.QueryRow(ctx, query, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
 		return false, fmt.Errorf("%s: %w", what, err)
@@ -268,7 +255,7 @@ func earlierInFleet(ctx context.Context, db RowQuerier, query, what string) (boo
 
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
 // database's now(), the oldest first.
-func Live(ctx context.Context, db Querier) ([]Process, error) {
+func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 	rows, err := db.Query(ctx, selectLive, LiveWindow.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("read the live server processes: %w", err)
@@ -293,7 +280,7 @@ func Live(ctx context.Context, db Querier) ([]Process, error) {
 // Bucketless returns the live processes (Live) with no bucket: each one started without
 // DISPATCH_FILE_STORE_BUCKET, or of a build that predates the fleet columns (PredatesFleetColumns),
 // which registers no file_store and so reads as having none. The oldest comes first.
-func Bucketless(ctx context.Context, db Querier) ([]Process, error) {
+func Bucketless(ctx context.Context, db store.Queryer) ([]Process, error) {
 	live, err := Live(ctx, db)
 	if err != nil {
 		return nil, err
@@ -312,7 +299,7 @@ func Bucketless(ctx context.Context, db Querier) ([]Process, error) {
 // fill runs the pass that narrows them. The pass's restore (textversions.RestoreSpecVectors)
 // names them when it refuses. A process with no keyword registration row, or one at 0, is not
 // among them. The oldest comes first.
-func NarrowingKeywordVersions(ctx context.Context, db Querier) ([]Process, error) {
+func NarrowingKeywordVersions(ctx context.Context, db store.Queryer) ([]Process, error) {
 	live, err := Live(ctx, db)
 	if err != nil {
 		return nil, err
@@ -344,7 +331,7 @@ const selectExcerptsOwedByRow = `
 // and its reconciliation finds the document. A process of a build that registered the same fact
 // in the column server_processes.excerpts_owed_by_document, the text 20261205112557 first shipped
 // with, registers no row either, and counts here as such a build.
-func ExcerptsOwedByRow(ctx context.Context, db Querier) (bool, error) {
+func ExcerptsOwedByRow(ctx context.Context, db store.Queryer) (bool, error) {
 	rows, err := db.Query(ctx, selectExcerptsOwedByRow, LiveWindow.Seconds())
 	if err != nil {
 		return false, fmt.Errorf("read whether a live server process owes excerpts by row: %w", err)
@@ -487,8 +474,13 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	if err != nil {
 		return nil, err
 	}
-	// A no-op once the transaction has committed.
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	// A no-op once the transaction has committed. It runs on Register's context, so a deploy that
+	// stops the process while a refused admission rolls back ends Register's wait with that
+	// context's error, which cmd/dispatch reads as a clean stop, unless that try was the last, when
+	// Register returns the refusal (waitForAdmission). Either way the rollback does not wait on a
+	// database that does not answer: once that context has ended, pgx closes the connection, and
+	// Postgres rolls back the transaction of a connection that is gone.
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return nil, err
 	}
@@ -664,8 +656,11 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	if err != nil {
 		return nil, err
 	}
-	// A no-op once the transaction has committed.
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	// A no-op once the transaction has committed. It runs on the beat's context, which
+	// heartbeatTimeout bounds and Deregister's stop ends, so Deregister never waits on a rollback
+	// the database does not answer: once that context has ended, pgx closes the connection, and
+	// Postgres rolls back the transaction of a connection that is gone.
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return nil, err
 	}
@@ -822,7 +817,7 @@ const pruneStatement = `
 
 // prune is one pass of RunPrune (pruneStatement), on the shared pool or a transaction its caller
 // holds.
-func prune(ctx context.Context, db RowQuerier) (int64, error) {
+func prune(ctx context.Context, db store.Queryer) (int64, error) {
 	var pruned int64
 	if err := db.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {
 		return 0, err
