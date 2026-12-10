@@ -2425,7 +2425,7 @@ test("a refused pick puts back the priority a pick that landed answered, not the
   }
 });
 
-// R3 on an Inbox row: Dispatch answers the person an ask nobody handed on waits on as its issue's
+// R3 on an Inbox row: Dispatch answers the person an ask without an explicit recipient waits on as its issue's
 // assignee, else its project's default. CORE-1 is unassigned and its ask waits on dave, CORE's
 // default; the Inbox is read, then the issue's detail, and the client holds no read of the
 // defaults. carol is picked and refused: until the re-read answers, the row shows CORE-1

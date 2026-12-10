@@ -188,6 +188,12 @@ type overrides struct {
 	runtime runtimeFactory
 	// clock is the machines' time; nil is the wall clock.
 	clock supervise.Clock
+	// noWakeJitter, when true, builds the wake limiter with no jitter (wakepace.New with nil), so
+	// every paced release falls an exact interval after the one before it and
+	// wakepace.Limiter.Pace counts each turn as one interval; false, in production, keeps the
+	// limiter's random draw. It is a test seam for the booted tests that hold the daemon to a fixed
+	// rate.
+	noWakeJitter bool
 	// getenv is the environment the OMP invocation is resolved against; nil is the process's.
 	getenv func(string) string
 	// environ is the environment provider keys are resolved under (`secrets get`) and the NATS
@@ -628,7 +634,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		wakeInterval time.Duration
 	)
 	if cfg.WorkerWakesPerMinute > 0 {
-		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, rand.N[time.Duration])
+		jitter := rand.N[time.Duration]
+		if o.noWakeJitter {
+			jitter = nil
+		}
+		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, jitter)
 		wakeInterval = limiter.Interval()
 		wakePacer = supervise.NewPacer(limiter, plan.clock)
 	}
@@ -1969,22 +1979,32 @@ func (p plan) writeOnIssue(ctx context.Context, issue string, post record.Messag
 	return p.enqueue(ctx, issue, post)
 }
 
-// adoptionBackgroundStalled queues an architect notice for the running report holding adoption.
-// The holding claim need not own the phase or be owed a prompt.
+// adoptionBackgroundStalled queues an architect notice for a turn, send or running report holding
+// adoption. The holding claim need not own the phase or be owed a prompt.
 func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.Claim, stall supervise.AdoptionBackgroundStall) (bool, error) {
 	if p.enqueueOnce == nil {
 		return false, nil
 	}
-	work := "background work"
-	if len(stall.Kinds) > 0 {
-		work += " (" + strings.Join(stall.Kinds, ", ") + ")"
+	var id, reason string
+	if stall.Turn {
+		// A delivery gets one turn-hold notice, even if its holder changes or a daemon restart
+		// starts its in-memory wait clock again. Background notices keep their report identity.
+		id = fmt.Sprintf("adoption-turn:%s:%s", waiting.Token, stall.DeliveryID)
+		reason = fmt.Sprintf("Phase task %s for %s still cannot adopt after waiting %s. %s currently holds adoption with a turn or send in flight. The task still waits. Let that turn or send finish, or ask the controller to stop or retry the holding claim.",
+			stall.DeliveryID, waiting.Token, stall.Age.Round(time.Second), stall.Holder)
+	} else {
+		work := "background work"
+		if len(stall.Kinds) > 0 {
+			work += " (" + strings.Join(stall.Kinds, ", ") + ")"
+		}
+		id = fmt.Sprintf("adoption-background:%s:%d:%s:%s:%s", stall.Holder, stall.HolderGeneration,
+			stall.Since.UTC().Format(time.RFC3339Nano), waiting.Token, stall.DeliveryID)
+		reason = fmt.Sprintf("Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
+			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second))
 	}
-	id := fmt.Sprintf("adoption-background:%s:%d:%s:%s:%s", stall.Holder, stall.HolderGeneration,
-		stall.Since.UTC().Format(time.RFC3339Nano), waiting.Token, stall.DeliveryID)
 	return p.enqueueOnce(ctx, waiting.Issue, id, record.Notice{
 		Kind: record.WorkerBackgroundStalledNotice, Role: waiting.Role, Phase: stall.Phase,
-		Reason: fmt.Sprintf("Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
-			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second)),
+		Reason: reason,
 	})
 }
 

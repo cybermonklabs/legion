@@ -1406,15 +1406,8 @@ type Deps struct {
 	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
 	// nothing.
 	Identity func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error)
-	// IssueInTurn names a claim of issue other than except whose agent is in a turn now, or is
-	// about to be, and reports whether there is one. The roles of an issue work one jj workspace,
-	// so the adoption a phase task makes of its working copy is not a private act: one run while
-	// another role is in a turn moves that role's worker onto a commit of this role's
-	// (dispatch://INFRA-714), and a task that would adopt waits instead (sendPending). The daemon
-	// answers it from the state its machines publish — a claim is StateWorking from its turn's
-	// start to its turn's end, and carries a send in flight from the moment its own prompt and
-	// that prompt's adoption go out (ClaimView.SendInFlight) — which is read without waiting on
-	// any decision in flight (Machine.View). nil holds no delivery back.
+	// IssueInTurn names a claim of issue other than except whose turn or send holds adoption,
+	// and reports whether there is one. nil holds no delivery back.
 	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
 	// DeliveryWaits is the wait c's pending task waits on, unsent, for a reason of the daemon's
 	// that nothing of the claim records, and nil where it waits on none: a reviewer works only in
@@ -1437,7 +1430,8 @@ type Deps struct {
 	// awaits a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.
 	IssueBackgroundWork func(ctx context.Context, issue string) (AdoptionBackgroundHold, error)
-	// AdoptionBackgroundLimit is when to notify the architect, not when to allow adoption.
+	// AdoptionBackgroundLimit is when a turn or background hold notifies the architect, not when
+	// to allow adoption.
 	AdoptionBackgroundLimit time.Duration
 	// AdoptionBackgroundStalled reports whether it queued the notice. A failed write is
 	// retried at the next adoption decision.
@@ -1962,6 +1956,13 @@ type Machine struct {
 	log            *slog.Logger
 	claim          Claim
 	onDurableState func(Claim, ClaimState)
+
+	// keptPlace is the position a controller's or operator's suspension or stop kept for this
+	// claim's waiting launch (keepWakePlace), which its next launch takes back (placeFor). The
+	// pacer's let-out of a returned place spends it, even if the wake event is dropped; the claim's
+	// next let-out or ready agent also ends it (wakeLetOut, spendKeptPlace, ready). IsZero reports
+	// none for a zero or spent position. It is mu's, held in memory across refused claim writes.
+	keptPlace wakepace.KeptPlace
 
 	timers map[TimerKind]armed
 	seq    uint64
@@ -2504,6 +2505,7 @@ type Machine struct {
 	// adoptionBackgroundHold prevents duplicate logs, notices and grace timers
 	// (armAdoptionRetry). It does not decide whether a task may adopt the working copy.
 	adoptionBackgroundHold adoptionBackgroundHold
+	adoptionTurnHold       adoptionTurnHold
 	// refusalLogged is the Warn line holdRecorded last wrote for a refused hold, so a refusal asked
 	// again at every sweep (sendPending, for a claim that does not hold its session) is written
 	// once rather than every probe interval; a hold admitted clears it (warnRefusal). Memory only.
@@ -6344,6 +6346,12 @@ const (
 // launching write is made (launchNow), and so does the stop of a replacement, whose record is the
 // relaunch's write (suspendProcess).
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
+	// Only the controller's or operator's suspension or stop keeps a waiting launch's position.
+	// Other ends leave an earlier unspent position as it stands; the pacer's let-out of a returned
+	// place spends it whatever the cause (wakepace.KeptPlace.IsZero).
+	if keepsWakePlace(cause) {
+		m.keepWakePlace()
+	}
 	m.recordEnd(ctx, cause, "", false, false, false)
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil

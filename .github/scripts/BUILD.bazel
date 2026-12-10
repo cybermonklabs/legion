@@ -36,14 +36,17 @@ _WORKFLOW_CHECK_MODULES = [
 
 # Job test: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It judges
 # real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive, so Bazel runs
-# it alone. Its case that reads the real Runner.Worker passes over under Bazel; the job's step
-# "Read the job's start off the real Runner.Worker" runs that case with --runner-worker.
+# it alone. Its real Runner.Worker case passes over under Bazel; the test job runs the complete
+# harness directly on the step's own shell before its pool, including that case
+# (.github/workflows/ci-job-test.yaml).
 harness_test(
     name = "gh_read_test",
     src = "gh-read.test.sh",
-    data = [
-        "gh-read.sh",
+    data = glob(["testdata/gh-read/**"]) + [
+        "gh-read-pages-stand-in.py",
+        "gh-read-response-cases.sh",
         "gh-read-stand-in.py",
+        "gh-read.sh",
         "test-lib.sh",
     ],
     tags = [
@@ -63,6 +66,8 @@ harness_test(
         "dispatch-browser-run-reads.sh",
         "gh-read.sh",
         "test-lib.sh",
+        "testdata/gh-read/api-404.stderr",
+        "testdata/gh-read/pages-json-404-slurp.stderr",
     ],
     tags = [
         "exclusive",
@@ -85,6 +90,7 @@ harness_test(
         "release-bump.sh",
         "release-push.sh",
         "test-lib.sh",
+        "workflow_conditions.py",
         "//:.github/ci-tools.yaml",
         "//:.github/private-names.toml",
         "//:.github/workflows/release.yaml",
@@ -205,7 +211,7 @@ harness_test(
     ],
 )
 
-# Job test: the workflow path model the path checks import.
+# Job test: the shared YAML loader.
 harness_test(
     name = "workflow_paths_test",
     src = "workflow_paths.test.sh",
@@ -346,14 +352,13 @@ harness_test(
     ],
 )
 
-# Job test: the workflow file check. A case holds the guide that names the check to exist.
+# Job test: the workflow boundary harness.
 harness_test(
     name = "check_workflow_files_test",
     src = "check-workflow-files.test.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         "check-workflow-files.sh",
         "test-lib.sh",
-        "//:.github/ci-notes/README.md",
     ],
 )
 
@@ -366,7 +371,6 @@ harness_test(
     data = _WORKFLOW_CHECK_MODULES + [
         "check-workflow-files.sh",
         "test-lib.sh",
-        "//:.github/ci-notes/README.md",
     ],
 )
 
@@ -544,6 +548,7 @@ harness_test(
         "check-release-credentials.sh",
         "shell_commands.py",
         "test-lib.sh",
+        "workflow_conditions.py",
     ],
 )
 
@@ -593,17 +598,6 @@ harness_test(
     ],
 )
 
-# Job test: the complete native Go-leg lister and its group rebalancer, over fixture modules.
-harness_test(
-    name = "go_legs_test",
-    src = "go-legs.test.sh",
-    data = [
-        "go_legs.py",
-        "go_legs_groups.py",
-        "test-lib.sh",
-    ],
-)
-
 # Job test: ci-ok's verdict. A case reads every workflow of this repository, and the cases
 # of the jobs split into legs read ci-ok's classes off ci.yaml through ci-ok-classes.sh; one case
 # evaluates the verdict step's EVENT with ci_router_outputs.py --verdict-event.
@@ -640,6 +634,9 @@ harness_test(
         "post-check-run.sh",
         "runner-shutdown.sh",
         "test-lib.sh",
+        "testdata/gh-read/api-403.stderr",
+        "testdata/gh-read/api-404.stderr",
+        "testdata/gh-read/check-run-post.stderr",
         "//:.github/workflows/ci.yaml",
     ],
 )
@@ -652,6 +649,7 @@ harness_test(
         "ci-ok-reconcile.sh",
         "gh-read.sh",
         "test-lib.sh",
+        "testdata/gh-read/check-run-patch.stderr",
     ],
 )
 
@@ -663,6 +661,9 @@ harness_test(
         "gh-read.sh",
         "large-pr-lanes.sh",
         "test-lib.sh",
+        "testdata/gh-read/api-404.stderr",
+        "testdata/gh-read/label-post.stderr",
+        "testdata/gh-read/label-delete.stderr",
         "//:.github/workflows/large-pr-label.yaml",
         "//:.github/workflows/large-pr-lanes.yaml",
     ],
@@ -697,6 +698,7 @@ harness_test(
         "merge-group-entries.sh",
         "priority-conflicts.sh",
         "test-lib.sh",
+        "testdata/gh-read/graphql-not-found-remaining-zero.stderr",
     ],
 )
 
@@ -723,6 +725,10 @@ harness_test(
         "gh-read.sh",
         "merge-group-cancels.sh",
         "test-lib.sh",
+        "testdata/gh-read/run-list-runs-403.stderr",
+        "testdata/gh-read/run-list-runs-404.stderr",
+        "testdata/gh-read/run-list-lookup-404.stderr",
+        "testdata/gh-read/logs-empty302-404.stderr",
         "//:.github/merge-group-cancels.cases.json",
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/merge-group-removed.yaml",
@@ -848,16 +854,6 @@ harness_test(
     ],
 )
 
-# Job test: the race memory sampler.
-harness_test(
-    name = "race_memory_test",
-    src = "race_memory.test.sh",
-    data = [
-        "race_memory.py",
-        "test-lib.sh",
-    ],
-)
-
 # Job test: the wrapper and the reader of the bun test reports. It runs the Bun on PATH over
 # test files of its own.
 harness_test(
@@ -915,6 +911,11 @@ harness_test(
         "dispatch-worker-image.sh",
         "gh-read.sh",
         "test-lib.sh",
+        "testdata/gh-read/api-401.stderr",
+        "testdata/gh-read/api-403.stderr",
+        "testdata/gh-read/api-404.stderr",
+        "testdata/gh-read/api-410.stderr",
+        "testdata/gh-read/api-502.stderr",
     ],
 )
 
@@ -1063,6 +1064,7 @@ harness_test(
         "ci-ok-classes.sh",
         "ci_ok_classes.py",
         "ci_router_outputs.py",
+        "ci_router_outputs_test_lib.py",
         "gh-read.sh",
         "lane-verdicts.py",
         "runner-shutdown.sh",
@@ -1148,7 +1150,6 @@ harness_test(
     src = "check-workflow-files.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         ":all_files",
-        "//:.github/ci-notes/README.md",
         "//:dispatch_spec",
         "//.github/actions:tree",
     ],

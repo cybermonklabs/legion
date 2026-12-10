@@ -49,7 +49,7 @@ order. Each is the line `dispatch result` printed when the result was recorded, 
 **Chain:** stacked on <base bookmark> frozen at <sha> / not stacked.
 ```
 
-GitHub refuses a body over 65,536 characters: past about 48,000, link evidence rather than inline it.
+Past about 48,000 characters, link evidence rather than inline it.
 
 ## The brief for the human
 

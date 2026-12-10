@@ -30,6 +30,7 @@ GROUPS = [
         "TestABootWaitsOutARateLimitNamedOnlyByItsMessageOnTheAppKeyProof",
         "TestABootWaitsOutARateLimitOnTheAppLoginsRead",
         "TestABootWithOnlyIdleSuspendedClaimsReportsNothing",
+        "TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch",
         "TestABootedDaemonPublishesItsBootEventFirst",
         "TestABoundaryWhoseClaimRunsNothingStillAnswersADeliveryAroundTheMark",
         "TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing",
@@ -2008,8 +2009,9 @@ PLUGIN_PACK = [
     "TestTheRealPluginsOnTheRealOhMyPi",
 ]
 
-# The step-models-chain job's two e2e tests (daemon_step_models_chain_test), in //go:build e2e files.
+# The step-models-chain job's e2e tests (daemon_step_models_chain_test), in //go:build e2e files.
 STEP_MODELS_CHAIN = [
+    "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestStepModelsLive",
     "TestTheStandInGivesEachResponseItsOwnID",
 ]

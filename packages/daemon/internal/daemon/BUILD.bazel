@@ -71,6 +71,8 @@ go_library(
         "probeboot.go",
         "project_lock.go",
         "promptreferences.go",
+        "pull_request_branch_reads.go",
+        "pull_request_link_reads.go",
         "pull_request_reads.go",
         "rate_reading.go",
         "readiness.go",
@@ -88,6 +90,7 @@ go_library(
         "specs.go",
         "stallbackstop.go",
         "startclaim.go",
+        "step_commits.go",
         "stranded.go",
         "supervisor.go",
         "task_text_send.go",
@@ -234,6 +237,7 @@ go_test(
         "blockers_scratch_dispatch_test.go",
         "boot_claim_release_test.go",
         "boot_failure_hold_test.go",
+        "boot_kept_place_test.go",
         "boot_listing_write_test.go",
         "boot_relaunch_order_test.go",
         "boot_replay_test.go",
@@ -243,6 +247,7 @@ go_test(
         "boot_state_event_published_test.go",
         "bootgate_test.go",
         "bootreads_overlay_test.go",
+        "branch_reread_test.go",
         "branch_started_mark_test.go",
         "branch_unknown_start_test.go",
         "broken_connection_test.go",
@@ -274,7 +279,9 @@ go_test(
         "claim_write_refused_test.go",
         "claims_to_refresh_test.go",
         "clean_session_stop_test.go",
+        "cleared_link_read_test.go",
         "clonecredential_test.go",
+        "close_notice_test.go",
         "close_scratch_dispatch_test.go",
         "commit_outcome_backfill_owner_test.go",
         "commit_outcome_news_owner_test.go",
@@ -451,6 +458,8 @@ go_test(
         "left_tree_step_stop_test.go",
         "linger_end_test.go",
         "linger_wake_test.go",
+        "linked_pull_requests_live_test.go",
+        "linked_pull_requests_test.go",
         "listener_credential_test.go",
         "live_agent_proof_test.go",
         "live_issue_proof_test.go",
@@ -487,6 +496,7 @@ go_test(
         "migration_gate_test.go",
         "migration_lifecycle_test.go",
         "missing_pull_request_tasks_test.go",
+        "native_receipts_test.go",
         "nats_permissions_test.go",
         "natsseed_test.go",
         "nested_acquire_test.go",
@@ -652,6 +662,7 @@ go_test(
         "rate_reading_test.go",
         "readiness_test.go",
         "readmission_failure_window_test.go",
+        "reads_by_branch_test.go",
         "ready_worker_resume_test.go",
         "readyz_test.go",
         "reassert_no_linger_test.go",
@@ -778,6 +789,8 @@ go_test(
         "status_scratch_dispatch_test.go",
         "step_agent_lock_test.go",
         "step_agent_test.go",
+        "step_commits_scratch_dispatch_test.go",
+        "step_commits_test.go",
         "step_line_test.go",
         "step_models_live_test.go",
         "step_models_test.go",
@@ -803,6 +816,7 @@ go_test(
         "tls_timeout_test.go",
         "tools_test.go",
         "tree_run_starts_test.go",
+        "two_repositories_close_test.go",
         "uncounted_runs_test.go",
         "unfinished_test.go",
         "unowned_release_records_test.go",
@@ -814,6 +828,8 @@ go_test(
         "upgrade_phase_entry_way_back_test.go",
         "volume_glue_test.go",
         "wake_catch_up_test.go",
+        "wake_kept_live_test.go",
+        "wake_live_rig_test.go",
         "wake_resume_numbered_claim_test.go",
         "wake_test.go",
         "wake_wave_refresh_test.go",
@@ -844,6 +860,7 @@ go_test(
         "//packages/daemon/internal/supervise:all_files",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
         "//packages/envoy:envoy_stack_go_srcs",  # keep
+        "//packages/envoy/githubrate:all_files",  # keep
         "//packages/pi-shared:src/workspace-recreated.ts",  # keep
     ],
     embed = [":daemon"],
@@ -864,6 +881,7 @@ go_test(
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
+        "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
@@ -1037,8 +1055,9 @@ go_test_part(
     data = _PLUGIN_PACK_DATA,
 )
 
-# The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`
-# and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off daemon_test for the same reason.
+# The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`,
+# `late_completion_live_test.go` and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off
+# daemon_test for the same reason.
 # keep
 go_test_part(
     name = "daemon_step_models_chain_test",
@@ -1050,6 +1069,7 @@ go_test_part(
     ],
     data = _PLUGIN_PACK_DATA + [
         ":commands_go_srcs",
+        "//:.bun-version",
         "//packages/claude-envoy:tree",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
