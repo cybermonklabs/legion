@@ -154,11 +154,12 @@ func rebuildDocumentWithin(t *testing.T, ctx context.Context, service *Service, 
 // Until the rebuild's transaction ends its room refuses loads and a second rebuild, which would
 // read the old history the transaction has not yet replaced; once it commits, the room opens.
 func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
-	// Not parallel: its history and cold read are those of
-	// TestAnUndecodableHistoryLoadsAsDocumentUnloadable, whose decodes of the full-size history
-	// hold memory that would overlap the other tests' allocations, with the race detector's
-	// overhead on top, taking the binary toward the step's RACE_MEM_LIMIT_KB. Its cold read's fold
-	// is bounded on a clock nothing moves, so it runs to its end (coldFoldService).
+	// Not parallel: alone it peaked at 340 MiB of live heap plain and 284 MiB under -race (HeapAlloc
+	// after runtime.GC, read every 20 ms in a gVisor pod, during the cold read's fold and the rebuild
+	// of the over-cap history), with the binary at 518 MiB and 1,493 MiB resident (getrusage
+	// maxrss); beside the package's other tests that would take the binary toward the step's 8 GiB
+	// RACE_MEM_LIMIT_KB. Its cold read's fold is bounded on a clock nothing moves, so it runs to its
+	// end (coldFoldService).
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	persistence := NewPgVersioned(database)

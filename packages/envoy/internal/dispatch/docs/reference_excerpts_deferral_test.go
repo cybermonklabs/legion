@@ -12,7 +12,7 @@ import (
 )
 
 // A document the reconciliation defers counts its backoff from the moment it is deferred, not from
-// the start of the pass that defers it (refs.DeferExcerpts): a pass that ran longer than the
+// the start of the pass that defers it (refs.DeferExcerptsAt): a pass that ran longer than the
 // document's backoff before it got to the document would otherwise leave it due at once, and the
 // next pass would read it again. Here the pass's read of the one owed document is held while the
 // test moves the service's fake clock two backoffs on, so the deferral comes two backoffs after

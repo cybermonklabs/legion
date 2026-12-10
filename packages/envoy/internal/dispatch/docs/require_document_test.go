@@ -14,9 +14,9 @@ import (
 // caller reads it and as the latest version stored holds it, and its live tree holds no two text
 // runs beside each other under the same marks, which the markdown writes as one. what names the
 // write. A write that left the document reading anything else fails on the live read at once.
-// It then calls settleCurrentGeneration to wait for durable appends and settle the current room
-// generation without advancing the service's clock. It checks the latest stored version through
-// testwait.Until, bounded by the test binary's deadline alone, then checks the live tree.
+// The version a write leaves is stored by the room's settlement, which the room runs on its own
+// only once its settle delay has passed on the service's clock; the helper settles the room itself
+// before it reads the stored version, so that read waits on no settle timer.
 func requireDocument(t *testing.T, service *Service, artifactID, want, what string) {
 	t.Helper()
 	read, err := service.Text(context.Background(), artifactID)

@@ -572,10 +572,11 @@ func sizedMarkdown(size int) string {
 
 // inFlightPageReceiveBuffer is the SO_RCVBUF the page of the test below asks for before it
 // connects. Its grant bounds what that page's kernel takes while the page reads nothing, so the
-// document can be sized past it and the server's send buffer together (inFlightDocumentSize). It
-// is also far past the slow page's 4096 bytes on purpose: once the page reads, the frame in flight
-// has to go out within ygo's one-second wait for it, and a 4096-byte buffer drained a revoked
-// socket at about 41 KB/s on a Linux runner
+// document can be sized past it and the server's send buffer together (inFlightDocumentSize).
+// Once the page reads, only the test's give-up bounds how long what the server queued for it
+// takes to arrive, as it bounds the service's write and close-frame deadlines
+// (newAdmissionService). The buffer is far past the slow page's 4096 bytes so that this read is
+// short: a 4096-byte buffer drained a revoked socket at about 41 KB/s on a Linux runner
 // (docs/solutions/testing/never-time-a-clients-read-of-a-socket-the-server-closed-assert-on-the-bytes-the-server-wrote-pr2461.md),
 // while a grant of four of loopback's 64 KiB segments leaves the window room for whole segments.
 const inFlightPageReceiveBuffer = 128 << 10

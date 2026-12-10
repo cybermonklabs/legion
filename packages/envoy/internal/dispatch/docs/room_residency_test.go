@@ -1269,10 +1269,10 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	// the clone, which goes through once the wedged commit closes its connection in the subtest's
 	// last cleanup.
 	// wedgedCommitChildGuard, the child's -timeout, is a hang guard only, which a child whose wait
-	// for the commit never gives up runs into, and never what decides the row. The child's whole run
-	// measured 5.8 s plain and 19.0 s under -race alone on a two-CPU pod, almost all of it a
-	// template migration of the child's own, and 36.7 s under -race
-	// beside this file's other tests; five minutes is eight times the slowest of them.
+	// for the commit never gives up runs into, and never what decides the row. This whole row, the
+	// child's run included, took 0.55 s under -race beside the package's other tests in a docs race
+	// leg of CI, and about half a second alone, plain and under -race, on a two-CPU pod; five
+	// minutes is far past the slowest of them.
 	// A child stuck after its tests, where its -timeout no longer watches it (testing.go, M.Run's
 	// startAlarm and stopAlarm), is killed where this test's own wait gives up, which fails this row
 	// by name (testwait.RunChild).

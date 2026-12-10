@@ -279,10 +279,12 @@ func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 // one state a rebuild repairs (ErrDocumentUnloadable), and so does a read of it, not wrapped in
 // the unavailable service any failed room or store answers.
 func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
-	// Not parallel: decodes of the full-size history hold memory that would overlap the other
-	// tests' allocations, with the race detector's overhead on top, taking the binary toward
-	// the step's RACE_MEM_LIMIT_KB. Its cold read's fold is bounded on a clock nothing moves,
-	// so it runs to its end (coldFoldService).
+	// Not parallel: alone it peaked at 346 MiB of live heap plain and 301 MiB under -race (HeapAlloc
+	// after runtime.GC, read every 20 ms in a gVisor pod, during the store's load and the cold read's
+	// fold of the over-cap history), with the binary at 530 MiB and 1,447 MiB resident (getrusage
+	// maxrss); beside the package's other tests that would take the binary toward the step's 8 GiB
+	// RACE_MEM_LIMIT_KB. Its cold read's fold is bounded on a clock nothing moves, so it runs to its
+	// end (coldFoldService).
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	versioned := NewPgVersioned(database)
