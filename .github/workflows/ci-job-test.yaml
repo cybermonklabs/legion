@@ -221,6 +221,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/disk_watch.test.sh .github/scripts/disk_watch.test.sh
       - name: Test the daemon contract order script (a scratch repository)
         run: .github/scripts/harness-pool.sh start scripts/daemon-contract-order.test.sh bash scripts/daemon-contract-order.test.sh
+      - name: Test the leak-guard image Job harness (a stand-in kubectl)
+        run: .github/scripts/harness-pool.sh start scripts/leak-guard-image-job.test.sh bash scripts/leak-guard-image-job.test.sh
       - name: Test the worker image's contract order step (a scratch repository)
         run: .github/scripts/harness-pool.sh start .github/scripts/worker-image-contract-order.test.sh bash .github/scripts/worker-image-contract-order.test.sh
       - name: Test the architecture-check action's go-path mode
