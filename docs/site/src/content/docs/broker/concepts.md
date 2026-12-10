@@ -2071,7 +2071,14 @@ dotted secret whose first label is not the kind its `proxy` tag names (`name-kin
 a profile in a namespace its source's owner does not hold (`namespace-owner-mismatch` or
 `namespace-undeclared`), for which it reports no fault of the profile's blocks or its proxy, and,
 for a profile the narrowed rule refuses too, that rule's fault first and this one after it, where
-the load names the narrowed rule alone. It reads a secret's owner from
+the load names the narrowed rule alone. It holds each listed secret to the load's tag rules too,
+at every tier, in the load's words: its `tier` tag's own rules, and every rule the load holds its
+tier, type, `max-grant`, `requesters`, `admin`, `scopes` and `guidance` tags to together
+(`admin-requesters` for an `admin` secret that lists no `requesters`, `guidance-required` for a
+judge-tier one with no guidance, and the rest), and it refuses each profile made from a secret it
+refuses (`profile-source-missing`). So a store that holds one secret the load refuses for a tag
+fails every run with the list until that secret is retagged or deleted. It knows no registered
+service, so it holds a `requesters` list to its shape alone. It reads a secret's owner from
 its `owner` tag, reads an owner that is neither a person, `shared` nor a group as a service, which
 it cannot list, and takes no namespace rule for a secret with no `owner` tag. So a run with
 `--against` of a change that removes a namespace, while a secret of a non-person owner still
@@ -2693,11 +2700,18 @@ approve a pull request that changes `root/`). Each key ends one of three ways:
 
 - **Granted**: an `ordinary` `grant` commits that key's own content-addressed scoped decision
   record at once, under `judge:<model id>`. It survives slower sibling calls and restarts. Once
-  every key that needs approval is granted, one transaction writes one content-addressed aggregate
-  record and one grant (`decided_by: broker:aggregate`). Where that transaction's final check fails
-  for a cause that can pass later, such as a `requesters` group the broker has not read in the last
-  two hours, the request stays pending, and the broker's sweep runs the check again until it grants
-  the request, a deterministic denial ends it, or its 12-hour pending expiry does.
+  every key that needs approval is granted, one transaction checks each key again under the policy
+  in force and writes one content-addressed aggregate record and one grant
+  (`decided_by: broker:aggregate`). Where that final check finds a refusal that would end a judged
+  grant at a release (below), such as the key's judge tier taken off, its `max-grant` now shorter
+  than the grant's lifetime, an `admin` tag added, its source moved, or its profile or kind
+  changed, it denies the request, and the denial's detail names the key and why: putting the tier,
+  the cap or the tag back later grants nothing. It leaves the request pending only where that
+  transaction failed, or for a cause a later read can lift: a name the policy in force does not
+  serve, a `requesters` group the broker has not read in the last two hours, a group approver the
+  broker cannot say its decider is a member of now, or a Dispatch read that failed. The broker's
+  sweep then runs the check again until it grants the request, a denial ends it, or its 12-hour
+  pending expiry does.
 - **Refused**, which is final for the whole request: an `ordinary` `deny`, or a policy that now
   denies a key. The broker makes the judge's checks again under the policy in force when it writes
   the refusal, as it does for an approval. A `deny` on a request those checks still let the judge

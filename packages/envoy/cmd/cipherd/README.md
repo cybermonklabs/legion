@@ -156,6 +156,17 @@ tag names (`name-kind-mismatch`), and a profile in a namespace its source's owne
 For that profile it reports no fault of its blocks or its proxy, since the load reaches none; a
 profile the narrowed rule refuses too is reported with the narrowed rule's fault first and the
 namespace fault after it, where the load names the narrowed rule alone.
+It holds each listed secret to the load's tag rules too, at every tier and in the load's words
+(`secret "<name>": <reason>`): its `tier` tag (`tier-tag-malformed`, and
+`service-owner-human-tier` for a service's secret above agent tier), its `max-grant`,
+`default-grant` and type tags, its `requesters`, `admin` and `scopes` tags as written, and every
+rule `policy.TagRules` holds them to, such as `admin-requesters`, `admin-tier`,
+`max-grant-required`, `judge-max-grant-required` and `guidance-required`; each profile made from a
+secret it refuses is refused `profile-source-missing`, naming the source's reason. So a store that
+holds one secret the load refuses for a tag makes every run with `--secrets-json` exit 1, whatever
+the file changes, until that secret is retagged or deleted. It knows no registered service and no
+account binding, so it holds a `requesters` list to its shape alone and applies no bound account's
+rule, and it holds a secret with no `tier` tag, which the load refuses, to no rule of `TagRules`.
 It reads a secret's owner from its `owner` tag, reads an owner that is neither a person, `shared`
 nor a group as a service, which it cannot list, and takes no namespace rule for a secret with no
 `owner` tag; so a change that removes a namespace, while a secret of a non-person owner still

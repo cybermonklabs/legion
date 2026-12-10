@@ -9,17 +9,23 @@ body: |-
   reply that names a member twice as no verdict, and stores each key's result (migration
   `0060_judge_key_records`).
   It hands only the undecided keys to their people, and it leaves to a person each key whose stated
-  use is to approve a seed run or a pull request that changes `root/`. A request whose keys are all
-  granted but whose final grant check failed for a cause that can pass later stays pending, and the
-  sweeper runs the check again. Each owner lists, revokes and dismisses only the judge's grants and
-  expired requests on its own keys. `GET /v1/settings` adds `judge`; each `judge_keys` entry adds
-  `tier`, `max_grant`, `max_grant_source` and `max_grant_from` beside `seconds`, `guidance` and
-  `source`, and a broker that runs no judge leaves `judge_keys` out. `secret show` names the
-  effective tier and cap of a key of any tier, and why where the broker reports none; for a name
-  that is no stored secret and no judge profile the broker lists, it says so and that `show` of a
-  profile's source prints its policy. `airlock-mutants.sh` holds each mutant to both
-  `patch --fuzz=0` and `git apply --check`, and `judge-check.sh` adds the checks `a1` to `a6` and
-  `b1` to `b5`.
+  use is to approve a seed run or a pull request that changes `root/`. Once every key of a request
+  is granted, its final grant denies it for each refusal that would end such a grant at a release
+  (the judge tier taken off, a cap lowered below the grant's lifetime, an `admin` tag added, the
+  source moved, the profile or kind changed), and leaves it pending, for the sweeper to check
+  again, only for a name the policy does not serve, a `requesters` group not read in the last two
+  hours, an approver group not read now or a failed Dispatch read. Each owner lists, revokes and
+  dismisses only the judge's grants and expired requests on its own keys.
+  `envoy-broker profiles check --secrets-json` holds each listed secret to the load's tag rules at
+  every tier, as the load does, so it exits 1 for a store that holds a secret the load refuses for
+  a tag, naming that secret and each profile made from it. `GET /v1/settings` adds `judge`; each
+  `judge_keys` entry adds `tier`, `max_grant`, `max_grant_source` and `max_grant_from` beside
+  `seconds`, `guidance` and `source`, and a broker that runs no judge leaves `judge_keys` out.
+  `secret show` names the effective tier and cap of a key of any tier, and why where the broker
+  reports none; for a name that is no stored secret and no judge profile the broker lists, it says
+  so and that `show` of a profile's source prints its policy. `airlock-mutants.sh` holds each
+  mutant to both `patch --fuzz=0` and `git apply --check`, and `judge-check.sh` adds the checks
+  `a1` to `a6` and `b1` to `b5`.
 
   A request the judge was chosen for is decided key by key. Its create and status answers, its
   record lookup, its `GET /v1/pending` row and its grant's `GET /v1/grants` row carry
@@ -36,7 +42,11 @@ body: |-
   not start with a profiles file that gives a profile `"tier": "judge"`, and its `agent-secrets`
   refuses `--tier judge`: move keys and profiles to judge tier only once every broker runs this
   release. A broker rolled back past this release serves no `tier=judge` key and releases no
-  per-key grant, whose `agent-secrets-record/v2` records it cannot read.
+  per-key grant, whose `agent-secrets-record/v2` records it cannot read. A profile's fingerprint
+  no longer holds its source's numeric `judge` tag, so each live grant of a profile behind the
+  proxy whose source carries one ends at its next release on a broker of the other release: on
+  this release's brokers for a grant an earlier one decided, and, in a mixed fleet or after a
+  rollback, on an earlier broker for a grant this release decided.
 time: 2026-12-09T09:53:28Z
 custom:
   Issue: judge-tier-per-key
