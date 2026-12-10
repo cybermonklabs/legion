@@ -1,5 +1,9 @@
 -- census: 20261209125312_merge_bot_tree_checks.census.sql
--- New state only: no existing table is read, locked or rewritten.
+-- replaces: 20261209125312_merge_bot_tree_checks.up.sql sha256:055df5d471718729e8381394666087e9ebb4de7653feb341165aa1d4b00f1c54
+-- Persist tested-tree decisions, check-run posts and CI dispatch progress so
+-- unfinished checks resume after a stop instead of repeating completed work.
+-- Rollout: create bot-only state and indexes that older builds ignore. Apply
+-- before land activation; production remains off/print until cutover approval.
 create table merge_bot_tree_checks (
     repo text not null,
     id uuid not null,

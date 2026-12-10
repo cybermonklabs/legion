@@ -1,4 +1,11 @@
 -- census: 20261209142207_merge_bot_staging_prefixes.census.sql
+-- replaces: 20261209142207_merge_bot_staging_prefixes.up.sql sha256:81a27e04bdef8d67deade33a2c2d4fb3d57f54710d1f72d21f5d56af77adef1b
+-- Index ordered staging-member prefixes for exact-group and earlier-group tree
+-- checks. The nullable marker tracks passed stagings whose head checks are pending.
+-- Rollout: expand bot-only staging state; older builds ignore the new column and
+-- index. The trigger indexes later builds, and the backfill reads every built
+-- staging already present. Apply before stage/land activation, while production
+-- remains off/print, so no production staging history needs this backfill.
 alter table merge_bot_stagings add column tree_heads_recorded_at timestamptz;
 create index merge_bot_stagings_tree_heads_pending on merge_bot_stagings (repo, ended_at, id)
 where ended_at is not null and verdict in ('passed', 'lands') and tree_heads_recorded_at is null;
