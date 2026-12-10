@@ -93,7 +93,9 @@ func newBoundRig(t *testing.T, n int, opts boundRigOptions) *boundRig {
 		machines: make([]*Machine, 0, n),
 	}
 	for i := range n {
-		r.machines = append(r.machines, h.machineFor(boundStaleClaim(i+1)))
+		c := boundStaleClaim(i + 1)
+		r.machines = append(r.machines, h.machineFor(c))
+		h.reportActivityOf(c.Token, c.Generation)
 	}
 	return r
 }

@@ -1,0 +1,362 @@
+package daemon
+
+// A process on a plugin contract this daemon does not speak, whose own report says background
+// work of its own runs, is not replaced by the automatic refresh: the refresh is held until the
+// process reports that the work has ended (supervise.ReplacementHold), and then it runs once. The
+// cases that read what a whole daemon does — its boot pass, its restart, the activity route and a
+// turn on the worker stream — boot the real daemon over claims seeded in the store first
+// (seedWorkflowTree), with each report written through the store's own write
+// (store.Store.PutClaimActivity). The cases that count what one refresh pass admits and says
+// drive that pass directly over a bare supervisor (newPluginSupervisor), as refresh_drop_test.go
+// does, since what they pin is the pass's own count for each call of it.
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const (
+	// replacementHeldLine is the line a machine writes where its stale-plugin refresh is held
+	// for what the process reported (supervise's holdReplacement), once for each change of hold
+	// or generation.
+	replacementHeldLine = "supervise: the process speaks another plugin contract; its relaunch waits for the work its process reported"
+	// stalePassLine is the line each stale-plugin pass that posts at least one claim writes
+	// (refreshStalePlugins), with the counts of what it posted.
+	stalePassLine = "daemon: the stale-plugin pass posted its claims"
+)
+
+// runningJobAt is a session's report that an async job of its own runs, read at at, as the store
+// keeps it (microseconds, UTC).
+func runningJobAt(at time.Time) claim.SessionActivity {
+	return claim.SessionActivity{At: at.UTC().Truncate(time.Microsecond),
+		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}}}
+}
+
+// reportsActivity writes activity as token's report onto launch generation of its claim, through
+// the store's own write (store.Store.PutClaimActivity, the activity route's).
+func reportsActivity(t *testing.T, cfg config.Config, token claim.Token, generation uint64, activity claim.SessionActivity) {
+	t.Helper()
+	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer st.Close()
+	if known, err := st.PutClaimActivity(context.Background(), token, generation, activity); err != nil || !known {
+		t.Fatalf("report the activity of %s at generation %d: known %v, %v", token, generation, known, err)
+	}
+}
+
+// capabilityOf is the capability hash a registration's secret is stored by (api's
+// capabilityHash), so a claim seeded with it authenticates a call that names the secret.
+func capabilityOf(secret string) []byte {
+	sum := sha256.Sum256([]byte(secret))
+	return sum[:]
+}
+
+// heldWorker is one stale worker a daemon of this file boots over: its claim and the secret,
+// boot token and session file its process holds.
+type heldWorker struct {
+	token       claim.Token
+	secret      string
+	bootToken   string
+	sessionFile string
+	running     claim.SessionActivity
+}
+
+// seedHeldWorker seeds cfg's store with an admitted tree whose implementer is live and idle on
+// plugin contract 0 at generation 1, holding a task it has not been sent, and whose process
+// reported an async job of its own running a minute ago: the claim the refresh holds.
+func seedHeldWorker(t *testing.T, cfg config.Config) heldWorker {
+	t.Helper()
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := cfg.Project + "-1"
+	token, err := claim.NewToken(project, root, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := heldWorker{token: token, secret: "the-held-worker-secret", bootToken: "the-held-worker-boot-" + randomSuffix(t),
+		sessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"), running: runningJobAt(time.Now().Add(-time.Minute))}
+	seedWorkflowTree(t, cfg.PostgresDSN, project,
+		record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: cfg.Project, Tree: root, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"},
+		supervise.Claim{Token: token, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer,
+			Generation: 1, State: supervise.StateIdle, Session: "ses_implementer", SessionFile: w.sessionFile,
+			PluginContract: 0, Locator: pluginTestLocator(token),
+			BootTokenHash: supervise.HashBootToken(w.bootToken), CapabilityHash: capabilityOf(w.secret),
+			Pending: &supervise.Delivery{ID: "outbox:1", Task: "implement the plan", Generation: 1, Phase: phase.Implementing, QueuedAt: time.Now().Add(-time.Minute)},
+		},
+	)
+	reportsActivity(t, cfg, token, 1, w.running)
+	return w
+}
+
+// heldAt holds that the daemon's pass of trigger has held w's refresh for the async job its
+// process reported: one hold line naming the claim, its generation 1, the report's time and
+// kinds and trigger, and no relaunch, no generation moved and no wake waiting for it. It waits
+// first for the claim's own decision of the pass's post, which is that line, or a relaunch.
+func heldAt(t *testing.T, d *daemon, rt *fake.Runtime, logs *syncBuffer, w heldWorker, trigger string) {
+	t.Helper()
+	holds := func() []map[string]any {
+		var lines []map[string]any
+		for _, line := range loggedLines(t, logs.String(), replacementHeldLine) {
+			if line["claim"] == string(w.token) && line["trigger"] == trigger {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	testwait.Eventually(t, "the "+trigger+" pass's post to "+string(w.token)+" to be decided", func() bool {
+		return len(resumesOf(rt, w.token)) > 0 || len(holds()) > 0
+	})
+	if resumes := resumesOf(rt, w.token); len(resumes) != 0 {
+		t.Fatalf("the %s pass relaunched %s %d times, want none: its process reported an async job of its own running", trigger, w.token, len(resumes))
+	}
+	lines := holds()
+	if len(lines) != 1 {
+		t.Fatalf("the %s pass wrote %d hold lines for %s, want one: %v", trigger, len(lines), w.token, lines)
+	}
+	line := lines[0]
+	reported, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["reportedAt"]))
+	if line["hold"] != "background" || line["generation"] != float64(1) || err != nil || !reported.Equal(w.running.At) ||
+		fmt.Sprint(line["kinds"]) != "[async-job]" {
+		t.Fatalf("the hold line of %s = %v, want hold background, generation 1, reportedAt %s and kinds [async-job]", w.token, line, w.running.At)
+	}
+	if c := d.claim(w.token); c.Generation != 1 || c.State != string(supervise.StateIdle) {
+		t.Fatalf("the held claim is %s at generation %d, want it idle at generation 1", c.State, c.Generation)
+	}
+	for _, wake := range d.state().WakesWaiting {
+		if wake.Claim == w.token {
+			t.Fatalf("a wake waits for the held claim %s, want none: a hold parks no wake", w.token)
+		}
+	}
+}
+
+// A stale worker whose refresh its process's report of running work holds is refreshed once that
+// process reports the work has ended: exactly one relaunch, a resume of the session its claim
+// recorded, with the task it held still waiting for the next process. Two rows, by where the
+// report that nothing runs lands:
+//
+//   - between turns: the activity route takes it while the claim is idle, and posts the claim's
+//     machine its refresh (supervise.StalePlugin, trigger `activity`) after its 204;
+//   - in a turn: the plugin sends a turn's end report before the host publishes the turn's end,
+//     so the report lands while the claim works, and the turn's end raises the refresh
+//     (supervise's afterTurn).
+//
+// The orphan sweep is an hour out, so the relaunch each row waits for is the one the report or
+// the turn's end raises, well inside one sweep interval and the pacing's own wait, which this
+// daemon does not pace.
+func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		inTurn bool
+	}{
+		{name: "the report lands between turns"},
+		{name: "the report lands in a turn", inTurn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			cfg := testConfig(t)
+			cfg.PostgresDSN = pool.Config().ConnString()
+			w := seedHeldWorker(t, cfg)
+			rt, logs, bound := fake.NewRuntime(), &syncBuffer{}, &built{}
+			o := fakeRuntime(rt, bound)
+			o.orphanSweep = time.Hour
+
+			d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
+			heldAt(t, d, rt, logs, w, "boot")
+
+			if tc.inTurn {
+				bound.mu.Lock()
+				address := bound.address
+				bound.mu.Unlock()
+				agent := dialCutoverAgent(t, address, w.bootToken, nil)
+				agent.send(shimwire.AgentStart{})
+				testwait.Eventually(t, string(w.token)+" to be in its turn", func() bool {
+					return d.claim(w.token).State == string(supervise.StateWorking)
+				})
+				if err := d.reportActivity(w.token, "ses_implementer", w.secret, claim.BackgroundWork{}); err != nil {
+					t.Fatalf("the turn's end report that nothing runs: %v", err)
+				}
+				if resumes := resumesOf(rt, w.token); len(resumes) != 0 {
+					t.Fatalf("%s was relaunched %d times inside its turn, want none: the turn's end is what raises the refresh", w.token, len(resumes))
+				}
+				agent.send(shimwire.AgentEnd{})
+			} else if err := d.reportActivity(w.token, "ses_implementer", w.secret, claim.BackgroundWork{}); err != nil {
+				t.Fatalf("the report that nothing runs any more: %v", err)
+			}
+
+			testwait.Eventually(t, "the refresh of "+string(w.token)+" once its work has ended", func() bool {
+				c := d.claim(w.token)
+				return c.Generation == 2 && c.State == string(supervise.StateLaunching)
+			})
+			resumes := resumesOf(rt, w.token)
+			if len(resumes) != 1 {
+				t.Fatalf("%s was relaunched %d times, want once", w.token, len(resumes))
+			}
+			if spec := resumes[0].Spec; spec.ResumeSessionFile != w.sessionFile || spec.Generation != 2 {
+				t.Fatalf("resumed %+v, want the recorded session %s at generation 2", spec, w.sessionFile)
+			}
+			if p := storedClaim(t, cfg, w.token).Pending; p == nil || p.ID != "outbox:1" {
+				t.Fatalf("the task after the refresh = %+v, want outbox:1 still waiting for the process the refresh starts", p)
+			}
+			if budgets := d.claim(w.token).Budgets; budgets.LaunchFailures != 0 || budgets.Deaths != 0 {
+				t.Fatalf("the refresh charged %+v, want nothing", budgets)
+			}
+		})
+	}
+}
+
+// A daemon that restarts over a held stale worker holds it again at its boot pass: the hold is
+// read from the store's report, never from anything the earlier daemon kept in memory, and it
+// parks no wake, so the restart loses none. The second boot relaunches nothing and writes the
+// hold line again for its own pass.
+func TestADaemonRestartOverAHeldStaleClaimHoldsItAgain(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	cfg := testConfig(t)
+	cfg.PostgresDSN = pool.Config().ConnString()
+	w := seedHeldWorker(t, cfg)
+	rt, logs := fake.NewRuntime(), &syncBuffer{}
+
+	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), jsonLogger(logs))
+	heldAt(t, d, rt, logs, w, "boot")
+	d.stop()
+
+	rebindHeldPorts(t, &cfg)
+	restarted, relogs := fake.NewRuntime(), &syncBuffer{}
+	second := startDaemonLogging(t, cfg, fakeRuntime(restarted, &built{}), jsonLogger(relogs))
+	heldAt(t, second, restarted, relogs, w, "boot")
+	if c := storedClaim(t, cfg, w.token); c.Generation != 1 || c.PluginContract != 0 {
+		t.Fatalf("the held claim after the restart = generation %d on contract %d, want generation 1 on contract 0: its refresh is still owed", c.Generation, c.PluginContract)
+	}
+}
+
+// The refresh gate's credits go to the stale claims the lane can relaunch now. A pass over held
+// claims and settled ones, with the gate's rate the number of settled ones, admits each settled
+// claim and relaunches it, and posts each held claim with no credit: no held claim takes a credit
+// that a settled claim behind it then waits a sweep for. Every claim is idle and stale, and the
+// held ones come first in the pass's order.
+func TestHeldStaleClaimsTakeNoRefreshCredit(t *testing.T) {
+	t.Parallel()
+	const rate = 4
+	sup, rt := newPluginSupervisor(t, 24, true)
+	claims := staleIdleClaims(t, 2*rate)
+	held := reportedWith(t, sup, runningJobAt(time.Now().Add(-time.Minute)), claims[:rate]...)
+	settled := reportedSettled(t, sup, claims[rate:]...)
+	claims = append(slices.Clone(held), settled...)
+	if _, err := sup.restore(t.Context(), claims); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	var admitted []claim.Token
+	s := &supervision{log: quietLogger(), supervisor: sup, claims: claims, plan: plan{pluginRelaunchable: true},
+		refreshGate: supervise.NewRefreshGate(rate),
+		afterRefreshAdmit: func(token claim.Token, _ *supervise.RefreshCredit) {
+			admitted = append(admitted, token)
+		}}
+
+	s.refreshStalePlugins(s.claims, "sweep")
+
+	want := make([]claim.Token, 0, rate)
+	for _, c := range settled {
+		want = append(want, c.Token)
+	}
+	if !slices.Equal(admitted, want) {
+		t.Fatalf("the pass admitted %v, want the %d settled claims %v: a held claim takes no credit", admitted, rate, want)
+	}
+	for _, c := range settled {
+		testwait.Eventually(t, "the relaunch of the settled claim "+string(c.Token), func() bool {
+			return len(resumesOf(rt, c.Token)) == 1
+		})
+	}
+	for _, c := range held {
+		m, ok := sup.Machine(c.Token)
+		if !ok {
+			t.Fatalf("%s is not supervised", c.Token)
+		}
+		m.Wait()
+		if got := m.Claim(); got.Generation != 1 || got.State != supervise.StateIdle || len(resumesOf(rt, c.Token)) != 0 {
+			t.Fatalf("the held claim %s is %s at generation %d with %d resumes, want it idle at generation 1 and never relaunched",
+				c.Token, got.State, got.Generation, len(resumesOf(rt, c.Token)))
+		}
+	}
+}
+
+// Each stale-plugin pass that posts at least one claim writes exactly one line saying what it
+// posted: its trigger, how many claims it posted, how many of them with a credit of the refresh
+// gate and how many with none. A held claim and a claim in a turn are posted with none; a settled
+// idle claim is posted with a credit. A pass that posts nothing writes no line, so the line is
+// the operator's sign that the lane still has claims and the harness's sign that a sweep ran.
+func TestTheStalePluginPassNamesWhatItPosted(t *testing.T) {
+	t.Parallel()
+	sup, rt := newPluginSupervisor(t, 24, true)
+	claims := staleIdleClaims(t, 4)
+	held := reportedWith(t, sup, runningJobAt(time.Now().Add(-time.Minute)), claims[0])[0]
+	working := claims[1]
+	working.State = supervise.StateWorking
+	settled := reportedSettled(t, sup, claims[2:]...)
+	claims = append([]supervise.Claim{held, working}, settled...)
+	if _, err := sup.restore(t.Context(), claims); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	logs := &syncBuffer{}
+	s := &supervision{log: slog.New(slog.NewJSONHandler(logs, nil)), supervisor: sup, claims: claims,
+		plan: plan{pluginRelaunchable: true}, refreshGate: supervise.NewRefreshGate(0)}
+	passLines := func() []map[string]any { return loggedLines(t, logs.String(), stalePassLine) }
+	wantLine := func(line map[string]any, trigger string, posted, credited, uncredited int) {
+		t.Helper()
+		if line["trigger"] != trigger || line["posted"] != float64(posted) || line["credited"] != float64(credited) ||
+			line["uncredited"] != float64(uncredited) || line["level"] != slog.LevelInfo.String() {
+			t.Fatalf("the pass line = %v, want an Info line with trigger %s, posted %d, credited %d and uncredited %d",
+				line, trigger, posted, credited, uncredited)
+		}
+	}
+
+	s.refreshStalePlugins(s.claims, "boot")
+	lines := passLines()
+	if len(lines) != 1 {
+		t.Fatalf("the boot pass wrote %d pass lines, want one: %v", len(lines), lines)
+	}
+	wantLine(lines[0], "boot", 4, 2, 2)
+
+	// The settled claims are relaunched, and the next pass passes over them: it posts the held
+	// claim and the claim in a turn alone, with no credit.
+	for _, c := range settled {
+		testwait.Eventually(t, "the relaunch of the settled claim "+string(c.Token), func() bool {
+			return len(resumesOf(rt, c.Token)) == 1
+		})
+		m, _ := sup.Machine(c.Token)
+		m.Wait()
+	}
+	s.refreshStalePlugins(s.claims, "sweep")
+	lines = passLines()
+	if len(lines) != 2 {
+		t.Fatalf("after the sweep's pass the passes wrote %d lines, want two: %v", len(lines), lines)
+	}
+	wantLine(lines[1], "sweep", 2, 0, 2)
+
+	// A pass that posts nothing writes nothing.
+	s.refreshStalePlugins(nil, "sweep")
+	if lines = passLines(); len(lines) != 2 {
+		t.Fatalf("a pass that posted nothing wrote a line; the passes wrote %d, want two: %v", len(lines), lines)
+	}
+}

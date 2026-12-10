@@ -435,6 +435,20 @@ func (c retriedClaims) Step(ctx context.Context, token claim.Token) (supervise.S
 	return c.store.ClaimStep(ctx, token)
 }
 
+// Post decides ev on the claim's machine and answers whether it holds one, as the daemon's
+// supervisor answers for a claim it supervises (internal/daemon's supervisor.post). The decision
+// runs at once rather than behind a feed of the machine's own, and its error is dropped as that
+// feed logs and drops it: the poster is answered whether the event was delivered, never how it
+// was decided.
+func (c retriedClaims) Post(token claim.Token, ev supervise.Event) bool {
+	m, ok := c.machines[token]
+	if !ok {
+		return false
+	}
+	_ = m.Handle(context.Background(), ev)
+	return true
+}
+
 // stillClock is time that never moves (supervise.Clock): a machine's timers are armed and never
 // fire, so a machine does only what the retry asked of it.
 type stillClock struct{}

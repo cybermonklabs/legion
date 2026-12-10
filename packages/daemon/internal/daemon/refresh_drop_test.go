@@ -61,7 +61,7 @@ func TestARefreshPassTheStopHaltsGivesBackEveryCreditItCouldNotPost(t *testing.T
 	t.Parallel()
 	const rate = 8
 	sup, _ := newPluginSupervisor(t, 24, true)
-	claims := staleIdleClaims(t, rate)
+	claims := reportedSettled(t, sup, staleIdleClaims(t, rate)...)
 	if _, err := sup.restore(t.Context(), claims); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestAStopAfterTheRefreshPassDeliveredItsPostsGivesBackEveryCreditTheyCarry(
 			<-hold
 		}
 	}
-	claims := staleIdleClaims(t, rate)
+	claims := reportedSettled(t, sup, staleIdleClaims(t, rate)...)
 	if _, err := sup.restore(t.Context(), claims); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			sup, _ := newPluginSupervisor(t, 24, true)
-			snapshot := staleIdleClaims(t, 2)
+			snapshot := reportedSettled(t, sup, staleIdleClaims(t, 2)...)
 			first, second := snapshot[0].Token, snapshot[1].Token
 			hold := make(chan struct{})
 			var letGoOnce sync.Once

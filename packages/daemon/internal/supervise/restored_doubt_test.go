@@ -1138,10 +1138,9 @@ func wantNeverRetiredUnsent(h *harness, doubt string, before int) {
 //     address (repoint), row "replaceNow: a stale address"; for a stale plugin (relaunchMarked,
 //     from relaunchStale), from refreshPlugin, row "replaceNow: the controller's stale plugin",
 //     the controller's since refreshPlugin holds a worker's relaunch for its turn's end
-//     (holdStaleRelaunch), and from staleRegistration, row "replaceNow: a stale re-registration",
-//     the recorded session registering again in the turn on an older contract (reregister), whose
-//     task the next stale-plugin pass brings to the relaunched process once the turn is over,
-//     since the daemon sends a stale claim nothing (staleRefusesClaim), while register's call
+//     (holdStaleRelaunch); from staleRegistration, no row, since a re-registration in a turn is
+//     accepted and its relaunch waits for the turn's end
+//     (TestAStaleReregistrationInATurnIsAcceptedAndRelaunchedAtTheTurnsEnd), and register's call
 //     answers a process still coming up, in no turn; for the stall backstop
 //     (backstopStalledTurn), row "replaceNow: the stall backstop"; for a controller turn open past
 //     its bound (endTurnPastBound, sessionrun.go), row "replaceNow: a controller turn past its
@@ -1179,9 +1178,6 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 		// drive brings a claim to its task's turn and makes the row's take-back with its write
 		// refused, answering the harness and the delivery in doubt.
 		drive func(t *testing.T) (*harness, string)
-		// after brings the task to a process the daemon sends it to once the bound has passed,
-		// for a row whose process the daemon sends nothing; nil for every other row.
-		after func(h *harness)
 	}{
 		{name: "refused", drive: func(t *testing.T) (*harness, string) {
 			h, s := refusingHarness(t, queuedClaim())
@@ -1291,22 +1287,6 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 			refuseTheTakeBack(h, s, doubt, func() error { return h.handle(StalePlugin{Claim: h.token}) })
 			return h, doubt
 		}},
-		{name: "replaceNow: a stale re-registration", drive: func(t *testing.T) (*harness, string) {
-			h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginRelaunchable = true })
-			doubt := h.workingOnATask(deliver.Task)
-			// The recorded session registers again in the turn on an older contract than the
-			// daemon's, whose relaunch replaces the process at once (reregister, staleRegistration).
-			refuseTheTakeBack(h, s, doubt, func() error {
-				return h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-					CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1})
-			})
-			return h, doubt
-		}, after: func(h *harness) {
-			// The stale-plugin pass relaunches the idle claim onto the daemon's plugin, and the
-			// relaunched process comes up ready on the daemon's contract (refreshPlugin, relaunched).
-			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-			h.relaunched()
-		}},
 		{name: "replaceNow: the stall backstop", drive: func(t *testing.T) (*harness, string) {
 			h, s := refusingHarness(t, queuedClaim())
 			last := stalledFor(h)
@@ -1352,9 +1332,6 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 			wantWindowAnswer(t, "the turn's end", h.handleQuiet(StreamTurnEnd{Claim: h.token}))
 			wantStillInDoubt(h, doubt, "the turn's end")
 			h.advance(pastTheWindowsBound)
-			if row.after != nil {
-				row.after(h)
-			}
 
 			if row.kept {
 				wantNeverRetiredUnsent(h, doubt, before)

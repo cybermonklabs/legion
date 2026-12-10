@@ -81,7 +81,9 @@ func newCheckerHarnessInstallingNothing(t *testing.T, relaunchable bool, noInsta
 // which a release that changes no image never opens.
 //
 // The claim a launch does install a plugin for is the control: the same contract, the same
-// window, and the 409 the stale-caller rule has always answered.
+// window, and the 409 the stale-caller rule has always answered on every route outside the drain,
+// the secret form of claims/turn-outcome and the grants route among them. Its ready is in the
+// drain and is served (TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHeld).
 func TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract(t *testing.T) {
 	claudeRole := claim.RoleImplementer
 	h := newNoInstallHarness(t, func(c supervise.Claim) bool { return c.Role == claudeRole })
@@ -112,7 +114,14 @@ func TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract(t *testing.T)
 			}, nil)
 
 			if !tc.served {
-				wantRefusal(t, ready, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
+				if ready.Code != http.StatusNoContent {
+					t.Fatalf("ready from the stale control claim = %d, want 204: a stale claim's ready is served; body %s", ready.Code, ready.Body)
+				}
+				outcome := h.request(http.MethodPost, "/legion/v1/claims/turn-outcome", claim.TurnOutcomeRequest{
+					AgentCaller: claim.AgentCaller{ClaimToken: token, SessionID: session, Secret: current.Secret},
+					Generation:  current.Generation, Sequence: 1, Outcome: claim.TurnClean,
+				}, nil)
+				wantRefusal(t, outcome, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
 				refused(t, grants, http.StatusConflict, "STALE_PLUGIN_CONTRACT")
 				return
 			}
@@ -132,10 +141,11 @@ func TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract(t *testing.T)
 }
 
 // A claim whose last registration the daemon relaunched for this contract — the stale-registration
-// 409 pi-legion exits on — is refused on ready and on the grants route's claim form, naming both
-// contracts, once the route has decoded its caller; each refusal logs a Warn naming the route,
-// the claim, and both contracts.
-func TestStaleClaimIsRefusedOnReadyAndGrantsAndLogsAWarn(t *testing.T) {
+// 409 pi-legion exits on — is refused on the grants route's claim form, naming both contracts,
+// once the route has decoded its caller, and the refusal logs a Warn naming the route, the claim,
+// and both contracts. Its ready is in the drain and is served, and writes no such line: a 4xx
+// answer to a boot's ready stops the plugin, as one to its registration does.
+func TestStaleClaimIsServedOnReadyAndRefusedOnGrantsAndLogsAWarn(t *testing.T) {
 	h, logs := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
@@ -144,11 +154,12 @@ func TestStaleClaimIsRefusedOnReadyAndGrantsAndLogsAWarn(t *testing.T) {
 	h.makeStale(t, token, session, current.Secret, stale)
 	sentence := claim.StalePluginContract(stale, DaemonAPIVersion()).Message
 
-	wantRefusal(t,
-		h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-			ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
-		}, nil),
-		http.StatusConflict, sentence)
+	ready := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
+	}, nil)
+	if ready.Code != http.StatusNoContent {
+		t.Errorf("ready from a stale claim = %d, want 204: its ready is served; body %s", ready.Code, ready.Body)
+	}
 
 	grantsRecorder := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
 		SessionID: session, Secret: current.Secret, Tree: "LEGION-208", Issue: "LEGION-208",
@@ -162,6 +173,12 @@ func TestStaleClaimIsRefusedOnReadyAndGrantsAndLogsAWarn(t *testing.T) {
 	if !strings.Contains(logged, fmt.Sprintf(`"pluginContract":%d`, stale)) ||
 		!strings.Contains(logged, fmt.Sprintf(`"daemonApiVersion":%d`, DaemonAPIVersion())) {
 		t.Fatalf("logs %s do not name both contracts", logged)
+	}
+	for line := range strings.Lines(logged) {
+		if strings.Contains(line, `"msg":"api: refused a call from a process on another plugin contract"`) &&
+			strings.Contains(line, `"route":"/legion/v1/claims/ready"`) {
+			t.Errorf("logs carry the stale refusal of the ready the daemon served: %s", line)
+		}
 	}
 	if strings.Contains(logged, current.Secret) {
 		t.Fatalf("logs %s carry the claim's secret", logged)
@@ -209,8 +226,11 @@ func endTurn(t *testing.T, h *harness, token claim.Token) {
 // Refused, the turn would run on unable to push and unable to hand off, and its work would go
 // with the relaunch the hold was waiting to start.
 //
-// The same claim out of its turn is the control: nothing holds its relaunch then, and all three
-// calls are refused 409 STALE_PLUGIN_CONTRACT exactly as they always were.
+// The same claim out of its turn is the control: no turn holds its relaunch then, so grants and
+// handoff/complete are refused 409 STALE_PLUGIN_CONTRACT and the secret form of
+// claims/turn-outcome 409 with the stale-contract sentence, exactly as they always were. Its
+// ready is in the drain and is served
+// (TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHeld).
 func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 	stale := DaemonAPIVersion() - 1
 	for _, tc := range []struct {
@@ -254,7 +274,14 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 			})
 
 			if !tc.inTurn {
-				wantRefusal(t, ready, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
+				if ready.Code != http.StatusNoContent {
+					t.Fatalf("ready from the stale claim out of its turn = %d, want 204: a stale claim's ready is served; body %s", ready.Code, ready.Body)
+				}
+				outcome := h.request(http.MethodPost, "/legion/v1/claims/turn-outcome", claim.TurnOutcomeRequest{
+					AgentCaller: claim.AgentCaller{ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret},
+					Generation:  c.Generation, Sequence: 1, Outcome: claim.TurnClean,
+				}, nil)
+				wantRefusal(t, outcome, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
 				refused(t, grants, http.StatusConflict, "STALE_PLUGIN_CONTRACT")
 				refused(t, completed, http.StatusConflict, "STALE_PLUGIN_CONTRACT")
 				return
@@ -313,12 +340,12 @@ func TestUndecodableGrantsBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t
 	}
 }
 
-// An undecodable claims/ready body (an unknown field) from a stale claim is refused the
-// stale-caller 409, in the claim-route shape (claim.StalePluginContract, {"error": …}) rather than
-// the grants route's Failure{Code}; the identical body from a current claim gets today's 400
-// naming the field, exactly as the grants family's own undecodable body does
-// (claimSecretCheck, the identity check ready and exit share).
-func TestUndecodableReadyBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t *testing.T) {
+// An undecodable claims/ready body (an unknown field) gets the ordinary 400 naming the field,
+// from a stale claim as from a current one: ready is in the drain, so its identity read answers
+// no stale refusal, and a stale caller's malformed ready is refused for its body alone, as every
+// other caller's is. The grants family's own undecodable body still gets the stale refusal
+// (TestUndecodableGrantsBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne).
+func TestUndecodableReadyBodyNamesTheFieldForAStaleClaimAndACurrentOne(t *testing.T) {
 	h, _ := newStaleHarness(t)
 	withClaim := func(token claim.Token, session, secret string) string {
 		return fmt.Sprintf(`{"claimToken":%q,"sessionId":%q,"secret":%q,"generation":1,"push":true}`, token, session, secret)
@@ -330,7 +357,7 @@ func TestUndecodableReadyBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t 
 	stale := DaemonAPIVersion() - 1
 	h.makeStale(t, staleToken, staleSession, staleCurrent.Secret, stale)
 	staleRecorder := h.request(http.MethodPost, "/legion/v1/claims/ready", withClaim(staleToken, staleSession, staleCurrent.Secret), nil)
-	wantRefusal(t, staleRecorder, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
+	wantRefusal(t, staleRecorder, http.StatusBadRequest, `invalid request body: json: unknown field "push"`)
 
 	currentToken, currentBoot := h.launch("LEGION-209", claim.RoleImplementer)
 	currentSession := "ses_current_ready"
@@ -431,10 +458,10 @@ func TestStateRouteUntouchedForAStaleClaim(t *testing.T) {
 }
 
 // A daemon that can relaunch nothing (PluginRelaunchable false, LEGION-164's degraded Kubernetes
-// mode) refuses no call on account of a claim's stale contract: the same stale seed that gets a
-// relaunchable daemon's ready refused (TestStaleClaimIsRefusedOnReadyAndGrantsAndLogsAWarn)
-// succeeds here, since nothing relaunches the process and refusing it would stall an agent that
-// works today.
+// mode) refuses no call on account of a claim's stale contract: the same stale seed whose grants
+// a relaunchable daemon refuses (TestStaleClaimIsServedOnReadyAndRefusedOnGrantsAndLogsAWarn)
+// mints one here, and its ready is served, since nothing relaunches the process and refusing it
+// would stall an agent that works today.
 func TestUnrelaunchableDaemonRefusesNoCallForAStaleClaim(t *testing.T) {
 	h := newHarnessUnrelaunchable(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -448,6 +475,17 @@ func TestUnrelaunchableDaemonRefusesNoCallForAStaleClaim(t *testing.T) {
 
 	if recorder.Code != http.StatusNoContent {
 		t.Fatalf("ready from a stale claim on an unrelaunchable daemon = %d, want 204; body %s", recorder.Code, recorder.Body)
+	}
+	grants := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
+		SessionID: session, Secret: current.Secret, Tree: "LEGION-208", Issue: "LEGION-208",
+	}, nil)
+	if grants.Code != http.StatusOK {
+		t.Fatalf("grants for a stale claim on an unrelaunchable daemon = %d, want 200; body %s", grants.Code, grants.Body)
+	}
+	var grant GrantResponse
+	decodeInto(t, grants, &grant)
+	if grant.GrantID == "" {
+		t.Fatalf("the grant %+v carries no handle", grant)
 	}
 }
 

@@ -1003,6 +1003,7 @@ func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
 			h.reach(StateReady)
 			h.m.deps.PluginContract = PodUpdateContract + 1
 
+			h.reportActivity()
 			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
 			h.wantState(StateLaunching)
@@ -1025,6 +1026,7 @@ func TestPodUpdateRelaunchesAStaleRegistrationAtOnce(t *testing.T) {
 	h.m.deps.PluginContract = PodUpdateContract + 1
 	h.m.deps.PluginRelaunchable = true
 
+	h.reportActivity()
 	err := h.handle(RequestRegister{
 		Claim:          h.token,
 		Generation:     h.generation(),

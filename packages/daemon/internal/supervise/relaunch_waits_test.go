@@ -209,6 +209,7 @@ func TestASweepReportThatFindsTheProcessRunningKeepsALaunchNoDeathRaised(t *test
 		if held := h.m.View().WakeWaiting; !h.claim().chargedDeath() || held != nil {
 			t.Fatalf("the death left deathCharged=%v and wake %+v, want the death decided and no wake", h.claim().DeathCharged, held)
 		}
+		h.reportActivity()
 		h.m.deps.PluginContract = refreshContract
 		return h
 	}

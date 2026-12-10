@@ -1519,6 +1519,7 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 		c.State = supervise.StateIdle
 		return c
 	})
+	reportsSettled(t, cfg, 1, tokens...)
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
@@ -1620,6 +1621,7 @@ func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testin
 		c.State = supervise.StateIdle
 		return c
 	})
+	reportsSettled(t, cfg, 1, tokens...)
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
@@ -1757,6 +1759,7 @@ func TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHo
 		c.State = supervise.StateIdle
 		return c
 	})
+	reportsSettled(t, cfg, 1, tokens...)
 	controller := staleController(t, cfg)
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
@@ -1877,6 +1880,7 @@ func TestAStaleClaimInATurnIsPostedWithNoCreditWhileTheIdleClaimsTakeTheRate(t *
 		c.State = supervise.StateIdle
 		return c
 	})
+	reportsSettled(t, cfg, 1, idle...)
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
 	// The hold keeps the first admitted claim's relaunch and the sweep's refresh pass from running

@@ -126,6 +126,20 @@ func (s *memoryClaims) Step(_ context.Context, token legionclaim.Token) (supervi
 	return s.rows[token].Step, nil
 }
 
+// Post decides ev on the claim's machine and answers whether it holds one, as the daemon's
+// supervisor answers for a claim it supervises (internal/daemon's supervisor.post). The decision
+// runs at once rather than behind a feed of the machine's own, and its error is dropped as that
+// feed logs and drops it: the poster is answered whether the event was delivered, never how it
+// was decided.
+func (s *memoryClaims) Post(token legionclaim.Token, ev supervise.Event) bool {
+	m, ok := s.Machine(token)
+	if !ok {
+		return false
+	}
+	_ = m.Handle(s.ctx, ev)
+	return true
+}
+
 func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) error {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()

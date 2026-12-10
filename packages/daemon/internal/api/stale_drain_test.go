@@ -1,0 +1,506 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// The drain is what a process on an older plugin contract is served while its automatic refresh
+// is held for the work it reported (supervise.ReplacementHold): its activity report, through the
+// claim's machine (supervise.RequestActivity), its ready, and its re-registration. Every other
+// route keeps the stale-caller refusal it gives today.
+
+// staleRefusalLine is the line every stale-caller refusal writes (logStaleRefusal).
+const staleRefusalLine = `"msg":"api: refused a call from a process on another plugin contract"`
+
+// newDrainHarness is newStaleHarness whose machines read each launch's activity report from the
+// store (supervise.Deps.ClaimActivity) and write a stale claim's report through it
+// (supervise.Deps.PutClaimActivity), as the daemon wires both to its store. A machine takes its
+// deps when it is made, so both are set before any claim is. Its server records a current claim's
+// report in that store too (Options.ClaimActivity), and its log is JSON, read with lines.
+func newDrainHarness(t *testing.T) (*harness, *lockedLog) {
+	t.Helper()
+	h := newHarness(t)
+	h.supervisor.deps.ClaimActivity = h.store.ClaimActivity
+	h.supervisor.deps.PutClaimActivity = h.store.PutClaimActivity
+	logs := &lockedLog{}
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
+		ClaimActivity: h.store, PromptAgents: testPromptAgents, PluginRelaunchable: true,
+		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
+		Log: slog.New(slog.NewJSONHandler(logs, nil)),
+	}).Handler
+	return h, logs
+}
+
+// staleIdleWorker is LEGION-208's implementer as the drain meets it: registered on this daemon's
+// contract, its task's turn run and ended (newLiveClaim, endTurn), and then found on the contract
+// below this daemon's (makeStale), live, holding its capability, idle and in no update round.
+func staleIdleWorker(t *testing.T, h *harness) liveClaim {
+	t.Helper()
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	endTurn(t, h, worker.token)
+	h.makeStale(t, worker.token, worker.session, worker.secret, DaemonAPIVersion()-1)
+	if c := h.stored(worker.token); c.State != supervise.StateIdle || c.UpdateRound != "" || c.PluginContract != DaemonAPIVersion()-1 {
+		t.Fatalf("the stale worker is %s in round %q on contract %d, want it idle in no round on contract %d",
+			c.State, c.UpdateRound, c.PluginContract, DaemonAPIVersion()-1)
+	}
+	return worker
+}
+
+// reportOver posts activity for c over the activity route with secret, as its plugin does.
+func (c liveClaim) reportOver(secret string, activity claim.SessionActivity) *httptest.ResponseRecorder {
+	return c.h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
+		ClaimToken: c.token, SessionID: c.session, Secret: secret, Activity: activity,
+	}, nil)
+}
+
+// runningJob is a report that an async job of the session's own runs, read at the given time.
+func runningJob(at time.Time) claim.SessionActivity {
+	return claim.SessionActivity{At: at.UTC().Truncate(time.Microsecond),
+		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}}}
+}
+
+// rowReads holds the report token's row holds at generation to want, as the store answers it.
+func rowReads(t *testing.T, h *harness, token claim.Token, generation uint64, want claim.SessionActivity, when string) {
+	t.Helper()
+	report, held, err := h.store.ClaimActivity(context.Background(), token, generation)
+	if err != nil || !held || !report.At.Equal(want.At) || report.Background != want.BackgroundWork.Running ||
+		!slices.Equal(report.Kinds, want.BackgroundWork.KnownKinds()) {
+		t.Errorf("%s the row of %s at generation %d holds %+v (held %t, %v), want the report read at %s, running %t, kinds %v",
+			when, token, generation, report, held, err, want.At, want.BackgroundWork.Running, want.BackgroundWork.KnownKinds())
+	}
+}
+
+// An old plugin whose refresh is held for the work its process reported keeps every call it makes
+// between turns: its activity report is answered 204 and recorded on the claim's row, its ready
+// is answered 204, its re-registration through the registration route is answered 200 with a
+// secret, and the boot ready that follows that registration is answered 204. A 4xx answer to the
+// boot's registration or ready stops the plugin's process (pi-shared's bootLegionClaim), and
+// with it the work the hold keeps, so no answer here is the stale refusal or a 409, and the daemon
+// writes no stale refusal line. The re-registration relaunches nothing: the work still runs.
+//
+// The report of running work posts nothing to the claim's machine, since that work holds the
+// refresh. A later report that nothing runs any more posts the claim's machine exactly one
+// StalePlugin with the trigger `activity`, after its 204, so the owed refresh is raised now rather
+// than at the next sweep.
+func TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHeld(t *testing.T) {
+	h, logs := newDrainHarness(t)
+	worker := staleIdleWorker(t, h)
+	stale := DaemonAPIVersion() - 1
+	refusal := claim.StalePluginContract(stale, DaemonAPIVersion()).Message
+	generation := h.stored(worker.token).Generation
+	resumes := len(h.runtime.CallsOf("Resume"))
+	served := func(what string, recorder *httptest.ResponseRecorder, status int) bool {
+		t.Helper()
+		if recorder.Code != status || strings.Contains(recorder.Body.String(), refusal) {
+			t.Errorf("%s = %d %s, want %d and no stale refusal: the refresh of this claim is held for the work its process reported, so the call is served",
+				what, recorder.Code, recorder.Body, status)
+			return false
+		}
+		return true
+	}
+
+	running := runningJob(time.Now().Add(-time.Minute))
+	if served("the activity report naming a running async job", worker.reportOver(worker.secret, running), http.StatusNoContent) {
+		rowReads(t, h, worker.token, generation, running, "after the report of the running job")
+	}
+	if posts := h.supervisor.posts(); len(posts) != 0 {
+		t.Errorf("the report of running work posted %+v, want nothing: that work holds the refresh", posts)
+	}
+
+	served("the ready", h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, Generation: generation,
+	}, nil), http.StatusNoContent)
+
+	registration := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: h.bootToken(worker.token), SessionID: worker.session, OmpSessionFile: "/sessions/" + worker.session + ".jsonl",
+		AgentID: "agent-" + worker.session, PluginContract: stale,
+	}, nil)
+	if served("the re-registration", registration, http.StatusOK) {
+		var registered claim.RegisterResponse
+		decodeInto(t, registration, &registered)
+		if registered.Secret == "" || registered.Generation != generation {
+			t.Errorf("the re-registration answered %+v, want a secret for generation %d", registered, generation)
+		}
+		served("the boot ready after the accepted re-registration", h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+			ClaimToken: worker.token, SessionID: worker.session, Secret: registered.Secret, Generation: generation,
+		}, nil), http.StatusNoContent)
+
+		settled := claim.SessionActivity{At: time.Now().UTC().Truncate(time.Microsecond)}
+		if served("the report that nothing runs any more", worker.reportOver(registered.Secret, settled), http.StatusNoContent) {
+			rowReads(t, h, worker.token, generation, settled, "after the report that nothing runs")
+		}
+		posts := h.supervisor.posts()
+		if len(posts) != 1 {
+			t.Errorf("the settled report of an idle stale claim posted %+v, want exactly one StalePlugin with the trigger activity", posts)
+		} else if refresh, ok := posts[0].ev.(supervise.StalePlugin); !ok || posts[0].token != worker.token ||
+			refresh.Claim != worker.token || refresh.Trigger != "activity" || refresh.Credit != nil {
+			t.Errorf("the settled report posted %+v to %s, want StalePlugin{Claim: %s, Trigger: activity} with no credit",
+				posts[0].ev, posts[0].token, worker.token)
+		}
+	}
+
+	if c := h.stored(worker.token); c.Generation != generation {
+		t.Errorf("the claim moved to generation %d, want %d: no call of the drain relaunches the process its work runs in", c.Generation, generation)
+	}
+	if got := len(h.runtime.CallsOf("Resume")); got != resumes {
+		t.Errorf("the runtime was asked for %d resumes, want %d: no call of the drain relaunches the process", got, resumes)
+	}
+	if lines := logs.lines(staleRefusalLine); len(lines) != 0 {
+		t.Errorf("the daemon wrote the stale refusal line %d times, want none: %q", len(lines), lines)
+	}
+}
+
+// A stale claim's activity report keeps the fences every report has, and one it gains: a wrong
+// secret and a session other than the claim's are refused 403 claim.InvalidSecret and write
+// nothing; a body the route cannot decode is refused 400 naming the field, as anyone's is, and
+// not the stale refusal; a report dated ahead of the daemon is written at its receipt; a report
+// older than the one the row holds is answered 204 and changes nothing; a report of the same
+// instant as the one the row holds is written, the last arrival winning as it does for any
+// claim; and a report sent with the secret of the launch the claim has left is refused 403 and
+// writes nothing onto the launch that replaced it. The report goes through the claim's machine,
+// which fences it by generation and then by session, as it fences a ready.
+func TestAStaleClaimsActivityKeepsItsFences(t *testing.T) {
+	ctx := context.Background()
+	h, _ := newDrainHarness(t)
+	worker := staleIdleWorker(t, h)
+	stale := DaemonAPIVersion() - 1
+	generation := h.stored(worker.token).Generation
+	running := runningJob(time.Now().Add(-time.Hour))
+	if known, err := h.store.PutClaimActivity(ctx, worker.token, generation, running); err != nil || !known {
+		t.Fatalf("record the running job of the stale worker = %t, %v", known, err)
+	}
+	settledAt := func(at time.Time) claim.SessionActivity {
+		return claim.SessionActivity{At: at.UTC().Truncate(time.Microsecond)}
+	}
+
+	t.Run("a wrong secret", func(t *testing.T) {
+		wantRefusal(t, worker.reportOver("not-the-secret", settledAt(time.Now())), http.StatusForbidden, claim.InvalidSecret.Message)
+		rowReads(t, h, worker.token, generation, running, "after the report with a wrong secret")
+	})
+	t.Run("another session", func(t *testing.T) {
+		recorder := h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
+			ClaimToken: worker.token, SessionID: "ses_another", Secret: worker.secret, Activity: settledAt(time.Now()),
+		}, nil)
+		wantRefusal(t, recorder, http.StatusForbidden, claim.InvalidSecret.Message)
+		rowReads(t, h, worker.token, generation, running, "after the report of another session")
+	})
+	t.Run("a malformed body", func(t *testing.T) {
+		body := fmt.Sprintf(`{"claimToken":%q,"sessionId":%q,"secret":%q,"activity":{"at":%q},"unread":true}`,
+			worker.token, worker.session, worker.secret, time.Now().UTC().Format(time.RFC3339Nano))
+		wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/activity", body, nil), http.StatusBadRequest,
+			`invalid request body: json: unknown field "unread"`)
+		rowReads(t, h, worker.token, generation, running, "after the malformed report")
+	})
+	t.Run("an older report", func(t *testing.T) {
+		recorder := worker.reportOver(worker.secret, settledAt(running.At.Add(-time.Minute)))
+		if recorder.Code != http.StatusNoContent {
+			t.Fatalf("a report older than the row's = %d %s, want 204", recorder.Code, recorder.Body)
+		}
+		rowReads(t, h, worker.token, generation, running, "after the older report")
+	})
+	t.Run("a report of the same instant", func(t *testing.T) {
+		same := settledAt(running.At)
+		recorder := worker.reportOver(worker.secret, same)
+		if recorder.Code != http.StatusNoContent {
+			t.Fatalf("a report of the row's own instant = %d %s, want 204", recorder.Code, recorder.Body)
+		}
+		rowReads(t, h, worker.token, generation, same, "after the report of the same instant")
+	})
+	t.Run("a report dated ahead of the daemon", func(t *testing.T) {
+		before := time.Now().UTC()
+		ahead := runningJob(before.Add(2 * time.Hour))
+		recorder := worker.reportOver(worker.secret, ahead)
+		after := time.Now().UTC()
+		if recorder.Code != http.StatusNoContent {
+			t.Fatalf("a report dated ahead of the daemon = %d %s, want 204", recorder.Code, recorder.Body)
+		}
+		report, held, err := h.store.ClaimActivity(ctx, worker.token, generation)
+		if err != nil || !held || report.At.Before(before.Truncate(time.Microsecond)) || report.At.After(after) || !report.Background {
+			t.Fatalf("a report dated %s was stored as %+v (held %t, %v), want it written at its receipt, between %s and %s",
+				ahead.At, report, held, err, before, after)
+		}
+	})
+	t.Run("a secret of the launch the claim has left", func(t *testing.T) {
+		left := worker.secret
+		boot := h.relaunch(worker.token)
+		next := h.registerContract(boot, worker.session, DaemonAPIVersion(), true)
+		h.makeStale(t, worker.token, worker.session, next.Secret, stale)
+		current := h.stored(worker.token).Generation
+		if current == generation {
+			t.Fatalf("the claim is still at generation %d after its relaunch", generation)
+		}
+		job := runningJob(time.Now().Add(-time.Minute))
+		if known, err := h.store.PutClaimActivity(ctx, worker.token, current, job); err != nil || !known {
+			t.Fatalf("record the running job of the replacing launch = %t, %v", known, err)
+		}
+		wantRefusal(t, worker.reportOver(left, settledAt(time.Now())), http.StatusForbidden, claim.InvalidSecret.Message)
+		rowReads(t, h, worker.token, current, job, "after the report sent with the left launch's secret")
+	})
+}
+
+// staleCredentialRow is one route of the table, as the walk below sends it an idle stale claim's
+// request: why the walk sends it nothing, or the authenticated request it sends and the shape of
+// the stale refusal the route gives today.
+type staleCredentialRow struct {
+	// skip is why the route is not walked; "" walks it.
+	skip string
+	// body is the request, authenticated by the stale claim's secret or by a grant minted while
+	// the claim was current, and otherwise valid, so the stale check is what answers it.
+	body any
+	// coded is a refusal of the credential and workflow routes' shape, Failure{Code:
+	// STALE_PLUGIN_CONTRACT}; false is the claim routes' sentence alone (refuseIfStaleClaim).
+	coded bool
+}
+
+// Every route of the API's table refuses an idle stale claim's call as it does today, but for
+// the routes skipped by name here: the drain (claims/register, claims/ready and claims/activity),
+// claims/ready-for-update, which no stale refusal guards by design (api/update.go: the update
+// round serves a stale claim), children/park, which answers 410 to every caller
+// (removedChildRoute), and the routes no claim credential authenticates. A route that is neither
+// skipped nor refusing fails by name, and so does a route added to the table later that has no
+// row here. The secret form of claims/turn-outcome is the one walked; its boot-token form names a
+// launch's boot token, which no stale claim's secret is.
+func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
+	h := newHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	grantID := worker.grant(t)
+	endTurn(t, h, worker.token)
+	stale := DaemonAPIVersion() - 1
+	h.makeStale(t, worker.token, worker.session, worker.secret, stale)
+	c := h.stored(worker.token)
+	if c.State != supervise.StateIdle || c.UpdateRound != "" {
+		t.Fatalf("the stale worker is %s in round %q, want it idle in no round", c.State, c.UpdateRound)
+	}
+	sentence := claim.StalePluginContract(stale, DaemonAPIVersion()).Message
+	issue := worker.issue
+	artifact := "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
+	const (
+		drain          = "the drain: served to a stale claim while its refresh is held (TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHeld)"
+		noCredential   = "no credential authenticates this route, so no claim's is refused"
+		operatorBearer = "the operator's bearer authenticates this route, and no claim credential does"
+	)
+	refusedClaimRoute := func(body any) staleCredentialRow { return staleCredentialRow{body: body} }
+	refusedCoded := func(body any) staleCredentialRow { return staleCredentialRow{body: body, coded: true} }
+	agentDoor := refusedCoded(ClaimRequest{GrantID: grantID, Issue: issue, Role: string(claim.RoleImplementer)})
+	rows := map[string]staleCredentialRow{
+		"GET /legion/v1/state":               {skip: noCredential},
+		"GET /legion/v1/issues/{key}/record": {skip: noCredential + " (issueRecordRoute serves anyone)"},
+		"GET /healthz":                       {skip: noCredential},
+		"GET /readyz":                        {skip: noCredential},
+
+		"POST /legion/v1/claims/register":         {skip: drain},
+		"POST /legion/v1/claims/ready":            {skip: drain},
+		"POST /legion/v1/claims/activity":         {skip: drain},
+		"POST /legion/v1/claims/ready-for-update": {skip: "no stale refusal guards it by design: the update round serves a stale claim (api/update.go)"},
+		"POST /legion/v1/claims/exit": refusedClaimRoute(claim.ExitRequest{
+			ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, Generation: c.Generation, Reason: "done"}),
+		"POST /legion/v1/claims/turn-outcome": refusedClaimRoute(claim.TurnOutcomeRequest{
+			AgentCaller: claim.AgentCaller{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret},
+			Generation:  c.Generation, Sequence: 1, Outcome: claim.TurnClean}),
+		"POST /legion/v1/claims/owed": refusedClaimRoute(OwedRequest{
+			ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret}),
+		"POST /legion/v1/claims/release-records": refusedClaimRoute(ReleaseRecordsRequest{
+			ClaimToken: worker.token, Secret: worker.secret, Since: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)}),
+		"POST /legion/v1/grants": refusedCoded(GrantRequest{
+			SessionID: worker.session, Secret: worker.secret, Tree: worker.tree, Issue: issue}),
+		"POST /legion/v1/controller/secret":            {skip: operatorBearer},
+		"POST /legion/v1/controller/github-credential": {skip: "the controller capability `legion controller start` fetched authenticates this route, and no claim credential does"},
+		"POST /legion/v1/handoff/complete":             refusedCoded(HandoffCompleteRequest{GrantID: grantID, Summary: "implemented"}),
+		"POST /legion/v1/issues/status": refusedCoded(IssueStatusRequest{
+			GrantID: grantID, Issue: issue, Status: "todo", ExpectedSequence: 1}),
+		"POST /legion/v1/issues/pod-update":    refusedCoded(PodUpdateRequest{GrantID: grantID, Issue: issue}),
+		"POST /legion/v1/claims/fresh-session": agentDoor,
+		"POST /legion/v1/claims/compact":       agentDoor,
+		"POST /legion/v1/agents/stop":          agentDoor,
+		"POST /legion/v1/agents/retry":         agentDoor,
+		"POST /legion/v1/agents/suspend":       agentDoor,
+		"POST /legion/v1/agents/resume":        agentDoor,
+		"POST /legion/v1/gates/register": refusedCoded(GateRegisterRequest{
+			GrantID: grantID, Issue: issue, ArtifactID: artifact, Version: 1}),
+		"POST /legion/v1/plans/register": refusedCoded(PlanRegisterRequest{
+			GrantID: grantID, Issue: issue, ArtifactID: artifact, Version: 1}),
+		"POST /legion/v1/tasks/stop":     refusedCoded(TaskStopRequest{GrantID: grantID, Issue: issue, Task: "the task"}),
+		"POST /legion/v1/waves/release":  refusedCoded(WaveReleaseRequest{GrantID: grantID}),
+		"POST /legion/v1/phase/backward": refusedCoded(PhaseBackwardRequest{GrantID: grantID, To: phase.Implementing, Reason: "the tests fail"}),
+		"POST /legion/v1/phase/retry": refusedCoded(PhaseRetryRequest{
+			GrantID: grantID, Issue: issue, Decision: intake.RetryDecision}),
+		"POST /legion/v1/signoff":     refusedCoded(SignOffRequest{GrantID: grantID, Issue: issue}),
+		"POST /legion/v1/roots/close": refusedCoded(RootCloseRequest{GrantID: grantID, Issue: issue, Reason: "nothing is left to do"}),
+		"POST /legion/v1/defects/report": refusedCoded(DefectReportRequest{
+			GrantID: grantID, Issue: issue, Defect: "the change breaks the build", Head: strings.Repeat("a", 40)}),
+		"POST /legion/v1/defects/withdraw": refusedCoded(DefectWithdrawRequest{
+			GrantID: grantID, Issue: issue, Defect: "1", Reason: "the build passes"}),
+		"POST /legion/v1/children/park":                          {skip: "a removed route: it answers 410 to every caller (removedChildRoute)"},
+		"POST /legion/v1/children/rerun":                         refusedCoded(ChildRequest{GrantID: grantID, Issue: issue}),
+		"POST /legion/v1/intake/replay":                          refusedCoded(IntakeReplayRequest{GrantID: grantID}),
+		"POST /legion/v1/intake/discard":                         refusedCoded(IntakeDiscardRequest{GrantID: grantID, Reason: "a duplicate"}),
+		"POST /legion/v1/project/pause":                          refusedCoded(ProjectPauseRequest{GrantID: grantID, Reason: "a deploy"}),
+		"POST /legion/v1/project/resume":                         refusedCoded(ProjectResumeRequest{GrantID: grantID}),
+		"POST /legion/v1/project/p0-bound":                       refusedCoded(ProjectP0BoundRequest{GrantID: grantID, Reason: "a deploy"}),
+		"POST /legion/v1/project/p0-bound/clear":                 refusedCoded(ProjectP0BoundClearRequest{GrantID: grantID, Reason: "a deploy"}),
+		"POST /legion/v1/operator/claims":                        {skip: operatorBearer},
+		"GET /legion/v1/operator/claims":                         {skip: operatorBearer},
+		"POST /legion/v1/operator/claims/{token}/deliver":        {skip: operatorBearer},
+		"POST /legion/v1/operator/claims/{token}/suspend":        {skip: operatorBearer},
+		"POST /legion/v1/operator/claims/{token}/resume":         {skip: operatorBearer},
+		"POST /legion/v1/operator/claims/{token}/stop":           {skip: operatorBearer},
+		"POST /legion/v1/operator/claims/{token}/retry":          {skip: operatorBearer},
+		"POST /legion/v1/operator/claims/{token}/compact":        {skip: operatorBearer},
+		"POST /legion/v1/operator/claims/{token}/forget-session": {skip: operatorBearer},
+		"POST /legion/v1/operator/claims/{token}/release-names":  {skip: operatorBearer},
+		"POST /legion/v1/operator/claims/{token}/close":          {skip: operatorBearer},
+		"POST /legion/v1/operator/intake/replay":                 {skip: operatorBearer},
+		"POST /legion/v1/operator/intake/discard":                {skip: operatorBearer},
+		"POST /legion/v1/operator/project/pause":                 {skip: operatorBearer},
+		"POST /legion/v1/operator/project/resume":                {skip: operatorBearer},
+		"POST /legion/v1/operator/project/p0-bound":              {skip: operatorBearer},
+		"POST /legion/v1/operator/project/p0-bound/clear":        {skip: operatorBearer},
+		"/": {skip: "the catch-all: it answers every unrouted request 404 and authenticates nobody"},
+	}
+
+	walked := map[string]bool{}
+	for _, route := range (&server{}).routes() {
+		walked[route.pattern] = true
+		row, ok := rows[route.pattern]
+		if !ok {
+			t.Errorf("%s has no row: send it an idle stale claim's request and require the stale refusal, or say why the walk skips it", route.pattern)
+			continue
+		}
+		if row.skip != "" {
+			continue
+		}
+		t.Run(route.pattern, func(t *testing.T) {
+			method, target, _ := strings.Cut(route.pattern, " ")
+			recorder := h.request(method, target, row.body, nil)
+			if row.coded {
+				refusedSaying(t, recorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT", sentence)
+				return
+			}
+			wantRefusal(t, recorder, http.StatusConflict, sentence)
+		})
+	}
+	for pattern := range rows {
+		if !walked[pattern] {
+			t.Errorf("the row %s names no route of the table", pattern)
+		}
+	}
+}
+
+// A stale claim's activity report that reaches the daemon while the claim's machine is in the
+// middle of a decision waits for that decision and is recorded once it ends: the report goes
+// through the machine (supervise.RequestActivity), so it is decided after the decision the
+// machine is in, never beside it. A client that gave up while it waited sends the report again,
+// and that report is recorded.
+//
+// The decision is a closed stream's (supervise.StreamClosed), held inside the probe it makes of
+// the claim's process (fake.Runtime.HoldProbe) until the test lets it go; the probe finds the
+// process running, so the claim stays at its launch.
+func TestAStaleClaimsReportBehindADecisionIsRecorded(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// gaveUp is a client that gives up on the report while the decision holds it, and sends
+		// it again once the decision has ended.
+		gaveUp bool
+	}{
+		{name: "a client that waits"},
+		{name: "a client that gave up sends it again", gaveUp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := newDrainHarness(t)
+			worker := staleIdleWorker(t, h)
+			generation := h.stored(worker.token).Generation
+			machine, ok := h.supervisor.Machine(worker.token)
+			if !ok {
+				t.Fatalf("no machine for %s", worker.token)
+			}
+			release := holdInDecision(t, h, machine, worker.token)
+
+			report := runningJob(time.Now())
+			ctx, giveUp := context.WithCancel(context.Background())
+			defer giveUp()
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				request := httptest.NewRequest(http.MethodPost, "/legion/v1/claims/activity", strings.NewReader(fmt.Sprintf(
+					`{"claimToken":%q,"sessionId":%q,"secret":%q,"activity":{"at":%q,"backgroundWork":{"running":true,"kinds":["async-job"]}}}`,
+					worker.token, worker.session, worker.secret, report.At.Format(time.RFC3339Nano)))).WithContext(ctx)
+				recorder := httptest.NewRecorder()
+				h.handler.ServeHTTP(recorder, request)
+				answered <- recorder
+			}()
+			if tc.gaveUp {
+				giveUp()
+			}
+			release()
+			first := testwait.Receive(t, "the answer to the report sent while the machine decided", answered)
+
+			if tc.gaveUp {
+				// The client is gone; it sends the same report again.
+				first = worker.reportOver(worker.secret, report)
+			}
+			if first.Code != http.StatusNoContent {
+				t.Fatalf("the report = %d %s, want 204 once the decision it waited behind ended", first.Code, first.Body)
+			}
+			rowReads(t, h, worker.token, generation, report, "after the decision ended")
+		})
+	}
+}
+
+// holdInDecision has machine, the machine of token, decide a closed stream inside the probe of
+// its process, held until the returned release, which lets the probe answer and waits for the
+// decision to end. A test that ends before it releases is released at its cleanup.
+func holdInDecision(t *testing.T, h *harness, machine *supervise.Machine, token claim.Token) (release func()) {
+	t.Helper()
+	inside, held := make(chan struct{}), make(chan struct{})
+	h.runtime.HoldProbe(func(loc runtime.Locator) {
+		if loc.Claim != token {
+			return
+		}
+		h.runtime.HoldProbe(nil)
+		close(inside)
+		<-held
+	})
+	decided := make(chan error, 1)
+	var once bool
+	release = func() {
+		if once {
+			return
+		}
+		once = true
+		close(held)
+		if err := testwait.Receive(t, "the held decision to end", decided); err != nil {
+			t.Errorf("the held decision of %s ended with %v, want nil: the probe found the process running", token, err)
+		}
+	}
+	t.Cleanup(release)
+	go func() {
+		decided <- machine.Handle(store.ForConcurrentWorker(context.Background()), supervise.StreamClosed{Claim: token})
+	}()
+	testwait.Receive(t, "the probe of "+string(token)+" to wait inside the runtime", inside)
+	if machine.Deciding() == nil {
+		t.Fatalf("the machine of %s decides nothing while its probe waits, want the closed stream's decision", token)
+	}
+	return release
+}

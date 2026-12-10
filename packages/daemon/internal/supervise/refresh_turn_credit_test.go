@@ -39,6 +39,7 @@ func TestACreditWhoseTurnIsRunningIsCountedByACorrectionMadeDuringTheTurn(t *tes
 	h.reach(StateIdle)
 	h.m.deps.PluginContract = refreshContract
 
+	h.reportActivity()
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep", Credit: gate.Admit()})
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 
@@ -120,6 +121,7 @@ func TestACreditItsMachineNoLongerHoldsIsTakenBackAtTheSecondCorrection(t *testi
 			h := pacedHarness(t, wakeRate, func(d *Deps) { d.RefreshGate = gate })
 			h.reach(StateIdle)
 			h.m.deps.PluginContract = refreshContract
+			h.reportActivity()
 			h.must(StalePlugin{Claim: h.token, Trigger: "sweep", Credit: gate.Admit()})
 			h.wantWaitingWake(WakePluginRefresh)
 

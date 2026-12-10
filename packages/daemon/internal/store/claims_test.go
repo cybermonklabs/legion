@@ -2008,6 +2008,47 @@ func TestAnActivityReportOfALaunchThatIsGoneIsRefused(t *testing.T) {
 	}
 }
 
+// A delayed report of the replaced launch that says nothing of its own runs leaves the running
+// work the current launch reported, though it is dated after that report: the store writes a
+// report onto the launch it names alone, so nothing is written and the current launch's report
+// stands, and the old one is answered as a claim the store does not hold at that launch, which
+// the route answers with claim.InvalidSecret. A stale-plugin refresh held for that running work
+// reads it from this row (supervise.ReplacementHold), so the old report written here would let
+// the refresh end the work the hold keeps.
+func TestAnOldGenerationSettledReportLeavesTheCurrentRunningReport(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-213-implementer")
+	if err := store.PutClaim(ctx, c); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	old := c.Generation
+	c.Generation++
+	c.State = supervise.StateReady
+	if err := store.PutClaim(ctx, c); err != nil {
+		t.Fatalf("record the launch that replaced the process: %v", err)
+	}
+	running := claim.SessionActivity{At: time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond),
+		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}}}
+	if known, err := store.PutClaimActivity(ctx, c.Token, c.Generation, running); err != nil || !known {
+		t.Fatalf("PutClaimActivity of the current launch's running work = %t, %v", known, err)
+	}
+
+	settled := claim.SessionActivity{At: time.Now().UTC()}
+	known, err := store.PutClaimActivity(ctx, c.Token, old, settled)
+	if err != nil {
+		t.Fatalf("PutClaimActivity of the old launch's settled report: %v", err)
+	}
+	if known {
+		t.Error("the settled report of a launch that is gone was answered as one the store holds")
+	}
+	if at, background, kinds, _ := storedActivity(t, store, c.Token); !at.Equal(running.At) || !background || kinds != "async-job" {
+		t.Fatalf("after the old launch's settled report the row reads %s, background %t, kinds %q; want the current launch's report of %s, background true, kinds %q",
+			at, background, kinds, running.At, "async-job")
+	}
+}
+
 // The kinds a session names reach the architect's worker-background-stalled notice and the
 // daemon's log, and the session chooses every word it sends, so the write keeps only the three
 // known kinds, in the session's order, and drops every other string. Whether work is running is

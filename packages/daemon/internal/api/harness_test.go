@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -96,6 +97,32 @@ type testSupervisor struct {
 	// Machine lookup: a test about a route whose read of the record a fact overtakes commits that
 	// fact there, between the route's read and the claim it acts on.
 	beforeCreate, beforeMachine func()
+	// posted is every event a route posted to a claim's machine (Post), in order, which this
+	// directory hands to no machine: a test reads what the route asked of the machine, and no
+	// decision of the machine's follows from it.
+	posted []postedEvent
+}
+
+// postedEvent is one event a route posted (testSupervisor.Post), with the claim it was for.
+type postedEvent struct {
+	token claim.Token
+	ev    supervise.Event
+}
+
+// Post records ev for the claim's machine and answers that it was taken, as the daemon's
+// supervisor answers for a claim it supervises (internal/daemon's supervisor.post).
+func (s *testSupervisor) Post(token claim.Token, ev supervise.Event) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.posted = append(s.posted, postedEvent{token: token, ev: ev})
+	return true
+}
+
+// posts is every event a route has posted so far (Post), in order.
+func (s *testSupervisor) posts() []postedEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.posted)
 }
 
 // once takes the hook *at, clearing it, under the supervisor's lock, so it runs on one call alone.

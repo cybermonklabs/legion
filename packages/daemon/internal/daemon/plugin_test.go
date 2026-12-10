@@ -48,13 +48,17 @@ import (
 // trigger: contract is the daemon's own (supervise.Deps.PluginContract) and relaunchable its
 // PluginRelaunchable — the registration path's own switch (staleRegistration); the boot pass reads
 // s.plan.pluginRelaunchable instead, which the boot tests below set on the bare *supervision they
-// build around this supervisor.
+// build around this supervisor. Its machines read each launch's activity report from the store
+// they write their claims to (Deps.ClaimActivity, outboxClaimStore.ClaimActivity), as the daemon
+// wires the store's own read.
 func newPluginSupervisor(t *testing.T, contract int, relaunchable bool) (*supervisor, *fake.Runtime) {
 	t.Helper()
 	rt := fake.NewRuntime()
+	claims := &outboxClaimStore{}
 	sup := newSupervisor(context.Background(), nil, "legion", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
-		Runtime: rt, Conns: fake.NewConns(), Store: &outboxClaimStore{}, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
+		Runtime: rt, Conns: fake.NewConns(), Store: claims, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
+		ClaimActivity:      claims.ClaimActivity,
 		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     contract,
@@ -63,6 +67,56 @@ func newPluginSupervisor(t *testing.T, contract int, relaunchable bool) (*superv
 	}
 	t.Cleanup(sup.stop)
 	return sup, rt
+}
+
+// reportedSettled is reportedWith of the report that nothing of the process's own runs, dated now:
+// an automatic stale-plugin refresh replaces a worker's process only once that process has
+// reported so (supervise.ReplacementHold).
+func reportedSettled(t *testing.T, sup *supervisor, claims ...supervise.Claim) []supervise.Claim {
+	t.Helper()
+	return reportedWith(t, sup, claim.SessionActivity{At: time.Now()}, claims...)
+}
+
+// reportedWith writes each of claims to the store of sup, which holds every claim a boot
+// restores, and then activity as its process's report onto the claim's generation
+// (outboxClaimStore.PutClaimActivity, by the store's own rules). It answers the claims with the
+// report the store then holds on each, which is how a boot and a sweep read them.
+func reportedWith(t *testing.T, sup *supervisor, activity claim.SessionActivity, claims ...supervise.Claim) []supervise.Claim {
+	t.Helper()
+	ctx := context.Background()
+	rows := sup.deps.Store.(*outboxClaimStore)
+	reported := make([]supervise.Claim, 0, len(claims))
+	for _, c := range claims {
+		if err := rows.PutClaim(ctx, c); err != nil {
+			t.Fatalf("store %s: %v", c.Token, err)
+		}
+		if known, err := rows.PutClaimActivity(ctx, c.Token, c.Generation, activity); err != nil || !known {
+			t.Fatalf("report the activity of %s's process: known %v, %v", c.Token, known, err)
+		}
+		report, held, err := rows.ClaimActivity(ctx, c.Token, c.Generation)
+		if err != nil || !held {
+			t.Fatalf("read the report of %s back: held %v, %v", c.Token, held, err)
+		}
+		c.ActivityAt, c.ActivityBackground, c.ActivityKinds = report.At, report.Background, report.Kinds
+		reported = append(reported, c)
+	}
+	return reported
+}
+
+// reportsSettled writes, for each of tokens, its process's report that nothing of its own runs
+// onto launch generation of its claim, through the store's own write (putActivity, the activity
+// route's store.Store.PutClaimActivity), dated now: what an automatic stale-plugin refresh waits
+// for before it replaces a worker's process (supervise.ReplacementHold).
+func reportsSettled(t *testing.T, cfg config.Config, generation uint64, tokens ...claim.Token) {
+	t.Helper()
+	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer st.Close()
+	for _, token := range tokens {
+		putActivity(t, st, token, generation)
+	}
 }
 
 func pluginTestLocator(token claim.Token) *runtime.Locator {
@@ -107,6 +161,7 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: sessionFiles[implementer],
 			PluginContract: contracts[implementer], Locator: pluginTestLocator(implementer)},
 	)
+	reportsSettled(t, cfg, 1, architect, implementer)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
 	logs := &syncBuffer{}
@@ -187,6 +242,7 @@ func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *test
 			Generation: 1, State: supervise.StateReady, Session: "ses_architect", SessionFile: filepath.Join(cfg.StateDir, "architect.jsonl"),
 			PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(current)},
 	)
+	reportsSettled(t, cfg, 1, stale)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 20 * time.Millisecond
@@ -276,6 +332,7 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"),
 			PluginContract: 0, Locator: pluginTestLocator(stale)},
 	)
+	reportsSettled(t, cfg, 1, stale)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
 	logs := &syncBuffer{}
@@ -386,7 +443,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	}
 	// The suspended claim records no process: a suspension lets its own go (supervise's letGo).
 	claims := []supervise.Claim{
-		inRound(live, claim.RoleImplementer, supervise.StateIdle, pluginTestLocator(live)),
+		reportedSettled(t, sup, inRound(live, claim.RoleImplementer, supervise.StateIdle, pluginTestLocator(live)))[0],
 		inRound(suspended, claim.RoleTester, supervise.StateSuspended, nil),
 	}
 	// The live claim's end waits on its feed until the refresh pass has posted, so that pass reads

@@ -303,6 +303,7 @@ func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 	rig.driftsBy(driftOf(runtime.DriftImage))
 	rig.sweepsSettled(2)
 	rig.wantNoRound("the sweeps before the lane")
+	rig.reportsNothingRunning(claim.RoleImplementer)
 	claims, err := rig.sup.Claims(rig.ctx)
 	if err != nil {
 		t.Fatalf("read the claims for the lane: %v", err)

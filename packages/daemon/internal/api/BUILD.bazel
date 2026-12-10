@@ -289,6 +289,7 @@ go_test(
         "shaped_answers_test.go",
         "slots_reading_test.go",
         "spawn_pod_wait_test.go",
+        "stale_drain_test.go",
         "stale_plugin_test.go",
         "stall_record_test.go",
         "state_blocked_test.go",

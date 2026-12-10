@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -39,9 +40,16 @@ const (
 // of the kinds named, or none running when it names none.
 func (h *harness) reportActivity(kinds ...string) {
 	h.t.Helper()
+	h.reportActivityOf(h.token, h.generation(), kinds...)
+}
+
+// reportActivityOf is reportActivity for the process of another claim of the harness's daemon,
+// token, at its launch generation.
+func (h *harness) reportActivityOf(token claim.Token, generation uint64, kinds ...string) {
+	h.t.Helper()
 	report := ActivityReport{At: h.clock.Now(), Background: len(kinds) > 0, Kinds: kinds}
-	if !h.store.reportActivity(h.token, h.generation(), report) {
-		h.t.Fatalf("the store refused the report of launch %d", h.generation())
+	if !h.store.reportActivity(token, generation, report) {
+		h.t.Fatalf("the store refused the report of %s at launch %d", token, generation)
 	}
 }
 
@@ -114,9 +122,11 @@ func TestARelaunchRecordsAPromptRetirement(t *testing.T) {
 }
 
 // The stale-plugin relaunch and the stale registration: both let a process that ran an older
-// plugin go and start it again on the current one, and both record what it ended under that
-// cause. The lane's own pass relaunches an idle claim; the registration path relaunches the
-// process whose registration it refuses.
+// plugin go and start it again on the current one. The lane's own pass relaunches an idle claim;
+// the registration path relaunches the process whose registration it refuses. Neither replaces a
+// process whose report names running work (rows `sweep/background` and `reregister/background` of
+// TestEveryAutomaticReplacementPathReadsTheHold), so the process here reports that nothing runs,
+// and a let-go that ended no turn, no task and no background work records nothing (recordEnd).
 func TestARelaunchRecordsAStalePluginRelaunch(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -137,17 +147,14 @@ func TestARelaunchRecordsAStalePluginRelaunch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateIdle)
-			h.reportActivity("subagent", "async-job")
+			h.reportActivity()
 			h.m.deps.PluginContract = 25
-			stale, at := h.generation(), h.clock.Now()
 
 			tc.relaunch(h)
 
 			h.wantState(StateLaunching)
 			h.wantCalls("Resume", 1)
-			h.wantEnded(EndedWork{At: at, Cause: endStalePlugin, Generation: stale,
-				Background: true, Kinds: []string{"subagent", "async-job"}, Reported: true})
-			h.wantEndedLine(endStalePlugin)
+			h.wantNoEnded()
 		})
 	}
 }
@@ -239,15 +246,15 @@ func TestARelaunchRecordsAtAParkedWakesTurn(t *testing.T) {
 		if got := h.store.load(h.token).EndedWork; got.Cause != "" {
 			t.Fatalf("the park recorded %+v, want nothing before the turn lets the process go", got)
 		}
-		h.reportActivity("subagent")
-		parked := h.generation()
+		// The process reports in the wait that nothing runs. A report that names running work
+		// holds the refresh at this turn (TestARefreshWhoseClaimReportsBackgroundWorkInsideTheWaitRelaunchesNothing),
+		// so the turn lets go a process that ended nothing, and records nothing (recordEnd).
+		h.reportActivity()
 
 		h.advance(waiting.At.Sub(h.clock.Now()))
 
 		h.wantState(StateLaunching)
-		h.wantEnded(EndedWork{At: waiting.At, Cause: endStalePlugin, Generation: parked,
-			Background: true, Kinds: []string{"subagent"}, Reported: true})
-		h.wantEndedLine(endStalePlugin)
+		h.wantNoEnded()
 	})
 
 	t.Run("a repoint whose process began its task's turn in the wait", func(t *testing.T) {
@@ -402,25 +409,25 @@ func TestARelaunchRecordsAFailure(t *testing.T) {
 	h.wantEndedLine(cause)
 }
 
-// A relaunch does not wait for the background work it ends: the launch that replaces the process
-// runs in the very decision that decided it, a subagent reported running or not — the runtime's
-// Resume is called before that decision returns — and what it ended is a record and a line
-// beside it. A store that cannot answer the read costs the record its report — the process is
+// A relaunch, once decided, waits for nothing: the launch that replaces the process runs in the
+// very decision that decided it — the runtime's Resume is called before that decision returns —
+// and what it ended is a record and a line beside it. A stale-plugin relaunch is decided only over
+// a report that says nothing runs (row `sweep/background` of
+// TestEveryAutomaticReplacementPathReadsTheHold holds the other case), so it records nothing. A
+// store that cannot answer the read costs the record of a death its report — the process is
 // recorded as one the daemon has no report of — and never the relaunch.
 func TestARelaunchRecordsAndDoesNotWait(t *testing.T) {
-	t.Run("a subagent reported running", func(t *testing.T) {
+	t.Run("nothing reported running", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateIdle)
-		h.reportActivity("subagent")
+		h.reportActivity()
 		h.m.deps.PluginContract = 25
-		stale, at := h.generation(), h.clock.Now()
 
 		h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
 		h.wantCalls("Resume", 1)
 		h.wantState(StateLaunching)
-		h.wantEnded(EndedWork{At: at, Cause: endStalePlugin, Generation: stale,
-			Background: true, Kinds: []string{"subagent"}, Reported: true})
+		h.wantNoEnded()
 	})
 
 	t.Run("a read the store does not answer", func(t *testing.T) {
@@ -815,9 +822,11 @@ func TestARelaunchRecordsNothingWhenNothingRan(t *testing.T) {
 
 // A newer record replaces one nobody has been told yet as the union of the two: the death that
 // cut a subagent and a task's turn off is still untold when the relaunched process — sent the
-// task, its turn not yet begun, and running a job of its own — is relaunched onto the current
-// plugin, so the newer record takes the newer cause and keeps the turn, the task and both kinds,
-// though the process it now lets go was in no turn and confirmed no task.
+// task, its turn not yet begun, and running a job of its own — is replaced at a moved address, so
+// the newer record takes the newer cause and keeps the turn, the task and both kinds, though the
+// process it now lets go was in no turn and confirmed no task. The let-go is a repoint: an
+// automatic stale-plugin refresh no longer replaces a process whose report names running work
+// (ReplacementHold), so the union is reached through a let-go that reads no hold.
 func TestARelaunchRecordsTheUnionWithAnUntoldRecord(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateWorking)
@@ -831,12 +840,11 @@ func TestARelaunchRecordsTheUnionWithAnUntoldRecord(t *testing.T) {
 		t.Fatalf("the task after the relaunch is %+v, want it sent and not yet in a turn", p)
 	}
 	h.reportActivity("async-job")
-	h.m.deps.PluginContract = 25
-	stale, at := h.generation(), h.clock.Now()
+	repointed, at := h.generation(), h.clock.Now()
 
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+	h.observe(runtime.StaleAddress)
 
-	h.wantEnded(EndedWork{At: at, Cause: endStalePlugin, Generation: stale, Turn: true, TaskTurn: true,
+	h.wantEnded(EndedWork{At: at, Cause: endRepointed, Generation: repointed, Turn: true, TaskTurn: true,
 		Background: true, Kinds: []string{"subagent", "async-job"}, Reported: true})
 }
 
@@ -1234,6 +1242,11 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 			cause     string
 			died      bool
 			displaced bool
+			// settledOnly is an end that replaces no process whose report names running work, so
+			// it has no cell with the subagent report: the stale-plugin relaunch, whose case with a
+			// subagent running is the row `sweep/background` of
+			// TestEveryAutomaticReplacementPathReadsTheHold.
+			settledOnly bool
 		}{
 			{name: "a death", end: func(h *harness) { h.observe(runtime.Gone) },
 				cause: endDied(runtime.Observation{Kind: runtime.Gone}), died: true},
@@ -1243,9 +1256,12 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 				// process comes up on the contract this daemon now speaks.
 				h.deps.PluginContract, h.m.deps.PluginContract = 25, 25
 				h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-			}, cause: endStalePlugin},
+			}, cause: endStalePlugin, settledOnly: true},
 			{name: "a displacement", end: func(h *harness) { h.observeDisplaced(runtime.Gone) }, cause: endDisplaced, displaced: true},
 		} {
+			if tc.settledOnly && len(report.kinds) > 0 {
+				continue
+			}
 			t.Run(tc.name+": "+report.name, func(t *testing.T) {
 				h, task := idleWithItsResultToCome(t, report.kinds...)
 				cutOff, at := h.generation(), h.clock.Now()

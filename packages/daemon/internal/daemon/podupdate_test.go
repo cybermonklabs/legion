@@ -2606,6 +2606,9 @@ func TestStalePluginLeavesAClaudeWorkerAloneUnderKubernetesAndRelaunchesItUnderT
 			)
 			rig.s.cfg.Runtime = config.Runtime{Name: tc.runtimeName}
 			rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}
+			for _, role := range tc.relaunched {
+				rig.reportsNothingRunning(role)
+			}
 			claims, err := rig.sup.Claims(rig.ctx)
 			if err != nil {
 				t.Fatalf("read the claims for the sweep: %v", err)

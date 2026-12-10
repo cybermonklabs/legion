@@ -620,6 +620,22 @@ func (s *memStore) ClaimActivity(_ context.Context, token claim.Token, generatio
 	return ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, Kinds: slices.Clone(c.ActivityKinds)}, true, nil
 }
 
+// PutClaimActivity is the store's write of a session's activity report
+// (store.Store.PutClaimActivity), which the machine makes for the report of a claim whose plugin
+// is stale (RequestActivity, Deps.PutClaimActivity): it writes through reportActivity's rules and
+// answers whether the store holds the claim at that launch, or the error a test injected
+// (fail("PutClaimActivity")).
+func (s *memStore) PutClaimActivity(_ context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error) {
+	s.mu.Lock()
+	err := s.failures["PutClaimActivity"]
+	s.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	return s.reportActivity(token, generation, ActivityReport{At: activity.At, Background: activity.BackgroundWork.Running,
+		Kinds: slices.Clone(activity.BackgroundWork.Kinds)}), nil
+}
+
 // step is the record the store holds for token, as a claim read carries it back.
 func (s *memStore) step(token claim.Token) StepRecord {
 	s.mu.Lock()
@@ -967,6 +983,9 @@ func newBareHarness(t *testing.T) *harness {
 		ClaimActivity: h.store.ClaimActivity,
 		Specs:         h.specs,
 		Clock:         h.clock,
+		// The store's write of the report of a claim whose plugin is stale, which the machine
+		// takes as a request (RequestActivity); a test reads it back through ClaimActivity.
+		PutClaimActivity: h.store.PutClaimActivity,
 		// Both handlers over the one logger: the text buffer every test that reads lines uses,
 		// and the recorder a test that reads an attribute's own value asks (logRecords.of).
 		Log: slog.New(logRecorder{
