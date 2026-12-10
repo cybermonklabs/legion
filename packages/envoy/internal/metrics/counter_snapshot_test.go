@@ -77,21 +77,23 @@ func TestASnapshotScrapeCannotMixTwoCommittedFloorStates(t *testing.T) {
 	}
 
 	// The publisher commits until the scrapers have made scrapesDuring scrapes between its
-	// commits, so the scrapes overlap commits whatever the machine's speed.
+	// commits and have read at least two distinct commits, so the scrapes overlap commits whatever
+	// the machine's speed, also where the publisher gets no CPU while the scrapers run.
 	const scrapesDuring = 500
 	const scrapers = 4
 	var (
-		wg      sync.WaitGroup
-		done    atomic.Bool
-		scrapes atomic.Int64
-		last    atomic.Uint64
-		seen    sync.Map
+		wg       sync.WaitGroup
+		done     atomic.Bool
+		scrapes  atomic.Int64
+		last     atomic.Uint64
+		seen     sync.Map
+		distinct atomic.Int64
 	)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		defer done.Store(true)
-		for k := uint64(1); k == 1 || scrapes.Load() < scrapesDuring; k++ {
+		for k := uint64(1); k == 1 || scrapes.Load() < scrapesDuring || distinct.Load() < 2; k++ {
 			committed.Store(&floorState{k: k})
 			last.Store(k)
 		}
@@ -116,7 +118,9 @@ func TestASnapshotScrapeCannotMixTwoCommittedFloorStates(t *testing.T) {
 					fail(fmt.Sprintf("a scrape wrote no committed passed total: %v\n%s", err, body))
 					continue
 				}
-				seen.Store(k, true)
+				if _, loaded := seen.LoadOrStore(k, true); !loaded {
+					distinct.Add(1)
+				}
 				want := map[string]string{
 					`envoy_test_floor_passed_total{durable="delivery-events"}`:                    strconv.FormatUint(k, 10),
 					`envoy_test_floor_passed_total{durable="legion-go-wake"}`:                     strconv.FormatUint(2*k, 10),
@@ -139,11 +143,9 @@ func TestASnapshotScrapeCannotMixTwoCommittedFloorStates(t *testing.T) {
 	if final := samples(scrape(t, r))[`envoy_test_floor_frontier`]; final != strconv.FormatUint(5*commits, 10) {
 		t.Fatalf("the scrape after the last commit read frontier %q, want the last commit's %d", final, 5*commits)
 	}
-	distinct := 0
-	seen.Range(func(any, any) bool { distinct++; return true })
-	t.Logf("%d scrapes during %d commits read %d distinct commits", scrapes.Load(), commits, distinct)
-	if distinct < 2 {
-		t.Fatalf("the scrapes read %d distinct commits, want scrapes that overlapped several", distinct)
+	t.Logf("%d scrapes during %d commits read %d distinct commits", scrapes.Load(), commits, distinct.Load())
+	if distinct.Load() < 2 {
+		t.Fatalf("the scrapes read %d distinct commits, want scrapes that overlapped several", distinct.Load())
 	}
 	// Each scrape, the four concurrent ones, the one before any commit and the last, called the
 	// collector's function once.
@@ -234,4 +236,69 @@ func TestASnapshotCollectorsFamiliesAreListedWithTheirFixedLabels(t *testing.T) 
 		}
 	}()
 	New().NewSnapshotCollector(func(*SnapshotSamples) {}, frontier)
+}
+
+// A sparse snapshot counter keeps no series of its own: its fixed lists may cross into more
+// combinations than a program could serve, so the family builds no table of them, and a scrape
+// writes only the combinations the collector's function set in that scrape, in the order of their
+// label text, beside the dense families of the same collector. A value outside its label's list
+// counts as that label's Other, two such values adding up there, and a scrape before any count
+// writes the family's HELP and TYPE lines and no sample. Registry.Series lists the family with its
+// fixed lists, Other in each, as a fixed metric.
+func TestASparseSnapshotCounterWritesOnlyTheCombinationsItWasGiven(t *testing.T) {
+	t.Parallel()
+	many := func(name string, n int) Label {
+		values := make([]string, n)
+		for i := range values {
+			values[i] = fmt.Sprintf("%s%03d", name, i)
+		}
+		return Label{Name: name, Values: values}
+	}
+	family, code := many("family", 40), many("code", 240)
+	origin := Label{Name: "origin", Values: []string{"sdk", "raw"}}
+	requests := NewSparseSnapshotCounter("envoy_test_requests_total", "Requests the test counts", family, origin, code)
+	if kept := len(requests.set.values) + len(requests.set.formatted) + len(requests.set.order); kept != 0 {
+		t.Fatalf("the sparse counter kept %d entries for the combinations of its lists, want none", kept)
+	}
+	valid := NewSnapshotGauge("envoy_test_valid", "Whether the test's cut is valid")
+	r := New()
+	var counted atomic.Bool
+	r.NewSnapshotCollector(func(s *SnapshotSamples) {
+		s.Uint(valid, 1)
+		if !counted.Load() {
+			return
+		}
+		s.Uint(requests, 7, "family039", "raw", "code000")
+		s.Uint(requests, 3, "family001", "sdk", "code239")
+		s.Uint(requests, 1, "family001", "an-origin-outside-the-list", "code-outside-the-list")
+		s.Uint(requests, 2, "family001", "another-origin", "code-outside-too")
+		s.Uint(requests, 5, "family001", "raw", "code010")
+	}, requests, valid)
+
+	before := "# HELP envoy_test_requests_total Requests the test counts\n" +
+		"# TYPE envoy_test_requests_total counter\n"
+	if got := string(r.Text("envoy_test_requests_total")); got != before {
+		t.Fatalf("the text before any count reads\n%s\nwant\n%s", got, before)
+	}
+	counted.Store(true)
+	want := before +
+		`envoy_test_requests_total{family="family001",origin="other",code="other"} 3` + "\n" +
+		`envoy_test_requests_total{family="family001",origin="raw",code="code010"} 5` + "\n" +
+		`envoy_test_requests_total{family="family001",origin="sdk",code="code239"} 3` + "\n" +
+		`envoy_test_requests_total{family="family039",origin="raw",code="code000"} 7` + "\n"
+	if got := string(r.Text("envoy_test_requests_total")); got != want {
+		t.Fatalf("the text of the counted combinations reads\n%s\nwant\n%s", got, want)
+	}
+	if got := samples(scrape(t, r)); len(got) != 5 || got["envoy_test_valid"] != "1" {
+		t.Fatalf("the scrape wrote the samples %v, want the four counted combinations and the gauge", got)
+	}
+
+	withOther := func(l Label) Label { return Label{Name: l.Name, Values: append(slices.Clone(l.Values), Other)} }
+	wantSeries := []Series{
+		{Name: "envoy_test_requests_total", Type: "counter", Labels: []Label{withOther(family), withOther(origin), withOther(code)}, Fixed: true},
+		{Name: "envoy_test_valid", Type: "gauge", Labels: []Label{}, Fixed: true},
+	}
+	if got := r.Series(); fmt.Sprint(got) != fmt.Sprint(wantSeries) {
+		t.Fatalf("Series() = %+v, want %+v", got, wantSeries)
+	}
 }
