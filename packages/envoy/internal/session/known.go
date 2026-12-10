@@ -777,6 +777,17 @@ func (s *KnownSessions) Opened() bool {
 	return watcher != nil && watcher.Servable() == nil
 }
 
+// ReadErr is the store's watcher's kvwatch.Watcher.ReadErr, or nil before the store opens its
+// bucket. kvwatch.Watcher.ReadErr documents the paths that count. The store is none of the
+// listener's caches, so the self-health monitor never restarts a listener over it, and /healthz
+// answers this degraded, with the fields of a healthy answer, rather than unhealthy.
+func (s *KnownSessions) ReadErr() error {
+	if watcher := s.watch(); watcher != nil {
+		return watcher.ReadErr()
+	}
+	return nil
+}
+
 // logger is the logger WithKnownSessionLogger set, or the default one.
 func (s *KnownSessions) logger() *slog.Logger {
 	if s.log == nil {

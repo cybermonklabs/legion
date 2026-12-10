@@ -37,11 +37,35 @@ func WithRequestWait(d time.Duration) Option {
 // WithKeys watches only the keys matching keys, a KV key pattern whose `*` matches one token and
 // `>` the rest, in place of every key of the bucket (jetstream.AllKeys). Every read and every
 // record this package's docs name is then one of those keys alone: a read delivers each of them the
-// bucket holds, its completion removes from the cache what it did not find among them, and no other
-// key reaches the cache. Dispatch's watch of the CI verify requests watches their keys alone
+// bucket holds, the keys it lists before it completes are those alone (bus.KeyValue.StoredKeys), its
+// completion removes from the cache what it did not find among them, and no other key reaches the
+// cache. Its consumer is filtered to the read barrier's key too (bus.BarrierKey,
+// bus.KeyValue.WatchKeysAndBarrier), which no such pattern need match, so it delivers the barrier
+// each read writes and waits for (watchKeys); that delivery is no record, and no cache or scan
+// sees it. Dispatch's watch of the CI verify requests watches their keys alone
 // (cistore.VerifyWatch).
 func WithKeys(keys string) Option {
 	return func(w *Watcher) { w.keys = keys }
+}
+
+// WithoutWrites says the watcher's holder writes no key of its bucket: its NATS grant reads the
+// bucket and refuses every write to it (natsgrant.KVRead), as the listener's grant does for the
+// Legion task bucket its task relay watches (cmd/listener's taskRelay). The holder says so when it
+// makes the watcher, and the watcher never finds it out from a refused write. Such a watcher's
+// read writes no barrier (bus.KeyValue.WriteBarrier) and uses no stream sequence as a cut: once
+// its scan has ended it lists the keys the bucket's stream holds a message on, from the stream's
+// leader (bus.KeyValue.StoredKeys), reads from the leader the newest message of every key listed,
+// whatever the read delivered for it, and of every row of the copy the read has no evidence of
+// (bus.KeyValue.NewestHeldFromLeader, a stream message get by the key's subject), applies each
+// through Cache.Apply, whose fence takes only a record newer than the copy's, and then completes
+// as every read does, sweeping what it found no evidence of (verifyStored says why that is
+// complete). Every call it makes is one natsgrant.KVRead grants. It costs one leader read per key
+// the bucket holds a message on at every read, beside one key listing, where a watcher that writes
+// barriers reads from the leader only what its read did not deliver: fit for a bucket of a few
+// keys, as the task bucket is (one per claim). Without this option every read writes a barrier
+// and waits past it (beginSettle), so a holder whose grant refuses that write completes no read.
+func WithoutWrites() Option {
+	return func(w *Watcher) { w.withoutWrites = true }
 }
 
 // Backoff is a wait that grows with each try: First before the first, doubled at each try after
@@ -60,18 +84,20 @@ func (b Backoff) Wait(n int) time.Duration {
 }
 
 // WithRereadBackoff has every re-read the watcher arms wait by backoff, in place of the fixed
-// rereadDelay (and of no wait at all for a bucket a read of its stream found recreated): the n-th
-// re-read armed since the last read that completed waits backoff.Wait(n). Each re-read of a watcher
-// is a new watch of the bucket's last message on each key, which the server serves by walking the
-// stream from the oldest matching message, so a re-read that keeps failing -- a scan that keeps
-// timing out, a stream that answers a watch's create and not its completion check -- would walk it
-// every few seconds for as long as the failure lasts. A read that completes starts the backoff
-// again. While a re-read of a copy that does not follow its bucket waits, the watcher keeps no
-// subscription (retire), so nats.go makes no consumer for it in that wait. That holds only while a
-// stalled read is retired before nats.go's first check of its consumer's heartbeats, so this option
-// also sets the scan idle timeout, to BackoffScanIdleTimeout. Without this option a watcher
-// re-reads at the fixed delays, and keeps the read it is to re-read running until the re-read
-// replaces it, as the listener's caches do.
+// rereadDelay (and of no wait at all for a bucket a read of its stream found recreated, and of the
+// doubling wait of a read that could not settle past its barrier, readAgainUnverified): the n-th
+// re-read armed since the last read that completed waits backoff.Wait(n), whatever made each one.
+// Each re-read of a watcher is a new watch of the bucket's last message on each key, which the
+// server serves by walking the stream from the oldest matching message, so a re-read that keeps
+// failing -- a scan that keeps timing out, a stream that answers a watch's create and not its
+// completion check, a read that cannot get past its barrier -- would walk it every few seconds for
+// as long as the failure lasts. A read that completes starts the backoff again. While a re-read of
+// a copy that does not follow its bucket waits, the watcher keeps no subscription (retire), so
+// nats.go makes no consumer for it in that wait. That holds only while a stalled read is retired
+// before nats.go's first check of its consumer's heartbeats, so this option also sets the scan idle
+// timeout, to BackoffScanIdleTimeout, which bounds a read's wait past its barrier too
+// (armSettle). Without this option a watcher re-reads at the fixed delays, and keeps the read it
+// is to re-read running until the re-read replaces it, as the listener's caches do.
 func WithRereadBackoff(backoff Backoff) Option {
 	return func(w *Watcher) {
 		w.rereadBackoff = backoff
@@ -110,7 +136,8 @@ func WithScanIdleAfterFunc(after AfterFunc) Option {
 // WithBeforeApply has the watcher call before with a read (Read) before it applies each entry that
 // read's scan delivers: on that read's consume goroutine, once for each record taken while the scan
 // is under way, before the record reaches the cache (Cache.Apply), and never for one taken after
-// the scan's end. The entry counts as the scan's last, for its idle wait, from the moment before
+// the scan's end nor for a read barrier (bus.BarrierKey), which reaches no cache. The entry counts
+// as the scan's last, for its idle wait, from the moment before
 // returns. It is a test seam that no deployment sets. A before that blocks holds the read's apply,
 // and so, once nats.go's buffer of the watcher's updates is full, nats.go's handler of the read's
 // subscription, while the connection's reads go on: the server stops sending past its flow-control

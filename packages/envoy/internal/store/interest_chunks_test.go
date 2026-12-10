@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -798,5 +799,38 @@ func TestTheChunkCopysFenceStaysBoundedAcrossRewrites(t *testing.T) {
 	t.Logf("after %d rewrites the bucket holds %d chunks and the chunk copy's fence %d keys", 2*rewrites, live, fenced())
 	if got := fenced(); got > live {
 		t.Fatalf("after %d rewrites the chunk copy's fence holds %d keys, want at most the %d chunks the bucket holds", 2*rewrites, got, live)
+	}
+}
+
+// A read asks the stream's leader about what it has no evidence of in the copy of the interests
+// and in the copy of the chunks alike, each copy over its own keys (interestCache.Unmarked). An
+// earlier read left an interest and a chunk, which the read under way has not delivered, and the
+// stream lists an interest's key and a chunk's key neither copy holds: each of the four is named
+// once. The chunk the read has not delivered is named, so the read removes it
+// (kvchunk.Chunks.CompleteRead) only once the leader has answered for it, and the listed chunk key
+// is named by the copy of the chunks alone: the copy of the interests, asked about it, would name
+// it as an interest it lacks, a second time.
+func TestInterestsUnmarkedNamesEachCopysOwnKeys(t *testing.T) {
+	r := &Registry{index: newSubjectIndex(), now: time.Now}
+	r.cache = newInterestCopy(r)
+	r.chunks = kvchunk.NewChunks(r.now)
+	cache := interestCache{r}
+	heldChunk, storedChunk := kvchunk.Prefix+rand.Text()+".0", kvchunk.Prefix+rand.Text()+".0"
+	read := kvwatch.Read{Epoch: 1}
+	cache.BeginRead(read)
+	cache.Apply(kvwatch.Entry{Key: heldChunk, Value: []byte("a chunk"), Revision: 1, Op: kvwatch.OpPut}, read)
+	cache.Apply(kvwatch.Entry{Key: "ses_held", Value: interestFixture(t, "ses_held", Interest{SessionID: "ses_held", MachineID: "m1", Topics: []string{"notifications.agent.ses_held"}}), Revision: 2, Op: kvwatch.OpPut}, read)
+	cache.CompleteRead(read)
+	if _, held := r.cache.Get("ses_held"); !held || r.chunks.Fenced() != 1 {
+		t.Fatalf("the earlier read left the interest %v and %d chunks, want the interest and its one chunk: the order this row needs did not hold", held, r.chunks.Fenced())
+	}
+
+	cache.BeginRead(read)
+	got := cache.Unmarked([]string{"ses_stored", storedChunk})
+	slices.Sort(got)
+	want := []string{heldChunk, storedChunk, "ses_held", "ses_stored"}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("Unmarked = %v, want %v: the held interest and chunk the read has not delivered, and the listed interest and chunk keys neither copy holds, each once", got, want)
 	}
 }

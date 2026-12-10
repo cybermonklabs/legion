@@ -47,6 +47,95 @@ func (w *Watcher) servable() error {
 	return ErrRefilling
 }
 
+// ErrUnverified is what ReadErr wraps: for longer than the copy's stale bound, reads of the bucket
+// have failed to settle past their barrier and be verified, or one is still waiting, and none
+// completed. Watcher.ReadErr documents the paths that count.
+var ErrUnverified = errors.New("kvwatch: no read could read its bucket past a barrier")
+
+// ReadErr reports reads that have failed to settle past their barrier and be verified, or are
+// still waiting to, for the stale bound with none completing: 2 minutes, or half the stream's
+// MaxAge when that is shorter. Each path below names the test that pins it (read_err_paths_test.go,
+// settle_test.go, without_writes_read_err_test.go and session/known_leader_chunks_test.go).
+//
+// It measures from when the first of them began waiting past its barrier (beginSettle), or, for a
+// watcher whose holder writes no key of its bucket (WithoutWrites), whose read writes no barrier,
+// from its scan's end, when its reads from the stream's leader begin (settleWithoutBarrier): an
+// unbroken run of reads whose settlement failed (settleFailed, readAgainUnverified), or, before any
+// has failed, the one still waiting (TestAReadsWaitPastItsBarrierIsBoundedAndReported), a read
+// with no barrier whose key list or leader reads have not answered among them
+// (TestAWatcherThatMayNotWriteReportsReadsThatDoNotAnswerPastTheStaleBound). A read that may still
+// complete adds to the run when:
+//
+//   - its barrier write fails (TestReadErrReportsAReadFailureThatOutlastsTheStaleBound);
+//   - its wait past the barrier times out, whatever the stream check after the timeout answers
+//     unless it finds the bucket replaced: a check that answers
+//     (TestAReadsWaitPastItsBarrierIsBoundedAndReported) or one that fails
+//     (TestReadErrCountsATimedOutWaitWhoseStreamCheckFails);
+//   - the key list after the barrier fails
+//     (TestReadErrCountsAReadWhoseKeyListFailsAfterTheBarrier);
+//   - a leader read after the barrier fails
+//     (TestReadErrCountsAReadWhoseLeaderReadFailsAfterTheBarrier);
+//   - dependency resolution exhausts RewrittenReadAttempts because a rewrite replaces a manifest
+//     under every attempt to read its needed chunks (resolveNeeds;
+//     session.TestAKnownSessionRewrittenUnderEveryDependencyAttemptFailsTheReadAndReportsReadErr);
+//   - for a watcher whose holder writes no key of its bucket (WithoutWrites), whose read writes
+//     no barrier, the key list or a leader read after its scan fails (verifyStored), counted from
+//     that scan's end and reported under the same ErrUnverified.
+//
+// The count ends:
+//
+//   - for a run, only when a read completes (completeRead;
+//     TestReadErrReportsAReadFailureThatOutlastsTheStaleBound);
+//   - for a wait that no failed read precedes, when its read completes
+//     (TestReadErrEndsAWaitWhoseReadCompletes), and with its generation: a new watch, the
+//     watcher's own end or Stop (clearSettleLocked; TestAWaitItsGenerationEndedIsNoWaitToReadErr).
+//
+// Neither starts nor adds to a run, and each leaves a run there is as it was
+// (TestAnUncountedReadLeavesARunAsItWas: a row for each of the first two and the last, and one for
+// a bucket deleted and one for a bucket deleted and created again, found by the check after a
+// timed-out wait):
+//
+//   - a read whose scan timed out (readAgainLater; TestReadErrCountsNoReadWhoseScanTimedOut);
+//   - a read whose stream check at completion failed after its barrier and leader reads
+//     succeeded (readAgainLater; TestReadErrCountsNoReadWhoseStreamCheckAtCompletionFails);
+//   - a wait whose stream check found its bucket deleted, or deleted and created again, which
+//     counts only while it is under way (settleReplaced): the check after a timed-out wait
+//     (TestReadErrCountsNoWaitThatFoundItsBucketReplaced, a row each), and the check at the
+//     barrier's acknowledgement for a bucket deleted and created again
+//     (TestReadErrCountsNoWaitThatFoundItsBucketReplacedAtItsAcknowledgement);
+//   - the failure of a read that may no longer complete (completes), such as one the connection
+//     dropped under, whose wait counts only while it is under way
+//     (TestReadErrCountsNoFailureOfAReadTheConnectionDroppedUnder, and the row "a read the
+//     connection dropped under" of TestAnUncountedReadLeavesARunAsItWas).
+//
+// From the bound on the copy is refused (Servable), because those reads do not complete, and only
+// a read that completes repairs it. It names the watcher and its bucket, how long the reads have
+// waited and the run's last error, and is nil before the bound and once the run or the wait ends.
+// A cache that answers for two watchers (store.Registry) reports either one's under that one's own
+// name. A watcher whose reads fail so keeps running, so Err stays nil; the listener's /healthz
+// reports this instead.
+func (w *Watcher) ReadErr() error {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	since := w.unverifiedSince
+	if w.unverifiedRuns == 0 {
+		since = w.settleSince
+	}
+	if since.IsZero() {
+		return nil
+	}
+	waiting := w.now().Sub(since)
+	if waiting < w.bound {
+		return nil
+	}
+	if w.unverifiedRuns == 0 {
+		return fmt.Errorf("%s (KV bucket %s): %w for %s, past the %s stale bound: the read is still waiting",
+			w.name, w.bucket, ErrUnverified, waiting.Round(time.Second), w.bound)
+	}
+	return fmt.Errorf("%s (KV bucket %s): %w for %s over %d reads, past the %s stale bound: %w",
+		w.name, w.bucket, ErrUnverified, waiting.Round(time.Second), w.unverifiedRuns, w.bound, w.unverifiedErr)
+}
+
 // WaitComplete blocks until the copy can be served, the state Servable reports, and then returns
 // nil: a view that answers no read until then (store.Registry.RolesHeldBy) gates its caller on
 // this rather than on WaitReady, which a read whose scan timed out releases too. Being servable is
@@ -135,17 +224,25 @@ type Progress struct {
 // and either that stream held no messages (Msgs == 0, so no manifest can name a chunk) or the
 // current read reached LastSeq: it completed at a Read.LastSeq at or past it (which covers a tail
 // message since purged or expired whose revision no scan delivers), or the current watcher, since
-// its watch installed, handed Cache.Apply a record at or past it. Only that read's own progress
-// counts, since every install starts applied again at 0. A watcher delivers in stream order, so
-// once that read has completed too (Following, which the caller checks), every record the bucket
-// stored up through LastSeq is in the copy, or a later record of its key.
+// its watch installed, handed Cache.Apply a record at or past it, or delivered a read barrier at
+// or past it (passBarrier), which on a bucket that took no write since a read is the stream's last
+// message. Only that read's own progress counts, since every install starts applied again at 0. A
+// watcher delivers in stream order, so once that read has completed too (Following, which the
+// caller checks), every record the bucket stored up through LastSeq is in the copy, or a later
+// record of its key.
 //
-// The one window left is a record stored after the current read's own stream read, past its
-// Read.LastSeq, that reached the copy before the current watcher delivered it: one a write site
-// applied, which the read's marks keep (Copy.BeginRead names the gaps they miss), or one the
-// replaced watcher delivered before the install, which the read can sweep until the current
-// watcher delivers it. Neither counts toward applied, so a barrier whose LastSeq reaches such a
-// record waits for the current watcher's own delivery of it.
+// A record stored after the current read's own stream read, past its Read.LastSeq, can reach the
+// copy before the current watcher delivers it: one a write site applied, which the read's marks
+// keep (Copy.BeginRead names the gaps they miss), or one the replaced watcher delivered before the
+// install, which the read has no evidence of. Neither counts toward applied. The read's barrier,
+// and its reads from the stream's leader, close the window the second once left open, in which a
+// read completed and swept such a record while the current watcher's delivery of it was still to
+// come: a read that writes barriers completes only once its own consumer has delivered a record at
+// or past its barrier, which it wrote after such a record, so it has delivered that record first
+// (TestWaitCaughtUpAnswersBehindUntilARewatchsReadKeptTheRecordTheReplacedWatcherDelivered), and a
+// read that writes none reads every key the stream holds from the leader before it completes
+// (verifyStored). Until the read completes the copy does not follow its bucket, and a barrier
+// whose LastSeq reaches such a record waits for the current watcher's own delivery of it.
 //
 // What it does not prove: it does not prove the copy still follows its bucket (the caller checks
 // Following before and after), nor that no record landed after the stream read, nor that the copy

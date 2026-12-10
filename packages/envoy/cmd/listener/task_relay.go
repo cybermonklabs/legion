@@ -270,9 +270,9 @@ func (r *taskRelay) repair(reconnected bool) {
 	r.waitLogged, r.failLogged = false, false
 }
 
-// open opens the bucket on conn, never creating it, makes its watcher, registers the role change
-// hook and starts the watch, whose first read delivers every key the bucket holds, and which
-// reads the bucket whole again readInterval after each read that completed.
+// open opens the bucket on conn, never creating it, makes its watcher (newWatcher), registers the
+// role change hook and starts the watch, whose first read delivers every key the bucket holds, and
+// which reads the bucket whole again readInterval after each read that completed.
 func (r *taskRelay) open(conn *nats.Conn) error {
 	js, err := conn.JetStream(nats.MaxWait(r.openWait))
 	if err != nil {
@@ -282,7 +282,7 @@ func (r *taskRelay) open(conn *nats.Conn) error {
 	if err != nil {
 		return err
 	}
-	w := kvwatch.New(taskRelayName, kv, taskCache{r}, kvwatch.WithLogger(r.logger.Slog()), kvwatch.WithScheduledRead(r.readInterval))
+	w := r.newWatcher(kv, r.logger.Slog())
 	r.mu.Lock()
 	if r.stopped {
 		r.mu.Unlock()
@@ -295,6 +295,19 @@ func (r *taskRelay) open(conn *nats.Conn) error {
 	r.logger.Info(taskRelayOpenedLine,
 		slog.String("bucket", legiontasks.Bucket))
 	return nil
+}
+
+// newWatcher is the watcher of the task bucket through kv, feeding the relay (taskCache) and
+// logging through log, which reads the bucket whole again readInterval after each read that
+// completed. Its holder writes no key of the bucket (kvwatch.WithoutWrites): the listener's grant
+// reads the task bucket and refuses every write to it (natsgrant.Listener's
+// natsgrant.KVRead(legiontasks.Bucket)), so a read that wrote a barrier there would be refused it
+// and complete nothing. Each read instead reads from the stream's leader, once its scan has ended,
+// the newest record of every key the bucket holds, one read per claim with a task at every read,
+// and completes then (kvwatch.WithoutWrites says why that read is complete).
+func (r *taskRelay) newWatcher(kv bus.KeyValue, log *slog.Logger) *kvwatch.Watcher {
+	return kvwatch.New(taskRelayName, kv, taskCache{r}, kvwatch.WithLogger(log), kvwatch.WithScheduledRead(r.readInterval),
+		kvwatch.WithoutWrites())
 }
 
 // failed logs err, a failed open or watch of the bucket, as its kind is logged: a bucket that does
@@ -585,4 +598,31 @@ func (c taskCache) CompleteRead(kvwatch.Read) {
 	}
 	r.reading = false
 	r.seen = nil
+}
+
+// Unmarked names the keys the read has no evidence of, as kvwatch.Copy.Unmarked answers for a
+// copy: each key the relay holds a record of that the read has not delivered (seen), which
+// CompleteRead would drop now, and each key of stored, the keys the bucket's stream holds a message
+// on, that the relay holds no record of and the read has not delivered. The watcher reads each from
+// the stream's leader before CompleteRead drops any (kvwatch.Cache.Unmarked) and hands each record
+// the leader holds to Apply, which marks it seen, so a record is dropped only once the leader
+// answered that the bucket holds none for its key.
+func (c taskCache) Unmarked(stored []string) []string {
+	r := c.r
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var keys []string
+	for key := range r.records {
+		if _, ok := r.seen[key]; !ok {
+			keys = append(keys, key)
+		}
+	}
+	for _, key := range stored {
+		_, held := r.records[key]
+		_, ok := r.seen[key]
+		if !held && !ok {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }

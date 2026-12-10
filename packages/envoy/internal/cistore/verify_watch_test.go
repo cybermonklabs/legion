@@ -19,11 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stalledScans is a bucket's jetstream handle whose every watch creates its consumer on the server,
-// which then serves it, and passes the watcher nothing of what it delivers but its close: a scan
-// that stalls on the client's side alone. nats.go still hears the consumer's records and idle
-// heartbeats, so it makes no consumer of its own; a server that sends nothing is
-// TestAStalledVerifyReadMakesNoConsumerUntilItsReread's. It counts the watches asked for.
+// stalledScans is a bucket's jetstream handle whose every watch, of one key pattern (Watch) or of
+// several (WatchFiltered, which bus.KeyValue.WatchKeysAndBarrier calls for the verify keys and the
+// read barrier's key), creates its consumer on the server, which then serves it, and passes the
+// watcher nothing of what it delivers but its close: a scan that stalls on the client's side
+// alone. nats.go still hears the consumer's records and idle heartbeats, so it makes no consumer
+// of its own; a server that sends nothing is TestAStalledVerifyReadMakesNoConsumerUntilItsReread's.
+// It counts the watches asked for.
 type stalledScans struct {
 	jetstream.KeyValue
 	mu      sync.Mutex
@@ -31,10 +33,20 @@ type stalledScans struct {
 }
 
 func (s *stalledScans) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	return s.stall(func() (jetstream.KeyWatcher, error) { return s.KeyValue.Watch(ctx, keys, opts...) })
+}
+
+func (s *stalledScans) WatchFiltered(ctx context.Context, keys []string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	return s.stall(func() (jetstream.KeyWatcher, error) { return s.KeyValue.WatchFiltered(ctx, keys, opts...) })
+}
+
+// stall counts a watch asked for, makes it with watch, and answers a watcher whose updates carry
+// nothing of what that watch delivers but its close.
+func (s *stalledScans) stall(watch func() (jetstream.KeyWatcher, error)) (jetstream.KeyWatcher, error) {
 	s.mu.Lock()
 	s.watched++
 	s.mu.Unlock()
-	watcher, err := s.KeyValue.Watch(ctx, keys, opts...)
+	watcher, err := watch()
 	if err != nil {
 		return nil, err
 	}

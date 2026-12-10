@@ -18,20 +18,26 @@
 // session's consumer filter (store's roleClaimFromLeader, under Registry.ReadLaneHolders);
 // KeyValue.NewestFromLeader and KeyValue.ReadFromLeader, whose callers decide a delete or the
 // revision a write is fenced on, and who holds a role, for the session relay's judgement of a role
-// message and the kept lane's handover (store.Registry.RoleClaimFromLeader); and
+// message and the kept lane's handover (store.Registry.RoleClaimFromLeader);
 // KeyValue.GetLatestFromLeader, whose one caller, internal/session's readLatest, reads it for the
 // revision a conditional write that lost to another writes at next (session.SessionRegistry's
 // registration writes), for the record each pass of a rewrite of a session's entry decides from
 // and the revision it writes at, its first pass included, before any write was lost
 // (SessionRegistry.PutClearingGap, SetRepositoryGap, ClearRepositoryGap and RenewWithin), and for
 // SessionRegistry.StoredByWriter, whose callers decide whether the edge listener shows a session,
-// sends to it or names it as a role's holder (cmd/listener's project_scope.go). Each of them makes
-// one stream message get of the key's newest message (leaderMessage), and GetLatest's marker read
-// reads the key's newest message too (newestMessage). KeyValue.GetRevisionFromLeader, which reads
-// one revision of a key, makes its stream message get through leaderMessage as well, read from the
-// leader because a listener's grant holds no direct get by sequence; its one caller,
-// internal/cistore's Store.storedAt, reads a CI record whole at the revision a row of it was made
-// from.
+// sends to it or names it as a role's holder (cmd/listener's project_scope.go);
+// KeyValue.HeldFromLeader, whose one caller, internal/kvwatch's Watcher.verifyUnmarked, decides a
+// removal from it: it reads each key a read of a watched bucket did not deliver before that read
+// completes, and the read removes a row of its copy only where the leader answered that the key
+// holds no record; and KeyValue.NewestHeldFromLeader, whose one caller, internal/kvwatch's
+// Watcher.verifyStored, reads every key a read of a watcher that writes no key of its bucket
+// lists, and applies the newest message each holds, a marker included, before that read completes.
+// Each of them makes one stream message get of the key's newest message
+// (leaderMessage), and GetLatest's marker read reads the key's newest message too (newestMessage).
+// KeyValue.GetRevisionFromLeader, which reads one revision of a key, makes its stream message get
+// through leaderMessage as well, read from the leader because a listener's grant holds no direct
+// get by sequence; its one caller, internal/cistore's Store.storedAt, reads a CI record whole at
+// the revision a row of it was made from.
 //
 // Three deletes are decided from a copy - a store's cache, fed by its watcher of the bucket, or
 // the list of chunk markers that watcher delivered - and not from the leader, and no
@@ -40,12 +46,12 @@
 //     and session's collectChunks). No read of one key proves that no manifest of the bucket
 //     names a chunk, so the cache decides, and only for a chunk its copy has held for
 //     kvchunk.Grace (10 minutes) while no record named it, and only in a pass whose copy follows
-//     the bucket and whose current read has itself applied the bucket stream's last sequence,
-//     read at the pass's start, within kvchunk.WriteBound (1 minute) (kvchunk.CollectionReady,
-//     which says why that names every chunk a manifest stored before that read of the stream
-//     names, and kvwatch.Watcher.WaitCaughtUp the one window it waits out: a manifest the
-//     replaced watcher delivered and the current read swept; a pass whose copy stays behind is
-//     skipped with a WARN).
+//     the bucket and whose current read has itself applied the bucket stream's last sequence, a
+//     read barrier its watcher delivered counting as applied, read at the pass's start, within
+//     kvchunk.WriteBound (1 minute) (kvchunk.CollectionReady, which says why that names every
+//     chunk a manifest stored before that read of the stream names, and
+//     kvwatch.Watcher.WaitCaughtUp why a read that completed past its barrier swept no manifest
+//     the replaced watcher delivered; a pass whose copy stays behind is skipped with a WARN).
 //   - A known-session write's delete of the chunks of the record it replaces (session's
 //     KnownSessions.writeWithin, through kvchunk.Write), whose layout is this listener's copy of
 //     that record. The record's head is written only at the revision the write read (kv.Update
@@ -391,6 +397,55 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	if reads, ok := kv.legacy.(LeaderReads); ok {
 		return reads.NewestFromLeader(ctx, key)
 	}
+	return kv.latestFromLeader(ctx, key)
+}
+
+// HeldFromLeader is GetFromLeader for a key a copy of the bucket holds, the stream lists, or a
+// manifest needs, including a chunk key neither the copy nor the key list holds yet. This package
+// may never have written the key: one stored by a listener built before the KV key check, up to the
+// server's 4 KiB control line (testnats.LegacyKeys), which RefusesRead refuses because a direct get
+// would put it in the request's subject. The stream message get puts it in the request's body
+// instead (`{"last_by_subj":"$KV.<bucket>.<key>"}`, nats.go@v1.55.0 jsm.go:1294-1346), so the
+// leader reads every key the stream holds. It refuses only what no record of the bucket can be
+// stored under: the read barrier's key (ErrReservedKey) and a key that is no valid subject token
+// (ErrInvalidSubject). kvwatch reads with it each key a read did not deliver, a row of its copy or
+// a key the stream lists (StoredKeys), before it removes any (Watcher.verifyUnmarked), and each
+// chunk a manifest needs before it applies any answer (Watcher.resolveNeeds): a refusal there
+// would keep the row and fail every read.
+func (kv KeyValue) HeldFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	entry, err := kv.NewestHeldFromLeader(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if entry.Operation() != nats.KeyValuePut {
+		return nil, nats.ErrKeyNotFound
+	}
+	return entry, nil
+}
+
+// NewestHeldFromLeader is HeldFromLeader with the delete and purge markers answered rather than
+// reported as a key that is not there, as NewestFromLeader answers them: key's newest message on
+// the bucket's stream, read from the stream's leader by the key's subject, whose Operation is
+// nats.KeyValueDelete or nats.KeyValuePurge for a marker. A key the stream holds no message for is
+// nats.ErrKeyNotFound; its refusals, errors and bound are HeldFromLeader's. kvwatch reads with it
+// every key the stream lists (StoredKeys) for a read of a watcher whose holder writes no key of the
+// bucket, and applies the message it answers, a marker included, before that read completes
+// (Watcher.verifyStored): such a read writes no barrier its consumer could pass, so a delete its
+// scan did not deliver reaches the copy only through this read.
+func (kv KeyValue) NewestHeldFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if key == BarrierKey {
+		return nil, fmt.Errorf("%w: key %q", ErrReservedKey, key)
+	}
+	if !validSubject(key) {
+		return nil, fmt.Errorf("%w: key %q", ErrInvalidSubject, key)
+	}
+	return kv.latestFromLeader(ctx, key)
+}
+
+// latestFromLeader is the stream message get of key's newest message that NewestFromLeader and
+// NewestHeldFromLeader send, answered as NewestFromLeader documents: GetFromLeader and
+// HeldFromLeader answer a delete or purge marker as nats.ErrKeyNotFound.
+func (kv KeyValue) latestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	message, err := kv.leaderMessage(ctx, key, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
 		return js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+key, opt)
 	})

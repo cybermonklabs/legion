@@ -10,6 +10,7 @@ paths:
   - packages/envoy/internal/cistore/verify_watch_test.go
   - packages/envoy/internal/cistore/verify_watch_listing_test.go
   - packages/envoy/internal/cistore/verify_watch_stall_test.go
+  - packages/envoy/internal/cistore/verify_window_test.go
   - packages/envoy/internal/cistore/marks.go
   - packages/envoy/internal/cistore/marks_test.go
   - packages/envoy/dispatchwire/checks

@@ -22,7 +22,8 @@
 // manifest names before it hands the record back. A read from the bucket that meets a chunk a
 // rewrite deleted under it reads the manifest again (Read). A cache fed by a watcher of the bucket,
 // which delivers each key's last message in stream order, is delivered a manifest's chunks before
-// the manifest itself, and joins it from the chunks it was delivered (Chunks).
+// the manifest itself, and joins it from the chunks it was delivered (Chunks); the watcher's
+// leader verification reads the chunks a manifest needs before it applies the manifest (Needs).
 //
 // No chunk stays in the bucket that no record names. A write deletes the chunks of the record it
 // replaced once its own head has landed, and its own chunks when the bucket refused its head or it
@@ -48,6 +49,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 // Prefix begins the key of every chunk, and no record's key: a write of a record under a key with
@@ -84,8 +86,9 @@ const Grace = 10 * time.Minute
 
 // readAttempts bounds the times a read from the bucket reads a record again after a rewrite
 // deleted one of its chunks under it (Read). A record is rewritten seconds apart at the most, so a
-// read is overtaken that often only by a burst of writes, past which the caller sees ErrMoved.
-const readAttempts = 5
+// read is overtaken that often only by a burst of writes, past which the caller sees ErrMoved. It
+// is kvwatch's bound for the same case in leader verification (kvwatch.RewrittenReadAttempts).
+const readAttempts = kvwatch.RewrittenReadAttempts
 
 var (
 	// ErrDamaged is a record no read can join: a manifest this build cannot decode, chunks that do

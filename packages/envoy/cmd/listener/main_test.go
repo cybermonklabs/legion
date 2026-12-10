@@ -1920,10 +1920,11 @@ func TestSessionsHandler_IncludesTitle(t *testing.T) {
 	}
 	waitForRegistry(t, registry)
 	waitForSessions(t, sessions)
-	// The two waits above end once each copy has completed its first read of its bucket, not once
-	// it holds the row written above while that read ran: such a write can still be removed by the
-	// read's end until the watcher delivers its record (kvwatch.Copy.BeginRead names those gaps).
-	// The list is read once both copies hold their row.
+	// The two waits above end once each copy has completed its first read of its bucket. That read
+	// keeps the row written above while it ran: it completes only once its own consumer has passed
+	// its barrier and the stream's leader has answered for every key it holds no evidence of
+	// (kvwatch.Watcher.verifyUnmarked), so no read's end removes the row. The list is read once each
+	// copy answers its row itself.
 	testwait.Until(t, "the session copy to hold ses_titled and the interest copy its row", func() (string, bool) {
 		entry, sessionErr := sessions.Get("ses_titled")
 		interest, cached := registry.Cached("ses_titled")

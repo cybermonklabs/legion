@@ -227,8 +227,9 @@ func writeListRefilling(w http.ResponseWriter) {
 // (bus.ErrRefused) is the caller's own input, so it is answered naming why: a message too large to
 // take whole, or a session id or role whose KV key would make a subject too long (bus.ErrTooLarge),
 // is a 413, and any other refusal, a topic or key NATS does not accept in a subject
-// (bus.ErrInvalidSubject) or a key outside nats.go's key alphabet (bus.ErrInvalidKey: `ses:bad`), a
-// 400. A write that lost its compare-and-set to other listeners' writes on every attempt and ends
+// (bus.ErrInvalidSubject), a key outside nats.go's key alphabet (bus.ErrInvalidKey: `ses:bad`) or
+// the key kvwatch's read barrier is written under (bus.ErrReservedKey), a 400. A write that lost
+// its compare-and-set to other listeners' writes on every attempt and ends
 // as session.ErrWriteConflict, or as the interest writer's own give-up,
 // store.ErrInterestTopicsNotMerged or store.ErrInterestTopicsNotRemoved, wrote nothing and is a
 // 503 with Retry-After: 1, whatever status the caller names, whose message is busUnansweredPrefix
@@ -346,14 +347,14 @@ const grantGuardPrefix = "envoy: the role grant guard refused the claim because 
 // A publish the server denied (bus.ErrPublishDenied) is answered ahead of both, because it is
 // neither. bus.ErrRefused's members (internal/bus/nats.go) are each a refusal of the caller's bytes
 // that the same bytes meet at every attempt: this client's own, decided before anything is sent -
-// bus.ErrInvalidSubject, bus.ErrInvalidKey, bus.ErrNoForwardMsgID, kvchunk.ReservedKey, and
-// bus.ErrTooLarge for a message past the max payload - or the stream's refusal of a value past its
-// bucket's largest value (JetStream's 10054, sent after the write), which bus.ErrTooLarge names
-// too. A denial is the opposite: the bytes are fine, and the publish reached a
-// server that answered `-ERR 'Permissions Violation for Publish to "<subject>"'` and dropped it,
-// which internal/bus names bus.ErrPublishDenied around nats.ErrPermissionViolation and the
-// server's own text (confirmPublished for a core publish, deniedPublish for a JetStream one). So
-// it is not an outage and not a malformed request, and retrying it can never succeed: the grant
+// bus.ErrInvalidSubject, bus.ErrInvalidKey, bus.ErrReservedKey, bus.ErrNoForwardMsgID,
+// kvchunk.ReservedKey, and bus.ErrTooLarge for a message past the max payload - or the stream's
+// refusal of a value past its bucket's largest value (JetStream's 10054, sent after the write),
+// which bus.ErrTooLarge names too. A denial is the opposite: the bytes are fine, and the publish
+// reached a server that answered `-ERR 'Permissions Violation for Publish to "<subject>"'` and
+// dropped it, which internal/bus names bus.ErrPublishDenied around nats.ErrPermissionViolation and
+// the server's own text (confirmPublished for a core publish, deniedPublish for a JetStream one).
+// So it is not an outage and not a malformed request, and retrying it can never succeed: the grant
 // this listener connects with forbids the subject until an operator changes it. 403 says exactly
 // that - the request was understood and the server refuses to authorise it - where 400 would
 // blame the caller's bytes, which are fine, and where any 5xx would be retried:
@@ -2778,6 +2779,13 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		}
 		var roleWarning string
 		body.Role, roleWarning = d.registry.ClaimedRole(body.Role)
+		// The claimant's session key is checked before the copy is asked, which answers a key
+		// no session can be registered under (bus.ErrRefused: the read barrier's key among them)
+		// as an unknown session: such a key is the caller's input to fix, a 400 or 413.
+		if err := d.sessions.RefusesKey(body.SessionID); err != nil {
+			writeNATSError(w, err, http.StatusBadRequest, err.Error())
+			return
+		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		// The claimant's registration is the record this listener's cache holds (Get), in any
@@ -2802,11 +2810,6 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			cancelRead()
 		}
 		switch {
-		case errors.Is(err, bus.ErrRefused):
-			// The read reports a refused key as a missing one too, so this test comes first:
-			// writeStoreError answers it as the 413 or 400 it is.
-			writeStoreError(ctx, w, err, http.StatusBadRequest)
-			return
 		case errors.Is(err, nats.ErrKeyNotFound):
 			writeJSONError(w, http.StatusNotFound, "session is not registered")
 			return

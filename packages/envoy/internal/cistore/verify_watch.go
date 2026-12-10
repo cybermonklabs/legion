@@ -303,3 +303,14 @@ func (c verifyCache) CompleteRead(read kvwatch.Read) {
 	c.v.stream = read.Stream
 	c.v.maxAge = read.MaxAge
 }
+
+// Unmarked names the verify keys the read has no evidence of (kvwatch.Copy.Unmarked): each request
+// the copy holds that the read has not delivered, and each key of stored, the verify keys the
+// bucket's stream holds a message on, that the copy holds no request for and the read has not
+// delivered. The watcher reads each from the stream's leader before CompleteRead removes any of
+// them (kvwatch.Cache.Unmarked).
+func (c verifyCache) Unmarked(stored []string) []string {
+	c.v.mu.Lock()
+	defer c.v.mu.Unlock()
+	return c.v.requests.Unmarked(stored)
+}

@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -925,4 +926,40 @@ func TestAnEarlierBuildReadsAChunkedKnownSessionRecordAsTheSameSession(t *testin
 		t.Fatalf("an earlier build reads the topics %v, want the covering %v", earlier.Topics, want)
 	}
 	requireKnownTopics(t, "this build's store", openKnownOn(t, conn, time.Now), "ses_known_overlap", registered)
+}
+
+// A read asks the stream's leader about what it has no evidence of in the copy of the records and
+// in the copy of the chunks alike, each copy over its own keys (knownCache.Unmarked). An earlier
+// read left a record and a chunk, which the read under way has not delivered, and the stream lists
+// a record's key and a chunk's key neither copy holds: each of the four is named once. The chunk
+// the read has not delivered is named, so the read removes it (kvchunk.Chunks.CompleteRead) only
+// once the leader has answered for it, and the listed chunk key is named by the copy of the chunks
+// alone: the copy of the records, asked about it, would name it as a record it lacks, a second
+// time.
+func TestKnownSessionsUnmarkedNamesEachCopysOwnKeys(t *testing.T) {
+	t.Parallel()
+	known := newKnownSessions(nil, knownSessionsOpts{now: time.Now})
+	cache := knownCache{known}
+	heldChunk, storedChunk := kvchunk.Prefix+rand.Text()+".0", kvchunk.Prefix+rand.Text()+".0"
+	value, err := json.Marshal(KnownSession{SessionID: "ses_held", Topics: []string{"notifications.agent.ses_held"}, LastSeen: time.Now().UnixMilli()})
+	if err != nil {
+		t.Fatalf("encode ses_held: %v", err)
+	}
+	read := kvwatch.Read{Epoch: 1}
+	cache.BeginRead(read)
+	cache.Apply(kvwatch.Entry{Key: heldChunk, Value: []byte("a chunk"), Revision: 1, Op: kvwatch.OpPut}, read)
+	cache.Apply(kvwatch.Entry{Key: "ses_held", Value: value, Revision: 2, Op: kvwatch.OpPut}, read)
+	cache.CompleteRead(read)
+	if _, held := known.cached("ses_held"); !held || known.chunks.Fenced() != 1 {
+		t.Fatalf("the earlier read left the record %v and %d chunks, want the record and its one chunk: the order this row needs did not hold", held, known.chunks.Fenced())
+	}
+
+	cache.BeginRead(read)
+	got := cache.Unmarked([]string{"ses_stored", storedChunk})
+	slices.Sort(got)
+	want := []string{heldChunk, storedChunk, "ses_held", "ses_stored"}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("Unmarked = %v, want %v: the held record and chunk the read has not delivered, and the listed record and chunk keys neither copy holds, each once", got, want)
+	}
 }

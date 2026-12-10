@@ -342,6 +342,7 @@ type feedsNothing struct{}
 func (feedsNothing) BeginRead(kvwatch.Read)            {}
 func (feedsNothing) Apply(kvwatch.Entry, kvwatch.Read) {}
 func (feedsNothing) CompleteRead(kvwatch.Read)         {}
+func (feedsNothing) Unmarked([]string) []string        { return nil }
 
 // requireRolesOrUnanswered fails the test unless recorder answers 200 with the session's rows
 // (rolesOf reads them) holding exactly want, or exactly kept, the copy the view had when the read
@@ -447,15 +448,18 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 // DefaultSubPendingBytesLimit, 500,000 messages and 64 MiB), so nats.go drops none as a slow
 // consumer.
 //
-// The read under test, the Rewatch's watch on a connection of the row's own, waits on four things
+// The read under test, the Rewatch's watch on a connection of the row's own, waits on five things
 // in turn: the server's answer to the watch's create, which nats.go waits 5 s for (the JetStream
 // request wait, bus.KeyValue.WatchKeys); each release of the stand-in; the end of its scan,
-// nats.go's nil after the last record; then its read of the bucket's stream, which the watcher
-// makes once the scan has ended (kvwatch's completeRead) and waits 10 s for (bus.RequestTimeout).
-// Both limits run on the machine's clock, the second since no bus client owns the connection, and
-// no hold falls in front of either answer: the create has been answered before the watch installs
-// the read, and the stream read is sent only once the scan has ended. The row's waits name these
-// in turn. The scan's idle wait (kvwatch.ScanIdleTimeout, 10 s) is held as well: the registry's
+// nats.go's nil after the last record; the barrier the watcher writes once the scan has ended and
+// its delivery through the read's own consumer (kvwatch's beginSettle); then its reads of the
+// stream's leader and of the bucket's stream before the read completes (kvwatch's finishSettle and
+// completeRead), the stream read waited 10 s for (bus.RequestTimeout). The create's and the stream
+// read's limits run on the machine's clock, the second since no bus client owns the connection,
+// and no hold falls in front of any of these answers: the create has been answered before the
+// watch installs the read, and the barrier and the stream reads are sent only once the scan has
+// ended. The row's waits name these in turn. The scan's idle wait (kvwatch.ScanIdleTimeout, 10 s)
+// is held as well: the registry's
 // role watch arms it through a watcherWaits the row never fires (kvwatch.WithScanIdleAfterFunc). A
 // hold does not count toward that wait, since the watcher takes an entry as the scan's last from
 // the moment the stand-in returns, but a scan whose records stopped coming would time out, and the
