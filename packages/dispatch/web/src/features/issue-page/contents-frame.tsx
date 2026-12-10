@@ -40,7 +40,7 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
   return (
     <aside
       aria-label={CONTROL_LABELS.contents}
-      className={`sticky top-[var(--issue-identity-height,0px)] flex h-[calc(100dvh-var(--issue-identity-height,0px))] shrink-0 flex-col overflow-y-auto border-r ${pageLineBorder} ${pagePaneBg}`}
+      className={`sticky top-[var(--issue-identity-height,0px)] flex h-[calc(100dvw-var(--issue-identity-height,0px))] shrink-0 flex-col overflow-y-auto border-r ${pageLineBorder} ${pagePaneBg}`}
       data-testid="issue-contents"
       style={{ width: `${fit.width}px` }}
     >
