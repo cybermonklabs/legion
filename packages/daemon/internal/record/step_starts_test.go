@@ -51,10 +51,11 @@ func runTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task stri
 	return taskOf(t, tx, issue, generation, task).ID
 }
 
-// end ends the open run ref names through EndRun, and fails unless it was open.
+// end ends the open run ref names through EndRun, naming no end commit, and fails unless it was
+// open.
 func end(t *testing.T, tx pgx.Tx, ref StepRef) Run {
 	t.Helper()
-	run, ended, err := NewStore().EndRun(t.Context(), tx, ref)
+	run, ended, err := NewStore().EndRun(t.Context(), tx, ref, "")
 	if err != nil || !ended {
 		t.Fatalf("EndRun of %+v = %t, %v; want it ended now", ref, ended, err)
 	}
@@ -253,11 +254,11 @@ func TestOneRunOfAStepEndsOnce(t *testing.T) {
 		if ended := end(t, tx, first.Ref); ended.Ref != first.Ref || ended.Mark != RunEnded || ended.Claim != merger || !ended.StartedAt.Equal(at) {
 			t.Fatalf("the first end = %+v; want the first run, its claim and its moment, ended now", ended)
 		}
-		if _, ended, err := store.EndRun(t.Context(), tx, first.Ref); err != nil || ended {
+		if _, ended, err := store.EndRun(t.Context(), tx, first.Ref, ""); err != nil || ended {
 			t.Fatalf("a second end of the same run = %t, %v; want the run already ended", ended, err)
 		}
 		next := start(t, tx, "LEGION-1", merge, merger, at)
-		if _, ended, err := store.EndRun(t.Context(), tx, first.Ref); err != nil || ended {
+		if _, ended, err := store.EndRun(t.Context(), tx, first.Ref, ""); err != nil || ended {
 			t.Fatalf("an end of the first run while the next is open = %t, %v; want nothing ended", ended, err)
 		}
 		if got := runsOf(t, tx, "LEGION-1"); !reflect.DeepEqual(got, []string{"merge 0 1 ended", "merge 0 2 open"}) {
@@ -686,7 +687,7 @@ func TestTheBootOpensAStepNoStartCountedAtTheCount0(t *testing.T) {
 			t.Fatal("a second open of the same run wrote it again, want nothing")
 		}
 		end(t, tx, run.Ref)
-		if _, ended, err := store.EndRun(t.Context(), tx, run.Ref); err != nil || ended {
+		if _, ended, err := store.EndRun(t.Context(), tx, run.Ref, ""); err != nil || ended {
 			t.Fatalf("a second end of that run = %t, %v; want none", ended, err)
 		}
 		if next := start(t, tx, "LEGION-1", accepting, architect, at); next.Ref.Starts() != 1 {
@@ -806,7 +807,7 @@ func TestTheBootOpensAnUncountedPlaceAtTheNextCount(t *testing.T) {
 				if _, err := tx.Exec(t.Context(), `update step_starts set run = 'uncounted' where issue = 'LEGION-1' and starts = 2`); err != nil {
 					t.Fatalf("mark the place's latest run uncounted as the roll forward does: %v", err)
 				}
-				if _, ended, err := store.EndRun(t.Context(), tx, second.Ref); err != nil || ended {
+				if _, ended, err := store.EndRun(t.Context(), tx, second.Ref, ""); err != nil || ended {
 					t.Fatalf("EndRun of the uncounted run before the boot = %t, %v; want no run ended", ended, err)
 				}
 				opened, err := store.OpenUncountedStep(t.Context(), tx, second.Ref.Task(), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, runStart(testing3, tester, later))
@@ -821,7 +822,7 @@ func TestTheBootOpensAnUncountedPlaceAtTheNextCount(t *testing.T) {
 					t.Fatalf("LatestRun after the open = %+v, %t, %v; want the third count, its start, open", run, ran, err)
 				}
 				end(t, tx, run.Ref)
-				if _, ended, err := store.EndRun(t.Context(), tx, run.Ref); err != nil || ended {
+				if _, ended, err := store.EndRun(t.Context(), tx, run.Ref, ""); err != nil || ended {
 					t.Fatalf("a second end of that run = %t, %v; want none", ended, err)
 				}
 				if next := start(t, tx, "LEGION-1", testing3, tester, later); next.Ref.Starts() != 4 {
@@ -1004,7 +1005,7 @@ func TestAZeroTaskIDIsRefused(t *testing.T) {
 				t.Fatalf("%s of the zero TaskID = %v, want the identity refused before SQL", op.name, err)
 			}
 		}
-		if _, ended, err := store.EndRun(t.Context(), tx, open.Ref); err != nil || !ended {
+		if _, ended, err := store.EndRun(t.Context(), tx, open.Ref, ""); err != nil || !ended {
 			t.Fatalf("EndRun of the open run = %t, %v; want it ended: the refusals are of the identities alone", ended, err)
 		}
 	})
@@ -1032,7 +1033,7 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 					return err
 				}},
 				{"EndRun", func(tx pgx.Tx) error {
-					_, _, err := store.EndRun(t.Context(), tx, ref)
+					_, _, err := store.EndRun(t.Context(), tx, ref, "")
 					return err
 				}},
 				{"KeepStartTotals", func(tx pgx.Tx) error {
@@ -1069,8 +1070,80 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 				}
 			}
 		}
-		if _, ended, err := store.EndRun(t.Context(), tx, open.Ref); err != nil || !ended {
+		if _, ended, err := store.EndRun(t.Context(), tx, open.Ref, ""); err != nil || !ended {
 			t.Fatalf("EndRun of the open run = %t, %v; want it ended: the refusals are of the references alone", ended, err)
+		}
+	})
+}
+
+// A start keeps the commit its step starts at, and the end of its run keeps the commit it ends at.
+// The next start of the place is a run of its own: it keeps its own start commit, and no end commit
+// until its end. A start that names no commit keeps none.
+func TestAStepStartKeepsItsCommits(t *testing.T) {
+	const (
+		startCommit = "1111111111111111111111111111111111111111"
+		endCommit   = "2222222222222222222222222222222222222222"
+	)
+	st := migratedStore(t)
+	store := NewStore()
+	implementing1 := StepPlace{Task: "a", Kind: "step", Place: 1}
+	const implementer claim.Token = "legion-legion-legion-1-implementer"
+	at := time.Date(2026, 11, 23, 15, 0, 0, 0, time.UTC)
+	// kept is what a run keeps of its start and its end: its count, its claim, its moment, where it
+	// stands and its two commits.
+	type kept struct {
+		starts     int64
+		claim      claim.Token
+		at         time.Time
+		mark       StepRun
+		start, end string
+	}
+	keptOf := func(run Run) kept {
+		return kept{starts: run.Ref.Starts(), claim: run.Claim, at: run.StartedAt, mark: run.Mark, start: run.StartCommit, end: run.EndCommit}
+	}
+	begin := func(tx pgx.Tx, commit *string) Run {
+		t.Helper()
+		run, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 1, implementing1.Task),
+			TaskPlace{Kind: implementing1.Kind, Position: implementing1.Place}, RunStart{Claim: implementer, StartedAt: at,
+				Record: func(ref StepRef) StepRecord {
+					return StepRecord{ID: fmt.Sprint(ref.Starts()), Task: "a", Step: 1, Kind: "step", Agent: string(implementer), StartedAt: &at,
+						StartCommit: commit}
+				}})
+		if err != nil {
+			t.Fatalf("StartRun: %v", err)
+		}
+		return run
+	}
+	read := func(tx pgx.Tx, ref StepRef) kept {
+		t.Helper()
+		run, found, err := store.Run(t.Context(), tx, ref)
+		if err != nil || !found {
+			t.Fatalf("Run of %+v = %t, %v; want the stored run", ref, found, err)
+		}
+		return keptOf(run)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		first := begin(tx, new(startCommit))
+		want := kept{starts: 1, claim: implementer, at: at, mark: RunOpen, start: startCommit}
+		if got := keptOf(first); got != want {
+			t.Fatalf("StartRun = %+v; want %+v", got, want)
+		}
+		if got := read(tx, first.Ref); got != want {
+			t.Fatalf("Run of the start = %+v; want %+v", got, want)
+		}
+		want.mark, want.end = RunEnded, endCommit
+		if got, ended, err := store.EndRun(t.Context(), tx, first.Ref, endCommit); err != nil || !ended || keptOf(got) != want {
+			t.Fatalf("EndRun of the run at %s = %+v, %t, %v; want %+v", endCommit, keptOf(got), ended, err, want)
+		}
+		if got := read(tx, first.Ref); got != want {
+			t.Fatalf("Run of the ended run = %+v; want %+v", got, want)
+		}
+		next := begin(tx, nil)
+		if got, want := read(tx, next.Ref), (kept{starts: 2, claim: implementer, at: at, mark: RunOpen}); got != want {
+			t.Fatalf("Run of the next start, which names no commit = %+v; want %+v", got, want)
+		}
+		if got := read(tx, first.Ref); got != want {
+			t.Fatalf("Run of the first run after the next start = %+v; want it as it ended: %+v", got, want)
 		}
 	})
 }

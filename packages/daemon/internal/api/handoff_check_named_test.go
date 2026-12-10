@@ -102,6 +102,109 @@ func TestAMergerCanCompleteItsMergeWhileTheIssueIsVerifying(t *testing.T) {
 	}
 }
 
+// A merger whose claim has served no run may finish the merge while its merging task is still
+// unread and the issue is already in verifying. The held task backs that merge's completion, so
+// it clears what the issue owes, and still backs a retry after the mark is cleared: the retry
+// reaches the recorded completion's key instead of being refused as a completion of no run.
+func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *testing.T) {
+	h, handlers, _ := statusHarness(t)
+	merger := untaskedClaim(t, h, statusRoot, claim.RoleMerger)
+	mergedWithItsMergerAtWork(t, h, handlers, merger.token)
+	holdingTask(t, h, merger, supervise.RequestDeliver{
+		ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1})
+
+	request := HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}
+	completion(t, h.complete(request))
+	if stored := readIssue(t, h, statusRoot); stored == nil || stored.MergerCompletionOwed {
+		t.Fatalf("the record of %s after reporting = %+v, want it to owe no merger completion", statusRoot, stored)
+	}
+	request.GrantID = merger.grant(t)
+	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+}
+
+// The merger's held-task exception takes only its own unread merging task, of the issue's current
+// generation and of the entry its run stands on, and only while the issue is in verifying. A
+// merger's held merging task of another entry is refused naming both entries. A task of another
+// generation, a task of another phase, another role's claim holding the merging task, and the
+// merger's own merging task while the issue is in implementing, after a move back, are each
+// refused HANDOFF_NO_RUN with their case's reason. None records a completion or clears what the
+// issue still owes its merger.
+func TestACompletionInVerifyingOrImplementingFromAHeldTaskThatBacksNoneIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		role        claim.Role
+		mergerEntry int64
+		at          phase.Phase // the issue's phase at the completion; zero leaves it in verifying
+		task        supervise.RequestDeliver
+		says        []string
+	}{
+		{
+			name: "a merging task of another entry", role: claim.RoleMerger, mergerEntry: 2,
+			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1},
+			says: []string{"the task this claim holds (outbox:merge-1) is entry 1 of the merging phase, and the merger's row of LEGION-208 stands on entry 2"},
+		},
+		{
+			name: "a merging task of another generation", role: claim.RoleMerger, mergerEntry: 1,
+			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 2, Phase: phase.Merging, Entry: 1},
+			says: []string{"the task this claim holds (outbox:merge-1) is generation 2's, and LEGION-208 is on generation 1"},
+		},
+		{
+			name: "an implementing task", role: claim.RoleImplementer, mergerEntry: 1,
+			task: supervise.RequestDeliver{ID: "outbox:implement-1", Task: "Implement the change.", Generation: 1, Phase: phase.Implementing, Entry: 1},
+			says: []string{"the task this claim holds (outbox:implement-1) is the implementing phase's, and LEGION-208 is in verifying"},
+		},
+		{
+			name: "a merger holding a task of another phase", role: claim.RoleMerger, mergerEntry: 1,
+			task: supervise.RequestDeliver{ID: "outbox:implement-2", Task: "Implement the change.", Generation: 1, Phase: phase.Implementing, Entry: 2},
+			says: []string{"the task this claim holds (outbox:implement-2) is the implementing phase's, and LEGION-208 is in verifying"},
+		},
+		{
+			name: "a reviewer holding the merging task", role: claim.RoleReviewer, mergerEntry: 1,
+			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1},
+			says: []string{"the task this claim holds (outbox:merge-1) is the merging phase's, and LEGION-208 is in verifying"},
+		},
+		{
+			name: "a merger holding its merge task while the issue is in implementing", role: claim.RoleMerger, mergerEntry: 1, at: phase.Implementing,
+			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1},
+			says: []string{"the task this claim holds (outbox:merge-1) is the merging phase's, and LEGION-208 is in implementing"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, handlers, _ := statusHarness(t)
+			var merger, worker liveClaim
+			if tc.role == claim.RoleMerger {
+				merger = untaskedClaim(t, h, statusRoot, claim.RoleMerger)
+				worker = merger
+			} else {
+				merger = newLiveClaim(t, h, statusRoot, claim.RoleMerger)
+				worker = untaskedClaim(t, h, statusRoot, tc.role)
+			}
+			mergedWithItsMergerAtWork(t, h, handlers, merger.token)
+			if tc.mergerEntry != 1 {
+				seedEntryRun(t, h, statusRoot, claim.RoleMerger, record.RunEntry{Entry: tc.mergerEntry, Task: "Merge pull request #42."})
+			}
+			if tc.at != "" {
+				acceptPhase(t, h, statusRoot, tc.at)
+			}
+			holdingTask(t, h, worker, tc.task)
+
+			message := refused(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "the work is done", Commit: defectHead}),
+				http.StatusConflict, "HANDOFF_NO_RUN")
+			for _, want := range append(tc.says, "nothing was recorded") {
+				if !strings.Contains(message, want) {
+					t.Fatalf("the refusal = %q, want it to say %q", message, want)
+				}
+			}
+			if stored := readIssue(t, h, statusRoot); stored == nil || !stored.MergerCompletionOwed {
+				t.Fatalf("the record of %s after the refusal = %+v, want it still to owe the merger's completion", statusRoot, stored)
+			}
+			if stored := recordedCompletions(t, h, tc.role); stored != 0 {
+				t.Fatalf("the refused completion was recorded as processed %d times, want none", stored)
+			}
+		})
+	}
+}
+
 func assertNoNamedFact(t *testing.T, h *harness, facts *factRecorder) {
 	t.Helper()
 	if got := facts.recorded(); len(got) != 0 {

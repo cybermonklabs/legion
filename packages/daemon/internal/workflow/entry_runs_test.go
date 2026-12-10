@@ -166,7 +166,7 @@ func seedRunAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 			return err
 		}
 		if ran && latest.Mark == record.RunOpen {
-			if _, _, err := records.EndRun(ctx, tx, latest.Ref); err != nil {
+			if _, _, err := records.EndRun(ctx, tx, latest.Ref, ""); err != nil {
 				return err
 			}
 		}
@@ -180,7 +180,7 @@ func seedRunAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 			seeded = run
 			return err
 		}
-		seeded, _, err = records.EndRun(ctx, tx, run.Ref)
+		seeded, _, err = records.EndRun(ctx, tx, run.Ref, "")
 		return err
 	})
 	return seeded

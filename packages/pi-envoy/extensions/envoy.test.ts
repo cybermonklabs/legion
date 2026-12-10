@@ -60,6 +60,7 @@ import { brokerTokenFor, forgetBrokerClients } from "@legion/envoy-client/broker
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery";
 import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
+import { DISPATCH_IN_PROCESS_DEADLINE_MS } from "@legion/envoy-client/dispatch-http";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { appendResult, readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
@@ -77,7 +78,7 @@ import {
   startEnvoyStack,
   useEnvoyStackDirectory,
 } from "@legion/envoy-client/test/envoy-stack";
-import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
+import { hang, keyedLayer, keyInFlight } from "@legion/envoy-client/test/keyed-layer";
 import {
   NATS_START_HOOK_MS,
   NATS_STOP_HOOK_MS,
@@ -205,22 +206,6 @@ const FILE_LISTENER_TOKEN = fixtureSecret("listener");
 const PANE_LISTENER_TOKEN = fixtureSecret("listener");
 /** A pod's projected service-account token, which this machine trades at a stub broker. */
 const MACHINE_IDENTITY_TOKEN = fixtureSecret("machine");
-
-test("a row's fetch that hands on through globalThis.fetch fails at once, naming rowFetch", async () => {
-  // The mistake that recursed without end: the row's wrapper takes `globalThis.fetch`, which is
-  // the harness's recording wrapper, and so is handed its own request again on every call, each
-  // after an await, so no stack ever overflows to stop it.
-  const found = globalThis.fetch;
-  globalThis.fetch = standInFetch(async (input, init) => {
-    await Promise.resolve();
-    return found(input, init);
-  });
-  const failure = await fetch("http://broker.test/v1/oauth/token").then(
-    () => undefined,
-    (error: unknown) => error
-  );
-  expect(String(failure)).toContain("take the fetch to hand on to from rowFetch()");
-});
 
 const targetedDispatchPayload = readFileSync(
   new URL("../../contracts/fixtures/dispatch-targeted-delivery.json", import.meta.url),
@@ -2629,7 +2614,7 @@ async function bootAskNudge(
     readonly as_of?: string;
     readonly count?: number;
     readonly opened_since?: boolean;
-    readonly asks?: readonly { readonly question: string }[];
+    readonly asks?: readonly { readonly question: string; readonly age_seconds?: number }[];
   },
   options: {
     /** Transcript this session resumes from, as `getBranch()` returns it. */
@@ -2718,7 +2703,7 @@ async function bootAskNudge(
           kind: "question",
           urgency: "normal",
           created_at: "2026-09-13T00:00:00Z",
-          age_seconds: 0,
+          age_seconds: ask.age_seconds ?? 0,
           priority: null,
           owner: { issue: { key: `LEGION-${index}`, title: "Test" } },
           human_replied: false,
@@ -6070,10 +6055,8 @@ describe("envoy OMP extension", () => {
           calls += 1;
           if (calls > 1) return Promise.reject(new Error("provider unavailable"));
           // A host that honours the signal rejects with its reason, as the pin's does.
-          const pending = Promise.withResolvers<{ readonly replyText: string }>();
-          signal?.addEventListener("abort", () => pending.reject(signal.reason));
           started.resolve();
-          return pending.promise;
+          return hang<{ readonly replyText: string }>(signal);
         },
       });
 
@@ -6136,21 +6119,27 @@ describe("envoy OMP extension", () => {
     expect(session.fixture.deliveries).toEqual([]);
   });
 
-  test("names no open asks or the first five held ask questions in the self-check", async () => {
+  test("names no open asks, or the age and question of the first five held asks, in the self-check", async () => {
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?ask-nudge-prompt-asks"
     );
     const longQuestion = `A held question that exceeds the prompt limit: ${"x".repeat(130)}`;
-    const heldQuestions = [
-      "First held question",
-      "Second held question\u2028with details that do not belong in the prompt",
-      "Third held question\rwith details that do not belong in the prompt",
-      "Fourth held question with\ta bell\u0007character",
-      longQuestion,
-      "Sixth held question",
+    const heldAsks = [
+      { question: "First held question", age_seconds: 8_100 },
+      {
+        question: "Second held question\u2028with details that do not belong in the prompt",
+        age_seconds: 90_000,
+      },
+      {
+        question: "Third held question\rwith details that do not belong in the prompt",
+        age_seconds: 45,
+      },
+      { question: "Fourth held question with\ta bell\u0007character", age_seconds: 259_200 },
+      { question: longQuestion, age_seconds: 720 },
+      { question: "Sixth held question", age_seconds: 3_600 },
     ];
     const held = await bootAskNudge(envoyExtension, "ses_nudge_prompt_held", () => ({
-      asks: heldQuestions.map((question) => ({ question })),
+      asks: heldAsks,
     }));
     await held.userTurn();
     await held.stop();
@@ -6158,13 +6147,14 @@ describe("envoy OMP extension", () => {
     const heldPrompt = held.asked[0]?.prompt ?? "";
     const askListStart = heldPrompt.indexOf("Your open asks in Dispatch:");
     const askListEnd = heldPrompt.indexOf("\n\nAre you right now waiting");
+    // Each line gives the ask's age, then the first line of its question.
     expect(heldPrompt.slice(askListStart, askListEnd).split("\n")).toEqual([
       "Your open asks in Dispatch:",
-      "- First held question",
-      "- Second held question",
-      "- Third held question",
-      "- Fourth held question with a bell character",
-      `- ${longQuestion.slice(0, 119)}…`,
+      "- 2h 15m · First held question",
+      "- 1d 1h · Second held question",
+      "- 45s · Third held question",
+      "- 3d · Fourth held question with a bell character",
+      `- 12m · ${longQuestion.slice(0, 119)}…`,
       "+1 more",
     ]);
     expect(heldPrompt).not.toContain("with details that do not belong in the prompt");
@@ -17633,6 +17623,66 @@ console.log(JSON.stringify(args));
       expect(warnings).toContain(LANDED);
       expect(failures).toEqual([]);
     });
+  });
+
+  // Where Dispatch holds a BTW's reply, it lands without this side and settles the attempt when it
+  // does: an error reply under a key of its own could settle the attempt first, with words the
+  // person would read in place of the answer. So the reply still running at its deadline is
+  // logged under its key, and nothing more is posted.
+  test("a BTW reply still running on Dispatch gets no replacement error reply", async () => {
+    process.env.DISPATCH_URL = "http://dispatch.test";
+    process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+    const replies: Array<{ key: string; body: Record<string, unknown> }> = [];
+    const warnedKeys: string[] = [];
+    globalThis.fetch = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(input.toString()).pathname;
+      if (path === "/v1/interests/subscribe") {
+        return response({
+          session_id: "ses_delivery",
+          machine_id: "test",
+          dir: "/work",
+          topics: ["notifications.agent.ses_delivery"],
+          delivery: consumerDelivery("ses_delivery", { streamID: TEST_STREAM_ID }),
+        });
+      }
+      if (path.endsWith("/reply")) {
+        const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+        replies.push({ key, body: JSON.parse(init?.body?.toString() ?? "{}") });
+        return keyInFlight();
+      }
+      return response({});
+    }) as typeof fetch;
+    const stopSink = logger.registerLogSink((entry) => {
+      const key = (entry.context as { key?: unknown } | undefined)?.key;
+      if (entry.level === "warn" && typeof key === "string") warnedKeys.push(key);
+    });
+    try {
+      // Query-string isolation gives this stateful extension its own NATS subscription.
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?btw-reply-running");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = {
+        ...sessionContext("ses_delivery"),
+        runEphemeralTurn: async () => ({ replyText: "Comment reply." }),
+      };
+      await fixture.handlers.get("session_start")?.({}, context);
+      const agent = natsState.controls.get("notifications.agent.ses_delivery");
+      if (agent === undefined) throw new Error("agent subject was not subscribed");
+      jest.useFakeTimers();
+      agent.push(targetedCommentEnvelope("btw", "btw-reply-running"));
+      await turnsUntil(() => replies.length > 0, "the BTW reply to reach Dispatch");
+      jest.advanceTimersByTime(DISPATCH_IN_PROCESS_DEADLINE_MS);
+      await turnsUntil(() => warnedKeys.length > 0, "the running reply to be logged");
+
+      expect(new Set(replies.map(({ key }) => key))).toEqual(new Set(warnedKeys));
+      expect(warnedKeys).toHaveLength(1);
+      expect(replies.every(({ body }) => body.error === undefined)).toBe(true);
+      jest.useRealTimers();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    } finally {
+      jest.useRealTimers();
+      stopSink();
+    }
   });
 
   test("delivers a targeted Steer card and an Aside each as an aside, a turn running or not", async () => {

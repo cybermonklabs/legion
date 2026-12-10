@@ -102,7 +102,7 @@ func (r *awaitRig) runs(t *testing.T, issue string, place record.StepPlace, agen
 			if run.Ref.Place() != place {
 				continue
 			}
-			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 				return err
 			}
 		}

@@ -427,7 +427,7 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 						return err
 					}
 					for _, run := range open {
-						if _, _, err := runner.records.EndRun(ctx, tx, run.Ref); err != nil {
+						if _, _, err := runner.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 							return err
 						}
 					}

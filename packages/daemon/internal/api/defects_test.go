@@ -72,12 +72,20 @@ func setIssueColumns(t *testing.T, h *harness, key, set string, args ...any) {
 	}
 }
 
-// mergedWithItsMergerAtWork stands statusRoot in verifying through the merge itself: its merger at
-// work on the entry its start raised, its pull request open at defectHead, and GitHub's merge of
-// that pull request applied through the daemon's own handlers. So the issue's record says the
-// merger's completion of the merged generation is owed because the merge said so, and no statement
-// of this test wrote it.
+// mergedWithItsMergerAtWork stands statusRoot in verifying through the merge itself: at its merge
+// with its merger at work (standAtTheMerge), then GitHub's merge of its pull request applied
+// through the daemon's own handlers (mergeThePullRequest). So the issue's record says the merger's
+// completion of the merged generation is owed because the merge said so, and no statement of this
+// test wrote it.
 func mergedWithItsMergerAtWork(t *testing.T, h *harness, handlers []intake.Handler, merger claim.Token) {
+	t.Helper()
+	standAtTheMerge(t, h, merger)
+	mergeThePullRequest(t, h, handlers)
+}
+
+// standAtTheMerge stands statusRoot in merging as GitHub's merge finds it: its merger, the claim
+// merger, at work on the entry its start raised, and its pull request open at defectHead.
+func standAtTheMerge(t *testing.T, h *harness, merger claim.Token) {
 	t.Helper()
 	acceptPhase(t, h, statusRoot, phase.Merging)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -90,6 +98,14 @@ func mergedWithItsMergerAtWork(t *testing.T, h *harness, handlers []intake.Handl
 		t.Fatalf("stand %s at its merge: %v", statusRoot, err)
 	}
 	seedEntryRun(t, h, statusRoot, claim.RoleMerger, record.RunEntry{Entry: 1, Task: "Merge pull request #42."})
+}
+
+// mergeThePullRequest applies GitHub's merge of statusRoot's pull request through the daemon's own
+// handlers, and fails the test unless the issue then stands in verifying. Whether the merger's
+// completion of the merged generation is owed is what the workflow reads from the merger's row at
+// the merge (record.Issue.MergerCompletionOwed).
+func mergeThePullRequest(t *testing.T, h *harness, handlers []intake.Handler) {
+	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "github", "merged-"+statusRoot, intake.PullRequestMerged{
 		Repo: "acme/widgets", Number: 42, MergeSHA: strings.Repeat("c", 40), HeadSHA: defectHead,
 		MergedAt: time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC)}, handlers...); err != nil {

@@ -4,8 +4,8 @@ body: |-
   generation, the task, the step and the count of starts that began the run, where it kept one row
   for each place with the count of its latest start. Each run names the full claim that runs it,
   never an empty one, the phase entry its start raised, the version of the plan in force, its
-  branch, and the pull request of that branch once a write of it lands. A merge that GitHub made
-  before any merger started starts no run. The migration `20261207052831_step_runs` keeps every
+  branch, and the own pull request of that branch once a write of it lands. A merge that GitHub
+  made before any merger started starts no run. The migration `20261207052831_step_runs` keeps every
   step record's id and every queued owner-step notice naming the same run, names the claim of the
   role that works the step on each run an earlier release started with none, and gives each issue
   whose current generation has runs and no plan rows a plan of one task, `default`, of today's
@@ -18,6 +18,19 @@ body: |-
   `docs/rollbacks/20261207052831_step_runs.md`, folds the table back to one row for each place,
   and gives each issue held with no phase for its hold back a hold with no plan rows, which the
   roll forward plans again.
+  A run's pull request is the own pull request of its task's branch in the issue's repository,
+  linked or not, chosen as a task's own pull request is chosen: one merged as the task's own
+  first, never an open one that follows a merge of its branch onto its base, then the lowest
+  number not closed onto the issue's default branch, else on any base, else the highest closed.
+  The start names it, and a write of a pull request names the branch's own on each open run of
+  the issue's current generation, so a run that began before any pull request learns it. An ended
+  run keeps the pull request it named, and a rename or a move of that pull request carries its
+  name. The migration fills each current-generation run by the same rule, never with a pull
+  request of another repository on a branch of the same name, nor with a linked one that is not
+  the branch's own. The reads of a run's pull request (`PullRequestOfRun`, `PullRequestRowOfRun`),
+  which a late completion's route and a task's scope read, read that stored pull request by its
+  repository and number and never the branch again, so a later pull request of the branch never
+  becomes an ended run's.
   The migration takes each current-generation run's entry from its step's phases row, or the
   role's row of no step until that step has its own row, as the earlier release did. This keeps
   an upgraded worker's entry and late report attached to the run that started it.

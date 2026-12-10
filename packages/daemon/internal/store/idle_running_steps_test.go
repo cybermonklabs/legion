@@ -184,7 +184,7 @@ func TestTheIdleViewCarriesTheClaimOfEachOpenRun(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, _, err := records.EndRun(ctx, tx, first.Ref); err != nil {
+		if _, _, err := records.EndRun(ctx, tx, first.Ref, ""); err != nil {
 			return err
 		}
 		if _, err := start(tx, a.ID, 2, keyed); err != nil {

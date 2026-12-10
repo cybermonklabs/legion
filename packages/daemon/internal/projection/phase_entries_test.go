@@ -421,7 +421,7 @@ func storedRuns(t *testing.T, started ...startedRun) storedRunSet {
 				return err
 			}
 			if run.ended {
-				ended, _, err := records.EndRun(ctx, tx, begun.Ref)
+				ended, _, err := records.EndRun(ctx, tx, begun.Ref, "")
 				if err != nil {
 					return err
 				}

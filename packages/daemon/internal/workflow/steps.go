@@ -269,12 +269,15 @@ func StepID(issue string, generation uint64, place record.StepPlace, starts int6
 }
 
 // StepEnd is how a step ends: its result, the step the work returns to (nil where it returns
-// nowhere; a retro's or a merge's place is 0) and the handoff record the ending role's completion
-// named ("" for none).
+// nowhere; a retro's or a merge's place is 0), the handoff record the ending role's completion
+// named ("" for none) and the commit the end read: the head a review decision names, else the
+// commit the ending role's completion reported ("" for none, where endRun names the head of the
+// pull request the run names, runHead).
 type StepEnd struct {
 	Result     StepResult
 	ReturnedTo *int
 	Report     string
+	Commit     string
 }
 
 // stepStopped is the end of a step that no completion and no move of the table ended: the issue
@@ -284,21 +287,30 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // startStep writes the start of the step issue stands in (record.StandsAt), run by agent: the run
 // inserted at its place's next count (record.Store.StartRun), with the entry the start raised,
 // entry (the zero RunEntry for a start that raised none), and a step record row, committed with
-// the start, carrying every identity field and the moment it started, and no session: Dispatch
-// keeps the first value it is given of each field and only the end names the model, so the end
-// writes the session and the model as one read's pair (endRun). The start first ends each run of
-// the issue that is over, the run of its own place among them (settleStart), so the end of the run
-// the issue leaves, or that its place held, reaches Dispatch before this start. The record never
-// makes the start wait: the row reaches Dispatch on a lane of its own (record.LaneRecord). A phase
-// that runs no step and a record key that is no issue key are no step its callers find
-// (standingStep). A start of the retro also marks the run's retro started at that moment
-// (record.Store.MarkRetroStarted), in the same transaction, so every later close of the run finds
-// the retro it had (retroAtClose), a retro after a close included. agent is never empty: the store
-// refuses a run with no claim, and a merge GitHub made, which no agent runs, starts no run and
-// writes its record whole (recordMadeMerge).
+// the start, carrying every identity field, the moment it started, and the commit it starts at:
+// the head of the task's own pull request (taskHead), none before the task has a pull request,
+// since the daemon reads no branch head at a start and the first implementation step opens the
+// pull request. The run keeps that commit beside its claim (record.Run.StartCommit).
+// It carries no session: Dispatch keeps the first value it is given of each field and only the end
+// names the model, so the end writes the session and the model as one read's pair (endRun). The
+// start first ends each run of the issue that is over, the run of its own place among them
+// (settleStart), so the end of the run the issue leaves, or that its place held, reaches Dispatch
+// before this start. The record never makes the start wait: the row reaches Dispatch on a lane of
+// its own (record.LaneRecord). A phase that runs no step and a record key that is no issue key are
+// no step its callers find (standingStep). A start of the retro also marks the run's retro started
+// at that moment (record.Store.MarkRetroStarted), in the same transaction, so every later close of
+// the run finds the retro it had (retroAtClose), a retro after a close included. Where the record
+// holds no row of the run then, the run's start is written first, by the rule of a first phase's
+// start (markRunStartedAtRetro), and the retro's start is the retro's alone. agent is never empty:
+// the store refuses a run with no claim, and a merge GitHub made, which no agent runs, starts no
+// run and writes its record whole (recordMadeMerge).
 func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step standing, agent claim.Token, entry record.RunEntry) error {
 	issue := s.issue
 	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
+		return err
+	}
+	head, err := e.taskHead(ctx, tx, s.taskID)
+	if err != nil {
 		return err
 	}
 	// The moment is the one the run's row keeps, which PostgreSQL holds to the microsecond and the
@@ -314,6 +326,9 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
 			write.StartedAt = new(now)
+			if head != "" {
+				write.StartCommit = new(head)
+			}
 			return write
 		}})
 	if err != nil {
@@ -321,7 +336,10 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 	}
 	s.run = run.Ref
 	if step.place.Kind == record.PlaceRetro {
-		if err := e.store.MarkRetroStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, now); err != nil {
+		if err := e.markRunStartedAtRetro(ctx, tx, issue, now); err != nil {
+			return err
+		}
+		if err := e.store.MarkRetroStarted(ctx, tx, issue.Key, issue.Generation, now); err != nil {
 			return err
 		}
 	}
@@ -361,14 +379,24 @@ func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, run record.Run, before 
 // endRun is the one writer of the end of a run, run, an open run the caller read, for both of its
 // callers: endStep, for a run a step of its walk holds, and endOffWalk, for a run on no step of it.
 // Each gives identity, which builds the record's identity from the run as its end marked it. One
-// run gets one end: endRun marks the run ended in the store, in its own transaction
-// (record.Store.EndRun), and an end of a run already marked writes nothing and answers false. The
-// end carries that identity, the moment the start wrote, the moment now, end's fields, and the
-// session and the model of one read of the run's claim now, the only write that names either
-// (startStep). It also carries the set model and the answers the reads of the run's agent give
-// (writeCounts).
+// run gets one end: endRun marks the run ended in the store, in its own transaction, at the commit
+// it ends at (record.Store.EndRun, record.Run.EndCommit), and an end of a run already marked writes
+// nothing and answers false. The end carries that identity, the moment the start wrote, the moment
+// now, end's fields, the commit it ends at — the one end names (a review decision's head, else the
+// ending completion's commit), else the head of the pull request the run names (runHead), none
+// where it names none — and the session and the model of one read of the run's claim now, the only
+// write that names either (startStep). It also carries the set model and the answers the reads of
+// the run's agent give (writeCounts).
 func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end StepEnd, identity func(ended record.Run) record.StepRecord) (bool, error) {
-	ended, ok, err := e.store.EndRun(ctx, tx, run.Ref)
+	endCommit := end.Commit
+	if endCommit == "" {
+		head, err := e.runHead(ctx, tx, run.Ref)
+		if err != nil {
+			return false, err
+		}
+		endCommit = head
+	}
+	ended, ok, err := e.store.EndRun(ctx, tx, run.Ref, endCommit)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -379,6 +407,9 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 	write.EndedAt, write.Result, write.ReturnedTo = new(e.now()), new(string(end.Result)), end.ReturnedTo
 	if end.Report != "" {
 		write.Report = new(end.Report)
+	}
+	if endCommit != "" {
+		write.EndCommit = new(endCommit)
 	}
 	read := e.readAgent(ctx, tx, ended.Claim)
 	if read.Session != "" {
@@ -491,7 +522,7 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 	case phase.Accepting:
 		return record.OwnerClaim(issue)
 	case phase.Merging:
-		merged, err := phaseFinishedBy(ctx, e.store, tx, issue.Key, at)
+		merged, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, at)
 		if err != nil || merged != nil {
 			return "", err
 		}
@@ -602,7 +633,11 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 		if err != nil {
 			return err
 		}
-		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran)
+		head, err := e.taskHead(ctx, tx, s.taskID)
+		if err != nil {
+			return err
+		}
+		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, head, head)
 	}
 	if step.at == phase.Accepting {
 		place := step.place.TaskPlace()
@@ -615,13 +650,18 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 
 // recordMadeMerge writes the record of step, the merge of issue that GitHub made before any merger
 // started (startAgent's ""), whole: its start and its end at once, role merger, no agent, passed,
-// the end with the start's id and moment, as an end of a run carries them (endRun). No agent runs
-// that merge, so the store keeps no run of it (record.Store.StartRun refuses a run with no claim)
-// and nothing ends it later; Dispatch's record is what a person reads as the step. Its count is the
-// one the place's next start would take: one past latest, the place's latest run
-// (record.Store.LatestRun), where ran, else 1. The move into merging writes it (startNamedStep),
-// and so does the boot for such a merge the release before left in merging (recordUpgradedMerge).
-func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, latest record.Run, ran bool) error {
+// the end with the start's id and moment, as an end of a run carries them (endRun), the start at
+// startCommit and the end at endCommit, each none where "". No agent runs that merge, so the store
+// keeps no run of it (record.Store.StartRun refuses a run with no claim) and nothing ends it later;
+// Dispatch's record is what a person reads as the step. Its count is the one the place's next
+// start would take: one past latest, the place's latest run (record.Store.LatestRun), where ran,
+// else 1. The move into merging writes it (startNamedStep), at the head of the task's own pull
+// request, which the merge merged, at its start and its end, as a start and the end of the run it
+// opened name a merge's commits; and so does the boot for such a merge the release before left in
+// merging (recordUpgradedMerge), whose start, as each run the boot opens, names no commit.
+func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, latest record.Run, ran bool,
+	startCommit, endCommit string,
+) error {
 	starts := int64(1)
 	if ran {
 		starts = latest.Ref.Starts() + 1
@@ -634,6 +674,12 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 	start.StartedAt = new(e.now().Truncate(time.Microsecond))
 	end := start
 	end.EndedAt, end.Result = new(e.now()), new(string(ResultPassed))
+	if startCommit != "" {
+		start.StartCommit = new(startCommit)
+	}
+	if endCommit != "" {
+		end.EndCommit = new(endCommit)
+	}
 	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 		return err
 	}
@@ -645,11 +691,12 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 // a pull request merged into no other issue's branch (mergeClosesAtMove) at a place with no run of
 // issue's generation. This release moves such an issue out of merging in the transaction that
 // moves it into merging (startMove, closeMerged) or that records the merge (merged), so none of its
-// own stands there at a boot. The record is written whole (recordMadeMerge), no run is opened, and
-// the next fact moves the issue on (sweepMerged). A merge into another issue's branch, where the
-// issue stays in merging and this release's move wrote the record already, writes nothing.
-func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing) error {
-	pr, err := phaseFinishedBy(ctx, e.store, tx, issue.Key, phase.Merging)
+// own stands there at a boot. The record is written whole (recordMadeMerge), its end at the head of
+// task's own pull request, no run is opened, and the next fact moves the issue on (sweepMerged). A
+// merge into another issue's branch, where the issue stays in merging and this release's move wrote
+// the record already, writes nothing.
+func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, step standing) error {
+	pr, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, phase.Merging)
 	if err != nil || !mergeClosesAtMove(pr, phase.Merging) {
 		return err
 	}
@@ -657,7 +704,11 @@ func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil || ran && latest.Ref.Generation() == issue.Generation {
 		return err
 	}
-	return e.recordMadeMerge(ctx, tx, issue, step, latest, ran)
+	head, err := e.taskHead(ctx, tx, task)
+	if err != nil {
+		return err
+	}
+	return e.recordMadeMerge(ctx, tx, issue, step, latest, ran, "", head)
 }
 
 // stepClaim is the claim token of role on key, in issue's project.
@@ -710,6 +761,14 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 // stops), and the handoff record handoff names when its role is the role of from's phase. Its
 // callers name it for the step they found the issue in: nameMoveEnd, and transition for the stop
 // it hands stopUnreturned. So from runs a step, and a completion of no role names no report.
+//
+// The step's end commit is the commit its end read. A review decision (an approval or a request
+// for changes) ends the step at the head the decision names (record.ReviewDecision.Head, as
+// Engine.reviewHead records it): the head the review App's Legion footer names, else the review's
+// own commit (its commit_id). That head wins over any commit the reviewer's completion names, and
+// over the pull request's head then: a push that landed after the review read X leaves the
+// review's step ending at X. Every other end takes the commit the completion reported, and where
+// that names none endRun reads the head of the pull request the ending run names (runHead).
 func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite, handoff record.PhaseRow) StepEnd {
 	result, returns := endOf(trigger)
 	end := StepEnd{Result: result}
@@ -717,9 +776,61 @@ func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite,
 		end.ReturnedTo = new(into.place.Place)
 	}
 	if handoff.Role == w.endingRole(from) {
-		end.Report = handoff.HandoffRecord
+		end.Report, end.Commit = handoff.HandoffRecord, handoff.HandoffCommit
+	}
+	if reviewed := reviewedCommitOf(trigger, handoff); reviewed != "" {
+		end.Commit = reviewed
 	}
 	return end
+}
+
+// reviewedCommitOf is the commit a review decision that ends a step read: the head the decision on
+// handoff names, for a move on a review's approval or its request for changes; "" for every other
+// move and for a decision that names no head.
+func reviewedCommitOf(trigger TriggerKind, handoff record.PhaseRow) string {
+	if (trigger != TriggerReviewApproved && trigger != TriggerReviewRejected) || handoff.Decision == nil {
+		return ""
+	}
+	return handoff.Decision.Head
+}
+
+// headOf is where a task stands on pr, its own pull request: pr's head while it is open, and once
+// the issue's own merge merged it (record.IssueMerged), the head the merge step's run ends at,
+// since the merge's move names no commit (closeMerged). It is "" for no pull request, for one that
+// closed without a merge, and for one merged into another issue's branch.
+func headOf(pr *record.PullRequest) string {
+	if pr == nil || (pr.State != record.PullRequestOpen && !record.IssueMerged(pr)) {
+		return ""
+	}
+	return pr.HeadSHA
+}
+
+// taskHead is where task stands now: the head (headOf) of its own pull request, the one every read
+// of a task's pull request chooses (record.Store.PullRequestRowOfTask), read as its row alone,
+// since nothing here writes the record back. A start names it (startStep).
+func (e *Engine) taskHead(ctx context.Context, tx pgx.Tx, task record.TaskID) (string, error) {
+	pr, err := e.store.PullRequestRowOfTask(ctx, tx, task)
+	if err != nil {
+		return "", err
+	}
+	return headOf(pr), nil
+}
+
+// runHead is where the run ref names stands: the head (headOf) of the pull request the run names
+// (record.Run.PullRequest), the own pull request of its branch as its start and each write of that
+// branch's pull requests while it was open left it, read as its row alone; "" where it names none.
+// An end that names no commit of its own ends there (endRun), so a pull request linked, of another
+// repository or of a later task of the branch never names the end of a run that did not work it.
+func (e *Engine) runHead(ctx context.Context, tx pgx.Tx, ref record.StepRef) (string, error) {
+	run, found, err := e.store.Run(ctx, tx, ref)
+	if err != nil || !found || run.PullRequest == nil {
+		return "", err
+	}
+	pr, err := e.store.PullRequestRowByNumber(ctx, tx, run.PullRequest.Repo, run.PullRequest.Number)
+	if err != nil {
+		return "", err
+	}
+	return headOf(pr), nil
 }
 
 // StartStepRecord writes the start of the step each task of issue stands in on its walk

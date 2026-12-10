@@ -208,7 +208,7 @@ func TestAReadOfABlockedHeadAsksForItsRollup(t *testing.T) {
 				return batchAnswer(t, asked, node)
 			})
 			w := readRuntime(pool, api.URL, quietLogger())
-			state, incomplete, _, err := w.readMergeState(context.Background(), "CAPTURE-1")
+			state, incomplete, _, err := w.readMergeState(context.Background(), ownWork("CAPTURE-1"))
 			if err != nil || state != record.MergeStateBlocked {
 				t.Fatalf("the read answered %s, %v; want blocked", state, err)
 			}
@@ -245,7 +245,7 @@ func TestAReadOfATechnicallyReviewedConflictAsksForItsRollup(t *testing.T) {
 		return batchAnswer(t, asked, node)
 	})
 	w := readRuntime(pool, api.URL, quietLogger())
-	state, _, _, err := w.readMergeState(ctx, "CAPTURE-1")
+	state, _, _, err := w.readMergeState(ctx, ownWork("CAPTURE-1"))
 	if err != nil || state != record.MergeStateDirty {
 		t.Fatalf("merge-state read returned %s, %v; want dirty", state, err)
 	}
@@ -421,7 +421,7 @@ func TestABaseReadWhoseMintFailsStillTellsAPersistentNull(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go rig.w.readMergeStates(ctx)
-	rig.w.queueBaseReads(ghrepo.MustParse("acme/widgets"), "main", []baseRequest{{issue: "CAPTURE-1", head: "code"}}, false)
+	rig.w.queueBaseReads(ghrepo.MustParse("acme/widgets"), "main", []baseRequest{{pull: ownWork("CAPTURE-1"), head: "code"}}, false)
 	testwait.Eventually(t, "the review-stuck notice of the null mergeable", func() bool {
 		return len(noticeReasons(t, rig.pool, "review-stuck")) > 0
 	})
@@ -463,7 +463,7 @@ func TestABlockedRestReadTakesItsVerdictFromTheGraphQLAnswer(t *testing.T) {
 		return batchAnswer(t, asked, batchNode(86, "code", "CONFLICTING", "DIRTY"))
 	})
 	w := readRuntime(pool, api.URL, quietLogger())
-	state, _, _, err := w.readMergeState(context.Background(), "CAPTURE-1")
+	state, _, _, err := w.readMergeState(context.Background(), ownWork("CAPTURE-1"))
 	if err != nil || state != record.MergeStateDirty {
 		t.Fatalf("the read answered %s, %v; want the GraphQL answer's dirty", state, err)
 	}
@@ -583,7 +583,7 @@ func TestAWholeAnswerIsRecordedAtItsOwnReadTime(t *testing.T) {
 		return batchAnswer(t, asked, batchNode(86, "code", "MERGEABLE", "BLOCKED"))
 	})
 	w := readRuntime(pool, api.URL, quietLogger())
-	if state, _, _, err := w.readMergeState(context.Background(), "CAPTURE-1"); err != nil || state != record.MergeStateBlocked {
+	if state, _, _, err := w.readMergeState(context.Background(), ownWork("CAPTURE-1")); err != nil || state != record.MergeStateBlocked {
 		t.Fatalf("the read answered %s, %v; want blocked", state, err)
 	}
 	servedAt := time.Unix(0, served.Load()).UTC().Truncate(time.Microsecond)

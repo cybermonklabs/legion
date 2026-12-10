@@ -47,7 +47,7 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 	// The reviewer's run stands on entry 3 and holds no task of it, so its round names no entry.
 	reviewer := record.Run{Entry: record.RunEntry{Entry: 3}}
 	standing := func(w Walk) Standing {
-		at, err := standingText(composed, engine.cfg.WorkspaceDir, w, rows)
+		at, err := standingText(composed, engine.cfg.WorkspaceDir, w, rows, "")
 		if err != nil {
 			t.Fatal(err)
 		}

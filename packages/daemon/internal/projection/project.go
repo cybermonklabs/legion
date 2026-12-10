@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -189,23 +190,32 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		checks[check.Issue] = append(checks[check.Issue], checkView(check))
 	}
 	// The five facts each issue's view reads of its own rows — its phase rows, its open runs, its
-	// entry runs, its pull request and its design gates — are each read once for every issue the
+	// entry runs, its pull requests and its design gates — are each read once for every issue the
 	// state lists, before the loop below, which looks each issue up in the answers and makes no
 	// statement of its own. Each bulk read answers an issue what its read by key answers it of what
 	// this state reads (record.Store.AllPhases beside Phases, OpenRuns and EntryRuns of every issue
-	// at once, PullRequestsOf beside PullRequestOnBranch, Gates beside GatesOf), and leaves the rest
-	// out: the phase rows are read for the issues of project alone, as the assignments above are,
-	// with only the columns this state reads of them (record.Store.AllPhases); the open runs name the
-	// role that works each issue's phase and the worker on each role's step (the claim of the run the
-	// role works, below), and the entry runs each role's row now;
-	// and PullRequestsOf loads none of what each pull request remembers of its settled heads, since
-	// the state shows none of it and writes no record back. An issue holding no row has no entry,
-	// which reads as the empty list, the nil pull request and the empty gates.
+	// at once, PullRequestSetsAndMergesOf beside PullRequestSetsOf and MergePullRequest, Gates beside
+	// GatesOf), and leaves the rest out: the phase rows are read for the issues of project alone, as
+	// the assignments above are, with only the columns this state reads of them
+	// (record.Store.AllPhases); the open runs name the role that works each issue's phase and the
+	// worker on each role's step (the claim of the run the role works, below), and the entry runs
+	// each role's row now; and PullRequestSetsAndMergesOf loads none of what each pull request
+	// remembers of its settled heads, since the state shows none of it and writes no record back. An
+	// issue holding no row has no entry, which reads as the empty list, the empty set, the nil merge
+	// and the empty gates.
 	phases, err := in.Store.AllPhases(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
 	}
-	pullRequests, err := in.Store.PullRequestsOf(ctx, in.Tx, keys)
+	// Every issue's set of pull requests and its merge, by issue key, from one read of their rows
+	// for the whole state (record.Store.PullRequestSetsAndMergesOf). The set is each pull request on
+	// the branch of its plan's task and each pull request it links, in any repository
+	// (dispatch://INFRA-5910 D2), which the issue serves under `pullRequests`. The merge is the own
+	// pull request of the task that merges, or of the issue where it has no plan rows: what the
+	// issue serves as its own pull request, open or merged, the pull request whose round's wait it
+	// serves where none of its set is open (issuePullRequest), and the one pull request of the set
+	// whose decision is the reviewer's row's (reviewerOn).
+	sets, merges, err := in.Store.PullRequestSetsAndMergesOf(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -451,25 +461,27 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			view.EntryQueuedAt, view.EntryConfirmedAt = handshakeTimes(workerEntry(handshakeRole).handshake, issue.Generation)
 		}
 
-		var pr *record.PullRequest
-		if recorded, found := pullRequests[issue.Key]; found {
-			pr = &recorded
+		// The issue's own pull request is its merge, open or merged, and where it has none the
+		// newest open pull request of its set (issuePullRequest), served with the decision of its
+		// own review round (reviewerOn): the plugin reads it as the task's own, and its exception
+		// for a branch GitHub deleted once that pull request merged holds only where it is merged
+		// (packages/pi-shared/src/handoff-record.ts). What the review round waits on from GitHub is
+		// that of the newest open pull request of the set, else of the merge (issuePullRequest).
+		// Each pull request of the set is served under `pullRequests`, each with the decision of
+		// its own review round (reviewerOn).
+		var merge *record.PullRequest
+		if recorded, found := merges[issue.Key]; found {
+			merge = &recorded
 		}
-		if pr != nil {
-			reviewDecision := ""
-			if reviewer.Decision != nil {
-				reviewDecision = reviewer.Decision.State
-			}
-			view.PullRequest = &api.PullRequestView{
-				Repo:           pr.Repo,
-				Number:         pr.Number,
-				Head:           pr.HeadSHA,
-				State:          string(pr.State),
-				MergeState:     string(pr.MergeState),
-				ReviewDecision: reviewDecision,
-			}
+		set := sets[issue.Key]
+		pr := issuePullRequest(set, merge)
+		own := merge
+		if own == nil {
+			own = pr
 		}
-		view.MergeWait = mergeWaitView(issue, reviewer, pr)
+		view.PullRequest = pullRequestView(own, reviewerOn(reviewer, own, merge))
+		view.PullRequests = setPullRequestViews(set, reviewer, merge)
+		view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, pr, merge), pr)
 
 		gates := gatesOf[issue.Key]
 		gate := record.SpecGate(gates)
@@ -1209,10 +1221,12 @@ func checkView(check record.ProductionCheck) api.CheckView {
 	return view
 }
 
-// mergeWaitView is what an issue's review round waits on from GitHub (api.MergeWaitView), and nil
-// for a round that waits on nothing there. The rule is classify.RoundWaitsOnMergeState, the one
-// the engine reads to decide whether this round waits on a read of GitHub (workflow's
-// reviewRound), so the view carries the object for exactly the rounds the daemon is reading for.
+// mergeWaitView is what the review round of pr, the newest open pull request of the issue's set
+// else its merge (issuePullRequest), waits on from GitHub (api.MergeWaitView), nil for a round that
+// waits on nothing there; reviewer is the reviewer's row as it bears on pr (reviewerOn). The rule is
+// classify.RoundWaitsOnMergeState, the one the engine reads to decide whether this round waits on
+// a read of GitHub (workflow's reviewRound and mergeStateOwed), so the view carries the object for
+// exactly the rounds the daemon is reading for.
 // The daemon also reads on a head move or a base push for an active pull request, to find a
 // conflict. Those reads put no wait on the view. The rule holds only for an open pull request, so
 // a record of a closed or merged one carries no wait here, and not for a head the record holds in
@@ -1247,4 +1261,78 @@ func mergeWaitView(issue record.Issue, reviewer record.PhaseRow, pr *record.Pull
 		view.ToldHead, view.ToldState = reviewer.Decision.ToldStuckHead, string(reviewer.Decision.ToldStuckState)
 	}
 	return view
+}
+
+// pullRequestView is pr as the state serves it (api.PullRequestView), nil for none: the issue's
+// own pull request and each of its set are built here alike. reviewer is the reviewer's row as it
+// bears on pr (reviewerOn), whose decision is the latest review round's.
+func pullRequestView(pr *record.PullRequest, reviewer record.PhaseRow) *api.PullRequestView {
+	if pr == nil {
+		return nil
+	}
+	view := &api.PullRequestView{
+		Repo:       pr.Repo,
+		Number:     pr.Number,
+		Head:       pr.HeadSHA,
+		State:      string(pr.State),
+		MergeState: string(pr.MergeState),
+	}
+	if reviewer.Decision != nil {
+		view.ReviewDecision = reviewer.Decision.State
+	}
+	return view
+}
+
+// issuePullRequest is the pull request whose review round's wait on GitHub an issue serves
+// (api.Issue.MergeWait), and the one it serves as its own (api.Issue.PullRequest) where it has no
+// merge: of set, its set of pull requests, the newest open one, the one GitHub changed last
+// (record.PullRequest.ChangedAfter: the later HeadUpdatedAt, a pull request with none the oldest,
+// then the higher number); where none of set is open, merge, the issue's merge; nil for neither.
+// An issue with a merge serves that merge as its own, open or merged.
+func issuePullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
+	var newest *record.PullRequest
+	for at := range set {
+		if pr := &set[at]; pr.State == record.PullRequestOpen && (newest == nil || pr.ChangedAfter(newest)) {
+			newest = pr
+		}
+	}
+	if newest != nil {
+		return newest
+	}
+	return merge
+}
+
+// reviewerOn is the reviewer's row as it bears on pr, a pull request of the issue's set or its
+// merge, holding the decision of pr's own review round, as the workflow judges that round
+// (workflow's roundsOwn and decisionRow): for the round's own pull request, merge, the issue's
+// own, or where the issue has none, a pull request it does not link, the row itself; for a pull
+// request the issue links that is not its own, the row holding the decision pr holds itself
+// (record.PullRequest.ReviewDecision); and for another pull request on the task's branch that the
+// issue does not link, which no round reviews, the zero row. A nil pr bears the row.
+func reviewerOn(reviewer record.PhaseRow, pr, merge *record.PullRequest) record.PhaseRow {
+	switch {
+	case pr == nil, merge == nil && !pr.Linked,
+		merge != nil && pr.Number == merge.Number && strings.EqualFold(pr.Repo, merge.Repo):
+		return reviewer
+	case pr.Linked:
+		reviewer.Decision = pr.ReviewDecision
+		return reviewer
+	}
+	return record.PhaseRow{}
+}
+
+// setPullRequestViews is set, an issue's set of pull requests in its order, as the state serves it
+// under `pullRequests` (api.SetPullRequestView), nil for none: each pull request with its task,
+// whether the issue links it, and the decision of its own review round, read from reviewer, the
+// issue's reviewer's row, and merge, the issue's own pull request (reviewerOn).
+func setPullRequestViews(set []record.PullRequest, reviewer record.PhaseRow, merge *record.PullRequest) []api.SetPullRequestView {
+	if len(set) == 0 {
+		return nil
+	}
+	views := make([]api.SetPullRequestView, len(set))
+	for at := range set {
+		pr := &set[at]
+		views[at] = api.SetPullRequestView{PullRequestView: *pullRequestView(pr, reviewerOn(reviewer, pr, merge)), Task: pr.Task, Linked: pr.Linked}
+	}
+	return views
 }

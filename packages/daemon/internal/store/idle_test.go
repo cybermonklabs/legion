@@ -1081,7 +1081,7 @@ func seedRootRuns(t *testing.T, st *Store, role claim.Role, runs ...rootRun) {
 				return err
 			}
 			if !r.open {
-				if _, _, err := records.EndRun(ctx, tx, started.Ref); err != nil {
+				if _, _, err := records.EndRun(ctx, tx, started.Ref, ""); err != nil {
 					return err
 				}
 			}
@@ -1846,7 +1846,7 @@ func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 					if err != nil || !found {
 						t.Fatalf("read b's run: %v, found %t", err, found)
 					}
-					if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 						return err
 					}
 					if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskDone); err != nil {

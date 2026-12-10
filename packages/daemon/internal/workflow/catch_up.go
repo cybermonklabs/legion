@@ -362,7 +362,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || root == nil || root.Lingers() {
 		return err
 	}
-	finished, err := phaseFinishedBy(ctx, e.store, tx, issue.Key, at)
+	finished, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, at)
 	if err != nil || finished != nil {
 		return err
 	}

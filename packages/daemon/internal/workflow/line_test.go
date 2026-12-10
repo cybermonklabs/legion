@@ -108,7 +108,7 @@ func leaveAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, status strin
 		if err != nil {
 			return err
 		}
-		return engine.leave(ctx, tx, *issue, status)
+		return engine.leave(ctx, tx, *issue, status, "a test")
 	})
 
 }
@@ -236,7 +236,8 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return engine.closeMerged(ctx, tx, s, pr)
+			_, err = engine.closeMerged(ctx, tx, s, pr, pr)
+			return err
 		})
 
 		if err := taskStands(t, pool, engine, issue.Key, merge, record.TaskDone, phase.Verifying); err != nil {
