@@ -55,9 +55,13 @@ import (
 // storetest.SampleAdvisoryHolds samples each hold of the lock (6900, 0) and sampleLockWaits each
 // wait for it. Each writer writes through a pool of its own, whose connections' backends it
 // records, so a hold or a wait is that writer's by its backend; a hold by another backend is the
-// drain's where its statement is delivery_changes_drain. The run row's write, which a run's jobs
-// need first, is recorded as a writer of its own (run), and its statements are intake statements
-// whose waits count, but R7 bounds the hold of four writers and it is not one of them.
+// drain's where its statement is the drain's: delivery_changes_drain, or one of the drain's own
+// spellings of the lock (delivery.ChangeLogKey: the session-level hold it waits on before its
+// transaction begins, its take-over and its unlock). This build's intake writers record their
+// changes in the outbox and take no hold (store.ChangeLogSetting, migration 20261210105529), so
+// each of them is held to none, and the drain is the one holder R7's hold bound judges. The run
+// row's write, which a run's jobs need first, is recorded as a writer of its own (run), and its
+// statements are intake statements whose waits count.
 //
 // Before the measurement it marks the deployed write of every pull request the loaded history's
 // deploy runs shipped (RecordDeployedEvents, production's own state once each deploy was read), so
@@ -65,9 +69,10 @@ import (
 // wrote for deploy runs the window did not reach, so the next run of the Job finds none shipped by
 // its first deploy run.
 //
-// LEGIONBENCH_GATE says what the run is held to: `stated` (k27's run at the stated load: each of
-// the four writers' p99 hold at most 100 ms, the intake's median wait at most 20 ms, the drain at
-// least 40 holds and each other writer at least 150), `recorded` (the run at one and a half times
+// LEGIONBENCH_GATE says what the run is held to: `stated` (k27's run at the stated load: the
+// drain's p99 hold at most 100 ms over at least 40 holds, no hold by any intake writer while each
+// gated one writes at least 150 times, and the intake's median wait at most 20 ms), `recorded` (the
+// run at one and a half times
 // the load: recorded, not gated), or `sleep` (k27's negative control, a server whose drain sleeps
 // 150 ms after it takes the lock and before its transaction commits). The sleep arm is judged as a
 // control: its drain must miss R7's hold bound, a p99 hold above 100 ms, while it still takes the
@@ -145,12 +150,12 @@ func TestFarmChangeLockHolds(t *testing.T) {
 	waits := stopWaits()
 	server.stop()
 	r.result("window seconds=%.1f (from the drive's start to %s after the read)", time.Since(plan.start).Seconds(), o.after)
-	// The drain's takes: each transaction that moved outbox rows into the log wrote them, so the
-	// moved rows' distinct inserting transactions since the measurement began are its takes.
+	// The drain's takes: each transaction that moved outbox rows into the log wrote them, and this
+	// build's intake writers insert no row of the log themselves, so the distinct inserting
+	// transactions of the rows since the measurement began are the drain's takes.
 	var drainTakes int64
 	if err := setup.Pool.QueryRow(ctx, `
-		select count(distinct xmin::text) from delivery_changes
-		where seq > $1 and kind in ('issue_facts', 'issue_filings')`, startSeq).Scan(&drainTakes); err != nil {
+		select count(distinct xmin::text) from delivery_changes where seq > $1`, startSeq).Scan(&drainTakes); err != nil {
 		t.Fatalf("count the drain's transactions: %v", err)
 	}
 	judgeFarmHolds(r, o, writers, holds, waits, drainTakes)
@@ -777,8 +782,9 @@ func waitWholeRead(ctx context.Context, pool *store.Pool, server *farmServer, bu
 	}
 }
 
-// R7's bounds: each gated writer's p99 hold and the intake's median wait; and the fewest holds the
-// drain and each other gated writer must take for its p99 to be read.
+// R7's bounds: the drain's p99 hold and the intake's median wait; the fewest holds the drain must
+// take for its p99 to be read, and the fewest writes each other gated writer must commit for its
+// count of holds, which must be none, to be read.
 const (
 	farmHoldBound   = 100 * time.Millisecond
 	farmWaitBound   = 20 * time.Millisecond
@@ -786,11 +792,18 @@ const (
 	farmWriterFloor = 150
 )
 
-// gatedWriters are the four writers R7 bounds; intakeWriters the writers whose statements wait.
+// gatedWriters are the four writers R7 judges: the drain by its hold, and this build's three intake
+// writers by holding none. intakeWriters are the writers whose statements wait and take no hold.
 var (
 	gatedWriters  = []string{"drain", "session-group", "run-jobs", "deployed"}
 	intakeWriters = []string{"run", "run-jobs", "deployed", "session-group"}
 )
+
+// drainHolds are the statements a hold of a backend no writer owns is the drain's by: its function,
+// and its spellings of the lock (delivery.ChangeLogKey).
+var drainHolds = []string{
+	"delivery_changes_drain", delivery.ChangeLogKey().Session, delivery.ChangeLogKey().Xact, delivery.ChangeLogKey().Unlock,
+}
 
 // judgeFarmHolds classifies each hold and each wait by its writer, and prints and judges them by
 // the run's gate.
@@ -809,7 +822,7 @@ func judgeFarmHolds(r *farmReport, o farmOptions, writers map[string]*farmWriter
 		name := writerOf(hold.PID)
 		switch {
 		case name != "":
-		case strings.Contains(hold.Query, "delivery_changes_drain"):
+		case slices.ContainsFunc(drainHolds, func(statement string) bool { return strings.Contains(hold.Query, statement) }):
 			name = "drain"
 		default:
 			name = "other"
@@ -864,19 +877,27 @@ func judgeFarmHolds(r *farmReport, o farmOptions, writers map[string]*farmWriter
 	r.result("intake statements=%d waits_seen=%d by_writer=%v wait_median_ms=%.1f wait_p99_ms=%.1f longest_wait_ms=%.1f",
 		statements, len(waited), seen, ms(waitMedian), ms(waitP99), ms(slices.Max(append(waited, 0))))
 
+	// This build's intake writers take no hold of the lock in any judged arm.
+	requireNoIntakeHold := func() {
+		for _, name := range intakeWriters {
+			if held := byWriter[name]; len(held) > 0 {
+				r.fail("writer=%s held the change log's lock %d times, want none: its changes go to the outbox", name, len(held))
+			}
+		}
+	}
 	switch o.gate {
 	case "stated":
+		requireNoIntakeHold()
+		if p99 := durationPercentile(byWriter["drain"], 0.99); p99 > farmHoldBound {
+			r.fail("writer=drain p99 hold %.1f ms is above %s", ms(p99), farmHoldBound)
+		}
 		for _, name := range gatedWriters {
-			held := byWriter[name]
-			if p99 := durationPercentile(held, 0.99); p99 > farmHoldBound {
-				r.fail("writer=%s p99 hold %.1f ms is above %s", name, ms(p99), farmHoldBound)
-			}
 			floor := farmWriterFloor
 			if name == "drain" {
 				floor = farmDrainFloor
 			}
 			if takes[name] < int64(floor) {
-				r.fail("writer=%s took the lock %d times, fewer than %d", name, takes[name], floor)
+				r.fail("writer=%s took the lock or wrote %d times, fewer than %d", name, takes[name], floor)
 			}
 		}
 		if statements == 0 {
@@ -885,6 +906,7 @@ func judgeFarmHolds(r *farmReport, o farmOptions, writers map[string]*farmWriter
 			r.fail("the intake's median wait %.1f ms is above %s", ms(waitMedian), farmWaitBound)
 		}
 	case "sleep":
+		requireNoIntakeHold()
 		// The control works when the drain, which sleeps under the lock, misses the bound the stated
 		// run is held to, and takes the lock as often as that run must for its p99 to be read.
 		held := byWriter["drain"]
