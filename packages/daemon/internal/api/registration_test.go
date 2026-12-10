@@ -370,22 +370,44 @@ func (b *exchangeBroker) received() []registration {
 	return slices.Clone(b.writes)
 }
 
-// renewals is the clock the registrations renew by, fired by hand: the harness's clock never
-// moves, so only the renewals the test fires run.
+// renewals is the clock the registrations renew by, fired by hand: the harness's other timers
+// never fire, and each renewal advances the shared clock to its due moment so the client's limiter
+// sees the elapsed renewal interval.
 type renewals struct {
 	mu      sync.Mutex
+	now     time.Time
 	pending []*renewal
 }
 
 type renewal struct {
-	f    func()
-	done bool
+	at    time.Time
+	order int
+	f     func()
+	done  bool
 }
 
-func (r *renewals) after(_ time.Duration, f func()) func() bool {
+func (r *renewals) Now() time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	next := &renewal{f: f}
+	if r.now.IsZero() {
+		r.now = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
+	}
+	return r.now
+}
+
+func (*renewals) AfterFunc(time.Duration, func()) supervise.Cancel { return stopped{} }
+
+func (*renewals) At(time.Time, func()) supervise.Cancel { return stopped{} }
+
+func (*renewals) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+
+func (r *renewals) after(d time.Duration, f func()) func() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.now.IsZero() {
+		r.now = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
+	}
+	next := &renewal{at: r.now.Add(d), order: len(r.pending), f: f}
 	r.pending = append(r.pending, next)
 	return func() bool {
 		r.mu.Lock()
@@ -396,18 +418,42 @@ func (r *renewals) after(_ time.Duration, f func()) func() bool {
 	}
 }
 
-// fireAll runs every renewal armed now, once.
+// fireAll runs one renewal cycle across every armed registration in deadline order, including any
+// short paced queue turn that sibling renewals sharing one client arm in that cycle.
 func (r *renewals) fireAll() {
 	r.mu.Lock()
-	var due []*renewal
+	var target time.Time
+	found := false
 	for _, next := range r.pending {
-		if !next.done {
-			next.done = true
-			due = append(due, next)
+		if !next.done && (!found || next.at.After(target)) {
+			target, found = next.at, true
 		}
 	}
 	r.mu.Unlock()
-	for _, next := range due {
+	if !found {
+		return
+	}
+	cutoff := target.Add(cipher.RegistrationRenewal / 2)
+	for {
+		r.mu.Lock()
+		var next *renewal
+		for _, cand := range r.pending {
+			if cand.done || !cand.at.Before(cutoff) {
+				continue
+			}
+			if next == nil || cand.at.Before(next.at) || (cand.at.Equal(next.at) && cand.order < next.order) {
+				next = cand
+			}
+		}
+		if next == nil {
+			r.mu.Unlock()
+			return
+		}
+		next.done = true
+		if next.at.After(r.now) {
+			r.now = next.at
+		}
+		r.mu.Unlock()
 		next.f()
 	}
 }
@@ -420,8 +466,13 @@ type clientRegistrar struct {
 }
 
 func (c clientRegistrar) KeepPodSession(ctx context.Context, s supervise.PodSession) (func(), error) {
+	var latest func() int64
+	if s.Latest != nil {
+		latest = func() int64 { return int64(s.Latest()) }
+	}
 	return c.client.KeepPodSession(ctx, cipher.PodSessionRenewal{
-		PodUID: s.PodUID, Session: s.Session, Thumbprint: s.Thumbprint, Generation: int64(s.Generation), Token: s.Token, After: c.renewals.after, Bound: s.Bound,
+		PodUID: s.PodUID, Session: s.Session, Thumbprint: s.Thumbprint, Generation: int64(s.Generation), Latest: latest,
+		Binding: s.Binding, Taken: s.Taken, Token: s.Token, After: c.renewals.after, Now: s.Now, Bound: s.Bound,
 	})
 }
 
@@ -451,6 +502,7 @@ func TestEachRegistrationCarriesItsRolesThumbprint(t *testing.T) {
 		client:   &cipher.Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile},
 		renewals: timers,
 	})
+	h.supervisor.deps.Clock = timers
 	runRole(h, nil, claim.RoleTester, pod, "ses_tester", kA)
 	runRole(h, nil, claim.RoleReviewer, pod, "ses_reviewer", kB)
 	for range 3 {
@@ -476,9 +528,9 @@ func TestEachRegistrationCarriesItsRolesThumbprint(t *testing.T) {
 
 // TestNoRegistrationWithoutTheKey: with exchange_audience unset the daemon wires no registrar, and
 // the same runs — an Oh My Pi role, a Claude Code role whose session the runtime chose, and a
-// relaunch — answer every registration and leave every stored claim, its enrollment included, and
-// every runtime call exactly as they are with the key set. The keyed run is the control: it
-// registers.
+// relaunch — answer every registration and leave every runtime call and every stored claim field
+// except PodSessionRegistered (recorded only when the registrar writes a registration) identical.
+// The keyed run is the control: it registers.
 func TestNoRegistrationWithoutTheKey(t *testing.T) {
 	type outcome struct {
 		answers []claim.RegisterResponse
@@ -520,8 +572,16 @@ func TestNoRegistrationWithoutTheKey(t *testing.T) {
 		t.Errorf("without the key the registrations answered %s, want %s", asJSON(t, unkeyed.answers), asJSON(t, keyed.answers))
 	}
 	for i := range keyed.claims {
-		if differ := differingFields(t, unkeyed.claims[i], keyed.claims[i]); len(differ) > 0 {
-			t.Errorf("without the key the store holds %s differently in %v: %s, want %s", keyed.claims[i].Token, differ, asJSON(t, unkeyed.claims[i]), asJSON(t, keyed.claims[i]))
+		if got, want := keyed.claims[i].PodSessionRegistered, keyed.claims[i].Locator.Incarnation; got != want {
+			t.Errorf("with the key the store holds %s PodSessionRegistered = %q, want %q", keyed.claims[i].Token, got, want)
+		}
+		if got := unkeyed.claims[i].PodSessionRegistered; got != "" {
+			t.Errorf("without the key the store holds %s PodSessionRegistered = %q, want empty", unkeyed.claims[i].Token, got)
+		}
+		keyedClaim, unkeyedClaim := keyed.claims[i], unkeyed.claims[i]
+		keyedClaim.PodSessionRegistered = ""
+		if differ := differingFields(t, unkeyedClaim, keyedClaim); len(differ) > 0 {
+			t.Errorf("without the key the store holds %s differently in %v: %s, want %s", keyed.claims[i].Token, differ, asJSON(t, unkeyedClaim), asJSON(t, keyedClaim))
 		}
 	}
 	if !slices.Equal(unkeyed.calls, keyed.calls) {

@@ -362,8 +362,12 @@ type Claim struct {
 	// revoked and cleared wherever the process is let go (letGo), so a record for another
 	// incarnation is never acted on.
 	Enrollment *Enrollment
-	State      ClaimState
-	Budgets    Budgets
+	// PodSessionRegistered is the incarnation whose pod-session registration the broker last
+	// took. It survives enrollment clearing and process replacement: a different incarnation
+	// must bind its own key before it can trade, even when the previous process enrolled.
+	PodSessionRegistered string
+	State                ClaimState
+	Budgets              Budgets
 	// LaunchFailureTimes is when each launch failure the launch budget counted (chargeLaunch)
 	// within the last launchFailureWindow was charged, oldest first, and at most
 	// launch_failure_limit of them: the window a claim's launches are held to. A claim whose
@@ -2539,6 +2543,9 @@ type Machine struct {
 	// goroutines counts sends whose outcome has not been handled yet; idle wakes Wait.
 	goroutines int
 	idle       *sync.Cond
+	// registrationEvents counts Taken callbacks before they post their event. The keeper cannot
+	// take mu: a decision may hold it while waiting for the keeper's write to finish.
+	registrationEvents atomic.Int64
 	// view is the claim View reports: published under mu as every locked section that can change
 	// the claim ends (unlock) and at every write of the claim (persist), and read without mu, so a
 	// reader never waits on a decision in flight. It carries the place of the wake the pacing holds
@@ -4012,12 +4019,16 @@ func (m *Machine) endTurn() {
 	m.turnsDelivery = ""
 }
 
-// Wait blocks until every send the machine started has had its outcome handled — what a daemon
-// waits for before closing the store the outcome is written to.
+// Wait blocks until every send and registration event the machine started has been handled,
+// before the daemon closes the store. At shutdown it first drains the registration's write,
+// whose Taken callback joins registrationEvents before that write returns.
 func (m *Machine) Wait() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for m.goroutines > 0 {
+	if m.ctx.Err() != nil {
+		m.stopRegistration()
+	}
+	for m.goroutines > 0 || m.registrationEvents.Load() > 0 {
 		m.idle.Wait()
 	}
 }
@@ -7488,6 +7499,8 @@ func claimOf(ev Event) claim.Token {
 	case MessageMarked:
 		return ev.Claim
 	case SignOffMarked:
+		return ev.Claim
+	case PodSessionTaken:
 		return ev.Claim
 	}
 	return ""

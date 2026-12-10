@@ -1112,6 +1112,7 @@ func (CompactEnded) isEvent()         {}
 func (ResumePause) isEvent()          {}
 func (MessageMarked) isEvent()        {}
 func (SignOffMarked) isEvent()        {}
+func (PodSessionTaken) isEvent()      {}
 
 // eventKind is what the table is keyed on beside the state: an event's type, with a Timer split
 // by its kind, because each wait means a different thing.
@@ -1187,8 +1188,9 @@ const (
 
 	onResumePause eventKind = "resume_pause"
 
-	onMessageMarked eventKind = "message_marked"
-	onSignOffMarked eventKind = "sign_off_marked"
+	onMessageMarked   eventKind = "message_marked"
+	onSignOffMarked   eventKind = "sign_off_marked"
+	onPodSessionTaken eventKind = "pod_session_taken"
 
 	timerPrefix eventKind = "timer:"
 )
@@ -1281,6 +1283,8 @@ func kindOf(ev Event) eventKind {
 		return onMessageMarked
 	case SignOffMarked:
 		return onSignOffMarked
+	case PodSessionTaken:
+		return onPodSessionTaken
 	}
 	return ""
 }
@@ -1849,6 +1853,11 @@ func fillTable(t *builder) {
 	// (WakeQueue), so every state takes it and none moves: a wake that waits in the pacing's second
 	// queue moves to the first, and nothing else changes.
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
+		nil, slices.Concat(live, processless)...)
+
+	// A taken registration changes no state. Stale incarnations and an inline success already
+	// recorded by its decision are no-ops, including after the process has been let go.
+	t.row(onPodSessionTaken, "record the current process's taken pod-session registration", podSessionTaken,
 		nil, slices.Concat(live, processless)...)
 
 	// The merger's start after the owner's sign-off reaching the claim (SignOffMarked), taken in

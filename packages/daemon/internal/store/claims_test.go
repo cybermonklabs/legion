@@ -149,6 +149,7 @@ func TestAClaimRoundTripsWithItsLocatorAndDelivery(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.PodSessionRegistered = want.Locator.Incarnation
 	want.Pending = &supervise.Delivery{
 		ID:          "delivery-1",
 		Task:        "implement the plan",
@@ -1512,6 +1513,35 @@ func TestAClaimsEnrollmentRoundTrips(t *testing.T) {
 	claims, _ = everyStoredClaim(ctx, s)
 	if claims[0].Enrollment != nil {
 		t.Fatalf("a cleared enrollment read back as %+v", claims[0].Enrollment)
+	}
+}
+
+// The registration marker is not an enrollment: replacing it, clearing an enrollment, and an
+// older daemon leaving a marker of another incarnation must each round-trip without inference.
+func TestAClaimsPodSessionRegistrationRoundTripsIndependentlyOfEnrollment(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-209-implementer")
+	for _, marker := range []string{"", c.Locator.Incarnation, "an-older-incarnation", ""} {
+		c.PodSessionRegistered = marker
+		c.Enrollment = &supervise.Enrollment{ID: "enr-1", Incarnation: c.Locator.Incarnation}
+		if err := s.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		sameClaim(t, onlyClaim(t, s), c)
+		supervise.ClearEnrollment(&c)
+		if err := s.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		sameClaim(t, onlyClaim(t, s), c)
+		var stored *string
+		if err := s.pool.QueryRow(ctx, `select agent_secrets_registered_incarnation from claims where token = $1`, string(c.Token)).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if marker == "" && stored != nil || marker != "" && (stored == nil || *stored != marker) {
+			t.Fatalf("marker %q stored as %v, want empty as NULL and nonempty unchanged", marker, stored)
+		}
 	}
 }
 

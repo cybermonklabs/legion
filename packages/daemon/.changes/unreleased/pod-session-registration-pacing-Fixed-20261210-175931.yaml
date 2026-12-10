@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    Pod-session registration writes to the secrets broker are now paced through a shared client
+    limiter at 50 writes per second with a burst of 1, while binding writes for new or unrecorded
+    process incarnations still run inline before their decision returns. Each claim persists its
+    last taken registration incarnation in `claims.agent_secrets_registered_incarnation`
+    independently of enrollment, falling back to process state and a 30-minute ready-age window
+    for rows written before the migration. Every registration write logs one outcome or
+    cancellation line naming its write count and stage.
+time: 2026-12-10T17:59:31Z
+custom:
+    Issue: pod-session-registration-pacing

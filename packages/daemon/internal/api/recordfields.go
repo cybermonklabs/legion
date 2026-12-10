@@ -93,6 +93,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the repository the claim's process was launched on, which the daemon writes into the working copy line of each phase task it sends that process; the issue's own `repo` is the repository a reader acts on"},
 	{Field: "Enrollment", Column: ColumnWithheld,
 		Reason: "the secrets broker's record of this claim's process: that broker's business and no reader's here"},
+	{Field: "PodSessionRegistered", Column: ColumnWithheld,
+		Reason: "the broker registration's incarnation record, which the daemon reads to pace rewrites; no reader-facing surface carries it"},
 	{Field: "State", Column: ColumnAgents, Keys: []string{"state"},
 		Reason: "where the claim stands in its life, which every decision about a worker starts from"},
 	{Field: "Budgets", Column: ColumnAgents, Keys: []string{"failure.attempts"},
