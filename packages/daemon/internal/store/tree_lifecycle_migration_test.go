@@ -56,7 +56,7 @@ func TestTheLifecycleMigrationOpensEpochOneForTreesAdmittedBeforeIt(t *testing.T
 	}
 	for _, token := range []string{"legion-legion-legion-209-implementer", "legion-legion-legion-300-architect"} {
 		c := supervise.Claim{Token: claim.Token(token)}
-		loaded, err := store.Claims(ctx)
+		loaded, err := everyStoredClaim(ctx, store)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -79,7 +79,7 @@ func TestTheLifecycleMigrationOpensEpochOneForTreesAdmittedBeforeIt(t *testing.T
 	if lifecycles != 0 {
 		t.Fatalf("the migration opened %d lifecycles for tree '', the controller's claim's; want none", lifecycles)
 	}
-	loaded, err := store.Claims(ctx)
+	loaded, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatal(err)
 	}
