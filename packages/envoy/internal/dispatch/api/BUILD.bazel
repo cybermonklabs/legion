@@ -1499,6 +1499,7 @@ go_test(
         "results_merged_order_test.go",
         "results_named_commit_ci_test.go",
         "results_negative_control_test.go",
+        "results_no_github_test.go",
         "results_observed_tree_test.go",
         "results_other_repository_test.go",
         "results_owner_lock_test.go",
