@@ -32,10 +32,15 @@ export function sameItems(one: readonly unknown[], other: readonly unknown[]): b
   return true;
 }
 
+/** Whether `one` and `other` hold one value at each of `fields` (`Object.is`). */
+export function sameFields<T>(fields: readonly (keyof T)[], one: T, other: T): boolean {
+  return fields.every((field) => Object.is(one[field], other[field]));
+}
+
 /** Whether two lists of inputs are the same: at each place one value, or two lists that hold one
  *  value at each place (`sameItems`), since a list such as a node's parents or its children is
  *  made anew on each build though what it holds has not changed. */
-export function sameInputs(kept: readonly unknown[], given: readonly unknown[]): boolean {
+function sameInputs(kept: readonly unknown[], given: readonly unknown[]): boolean {
   if (kept.length !== given.length) return false;
   for (let at = 0; at < given.length; at += 1) {
     const one = kept[at];

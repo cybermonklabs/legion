@@ -23,6 +23,7 @@ import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { rememberUpTo } from "../refs/worker-queue";
 import {
   type DocumentBlocks,
   IssueTreeBuilder,
@@ -267,6 +268,7 @@ function sharedTree(client: QueryClient, key: string): SharedTree {
   }
   const held = trees.get(key);
   if (held !== undefined) {
+    // Read again, it goes to the end, so the issue read longest ago is the one let go.
     trees.delete(key);
     trees.set(key, held);
     return held;
@@ -279,11 +281,7 @@ function sharedTree(client: QueryClient, key: string): SharedTree {
     references: new Remembered(true, treeReferences),
     unnamed: new IssueTreeBuilder(recall),
   };
-  trees.set(key, made);
-  if (trees.size > SHARED_TREES_KEPT) {
-    const oldest = trees.keys().next();
-    if (oldest.done !== true) trees.delete(oldest.value);
-  }
+  rememberUpTo(trees, SHARED_TREES_KEPT, key, made);
   return made;
 }
 

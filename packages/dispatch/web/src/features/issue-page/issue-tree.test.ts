@@ -28,6 +28,7 @@ import type {
   ReferenceTarget,
   RequirementCoverage,
 } from "../../api/types";
+import * as changeAnchor from "../decision-card/change-anchor";
 import { storedReading } from "../decision-card/stored-reading";
 import { withEntries } from "../issue/decision-entries";
 import { askResolutionBadge } from "../refs/actor";
@@ -67,7 +68,7 @@ import { knownIssueKeys, rowReferences, rowReferenceWords } from "./row-referenc
 import { SENTENCE_TABLE } from "./sentence-table";
 import { blockNodeId, checkStanding, nodeIdOf } from "./statement-rules";
 import { targetNaming, treeContext } from "./target-naming";
-import { frontier, treeRows } from "./tree-fold";
+import { treeRows } from "./tree-fold";
 import { decisionBehind, nodesInOrder } from "./tree-keys";
 import {
   statementCounts,
@@ -4664,11 +4665,9 @@ function firstDifference(built: TreeNode, whole: TreeNode, above = ""): string |
   return undefined;
 }
 
-/** Fails where `built` is not `whole`, naming `at` and the first node where they differ, and
- *  where the two fold apart. */
+/** Fails where `built` is not `whole`, naming `at` and the first node where they differ. */
 function expectWholeBuild(at: string, built: TreeNode, whole: TreeNode): void {
   expect(firstDifference(built, whole), at).toBeUndefined();
-  expect([...frontier(built)], at).toEqual([...frontier(whole)]);
   expect(built, at).toEqual(whole);
 }
 
@@ -4885,6 +4884,52 @@ test("one answer on a tree of many nodes drafts again only what it changed", () 
     expect(nodeOf(afterCheck, blockNodeId(VERIFICATION, "many-7"))?.text).toBe(words);
     expect(nodeOf(afterCheck, kept)).toBe(nodeOf(before, kept));
     expect(afterCheck).toEqual(buildIssueTree(reworded));
+  } finally {
+    drafted.mockRestore();
+  }
+});
+
+/** Every chip of `root`'s nodes that names an answered target, by the node and the chip's
+ *  reference. */
+function answeredChips(root: TreeNode): Map<string, NodeChip> {
+  const chips = new Map<string, NodeChip>();
+  for (const node of nodesInOrder(root)) {
+    for (const chip of [...node.chips, ...node.alsoUnder]) {
+      if (chip.answered) chips.set(`${node.id} ${chip.ref}`, chip);
+    }
+  }
+  return chips;
+}
+
+// Answering a question moves the issue read's open questions and the asks read, and nothing a
+// decision, a chip or a document is named from: the builds name those from the issue as it was
+// (`IssueFrame`), so no decision is drafted again (`decisionContent`, which reads a decision's
+// words for its draft) and every chip naming an answered target is the one the build before made.
+test("answering a question drafts no decision and makes no answered target's chip again", () => {
+  const answers = everyAnswer();
+  const { names, reads } = loaded(answers);
+  const named: IssueTreeReads = { ...reads, targets: names };
+  const answer = { at: "2026-11-06T00:00:00Z", selected: [], text: "One read.", user: "alice" };
+  const answered: IssueTreeReads = {
+    ...named,
+    asks: [...(named.asks ?? []), { ...question("ask-open"), answer, state: "answered" }],
+    issue: { ...answers.issue, open_asks: [] },
+  };
+  const builder = new IssueTreeBuilder(new TreeRecall(true));
+  const drafted = spyOn(changeAnchor, "decisionContent");
+  try {
+    const before = builder.tree(named);
+    expect(drafted).toHaveBeenCalled();
+    drafted.mockClear();
+
+    const after = builder.tree(answered);
+    expect(drafted).not.toHaveBeenCalled();
+    expect(nodeOf(after, "ask-open")?.answer?.text).toBe("One read.");
+    const chips = answeredChips(after);
+    const kept = [...answeredChips(before)];
+    expect(kept.length).toBeGreaterThan(0);
+    for (const [at, chip] of kept) expect(chips.get(at), at).toBe(chip);
+    expect(after).toEqual(buildIssueTree(answered));
   } finally {
     drafted.mockRestore();
   }

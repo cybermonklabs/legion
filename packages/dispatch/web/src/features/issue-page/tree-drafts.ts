@@ -14,6 +14,7 @@ import type {
   IssueChild,
   IssueDecisions,
   MessageRead,
+  MessageWithTrees,
   RequirementCoverage,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -34,6 +35,7 @@ import {
 import { artifactsBySlug } from "./issue-artifacts";
 import type {
   DocumentBlocks,
+  IssueFrame,
   IssueTreeReads,
   NodeAnswer,
   NodeChip,
@@ -67,7 +69,7 @@ import { Remembered, RememberedLast } from "./tree-recall";
  * blocks already drew, the coverage read names a block of the spec - so the order they run in is
  * the order `treeDrafts` calls them in, and each says what it adds. It enriches it by putting a
  * changed copy in its place and never writes to a draft once made, so a draft one build made can
- * be the next build's as it is (`DraftRecall`).
+ * be the next build's as it is (`DraftRecall`, `ItemDrafts`).
  *
  * A node's own words come from the read that carries them: the coverage read for a requirement,
  * the results read for a check and its results, the decisions read for a decision, the
@@ -173,74 +175,98 @@ export const ROOT_ORDER = {
 } as const;
 
 /**
- * What the drafts of one build keep for the next (`issue-tree.ts`'s `IssueTreeBuilder`), each
- * beside the inputs it was made from (`tree-recall.ts`): the draft of each item of a read - a
- * block, a child issue, an ask, a turn, a decision's entry, a requirement, a check, a result - by
- * that item, and each copy a later builder makes of a draft by the draft it copies. After one
- * read answers, a build drafts again only the items that answer changed and what their drafts
- * change in turn, and takes every other draft as it was, the same object, whose node the tree's
- * assembly keeps. One that keeps nothing drafts every item, as the whole build does
+ * What the drafts of every build of one issue's tree keep for the next, whatever names the build
+ * is made with (`issue-tree.ts`'s `TreeRecall`): each value made from the reads that reads no name
+ * of the batched reference read - the draft of a block before its words, of a child issue, of a
+ * turn and of a result, how a check stands and the facts its body draws, and what a step reads
+ * across a whole read, such as the turns the panel's history holds or the documents by their
+ * slugs - each beside the item or the reads it was made from (`tree-recall.ts`). The builds of the
+ * tree before its names and with them read the same answers, so between them they make each of
+ * these once. One that keeps nothing makes every value, as the whole build does
  * (`buildIssueTree`).
  */
-export class DraftRecall {
-  readonly asks;
-  readonly blockWords;
+export class ItemDrafts {
   readonly blocks;
   readonly bySlug;
   readonly changes;
-  readonly checks;
   readonly children;
   readonly comments;
   readonly conversation;
-  readonly decisions;
-  readonly documentChips;
   readonly heldBlocks;
   readonly history;
   readonly holders;
-  readonly labelled;
-  readonly linked;
   readonly messages;
   readonly needed;
-  readonly ordered;
-  readonly readingParents;
-  readonly requirements;
   readonly results;
-  readonly served;
-  readonly shapedAsks;
+  readonly standings;
   readonly statements;
 
   constructor(keeps: boolean) {
-    this.asks = new Remembered(keeps, askDraft);
-    this.blockWords = new Remembered(keeps, blockWithWords);
     this.blocks = new Remembered(keeps, blockDraft);
     this.bySlug = new RememberedLast(keeps, artifactsBySlug);
     this.changes = new RememberedLast(keeps, changesOf);
-    this.checks = new Remembered(keeps, checkDraft);
     this.children = new Remembered(keeps, childDraft);
     this.comments = new Remembered(keeps, commentDraft);
     this.conversation = new RememberedLast(keeps, conversationOrder);
-    this.decisions = new Remembered(keeps, decisionDraft);
-    this.documentChips = new Remembered(keeps, withDocumentChips);
     this.heldBlocks = new RememberedLast(keeps, heldBlocksOf);
     this.history = new RememberedLast(keeps, historyOf);
     this.holders = new Remembered(keeps, readingHolders);
-    this.labelled = new Remembered(keeps, labelledNeed);
-    this.linked = new Remembered(keeps, linkedChips);
     this.messages = new Remembered(keeps, messageDraft);
     this.needed = new Remembered(keeps, neededReferences);
-    this.ordered = new Remembered(keeps, inOrder);
-    this.readingParents = new Remembered(keeps, underHolder);
-    this.requirements = new Remembered(keeps, requirementDraft);
     this.results = new Remembered(keeps, resultDraft);
-    this.served = new Remembered(keeps, servedDraft);
-    this.shapedAsks = new Remembered(keeps, withShaped);
+    this.standings = new Remembered(keeps, checkBasis);
     this.statements = new RememberedLast(keeps, coverageStatements);
   }
 }
 
-/** Every draft the reads hold, by its node id, each made through `recall` (`DraftRecall`). */
+/**
+ * What the drafts of one build keep for the next (`issue-tree.ts`'s `IssueTreeBuilder`), each
+ * beside the inputs it was made from (`tree-recall.ts`): the draft of each item whose inputs carry
+ * words or chips - an ask, a decision, a requirement, a check, a block with its words - and each
+ * copy a later step makes of a draft, by the draft it copies, its place among its siblings
+ * (`ordered`) included; and the drafts the issue's builds share (`items`). After one read
+ * answers, a build drafts again only the items that answer changed and what their drafts change
+ * in turn, and takes every other draft as it was, the same object, whose node the tree's assembly
+ * keeps. One that keeps nothing drafts every item, as the whole build does (`buildIssueTree`).
+ */
+export class DraftRecall {
+  readonly asks;
+  readonly blockWords;
+  readonly checks;
+  readonly decisions;
+  readonly documentChips;
+  readonly items: ItemDrafts;
+  readonly labelled;
+  readonly linked;
+  readonly ordered;
+  readonly readingParents;
+  readonly requirements;
+  readonly served;
+  readonly shapedAsks;
+
+  constructor(keeps: boolean, items: ItemDrafts) {
+    this.asks = new Remembered(keeps, askDraft);
+    this.blockWords = new Remembered(keeps, blockWithWords);
+    this.checks = new Remembered(keeps, checkDraft);
+    this.decisions = new Remembered(keeps, decisionDraft);
+    this.documentChips = new Remembered(keeps, withDocumentChips);
+    this.items = items;
+    this.labelled = new Remembered(keeps, labelledNeed);
+    this.linked = new Remembered(keeps, linkedChips);
+    this.ordered = new Remembered(keeps, inOrder);
+    this.readingParents = new Remembered(keeps, underHolder);
+    this.requirements = new Remembered(keeps, requirementDraft);
+    this.served = new Remembered(keeps, servedDraft);
+    this.shapedAsks = new Remembered(keeps, withShaped);
+  }
+}
+
+/** Every draft the reads hold, by its node id, each made through `recall` (`DraftRecall`). The
+ *  steps that name the issue's documents, chips and decisions read the issue as `frame` holds it,
+ *  and only the asks read its open questions (`reads.issue`). */
 export function treeDrafts(
   reads: IssueTreeReads,
+  frame: IssueFrame,
   context: TreeContext,
   recall: DraftRecall
 ): Map<string, Draft> {
@@ -248,20 +274,20 @@ export function treeDrafts(
   addDocumentBlocks(drafts, reads, context, recall);
   addChildren(drafts, reads, recall);
   const asks = addAsks(drafts, reads, context, recall);
-  const { changes, placed } = recall.changes.of(
+  const { changes, placed } = recall.items.changes.of(
     reads.decisions,
     (reads.comments ?? []).filter((comment) => asksChange(comment)),
-    reads.issue,
+    frame,
     reads.documents
   );
   addTurns(drafts, reads, context, asks, placed, recall);
   orderConversation(drafts, recall);
-  addDecisions(drafts, reads, context, asks, changes, recall);
+  addDecisions(drafts, reads, frame, context, asks, changes, recall);
   addReadingParents(drafts, reads, context, asks, recall);
   addRequirements(drafts, reads, context, asks, recall);
   addChecks(drafts, reads, context, recall);
   servePlacements(drafts, reads, context, recall);
-  addDocumentChips(drafts, reads, context, recall);
+  addDocumentChips(drafts, frame, context, recall);
   return drafts;
 }
 
@@ -279,7 +305,7 @@ interface ChangesAsked {
 function changesOf(
   decisions: IssueDecisions | undefined,
   comments: readonly ChangeComment[],
-  issue: TreeIssue,
+  issue: IssueFrame,
   documents: readonly DocumentBlocks[] | undefined
 ): ChangesAsked {
   const placed = decisionChangeComments(decisions, comments, issue, documents);
@@ -298,7 +324,7 @@ function orderConversation(drafts: Map<string, Draft>, recall: DraftRecall): voi
   const conversation = [...drafts.values()].filter(
     (draft) => draft.order >= ROOT_ORDER.conversation
   );
-  const order = recall.conversation.of(
+  const order = recall.items.conversation.of(
     conversation.map((draft) => draft.at ?? ""),
     conversation.map((draft) => draft.id)
   );
@@ -340,11 +366,11 @@ function inOrder(draft: Draft, order: number): Draft {
  */
 function addDocumentChips(
   drafts: Map<string, Draft>,
-  reads: IssueTreeReads,
+  frame: IssueFrame,
   context: TreeContext,
   recall: DraftRecall
 ): void {
-  const bySlug = recall.bySlug.of(reads.issue);
+  const bySlug = recall.items.bySlug.of(frame);
   if (bySlug.size === 0) return;
   for (const draft of drafts.values()) {
     // The words a node is drawn by can leave a citation out - the coverage read drops every
@@ -352,23 +378,20 @@ function addDocumentChips(
     // (`api/results.go`'s `blockWords`) - so the node's own source, the excerpt the reference
     // read names it by, is read as well.
     const source = draft.reference === undefined ? "" : context.excerptOf(draft.reference);
-    drafts.set(
-      draft.id,
-      recall.documentChips.of(draft, source, bySlug, reads.issue, context.key, context.specSlug)
-    );
+    drafts.set(draft.id, recall.documentChips.of(draft, source, bySlug, frame, context.specSlug));
   }
 }
 
-/** `draft` with a chip for each document of the issue its words or `source` cite
+/** `draft` with a chip for each document of `issue` its words or `source` cite
  *  (`addDocumentChips`), and `draft` itself where they cite none it has no chip for. */
 function withDocumentChips(
   draft: Draft,
   source: string,
   bySlug: ReadonlyMap<string, Artifact>,
-  issue: TreeIssue,
-  key: string,
+  issue: IssueFrame,
   specSlug: string
 ): Draft {
+  const key = issue.key;
   let chips = draft.chips;
   for (const span of [
     ...referenceSpans(draft.text, "dispatch://"),
@@ -473,29 +496,28 @@ function addDocumentBlocks(
     const slug = context.slugOf(document.artifactId);
     if (slug === undefined) continue;
     const rank = ranks.get(document.artifactId) ?? 0;
-    const holders = recall.holders.of(document);
+    const holders = recall.items.holders.of(document);
     document.blocks.forEach((block, index) => {
       if (!types.includes(block.type)) return;
-      const shape = recall.blocks.of(
+      const shape = recall.items.blocks.of(
         block,
         document.artifactId,
-        index,
-        document.blocks.length,
         slug,
-        rank,
         context.key,
         document.artifactId === specId,
         document.artifactId === verificationId,
         block.type === "reading" ? holders.get(block.id) : undefined
       );
-      add(
-        drafts,
-        recall.blockWords.of(
-          shape,
-          context.excerptOf(shape.reference),
-          context.treeOf(shape.reference)
-        )
+      const draft = recall.blockWords.of(
+        shape,
+        context.excerptOf(shape.reference),
+        context.treeOf(shape.reference)
       );
+      // The document's rank, and the block's place inside it as a fraction of one, so no two
+      // documents' blocks interleave. It is put on the draft apart from what drafts the block, so
+      // a block put in or taken out of a document drafts none of its other blocks again.
+      const order = ROOT_ORDER.block + rank + index / document.blocks.length;
+      add(drafts, recall.ordered.of(draft, order));
     });
   }
 }
@@ -508,17 +530,14 @@ interface BlockShape {
   readonly source: TextSource | undefined;
 }
 
-/** The draft of `block`, the typed block at `index` of the `count` blocks of the document
- *  `artifactId` (`addDocumentBlocks`), which is the issue's spec (`spec`) or its Verification
- *  document (`verification`), with no words yet, and a reading under the block that holds it
+/** The draft of `block`, a typed block of the document `artifactId` (`addDocumentBlocks`), which
+ *  is the issue's spec (`spec`) or its Verification document (`verification`), with no words and
+ *  no place among the issue's children yet, and a reading under the block that holds it
  *  (`holder`, `holderOf`). */
 function blockDraft(
   block: ArtifactBlock,
   artifactId: string,
-  index: number,
-  count: number,
   slug: string,
-  rank: number,
   key: string,
   spec: boolean,
   verification: boolean,
@@ -536,10 +555,7 @@ function blockDraft(
       pointers[attribute.name] = parseBlockPointerValue(attribute.value) ?? [];
     }
   }
-  // The document's rank, and the block's place inside it as a fraction of one, so no two
-  // documents' blocks interleave.
-  const order = ROOT_ORDER.block + rank + index / count;
-  const draft = blank(blockNodeId(slug, block.id), block.type as NodeType, order);
+  const draft = blank(blockNodeId(slug, block.id), block.type as NodeType, ROOT_ORDER.block);
   draft.pointers = pointers;
   draft.reference = reference;
   // A decision block's row holds the whole block, as does the row of the node the decisions
@@ -609,13 +625,14 @@ function holderOf(
 function addChildren(drafts: Map<string, Draft>, reads: IssueTreeReads, recall: DraftRecall): void {
   const children = reads.issue.children ?? [];
   children.forEach((child, index) => {
-    add(drafts, recall.children.of(child, index, children.length));
+    const draft = recall.items.children.of(child);
+    add(drafts, recall.ordered.of(draft, ROOT_ORDER.child + index / children.length));
   });
 }
 
-/** The draft of `child`, the child issue at `index` of the issue read's `count` children. */
-function childDraft(child: IssueChild, index: number, count: number): Draft {
-  const draft = blank(child.key, "child_issue", ROOT_ORDER.child + index / count);
+/** The draft of `child`, a child issue the issue read lists, before its place in that list. */
+function childDraft(child: IssueChild): Draft {
+  const draft = blank(child.key, "child_issue", ROOT_ORDER.child);
   draft.child = child;
   draft.text = child.title;
   return draft;
@@ -815,7 +832,7 @@ function addTurns(
 ): void {
   // The asks `addAsks` drew its nodes from, which is what tells a reply under a question the
   // tree draws from one under an approval request, which it does not.
-  const history = recall.history.of(
+  const history = recall.items.history.of(
     reads.comments,
     reads.messages,
     reads.issue.open_asks,
@@ -829,11 +846,11 @@ function addTurns(
       (comment.ask_id === null
         ? (context.nodeIdOf(changeOf.get(comment.id) ?? "") ?? null)
         : (asks.get(comment.ask_id) ?? comment.ask_id));
-    add(drafts, recall.comments.of(comment, replyTo, context.key));
+    add(drafts, recall.items.comments.of(comment, replyTo, context.key));
   }
   for (const thread of reads.messages ?? []) {
     for (const message of [thread.message, ...(thread.replies ?? [])]) {
-      if (!history.has(message.id)) add(drafts, recall.messages.of(message, context.key));
+      if (!history.has(message.id)) add(drafts, recall.items.messages.of(message, context.key));
     }
   }
 }
@@ -848,9 +865,6 @@ function historyOf(
 ): ReadonlySet<string> {
   return historyIds(comments, messages, [...(openAsks ?? []), ...(asks ?? [])]);
 }
-
-/** A message of a thread the messages read answers: its root or a reply in it. */
-type TreeMessage = MessageRead["message"] | NonNullable<MessageRead["replies"]>[number];
 
 /** The draft of `comment`, a turn under the node `replyTo` names (`addTurns`). */
 function commentDraft(comment: TreeComment, replyTo: string | null, key: string): Draft {
@@ -871,7 +885,7 @@ function commentDraft(comment: TreeComment, replyTo: string | null, key: string)
 }
 
 /** The draft of `message`, a turn under the message it replies to (`addTurns`). */
-function messageDraft(message: TreeMessage, key: string): Draft {
+function messageDraft(message: MessageWithTrees, key: string): Draft {
   return turnDraft(
     {
       at: message.created_at,
@@ -940,6 +954,7 @@ function turnDraft(turn: Turn, key: string): Draft {
 function addDecisions(
   drafts: Map<string, Draft>,
   reads: IssueTreeReads,
+  frame: IssueFrame,
   context: TreeContext,
   asks: ReadonlyMap<string, string>,
   changes: ReadonlyMap<string, ChangeComment>,
@@ -951,7 +966,7 @@ function addDecisions(
   // read one (`Draft.statement`): a spec's `requirement` block that read does not hold - each
   // one, before it answers - is a statement on its row, and a tie to it puts no decision on the
   // list.
-  const isCoverageStatement = recall.statements.of(reads.issue, reads.coverage);
+  const isCoverageStatement = recall.items.statements.of(frame, reads.coverage);
   (reads.decisions?.entries ?? []).filter(isDecisionEntry).forEach((decision, index) => {
     const id = decisionNodeId(decision, context, asks);
     if (id === undefined) return;
@@ -979,7 +994,6 @@ function addDecisions(
     const made = recall.decisions.of(
       decision,
       id,
-      index,
       linked,
       parents,
       unasked,
@@ -987,10 +1001,9 @@ function addDecisions(
       context.viewer !== undefined,
       changes.has(decision.ref),
       isCoverageStatement,
-      context.key,
-      reads.issue
+      frame
     );
-    add(drafts, made);
+    add(drafts, recall.ordered.of(made, ROOT_ORDER.decision + index));
   });
 }
 
@@ -1025,15 +1038,14 @@ function withShaped(ask: Draft, linked: ReadonlyMap<string, NodeChip>): Draft {
   return { ...ask, chips: [...chips.values()] };
 }
 
-/** The draft of an agent's `decision`, the `index`th decision of the read, under the questions
- *  it settles that the tree draws (`parents`), with a chip for what it shaped (`linked`) and for
- *  each question it settles that the tree draws no node for (`unasked`), keeping the pointers of
- *  its block's draft (`pointers`). `viewerKnown` is whether the reader's login has resolved and
- *  `changed` whether they asked to change it. */
+/** The draft of an agent's `decision` of `issue`, before its place among the read's decisions,
+ *  under the questions it settles that the tree draws (`parents`), with a chip for what it shaped
+ *  (`linked`) and for each question it settles that the tree draws no node for (`unasked`),
+ *  keeping the pointers of its block's draft (`pointers`). `viewerKnown` is whether the reader's
+ *  login has resolved and `changed` whether they asked to change it. */
 function decisionDraft(
   decision: DecisionEntry,
   id: string,
-  index: number,
   linked: ReadonlyMap<string, NodeChip>,
   parents: string[],
   unasked: NodeChip[],
@@ -1041,10 +1053,9 @@ function decisionDraft(
   viewerKnown: boolean,
   changed: boolean,
   isCoverageStatement: (reference: string) => boolean,
-  key: string,
-  issue: TreeIssue
+  issue: IssueFrame
 ): Draft {
-  const draft = blank(id, "decision", ROOT_ORDER.decision + index);
+  const draft = blank(id, "decision", ROOT_ORDER.decision);
   draft.chips = [...linked.values(), ...unasked];
   draft.parents = parents;
   if (decision.changed_at !== null) draft.at = decision.changed_at;
@@ -1054,7 +1065,7 @@ function decisionDraft(
   draft.reference = decision.ref;
   draft.replaced = decision.replaced;
   const own = decisionContent(decision);
-  draft.source = textSourceOf("artifact", decisionDocumentId(issue, decision), key);
+  draft.source = textSourceOf("artifact", decisionDocumentId(issue, decision), issue.key);
   draft.text = own.text;
   draft.tree = own.tree;
   // `decisionContent` gives a reading that is one `decision` block as that block's content, a
@@ -1224,7 +1235,6 @@ function addRequirements(
     const made = recall.requirements.of(
       requirement,
       id,
-      index,
       held?.chips,
       held?.pointers,
       held?.tree,
@@ -1235,18 +1245,17 @@ function addRequirements(
       specId,
       context.key
     );
-    add(drafts, made);
+    add(drafts, recall.ordered.of(made, ROOT_ORDER.requirement + index));
   });
 }
 
-/** The draft of `requirement`, the `index`th of the coverage read, in place of the draft of its
- *  block, whose `chips`, `pointers`, reading (`tree`) and `source` it keeps: under `origin` unless
- *  that is a decision (`fromDecision`), drawing the disagreement where a decision that is not its
- *  origin links to it (`disagrees`). */
+/** The draft of `requirement`, one the coverage read holds, before its place among them, in
+ *  place of the draft of its block, whose `chips`, `pointers`, reading (`tree`) and `source` it
+ *  keeps: under `origin` unless that is a decision (`fromDecision`), drawing the disagreement
+ *  where a decision that is not its origin links to it (`disagrees`). */
 function requirementDraft(
   requirement: RequirementCoverage,
   id: string,
-  index: number,
   chips: NodeChip[] | undefined,
   pointers: Draft["pointers"] | undefined,
   tree: DisplayTree | undefined,
@@ -1257,7 +1266,7 @@ function requirementDraft(
   specId: string | undefined,
   key: string
 ): Draft {
-  const draft = blank(id, "requirement", ROOT_ORDER.requirement + index);
+  const draft = blank(id, "requirement", ROOT_ORDER.requirement);
   draft.chips = chips ?? [];
   draft.counts = { checks: requirement.checks, planTasks: requirement.plan_tasks };
   draft.gaps = requirementGaps(requirement.gaps ?? [], disagrees);
@@ -1317,40 +1326,52 @@ function addChecks(
     const held = drafts.get(id);
     const made = recall.checks.of(
       check,
+      recall.items.standings.of(check),
       id,
-      held?.order,
       held?.parents,
       held?.pointers,
       held?.tree,
       held?.source,
       context.key
     );
-    add(drafts, made);
+    add(drafts, recall.ordered.of(made, held?.order ?? ROOT_ORDER.block));
     (check.results ?? []).forEach((result, index) => {
-      add(drafts, recall.results.of(result, index, id));
+      add(drafts, recall.ordered.of(recall.items.results.of(result, id), index));
     });
   }
 }
 
-/** The draft of `check` in place of the draft of its block, whose `order`, `parents`,
- *  `pointers`, reading (`tree`) and `source` it keeps, with how it stands and the facts its body
- *  draws (`addChecks`). */
+/** How a check stands and the facts its body draws (`checkBasis`). */
+interface CheckBasis {
+  readonly facts: NodeFact[];
+  readonly state: Draft["state"];
+}
+
+/** The `CheckBasis` of `check`, read from the check alone: the facts its body draws
+ *  (`checkFacts`) and how it stands (`checkStanding`), which every build's draft of it shares. */
+function checkBasis(check: CheckBlock): CheckBasis {
+  return { facts: checkFacts(check), state: checkStanding(check).state };
+}
+
+/** The draft of `check`, which stands and draws the facts `basis` holds, in place of the draft of
+ *  its block, whose `parents`, `pointers`, reading (`tree`) and `source` it keeps; the block's
+ *  place among its siblings is put on it apart (`addChecks`). */
 function checkDraft(
   check: CheckBlock,
+  basis: CheckBasis,
   id: string,
-  order: number | undefined,
   parents: string[] | undefined,
   pointers: Draft["pointers"] | undefined,
   tree: DisplayTree | undefined,
   source: TextSource | undefined,
   key: string
 ): Draft {
-  const draft = blank(id, "check", order ?? ROOT_ORDER.block);
-  draft.facts = checkFacts(check);
+  const draft = blank(id, "check", ROOT_ORDER.block);
+  draft.facts = basis.facts;
   draft.parents = parents ?? [];
   draft.pointers = pointers ?? {};
   draft.reference = check.ref;
-  draft.state = checkStanding(check).state;
+  draft.state = basis.state;
   draft.text = check.text;
   const reading = check.text_tree ?? tree;
   if (reading !== undefined) {
@@ -1360,10 +1381,10 @@ function checkDraft(
   return draft;
 }
 
-/** The draft of `result`, the `index`th result recorded against the check whose node is
- *  `check` (`addChecks`). */
-function resultDraft(result: CheckResult, index: number, check: string): Draft {
-  const row = blank(result.id, "result", index);
+/** The draft of `result`, recorded against the check whose node is `check`, before its place
+ *  among that check's results (`addChecks`). */
+function resultDraft(result: CheckResult, check: string): Draft {
+  const row = blank(result.id, "result", 0);
   row.at = result.created_at;
   row.author = result.actor;
   row.facts = resultFacts(result);
@@ -1421,7 +1442,7 @@ function servePlacements(
   context: TreeContext,
   recall: DraftRecall
 ): void {
-  const { heldBlocks, heldDocuments } = recall.heldBlocks.of(reads.documents, context.slugOf);
+  const { heldBlocks, heldDocuments } = recall.items.heldBlocks.of(reads.documents, context.slugOf);
   // Whether `reference`, which names the node `id` where this issue addresses it, names a target
   // of this issue that is no statement: a node of another kind, or nothing at all in a document
   // whose blocks the page holds.
@@ -1451,7 +1472,7 @@ function servePlacements(
       draft.type === "plan_task" &&
       cited.length === 0 &&
       (draft.pointers.attempts ?? []).length === 0;
-    const needed = recall.needed.of(draft.pointers.needs ?? NO_POINTERS);
+    const needed = recall.items.needed.of(draft.pointers.needs ?? NO_POINTERS);
     const needs = needed.map((reference) => recall.labelled.of(context.chipOf(reference)));
     add(drafts, recall.served.of(draft, serves, noStatement, servesNothing, nobodyAsked, needs));
   }

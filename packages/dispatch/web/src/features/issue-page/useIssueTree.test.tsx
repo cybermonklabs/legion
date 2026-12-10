@@ -247,7 +247,7 @@ function stubTreeReads(
 
 /** The task row's own words, which come from the batched name read and from nothing else. */
 function taskWords(root: TreeNode): string | undefined {
-  return nodesInOrder(root).find((node) => node.id === `${PLAN}#b-t1`)?.text;
+  return nodeAt(root, `${PLAN}#b-t1`)?.text;
 }
 
 /** The node `id` of the tree under `root`, wherever it sits. */
@@ -259,8 +259,8 @@ function nodeAt(root: TreeNode, id: string): TreeNode | undefined {
 // nothing else, once for every surface that draws from the tree. No render builds the whole tree
 // (`buildIssueTree`); every surface holds the one tree the first of them to render built; and the
 // check whose words the answer changed is the one check drafted again (`checkFacts`, which drafts
-// a check's facts), once in the tree before its names and once in the tree with them, and never
-// once more for another surface. Every other check's node is the node it was.
+// a check's facts), once for the tree before its names and with them both, which share it, and
+// never once more for another surface. Every other check's node is the node it was.
 test("one answer on a tree of many nodes drafts again only what it changed, once for every surface", async () => {
   const checks = Array.from({ length: 40 }, (_, index) =>
     check({ artifact_id: plan.id, block_id: `c${index}`, results: [result({ id: `r${index}` })] })
@@ -298,8 +298,7 @@ test("one answer on a tree of many nodes drafts again only what it changed, once
     await waitFor(() => expect(nodeAt(view.result.current.row, `${PLAN}#b-c7`)?.text).toBe(words));
     expect(view.result.current.body).toBe(view.result.current.row);
     expect(whole).not.toHaveBeenCalled();
-    expect(new Set(drafted.mock.calls.map(([one]) => one.block_id))).toEqual(new Set(["c7"]));
-    expect(drafted.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(drafted.mock.calls.map(([one]) => one.block_id)).toEqual(["c7"]);
     expect(nodeAt(view.result.current.row, `${PLAN}#b-c3`)).toBe(untouched);
     view.unmount();
   } finally {
