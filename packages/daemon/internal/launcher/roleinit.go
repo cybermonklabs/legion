@@ -411,14 +411,14 @@ const roleStatusFD = 3
 // (newRoleProcess).
 const roleNamespaceDrain = 2 * time.Second
 
-// roleDrainBound is the bound runRoleShim's wait takes: roleNamespaceDrain, which nothing of the
-// product changes. It is a variable for role-init's test helper alone (TestRoleInitHelper), whose
-// drain row sets a bound no stall of its own rig reaches: under load the row's descendant can
-// take longer than two seconds to run the trap the row reads.
+// roleDrainBound is the bound the drain of role-init's teardown takes (endRoleProcesses):
+// roleNamespaceDrain, which nothing of the product changes. It is a variable for role-init's test
+// helper alone (TestRoleInitHelper), whose drain row sets a bound no stall of its own rig reaches:
+// under load the row's descendant can take longer than two seconds to run the trap the row reads.
 var roleDrainBound = roleNamespaceDrain
 
 // roleDrainEmptied and roleDrainBounded begin the line role-init logs when its wait over a role's
-// namespace ends (runRoleShim): the role's processes left on its SIGTERM, or the bound,
+// namespace ends (endRoleProcesses): the role's processes left on its SIGTERM, or the bound,
 // roleDrainBound, came first and the kill ends what is left. Each line goes on with the span
 // of the wait as role-init's own clock read it.
 const (

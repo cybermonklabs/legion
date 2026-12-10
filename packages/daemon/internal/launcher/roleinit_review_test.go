@@ -652,11 +652,11 @@ func runReviewLeftoverStage(t *testing.T, plan reviewLeftoverPlan) error {
 const roleLeftoverPrefix = "role-init leftover="
 
 // roleLeftovers is that line: `role-init leftover=<n>`, then `<pid>:<comm>` for each of the n
-// processes, by pid. The role's processes are those runRoleShim's teardown reaches: in a gVisor
-// pod's shape every process of the procfs role-init mounted for its own PID namespace but
-// role-init itself, and in a microVM pod's (microVM) role-init's descendants in the container's
-// /proc (roleDescendants). A zombie counts, since role-init has not reaped it. A listing that fails
-// is answered after the prefix in place of a count.
+// processes, by pid. The role's processes are those role-init's teardown reaches
+// (endRoleProcesses): in a gVisor pod's shape every process of the procfs role-init mounted for
+// its own PID namespace but role-init itself, and in a microVM pod's (microVM) role-init's
+// descendants in the container's /proc (roleDescendants). A zombie counts, since role-init has not
+// reaped it. A listing that fails is answered after the prefix in place of a count.
 func roleLeftovers(microVM bool) string {
 	self := os.Getpid()
 	var pids []int
