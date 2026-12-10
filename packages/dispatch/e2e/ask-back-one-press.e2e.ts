@@ -14,7 +14,7 @@ import { asUser } from "./users";
  * On an ask that offers options - a question with options, and an approval request - the main
  * half of the card's split button reads Ask back while no option is picked, and one press sends
  * what the answer box holds as a question back: a reply on the ask, which stays open and waits on
- * the agent. Picking an option makes it Answer, the menu holds no Ask back, and an empty box
+ * the agent. Picking an option makes it Answer and puts Ask back in the menu; an empty box
  * refuses. On an ask with no options the main half reads Answer. The card is the same on every
  * surface that draws it, so the question's row runs on four of them - the Inbox's reading column,
  * the Inbox's drawer, the issue page's Conversation and a document's margin - at 1280 px and

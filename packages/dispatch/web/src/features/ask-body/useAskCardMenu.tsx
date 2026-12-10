@@ -23,8 +23,7 @@ export interface AskCardMenu {
   /** The split button, under which Hand this question to… opens its picker. */
   readonly actionsRef: RefObject<HTMLDivElement | null>;
   /** Whether the action sends what the box holds as a question back: on an ask that offers
-   *  options while none is picked and no answer of it is out, and while a question back of the
-   *  ask is out, which it says as "Sending…". */
+   *  options while none is picked and no answer of it is out. */
   readonly asksBack: boolean;
   /** Returns the runner that opens Define on the words selected now, or undefined when Define
    *  does not take the selection (none selected, or words inside `AskAnchorHeader`'s

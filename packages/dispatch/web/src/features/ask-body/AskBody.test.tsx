@@ -785,8 +785,8 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
 
 // On every surface that draws an open ask: one split button, whose action is Ask back on an ask
 // that offers options while none is picked and Answer on one that offers none, and whose menu
-// holds the card's other actions in three groups, Ask back among them only where the ask offers
-// no options, a shorter menu on an approval request, and no split button on the Answers page's
+// holds the card's other actions in three groups, Ask back among them where the action reads
+// Answer, a shorter menu on an approval request, and no split button on the Answers page's
 // change card, which keeps Save answer.
 test("AskBody draws the split button on every host", async () => {
   const user = userEvent.setup();
