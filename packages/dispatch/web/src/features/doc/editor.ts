@@ -8,6 +8,7 @@ import type {
 } from "@legion/proof-editor";
 
 import type { BlockSchema } from "../../api/types";
+import { createDeliberateDeleteReporter } from "../../lib/deliberate-delete-report";
 import { requestCodeHighlighting } from "../refs/code-highlighting";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
@@ -95,6 +96,9 @@ export const createEditor: CreateEditor = async (root, options) => {
       );
       options.beforeBuild?.(view);
     },
+    // Each delete the editor's log of deliberate deletes makes of another writer's character or
+    // pasted item is a browser-monitoring action, sent only while the monitoring tracks the page.
+    deliberateDeleteReporter: createDeliberateDeleteReporter(),
     drawMermaid: requestMermaidDrawing,
     highlightCode: requestCodeHighlighting,
   });

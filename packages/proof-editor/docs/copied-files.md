@@ -267,6 +267,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/tests/block-schema.test.ts` drives a fixture schema through parsing, editing, JSON, Yjs, Markdown and the DOM copy rules, including zero defaults and refused values.
     Its written-value corpus is `packages/contracts/fixtures/minutes-attribute-values.json`, shared with Go's behavior tests.
 
+76. The structural carry.
+    `src/lib.ts` installs `installStructuralCarry` from `./structural-carry-plugin`, legion's own, right after `collabService.bindDoc`, with a comment naming the module, and hands it the new `deliberateDeleteReporter` option of `CreateProofEditorOptions`, whose doc comment says what it reports.
+    It calls that carry's `adopted` in the build's `adopt`, once the collab service has connected, and its `destroy` in `destroy`, right after the popover hook is unregistered.
+    It re-exports the `DeliberateDeleteCase` and `DeliberateDeleteReporter` types from that module.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

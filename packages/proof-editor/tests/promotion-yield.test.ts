@@ -7,9 +7,10 @@
  * with the `promotion` marker on its Yjs transaction. They set each writer's client, and relay
  * each frame as its sender wrote it or as a room re-encodes it, the page's frames first or the
  * other writer's. The rows of the witness records replay the captured frames, and the rows in
- * ./two-editors.ts run the real editors, recording a page's promotion from the Yjs transaction its
- * header-row delete writes. A page of this release is a document with the yield attached; a page
- * of the previous release and the API are writers without it.
+ * ./two-editors.ts run the real editors, each of which records its own promotion from the marker
+ * its header-row delete puts on the Yjs transaction the binding writes for it
+ * (src/structural-carry-plugin.ts). A page of this release is a document with the yield attached;
+ * a page of the previous release and the API are writers without it.
  */
 
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
@@ -40,6 +41,7 @@ import {
   readPromotionRuns,
   resetPromotionYieldWork,
 } from "../src/promotion-yield";
+import { structuralCarryOf } from "../src/structural-carry-plugin";
 import { runTableAction, tableItemTransaction } from "../src/table-commands";
 import { pressKey, typeText } from "./marks-editor";
 import { placeCaret } from "./paste";
@@ -736,10 +738,16 @@ interface Page {
 type EditorOrder = "alice's frames first" | "bob's frames first";
 const EDITOR_ORDERS: readonly EditorOrder[] = ["alice's frames first", "bob's frames first"];
 
+/** The yield the editor of `view` installed on its document (src/structural-carry-plugin.ts). */
+function editorsYield(view: EditorView): PromotionYield {
+  const carry = structuralCarryOf(view);
+  if (carry === undefined) throw new Error("the editor installed no promotion yield");
+  return carry.promotions;
+}
+
 /**
  * Alice and Bob, pages of this release, in a room over `markdown` relaying as `relay` says, Alice
- * the lower client or the higher. The binding does not install the yield yet, so the room
- * attaches it to each page's document.
+ * the lower client or the higher. Each page's editor installs its own yield.
  */
 async function withPages(
   markdown: string,
@@ -757,7 +765,7 @@ async function withPages(
       const alice: Page = {
         doc: room.aliceDoc,
         markdown: () => room.aliceHandle.getMarkdown(),
-        promotions: attachPromotionYield(room.aliceDoc),
+        promotions: editorsYield(room.alice),
         runIds: [],
         view: room.alice,
         yields: logYields(room.aliceDoc),
@@ -765,41 +773,26 @@ async function withPages(
       const bob: Page = {
         doc: room.bobDoc,
         markdown: () => room.bobHandle.getMarkdown(),
-        promotions: attachPromotionYield(room.bobDoc),
+        promotions: editorsYield(room.bob),
         runIds: [],
         view: room.bob,
         yields: logYields(room.bobDoc),
       };
-      try {
-        run(alice, bob, room);
-      } finally {
-        alice.promotions.destroy();
-        bob.promotions.destroy();
-      }
+      run(alice, bob, room);
     },
     sharedUndo ? { ...SHARED_UNDO, relay } : { relay }
   );
 }
 
 /**
- * The page's header-row delete from the table menu, recorded from the Yjs transaction the binding
- * writes for it, as the binding records it from the delete-row command's marker.
+ * The page's header-row delete from the table menu, which the editor's yield records from the
+ * marker the command puts on the Yjs transaction the binding writes for it.
  */
 function promoteOnPage(page: Page): void {
   placeInCell(page.view, 0, 0);
   const client = page.doc.clientID;
   const from = Y.getState(page.doc.store, client);
-  const record = (transaction: Y.Transaction): void => {
-    if (transaction.local && transaction.origin === ySyncPluginKey) {
-      page.promotions.recordPromotion(transaction);
-    }
-  };
-  page.doc.on("afterTransaction", record);
-  try {
-    expect(runTableAction(page.view, tableContext(page.view), "delete-row")).toBe(true);
-  } finally {
-    page.doc.off("afterTransaction", record);
-  }
+  expect(runTableAction(page.view, tableContext(page.view), "delete-row")).toBe(true);
   page.runIds.push(...idsOfRuns(ownRuns(page.doc, client, from)));
   expect(page.promotions.size).toBe(1);
 }

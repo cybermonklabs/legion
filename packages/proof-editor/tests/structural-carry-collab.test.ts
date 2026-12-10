@@ -1,0 +1,1525 @@
+/**
+ * The structural carry written from the page (src/structural-carry-plugin.ts), on real editors in
+ * a room that relays each page's frames as the sender wrote them or as the room re-encodes them,
+ * and that a page can leave and rejoin through the server's SyncStep2.
+ *
+ * Bob types into a table row or a list item while Alice, unseen, replaces it: a header-row delete,
+ * a Tab or a Shift-Tab, a list's new type. At `main` Bob's text is deleted with the element; here
+ * Bob's page writes it into the element that holds the same block id, as Bob's own edit, and both
+ * editors, both documents and the server read the same.
+ */
+
+import { afterEach, beforeAll, describe, expect, mock, setSystemTime, test } from "bun:test";
+import type { Node, Schema } from "@milkdown/kit/prose/model";
+import { TextSelection } from "@milkdown/kit/prose/state";
+import type { EditorView } from "@milkdown/kit/prose/view";
+import {
+  initProseMirrorDoc,
+  prosemirrorToYXmlFragment,
+  updateYFragment,
+  ySyncPluginKey,
+  yXmlFragmentToProseMirrorRootNode,
+} from "y-prosemirror";
+import * as Y from "yjs";
+import { holdEditsToBlock } from "../src/block-edit-hold";
+import {
+  constructProofEditor,
+  type DeliberateDeleteReporter,
+  type ProofEditorConstruction,
+  type ProofEditorHandle,
+} from "../src/lib";
+import { createHeadlessProof } from "../src/lib-headless";
+import { endOfTask } from "../src/progressive-build";
+import {
+  PROMOTION_META,
+  PROMOTION_YIELD_META,
+  type PromotionRange,
+  type PromotionRun,
+  readPromotionRuns,
+} from "../src/promotion-yield";
+import type { DeletedItems } from "../src/structural-carry-log";
+import { STRUCTURAL_CARRY_META, structuralCarryOf } from "../src/structural-carry-plugin";
+import {
+  runTableAction,
+  run as runTableTransaction,
+  tableItemTransaction,
+} from "../src/table-commands";
+import { withDomWindow } from "./dom-window";
+import { pressKey, typeText } from "./marks-editor";
+import { placeInCell, tableContext } from "./table-actions";
+
+let schema: Schema;
+let parse: (markdown: string) => Node;
+
+beforeAll(async () => {
+  const proof = await createHeadlessProof();
+  schema = proof.schema;
+  parse = (markdown) => proof.parseMarkdown(markdown);
+});
+
+afterEach(() => {
+  setSystemTime();
+});
+
+const RELAY = "relay";
+
+const TABLE = "Peer\n\n| H1 | H2 |\n| --- | --- |\n| **A1** | A2 |\n| B1 | B2 |";
+const TAB_LIST = "- KFIRST\n- **KTAR**GET\n- KLAST\n";
+const SHIFT_TAB_LIST = "- KFIRST\n  - **KTAR**GET\n- KLAST\n";
+const NESTED_LIST = "- KFIRST\n  - KMID\n  - **KTAR**GET\n- KLAST\n";
+const TASK_LIST = "- [ ] KFIRST\n- [ ] **KTAR**GET\n- [ ] KLAST\n";
+const CHECKED_TASK_LIST = "- [ ] KFIRST\n- [x] **KTAR**GET\n- [ ] KLAST\n";
+/** A list whose second item holds a character the page deletes, then a Tab copies. */
+const AZB_LIST = "- first\n- azb\n- last\n";
+/** `AZB_LIST`, then a table right after it, where `placeInCell` finds one. */
+const LIST_AND_TABLE = `${AZB_LIST}\n| H1 | H2 |\n| --- | --- |\n| **A1** | A2 |\n| B1 | B2 |`;
+
+// ---------------------------------------------------------------------------------------------
+// A room of real editors.
+
+type Relay = "sender" | "room";
+
+/** How the replacement reaches the typist: as a frame through each relay, or in a reconnect. */
+type Delivery = "the sender relay" | "the room relay" | "a reconnect";
+const DELIVERIES: readonly Delivery[] = ["the sender relay", "the room relay", "a reconnect"];
+
+/** Which of the two edits each writer made unseen by the other happens first. */
+type Order = "the typing first" | "the edit first";
+const ORDERS: readonly Order[] = ["the typing first", "the edit first"];
+
+interface Page {
+  readonly name: string;
+  doc: Y.Doc;
+  view: EditorView;
+  construction: ProofEditorConstruction;
+  /** The handle, once the build has adopted the document. */
+  handle: ProofEditorHandle | undefined;
+  bound: Promise<ProofEditorHandle>;
+  online: boolean;
+}
+
+interface PageOptions {
+  readonly reporter?: DeliberateDeleteReporter;
+  readonly betweenBatches?: (batchesDone: number) => Promise<void>;
+}
+
+interface RoomOptions {
+  readonly relay: Relay;
+  readonly undo?: "shared" | "local";
+  readonly carol?: boolean;
+  readonly bob?: PageOptions;
+}
+
+interface Room {
+  readonly alice: Page;
+  readonly bob: Page;
+  readonly carol: Page | undefined;
+  readonly pages: readonly Page[];
+  readonly server: Y.Doc;
+  /** Relays every held frame of each page online and of the server, in the order written. */
+  sync(): void;
+  /** Relays `page`'s held frames alone, merged into one where `merged` says so. */
+  send(page: Page, merged?: boolean): void;
+  disconnect(page: Page): void;
+  /** Hands `page` the server's SyncStep2, and the server what `page` wrote while away. */
+  reconnect(page: Page): void;
+  /** Waits out each page's microtasks and tasks and relays what they wrote, until none writes. */
+  settle(): Promise<void>;
+  /** `page` reloads: a new document and editor, a new client, synced from the server. */
+  reload(page: Page): Promise<void>;
+}
+
+async function withRoom(
+  markdown: string,
+  options: RoomOptions,
+  run: (room: Room) => Promise<void> | void
+): Promise<void> {
+  const server = new Y.Doc();
+  prosemirrorToYXmlFragment(parse(markdown), server.getXmlFragment("prosemirror"));
+  const seed = Y.encodeStateAsUpdate(server);
+  const pending: { from: Y.Doc; update: Uint8Array }[] = [];
+  const docs: Y.Doc[] = [server];
+  const listen = (doc: Y.Doc): void => {
+    doc.on("update", (update: Uint8Array, origin: unknown) => {
+      if (origin !== RELAY) pending.push({ from: doc, update });
+    });
+  };
+  listen(server);
+  const pages: Page[] = [];
+  const online = (doc: Y.Doc): boolean =>
+    doc === server || pages.some((page) => page.doc === doc && page.online);
+  const relay = (from: Y.Doc, update: Uint8Array): void => {
+    if (options.relay === "sender" || from === server) {
+      if (from !== server) Y.applyUpdate(server, update, RELAY);
+      for (const page of pages) {
+        if (page.online && page.doc !== from) Y.applyUpdate(page.doc, update, RELAY);
+      }
+      return;
+    }
+    // The room's own encoding of what it applied, as a room re-encodes a frame.
+    const written: Uint8Array[] = [];
+    const keep = (bytes: Uint8Array): void => {
+      written.push(bytes);
+    };
+    server.on("update", keep);
+    try {
+      Y.applyUpdate(server, update, RELAY);
+    } finally {
+      server.off("update", keep);
+    }
+    for (const page of pages) {
+      if (!page.online || page.doc === from) continue;
+      for (const bytes of written) Y.applyUpdate(page.doc, bytes, RELAY);
+    }
+  };
+  const take = (doc: Y.Doc): Uint8Array[] => {
+    const frames: Uint8Array[] = [];
+    for (let index = 0; index < pending.length; ) {
+      if (pending[index].from === doc) frames.push(pending.splice(index, 1)[0].update);
+      else index += 1;
+    }
+    return frames;
+  };
+  try {
+    await withDomWindow(async (window) => {
+      const open = async (name: string, own: PageOptions = {}, synced?: Uint8Array) => {
+        const doc = new Y.Doc();
+        docs.push(doc);
+        Y.applyUpdate(doc, synced ?? seed, RELAY);
+        listen(doc);
+        const root = window.document.body.appendChild(window.document.createElement("div"));
+        const construction = await constructProofEditor(root as unknown as HTMLElement, {
+          access: "edit",
+          betweenBatches: own.betweenBatches,
+          deliberateDeleteReporter: own.reporter,
+          heatMapMode: "hidden",
+          onMarkClick: () => {},
+          onMarkHover: () => {},
+          undo: options.undo,
+          user: { color: "#0369a1", name },
+          ydoc: doc,
+        });
+        const page: Page = {
+          bound: construction.bind(),
+          construction,
+          doc,
+          handle: undefined,
+          name,
+          online: true,
+          view: construction.view,
+        };
+        void page.bound.then((handle) => {
+          page.handle = handle;
+        });
+        if (own.betweenBatches === undefined) await page.bound;
+        return page;
+      };
+      try {
+        const alice = await open("alice");
+        pages.push(alice);
+        const carol = options.carol ? await open("carol") : undefined;
+        if (carol !== undefined) pages.push(carol);
+        const bob = await open("bob", options.bob);
+        pages.push(bob);
+        const sync = (): void => {
+          for (let index = 0; index < pending.length; ) {
+            const { from, update } = pending[index];
+            if (!online(from)) {
+              index += 1;
+              continue;
+            }
+            pending.splice(index, 1);
+            relay(from, update);
+          }
+        };
+        const room: Room = {
+          alice,
+          bob,
+          carol,
+          disconnect(page) {
+            page.online = false;
+          },
+          pages,
+          reconnect(page) {
+            page.online = true;
+            take(page.doc);
+            Y.applyUpdate(
+              page.doc,
+              Y.encodeStateAsUpdate(server, Y.encodeStateVector(page.doc)),
+              RELAY
+            );
+            relay(page.doc, Y.encodeStateAsUpdate(page.doc, Y.encodeStateVector(server)));
+          },
+          async reload(page) {
+            take(page.doc);
+            await page.construction.destroy();
+            const fresh = await open(page.name, {}, Y.encodeStateAsUpdate(server));
+            Object.assign(page, { ...fresh, name: page.name });
+          },
+          send(page, merged = false) {
+            const frames = take(page.doc);
+            if (frames.length === 0) return;
+            if (merged) relay(page.doc, Y.mergeUpdates(frames));
+            else for (const frame of frames) relay(page.doc, frame);
+          },
+          server,
+          async settle() {
+            for (let round = 0; round < 40; round += 1) {
+              await endOfTask();
+              if (!pending.some(({ from }) => online(from))) return;
+              sync();
+            }
+            throw new Error("the room did not settle");
+          },
+          sync,
+        };
+        await run(room);
+      } finally {
+        for (const page of pages) await page.construction.destroy();
+      }
+    });
+  } finally {
+    for (const doc of docs) doc.destroy();
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reading a document.
+
+type Piece = { readonly text: string; readonly marks: Record<string, unknown> } | { node: string };
+
+function marksKey(marks: Record<string, unknown>): string {
+  return JSON.stringify(Object.entries(marks).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/** A textblock's content: its text in runs of equal marks, and its inline nodes by name. */
+function contentOf(element: Y.XmlElement): Piece[] {
+  const pieces: Piece[] = [];
+  for (const child of element.toArray()) {
+    if (child instanceof Y.XmlElement) {
+      pieces.push({ node: child.nodeName });
+      continue;
+    }
+    if (!(child instanceof Y.XmlText)) continue;
+    for (const op of child.toDelta() as {
+      insert: string;
+      attributes?: Record<string, unknown>;
+    }[]) {
+      const marks = op.attributes ?? {};
+      const last = pieces.at(-1);
+      if (last !== undefined && "text" in last && marksKey(last.marks) === marksKey(marks)) {
+        pieces[pieces.length - 1] = { marks, text: last.text + op.insert };
+      } else {
+        pieces.push({ marks, text: op.insert });
+      }
+    }
+  }
+  return pieces;
+}
+
+function textOf(element: Y.XmlElement): string {
+  return contentOf(element)
+    .map((piece) => ("text" in piece ? piece.text : `<${piece.node}>`))
+    .join("");
+}
+
+/** The live element of `doc` that holds `blockId`, the first in document order. */
+function elementById(doc: Y.Doc, blockId: string): Y.XmlElement | undefined {
+  const find = (parent: Y.XmlFragment): Y.XmlElement | undefined => {
+    for (const child of parent.toArray()) {
+      if (!(child instanceof Y.XmlElement)) continue;
+      if (child.getAttribute("blockId") === blockId) return child;
+      const inner = find(child);
+      if (inner !== undefined) return inner;
+    }
+  };
+  return find(doc.getXmlFragment("prosemirror"));
+}
+
+function liveElement(doc: Y.Doc, blockId: string): Y.XmlElement {
+  const element = elementById(doc, blockId);
+  if (element === undefined) throw new Error(`no live element holds ${blockId}`);
+  return element;
+}
+
+/**
+ * What a textblock holds and, where a list item holds it, the item's `checked` and the blocks in
+ * it: what the carry must bring back.
+ */
+function readUnit(doc: Y.Doc, unitId: string) {
+  const unit = liveElement(doc, unitId);
+  const parent = unit.parent;
+  const item = parent instanceof Y.XmlElement && parent.nodeName === "list_item" ? parent : null;
+  return {
+    content: contentOf(unit),
+    item:
+      item === null
+        ? null
+        : {
+            blocks: item.toArray().flatMap((child) =>
+              child instanceof Y.XmlElement
+                ? [
+                    {
+                      blockId: child.getAttribute("blockId"),
+                      content: child.nodeName === "paragraph" ? contentOf(child) : child.nodeName,
+                    },
+                  ]
+                : []
+            ),
+            checked: item.getAttribute("checked") ?? null,
+          },
+  };
+}
+
+/** The block id of the textblock of `doc` that reads `text`. */
+function textblockId(doc: Node, text: string): string {
+  let found: string | undefined;
+  doc.descendants((node) => {
+    if (found === undefined && node.isTextblock && node.textContent === text) {
+      found = node.attrs.blockId;
+    }
+    return found === undefined;
+  });
+  if (found === undefined) throw new Error(`no textblock reads ${text}`);
+  return found;
+}
+
+/** The node of `doc` that holds `blockId`, and where it starts. */
+function nodeById(doc: Node, blockId: string): { node: Node; pos: number } {
+  let found: { node: Node; pos: number } | undefined;
+  doc.descendants((node, pos) => {
+    if (found === undefined && node.attrs.blockId === blockId) found = { node, pos };
+    return found === undefined;
+  });
+  if (found === undefined) throw new Error(`no node holds ${blockId}`);
+  return found;
+}
+
+/** The list item of `doc` whose first textblock holds `unitId`. */
+function itemOf(doc: Node, unitId: string): { node: Node; pos: number } {
+  const { pos } = nodeById(doc, unitId);
+  const $pos = doc.resolve(pos);
+  for (let depth = $pos.depth; depth > 0; depth -= 1) {
+    const node = $pos.node(depth);
+    if (node.type.name === "list_item") return { node, pos: $pos.before(depth) };
+  }
+  throw new Error(`no list item holds ${unitId}`);
+}
+
+/** The position in the textblock with `blockId` at content offset `offset`, its end by default. */
+function positionIn(doc: Node, blockId: string, offset?: number): number {
+  const { node, pos } = nodeById(doc, blockId);
+  return pos + 1 + (offset ?? node.content.size);
+}
+
+function caretAt(view: EditorView, pos: number): void {
+  view.dom.focus();
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
+}
+
+function markdownOf(page: Page): string {
+  if (page.handle === undefined) throw new Error(`${page.name}'s editor has not adopted yet`);
+  return page.handle.getMarkdown();
+}
+
+/** Every editor, every document and the server read the same, and so does their Markdown. */
+function expectConverged(room: Room): void {
+  const [first, ...rest] = room.pages;
+  const fragment = (doc: Y.Doc) => doc.getXmlFragment("prosemirror").toJSON();
+  for (const page of room.pages) {
+    const fromYjs = yXmlFragmentToProseMirrorRootNode(
+      page.doc.getXmlFragment("prosemirror"),
+      page.view.state.schema
+    );
+    expect(page.view.state.doc.toJSON()).toEqual(fromYjs.toJSON());
+  }
+  for (const page of rest) {
+    expect(page.view.state.doc.toJSON()).toEqual(first.view.state.doc.toJSON());
+    expect(fragment(page.doc)).toBe(fragment(first.doc));
+    expect(markdownOf(page)).toBe(markdownOf(first));
+  }
+  expect(fragment(room.server)).toBe(fragment(first.doc));
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the writers do.
+
+/** Bob types `KEPT` one letter into the unit, inside its strong run where it opens with one. */
+function typesKept(view: EditorView, unitId: string): void {
+  caretAt(view, positionIn(view.state.doc, unitId, 1));
+  typeText(view, "KEPT");
+}
+
+/** Bob checks the task that holds the unit, then types into it. */
+function checksAndTypes(view: EditorView, unitId: string): void {
+  const { pos } = itemOf(view.state.doc, unitId);
+  view.dispatch(view.state.tr.setNodeAttribute(pos, "checked", true));
+  typesKept(view, unitId);
+}
+
+/** Bob adds a paragraph of his own inside the item that holds the unit, after the unit. */
+function addsABlock(view: EditorView, unitId: string): void {
+  const { node, pos } = itemOf(view.state.doc, unitId);
+  const after = pos + 1 + (node.firstChild?.nodeSize ?? 0);
+  const { schema: own } = view.state;
+  view.dispatch(view.state.tr.insert(after, own.nodes.paragraph.create(null, own.text("NEW"))));
+}
+
+/** A run with two overlapping asks (hashed Yjs mark keys), an astral character and an inline leaf. */
+function typesRichRun(view: EditorView, unitId: string): void {
+  caretAt(view, positionIn(view.state.doc, unitId, 1));
+  const ask = view.state.schema.marks.dispatchAsk;
+  view.dispatch(
+    view.state.tr
+      .addStoredMark(ask.create({ id: "first-ask", by: "bob" }))
+      .addStoredMark(ask.create({ id: "second-ask", by: "bob" }))
+  );
+  typeText(view, "x😀");
+  view.dispatch(view.state.tr.replaceSelectionWith(view.state.schema.nodes.hardbreak.create()));
+  typeText(view, "y");
+}
+
+/** Alice presses `key` with the caret at the end of the unit. */
+const alicePresses =
+  (key: "Tab" | "Shift-Tab") =>
+  (room: Room, unitId: string): void => {
+    const { alice } = room;
+    caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
+    expect(pressKey(alice.view, key).defaultPrevented).toBe(true);
+  };
+
+/** Alice's header-row delete from the table menu. */
+function alicePromotes(room: Room): void {
+  placeInCell(room.alice.view, 0, 0);
+  expect(runTableAction(room.alice.view, tableContext(room.alice.view), "delete-row")).toBe(true);
+}
+
+/**
+ * An API write that retypes the first list into an ordered list whose items keep their block ids
+ * and their paragraphs', the shape the server writes for a list-type replace, read from the
+ * server as it stands.
+ */
+function apiRetypes(room: Room): void {
+  const fragment = room.server.getXmlFragment("prosemirror");
+  const { doc: stale, meta } = initProseMirrorDoc(fragment, schema);
+  const list = stale.child(0);
+  const ordered = schema.nodes.ordered_list.create(
+    { ...list.attrs, blockId: "a-new-list" },
+    list.content
+  );
+  const retyped = stale.copy(stale.content.replaceChild(0, ordered));
+  room.server.transact(() => updateYFragment(room.server, fragment, retyped, meta), ySyncPluginKey);
+}
+
+/**
+ * Alice's editor numbers its first list: its first item reads as ordered, and Milkdown's
+ * `syncListOrderPlugin` makes the list an ordered list in the transaction it appends.
+ */
+function aliceNumbersTheList(room: Room): void {
+  const { view } = room.alice;
+  const { tr } = view.state;
+  let pos = 1;
+  view.state.doc.child(0).forEach((item, _offset, index) => {
+    tr.setNodeMarkup(pos, undefined, {
+      ...item.attrs,
+      label: `${index + 1}.`,
+      listType: index === 0 ? "ordered" : item.attrs.listType,
+    });
+    pos += item.nodeSize;
+  });
+  view.dispatch(tr);
+  expect(view.state.doc.child(0).type.name).toBe("ordered_list");
+}
+
+interface CarryCase {
+  readonly markdown: string;
+  /** The seeded text of the textblock Bob writes into. */
+  readonly unit: string;
+  readonly type: (view: EditorView, unitId: string) => void;
+  readonly replace: (room: Room, unitId: string) => void;
+}
+
+/**
+ * Bob writes into the unit as `c` says while the other writer replaces it unseen, in `order`, the
+ * replacement reaching Bob as `delivery` says: once the room settles, every editor, document and
+ * the server read the same, and the unit's block id holds what Bob's unit held, its marks and its
+ * item's `checked` and blocks included.
+ */
+async function expectCarried(c: CarryCase, delivery: Delivery, order: Order): Promise<void> {
+  await withRoom(
+    c.markdown,
+    { relay: delivery === "the sender relay" ? "sender" : "room" },
+    async (room) => {
+      const { bob } = room;
+      const unitId = textblockId(bob.view.state.doc, c.unit);
+      if (delivery === "a reconnect") room.disconnect(bob);
+      if (order === "the edit first") c.replace(room, unitId);
+      c.type(bob.view, unitId);
+      const before = readUnit(bob.doc, unitId);
+      if (order === "the typing first") c.replace(room, unitId);
+      room.sync();
+      if (delivery === "a reconnect") room.reconnect(bob);
+      await room.settle();
+      expectConverged(room);
+      for (const doc of [room.alice.doc, bob.doc, room.server]) {
+        expect(readUnit(doc, unitId)).toEqual(before);
+      }
+    }
+  );
+}
+
+function eachDelivery(c: CarryCase, orders: readonly Order[] = ORDERS): void {
+  for (const delivery of DELIVERIES) {
+    for (const order of orders) {
+      test(`${order}, through ${delivery}`, async () => {
+        await expectCarried(c, delivery, order);
+      });
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+
+describe("carries text typed into a body row a promotion took", () => {
+  eachDelivery({ markdown: TABLE, replace: alicePromotes, type: typesKept, unit: "A1" });
+  describe("with overlapping marks, an astral character and a hard break", () => {
+    eachDelivery({ markdown: TABLE, replace: alicePromotes, type: typesRichRun, unit: "A1" }, [
+      "the typing first",
+    ]);
+  });
+});
+
+describe("carries text typed into an item Tab or Shift-Tab moved", () => {
+  const cases: readonly (readonly [string, CarryCase])[] = [
+    [
+      "an unchecked task",
+      { markdown: TASK_LIST, replace: alicePresses("Tab"), type: typesKept, unit: "KTARGET" },
+    ],
+    [
+      "a checked task",
+      {
+        markdown: CHECKED_TASK_LIST,
+        replace: alicePresses("Tab"),
+        type: typesKept,
+        unit: "KTARGET",
+      },
+    ],
+    [
+      "a task the typist checks",
+      { markdown: TASK_LIST, replace: alicePresses("Tab"), type: checksAndTypes, unit: "KTARGET" },
+    ],
+    [
+      "a plain item, Tab",
+      { markdown: TAB_LIST, replace: alicePresses("Tab"), type: typesKept, unit: "KTARGET" },
+    ],
+    [
+      "a plain item, Shift-Tab",
+      {
+        markdown: SHIFT_TAB_LIST,
+        replace: alicePresses("Shift-Tab"),
+        type: typesKept,
+        unit: "KTARGET",
+      },
+    ],
+    [
+      "a nested item, Tab",
+      { markdown: NESTED_LIST, replace: alicePresses("Tab"), type: typesKept, unit: "KTARGET" },
+    ],
+    [
+      "a nested item, Shift-Tab",
+      {
+        markdown: NESTED_LIST,
+        replace: alicePresses("Shift-Tab"),
+        type: typesKept,
+        unit: "KTARGET",
+      },
+    ],
+    [
+      "a block the typist added inside the item",
+      { markdown: TAB_LIST, replace: alicePresses("Tab"), type: addsABlock, unit: "KTARGET" },
+    ],
+  ];
+  for (const [name, c] of cases) {
+    describe(name, () => {
+      eachDelivery(c, name === "a plain item, Tab" ? ORDERS : ["the typing first"]);
+    });
+  }
+});
+
+describe("carries text typed into an item of a retyped list", () => {
+  eachDelivery({
+    markdown: TAB_LIST,
+    replace: (room) => apiRetypes(room),
+    type: typesKept,
+    unit: "KTARGET",
+  });
+});
+
+describe("carries text typed into a list Milkdown's syncListOrderPlugin retypes", () => {
+  eachDelivery({
+    markdown: TAB_LIST,
+    replace: (room) => aliceNumbersTheList(room),
+    type: typesKept,
+    unit: "KTARGET",
+  });
+});
+
+/** Bob's text carried into the item Alice's Tab moved; answers the unit's id. */
+async function carryATab(room: Room, delivery?: Delivery): Promise<string> {
+  const unitId = textblockId(room.bob.view.state.doc, "KTARGET");
+  if (delivery === "a reconnect") room.disconnect(room.bob);
+  typesKept(room.bob.view, unitId);
+  alicePresses("Tab")(room, unitId);
+  room.sync();
+  if (delivery === "a reconnect") room.reconnect(room.bob);
+  await room.settle();
+  expect(textOf(liveElement(room.alice.doc, unitId))).toBe("KKEPTTARGET");
+  return unitId;
+}
+
+describe("one Undo removes the carried text, on the shared and on the local surface", () => {
+  for (const undo of ["shared", "local"] as const) {
+    for (const delivery of DELIVERIES) {
+      const relay = delivery === "the sender relay" ? "sender" : "room";
+      test(`${undo} undo, through ${delivery}`, async () => {
+        await withRoom(TAB_LIST, { relay, undo }, async (room) => {
+          const unitId = await carryATab(room, delivery);
+          expectConverged(room);
+          expect(pressKey(room.bob.view, "Mod-z").defaultPrevented).toBe(true);
+          await room.settle();
+          expectConverged(room);
+          for (const doc of [room.alice.doc, room.bob.doc, room.server]) {
+            expect(textOf(liveElement(doc, unitId))).toBe("KTARGET");
+          }
+        });
+      });
+    }
+  }
+});
+
+describe("the caret follows the carried text", () => {
+  for (const delivery of DELIVERIES) {
+    test(`through ${delivery}`, async () => {
+      await withRoom(
+        TAB_LIST,
+        { relay: delivery === "the sender relay" ? "sender" : "room" },
+        async (room) => {
+          const { bob } = room;
+          const unitId = textblockId(bob.view.state.doc, "KTARGET");
+          if (delivery === "a reconnect") room.disconnect(bob);
+          typesKept(bob.view, unitId);
+          alicePresses("Tab")(room, unitId);
+          room.sync();
+          if (delivery === "a reconnect") room.reconnect(bob);
+          await room.settle();
+          // The typist types on: the letters land right after the carried run.
+          typeText(bob.view, "ON");
+          await room.settle();
+          expectConverged(room);
+          for (const doc of [room.alice.doc, bob.doc, room.server]) {
+            expect(textOf(liveElement(doc, unitId))).toBe("KKEPTONTARGET");
+          }
+        }
+      );
+    });
+  }
+});
+
+describe("carries during the progressive build", () => {
+  /** A list the first batch builds, and enough paragraphs after it for several batches. */
+  const LONG = `${TAB_LIST}\n${Array.from({ length: 40 }, (_, index) => `Paragraph ${index}.`).join("\n\n")}\n`;
+  const LONG_AZB = `${AZB_LIST}\n${Array.from({ length: 40 }, (_, index) => `Paragraph ${index}.`).join("\n\n")}\n`;
+
+  /** A build held after its first batch until `release` is called. */
+  function heldBuild() {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    return {
+      betweenBatches: async (batchesDone: number) => {
+        if (batchesDone === 1) await promise;
+      },
+      release: () => resolve(),
+    };
+  }
+
+  for (const delivery of DELIVERIES) {
+    const relay = delivery === "the sender relay" ? "sender" : "room";
+    test(`the inserts go in through the build's writer, through ${delivery}`, async () => {
+      const held = heldBuild();
+      await withRoom(
+        LONG,
+        { bob: { betweenBatches: held.betweenBatches }, relay },
+        async (room) => {
+          const { bob } = room;
+          await endOfTask();
+          expect(bob.handle).toBeUndefined();
+          const unitId = textblockId(bob.view.state.doc, "KTARGET");
+          if (delivery === "a reconnect") room.disconnect(bob);
+          typesKept(bob.view, unitId);
+          const before = readUnit(bob.doc, unitId);
+          alicePresses("Tab")(room, unitId);
+          room.sync();
+          if (delivery === "a reconnect") room.reconnect(bob);
+          await room.settle();
+          // Carried while the build still holds: the editor, Bob's document and the room have it.
+          expect(bob.handle).toBeUndefined();
+          expect(readUnit(bob.doc, unitId)).toEqual(before);
+          expect(readUnit(room.alice.doc, unitId)).toEqual(before);
+          expect(nodeById(bob.view.state.doc, unitId).node.textContent).toBe("KKEPTTARGET");
+          held.release();
+          await bob.bound;
+          await room.settle();
+          expectConverged(room);
+          expect(readUnit(room.server, unitId)).toEqual(before);
+        }
+      );
+    });
+
+    test(`a compensating delete waits for the adoption, through ${delivery}`, async () => {
+      const held = heldBuild();
+      await withRoom(
+        LONG_AZB,
+        { bob: { betweenBatches: held.betweenBatches }, relay },
+        async (room) => {
+          const { alice, bob } = room;
+          await endOfTask();
+          const unitId = textblockId(bob.view.state.doc, "azb");
+          if (delivery === "a reconnect") room.disconnect(bob);
+          deletesTheZ(bob.view, unitId);
+          caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
+          expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+          room.sync();
+          if (delivery === "a reconnect") room.reconnect(bob);
+          await room.settle();
+          // The build skips a write with y-prosemirror's origin: the delete waits.
+          expect(textOf(liveElement(bob.doc, unitId))).toBe("azb");
+          held.release();
+          await bob.bound;
+          await room.settle();
+          expectConverged(room);
+          for (const doc of [alice.doc, bob.doc, room.server]) {
+            expect(textOf(liveElement(doc, unitId))).toBe("ab");
+          }
+        }
+      );
+    });
+  }
+});
+
+describe("the row hold lets the carry through", () => {
+  for (const delivery of DELIVERIES) {
+    const relay = delivery === "the sender relay" ? "sender" : "room";
+    test(`through ${delivery}`, async () => {
+      await withRoom(TASK_LIST, { relay }, async (room) => {
+        const { bob } = room;
+        const unitId = textblockId(bob.view.state.doc, "KTARGET");
+        if (delivery === "a reconnect") room.disconnect(bob);
+        const item = itemOf(bob.view.state.doc, unitId);
+        const itemId = item.node.attrs.blockId as string;
+        // Bob checks the task, and then the row holds his edits to that item while he types.
+        bob.view.dispatch(bob.view.state.tr.setNodeAttribute(item.pos, "checked", true));
+        caretAt(bob.view, positionIn(bob.view.state.doc, unitId, 1));
+        holdEditsToBlock(bob.view, () => itemId);
+        typeText(bob.view, "KEPT");
+        const before = readUnit(bob.doc, unitId);
+        alicePresses("Tab")(room, unitId);
+        room.sync();
+        if (delivery === "a reconnect") room.reconnect(bob);
+        await room.settle();
+        expectConverged(room);
+        expect(readUnit(bob.doc, unitId)).toEqual(before);
+        expect(before.item?.checked).toBe(true);
+      });
+    });
+  }
+});
+
+/** Bob deletes the `z` of the textblock reading `azb`, inserting nothing. */
+function deletesTheZ(view: EditorView, unitId: string): void {
+  const at = positionIn(view.state.doc, unitId, 1);
+  view.dispatch(view.state.tr.delete(at, at + 1));
+}
+
+/** Bob deletes the list item that holds the unit, whole. */
+function deletesTheItem(view: EditorView, unitId: string): void {
+  const { node, pos } = itemOf(view.state.doc, unitId);
+  view.dispatch(view.state.tr.delete(pos, pos + node.nodeSize));
+}
+
+/**
+ * Bob deletes, inserting nothing, while Alice Tabs the item unseen, in `order`, delivered as
+ * `delivery` says; the room then settles.
+ */
+async function deleteBesideATab(
+  room: Room,
+  remove: (view: EditorView, unitId: string) => void,
+  unitText: string,
+  delivery: Delivery,
+  order: Order
+): Promise<string> {
+  const { alice, bob } = room;
+  const unitId = textblockId(bob.view.state.doc, unitText);
+  if (delivery === "a reconnect") room.disconnect(bob);
+  const tab = () => {
+    caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
+    expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+  };
+  if (order === "the edit first") tab();
+  remove(bob.view, unitId);
+  if (order === "the typing first") tab();
+  if (delivery === "a reconnect") {
+    room.sync();
+    room.reconnect(bob);
+  } else if (order === "the typing first") {
+    // Bob's delete reaches the room first, then Alice's Tab reaches Bob.
+    room.send(bob);
+    room.send(alice);
+  } else {
+    room.send(alice);
+    room.send(bob);
+  }
+  await room.settle();
+  return unitId;
+}
+
+describe("the page's own deletes", () => {
+  for (const delivery of DELIVERIES) {
+    for (const order of ORDERS) {
+      test(`a character, ${order === "the typing first" ? "the delete" : "the Tab"} first, through ${delivery}`, async () => {
+        await withRoom(
+          AZB_LIST,
+          { relay: delivery === "the sender relay" ? "sender" : "room" },
+          async (room) => {
+            const unitId = await deleteBesideATab(room, deletesTheZ, "azb", delivery, order);
+            expectConverged(room);
+            for (const doc of [room.alice.doc, room.bob.doc, room.server]) {
+              expect(textOf(liveElement(doc, unitId))).toBe("ab");
+            }
+          }
+        );
+      });
+    }
+  }
+});
+
+describe("a copy of a deliberately deleted list item stays deleted", () => {
+  for (const delivery of DELIVERIES) {
+    for (const order of ORDERS) {
+      test(`${order === "the typing first" ? "the delete" : "the Tab"} first, through ${delivery}`, async () => {
+        await withRoom(
+          AZB_LIST,
+          { relay: delivery === "the sender relay" ? "sender" : "room" },
+          async (room) => {
+            const unitId = await deleteBesideATab(room, deletesTheItem, "azb", delivery, order);
+            expectConverged(room);
+            for (const page of room.pages) {
+              expect(markdownOf(page)).not.toContain("azb");
+              expect(elementById(page.doc, unitId)).toBeUndefined();
+            }
+            expect(elementById(room.server, unitId)).toBeUndefined();
+          }
+        );
+      });
+    }
+  }
+});
+
+describe("the carry's own deletes do not enter the log", () => {
+  for (const delivery of DELIVERIES) {
+    const relay = delivery === "the sender relay" ? "sender" : "room";
+    test(`a character the carry deletes in the copy, through ${delivery}`, async () => {
+      setSystemTime(new Date("2026-12-10T10:00:00Z"));
+      await withRoom(AZB_LIST, { relay }, async (room) => {
+        const { bob } = room;
+        const unitId = textblockId(bob.view.state.doc, "azb");
+        if (delivery === "a reconnect") room.disconnect(bob);
+        const log = structuralCarryOf(bob.view)?.log;
+        if (log === undefined) throw new Error("the editor installed no structural carry");
+        deletesTheZ(bob.view, unitId);
+        const [logged] = log.characters(unitId);
+        expect(log.characters(unitId)).toHaveLength(1);
+        setSystemTime(new Date("2026-12-10T10:00:10Z"));
+        alicePresses("Tab")(room, unitId);
+        room.sync();
+        if (delivery === "a reconnect") room.reconnect(bob);
+        await room.settle();
+        expect(textOf(liveElement(bob.doc, unitId))).toBe("ab");
+        expect(log.characters(unitId)).toEqual([logged]);
+        expect(log.size).toBe(1);
+      });
+    });
+
+    test(`a copy of an item the carry deletes, through ${delivery}`, async () => {
+      setSystemTime(new Date("2026-12-10T10:00:00Z"));
+      await withRoom(AZB_LIST, { relay }, async (room) => {
+        const { bob } = room;
+        const unitId = textblockId(bob.view.state.doc, "azb");
+        if (delivery === "a reconnect") room.disconnect(bob);
+        const itemId = itemOf(bob.view.state.doc, unitId).node.attrs.blockId as string;
+        const log = structuralCarryOf(bob.view)?.log;
+        if (log === undefined) throw new Error("the editor installed no structural carry");
+        deletesTheItem(bob.view, unitId);
+        const logged = log.element(itemId);
+        expect(logged?.at).toBe(Date.parse("2026-12-10T10:00:00Z"));
+        setSystemTime(new Date("2026-12-10T10:00:10Z"));
+        alicePresses("Tab")(room, unitId);
+        room.sync();
+        if (delivery === "a reconnect") room.reconnect(bob);
+        await room.settle();
+        expect(elementById(bob.doc, unitId)).toBeUndefined();
+        expect(log.element(itemId)).toEqual(logged);
+        expect(log.size).toBe(1);
+      });
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// The classes the listener reads.
+
+/** A local transaction of a page's document that changed it, with the classes its meta names. */
+interface Written {
+  readonly carry: DeletedItems[] | undefined;
+  readonly promotion: unknown;
+  readonly yielded: unknown;
+  readonly inserted: number;
+  readonly deleted: DeletedItems[];
+}
+
+/** Records each local transaction of `doc` that changes it, as the listener reads its meta. */
+function recordWrites(doc: Y.Doc): Written[] {
+  const writes: Written[] = [];
+  doc.on("afterTransaction", (transaction: Y.Transaction) => {
+    if (!transaction.local) return;
+    const client = doc.clientID;
+    const inserted =
+      (transaction.afterState.get(client) ?? 0) - (transaction.beforeState.get(client) ?? 0);
+    const deleted: DeletedItems[] = [];
+    for (const [owner, ranges] of transaction.deleteSet.clients) {
+      for (const { clock, len } of ranges)
+        deleted.push({ id: { client: owner, clock }, length: len });
+    }
+    if (inserted === 0 && deleted.length === 0) return;
+    writes.push({
+      carry: transaction.meta.get(STRUCTURAL_CARRY_META),
+      deleted,
+      inserted,
+      promotion: transaction.meta.get(PROMOTION_META),
+      yielded: transaction.meta.get(PROMOTION_YIELD_META),
+    });
+  });
+  return writes;
+}
+
+function classOf(write: Written): string {
+  const classes = [
+    write.carry === undefined ? "" : "carry",
+    write.promotion === undefined ? "" : "promotion",
+    write.yielded === undefined ? "" : "promotion yield",
+  ].filter((name) => name !== "");
+  return classes.length === 0 ? "ordinary" : classes.join(" + ");
+}
+
+/** The ids of the text `client` wrote into `doc`'s first header cell, live now. */
+function headerTextIds(doc: Y.Doc, client: number): string[] {
+  const table = doc
+    .getXmlFragment("prosemirror")
+    .toArray()
+    .find((child) => child instanceof Y.XmlElement && child.nodeName === "table") as Y.XmlElement;
+  const header = table.get(0) as Y.XmlElement;
+  const ids: string[] = [];
+  const visit = (type: Y.XmlElement | Y.XmlText): void => {
+    if (type instanceof Y.XmlText) {
+      for (let item = type._start; item !== null; item = item.right) {
+        if (item.deleted || !(item.content instanceof Y.ContentString)) continue;
+        if (item.id.client !== client) continue;
+        for (let offset = 0; offset < item.length; offset += 1) {
+          ids.push(`${client}:${item.id.clock + offset}`);
+        }
+      }
+      return;
+    }
+    for (const child of type.toArray()) {
+      if (child instanceof Y.XmlElement || child instanceof Y.XmlText) visit(child);
+    }
+  };
+  visit(header);
+  return ids;
+}
+
+function runIds(runs: readonly PromotionRun[]): string[] {
+  return runs.flatMap(({ characters, start }) =>
+    Array.from({ length: characters.length }, (_, k) => `${start.client}:${start.clock + k}`)
+  );
+}
+
+describe("the listener classifies each local transaction", () => {
+  test("several remote frames queue one carry dispatch", async () => {
+    await withRoom(
+      "- first\n- alpha\n\nGap\n\n- second\n- bravo",
+      { relay: "room" },
+      async (room) => {
+        const { bob } = room;
+        const units = ["alpha", "bravo"].map((text) => textblockId(bob.view.state.doc, text));
+        const writes = recordWrites(bob.doc);
+        for (const id of units) typesKept(bob.view, id);
+        const before = units.map((id) => readUnit(bob.doc, id));
+        for (const id of units) alicePresses("Tab")(room, id);
+        writes.length = 0;
+        room.send(room.alice);
+        expect(writes).toEqual([]);
+        await Promise.resolve();
+        expect(writes.map(classOf)).toEqual(["carry"]);
+        await room.settle();
+        expectConverged(room);
+        for (const doc of [room.alice.doc, bob.doc, room.server]) {
+          expect(units.map((id) => readUnit(doc, id))).toEqual(before);
+        }
+      }
+    );
+  });
+
+  for (const building of [false, true]) {
+    for (const delivery of DELIVERIES) {
+      const relay = delivery === "the sender relay" ? "sender" : "room";
+      const writer = `${building ? "the progressive writer" : "the binding"}, through ${delivery}`;
+
+      /** A room whose Bob writes through `writer`: the build held after its first batch. */
+      async function inRoom(
+        markdown: string,
+        run: (room: Room, release: () => Promise<void>) => Promise<void>
+      ): Promise<void> {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        await withRoom(
+          markdown,
+          {
+            bob: building
+              ? {
+                  betweenBatches: async (batchesDone) => {
+                    if (batchesDone === 1) await promise;
+                  },
+                }
+              : {},
+            relay,
+          },
+          async (room) => {
+            if (building) await endOfTask();
+            expect(room.bob.handle === undefined).toBe(building);
+            if (delivery === "a reconnect") room.disconnect(room.bob);
+            try {
+              await run(room, async () => {
+                resolve();
+                await room.bob.bound;
+              });
+            } finally {
+              resolve();
+              await room.bob.bound;
+            }
+          }
+        );
+      }
+
+      const padded = (markdown: string) =>
+        building
+          ? `${markdown}\n\n${Array.from({ length: 40 }, (_, index) => `Paragraph ${index}.`).join("\n\n")}\n`
+          : markdown;
+
+      test(`a carry, then an ordinary edit, through ${writer}: the carry's writes read their class, deferred to the microtask`, async () => {
+        await inRoom(padded(AZB_LIST), async (room, release) => {
+          const { alice, bob } = room;
+          const writes = recordWrites(bob.doc);
+          const unitId = textblockId(bob.view.state.doc, "azb");
+          const otherId = textblockId(bob.view.state.doc, "first");
+          // A text carry and a compensating delete in one plan.
+          deletesTheZ(bob.view, unitId);
+          caretAt(bob.view, positionIn(bob.view.state.doc, unitId));
+          typeText(bob.view, "K");
+          expect(writes.map(classOf)).toEqual(["ordinary", "ordinary"]);
+          writes.length = 0;
+          caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
+          expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+          room.send(alice);
+          if (delivery === "a reconnect") room.reconnect(bob);
+          // The plan waits for the microtask: nothing is written inside the remote transaction.
+          expect(writes).toEqual([]);
+          await Promise.resolve();
+          // The inserts went in at once; the delete waits for the adoption during the build.
+          expect(writes.map(classOf)).toEqual(building ? ["carry"] : ["carry", "carry"]);
+          if (building) {
+            await release();
+            expect(writes.map(classOf)).toEqual(["carry", "carry"]);
+          }
+          const deletes = writes.find((write) => write.inserted === 0);
+          const inserts = writes.find((write) => write.inserted > 0);
+          expect(deletes?.carry).toEqual(deletes?.deleted);
+          expect(deletes?.carry).toHaveLength(1);
+          expect(inserts?.carry).toEqual([]);
+          writes.length = 0;
+          // An ordinary edit right after a carry reads no class.
+          caretAt(bob.view, positionIn(bob.view.state.doc, otherId));
+          typeText(bob.view, "X");
+          expect(writes.map(classOf)).toEqual(["ordinary"]);
+          await room.settle();
+          expectConverged(room);
+          expect(textOf(liveElement(alice.doc, unitId))).toBe("abK");
+        });
+      });
+
+      test(`the one-shot marker is cleared without a write or after a throw, through ${writer}`, async () => {
+        await inRoom(padded(AZB_LIST), async (room) => {
+          const { bob } = room;
+          const carry = structuralCarryOf(bob.view);
+          if (carry === undefined) throw new Error("the editor installed no structural carry");
+          const writes = recordWrites(bob.doc);
+          const unitId = textblockId(bob.view.state.doc, "azb");
+          carry.marker.mark("carry", () => {});
+          caretAt(bob.view, positionIn(bob.view.state.doc, unitId));
+          typeText(bob.view, "X");
+          const failure = new Error("dispatch refused");
+          expect(() =>
+            carry.marker.mark("promotion", () => {
+              throw failure;
+            })
+          ).toThrow(failure);
+          typeText(bob.view, "Y");
+          expect(writes.map(classOf)).toEqual(["ordinary", "ordinary"]);
+        });
+      });
+
+      test(`a carry excludes only its item ids in an outer transaction, through ${writer}`, async () => {
+        await inRoom(padded(AZB_LIST), async ({ bob }) => {
+          const carry = structuralCarryOf(bob.view);
+          if (carry === undefined) throw new Error("the editor installed no structural carry");
+          const unitId = textblockId(bob.view.state.doc, "azb");
+          const otherId = textblockId(bob.view.state.doc, "last");
+          const writes = recordWrites(bob.doc);
+          bob.doc.transact((transaction) => {
+            carry.marker.mark("carry", () => {
+              const at = positionIn(bob.view.state.doc, unitId, 1);
+              bob.view.dispatch(
+                bob.view.state.tr.delete(at, at + 1).setMeta(STRUCTURAL_CARRY_META, true)
+              );
+            });
+            expect(transaction.meta.has(STRUCTURAL_CARRY_META)).toBe(true);
+            const at = positionIn(bob.view.state.doc, otherId, 1);
+            bob.view.dispatch(bob.view.state.tr.delete(at, at + 1));
+          });
+          expect(writes.map(classOf)).toEqual(["carry"]);
+          expect(writes[0].carry).toHaveLength(1);
+          expect(writes[0].deleted).toHaveLength(2);
+          expect(carry.log.characters(unitId)).toEqual([]);
+          expect(carry.log.characters(otherId).map(({ content }) => content)).toEqual(["a"]);
+        });
+      });
+
+      test(`a promotion and a promotion yield, through ${writer}`, async () => {
+        await inRoom(padded(TABLE), async (room, release) => {
+          const { alice, bob } = room;
+          const writes = recordWrites(bob.doc);
+          const client = bob.doc.clientID;
+          const from = Y.getState(bob.doc.store, client);
+          placeInCell(bob.view, 0, 0);
+          expect(
+            runTableTransaction(
+              bob.view,
+              tableItemTransaction(tableContext(bob.view), bob.view.state, "delete-row")
+            )
+          ).toBe(true);
+          const promotions = writes.filter((write) => write.promotion !== undefined);
+          expect(promotions.map(classOf)).toEqual(["promotion"]);
+          expect(promotions[0].promotion).toEqual({
+            client,
+            from,
+            to: Y.getState(bob.doc.store, client),
+          });
+          expect(structuralCarryOf(bob.view)?.promotions.size).toBe(1);
+          writes.length = 0;
+          // Alice promotes unseen: the higher client's run is yielded on Bob's page.
+          alicePromotes(room);
+          room.send(alice);
+          if (delivery === "a reconnect") room.reconnect(bob);
+          room.send(bob);
+          if (building) {
+            expect(writes.map(classOf)).toEqual([]);
+            await release();
+          }
+          expect(writes.map(classOf)).toEqual(["promotion yield"]);
+          await room.settle();
+          expectConverged(room);
+        });
+      });
+
+      test(`a carry and a promotion inside an open Yjs transaction, through ${writer}`, async () => {
+        await inRoom(padded(LIST_AND_TABLE), async (room) => {
+          const { alice, bob } = room;
+          const writes = recordWrites(bob.doc);
+          const carry = structuralCarryOf(bob.view);
+          if (carry === undefined) throw new Error("the editor installed no structural carry");
+          const unitId = textblockId(bob.view.state.doc, "azb");
+          const lastId = textblockId(bob.view.state.doc, "last");
+          caretAt(bob.view, positionIn(bob.view.state.doc, unitId));
+          typeText(bob.view, "K");
+          caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
+          expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+          room.send(alice);
+          if (delivery === "a reconnect") room.reconnect(bob);
+          writes.length = 0;
+          // The carry and a deliberate delete of another character, in one outer transaction.
+          bob.doc.transact(() => {
+            carry.flush();
+            const at = positionIn(bob.view.state.doc, lastId, 1);
+            bob.view.dispatch(bob.view.state.tr.delete(at, at + 1));
+          });
+          expect(writes.map(classOf)).toEqual(["carry"]);
+          expect(writes[0].carry).toEqual([]);
+          // The log takes the ordinary delete the carry's transaction holds.
+          expect(carry.log.characters(lastId).map(({ content }) => content)).toEqual(["a"]);
+          writes.length = 0;
+          // A promotion and another header insert, in one outer transaction.
+          const client = bob.doc.clientID;
+          const from = Y.getState(bob.doc.store, client);
+          let to = 0;
+          bob.doc.transact(() => {
+            placeInCell(bob.view, 0, 0);
+            expect(runTableAction(bob.view, tableContext(bob.view), "delete-row")).toBe(true);
+            to = Y.getState(bob.doc.store, client);
+            placeInCell(bob.view, 0, 1);
+            typeText(bob.view, "Z");
+          });
+          expect(writes.map(classOf)).toEqual(["promotion"]);
+          const range = writes[0].promotion as PromotionRange;
+          expect(range).toEqual({ client, from, to });
+          const typed = headerTextIds(bob.doc, client).filter(
+            (id) => Number(id.split(":")[1]) >= to
+          );
+          expect(typed).toHaveLength(1);
+          const runs = runIds(readPromotionRuns(bob.doc, range));
+          expect(runs.length).toBeGreaterThan(0);
+          for (const id of typed) expect(runs).not.toContain(id);
+          expect(carry.promotions.size).toBe(1);
+        });
+      });
+    }
+  }
+
+  for (const undo of ["shared", "local"] as const) {
+    for (const delivery of DELIVERIES) {
+      const relay = delivery === "the sender relay" ? "sender" : "room";
+      test(`a native Undo and Redo, ${undo}: no class, and the restore retires the log entry, through ${delivery}`, async () => {
+        await withRoom(AZB_LIST, { relay, undo }, async (room) => {
+          const { bob } = room;
+          const writes = recordWrites(bob.doc);
+          const log = structuralCarryOf(bob.view)?.log;
+          if (log === undefined) throw new Error("the editor installed no structural carry");
+          const unitId = textblockId(bob.view.state.doc, "azb");
+          if (delivery === "a reconnect") room.disconnect(bob);
+          deletesTheZ(bob.view, unitId);
+          expect(log.characters(unitId)).toHaveLength(1);
+          expect(pressKey(bob.view, "Mod-z").defaultPrevented).toBe(true);
+          expect(textOf(liveElement(bob.doc, unitId))).toBe("azb");
+          expect(log.characters(unitId)).toHaveLength(0);
+          expect(pressKey(bob.view, "Mod-Shift-z").defaultPrevented).toBe(true);
+          expect(textOf(liveElement(bob.doc, unitId))).toBe("ab");
+          expect(log.characters(unitId)).toHaveLength(1);
+          expect(writes.map(classOf)).toEqual(["ordinary", "ordinary", "ordinary"]);
+          room.sync();
+          if (delivery === "a reconnect") room.reconnect(bob);
+          await room.settle();
+          expectConverged(room);
+        });
+      });
+    }
+  }
+});
+
+describe("the carry deletes by item id", () => {
+  for (const relay of ["sender", "room"] as const) {
+    test(`the copy's z of a logged delete, and another writer's typed z in the same merged frame, through the ${relay} relay and reconnect`, async () => {
+      await withRoom(AZB_LIST, { carol: true, relay }, async (room) => {
+        const { alice, bob, carol } = room;
+        if (carol === undefined) throw new Error("the room has no third page");
+        const writes = recordWrites(bob.doc);
+        const unitId = textblockId(bob.view.state.doc, "azb");
+        room.disconnect(bob);
+        deletesTheZ(bob.view, unitId);
+        alicePresses("Tab")(room, unitId);
+        room.sync();
+        // Carol, who saw the Tab and not Bob's delete, types a z right after the copy's z.
+        caretAt(carol.view, positionIn(carol.view.state.doc, unitId, 2));
+        typeText(carol.view, "z");
+        room.sync();
+        const copy = liveElement(alice.doc, unitId);
+        const zs = (copy.get(0) as Y.XmlText).toDelta() as { insert: string }[];
+        expect(zs.map(({ insert }) => insert).join("")).toBe("azzb");
+        const copyZ = charId(alice.doc, unitId, alice.doc.clientID, "z");
+        const typedZ = charId(alice.doc, unitId, carol.doc.clientID, "z");
+        writes.length = 0;
+        // Bob's reconnect brings the Tab and Carol's z in one SyncStep2.
+        room.reconnect(bob);
+        await room.settle();
+        const carried = writes.filter((write) => write.carry !== undefined && write.inserted === 0);
+        expect(carried).toHaveLength(1);
+        expect(carried[0].carry).toEqual([{ id: copyZ, length: 1 }]);
+        expectConverged(room);
+        for (const doc of [alice.doc, bob.doc, room.server]) {
+          expect(textOf(liveElement(doc, unitId))).toBe("azb");
+          expect(charId(doc, unitId, carol.doc.clientID, "z")).toEqual(typedZ);
+        }
+      });
+    });
+  }
+});
+
+/** The id of the live character `text` that `client` wrote in the textblock with `blockId`. */
+function charId(doc: Y.Doc, blockId: string, client: number, text: string) {
+  const element = liveElement(doc, blockId);
+  for (const child of element.toArray()) {
+    if (!(child instanceof Y.XmlText)) continue;
+    for (let item = child._start; item !== null; item = item.right) {
+      if (item.deleted || item.id.client !== client) continue;
+      if (!(item.content instanceof Y.ContentString)) continue;
+      const at = item.content.str.indexOf(text);
+      if (at >= 0) return { client, clock: item.id.clock + at };
+    }
+  }
+  throw new Error(`no live ${text} of ${client} in ${blockId}`);
+}
+
+describe("the promoter's Undo of its header delete leaves the carried text in the header row", () => {
+  for (const delivery of DELIVERIES) {
+    const relay = delivery === "the sender relay" ? "sender" : "room";
+    test(`through ${delivery}`, async () => {
+      await withRoom(TABLE, { relay, undo: "shared" }, async (room) => {
+        const { alice, bob } = room;
+        const unitId = textblockId(bob.view.state.doc, "A1");
+        if (delivery === "a reconnect") room.disconnect(bob);
+        typesKept(bob.view, unitId);
+        alicePromotes(room);
+        room.sync();
+        if (delivery === "a reconnect") room.reconnect(bob);
+        await room.settle();
+        expect(textOf(liveElement(alice.doc, unitId))).toBe("AKEPT1");
+        expect(pressKey(alice.view, "Mod-z").defaultPrevented).toBe(true);
+        await room.settle();
+        expectConverged(room);
+        for (const page of room.pages) {
+          const table = page.view.state.doc.child(1);
+          expect(table.child(0).type.name).toBe("table_header_row");
+          expect(table.child(0).child(0).textContent).toContain("KEPT");
+          expect(table.childCount).toBe(3);
+        }
+      });
+    });
+  }
+});
+
+describe("typing restored after a reload into a replaced element is not carried", () => {
+  for (const relay of ["sender", "room"] as const) {
+    test(`the restored rows of the earlier client land in the deleted item, through the ${relay} relay and reload`, async () => {
+      await withRoom(TAB_LIST, { relay }, async (room) => {
+        const { bob } = room;
+        const unitId = textblockId(bob.view.state.doc, "KTARGET");
+        room.disconnect(bob);
+        const typed: Uint8Array[] = [];
+        const keep = (update: Uint8Array) => {
+          typed.push(update);
+        };
+        bob.doc.on("update", keep);
+        typesKept(bob.view, unitId);
+        bob.doc.off("update", keep);
+        const earlier = bob.doc.clientID;
+        alicePresses("Tab")(room, unitId);
+        room.sync();
+        // The page reloads with a new client and syncs; then it restores the earlier page's rows.
+        await room.reload(bob);
+        expect(bob.doc.clientID).not.toBe(earlier);
+        Y.applyUpdate(bob.doc, Y.mergeUpdates(typed), "restore");
+        expect(structuralCarryOf(bob.view)?.ownClients.has(earlier)).toBe(false);
+        await room.settle();
+        expectConverged(room);
+        for (const doc of [room.alice.doc, bob.doc, room.server]) {
+          expect(textOf(liveElement(doc, unitId))).toBe("KTARGET");
+        }
+      });
+    });
+  }
+});
+
+describe("the report of a compensating delete (R8)", () => {
+  /** A reporter whose monitoring is on or off, recording each call. */
+  function spyReporter(tracking: boolean) {
+    const enabled = mock(() => tracking);
+    const report = mock((_kind: "fresh-character" | "paste") => {});
+    return { enabled, report, reporter: { enabled, report } satisfies DeliberateDeleteReporter };
+  }
+
+  for (const delivery of DELIVERIES) {
+    async function withReporter(
+      reporter: DeliberateDeleteReporter | undefined,
+      markdown: string,
+      run: (room: Room) => Promise<void>
+    ): Promise<void> {
+      await withRoom(
+        markdown,
+        { bob: { reporter }, relay: delivery === "the sender relay" ? "sender" : "room" },
+        run
+      );
+    }
+
+    test(`tracking on: a fresh character and a paste each report their case alone, through ${delivery}`, async () => {
+      const spy = spyReporter(true);
+      await withReporter(spy.reporter, AZB_LIST, async (room) => {
+        await deleteBesideATab(room, deletesTheZ, "azb", delivery, "the typing first");
+        expect(spy.report.mock.calls).toEqual([["fresh-character"]]);
+      });
+      const paste = spyReporter(true);
+      await withReporter(paste.reporter, AZB_LIST, async (room) => {
+        await deleteBesideATab(room, deletesTheItem, "azb", delivery, "the typing first");
+        expect(paste.report.mock.calls).toEqual([["paste"]]);
+      });
+    });
+
+    test(`tracking off: the reporter is asked, and nothing is reported, through ${delivery}`, async () => {
+      const spy = spyReporter(false);
+      await withReporter(spy.reporter, AZB_LIST, async (room) => {
+        const unitId = await deleteBesideATab(
+          room,
+          deletesTheZ,
+          "azb",
+          delivery,
+          "the typing first"
+        );
+        expect(textOf(liveElement(room.bob.doc, unitId))).toBe("ab");
+        expect(spy.enabled).toHaveBeenCalledTimes(1);
+        expect(spy.report).not.toHaveBeenCalled();
+      });
+    });
+
+    test(`no reporter: the delete is made and nothing is reported, through ${delivery}`, async () => {
+      await withReporter(undefined, AZB_LIST, async (room) => {
+        const unitId = await deleteBesideATab(
+          room,
+          deletesTheItem,
+          "azb",
+          delivery,
+          "the typing first"
+        );
+        expectConverged(room);
+        expect(elementById(room.bob.doc, unitId)).toBeUndefined();
+      });
+    });
+
+    test(`a carry that deletes nothing through the log, and a deliberate local delete, report nothing, through ${delivery}`, async () => {
+      const spy = spyReporter(true);
+      await withReporter(spy.reporter, TAB_LIST, async (room) => {
+        await carryATab(room, delivery);
+        const unitId = textblockId(room.bob.view.state.doc, "KLAST");
+        const at = positionIn(room.bob.view.state.doc, unitId, 1);
+        room.bob.view.dispatch(room.bob.view.state.tr.delete(at, at + 1));
+        await room.settle();
+        expectConverged(room);
+        expect(spy.enabled).not.toHaveBeenCalled();
+        expect(spy.report).not.toHaveBeenCalled();
+      });
+    });
+  }
+});
