@@ -295,6 +295,7 @@ AS_OF_NOT_SERVED 400 # #4639, read routes answer as they stood at a past time
 AS_OF_SEARCH_NOT_FILLED 409 # #4639, read routes answer as they stood at a past time
 AS_OF_TOKEN_NOT_SERVED 403 # #4557, a read at a cut is not served by this build
 AUTHOR_NAMES_NOBODY 403 # #4193, an author-only node needs a credential that proves an author
+BLOCK_INDEX_OWED 409 # #7745, a block of a document whose block index is owed answers once the index records the document's newest version
 BROWSER_SIGN_IN_REQUIRED 403 # #4631, closing descendants needs a browser sign-in
 CALLER_SHAPE_REFUSED 403 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
 CALL_NOT_MAINS 403 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it

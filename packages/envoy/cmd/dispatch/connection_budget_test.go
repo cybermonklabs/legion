@@ -78,7 +78,8 @@ const budgetTakeOverWithin = 15 * time.Second
 //     durables taking over at once (minimumPoolSizes, internal/dispatch/store/pool.go).
 //     Both must bind within budgetTakeOverWithin of the release.
 //
-// None of the processes' logs may show the server out of connections (53300).
+// None of the processes' logs may show the server out of connections (SQLSTATE 53300,
+// outOfConnections).
 func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *testing.T) {
 	// Not parallel: it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within
 	// which the standby must bind both durables), and its testlimits.MaxProcessesAtOnce processes take
@@ -248,8 +249,74 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		}
 	}
 	for i, process := range processes {
-		if output := process.Output.String(); strings.Contains(output, "53300") || strings.Contains(output, "remaining connection slots") {
+		if output := process.Output.String(); outOfConnections(output) {
 			t.Errorf("process %d met a server out of connections:\n%s", i, output)
+		}
+	}
+}
+
+// outOfConnections reports whether a Dispatch process's output shows Postgres refusing it a
+// connection because the server had no slot left for it: pgx's error for that, which ends in its
+// SQLSTATE (tooManyConnections), or Postgres's message that the remaining slots are reserved, in
+// whatever form the output carries it. The digits 53300 alone are no such sign, since a
+// timestamp's nanoseconds, a port, an id or a count can hold them.
+func outOfConnections(output string) bool {
+	return strings.Contains(output, tooManyConnections) || strings.Contains(output, "remaining connection slots")
+}
+
+// outOfConnections, which the budget row's guard calls, reads a connection Postgres refused for
+// want of a slot as a server out of connections, and nothing else that holds the digits 53300. pgx
+// v5.13.0, the version packages/envoy/go.mod requires, writes the server's refusal as
+// PgError.Error does,
+//
+//	pe.Severity + ": " + pe.Message + " (SQLSTATE " + pe.Code + ")"
+//
+// ($GOMODCACHE/github.com/jackc/pgx/v5@v5.13.0/pgconn/errors.go), and a refused connect puts
+// "failed to connect to `user=<user> database=<database>`: <address> (<host>): server error: "
+// before it (ConnectError.Error and perDialConnectError.Error in that file, and connectOne in
+// pgconn.go beside it). Postgres refuses with "sorry, too many clients already" once every slot is
+// taken, and with "remaining connection slots are reserved for ..." once only the superuser
+// reserve is left, which PostgreSQL 16 and later end "for roles with the SUPERUSER attribute" and
+// earlier releases "for non-replication superuser connections".
+func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, output string
+		out          bool
+	}{
+		{
+			name:   "a leased pass's due time, whose nanoseconds hold 53300",
+			output: `time=2026-12-09T18:39:07.979Z level=INFO msg="dispatch duty: leased pass skipped" lease=document-compaction due=2026-12-09T18:39:07.841533005Z period=2026-12-09T18:00:00Z`,
+		},
+		{
+			name:   "an artifact id that holds 53300",
+			output: `time=2026-12-09T18:39:29.656Z level=INFO msg="dispatch: request" method=GET route=/api/v1/artifacts/{id}/text path=/api/v1/artifacts/6fcbda5b-fb97-479d-8628-da5653300d22/text caller_kind=user caller=alice status=200`,
+		},
+		{
+			name:   "a port and a count that hold 53300",
+			output: `time=2026-12-09T18:39:29.656Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} host=127.0.0.1:53300 status=200 elapsed_ms=86 bytes=1533004`,
+		},
+		{
+			name:   "pgx's refused connect when every slot is taken",
+			output: `level=ERROR msg="dispatch: register this server process" error="probe the database: failed to connect to ` + "`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: sorry, too many clients already (SQLSTATE 53300)\"",
+			out:    true,
+		},
+		{
+			name:   "pgx's refused connect when only the superuser reserve is left",
+			output: `level=ERROR msg="dispatch: register this server process" error="probe the database: failed to connect to ` + "`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute (SQLSTATE 53300)\"",
+			out:    true,
+		},
+		{
+			name:   "the remaining-slots wording of PostgreSQL 15 and earlier, with no SQLSTATE",
+			output: "FATAL:  remaining connection slots are reserved for non-replication superuser connections",
+			out:    true,
+		},
+	} {
+		if !row.out && !strings.Contains(row.output, "53300") {
+			t.Fatalf("%s: the output holds no 53300, so it says nothing of the digits alone:\n%s", row.name, row.output)
+		}
+		if got := outOfConnections(row.output); got != row.out {
+			t.Errorf("%s: outOfConnections = %v, want %v:\n%s", row.name, got, row.out, row.output)
 		}
 	}
 }

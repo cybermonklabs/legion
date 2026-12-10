@@ -3710,9 +3710,9 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // session's entry and confirms its consumer under it too (registerPass). The error returned here
 // is the plan's, the interest row's or the session entry's, the last as a
 // sessionEntryWriteError with no registration beside it. It is also the error of a consumer call
-// that failed because NATS is reconnecting (deliveryRefusal.unanswered): the bus did not answer
-// that call, as it does not answer store work in the same outage, and the route answers the two
-// alike (writeStoreError).
+// that brought no answer because NATS is reconnecting or its request was lost with the
+// connection (deliveryRefusal.unanswered): the bus did not answer that call, as it does not
+// answer store work in the same outage, and the route answers the two alike (writeStoreError).
 //
 // A registration that is not answered leaves the filter of its last pass on the session's
 // consumer, and no entry of its own behind for the repair that judges that filter
@@ -3990,12 +3990,13 @@ func (d *listenerDeps) registerPass(
 // sendRequestBudget of the request's own context, so a bus that does not answer is the
 // bus-unavailable 503 with Retry-After: 1 inside the caller's attempt (writeStoreError); a
 // refused key is still its 413 or 400. Its consumer calls run on the same context, within the
-// same budget, and one that failed because NATS is reconnecting is answered that same 503,
-// naming the reconnect. The budget has two gaps: each read of the connection's state made once it
-// has ended can add up to 100 ms (bus.ConnLockWait), and a send or subscribe that meets a
-// handshake begun just after its read waits for that attempt. The session's known-session record
-// is written after all of that, on a bound of its own, and the registration is answered 200 only
-// once it has landed (answerRegistration).
+// same budget, and one that brought no answer because NATS is reconnecting or its request was
+// lost with the connection is answered that same 503, naming the reconnect or the loss. The
+// budget has two gaps: each read of the connection's state made once it has ended can add up to
+// 100 ms (bus.ConnLockWait), and a send or subscribe that meets a handshake begun just after its
+// read waits for that attempt. The session's known-session record is written after all of that,
+// on a bound of its own, and the registration is answered 200 only once it has landed
+// (answerRegistration).
 //
 // The renewal is the one thing here that cannot fail the registration. It runs once the interest
 // row and the session entry are written, and whatever it could not do is logged and passed over: a
@@ -4005,8 +4006,9 @@ func (d *listenerDeps) registerPass(
 //
 // Passed over is not forgotten. A claim the renewal could not read or write is recorded against
 // its role and this session (store.Registry.RenewalFailedWithin), and so is every role the
-// session may hold when the registration fails before its renewal runs - the interest record's
-// read or write, or the session entry's write - since such a registration renews nothing
+// session may hold when the registration fails before its renewal runs: the interest record's
+// read or write, the session entry's write, or a consumer call whose deliveryRefusal.unanswered
+// records a reconnect or a request lost with its connection. Such a registration renews nothing
 // (store.Registry.RecordRenewalFailures). That record is what keeps POST /v1/roles/set from
 // reading a claim this listener failed to renew as one its holder abandoned
 // (roleOwnSessionVerdict); store.Registry.RenewalFailedWithin says what clears it and how long
@@ -4197,8 +4199,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// words and not the interest row's: the row is stored, and nothing tells another reader
 		// the session is here (sessionEntryWriteError). It is answered before the ordinary store
 		// error below, and nothing past here reads a registration whose entry was never written.
-		// A consumer call that failed because NATS is reconnecting is answered as that ordinary
-		// store error, since the bus did not answer it either (registerSession).
+		// A consumer call that brought no answer because NATS is reconnecting or its request was
+		// lost with the connection is answered as that ordinary store error, since the bus did not
+		// answer it either (registerSession).
 		//
 		// Each of those failures ends the registration before its renewal, so no claim the
 		// session holds is renewed by this heartbeat. Each is recorded as a failed renewal of
