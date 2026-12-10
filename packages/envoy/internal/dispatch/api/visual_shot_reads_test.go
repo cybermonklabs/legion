@@ -221,6 +221,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/issues/{key}/decisions":              "/api/v1/issues/" + c.issue + "/decisions",
 		"/api/v1/issues/{key}/events":                 "/api/v1/issues/" + c.issue + "/events",
 		"/api/v1/issues/{key}/handoffs":               "/api/v1/issues/" + c.issue + "/handoffs",
+		"/api/v1/issues/{key}/map":                    "/api/v1/issues/" + c.issue + "/map",
 		"/api/v1/issues/{key}/references":             "/api/v1/issues/" + c.issue + "/references?versions=latest",
 		"/api/v1/issues/{key}/results":                "/api/v1/issues/" + c.issue + "/results",
 		"/api/v1/issues/{key}/subscribers":            "/api/v1/issues/" + c.issue + "/subscribers",
