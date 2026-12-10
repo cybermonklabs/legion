@@ -3311,7 +3311,7 @@ storage_opt=$(grep -- ' run --name ' "$fake/docker.log" | grep -- '--storage-opt
   fail "up gave a container a --storage-opt, which the docker on these machines refuses"
 pass "no container is started with a --storage-opt this deployment's docker refuses"
 
-# 6. The Dispatch container names its own entrypoint: the Envoy image carries four binaries and
+# 6. The Dispatch container names its own entrypoint: the Envoy image carries several programs and
 # its entrypoint is envoy-listener, so without it that container ran a second listener and died
 # on the port the real one held.
 line=$(docker_run_line dispatch)
