@@ -475,8 +475,8 @@ func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 		for _, file := range []string{"runs/h-v-profiles-axes.yaml", "runs/controls/h-v-profiles-coupled.yaml"} {
 			var doubled []string
 			for _, p := range readCommittedRun(t, file).Phases {
-				if len(p.Axes) != 1 || p.Duration != "5m" {
-					t.Errorf("%s: phase %s multiplies %v for %s, want one axis for 5m", file, p.Name, p.Axes, p.Duration)
+				if len(p.Axes) != 1 || p.Duration != "20m" {
+					t.Errorf("%s: phase %s multiplies %v for %s, want one axis for 20m", file, p.Name, p.Axes, p.Duration)
 				}
 				for axis, m := range p.Axes {
 					if m != 2 {

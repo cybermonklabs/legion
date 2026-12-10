@@ -1,7 +1,7 @@
-# The control of h-v-profiles: runs/h-v-profiles-axes.yaml with the harness patch
-# controls/h-v-profiles-coupled-axes.patch, which ties each session's registration interval to the
-# one-times population, so the live-sessions phase offers twice the registrations too. Only
-# profiles.independent-offer fails. README "The checks of side A".
+# The control of h-v-profiles: runs/h-v-profiles-axes.yaml, each phase 20 minutes after its
+# 1-minute ramp, with the harness patch controls/h-v-profiles-coupled-axes.patch, which ties each
+# session's registration interval to the one-times population, so the live-sessions phase offers
+# twice the registrations too. Only profiles.independent-offer fails. README "The checks of side A".
 checks: [h-v-profiles]
 driver: listener
 executor: load
@@ -52,67 +52,67 @@ phases:
     scale: "1"
     axes: {session_starts_and_ends_per_min: 2}
     ramp: 1m
-    duration: 5m
+    duration: 20m
   - name: stored-by-family
     profile: provisional-measure-2026-12-01
     scale: "1"
     axes: {stored_per_s_by_family: 2}
     ramp: 1m
-    duration: 5m
+    duration: 20m
   - name: recipients-by-kind
     profile: provisional-measure-2026-12-01
     scale: "1"
     axes: {recipients_per_message_by_kind: 2}
     ramp: 1m
-    duration: 5m
+    duration: 20m
   - name: registrations
     profile: provisional-measure-2026-12-01
     scale: "1"
     axes: {registrations_per_s: 2}
     ramp: 1m
-    duration: 5m
+    duration: 20m
   - name: topics-per-session
     profile: provisional-measure-2026-12-01
     scale: "1"
     axes: {topics_per_session: 2}
     ramp: 1m
-    duration: 5m
+    duration: 20m
   - name: role-sends
     profile: provisional-measure-2026-12-01
     scale: "1"
     axes: {role_sends_per_s: 2}
     ramp: 1m
-    duration: 5m
+    duration: 20m
   - name: webhook-deliveries
     profile: provisional-measure-2026-12-01
     scale: "1"
     axes: {webhook_deliveries_per_s: 2}
     ramp: 1m
-    duration: 5m
+    duration: 20m
   - name: burst
     profile: provisional-measure-2026-12-01
     scale: "1"
     axes: {burst: 2}
     ramp: 1m
-    duration: 5m
+    duration: 20m
   - name: question-map
     profile: provisional-measure-2026-12-01
     scale: "1"
     axes: {question_map_per_s: 2}
     ramp: 1m
-    duration: 5m
+    duration: 20m
   - name: live-sessions
     profile: provisional-measure-2026-12-01
     scale: "1"
     axes: {live_sessions: 2}
     ramp: 1m
-    duration: 5m
+    duration: 20m
   - name: roles-held
     profile: provisional-measure-2026-12-01
     scale: "1"
     axes: {roles_held: 2}
     ramp: 1m
-    duration: 5m
+    duration: 20m
 settle:
   bound: 2m
 expect_fail: [profiles.independent-offer]
