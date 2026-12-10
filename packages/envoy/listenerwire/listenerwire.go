@@ -787,6 +787,68 @@ type UnsubscribeResponse struct {
 	Removed []string `json:"removed"`
 }
 
+// RoleSetRequest is the body of POST /v1/roles/set: SessionID's claim of Role.
+type RoleSetRequest struct {
+	SessionID string `json:"session_id"`
+	Role      string `json:"role"`
+	// A soft claim takes the role only when it is unheld, when its
+	// holder is no longer live, or when its holder is the claimant's
+	// declared predecessor and that predecessor's own client instance
+	// allows it (PreviousSessionID); any other live holder answers 409
+	// with its id. This is how a resumed or forked session recovers its
+	// own role without ever taking one from a peer. Default false:
+	// last-claim-wins.
+	Soft bool `json:"soft"`
+	// The session id this claimant is continuing or replacing (a /fork, /branch, or
+	// /handoff mints a new id in the same process; a Legion claim's fresh session
+	// replaces the session its claim abandoned). On a soft claim it is also the
+	// predecessor the role may be taken from, and naming it is not enough to take the
+	// role: a soft claim naming a predecessor takes the role only when that predecessor
+	// has no live registry entry, when its live entry carries this claimant's own client
+	// instance id (the same conversation continuing inside its own Oh My Pi Envoy
+	// extension instance or Claude Code channel-server process), or when the claimant's
+	// entry or the predecessor's carries no client instance id at all, which is a client
+	// predating the field and whose takeover is logged. A predecessor still live in
+	// another client instance keeps the role, and the claim answers 409 naming it. On a
+	// claim of either kind that lands, the session it names hands its unread messages
+	// to the claimant (the listener's publishHandover): its direct messages and the role
+	// messages of each of its roles, copied for as long as it is not live, when this
+	// claim's credential and both sessions' last registrations name one principal
+	// (the listener's handoverRefusal), and otherwise none of them, with a warning saying so.
+	PreviousSessionID string `json:"previous_session_id"`
+	// The revision GET /v1/roles/<role> reported as claim_revision when this
+	// claimant read the role. The claim lands only while the role bucket still
+	// holds that very revision, and 0 names a role with no claim record at all,
+	// so a claim with if_claim_revision: 0 lands only while none exists. Any
+	// other revision in the bucket, a record where this names none, or none
+	// where this names one is 409, and so is a claim that lost the race to a
+	// claim landing between this claimant's read and its write; no claim record
+	// is written. Omitted (null), the claim is weighed by the soft and
+	// last-claim-wins rules alone, and a soft claim is then written against
+	// the revision of the record the route decided on, which it reads again
+	// and decides again once where that record moved in between.
+	IfClaimRevision *uint64 `json:"if_claim_revision"`
+	// The client instance of the process making this claim: the id its plugin
+	// minted at its own start, the same one its registration carries
+	// (SubscribeRequest's client_instance_id). The claim records it as the
+	// process that holds the role, and it is what tells a second process that
+	// resumed this session id from the one that holds the claim: a claim under
+	// a session id another process holds the role under is granted only where
+	// this names that very process, and otherwise only once nobody has renewed
+	// that claim inside the live window. A client that states none is weighed
+	// by the renewal alone, since an absent instance matches no claim.
+	ClientInstanceID string `json:"client_instance_id"`
+}
+
+// RoleSetResponse is POST /v1/roles/set's answer to a claim that landed: the claimant's interest
+// record, and its warnings: one when the claim named its role in the old form, its name alone,
+// which names the new form, the project first (the listener's store.Registry.ClaimedRole), and one
+// when the session the claim replaces hands over none of its unread messages, which says why.
+type RoleSetResponse struct {
+	Interest
+	Warnings []string `json:"warnings,omitempty"`
+}
+
 // RoleHolder is GET /v1/roles/<role>'s answer for a role whose holder is live: the role, its
 // holder and the holder's state, live on this answer, named exactly as the 404 of a lapsed holder
 // (RoleRefusal) and a publish answer name them, the holder's title, directory, machine, host and

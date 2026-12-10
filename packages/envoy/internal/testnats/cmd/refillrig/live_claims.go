@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -94,44 +95,6 @@ func directRole(js nats.JetStreamContext, key string, accept func(roleMessage) b
 // command reports and the scenario reads as INVALID, never a marker the judge reads.
 const replicaWait = 30 * time.Second
 
-// replicaReads is a member's monitoring answer (/jsz?accounts=true&streams=true) as far as the rig
-// reads it: each account's streams, each with the state of that server's own copy.
-type replicaReads struct {
-	Accounts []struct {
-		Streams []struct {
-			Name  string `json:"name"`
-			State struct {
-				LastSeq uint64 `json:"last_seq"`
-			} `json:"state"`
-		} `json:"stream_detail"`
-	} `json:"account_details"`
-}
-
-// replicaApplied is the last sequence that the member whose monitoring port is monitor holds in its
-// own copy of the role bucket's stream.
-func replicaApplied(client *http.Client, monitor string) (uint64, error) {
-	response, err := client.Get("http://127.0.0.1:" + monitor + "/jsz?accounts=true&streams=true")
-	if err != nil {
-		return 0, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("member monitor %s answered %d", monitor, response.StatusCode)
-	}
-	var reads replicaReads
-	if err := json.NewDecoder(response.Body).Decode(&reads); err != nil {
-		return 0, err
-	}
-	for _, account := range reads.Accounts {
-		for _, stream := range account.Streams {
-			if stream.Name == "KV_"+bus.RoleClaimBucket {
-				return stream.State.LastSeq, nil
-			}
-		}
-	}
-	return 0, fmt.Errorf("member monitor %s lists no copy of KV_%s", monitor, bus.RoleClaimBucket)
-}
-
 // awaitReplicas waits until each member's own copy of the role bucket's stream has applied through
 // seq, as each member's monitoring port reports its local stream state, and prints what each copy
 // held. A direct get is answered by any copy near enough to current (bus.KeyValue.Get), and the
@@ -145,7 +108,7 @@ func awaitReplicas(client *http.Client, monitors []string, seq uint64, what stri
 	for {
 		behind := false
 		for i, monitor := range monitors {
-			last, err := replicaApplied(client, monitor)
+			last, err := testnats.MemberStreamLastSeq(client, monitor, "KV_"+bus.RoleClaimBucket)
 			if err != nil {
 				return err
 			}
@@ -238,12 +201,9 @@ func runClaims(args []string) error {
 	each(func(index int, proof *claimEvidence) error {
 		key := keyOf(index)
 		proof.Session, proof.Instance = sessionID(*set, index), "refill-"+*set
-		claim := struct {
-			Session  string `json:"session_id"`
-			Role     string `json:"role"`
-			Instance string `json:"client_instance_id"`
-		}{proof.Session, key, proof.Instance}
-		err := postJSONRoute(client, *url, "/v1/roles/set", claim, nil)
+		claim := listenerwire.RoleSetRequest{SessionID: proof.Session, Role: key, ClientInstanceID: proof.Instance}
+		var answer listenerwire.RoleSetResponse
+		err := postJSONRoute(client, *url, "/v1/roles/set", claim, &answer)
 		proof.Claimed = time.Now().UnixNano()
 		if err != nil {
 			return err

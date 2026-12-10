@@ -19,6 +19,7 @@ go_library(
         "image.go",
         "leader_reads.go",
         "legacykeys.go",
+        "member_monitor.go",
         "memory.go",
         "memory_linux.go",
         "memory_other.go",
