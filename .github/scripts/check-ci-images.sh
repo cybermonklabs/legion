@@ -425,6 +425,14 @@ IMAGE_FROM = {
         "the local tag the envoy-smoke job's own build loaded (the job sets it to "
         "legion-envoy-smoke:<sha>); no registry holds it, so the run fetches nothing"
     ),
+    (".github/workflows/ci-job-merge-window-image.yaml", "IMAGE"): (
+        "the local tag the intake-images jobs' own build loaded (each sets it to "
+        "legion-intake-processor:<sha>); no registry holds it, so the run fetches nothing"
+    ),
+    (".github/workflows/release-envoy-listener.yaml", "INTAKE_PROCESSOR_IMAGE"): (
+        "the local tag the intake_processor_docker job's own build loaded (the job sets it to "
+        "legion-intake-processor:<sha>); no registry holds it, so the run fetches nothing"
+    ),
 }
 
 NO_CI_JOB = "no CI job runs it"

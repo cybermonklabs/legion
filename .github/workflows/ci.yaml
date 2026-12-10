@@ -118,8 +118,8 @@ jobs:
       # Native image admission excludes specialized alone dispatches, not unreached targets.
       browser_image: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       pgvector_textsearch_image: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
-      # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
       merge_window_image: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.merge_window_image }}
+      intake_images: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.intake_images }}
       contracts: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.contracts }}
       test_fixtures: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.test_fixtures }}
       conflicts_script: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.conflicts_script }}
@@ -997,7 +997,6 @@ jobs:
       job: browser-image
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-build-runs-on-every-change
   pgvector-textsearch-image:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
@@ -1020,6 +1019,15 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-merge-window-image.yaml
     with:
+      job: merge-window-image
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  intake-images:
+    needs: changes
+    if: needs.changes.outputs.intake_images == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-merge-window-image.yaml
+    with:
+      job: intake-images
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-pr-title-job-what-it-checks-and-why-it-posts-nothing
@@ -1183,6 +1191,7 @@ jobs:
       - browser-image
       - pgvector-textsearch-image
       - merge-window-image
+      - intake-images
     if: ${{ always() }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 189 # 10 min verdict + 175 min hold + 4 min other steps; reconcile replaces hold.

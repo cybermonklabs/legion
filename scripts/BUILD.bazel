@@ -194,7 +194,7 @@ filegroup(
 # Files the step targets of //.github/ci/jobs read (the worker image's contract-order step, the
 # files .github/scripts/check-ci-images.sh reads image references out of), and the scripts the
 # image targets' builds copy (//packages/daemon:worker_image, //packages/envoy:merge_window_image,
-# //packages/envoy:smoke_image).
+# //packages/envoy:intake_processor_image, //packages/envoy:smoke_image).
 # keep
 exports_files(
     [

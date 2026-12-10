@@ -1,22 +1,39 @@
 name: CI job merge-window-image
 
-# The steps of `.github/workflows/ci.yaml#merge-window-image` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# The steps of `.github/workflows/ci.yaml#merge-window-image` and `.github/workflows/ci.yaml#intake-images` jobs, in a file of their own.
+# ci.yaml's job of each id calls this file and passes its own id as `job`, and the jobs of this
+# file named for it run while the others are skipped. Each caller keeps `needs: changes` and the
+# whole `if:` that decides whether its jobs run, so the `if:` here only picks whose they are. The
+# two share a file because ci.yaml already calls as many reusable workflows as
+# .github/scripts/check-workflow-files.sh allows it
+# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# request a change to this file runs these jobs whole, and envoy-go-build, ci-filters and test run
 # the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
 # job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
 # only under its lane label
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
-# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
+# Each job builds an Envoy image the release publishes (release-envoy-listener.yaml) from the
+# checkout through its Bazel image target, into the runner's Docker, and pushes nothing.
+# merge-window-image builds the merge window worker's. intake-images builds webhook intake's
+# processor (packages/envoy/docker/intake-processor.Dockerfile) for amd64 and arm64, each in a job
+# of its own on a runner of that platform, so no build runs under emulation, and each lists the
+# image's files, holds it to its one binary, prints its entrypoint and starts it with --help.
+#
+# Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
     inputs:
+      job:
+        description: >-
+          The id of ci.yaml's job that calls this file, `merge-window-image` or `intake-images`:
+          the jobs of this file for that id run, and the others are skipped.
+        type: string
+        required: true
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
@@ -26,6 +43,7 @@ on:
 
 jobs:
   merge-window-image:
+    if: inputs.job == 'merge-window-image'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -36,7 +54,8 @@ jobs:
         //packages/envoy:merge_window_image
         //.github/ci/jobs:merge-window-image_steps
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up Bazel
@@ -63,3 +82,103 @@ jobs:
           job: merge-window-image
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  intake-processor-amd64:
+    name: intake-processor (amd64)
+    if: inputs.job == 'intake-images'
+    runs-on: ubuntu-24.04
+    # Not measured yet: merge-window-image, a smaller build of the same shape, keeps 15.
+    timeout-minutes: 20
+    env:
+      JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      INTAKE_PROCESSOR_IMAGE: legion-intake-processor:${{ github.sha }}
+      BAZEL_UNIT: intake-images/processor-amd64
+      BAZEL_TARGETS: >-
+        //packages/envoy:intake_processor_image
+        //.github/ci/jobs:intake-images_steps
+    steps:
+      - *checkout
+      - &intake_setup_bazel
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: intake-images
+      # The image target runs `docker buildx build --load --provenance=false` of the Dockerfile on
+      # this runner's own platform, tagged INTAKE_PROCESSOR_IMAGE.
+      - name: Build the processor's image
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: intake-images
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: processor-amd64
+          flags: --test_env=INTAKE_PROCESSOR_IMAGE
+      # Fails on any envoy-* or agent-secrets* file, or file of /usr/local/bin, beside the one
+      # binary, on another entrypoint, and on a --help that prints no usage of the binary.
+      - &check_processor_image
+        name: List the processor image's files, print its entrypoint and start it with --help
+        env:
+          IMAGE: ${{ env.INTAKE_PROCESSOR_IMAGE }}
+          BINARY: envoy-intake-processor
+        run: |
+          set -o pipefail
+          files="$RUNNER_TEMP/image-files.txt"
+          usage="$RUNNER_TEMP/image-usage.txt"
+          docker create --name image-files "$IMAGE" > /dev/null
+          docker export image-files | tar -t | sort > "$files"
+          docker rm image-files > /dev/null
+          echo "::group::The $(wc -l < "$files") files of $IMAGE"
+          cat "$files"
+          echo "::endgroup::"
+          held=$(grep -E '(^|/)(envoy-|agent-secrets)[^/]*$|^usr/local/bin/.' "$files" || true)
+          echo "Envoy binaries and files of /usr/local/bin: ${held:-none}"
+          if [ "$held" != "usr/local/bin/$BINARY" ]; then
+            echo "::error::$IMAGE must hold usr/local/bin/$BINARY and no other Envoy binary or file of /usr/local/bin; it holds: ${held//$'\n'/, }"
+            exit 1
+          fi
+          entrypoint=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$IMAGE")
+          echo "entrypoint: $entrypoint"
+          if [ "$entrypoint" != "[\"/usr/local/bin/$BINARY\"]" ]; then
+            echo "::error::$IMAGE's entrypoint is $entrypoint, not [\"/usr/local/bin/$BINARY\"]"
+            exit 1
+          fi
+          docker run --rm "$IMAGE" --help > "$usage"
+          cat "$usage"
+          if [ "$(head -n 1 "$usage")" != "usage: $BINARY" ]; then
+            echo "::error::$IMAGE --help printed no usage of $BINARY"
+            exit 1
+          fi
+      - &intake_report
+        name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: intake-images
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  intake-processor-arm64:
+    name: intake-processor (arm64)
+    if: inputs.job == 'intake-images'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      INTAKE_PROCESSOR_IMAGE: legion-intake-processor:${{ github.sha }}
+      BAZEL_UNIT: intake-images/processor-arm64
+      BAZEL_TARGETS: >-
+        //packages/envoy:intake_processor_image
+        //.github/ci/jobs:intake-images_steps
+    steps:
+      - *checkout
+      - *intake_setup_bazel
+      - name: Build the processor's image
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: intake-images
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: processor-arm64
+          flags: --test_env=INTAKE_PROCESSOR_IMAGE
+      - *check_processor_image
+      - *intake_report

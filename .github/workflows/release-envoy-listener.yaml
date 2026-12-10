@@ -81,8 +81,9 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
           echo "main=$main" >> "$GITHUB_OUTPUT"
 
-  # The archives' architectures, and the image docker_push, image_index, attest, release_publish
-  # and the worker's merge_window_push, merge_window_index and merge_window_attest use, derived here
+  # The archives' architectures, and the image docker_push, image_index, attest, release_publish,
+  # the worker's merge_window_push, merge_window_index and merge_window_attest and the processor's
+  # intake_processor_push, intake_processor_index and intake_processor_attest use, derived here
   # because the jobs holding credentials may run no script to derive it.
   # why: .github/ci-notes/release-envoy-listener.md#what-the-targets-job-reads-and-derives-and-why-it-is-a-build-job
   targets:
@@ -102,8 +103,8 @@ jobs:
           # Each value is assigned first, never written as `echo "key=$(…)"`: a command
           # substitution inside echo's arguments cannot fail the step, since echo exits 0
           # whatever the substitution did, so a refusal would publish an empty job output that
-          # docker_push, image_index, attest, release_publish and the worker's three jobs would all
-          # read.
+          # docker_push, image_index, attest, release_publish, the worker's three jobs and the
+          # processor's three would all read.
           envoy=$(jq -c .envoy .github/go-release-targets.json)
           image=$(.github/scripts/repo-paths.sh envoy_image)
           {
@@ -426,6 +427,81 @@ jobs:
       IMAGE_ARTIFACT: merge-window-image-digest
     steps: *push_steps
 
+  # The processor's image (packages/envoy/docker/intake-processor.Dockerfile), one leg per platform
+  # on a runner of its own, as the merge window worker's: each leg starts its image with --help,
+  # then hands it over as an OCI archive, which intake_processor_push pushes on main.
+  intake_processor_docker:
+    name: intake processor docker (${{ matrix.arch }})
+    strategy: *image_platforms
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      OCI_ARCHIVE: envoy-intake-processor
+      OCI_ARTIFACT: intake-processor-image-oci
+      IMAGE_ARTIFACT: intake-processor-image-digest
+      INTAKE_PROCESSOR_IMAGE: legion-intake-processor:${{ github.sha }}
+    steps:
+      - *image_checkout
+      - *image_buildx
+      # Loaded into the runner's Docker for the --help test alone; the archive's build below
+      # reuses its layers.
+      - name: Build the processor image the --help test starts
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/envoy/docker/intake-processor.Dockerfile
+          load: true
+          provenance: false
+          build-args: LEGION_COMMIT=${{ github.sha }}
+          tags: ${{ env.INTAKE_PROCESSOR_IMAGE }}
+      - name: Start the processor's image with --help
+        run: |
+          docker run --rm "$INTAKE_PROCESSOR_IMAGE" --help > "$RUNNER_TEMP/processor-usage.txt"
+          cat "$RUNNER_TEMP/processor-usage.txt"
+          if [ "$(head -n 1 "$RUNNER_TEMP/processor-usage.txt")" != "usage: envoy-intake-processor" ]; then
+            echo "::error::$INTAKE_PROCESSOR_IMAGE --help printed no usage of envoy-intake-processor"
+            exit 1
+          fi
+      - name: Build the processor's image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/envoy/docker/intake-processor.Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          provenance: mode=min
+          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+          build-args: LEGION_COMMIT=${{ github.sha }}
+      - *record_archive_digest
+      - *upload_archive_digest
+      - *upload_archive
+      - *image_credential_tripwire
+
+  intake_processor_push:
+    name: intake processor push (${{ matrix.arch }})
+    needs: [intake_processor_docker, targets, ref]
+    if: needs.ref.outputs.main == 'true'
+    strategy: *push_platforms
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      packages: write
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.targets.outputs.envoy_image }}-intake-processor
+      OCI_ARCHIVE: envoy-intake-processor
+      OCI_ARTIFACT: intake-processor-image-oci
+      IMAGE_ARTIFACT: intake-processor-image-digest
+    steps: *push_steps
+
   # Joins the legs' images into the envoy:<sha> index. Its inputs come from the docker legs, which
   # ran dependency code, so it checks each digest it reads or writes.
   # why: .github/ci-notes/release-envoy-listener.md#what-image_index-does-and-why-it-checks-each-digest
@@ -496,6 +572,21 @@ jobs:
       digest: ${{ steps.index.outputs.digest }}
     steps: *index_steps
 
+  intake_processor_index:
+    needs: [intake_processor_push, targets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.targets.outputs.envoy_image }}-intake-processor
+      IMAGE_ARTIFACT: intake-processor-image-digest
+      SHA: ${{ github.sha }}
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    steps: *index_steps
+
   # GitHub's attestation of the index. A consumer accepts only a certificate naming this file on
   # main, so the job stays here: in a called workflow, every consumer's check would refuse it.
   # why: .github/ci-notes/release-envoy-listener.md#what-the-image-attestation-proves-and-why-attest-stays-in-this-file
@@ -532,6 +623,20 @@ jobs:
         with:
           subject-name: ${{ needs.targets.outputs.envoy_image }}-merge-window
           subject-digest: ${{ needs.merge_window_index.outputs.digest }}
+
+  intake_processor_attest:
+    needs: [intake_processor_index, targets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    cache-mode: none
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.targets.outputs.envoy_image }}-intake-processor
+          subject-digest: ${{ needs.intake_processor_index.outputs.digest }}
 
   # The agent-secrets archives and the release's version, stamped into them; main alone, and with no
   # write scope or secret.

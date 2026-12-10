@@ -1017,6 +1017,17 @@ job_steps_test(
     ],
 )
 
+# intake-images: .github/workflows/ci-job-merge-window-image.yaml, its intake-processor jobs.
+job_steps_test(
+    name = "intake-images_steps",
+    data = [
+        ":action_bazel_test",
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        "//:.github/workflows/ci-job-merge-window-image.yaml",
+    ],
+)
+
 # listener-server-change: .github/workflows/ci-job-listener-server-change.yaml.
 job_steps_test(
     name = "listener-server-change_steps",

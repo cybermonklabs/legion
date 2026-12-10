@@ -941,6 +941,45 @@ step_test(
     ],
 )
 
+# Job intake-images: its step "Build the processor's image" (the intake-processor jobs of
+# .github/workflows/ci-job-merge-window-image.yaml), its image target, which runs that step's build
+# on each platform's own runner: the root context through its .dockerignore, this Dockerfile, loaded
+# into the runner's Docker under the job's tag (--test_env=INTAKE_PROCESSOR_IMAGE). The job
+# publishes nothing, so this target is the job's build. Its data are the Dockerfile, the
+# .dockerignore and each COPY source: the two notices scripts, go.mod and go.sum, and the
+# directories the command's build reads, which the command's go_srcs declares, as
+# :merge_window_image's do.
+# keep
+step_test(
+    name = "intake_processor_image",
+    timeout = "long",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--load",
+        "--provenance=false",
+        "--tag",
+        "$${INTAKE_PROCESSOR_IMAGE}",
+        "--file",
+        "packages/envoy/docker/intake-processor.Dockerfile",
+        ".",
+    ],
+    data = [
+        "docker/intake-processor.Dockerfile",
+        "go.mod",
+        "go.sum",
+        ":intake_processor_go_srcs",
+        "//:.dockerignore",
+        "//scripts:assemble-third-party-notices.sh",
+        "//scripts:go-third-party-notices.sh",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # Job envoy-smoke: its step "Build the listener image the smoke test runs against"
 # (.github/workflows/ci-job-envoy-smoke.yaml), its image target, which runs that step's
 # build: loaded into the runner's Docker under the job's tag (--test_env=ENVOY_SMOKE_IMAGE), which
@@ -1294,6 +1333,14 @@ go_srcs(
 go_srcs(
     name = "merge_window_go_srcs",
     deps = ["//packages/envoy/cmd/merge-window"],
+)
+
+# The processor command's Go sources, for :intake_processor_image (docker buildx compiles it
+# inside the image, so Bazel compiles nothing of it on the host).
+# keep
+go_srcs(
+    name = "intake_processor_go_srcs",
+    deps = ["//packages/envoy/cmd/intake-processor"],
 )
 
 # What packages/pi-legion/scripts/skill-scenarios/rig.sh builds: the listener, the connections
