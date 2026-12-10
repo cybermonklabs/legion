@@ -1022,10 +1022,67 @@ test("after a reload whose new send of a kept answer Dispatch refuses, the card 
   }
 });
 
-// Dispatch refuses an answer because the question changed under it: the old option may be gone,
-// so the card picks none of the options, but keeps Other picked while the box holds the reader's
-// words, so the action still answers with them.
-test("an answer refused because the question changed keeps Other picked while the box holds words, so the action answers", async () => {
+/** Answers the ask its card draws in `container` with `pick` and `words`; the caller's
+ *  `answerAsk` refuses it as an answer to a question that changed under it (ASK_EDITED). */
+async function pressAnswer(container: HTMLElement, pick: string, words: string): Promise<void> {
+  const user = userEvent.setup();
+  const card = within(container);
+  await user.click(await card.findByRole("radio", { name: pick }));
+  await user.click(card.getByLabelText(ASK_FORM_WORDS.your_answer));
+  await user.paste(words);
+  await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+}
+
+/** The open ask `open` drawn by a card whose thread reads `edited`, the ask as the edit left it. */
+function editedCard(open: Ask, edited: Ask, client: QueryClient) {
+  return renderCard(
+    <AskCard
+      ask={open}
+      getAskThread={async () => thread(edited, [])}
+      initialThread={thread(open, [])}
+    />,
+    client
+  );
+}
+
+// Dispatch refuses an answer because the question changed under it. An edit that still offers the
+// option the reader picked keeps it picked, so the action answers with it and the reader's words.
+test("an answer refused because the question changed keeps the pick the edit still offers, and the action answers with it", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const edited: Ask = {
+    ...open,
+    edited_at: "2026-10-09T00:00:00Z",
+    options: [{ label: "Ship" }, { label: "Hold" }, { label: "Later" }],
+  };
+  const answerAsk = answerAskAnswers().mockRejectedValueOnce(
+    new ApiError(409, { code: "ASK_EDITED", error: "the ask was edited" })
+  );
+  const posted = answerIssueComments();
+  const client = signedInClient();
+  const { view } = editedCard(open, edited, client);
+  try {
+    const card = within(view.container);
+    await pressAnswer(view.container, "Ship", "Ship it today.");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(await card.findByRole("radio", { name: /^Later/ })).not.toBeChecked();
+    expect(card.getByRole("radio", { name: "Ship" })).toBeChecked();
+    answerAsk.mockImplementation(() => new Promise<never>(() => {}));
+    await userEvent.setup().click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    expect(answerAsk.mock.calls[1]?.[1]).toEqual(
+      expect.objectContaining({ selected: ["Ship"], text: "Ship it today." })
+    );
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    writesOf(client).clear();
+    view.unmount();
+  }
+});
+
+// An edit that no longer offers the option the reader picked leaves nothing picked, and the reader
+// decides again: until they pick or edit, the action reads Answer and refuses, so neither Answer
+// nor Ask back sends their words in one press.
+test("an answer refused because the question dropped its pick holds the action until the reader picks again", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {
     ...open,
@@ -1037,29 +1094,67 @@ test("an answer refused because the question changed keeps Other picked while th
   );
   const posted = answerIssueComments();
   const client = signedInClient();
-  const { view } = renderCard(
-    <AskCard
-      ask={open}
-      getAskThread={async () => thread(edited, [])}
-      initialThread={thread(open, [])}
-    />,
-    client
-  );
+  const { view } = editedCard(open, edited, client);
   try {
     const user = userEvent.setup();
     const card = within(view.container);
-    await user.click(await card.findByRole("radio", { name: "Ship" }));
-    await user.click(card.getByLabelText(ASK_FORM_WORDS.your_answer));
-    await user.paste("Ship it today.");
-    await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+    await pressAnswer(view.container, "Ship", "Ship it today.");
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(await card.findByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
-    expect(card.getByRole("radio", { name: ASK_FORM_WORDS.other })).toBeChecked();
+    expect(card.getByRole("radio", { name: ASK_FORM_WORDS.other })).not.toBeChecked();
+    const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(card.queryByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeNull();
+    await user.click(action);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    expect(posted).not.toHaveBeenCalled();
+
     answerAsk.mockImplementation(() => new Promise<never>(() => {}));
+    await user.click(card.getByRole("radio", { name: /^Ship now/ }));
     await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls[1]?.[1]).toEqual(
-      expect.objectContaining({ selected: [], text: "Ship it today." })
+      expect.objectContaining({ selected: ["Ship now"], text: "Ship it today." })
+    );
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    writesOf(client).clear();
+    view.unmount();
+  }
+});
+
+// A draft the build before this one kept holds the reader's words and no pick, since that build
+// kept none. After a reload into this build the card cannot know what the reader had picked, so it
+// holds the action as after an edit: Answer, refused, until they pick or edit, and the words are
+// never sent as a question back in one press.
+test("an answer draft an older build kept, with words and no pick, holds the action until the reader picks", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const posted = answerIssueComments();
+  reloadAnswerDrafts();
+  window.sessionStorage.setItem(
+    `dispatch.draft:answer:${open.id}`,
+    JSON.stringify({ login: "alice", text: "Ship it today.", version: 1 })
+  );
+  answerDraftsSignedIn("alice");
+  const client = signedInClient();
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, client);
+  try {
+    const user = userEvent.setup();
+    const card = within(view.container);
+    expect(await card.findByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue("Ship it today.");
+    const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(card.queryByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeNull();
+    await user.click(action);
+    expect(answerAsk).not.toHaveBeenCalled();
+    expect(posted).not.toHaveBeenCalled();
+
+    await user.click(card.getByRole("radio", { name: "Ship" }));
+    await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(answerAsk.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({ selected: ["Ship"], text: "Ship it today." })
     );
     expect(posted).not.toHaveBeenCalled();
   } finally {

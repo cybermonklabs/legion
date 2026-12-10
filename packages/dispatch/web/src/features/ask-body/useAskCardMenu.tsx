@@ -100,6 +100,7 @@ export function useAskCardMenu({
     displayedAsk,
     isApproval,
     otherSelected,
+    pickHeld,
     questionBackOut,
     refusedWhileOut,
     refusing,
@@ -137,10 +138,13 @@ export function useAskCardMenu({
   const isOpen = displayedAsk.state === "open";
   const declinable = isOpen && displayedAsk.kind === "question";
   const offersOptions = isApproval || (displayedAsk.options ?? []).length > 0;
+  // Words whose pick the card cannot know (`pickHeld`) hold the action at Answer, refused, until
+  // the reader picks or edits: never an implicit Ask back that sends them in one press.
   const asksBack =
     isOpen &&
     !changing &&
-    (askingBack || (offersOptions && selected.length === 0 && !otherSelected && !answerOut));
+    (askingBack ||
+      (offersOptions && selected.length === 0 && !otherSelected && !answerOut && !pickHeld));
   const startAskBack = () => {
     setQuestionChoice(false);
     setAskingBack(true);

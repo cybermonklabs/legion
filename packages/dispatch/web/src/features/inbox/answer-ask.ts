@@ -36,5 +36,9 @@ export function keptAnswerPick(body: unknown): AnswerPick | undefined {
     ? selected.filter((label): label is string => typeof label === "string")
     : [];
   const text = keptAnswerText(body);
-  return { other: picked.length === 0 && text !== undefined && text !== "", selected: picked };
+  return {
+    held: false,
+    other: picked.length === 0 && text !== undefined && text !== "",
+    selected: picked,
+  };
 }

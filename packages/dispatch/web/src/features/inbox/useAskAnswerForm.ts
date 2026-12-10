@@ -199,6 +199,10 @@ export interface AskAnswerForm {
   readonly isApproval: boolean;
   readonly mutation: OutstandingAnswerWrite<AnswerPress>;
   readonly otherSelected: boolean;
+  /** Whether the action holds, refused, for words whose pick is not known (`AnswerPick.held`):
+   *  after an edit of the question dropped the reader's pick, or on a draft a build that kept no
+   *  pick kept, until the reader picks or edits. It is Answer then, never an implicit Ask back. */
+  readonly pickHeld: boolean;
   /** Whether a question back of this ask is out: the form's own, or a kept one made again. Ask
    *  back says "Sending…" while it is, and the answer box takes no Quote reply. */
   readonly questionBackOut: boolean;
@@ -402,12 +406,16 @@ export function useAskAnswerForm({
   const setPick = changing ? setChangePick : setDraftPick;
   const selected = pick.selected;
   const otherSelected = pick.other;
+  // A pick the reader makes is theirs, which lets a held pick go.
   const setSelected = (next: SetStateAction<readonly string[]>) =>
     setPick((current) => ({
-      ...current,
+      held: false,
+      other: current.other,
       selected: typeof next === "function" ? next(current.selected) : next,
     }));
-  const setOtherSelected = (other: boolean) => setPick((current) => ({ ...current, other }));
+  const setOtherSelected = (other: boolean) =>
+    setPick((current) => ({ ...current, held: false, other }));
+  const pickHeld = pick.held && selected.length === 0 && !otherSelected;
   const replacing = useRef<AskAnswer | undefined>(undefined);
   // A refusal of Approve for the form of The Spec belongs to the request, not to this card
   // (`doc/form-refusals.ts`): its document's header and each card of the request read it under one
@@ -470,10 +478,16 @@ export function useAskAnswerForm({
     if (error instanceof ApiError && error.code === "ASK_EDITED") {
       if (isCurrent) {
         setAskChanged(true);
-        // The question changed under the pick, and an option the reader picked may be gone: the
-        // card picks none of the options, and keeps Other picked while the box holds the
-        // reader's words, so the action still answers with them.
-        setPick({ other: ownWords(answerText).trim() !== "", selected: [] });
+        // The question changed under the pick. The pick stays as the reader made it, for the
+        // re-read question to keep only what it still offers (below), and Other stays only while
+        // the box holds their words. Where nothing survives, the action holds until the reader
+        // picks or edits again, so the edit never sends their words in one press.
+        const words = ownWords(answerText).trim() !== "";
+        setPick((current) => ({
+          held: true,
+          other: current.other && words,
+          selected: current.selected,
+        }));
       }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
     }
@@ -689,9 +703,20 @@ export function useAskAnswerForm({
     if (formRefusal === pickedFor.current) return;
     pickedFor.current = formRefusal;
     if (formRefusal !== undefined) {
-      setPick((current) => ({ ...current, selected: ["Request changes"] }));
+      setPick((current) => ({ ...current, held: false, selected: ["Request changes"] }));
     }
   }, [formRefusal, setPick]);
+  // Once the question changed under the reader's pick, the pick keeps only the options the
+  // question as it reads now still offers, as a change of a recorded answer does (`startChanging`).
+  const offeredOptions = displayedAsk.options;
+  useLayoutEffect(() => {
+    if (!askChanged) return;
+    const offered = new Set((offeredOptions ?? []).map((option) => option.label));
+    setPick((current) => {
+      const kept = current.selected.filter((label) => offered.has(label));
+      return kept.length === current.selected.length ? current : { ...current, selected: kept };
+    });
+  }, [askChanged, offeredOptions, setPick]);
   // A kept answer's pick is the reader's, as its words are, and its Retry sends it again. Where
   // the ask's draft holds no pick (it went with another tab, say), the request the answer was kept
   // as gives it back, once for each such request this card takes up: one that ended without
@@ -735,6 +760,7 @@ export function useAskAnswerForm({
     // `changing` is still false this render, so the recorded pick and text go straight to the
     // form's own state rather than through `setPick` and `setAnswerText` into the shared draft.
     setChangePick({
+      held: false,
       other: realSelected.length === 0 && current.text !== null && current.text !== "",
       selected: realSelected,
     });
@@ -995,6 +1021,7 @@ export function useAskAnswerForm({
     mutation,
     onFormAttached,
     otherSelected,
+    pickHeld,
     questionBackOut,
     questionLabel: question.line,
     questionReads: question.reads,

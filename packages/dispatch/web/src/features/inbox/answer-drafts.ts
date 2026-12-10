@@ -3,8 +3,12 @@ import { type Dispatch, type SetStateAction, useCallback } from "react";
 import { type DraftKind, draftStore } from "./draft-store";
 
 /** What the reader picked on an ask and has not sent: its options, and whether Other is picked.
- *  Other carries the reader's own words, which are the draft's text. */
+ *  Other carries the reader's own words, which are the draft's text. `held` marks words whose
+ *  pick the card cannot know - an edit of the question dropped the option they went with, or a
+ *  build that kept no pick kept the draft - so the card's action holds, refused, until the reader
+ *  picks or edits again, and never sends those words in one press. */
 export interface AnswerPick {
+  readonly held: boolean;
   readonly other: boolean;
   readonly selected: readonly string[];
 }
@@ -14,13 +18,14 @@ interface AnswerDraft extends AnswerPick {
   readonly text: string;
 }
 
-/** No pick: no option, and not Other. */
-export const NO_PICK: AnswerPick = { other: false, selected: [] };
+/** No pick: no option, not Other, and nothing held. */
+export const NO_PICK: AnswerPick = { held: false, other: false, selected: [] };
 
 const EMPTY_ANSWER_DRAFT: AnswerDraft = { ...NO_PICK, text: "" };
 
 function samePick(left: AnswerPick, right: AnswerPick): boolean {
   return (
+    left.held === right.held &&
     left.other === right.other &&
     left.selected.length === right.selected.length &&
     left.selected.every((label, at) => label === right.selected[at])
@@ -29,17 +34,21 @@ function samePick(left: AnswerPick, right: AnswerPick): boolean {
 
 /**
  * Answer drafts, to their store (`draftStore`): the tab keeps an answer's words as its entry's
- * text, as a store of text keeps them, and its pick as the entry's `other` and `selected` fields
- * beside them. A build whose answer store keeps text alone reads the words of an entry this one
- * kept and leaves the fields; an entry that build kept has none, which reads as no pick. A draft
- * with neither words nor a pick is empty.
+ * text, as a store of text keeps them, and its pick as the entry's `held`, `other` and `selected`
+ * fields beside them. A build whose answer store keeps text alone reads the words of an entry this
+ * one kept and leaves the fields. An entry that build kept carries words and no pick fields, so
+ * what the reader picked is not known: it reads as held. A draft with neither words nor a pick is
+ * empty.
  */
 const ANSWER_DRAFTS: DraftKind<AnswerDraft> = {
   empty: EMPTY_ANSWER_DRAFT,
-  fields: (draft) => ({ other: draft.other, selected: draft.selected }),
-  isEmpty: (draft) => draft.text === "" && samePick(draft, NO_PICK),
+  fields: (draft) => ({ held: draft.held, other: draft.other, selected: draft.selected }),
+  isEmpty: (draft) => draft.text === "" && !draft.other && draft.selected.length === 0,
   kept: (draft) => draft.text,
   parse: (text, entry) => ({
+    held:
+      entry.held === true ||
+      (text !== "" && entry.other === undefined && entry.selected === undefined),
     other: entry.other === true,
     selected: Array.isArray(entry.selected)
       ? entry.selected.filter((label): label is string => typeof label === "string")
@@ -79,13 +88,19 @@ export function answerDraft(askId: string): string {
   return store.read(askId).text;
 }
 
+/** A write of `next` over the draft `current`'s words: a change of the words is the reader's
+ *  edit, which lets a held pick go (`held`); the same words are no write. */
+function withText(current: AnswerDraft, next: SetStateAction<string>): AnswerDraft {
+  const text = nextOf(next, current.text);
+  return text === current.text ? current : { ...current, held: false, text };
+}
+
 /** The ask's draft text and its setter; the component re-renders whenever any form changes the
  *  ask's draft. */
 export function useAnswerDraft(askId: string): [string, Dispatch<SetStateAction<string>>] {
   const [draft, setDraft] = store.useDraft(askId);
   const write = useCallback(
-    (next: SetStateAction<string>) =>
-      setDraft((current) => ({ ...current, text: nextOf(next, current.text) })),
+    (next: SetStateAction<string>) => setDraft((current) => withText(current, next)),
     [setDraft]
   );
   return [draft.text, write];
@@ -98,7 +113,7 @@ export function useAnswerPick(askId: string): [AnswerPick, Dispatch<SetStateActi
     (next: SetStateAction<AnswerPick>) =>
       setDraft((current) => {
         const pick = nextOf<AnswerPick>(next, current);
-        return { other: pick.other, selected: pick.selected, text: current.text };
+        return { held: pick.held, other: pick.other, selected: pick.selected, text: current.text };
       }),
     [setDraft]
   );
@@ -108,14 +123,14 @@ export function useAnswerPick(askId: string): [AnswerPick, Dispatch<SetStateActi
 /** Writes an ask's draft text by the ask's id, from outside every field for it: what a press of
  *  that ask's form addresses once a host draws the form for another ask (`useAskAnswerForm`). */
 export function setAnswerDraft(askId: string, next: SetStateAction<string>): void {
-  store.set(askId, (current) => ({ ...current, text: nextOf(next, current.text) }));
+  store.set(askId, (current) => withText(current, next));
 }
 
 /** Writes an ask's draft pick by the ask's id, from outside every field for it. */
 export function setAnswerPick(askId: string, next: SetStateAction<AnswerPick>): void {
   store.set(askId, (current) => {
     const pick = nextOf<AnswerPick>(next, current);
-    return { other: pick.other, selected: pick.selected, text: current.text };
+    return { held: pick.held, other: pick.other, selected: pick.selected, text: current.text };
   });
 }
 
