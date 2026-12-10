@@ -93,7 +93,7 @@ var testClones sync.Map
 
 // shortTempDir is a state directory short enough for the worker stream's unix socket: a socket
 // path is bounded at 108 bytes, and t.TempDir() spells the whole test name. The budget asked of
-// testtmp.Dir is streamSocket, the socket daemon.go binds under the state directory.
+// testtmp.Dir is streamSocket, the socket daemon_supervision.go binds under the state directory.
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, streamSocket)
@@ -1156,7 +1156,7 @@ func TestTheStateNamesTheWakeThePacingHoldsUntilItRuns(t *testing.T) {
 	}
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
-	// The wall clock, in place of these tests' still one (daemon.go's RealClock for a nil
+	// The wall clock, in place of these tests' still one (daemon_configuration.go's RealClock for a nil
 	// override): a wake parked on a clock whose timers never fire would never take its turn.
 	o.clock = nil
 	d := startDaemon(t, cfg, o)

@@ -99,7 +99,7 @@ func TestTheCapCountsTheHoldersBelowP0AndTheP0BoundTheRest(t *testing.T) {
 
 // countedUnder is held as the cap and a P0 bound count it under rule: the holders the cap counts
 // (SlotRule.CapCounted), and the rest, the P0 holders that started outside it. It is no heldUnder,
-// which names the outbox's lease test in store.go.
+// which names the outbox's lease test in store_outbox_leases.go.
 func countedUnder(rule SlotRule, held SlotHolders) SlotHolders {
 	capped := rule.CapCounted(held)
 	return SlotHolders{Capped: capped, P0: held.Total() - capped}

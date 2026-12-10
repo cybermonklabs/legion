@@ -10,11 +10,12 @@ import (
 )
 
 // testPGDiskDocExtract is the committed copy of the guide's region this test reads, which
-// internal/textcheck holds to docs/kubernetes.md's own lines.
+// internal/textcheck holds to docs/kubernetes/a-test-database-in-the-pod.md's own lines.
 const testPGDiskDocExtract = "testpg_disk_doc_extract.txt"
 
-// An agent whose test databases vanish in the middle of a run reads docs/kubernetes.md, the guide
-// that holds the test database's own disk, to learn why. Where the test database is on a disk of
+// An agent whose test databases vanish in the middle of a run reads
+// docs/kubernetes/a-test-database-in-the-pod.md, the guide that holds the test database's own disk,
+// to learn why. Where the test database is on a disk of
 // its own, the launcher's check resets the cluster under its floor (checkTestPGDisk), and the one
 // trace that reset leaves is the line legion-testpg writes, which starts `legion-testpg: reset`
 // (testPGProgram's name). So the guide's section "A test database in the pod" must name that line
@@ -29,7 +30,7 @@ const testPGDiskDocExtract = "testpg_disk_doc_extract.txt"
 // (testPGDiskDocExtract) with its whitespace collapsed, since the guide wraps.
 func TestPGDiskTheGuideNamesTheResetLineAndTheCommandThatShowsIt(t *testing.T) {
 	t.Parallel()
-	_, flat := testdoc.Region(t, testPGDiskDocExtract, "the reset's line and how to read it",
+	_, flat := testdoc.Region(t, testPGDiskDocExtract, "docs/kubernetes/a-test-database-in-the-pod.md's reset line and how to read it",
 		"`legion-testpg: reset of the cluster in <data directory>", "a role reads it there or in `$LEGION_TEST_PG_LOG`.")
 	resetLine := testPGProgram + ": reset"
 	var named bool

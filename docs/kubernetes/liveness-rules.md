@@ -1,0 +1,144 @@
+# Liveness rules
+
+The daemon probes a pod by reading it and consulting the worker stream's live registrations:
+
+- the Sandbox itself not found (deleted, or never created) → **dead (gone)**, distinct from a present Sandbox with no pod;
+
+- pod not found (the Sandbox is present, with no pod of its own) → **dead (gone)**, naming the Sandbox's operating mode, its `Suspended` condition if any, and any same-named pod that is not this Sandbox's (a stranger holding the name);
+
+- pod present but its uid is not the recorded one → **dead (not the recorded process)**;
+  the role's stop that follows sends that pod nothing and deletes nothing, since it is not the pod the role's process was recorded in (`Suspend`, `internal/runtime/sandbox/sandbox.go`), so a stranger wearing a reused name is never destroyed;
+
+- pod carrying a `deletionTimestamp`, or in phase `Succeeded` or `Failed` → **dead (gone)**;
+  for a `Failed` pod the last 20 log lines of the failing container (the init container when it exited non-zero, else the main one) are quoted in the daemon log;
+
+- `Pending` with `workspace-init` **running** → **alive**, whatever the pod's age:
+  the pod is provisioning its working copy.
+  `workspace-init` waits for a repository cache that is ready and `defaultBranchOnly`, fills its
+  clone's history from the cache's bucket under `workspace.BucketFetchTimeout` or else from its
+  tar, whose verification has one `workspace.FetchTimeout`, fetches the GitHub delta under another,
+  all within `workspace.FetchBudget`, builds the colocated clone and jj workspace under
+  `workspace.CloneTimeout`, and checks out the issue's workspace under `workspace.CheckoutTimeout`.
+  Its log (`kubectl -n legion logs <pod> -c workspace-init`) has one line for each step as the
+  step ends, `workspace-init: step <name> took <seconds>s`, so a pod long in `Pending` is in the
+  step after the last one named there, in the order
+  [Provision step times](anatomy-of-a-sandbox-pod.md#provision-step-times) lists them.
+  It waits on no other issue pod and takes no lock, since the clone it provisions is on the
+  issue's own volume.
+  The launch that created the pod waits for the role's launcher, which starts only once the init
+  container has finished.
+  Until it first sees the init container running it waits `worker_boot_timeout_seconds`, the image
+  pull's bound; from then it waits `worker_boot_timeout_seconds` after its last running sighting,
+  capped at that boot timeout plus `sandbox.Runtime.ProvisionBound` (295 min) from the first
+  sighting.
+  A pod that provisions for twenty minutes is one launch, not a launch failure per boot timeout,
+  and a launcher that has not connected after provisioning ended still fails the launch.
+
+- The wait runs inside whatever asked for the launch, and a start row asks from the outbox, on the issue's own lifecycle lane:
+  only that issue's later lifecycle rows — its stops, suspensions and later starts
+  — wait behind it, while other issues' rows and the issue's own board writes and notices run meanwhile.
+  During a GitHub outage the provision fails when its transfer fails; the kubelet then retries
+  `workspace-init` up to its three-restart grace, and each relaunch holds the issue's lifecycle
+  lane as long again.
+  A repository cache that is slow to become ready and a transfer that keeps making progress can
+  hold the launch for the provision's whole bound: the fill's 205 minutes (`workspace.FetchBudget`),
+  the jj steps' 30 more and the checkout's 60 after that.
+  Each launch try is bounded inside the runtime (`sandbox.Runtime.LaunchBound`, `internal/runtime/sandbox/relaunch.go`) at the sum of the try's waits and bounded calls
+  — three boot timeouts; the repository cache's waits, five more boot timeouts and the calls of one other ensure of the cache that may hold its turn ahead of the try;
+  the launcher wait's backstop of twice the boot timeout plus `sandbox.Runtime.ProvisionBound`;
+  the termination grace; and the try's client calls at their 30 s timeout
+  — about 6 h 7 min at the defaults for a pod of its roles alone, with one more slot's calls at their 30 s timeout (`tryBound`) for each slot the pod has beyond its roles; a try that reaches it is charged a launch failure and the next try runs, while a try the daemon's own stop ends is still charged nothing.
+  Once the launch returns, the boot watchdog re-arms on the claim, bounded by its registration deadline (`worker_boot_timeout_seconds × worker_boot_registration_deadline_intervals`, default 360 s, 6 min):
+  under Kubernetes, the deadline carries an added bound of `sandbox.Runtime.ProvisionBound` until the shim's first hello, and from there the daemon re-arms the base deadline alone, the same one a tmux pane runs under throughout.
+  A pod that never says hello is retired at the launch's return plus the base deadline plus the bound, armed as one (301 min at the defaults);
+  one that says hello and never registers is retired at hello plus the base deadline alone (6 min from the hello);
+  and one whose agent registers and never says it is ready is retired at its registration plus the base deadline alone (6 min from the registration, again from a daemon restart that finds it registered), then resumed as the same session one generation later and counted as a launch failure.
+  A tmux pane carries no bound to begin with, since it starts the agent at once with no init phase.
+  Nothing serializes the pods of one tree against each other:
+  each issue pod is created as its launch comes, and only the relaunches, suspension, release and orphan deletion of one pod take turns, keyed by its Sandbox's name (`lockPod`);
+
+- `workspace-init` terminated non-zero within its three restart grace retries → **alive** while
+  the kubelet retries it with back-off.
+  After the fourth failed attempt it is **dead (gone)**, its log tail quoted, and `relaunch`
+  replaces the pod outright rather than waiting on its launcher.
+
+- `Pending`, unscheduled (`PodScheduled=False`), for longer than `worker_boot_timeout_seconds` → **dead (gone)**, with the pod's events quoted;
+  the boot watchdog's existing path retires it, and the role's stop sends nothing and deletes nothing, since no launcher of a pod before its init containers have run is connected (`Suspend`).
+  A pod already scheduled but stuck before any init container starts
+  — an image pull or a volume mount that never finishes
+  — is not caught here: it stays **alive** under the `Pending` rule below, bounded only by the registration deadline above, the same as any other pod still provisioning;
+
+- the Sandbox's `Ready` condition reports `MultiplePods` or `ReconcilerError` → **unknown**:
+  the Sandbox controller itself cannot resolve the pod it owns, so nothing here can either;
+
+- `Pending` otherwise → **alive**;
+
+- `Running`: each role judged by its own launcher connection's state, never the whole pod
+  — one role's process exiting is that role's **dead (gone)** alone, and changes nothing for its siblings.
+  The `roles` container terminated (its PID 1 exited, `OOMKilled`, an eviction) ends every role of the issue:
+  each is **dead (gone)**, its detail naming the container's reason and exit code and quoting that role's own last 20 `<role>: ` lines of the container's log, then the container's last 20 unprefixed lines (`roleLog`, `observe.go`).
+  The launcher's memory guard ends one process near the limit so that the container does not end `OOMKilled` ([The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod)), and it never ends a role's `role-init` or shim, so a role whose command it ended stays **alive** by these rules and is told of the kill on its role topic, while a role whose grown agent it ended is **dead (gone)** by that generation's exit, is told why, and starts again in its own session.
+  No status at all for the container → **unknown**.
+  A connected launcher reporting a child of the recorded generation for the role is **alive**, even when Kubernetes still shows the container's previous instance terminated for a moment after a restart:
+  that one answer is asked first, and it alone outranks the terminated status.
+  Otherwise, with no launcher connection for the role → **unknown** (a booting or redialing launcher is not death;
+  the boot watchdog decides), its detail adding the container's waiting reason and, once it has restarted, its restart count and its last instance's reason and exit code (`role tester's launcher is
+  disconnected; container roles waiting (CrashLoopBackOff: …); container roles restarted 5 times,
+  its last instance terminated (Error, exit code 2 at …)`), so one crash-looping `roles` container that holds every role `unknown` says why.
+  Otherwise the connected launcher's remaining answers:
+  a child of another generation is **dead (not the recorded process)**, a last-reported exit matching the recorded generation is **dead (gone)**, a last exit of another generation is again **dead (not the recorded process)**, and no child ever reported is **dead (gone)**, its detail adding the container's restart count and last instance's reason, which marks the end out of memory when that reason is `OOMKilled`;
+
+- phase `Unknown` → **unknown**;
+
+- the API read failed → **alive** if the pod's stream is registered (live proof), else **unknown**.
+
+`unknown` never marks anything dead by itself.
+A graceful stop of a role sends that role's launcher a stop frame for the recorded generation, with the runtime's stop grace (`Suspend`, `internal/runtime/sandbox/sandbox.go`).
+The launcher sends SIGTERM to that role's process, and SIGKILL once the stop grace passes (`endGeneration`, `launcher/process.go`).
+It ends that role's process alone: the issue's other roles run on in the pod, which stays.
+Before a new generation of a role starts, the daemon sends the same stop to a launcher still running an earlier generation of it.
+Two generations of a role never run side by side (`relaunch`, `internal/runtime/sandbox/relaunch.go`).
+That role's next generation runs in the same issue pod, unless that pod is gone or must be replaced first, and shares its working copy with the other roles.
+Its Secret is `<sandbox>-<role>-boot`, holding its launcher token and gh bundle.
+The issue's release, close or pod replacement deletes the issue pod.
+
+A role that dies mid-task, a phase worker or an architect, is relaunched by the daemon itself.
+It starts again as the same agent one generation later, on the session it recorded.
+Its process dies when it exits, when the `roles` container ends, or when the pod is deleted.
+The relaunch starts only that role, through its launcher in the issue's one pod.
+It keeps the pod, unless the pod cannot run the role, such as one whose init container failed or that is gone.
+Replacing a live pod ends every role still running in it, and the daemon resumes each of them without charging a launch failure.
+A phase worker gets its dead turn's task again, behind a sentence saying what the relaunch ended, or its phase's task where it held none.
+An architect, a root's or a child's, is sent its catch-up at its ready.
+A daemon restart ends no role's turn: the restarted daemon asks a role it restored working whether that turn still runs, and a pending task whose stored confirmation records no result of its prompt, or that the restarted daemon confirms on the agent's word that it is in a turn, waits for the task's own result, and goes out again if none comes within `worker_rpc_timeout_seconds` after that turn's end as the daemon sees it, which is the hello for a claim whose turn ended while the daemon was down (the same two lines as after a refused claim write, with `event=daemon restart` or `event=restart question`).
+The death is seen twice over: at once, when the role's connection to the worker stream closes and the daemon's one reconnect (`connect` awaiting a fresh registration for `worker_rpc_timeout_seconds`) finds none;
+and, for a death the stream never reported, on the next resync tick, which probes every located, ready-confirmed worker claim with the rules above.
+Either judgement is a probe's, never the closed stream by itself — a daemon restart closes every stream while the agents run on — and when a probe says the process is gone the daemon reads that session's registration from the Envoy listener (`GET /v1/registry/<the session the claim registered>?include=unresponsive&view=registration`) and then sends `DELETE /v1/sessions/<that session>?if_not_registered_after=<the moment that probe judged, in unix milliseconds>&client_instance_id=<the client instance that read named>`.
+`view=registration` is the registration-only answer: the session bucket's own entry, with neither the role claims nor the session's interest record joined to it, so a claims view still refilling and an interest record this build cannot decode — neither of which the stop uses — cannot refuse the read and leave the dead session's claims standing.
+`include=unresponsive` rides with it for a listener that predates the selector, which answers the full row instead, and that row carries no `client_instance_id`, so against such a listener the stop rests on the moment alone: deploy the listener before the daemon.
+That clean stop deletes the session's record, so the listener reads the session `gone` at once, and the issue claims it held become another agent's to take at once (dispatch://INFRA-392).
+Without it, the session of an Oh My Pi process that died or was released reads `live` until its record expires, since the session bucket's maximum age, 5 minutes by default, equals the live window.
+Where `ENVOY_SESSION_MAX_AGE` keeps the record past the live window, that session reads `unresponsive` instead until the gone horizon, an hour by default, and there the stop also has the role reaper release the role claim the session held at its next pass instead of an hour later, and the issue claims become another agent's at once instead of 20 minutes after the session last registered.
+The reaper frees that claim once nobody has answered for it inside the live window and its holder's session is gone, which holds for a claim naming the process that held it and one that names none alike (dispatch://INFRA-783, which left that rule as it was).
+A suspension whose own stop ends a live process sends the same read and the same delete: an idle release, any other suspension by the daemon, the operator or the controller, and a tree root's own exit, each once the runtime's stop of that process has returned (`supervise.Deps.SessionGone`).
+Its moment is when that stop returned, and both runtimes answer that stop only once the process has ended, so on clocks that agree the process's last heartbeat is stamped before that moment.
+A stop the runtime refused sends nothing, because that process may still be running, and a delete then would take a live session's registration away until its next heartbeat.
+Of the agents that the daemon, the operator or the controller suspended, a wake starts again only one suspended as `released` ([Idle release](idle-release.md#idle-release)), and, through a retro after a close, the agent of that retro and a closed tree root's architect that the close suspended (`retroWake`, `internal/workflow/retro.go`).
+After its stop, an Envoy direct message to that session is stored for the stopped session, and a person's targeted Dispatch message to it is recorded `queued`: the listener stores it, or Dispatch publishes it on the session's agent subject itself when no store of the listener's holds the session.
+The session reads either message if the claim is resumed within the stream's 72 hours.
+The delete names the ended process's own registration rather than a moment alone, because the claim can be relaunched under the same session id, after a death by the very decision that asks for the stop and after a suspension by a later wake or resume of the agent the claim records (a start that names another agent than the one the claim records leaves the session behind and starts one of its own):
+the listener deletes only while the stored entry carries that client instance id, or none, and was last written at or before that moment, under the same compare-and-swap it deletes at a read revision with, so a stop that lands after the relaunch has registered is refused there — `200 {"deleted":false,"reason":…}`, which the daemon logs as the registration it kept, with the listener's own reason — rather than taking a working session's registration away.
+Each condition is there to make the other's weakness bearable, and the listener keeps the entry whenever either refuses it (dispatch://INFRA-2064).
+A registration's `UpdatedAt` is stamped by the listener's own clock at every write, not by the registering process, so on clocks that agree the dead pane's last heartbeat is stamped before the probe; a stop dated earlier than the probe's own moment reads that heartbeat as a registration written since and refuses the stop that is owed, and carrying the probe's moment undated is what deletes it.
+The instance id, minted once per client process, is what makes carrying it undated safe: where the read answered the dead process's own entry, a relaunch's registration is refused by its own identity whatever the two clocks say.
+Where the read was answered so late that the entry it handed back was already the successor's, the id names that successor and only the moment keeps the registration.
+The read and the delete share one 5-second bound, so a stop the listener does not answer is abandoned rather than left in flight, and a read it does not answer sends no delete at all: such a read leaves unknown whether the entry names a client process, and a delete sent then would rest on the moment alone for an entry that may name one, while an entry the listener answers with no instance id is deleted on the moment alone, since no other delete is possible for it.
+A listener that refuses the stop or cannot be reached costs nothing but that promptness, and the daemon logs it.
+Each death counts one `launchFailures`, so a role whose process keeps dying before its `/worker/ready` reaches `worker-died` at `MAX_LAUNCH_FAILURES` exactly like a boot that never confirms; a confirmed ready resets the count.
+A finished worker whose process dies while idle
+— no longer its issue's active phase, nothing queued for it
+— is relaunched too, on the session it recorded (`relaunchAfterFailure` in `internal/supervise/budgets.go`): with no task pending and no turn open, its death is not counted as a death with work outstanding (`chargeDeath`), only as the one launch failure every death counts.
+To exercise this on a kind cluster, crash a process from the node rather than stopping a role gracefully (a graceful stop lets the shim shut OMP down cleanly).
+The issue pod's one container is `roles` (`runtime.IssuePodContainer`): `node=$(kind get nodes --name <cluster>)`, `cid=$(docker exec "$node" crictl ps -q --name roles --label io.kubernetes.pod.name=<pod>)`, `pid=$(docker exec "$node" crictl inspect --output go-template --template '{{.info.pid}}' "$cid")`, `docker exec "$node" kill -9 "$pid"` — a `kill -9 1` from inside the pod's own pid namespace is dropped by the kernel.
+That pid is the container's PID 1, the pod's launcher, so its death ends every role of the issue, and the daemon relaunches each of them.
+Expect, for each role, the daemon's warning `supervise: process died`, with the dead process's `incarnation`, the `observed` kind, its `detail` and `chargedBefore` (`Machine.died`, `internal/supervise/machine.go`), then, within seconds, `supervise: launched` with the claim's `generation`, the new `incarnation`, `resumed=true` and `resumedBy=file`, since the relaunch resumes the session file it recorded.

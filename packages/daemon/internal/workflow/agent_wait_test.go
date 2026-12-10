@@ -662,11 +662,11 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 // again in waitForAgent); handOnAgents trying only the first waiter of each agent (its control: a
 // map of tried agents in handOnAgents's loop over waiting that skips later waiters of an
 // already-tried agent, under which c stays waiting in (4)); waitForAgent not skipping held
-// waiters (its control: `if waiter.Agent != agent {` in internal/workflow/effects.go, without
+// waiters (its control: `if waiter.Agent != agent {` in internal/workflow/effects_starts.go, without
 // record.StartHeldByChildren, under which c's start waits behind a in (4)); and the busy rule
 // handOn and waitForAgent share counting a running step whose own start the children wait holds
 // (its control: `return step.Agent == agent && step.Task != task` in agentBusyIn in
-// internal/workflow/effects.go, under which a's held step reads as holding k and c stays waiting in
+// internal/workflow/effects_starts.go, under which a's held step reads as holding k and c stays waiting in
 // (5)).
 func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T) {
 	t.Parallel()

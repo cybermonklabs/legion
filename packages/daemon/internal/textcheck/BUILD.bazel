@@ -102,6 +102,7 @@ go_test(
     ],  # keep
     data = [
         "//:docs/kubernetes.md",  # keep
+        "//:kubernetes_guides",  # keep
         "//:reads_daemon_textcheck",  # keep
         "//docs/site:src/content/docs/legion/concepts.md",  # keep
         "//docs/site:src/content/docs/legion/running-legion.md",  # keep

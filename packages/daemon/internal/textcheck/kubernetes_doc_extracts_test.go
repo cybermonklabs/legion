@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testdoc"
 )
 
-// Two doc tests hold regions of docs/kubernetes.md to the code those regions document:
+// Two doc tests hold regions of docs/kubernetes/*.md to the code those regions document:
 // internal/runtime/sandbox's eviction_doc_test.go holds the extended-run-time annotation's bullet,
 // the guide's three other statements of that rule and the AWS paragraph to the runtime's
 // annotations, and the guide's section on what ended a pod, the paragraphs under **What ended the
@@ -21,7 +21,7 @@ import (
 // comparison is in two halves. The product halves read a copy of their regions committed beside
 // each of the two packages (eviction_doc_extract.txt in internal/runtime/sandbox, and
 // testpg_disk_doc_extract.txt in internal/launcher) through internal/testdoc; this half reads
-// docs/kubernetes.md and those two copies and holds each region to the guide itself.
+// docs/kubernetes/*.md and those two copies and holds each region to the guide itself.
 // Neither half alone is the guarantee: together they hold each region to the guide and to the code.
 //
 // What it proves: each region of any copy is the run of the guide's lines, byte for byte, that the
@@ -34,7 +34,6 @@ const (
 	// under ../../../.. by shippedText.
 	sandboxEvictionExtract    = "../runtime/sandbox/eviction_doc_extract.txt"
 	launcherTestPGDiskExtract = "../launcher/testpg_disk_doc_extract.txt"
-	extractsGuide             = "docs/kubernetes.md"
 )
 
 // Each region of the committed copies is the guide's own lines between the region's two
@@ -44,11 +43,37 @@ const (
 // hold that test's facts to lines the guide does not carry where an operator reads them. The
 // failure prints the guide's lines, so the fix is a paste.
 func TestTheKubernetesDocExtractsAreTheGuidesOwnLines(t *testing.T) {
-	guide := strings.Split(shippedText(t, extractsGuide), "\n")
-	flat, lineOf := testdoc.FlattenKeepingLines(guide)
+	guideFiles := map[string]string{
+		"A microVM issue pod carries the annotations a gVisor issue pod carries":                      "docs/kubernetes/pods-in-microvms.md",
+		"the project controller's pod additionally carries":                                           "docs/kubernetes/anatomy-of-a-sandbox-pod.md",
+		"An issue pod carries `cluster-autoscaler.kubernetes.io/safe-to-evict: \"false\"` only while": "docs/kubernetes/issue-sizing-one-reservation-per-pod.md",
+		"`karpenter.sh/do-not-disrupt` is the AWS scheduler's annotation":                             "docs/kubernetes/issue-sizing-one-reservation-per-pod.md",
+		"The daemon reads what ended each watched pod where":                                          "docs/kubernetes/the-disk-dies-with-its-pod.md",
+		"Legion sets no affinity on it, so under Karpenter":                                           "docs/kubernetes/daemon-launched-controller.md",
+		"`legion-testpg: reset of the cluster in <data directory>":                                    "docs/kubernetes/a-test-database-in-the-pod.md",
+	}
+	type guidePage struct {
+		lines  []string
+		flat   string
+		lineOf []int
+	}
+	pages := make(map[string]guidePage)
 	for _, extract := range []string{sandboxEvictionExtract, launcherTestPGDiskExtract} {
 		for _, region := range kubernetesExtractRegions(t, extract) {
-			first, last, ok := kubernetesGuideRun(t, flat, lineOf, extract, region)
+			extractsGuide, ok := guideFiles[region.Start]
+			if !ok {
+				t.Errorf("%s's region from %q to %q has no guide page mapping", extract, region.Start, region.End)
+				continue
+			}
+			page, loaded := pages[extractsGuide]
+			if !loaded {
+				lines := strings.Split(shippedText(t, extractsGuide), "\n")
+				flat, lineOf := testdoc.FlattenKeepingLines(lines)
+				page = guidePage{lines: lines, flat: flat, lineOf: lineOf}
+				pages[extractsGuide] = page
+			}
+			guide, flat, lineOf := page.lines, page.flat, page.lineOf
+			first, last, ok := kubernetesGuideRun(t, extractsGuide, flat, lineOf, extract, region)
 			if !ok {
 				continue
 			}
@@ -103,7 +128,7 @@ func kubernetesExtractRegions(t *testing.T, extract string) []testdoc.ExtractReg
 // internal/testdoc's own search (testdoc.FlattenKeepingLines, testdoc.MarkedRun) and carried back
 // to its lines. A marker the guide does not carry, or carries where it no longer bounds one run,
 // fails naming it and answers false, so no region is compared with lines nobody chose.
-func kubernetesGuideRun(t *testing.T, flat string, lineOf []int, extract string, region testdoc.ExtractRegion) (first, last int, ok bool) {
+func kubernetesGuideRun(t *testing.T, extractsGuide, flat string, lineOf []int, extract string, region testdoc.ExtractRegion) (first, last int, ok bool) {
 	t.Helper()
 	first, last, _, err := testdoc.MarkedRun(flat, lineOf, region.Start, region.End)
 	switch {

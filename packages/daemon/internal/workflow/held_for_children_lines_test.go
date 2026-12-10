@@ -721,7 +721,7 @@ func heldParentReaders() []heldParentReader {
 				return reported, nil
 			})
 		}},
-		{"record/store.go PutIssue's observed_step_role: the role of the step the held parent stands at, as a write of it as it stands records it (WriteIssue)", func(t *testing.T, h heldParent) any {
+		{"record/store_issue_writes.go PutIssue's observed_step_role: the role of the step the held parent stands at, as a write of it as it stands records it (WriteIssue)", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
 				if err := h.r.engine.WriteIssue(ctx, tx, issue); err != nil {
 					return nil, err
@@ -1023,7 +1023,7 @@ func heldParentReaders() []heldParentReader {
 			}
 			return answers
 		}},
-		{"record/record.go Issue.Running as the record reads it, and RunningAt, RolesAt, WorkerAt, RunsAt of each role and StepOfClaimAgent of each role's claim agent, at record.StandsAt and at merging", func(t *testing.T, h heldParent) any {
+		{"record/record.go Issue.Running as the record reads it, and record/record_running.go RunningAt, RolesAt, WorkerAt, RunsAt of each role and StepOfClaimAgent of each role's claim agent, at record.StandsAt and at merging", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
 			answers := []string{fmt.Sprintf("running %+v", issue.Running)}
 			for _, at := range []phase.Phase{record.StandsAt(issue), phase.Merging} {

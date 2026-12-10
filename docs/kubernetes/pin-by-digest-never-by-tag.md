@@ -1,0 +1,60 @@
+# Pin by digest, never by tag
+
+`legion.yaml` `runtime.kubernetes.image` accepts only `ghcr.io/cybermonklabs/legion-worker@sha256:…`.
+A tag is mutable; the daemon must know exactly what it probed, so a tag reference is refused at startup with `runtime.kubernetes.image must be pinned by digest (@sha256:…)` (`packages/daemon/internal/config/kubernetes.go`).
+
+Where the digest is published:
+
+- the job summary of every run that pushes the image:
+  `release.yaml`'s run on `main` or a dispatched `Worker Image` run (Actions → the run → Summary);
+  the `worker-image` job of a merge group's `ci.yaml` run builds and probes the image, pushes nothing and records no digest;
+
+- the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run, written only after that digest's attestation verifies (`gh release view legion-v<version> --json body -q .body`);
+
+- `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` for a `sha-` or `<legion version>` worker-image tag.
+
+Every run that pushes the worker image publishes its `sha-<12 hex of the built commit>` tag.
+This includes `release.yaml` runs and dispatched `Worker Image` runs.
+A merge group's build publishes no tag.
+
+Only a `main` run adds a `<legion version>` tag, through `release.yaml`'s `worker_image_release` job.
+It tags the exact digest that the run's `worker_image` job pushed.
+The `publish` job must release that version in the same run.
+The digest's attestation must verify against the command's policy below before the version tag is added.
+A run from another ref publishes only the `sha-` worker-image tag and changes no release.
+The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from earlier proof runs;
+each holds an attestation, not a worker image, so inspecting one does not print a worker-image digest.
+
+A tag does not say which run published it:
+a dispatched `Worker Image` run of a branch publishes the `sha-` tag of the branch's head too, when two runs build one commit the tag names whichever pushed last, and a pull request can edit the workflow, whose token can push, to point a `sha-` tag at any digest already in the package.
+The digest's GitHub artifact attestation does say.
+A dispatched `Worker Image` run attests its pushed digest with `actions/attest-build-provenance` and stores the attestation with GitHub.
+`release.yaml` uses a second call after `publish`, and on `main` attests only when both plugins the image links are on npm.
+Its Sigstore certificate carries what the run's OIDC token says, which no workflow edit can change:
+its identity is the workflow file at the ref it was read from, and its source ref and source digest are the ref and commit the run started on.
+To accept a digest only when a run on `main` built it from commit `<C>`, the commit its `sha-` tag names:
+
+```bash
+gh attestation verify oci://ghcr.io/cybermonklabs/legion-worker@sha256:… --repo cybermonklabs/legion \
+  --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/worker-image.yaml@refs/heads/main \
+  --source-ref refs/heads/main --source-digest <C, all 40 hex digits> \
+  --deny-self-hosted-runners
+```
+
+This human-facing command states the whole acceptance policy.
+The Legion release follower adds `--format json` when it parses the verified certificate fields; that changes output only, not what the command accepts:
+
+- `--cert-identity` matches the identity exactly.
+  `--signer-workflow` matches it only as a prefix, so it would also accept a workflow whose path merely starts with `worker-image.yaml`.
+
+- `--source-ref` refuses a run started on another branch that calls `cybermonklabs/legion/.github/workflows/worker-image.yaml@main`:
+  that run's identity names `refs/heads/main`, and its source ref names the other branch.
+
+- `--source-digest` refuses an image a run on `main` built from another commit, such as an older `main` image a pull request run pointed `sha-<C>` at.
+
+- `--deny-self-hosted-runners` refuses an otherwise matching attestation from a self-hosted runner.
+
+A pull request run attests nothing.
+A pull request that edits the workflow to attest anyway gets `refs/pull/<n>/merge` in both the identity and the source ref, and a run dispatched from another branch gets `refs/heads/<branch>` in both, so the first two policy flags each refuse them.
+
+The attestation is separate from the image's own BuildKit provenance, which the build keeps off (`provenance: false`).

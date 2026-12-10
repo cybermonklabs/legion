@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// The way back of store migration 20261111225552_phase_entry in docs/kubernetes.md drops six
+// The way back of store migration 20261111225552_phase_entry in docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md drops six
 // columns and deletes that migration's own version row. Each migration recorded above it has an
 // entry in its own rollback file that says what that block does to the migration: it holds over
 // the migration, or the migration is reversed first. A missing entry leaves an operator without
@@ -40,7 +40,7 @@ const (
 	// phaseEntryListEnd opens the identifier line immediately after the migration-directory pointer.
 	phaseEntryListEnd = "The `20261111225552` is the identifier of "
 	// phaseEntryListOpening points the reader to the migration files.
-	phaseEntryListOpening = "Each migration recorded above the phase entry has its entry in a file of its own in [`docs/rollbacks/`](rollbacks/README.md), named for the migration."
+	phaseEntryListOpening = "Each migration recorded above the phase entry has its entry in a file of its own in [`docs/rollbacks/`](../rollbacks/README.md), named for the migration."
 	// migrationName is a migration's name as the guide writes it, the file's name without
 	// `.up.sql`: the one rule each pattern below finds a name by.
 	migrationName = `\d{14}_\w+`
@@ -472,14 +472,15 @@ func readMigrationGuide(text string) error {
 	return nil
 }
 
-// readMigrationList reads the guide's pointer and the migration files, not the section-only pages.
+// readMigrationList reads the guide's pointer and the migration files, not the compatibility
+// index or the section-only pages.
 func readMigrationList(pages map[string]string) (migrationList, error) {
 	if err := readMigrationGuide(pages[wayBackGuide]); err != nil {
 		return migrationList{}, err
 	}
 	list := migrationList{pages: make(map[string]phaseEntryListing)}
 	for _, name := range slices.Sorted(maps.Keys(pages)) {
-		if name == wayBackGuide || strings.HasPrefix(name, rollbackSectionsDir+"/") {
+		if name == wayBackGuide || name == kubernetesIndex || strings.HasPrefix(name, rollbackSectionsDir+"/") {
 			continue
 		}
 		entry, err := readRollbackFile(name, pages[name])

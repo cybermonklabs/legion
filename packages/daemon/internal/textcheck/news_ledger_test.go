@@ -52,7 +52,7 @@ var newsLedgerReaders = map[readerSite]inventoryReader{
 	{file: "internal/store/design_news_told.go", fn: "settleDesignNews"}: {calls: 2, tests: []string{
 		"TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent", "TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent",
 		"TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask", "TestTheMarkOfARecordsOpeningOrdersItsLastWrite"}},
-	{file: "internal/workflow/engine.go", fn: "Engine.queueMovedNews"}: {calls: 1, tests: []string{
+	{file: "internal/workflow/engine_phase_start.go", fn: "Engine.queueMovedNews"}: {calls: 1, tests: []string{
 		"TestAMoveIntoAcceptingOfAnOwedMemberQueuesTheReconcile"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}: {calls: 3, tests: []string{
 		"TestEachOpenStepSettlesTheOpeningOfItsOwnAgent", "TestAnOpeningGoesAsNewsToAnOwedReviewerAndAsTheMessageWithTheClauseToAnUnowedChild"}},

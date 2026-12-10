@@ -14,11 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testdoc"
 )
 
-// The reclaim paragraph of docs/kubernetes.md is an operator's whole remedy for an issue volume
+// The reclaim paragraph of docs/kubernetes/configuration.md is an operator's whole remedy for an issue volume
 // near full, and internal/runtime/sandbox holds every directory the renderer puts on that volume
 // to its two lists. The product half compares the renderer with
 // internal/runtime/sandbox/reclaim_doc_extract.txt, a copy of the two lists committed beside it;
-// this half reads that copy and docs/kubernetes.md, holds the copy to the paragraph itself, and
+// this half reads that copy and docs/kubernetes/configuration.md, holds the copy to the paragraph itself, and
 // checks that no delete-list path swallows a path the same paragraph exempts.
 // Neither half alone is the guarantee: together they hold the paragraph's two lists to the
 // directories the renderer puts on the volume.
@@ -49,7 +49,7 @@ const (
 	// The committed copy, read from the package it is about, and the guide, four directories above
 	// this one.
 	reclaimExtract  = "../runtime/sandbox/reclaim_doc_extract.txt"
-	kubernetesGuide = "../../../../docs/kubernetes.md"
+	kubernetesGuide = "../../../../docs/kubernetes/configuration.md"
 	// treeRoot is the prefix every path of the two lists carries: where this layout mounts the
 	// issue's volume, sandbox.TreeRoot in the runtime. It is written out rather than imported
 	// because this file reaches no product package: importing internal/runtime/sandbox would make
@@ -66,7 +66,7 @@ func TestTheReclaimExtractIsTheGuidesReclaimParagraph(t *testing.T) {
 	extractDeleted, extractExempt := reclaimExtractLists(t)
 	err := reclaimParagraphIsTheExtract(reclaimGuide(t), extractDeleted, extractExempt)
 	if err != nil {
-		t.Errorf("docs/kubernetes.md's reclaim paragraph: %v\nthe extract is the copy internal/runtime/sandbox "+
+		t.Errorf("docs/kubernetes/configuration.md's reclaim paragraph: %v\nthe extract is the copy internal/runtime/sandbox "+
 			"checks the renderer against, so the guide answers for the runtime only while the two are equal; "+
 			"change them in one commit", err)
 	}
@@ -87,7 +87,7 @@ func TestTheReclaimExtractIsTheGuidesReclaimParagraph(t *testing.T) {
 // follows.
 func TestTheReclaimParagraphNeverDeletesWhatItExempts(t *testing.T) {
 	if err := reclaimParagraphKeepsWhatItExempts(reclaimGuide(t)); err != nil {
-		t.Errorf("docs/kubernetes.md's reclaim paragraph: %v", err)
+		t.Errorf("docs/kubernetes/configuration.md's reclaim paragraph: %v", err)
 	}
 }
 
@@ -274,14 +274,14 @@ func reclaimExtractLists(t *testing.T) (deleted, exempt map[string]bool) {
 	return deleted, exempt
 }
 
-// reclaimGuide is docs/kubernetes.md, four directories above this package. A guide that cannot be
+// reclaimGuide is docs/kubernetes/configuration.md, four directories above this package. A guide that cannot be
 // read stops the test: a skip here would be an absence that reads exactly like a pass, and this
 // check exists because a silent absence is what the paragraph kept shipping.
 func reclaimGuide(t *testing.T) string {
 	t.Helper()
 	doc, err := os.ReadFile(filepath.FromSlash(kubernetesGuide))
 	if err != nil {
-		t.Fatalf("read docs/kubernetes.md: %v", err)
+		t.Fatalf("read docs/kubernetes/configuration.md: %v", err)
 	}
 	return string(doc)
 }

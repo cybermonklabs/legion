@@ -309,7 +309,7 @@ func newHarnessUnrelaunchable(t *testing.T) *harness {
 
 // newHarnessDeps is newHarness with control over whether this daemon can relaunch a stale-plugin
 // claim at all (PluginRelaunchable, wired identically onto supervise.Deps and Options so the two
-// always agree, as daemon.go wires them in production). PluginContract is always this daemon's own
+// always agree, as daemon_supervision.go and daemon_api.go wire them in production). PluginContract is always this daemon's own
 // (DaemonAPIVersion): the stale-plugin trigger lives in internal/supervise, exercised by its own
 // tests.
 func newHarnessDeps(t *testing.T, relaunchable bool) *harness {

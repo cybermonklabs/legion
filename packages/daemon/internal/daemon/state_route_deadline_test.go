@@ -29,7 +29,7 @@ import (
 // does when a query of it is cut short, and what the production failure looked like from the
 // route — a read inside an open transaction that never came back. Released, it answers an empty
 // state, which is all the second read of the test needs. api.StateSource is an interface, so the
-// route takes this in the daemon's own source's place (daemon.go's source). Its observed view is
+// route takes this in the daemon's own source's place (daemon_state.go's source). Its observed view is
 // held and released the same way.
 type heldState struct {
 	held atomic.Bool

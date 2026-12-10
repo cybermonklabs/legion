@@ -1,6 +1,8 @@
 package textcheck
 
 import (
+	"io/fs"
+	"os"
 	"strings"
 	"testing"
 )
@@ -18,15 +20,24 @@ import (
 // connection to the worker stream is its own (supervise's StreamClosed), and the issue pod's one
 // container is `roles` (runtime.IssuePodContainer), whose PID 1 is the launcher of every role.
 func TestTheOperatorTextsSayWhereARoleWritesWhatTheImageCarriesAndWhereARoleRelaunches(t *testing.T) {
+	guideProse := kubernetesGuideProse(t)
 	for _, text := range []struct {
 		path       string
 		want, gone []string
 	}{
 		{
-			path: "docs/kubernetes.md",
+			path: "docs/kubernetes/anatomy-of-a-sandbox-pod.md",
 			want: []string{
 				"A role's Secret therefore holds tokens to push to, open a pull request in and review a pull request of every repository its App reaches on an owner whose directory the bundle holds, as far as that owner's installation grants",
 				"In an issue pod a role sees only the directories every role of the pod holds, as the projection below says.",
+			},
+			gone: []string{
+				"A role therefore pushes to, opens a pull request in and reviews a pull request of every repository its App reaches",
+			},
+		},
+		{
+			path: "docs/kubernetes/liveness-rules.md",
+			want: []string{
 				"A graceful stop of a role sends that role's launcher a stop frame for the recorded generation, with the runtime's stop grace",
 				"It ends that role's process alone: the issue's other roles run on in the pod, which stays.",
 				"Two generations of a role never run side by side",
@@ -38,7 +49,6 @@ func TestTheOperatorTextsSayWhereARoleWritesWhatTheImageCarriesAndWhereARoleRela
 				"That pid is the container's PID 1, the pod's launcher, so its death ends every role of the issue",
 			},
 			gone: []string{
-				"A role therefore pushes to, opens a pull request in and reviews a pull request of every repository its App reaches",
 				"legion-<issue>-<role>-g<n+1>",
 				"then deletes the per-pod Secret",
 				"the previous generation's pod is deleted",
@@ -65,16 +75,50 @@ func TestTheOperatorTextsSayWhereARoleWritesWhatTheImageCarriesAndWhereARoleRela
 			gone: []string{"which carries Claude Code and the claude-envoy plugin"},
 		},
 	} {
-		prose := onOneLine(shippedText(t, text.path), true)
+		prose, guidePage := guideProse[text.path]
+		if !guidePage {
+			prose = onOneLine(shippedText(t, text.path), true)
+		}
 		for _, phrase := range text.want {
 			if !strings.Contains(prose, phrase) {
 				t.Errorf("%s omits %q", text.path, phrase)
 			}
 		}
 		for _, phrase := range text.gone {
-			if strings.Contains(prose, phrase) {
-				t.Errorf("%s still says %q", text.path, phrase)
+			if !guidePage {
+				if strings.Contains(prose, phrase) {
+					t.Errorf("%s still says %q", text.path, phrase)
+				}
+				continue
+			}
+			for name, prose := range guideProse {
+				if strings.Contains(prose, phrase) {
+					t.Errorf("%s still says %q", name, phrase)
+				}
 			}
 		}
 	}
+}
+
+// kubernetesGuideProse reads the index and every leaf once for one test. Positive phrases stay
+// on their canonical page; phrases removed from the guide must be absent from every page.
+func kubernetesGuideProse(t *testing.T) map[string]string {
+	t.Helper()
+	pages := map[string]string{kubernetesIndex: onOneLine(shippedText(t, kubernetesIndex), true)}
+	err := fs.WalkDir(os.DirFS("../../../.."), "docs/kubernetes", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() && strings.HasSuffix(name, ".md") {
+			pages[name] = onOneLine(shippedText(t, name), true)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read Kubernetes guide pages: %v", err)
+	}
+	if len(pages) == 1 {
+		t.Fatal("docs/kubernetes has no Markdown guides")
+	}
+	return pages
 }

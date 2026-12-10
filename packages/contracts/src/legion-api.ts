@@ -340,7 +340,7 @@ const legionClaimView = z.object({
   /** How many turns of this claim ended in a provider error in a row, absent for a claim whose
    * last turn ended with none. It bounds nothing — a limit here would fail every claim of a
    * project at once in a provider outage. At a run of six the daemon sends the `provider-errors`
-   * notice once (`providerErrorRunReached` in `packages/daemon/internal/daemon/workflow.go` says to
+   * notice once (`providerErrorRunReached` in `packages/daemon/internal/daemon/workflow_supervision.go` says to
    * whom), so this key is the only surface that shows the count before or after that notice. */
   providerErrorRun: z.number().int().positive().optional(),
   pendingTask: legionPendingTaskView.optional(),
@@ -2110,7 +2110,7 @@ export const LegionObservedStateResponse = z.object({
 export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 
 /** The fields a state event's change names (the `state_change` outbox payload of
- * `packages/daemon/internal/record/outbox.go`), each one Dispatch observes of an issue: its phase,
+ * `packages/daemon/internal/record/outbox_dispatch.go`), each one Dispatch observes of an issue: its phase,
  * its tree, its admission slot, what it waits on from a person, one role's claim, and the role of
  * its running step at `step` or held from it (`stepRole`, a role the deployment defines). */
 const LEGION_STATE_FIELDS = ["phase", "tree", "slot", "waitingOn", "claim", "stepRole"] as const;

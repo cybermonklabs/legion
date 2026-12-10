@@ -24,7 +24,7 @@ import (
 
 // The way back of migration 20261111225552 is one text standing in two files: the header of the
 // migration, which ships the block with the migration itself, and a fenced block of
-// docs/kubernetes.md, which is where an operator reads it at a rollback. The header is the
+// docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md, which is where an operator reads it at a rollback. The header is the
 // source — upgradeRecoveryReadsAnswer runs the block that file carries, as the one transaction
 // an operator runs — and the guide's copy is held to it in two halves. The way back of contract
 // 146, which an operator runs before it, stands in the headers of its four migrations and in a
@@ -59,7 +59,7 @@ const (
 	architectEntryWayBackExtract = "upgrade_architect_entry_way_back_extract.txt"
 	// wayBackGuideFile is the guide the extracts copy. The failures below name it, so a failing
 	// run says whose words the copy is; nothing here reads it.
-	wayBackGuideFile = "docs/kubernetes.md"
+	wayBackGuideFile = "docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md"
 	// wayBackHeredoc opens the block in every file and wayBackTerminator closes it. What stands
 	// between them is what psql reads on its standard input, which is the transaction
 	// upgradeRecoveryReadsAnswer sends in one exec.
@@ -301,7 +301,7 @@ func wayBackBlockDifference(header, extract string) string {
 // The three reads copied below are commit fbe970ee's, the release that declared contract 85:
 // its claim read (internal/store/claims.go, claimSelect), which joins the pending delivery and
 // is the one read that names both dropped columns of the claim side; its phases read
-// (internal/record/store.go, Postgres.Phases); and the delivery read its retirement makes
+// (internal/record/store.go at fbe970ee; now internal/record/store_phases.go, Postgres.Phases); and the delivery read its retirement makes
 // (RetireDelivery). The release this rollback targets is a later one, contract 87 at commit
 // 0b297211, which is the release docs/kubernetes.md tells an operator to roll back to, and two
 // of these three copies are not word for word what that release reads. Its claimSelect names,

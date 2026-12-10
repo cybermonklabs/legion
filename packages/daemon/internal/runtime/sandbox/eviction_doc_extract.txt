@@ -1,12 +1,14 @@
-# A copy of the regions of docs/kubernetes.md that this package's eviction_doc_test.go holds to
-# the runtime's annotations and its readings of a pod's end, each in the guide's own bytes and none
-# of the prose around it, in the guide's order: the stop-eviction annotations of a microVM issue
-# pod in "Pods in microVMs", the extended-run-time annotation's bullet of "Anatomy of a Sandbox
-# pod", the annotation's sentences of the burst paragraph and the AWS paragraph in "Issue sizing:
-# one reservation per pod", the paragraphs under **What ended the pod.** in "The disk dies with its
-# pod", and the controller pod's annotations in "Daemon-launched controller". A region is every
-# line of the guide from the one holding its start marker through the one its end marker finishes
-# on.
+# A copy of the regions of docs/kubernetes/*.md that this package's eviction_doc_test.go holds to
+# the runtime's annotations and its readings of a pod's end, each in its source page's own bytes
+# and none of the prose around it:
+# - the stop-eviction annotations of a microVM issue pod in docs/kubernetes/pods-in-microvms.md;
+# - the extended-run-time annotation's bullet in docs/kubernetes/anatomy-of-a-sandbox-pod.md;
+# - the annotation's sentences of the burst paragraph and the AWS paragraph in
+#   docs/kubernetes/issue-sizing-one-reservation-per-pod.md;
+# - the paragraphs under **What ended the pod.** in docs/kubernetes/the-disk-dies-with-its-pod.md;
+# - the controller pod's annotations in docs/kubernetes/daemon-launched-controller.md.
+# A region is every line of its source page from the one holding its start marker through the
+# one its end marker finishes on.
 #
 # The guide still answers for the runtime, in two halves. This package's eviction_doc_test.go
 # reads each region out of this copy through internal/testdoc and holds it to
@@ -32,7 +34,7 @@
 from: A microVM issue pod carries the annotations a gVisor issue pod carries
 to: as a `Burstable` gVisor issue pod carries none
 A microVM issue pod carries the annotations a gVisor issue pod carries, by the same rule: `karpenter.sh/do-not-disrupt: "true"` and `legion.dev/pod-shape` always, and `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` only while its reservation is `Guaranteed` (`podKind.asksExtendedRunTime`, `podkind.go`); a microVM controller's pod carries the three a gVisor controller's pod carries, its safe-to-evict annotation whatever its reservation.
-The rule reads the pod's reservation and never its runtime, so a `Burstable` microVM issue pod carries no safe-to-evict annotation, as a `Burstable` gVisor issue pod carries none ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)).
+The rule reads the pod's reservation and never its runtime, so a `Burstable` microVM issue pod carries no safe-to-evict annotation, as a `Burstable` gVisor issue pod carries none ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)).
 
 from: the project controller's pod additionally carries
 to: with no death charged
@@ -40,13 +42,13 @@ to: with no death charged
     GKE Autopilot honours it as a request for up to seven days of extended-duration protection from its own scale-down and node-upgrade eviction
     — not indefinitely, and not from node pressure or an OOM, a higher-priority Pod, Compute Engine maintenance or node repair, or an operator-initiated drain.
     An issue pod given a lower `cpu_request` or `memory_request` is `Burstable` and carries the annotation not at all:
-    it asks GKE Autopilot for no extended run time, so Autopilot gives it no node of its own, and the pod shares a node and bursts ([Issue sizing](#issue-sizing-one-reservation-per-pod), "Guaranteed or Burstable").
+    it asks GKE Autopilot for no extended run time, so Autopilot gives it no node of its own, and the pod shares a node and bursts ([Issue sizing](issue-sizing-one-reservation-per-pod.md#issue-sizing-one-reservation-per-pod), "Guaranteed or Burstable").
     What such a pod gives up is the seven-day protection, since the cluster may end it to repack a node, and the work its roles did not push goes with that pod's disk unless the disk is a kept volume;
-    what it keeps is its roles, because the daemon continues every role of a pod the cluster ended in that role's own session, with no death charged and no launch failure, however often the cluster ends it, except for the pod's own ends, an `Evicted` end with no `DisruptionTarget` condition and a node-pressure eviction whose kubelet message names a container of the pod using more memory, or more ephemeral storage, than it requested, which are not read as ends from outside the pod and are counted as a stop of each role's process ([The disk dies with its pod](#the-disk-dies-with-its-pod), "What ended the pod", which also says what becomes of disk use in the pod's `emptyDir` volumes);
+    what it keeps is its roles, because the daemon continues every role of a pod the cluster ended in that role's own session, with no death charged and no launch failure, however often the cluster ends it, except for the pod's own ends, an `Evicted` end with no `DisruptionTarget` condition and a node-pressure eviction whose kubelet message names a container of the pod using more memory, or more ephemeral storage, than it requested, which are not read as ends from outside the pod and are counted as a stop of each role's process ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), "What ended the pod", which also says what becomes of disk use in the pod's `emptyDir` volumes);
 
 from: An issue pod carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` only while
 to: rather than into a node of its own.
-An issue pod carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` only while its reservation is `Guaranteed`, and the controller's pod carries it whatever its reservation ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)).
+An issue pod carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` only while its reservation is `Guaranteed`, and the controller's pod carries it whatever its reservation ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)).
 A pod carrying it gets a node of its own on Autopilot whenever possible, so on the general-purpose platform its ceiling is about its own requests, whatever its limits say.
 A `Burstable` issue pod carries it not at all:
 `issue: {memory: 32Gi, memory_request: 8Gi}` requests 8Gi under a 32Gi limit, asks for no extended run time, and so shares a node and bursts into that node's burstable capacity rather than into a node of its own.
@@ -125,7 +127,7 @@ Each claim writes its own line for what it got, at info:
 `supervise: the claim's pod ended from outside it; continued in its own session and charged nothing`, with `starting`, which says whether the claim's agent was still starting when its pod ended, and the `detail` of the reading.
 
 An end of neither reading is one of the pod's own, or one the daemon cannot place.
-An end of neither reading is counted as before this release, as a stop of each role's process the pod ran ([Liveness rules](#liveness-rules)):
+An end of neither reading is counted as before this release, as a stop of each role's process the pod ran ([Liveness rules](liveness-rules.md#liveness-rules)):
 each stop is one failed launch, which the relaunched agent's ready sets back to 0, as does the drop of that relaunch where the daemon finds an agent already up running while the relaunch still waits (above), so failed launches fail the claim only when they reach the limit with no ready between them; and, after the role's ready, a stop while the role held a task or a turn is also a death, which clears only when that work ends, so at the limit the deaths fail the claim.
 After a ready, a stop of a role that held neither is restarted with no limit, while a role that stops before its ready every time fails at the failed-launch limit.
 `Evicted` with no `DisruptionTarget` condition is such an end:
@@ -155,6 +157,6 @@ The supervisor decides each role's end on the reading, as above, and tells a dea
 
 from: Legion sets no affinity on it, so under Karpenter
 to: where an issue pod carries the second only while its reservation is `Guaranteed`
-Legion sets no affinity on it, so under Karpenter it lands wherever a node has room for it (on GKE Autopilot it usually gets a node of its own, [Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)), and it is annotated `karpenter.sh/do-not-disrupt:
+Legion sets no affinity on it, so under Karpenter it lands wherever a node has room for it (on GKE Autopilot it usually gets a node of its own, [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)), and it is annotated `karpenter.sh/do-not-disrupt:
 "true"` and `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, both whatever its reservation
-— a `controller` request below its limit makes the pod `Burstable` and takes neither annotation away, where an issue pod carries the second only while its reservation is `Guaranteed` ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)):
+— a `controller` request below its limit makes the pod `Burstable` and takes neither annotation away, where an issue pod carries the second only while its reservation is `Guaranteed` ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)):

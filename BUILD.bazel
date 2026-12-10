@@ -193,6 +193,7 @@ filegroup(
         "docs/kubernetes.md",
         "docs/testing.md",
     ] + glob([
+        "docs/kubernetes/*.md",
         "docs/rollbacks/*.md",
         "docs/rollbacks/sections/*.md",
         "docs/testing/*.md",
@@ -348,8 +349,27 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//packages/daemon/internal/store:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
+    name = "kubernetes_guides",
+    srcs = glob(["docs/kubernetes/*.md"]),
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/daemon/internal/textcheck:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md",
+    ],
+    visibility = [
         "//packages/envoy/internal/textcheck:__pkg__",
     ],
 )

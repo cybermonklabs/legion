@@ -217,7 +217,7 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 	}
 }
 
-// holdLooks wires the supervisor to the issue and production check records the way daemon.go
+// holdLooks wires the supervisor to the issue and production check records the way daemon_supervision.go
 // wires workflowRuntime.lookHolds in production, with the predicate that function answers with
 // (record.LookHolds): a look's task holds only while its check is open, its look is the check's
 // current look and is open, the issue is out of the workflow, and the id the task carries is

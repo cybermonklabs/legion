@@ -33,7 +33,7 @@
 # the run ends non-zero naming every failed check.
 #
 # The check's two negative controls are one-file overlays of the daemon (DRIVER, below): a daemon
-# whose boot queues no publication (internal/daemon/workflow.go's queueRoleHoldersPublish returns at
+# whose boot queues no publication (internal/daemon/workflow_publications.go's queueRoleHoldersPublish returns at
 # once) must fail mode r4, and a daemon whose end never queues a publication (internal/store's
 # putClaim queues none for a claim leaving its role) must fail mode owed.
 #

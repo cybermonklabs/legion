@@ -35,11 +35,12 @@ import (
 //   - drift that drains: an owner an issue pod lacks and a role's overlays open no update round,
 //     and the issue's next pod carries them (runtime's DriftGhOwner, DriftRoleOverlays).
 func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
+	guideProse := kubernetesGuideProse(t)
 	const (
 		runningLegion = "docs/site/src/content/docs/legion/running-legion.md"
 		concepts      = "docs/site/src/content/docs/legion/concepts.md"
 		usingLegion   = "docs/site/src/content/docs/legion/using-legion.md"
-		kubernetes    = "docs/kubernetes.md"
+		kubernetes    = "docs/kubernetes/"
 		routeReadme   = "deploy/kubernetes/operator-route/README.md"
 	)
 	type text struct {
@@ -129,7 +130,7 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 					gone: []string{"a resumed session restores its own model"},
 				},
 				{
-					path: kubernetes,
+					path: kubernetes + "selecting-the-store.md",
 					want: []string{
 						"A resumed Oh My Pi session runs the model its launch names, not the one it last used.",
 						"that drops a model a session last used fails none of its resumes.",
@@ -166,7 +167,7 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 					gone: []string{"and the disk goes with it; a root's close", "the pod and its disk go when the check's first look ends.", "Where the close is the child's merge"},
 				},
 				{
-					path: kubernetes,
+					path: kubernetes + "kubernetes-runtime-the-go-daemon-on-agent-sandbox.md",
 					want: []string{"A spared claim holds the pod, so the effect is queued later: each look of the check that ends pending queues it, the check's close queues it again"},
 					gone: []string{"that effect is queued only when the check's first look ends"},
 				},
@@ -175,8 +176,8 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 		{
 			name: "a wake starts a released agent and the two a retro after a close needs",
 			texts: []text{{
-				path: kubernetes,
-				want: []string{"a wake starts again only one suspended as `released` ([Idle release](#idle-release)), and, through a retro after a close, the agent of that retro and a closed tree root's architect that the close suspended"},
+				path: kubernetes + "liveness-rules.md",
+				want: []string{"a wake starts again only one suspended as `released` ([Idle release](idle-release.md#idle-release)), and, through a retro after a close, the agent of that retro and a closed tree root's architect that the close suspended"},
 				gone: []string{"No wake acts on an agent that the daemon, the operator or the controller suspended"},
 			}},
 		},
@@ -194,15 +195,26 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, text := range tc.texts {
-				prose := onOneLine(shippedText(t, text.path), true)
+				prose, guidePage := guideProse[text.path]
+				if !guidePage {
+					prose = onOneLine(shippedText(t, text.path), true)
+				}
 				for _, phrase := range text.want {
 					if !strings.Contains(prose, phrase) {
 						t.Errorf("%s omits %q", text.path, phrase)
 					}
 				}
 				for _, phrase := range text.gone {
-					if strings.Contains(prose, phrase) {
-						t.Errorf("%s still says %q", text.path, phrase)
+					if !guidePage {
+						if strings.Contains(prose, phrase) {
+							t.Errorf("%s still says %q", text.path, phrase)
+						}
+						continue
+					}
+					for name, prose := range guideProse {
+						if strings.Contains(prose, phrase) {
+							t.Errorf("%s still says %q", name, phrase)
+						}
 					}
 				}
 			}

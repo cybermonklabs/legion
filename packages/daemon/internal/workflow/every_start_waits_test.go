@@ -24,7 +24,7 @@ import (
 //
 // Engine.start has six callers:
 //   - Engine.startReady (tasks.go): a task's first start ("startReady");
-//   - Engine.transition (engine.go): a transition to the next step ("transition"), a move back
+//   - Engine.transition (engine_transition.go): a transition to the next step ("transition"), a move back
 //     ("move back"), and a retry of a held review whose round settles ("retry");
 //   - Engine.startAtFirstStep (plan_stop.go): the restart of a stopped task at its first step
 //     ("restart");
