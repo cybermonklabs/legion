@@ -38,8 +38,9 @@ import (
 
 // The meaning-scan catalog: the statements every transaction beginMeaningScan opens sends, each
 // with the query id Postgres gives it, so that a reader of pg_stat_activity samples can tell a
-// backend running one of them from every other backend by its query_id alone. The transaction
-// recipe's analysis reads it (packages/envoy/scripts/short-transactions.ts, --meaning-catalog).
+// backend running one of them from every other backend by its query_id alone, and the statement
+// bound each of those transactions runs its meaning statement under. The transaction recipe's
+// analysis reads it (packages/envoy/scripts/short-transactions.ts, --meaning-catalog).
 //
 // The test below is its generator too. Run with none of the variables below set, it runs on its
 // own database (storetest.Open) and writes the catalog of that database to a file of its own.
@@ -113,11 +114,29 @@ func meaningCatalogShortName(function string) string {
 }
 
 // meaningCatalogSettings is the statement beginSearchScan sends first on a transaction
-// beginMeaningScan opens for a search of the present or a related-item check: searchMeaningScan's
-// settings after the server's bound, in one Exec. It is what a transaction of the catalog is
-// recognised by, beside the frames that opened it.
-func meaningCatalogSettings() string {
-	return strings.Join(searchScanSettings(searchMeaningScan, searchStatementBound), "; ")
+// beginMeaningScan opens under bound for a search of the present or a related-item check:
+// searchMeaningScan's settings after the bound's statement_timeout (searchScanSettings), joined
+// into one Exec as beginSearchScan joins them. It is what a transaction of the catalog is
+// recognised by, beside the frames that opened it, and what says the bound its meaning statement
+// ran under.
+func meaningCatalogSettings(bound time.Duration) string {
+	return strings.Join(searchScanSettings(searchMeaningScan, bound), "; ")
+}
+
+// meaningCatalogBound is the statement bound beginMeaningScan applies to a meaning transaction of
+// a search of the present, read from the code that applies it: searchBounds for a context with no
+// cut, which is also the context of every related-item check. It fails unless that bound is
+// SearchStatementBound, the bound every deployment runs, with no test's shortening of
+// searchStatementBound in force (endSearchStatementsAt), so the catalog never records a bound a
+// test set.
+func meaningCatalogBound(t *testing.T, s *server) time.Duration {
+	t.Helper()
+	bound, _ := s.searchBounds(context.Background())
+	if searchStatementBound != SearchStatementBound || bound != SearchStatementBound {
+		t.Fatalf("beginMeaningScan bounds a search of the present at %v (searchStatementBound %v), want SearchStatementBound %v: "+
+			"a test's bound is in force", bound, searchStatementBound, SearchStatementBound)
+	}
+	return bound
 }
 
 // meaningCatalogKept reports whether statement, sent on a meaning transaction after its settings,
@@ -673,13 +692,22 @@ func planMeaningStatements(t *testing.T, conn *pgx.Conn, texts []string, where s
 }
 
 // meaningCatalog is the catalog file, in the shape the recipe's analysis reads.
+// MeaningStatementBoundMS is the statement_timeout, in milliseconds, under which every catalogued
+// transaction ran its meaning statement: the bound beginMeaningScan applies to a search of the
+// present and to a related-item check (meaningCatalogBound), which each transaction's settings
+// statement set (meaningCatalogSettings).
 type meaningCatalog struct {
-	Commit       string                 `json:"commit"`
-	BinarySHA256 string                 `json:"binary_sha256"`
-	Generator    string                 `json:"generator"`
-	Database     meaningCatalogDatabase `json:"database"`
-	Entries      []meaningCatalogEntry  `json:"entries"`
+	Commit                  string                 `json:"commit"`
+	BinarySHA256            string                 `json:"binary_sha256"`
+	Generator               string                 `json:"generator"`
+	Database                meaningCatalogDatabase `json:"database"`
+	MeaningStatementBoundMS int64                  `json:"meaning_statement_bound_ms"`
+	Entries                 []meaningCatalogEntry  `json:"entries"`
 }
+
+// meaningCatalogFields is each top-level field of the catalog, each of which a catalog read back
+// must name, so that a field left out is not read as its zero value.
+var meaningCatalogFields = []string{"commit", "binary_sha256", "generator", "database", "meaning_statement_bound_ms", "entries"}
 
 // meaningCatalogDatabase is the database the catalog's query ids belong to: its name, its oid and
 // its cluster's system identifier, each as decimal text. A query id depends on the relations'
@@ -772,16 +800,16 @@ func writeMeaningCatalog(t *testing.T, path string, catalog meaningCatalog) {
 }
 
 // readMeaningCatalog reads the catalog at path back and holds it to the shape the recipe reads:
-// no field of any other name, every field filled and well formed, each text's digest its own,
-// the entries sorted and unique by (function, query id), and an entry for every caller.
+// every field named and none of any other name, every field filled and well formed, each text's
+// digest its own, the entries sorted and unique by (function, query id), and an entry for every
+// caller.
 func readMeaningCatalog(t *testing.T, path string) meaningCatalog {
 	t.Helper()
-	file, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read the catalog back: %v", err)
 	}
-	defer func() { _ = file.Close() }()
-	decoder := json.NewDecoder(file)
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var catalog meaningCatalog
 	if err := decoder.Decode(&catalog); err != nil {
@@ -790,7 +818,19 @@ func readMeaningCatalog(t *testing.T, path string) meaningCatalog {
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		t.Fatalf("the catalog holds more than one JSON value: %v", err)
 	}
+	var named map[string]json.RawMessage
+	if err := json.Unmarshal(data, &named); err != nil {
+		t.Fatalf("decode the catalog's fields: %v", err)
+	}
 	var faults []string
+	for _, field := range meaningCatalogFields {
+		if _, found := named[field]; !found {
+			faults = append(faults, "the catalog names no "+field)
+		}
+	}
+	if catalog.MeaningStatementBoundMS <= 0 {
+		faults = append(faults, fmt.Sprintf("meaning_statement_bound_ms %d is no bound", catalog.MeaningStatementBoundMS))
+	}
 	if !meaningCatalogCommitPattern.MatchString(catalog.Commit) {
 		faults = append(faults, "commit "+strconv.Quote(catalog.Commit)+" is not 40 lower-case hex")
 	}
@@ -896,9 +936,11 @@ func meaningCatalogRunOf(t *testing.T) meaningCatalogRun {
 // check, each of the check's under both answers of the embeddings project_key fill, since each
 // answer picks another statement. A tracer on the servers' pool records each transaction whose
 // begin beginMeaningScan's frame sent, by the caller in the frame above it, every statement sent
-// on it, and nothing of any other transaction; the transaction must start with the settings
-// searchMeaningScan names, or the test fails. The statements a meaning transaction shares with
-// other transactions stay out (meaningCatalogKept).
+// on it, and nothing of any other transaction. Each such transaction must start with exactly the
+// settings beginSearchScan sends for searchMeaningScan under the bound searchBounds gives a search
+// of the present (meaningCatalogBound, SearchStatementBound), so its meaning statement ran under
+// that statement_timeout, or the test fails; the catalog records that bound. The statements a
+// meaning transaction shares with other transactions stay out (meaningCatalogKept).
 //
 // It then runs each caller again while the smallest index of embeddings is held, so that every
 // meaning statement waits in its planning, and reads each waiting backend's
@@ -910,13 +952,15 @@ func meaningCatalogRunOf(t *testing.T) meaningCatalogRun {
 // Last it plans every catalogued statement on the catalog's database, with the blocks of
 // embeddings that planning fetched held under meaningCatalogEmbeddingsBound, and writes the
 // catalog, which it reads back and holds to the shape the recipe reads, its database identity
-// equal to that database's. With DISPATCH_MEANING_CATALOG_OUT set, the catalog's database is the
-// one DISPATCH_MEANING_CATALOG_DATABASE_URL names (the file's own comment above gives the run).
+// equal to that database's and its bound SearchStatementBound. With DISPATCH_MEANING_CATALOG_OUT
+// set, the catalog's database is the one DISPATCH_MEANING_CATALOG_DATABASE_URL names (the file's
+// own comment above gives the run).
 func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T) {
 	t.Parallel()
 	run := meaningCatalogRunOf(t)
 	ctx := context.Background()
 	f := newMeaningCatalogFixture(t)
+	bound := meaningCatalogBound(t, f.checks)
 
 	shapes := f.runShapes(t)
 	issueKey := ""
@@ -930,7 +974,7 @@ func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T
 	f.readLive(t, issueKey)
 
 	// Every transaction recorded, sorted into the catalog's statements and the control's.
-	settings := meaningCatalogSettings()
+	settings := meaningCatalogSettings(bound)
 	keywordSettings := "; " + strings.Join(searchKeywordScan, "; ")
 	statements := map[string][]string{}
 	kept := map[string]bool{}
@@ -960,7 +1004,7 @@ func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T
 		case !slices.Contains(meaningCatalogCallers, recorded.caller):
 			faults = append(faults, fmt.Sprintf("%q: beginMeaningScan was called by %s, which the catalog does not name", recorded.shape, recorded.caller))
 		case len(recorded.statements) == 0 || recorded.statements[0] != settings:
-			faults = append(faults, fmt.Sprintf("%q: a transaction beginMeaningScan opened did not start with searchMeaningScan's settings %q: %q", recorded.shape, settings, recorded.statements))
+			faults = append(faults, fmt.Sprintf("%q: a transaction beginMeaningScan opened did not start with searchMeaningScan's settings under the %v bound, %q: %q", recorded.shape, bound, settings, recorded.statements))
 		}
 		function := meaningCatalogShortName(recorded.caller)
 		catalogued := 0
@@ -1079,8 +1123,12 @@ func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T
 	}
 	database := meaningCatalogDatabaseOf(t, target)
 	entries := meaningCatalogEntries(t, statements, plan)
+	if again := meaningCatalogBound(t, f.checks); again != bound {
+		t.Fatalf("beginMeaningScan's bound moved from %v to %v while the test ran", bound, again)
+	}
 	writeMeaningCatalog(t, path, meaningCatalog{
-		Commit: commit, BinarySHA256: binary, Generator: generator, Database: database, Entries: entries,
+		Commit: commit, BinarySHA256: binary, Generator: generator, Database: database,
+		MeaningStatementBoundMS: bound.Milliseconds(), Entries: entries,
 	})
 	written := readMeaningCatalog(t, path)
 	var name, oid, system string
@@ -1098,6 +1146,9 @@ func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T
 	}
 	if !slices.Equal(written.Entries, entries) {
 		t.Fatalf("the catalog read back holds other entries than were written")
+	}
+	if written.MeaningStatementBoundMS != SearchStatementBound.Milliseconds() {
+		t.Fatalf("the catalog's meaning_statement_bound_ms is %d, want SearchStatementBound, %d", written.MeaningStatementBoundMS, SearchStatementBound.Milliseconds())
 	}
 
 	for _, shape := range shapes {
@@ -1120,6 +1171,8 @@ func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T
 		fmt.Printf("meaning-catalog: entry: function=%s query_id=%s text_sha256=%s bytes=%d\n", entry.Function, entry.QueryID, entry.TextSHA256, len(entry.Text))
 	}
 	fmt.Printf("meaning-catalog: database: name=%s oid=%s system_identifier=%s\n", written.Database.Name, written.Database.OID, written.Database.SystemIdentifier)
+	fmt.Printf("meaning-catalog: meaning_statement_bound_ms=%d: searchBounds of a search of the present, SearchStatementBound, which every catalogued transaction's settings set\n",
+		written.MeaningStatementBoundMS)
 	fmt.Printf("meaning-catalog: planning on the catalog's database: %d statements fetched %d blocks of embeddings and its indexes (%d hit, %d read) of the %d they hold; %d shared buffers hit and %d read in all\n",
 		len(plan.ids), plan.embeddingsFetched, plan.embeddingsHit, plan.embeddingsFetched-plan.embeddingsHit, plan.embeddingsBlocks, plan.planningHit, plan.planningRead)
 	fmt.Printf("meaning-catalog: wrote %s: %d entries (%s %d, %s %d, %s %d)\n", path, len(written.Entries),
