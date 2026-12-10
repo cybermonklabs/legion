@@ -53,12 +53,12 @@ on:
   workflow_dispatch:
     inputs:
       pi_legion_version:
-        description: Optional resolved @sjawhar/pi-legion version to link into the smoke-tested binary and to set as /opt/legion/pi-legion's manifest version in the image
+        description: Optional resolved @sjawhar/pi-legion version to link into the smoke-tested binary and to set as /opt/legion/pi-legion's manifest version in the image; a dispatch whose commit's sha- tag already names an image a run on main attested for that commit keeps that image and links nothing it passed
         type: string
         required: false
         default: ""
       pi_envoy_version:
-        description: Optional resolved @sjawhar/pi-envoy version to link into the smoke-tested binary and to set as /opt/legion/pi-envoy's manifest version in the image
+        description: Optional resolved @sjawhar/pi-envoy version to link into the smoke-tested binary and to set as /opt/legion/pi-envoy's manifest version in the image; a dispatch whose commit's sha- tag already names an image a run on main attested for that commit keeps that image and links nothing it passed
         type: string
         required: false
         default: ""
@@ -69,6 +69,7 @@ permissions:
   packages: write # ghcr.io push
   actions: read
   checks: write
+  attestations: read # the kept step's read of the tagged image's attestations
 
 jobs:
   build:
@@ -120,10 +121,13 @@ jobs:
       # "released". The version label names the legion version legion_build decided (legion_version,
       # on main only; sha-<short> otherwise), so a released image carries it as before: a deployment
       # that builds its own image FROM this one reads that label as the Legion release it carries.
-      # If publish then fails to release that version, this image keeps the label but gets no version
-      # tag and no release names it; the rerun that releases the version tags and names the image
-      # that rerun's worker_image gave: this one after a rerun of the failed jobs, which reuses it,
-      # and after a whole-run rerun that decides the same version, whose kept step keeps it.
+      # release_version is that version where the label carries it, on a release build, and empty
+      # on every other run; the kept step reads it. If publish then fails to release that version,
+      # this image keeps the label but gets no version tag and no release names it; the rerun that
+      # releases the version tags and names the image that rerun's worker_image gave: this one
+      # after a rerun of the failed jobs, which reuses it, and after a whole-run rerun that decides
+      # the same version, this one where the first attempt's worker_image_attest attested it, which
+      # the kept step keeps, and else a new build.
       - name: Compute tags
         id: meta
         env:
@@ -131,12 +135,15 @@ jobs:
         run: |
           short="${BUILT_SHA::12}"
           version_label="sha-$short"
+          release_version=""
           if [ "$GITHUB_REF" = "refs/heads/main" ] && [ -n "$LEGION_VERSION" ]; then
             version_label="$LEGION_VERSION"
+            release_version="$LEGION_VERSION"
           fi
           {
             echo "built_sha=$BUILT_SHA"
             echo "version_label=$version_label"
+            echo "release_version=$release_version"
             echo "tags=${IMAGE}:sha-${short}"
           } >> "$GITHUB_OUTPUT"
 
@@ -182,9 +189,9 @@ jobs:
         id: kept
         if: github.event_name != 'merge_group'
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tags }}
-          VERSION_LABEL: ${{ steps.meta.outputs.version_label }}
-          LEGION_VERSION: ${{ inputs.legion_version }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.release_version }}
         run: .github/scripts/worker-image-keep-tag.sh
 
       - name: Build and push

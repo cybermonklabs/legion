@@ -494,31 +494,26 @@ version and tag are the job's outputs, which worker_image_release names the work
 
 ## What the worker image build is given and what it pushes
 
-The worker image, built from this run's commit with the plugin pair legion_build decided (empty
-off main, where legion_build skips and the Dockerfile links none) and labelled with the legion
-version legion_build decided (`legion_version`; empty when legion_build skips or has nothing to
-release, which leaves the label `sha-<short>`). This first call of worker-image.yaml builds and
-pushes the image's sha- tag only (`skip_attest`): worker_image_attest attests it and
-worker_image_release tags it with that version and names it on the legion release once publish
-released it and that attestation verifies. Where the registry already holds the commit's sha- tag,
-the call keeps the image that tag names and builds nothing. The exception is a call with
-legion_version set whose tagged image carries another version label: it builds its own image and
-moves the tag to it. No release named the image the tag moves from
-(.github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names).
-So a whole-run rerun that decides the same version keeps the image the first attempt pushed. An
-image a dispatch pushed is kept only where legion_version is empty, so no legion release names it.
-That image carries the label `sha-<short>` and the plugin pair the dispatch passed: none for
-e2e.yaml's dispatch, which passes no pair.
+The worker image of this run's commit. This first call of worker-image.yaml builds it with the
+plugin pair legion_build decided (empty off main, where legion_build skips and the Dockerfile
+links none), labels it with the legion version legion_build decided (`legion_version`; empty when
+legion_build skips or has nothing to release, which leaves the label `sha-<short>`) and pushes its
+sha- tag only (`skip_attest`): worker_image_attest attests it and worker_image_release tags it
+with that version and names it on the legion release once publish released it and that
+attestation verifies. Where that tag already names an image a run on main attested as built from
+this commit, the call keeps that image and builds nothing, under the rule in
+.github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names.
 
 ## Why the worker image call declares every scope worker-image.yaml names
 
 No `secrets:`: the called workflow reads only GITHUB_TOKEN, which it receives automatically;
 `inherit` would hand every secret the run can read to a job that runs a
 PR-authored Dockerfile. This job's permissions must cover every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the `attest` job this call skips: its workflow-level
-block (the build, with actions: read and checks: write for the ci-ok report its build runs
-only on ci.yaml's merge_group call,
-.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only) and its `attest` job's (id-token and attestations:
-write, for the image's GitHub attestation).
+block, which applies to the build (packages: write, actions: read and checks: write for the
+ci-ok report its build runs only on ci.yaml's merge_group call,
+.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only, and attestations:
+read for its kept step's read of the image's attestations), and the block its `attest` job
+declares for itself (id-token and attestations: write, for the image's GitHub attestation).
 worker_image_release needs contents: write for `gh release edit`, which writes the release note.
 It needs packages: write for the legion version tag on ghcr.io.
 
@@ -529,13 +524,18 @@ attests the digest worker_image gave (`attest_digest`; its build job then skips)
 worker-image.yaml, whose file the consumers' `gh attestation verify --cert-identity` names
 (docs/kubernetes.md, "Pin by digest, never by tag"), and it holds id-token and attestations:
 write, so it cannot run in the job that ran the Dockerfile. It waits on publish so an image
-attested on main never links a plugin version that did not publish: on main it attests only
-when publish's pair_ok says both plugins it links are on npm. That condition is the
-`skip_attest` input rather than this job's `if:`, because check-image-trigger-paths.sh reads
-the `if:` of a job calling worker-image.yaml as an image gate and refuses one that tests another
-job's outputs or the ref. Off main (a workflow_dispatch from a branch) publish skips and the
-image is attested, as a branch dispatch's image always was; on a branch named `Main` or `MAIN`,
-which that `github.ref` comparison takes for main, publish skips and the image is not attested.
+worker_image built is attested on main only once both plugins it links are on npm: on main it
+attests only when publish's pair_ok says so of the pair legion_build decided, which that image
+links. That condition is the `skip_attest` input rather than this job's `if:`, because
+check-image-trigger-paths.sh reads the `if:` of a job calling worker-image.yaml as an image gate
+and refuses one that tests another job's outputs or the ref. Off main (a workflow_dispatch from a
+branch) publish skips and the image is attested, as a branch dispatch's image always was; on a
+branch named `Main` or `MAIN`, which that `github.ref` comparison takes for main, publish skips
+and the image is not attested. An image worker_image kept already holds a main attestation for
+this commit, so this call adds one of the same workflow, ref and commit. In a release,
+worker_image keeps only an image a main run attested with this release's own version label,
+which only an earlier attempt of this release can be, and that attempt attested it only once its
+own pair_ok held.
 
 This call needs the same scopes as worker_image.
 The grant must cover every permissions block in worker-image.yaml, including the build job that this call skips.

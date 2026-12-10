@@ -1,53 +1,64 @@
 #!/usr/bin/env bash
 # Reads the worker image's tag of the built commit before worker-image.yaml's build job builds, and
-# keeps the image that tag already names where the build must not move the tag. The build job's
-# step "Keep the image the commit's tag already names" runs it after the registry login, and the
-# build step skips when it writes a digest.
+# keeps the image that tag already names where a run of worker-image.yaml on main attested it as
+# built from that commit. The build job's step "Keep the image the commit's tag already names" runs
+# it after the registry login, and the build step skips when it writes a digest.
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
 #
 # Its inputs, from the step's env:
-#   IMAGE           the image repository, which the job's image step wrote to $GITHUB_ENV.
-#   TAG             the tag this run pushes when it builds, $IMAGE:sha-<12 hex of BUILT_SHA> (the
-#                   meta step's tags output).
-#   BUILT_SHA       the commit the job builds (github.sha).
-#   VERSION_LABEL   this run's org.opencontainers.image.version label (the meta step's
-#                   version_label output).
-#   LEGION_VERSION  optional: the caller's legion_version input, empty on every dispatch.
-#   GITHUB_OUTPUT   as Actions sets it.
+#   IMAGE            the image repository, which the job's image step wrote to $GITHUB_ENV.
+#   TAG              the tag this run pushes when it builds, $IMAGE:sha-<12 hex of BUILT_SHA> (the
+#                    meta step's tags output).
+#   BUILT_SHA        the commit the job builds (github.sha), all 40 hex digits.
+#   RELEASE_VERSION  optional: the legion version this run releases (the meta step's
+#                    release_version output), empty on every run that is no release build.
+#   GH_TOKEN         the job's token, for gh; it holds attestations: read.
+#   GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_OUTPUT  as Actions sets them.
 #
-# It reads TAG's digest with the runner's `docker buildx imagetools inspect`, then the labels of
-# the image that digest names, read by the digest, so a push to TAG between the two reads changes
-# nothing it decides. This run is a release build when LEGION_VERSION is set and is VERSION_LABEL:
-# off main the meta step leaves the label at sha-<short> whatever LEGION_VERSION says.
+# It reads TAG's digest with the runner's `docker buildx imagetools inspect`. Every later read
+# names that digest, so a push to TAG meanwhile changes nothing it decides: the provenance
+# attestations GitHub holds for the digest in GITHUB_REPOSITORY, the consumers' `gh attestation
+# verify` with BUILT_SHA as the source digest, and on a release build the image's labels.
 #   * The registry holds no TAG: it prints that this run builds, writes nothing and exits 0.
-#   * A release build, and the image's version label is not VERSION_LABEL: it prints that this run
-#     builds and moves the tag, writes nothing and exits 0.
-#   * Any other image whose revision label is BUILT_SHA: it keeps the image. It writes
-#     digest=<digest> to $GITHUB_OUTPUT, prints the tag and the digest it keeps and exits 0.
+#   * GitHub holds no provenance attestation of the image, gh's verify refuses every one it holds
+#     under the consumers' terms, or on a release build the image's version label is not
+#     RELEASE_VERSION: it prints that this run builds and moves the tag and why, writes nothing
+#     and exits 0.
+#   * Otherwise it keeps the image. It writes digest=<digest> to $GITHUB_OUTPUT, prints the tag and
+#     the digest it keeps and exits 0.
 #
-# It prints one ::error:: line and exits 1 when:
-#   * an input other than LEGION_VERSION is empty,
+# It prints one ::error:: line, after the words of the tool that refused where one did, and exits
+# 1 when:
+#   * an input other than RELEASE_VERSION is empty,
 #   * buildx refuses the read of TAG and its last line is not `ERROR: <TAG>: not found`, the line
-#     it prints for a tag the registry does not hold (buildx's own words are printed first),
+#     it prints for a tag the registry does not hold,
 #   * buildx answers a digest that is not sha256:<64 hex>,
-#   * buildx refuses the read of the image's labels (its words first), or answers no JSON object,
-#   * or the image it would keep has a revision label that is not BUILT_SHA.
+#   * GitHub answers the attestations read with neither 200 nor 404, or gh gets no answer,
+#   * gh's verify fails with any last line but the three below that say no attestation passes,
+#   * or, on a release build, buildx refuses the read of the image's labels or answers no JSON
+#     object.
 #
-# Run from anywhere: IMAGE=... TAG=... BUILT_SHA=... VERSION_LABEL=... GITHUB_OUTPUT=...
-#   .github/scripts/worker-image-keep-tag.sh
+# Run from anywhere: IMAGE=... TAG=... BUILT_SHA=... GH_TOKEN=... GITHUB_REPOSITORY=...
+#   GITHUB_SERVER_URL=... GITHUB_OUTPUT=... .github/scripts/worker-image-keep-tag.sh
 # Its tests are in worker-image-keep-tag.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 
-for input in IMAGE TAG BUILT_SHA VERSION_LABEL GITHUB_OUTPUT; do
+for input in IMAGE TAG BUILT_SHA GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_OUTPUT; do
   if [ -z "${!input:-}" ]; then
     echo "::error::worker-image-keep-tag.sh needs $input, which is empty"
     exit 1
   fi
 done
-LEGION_VERSION=${LEGION_VERSION:-}
+RELEASE_VERSION=${RELEASE_VERSION:-}
 
 error_file=$(mktemp)
 trap 'rm -f -- "$error_file"' EXIT
+
+# rebuild <why>: prints that this run builds its own image and moves TAG to it, and why, and exits 0.
+rebuild() {
+  echo "$TAG names $ref, $1: this run builds, probes and pushes its own image, and moves $TAG to it."
+  exit 0
+}
 
 if ! digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$TAG" 2>"$error_file"); then
   # No tag only on buildx's own line for a tag the registry does not hold, as the last line, for
@@ -66,26 +77,76 @@ if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
   echo "::error::buildx answered '$digest' as the digest of $TAG, which is not sha256:<64 hex>"
   exit 1
 fi
-
 ref="$IMAGE@$digest"
-if ! labels=$(docker buildx imagetools inspect --format '{{json .Image.Config.Labels}}' "$ref" 2>"$error_file"); then
-  cat "$error_file" >&2
-  echo "::error::buildx cannot read the labels of $ref, which $TAG names (its words are above)"
-  exit 1
+
+# The read gh's verify makes first, with its default predicate type, so GitHub's 404 here, which
+# it answers for a digest it holds no such attestation of, is the 404 that read would get. gh's
+# verify passes that 404 on as it passes any refused read (cli/cli v2.106.0,
+# pkg/cmd/attestation/api/client.go getAttestations), so the HTTP status line, not gh's words,
+# tells "none" apart from a read that failed.
+if attestations=$(gh api --method GET --include "repos/$GITHUB_REPOSITORY/attestations/$digest" \
+  -f per_page=1 -f predicate_type=https://slsa.dev/provenance/v1 2>"$error_file"); then
+  read_status=0
+else
+  read_status=$?
 fi
-if ! revision=$(jq -r '.["org.opencontainers.image.revision"] // ""' <<<"$labels" 2>"$error_file") ||
-  ! version=$(jq -r '.["org.opencontainers.image.version"] // ""' <<<"$labels" 2>"$error_file"); then
-  echo "::error::buildx answered the labels of $ref, which $TAG names, with no JSON object: $(head -n 1 "$error_file")"
+status=${attestations%%$'\n'*}
+status=${status%$'\r'}
+case "$read_status|$status" in
+  "0|HTTP/"*" 200 "*) ;;
+  *"|HTTP/"*" 404 "*) rebuild "which has no provenance attestation in $GITHUB_REPOSITORY" ;;
+  *)
+    cat "$error_file" >&2
+    echo "::error::GitHub answered the read of the attestations of $ref with '$status' (gh's words are above), so this run cannot tell whether a run on main attested it; it builds and pushes nothing"
+    exit 1
+    ;;
+esac
+
+# gh's last line when GitHub holds attestations of the image and none passes these terms, at the gh
+# the ubuntu-24.04 runner ships, cli/cli v2.106.0, under pkg/cmd/attestation (verify/verify.go
+# prefixes `Error: `, and gh prints nothing before it with no terminal):
+#   `Error: no attestations found`: none of them was made by a user (api/client.go
+#     getAttestations);
+#   `Error: verifying with issuer "<org>"`: Sigstore refused every one under the signer
+#     --cert-identity names and the runner --deny-self-hosted-runners requires
+#     (verification/sigstore.go);
+#   `Error: expected <field> to be <want>, got <have>`: every one Sigstore accepted names another
+#     repository, OIDC issuer, --source-digest or --source-ref (verification/extensions.go).
+# Any other line says nothing about the image: a refused read, a trust root gh could not fetch
+# ("public good verifier is not available"), or no gh. Building on it could move a tag a release
+# names, so it fails the job, and so does a later gh that words the three otherwise.
+not_attested='^Error: (no attestations found|verifying with issuer "[^"]*"|expected (SourceRepositoryOwnerURI|SourceRepositoryURI|Issuer|SourceRepositoryDigest|SourceRepositoryRef) to be .*, got .*)$'
+# The consumers' terms (docs/kubernetes.md, "Pin by digest, never by tag"), as release.yaml's
+# worker_image_release verifies a digest before it names it, with BUILT_SHA as the source digest.
+if ! gh attestation verify "oci://$ref" --repo "$GITHUB_REPOSITORY" --source-digest "$BUILT_SHA" \
+  --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/worker-image.yaml@refs/heads/main" \
+  --source-ref refs/heads/main --deny-self-hosted-runners 2>"$error_file"; then
+  cat "$error_file" >&2
+  if [[ $(tail -n 1 "$error_file") =~ $not_attested ]]; then
+    rebuild "which no run of worker-image.yaml on main attested as built from $BUILT_SHA (gh's words are above)"
+  fi
+  echo "::error::gh cannot verify the attestations of $ref (its words are above), so this run cannot tell whether a run on main attested it; it builds and pushes nothing"
   exit 1
 fi
 
-if [ -n "$LEGION_VERSION" ] && [ "$VERSION_LABEL" = "$LEGION_VERSION" ] && [ "$version" != "$VERSION_LABEL" ]; then
-  echo "$TAG names $ref, whose version label is '$version', not this release's $VERSION_LABEL: this run builds, probes and pushes its own image, and moves $TAG to it."
-  exit 0
-fi
-if [ "$revision" != "$BUILT_SHA" ]; then
-  echo "::error::$TAG names $ref, whose revision label is '$revision', not the built commit $BUILT_SHA: this run keeps no image of another commit, and moves no tag"
-  exit 1
+label_kept=""
+if [ -n "$RELEASE_VERSION" ]; then
+  if ! labels=$(docker buildx imagetools inspect --format '{{json .Image.Config.Labels}}' "$ref" 2>"$error_file"); then
+    cat "$error_file" >&2
+    echo "::error::buildx cannot read the labels of $ref, which $TAG names (its words are above)"
+    exit 1
+  fi
+  if ! version=$(jq -r '.["org.opencontainers.image.version"] // ""' <<<"$labels" 2>"$error_file"); then
+    echo "::error::buildx answered the labels of $ref, which $TAG names, with no JSON object: $(head -n 1 "$error_file")"
+    exit 1
+  fi
+  if [ "$version" != "$RELEASE_VERSION" ]; then
+    # The label is its builder's text: %q prints a newline in it as \n, so no line of it can reach
+    # the runner as a workflow command.
+    printf -v shown '%q' "$version"
+    rebuild "whose version label is $shown, not this release's $RELEASE_VERSION"
+  fi
+  label_kept=", with this release's version label $RELEASE_VERSION"
 fi
 echo "digest=$digest" >> "$GITHUB_OUTPUT"
-echo "::notice title=Worker image tag kept::$TAG already names $ref (revision label $revision, version label $version): this run keeps that image, and builds and pushes nothing"
+echo "::notice title=Worker image tag kept::$TAG already names $ref, which a run of worker-image.yaml on main attested as built from $BUILT_SHA$label_kept: this run keeps that image, and builds and pushes nothing"

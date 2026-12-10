@@ -633,26 +633,28 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "the term reads the digest the build job's kept step writes, which "
         ".github/scripts/worker-image-keep-tag.sh writes only where the registry already holds "
         "the tag this build would push, $IMAGE:sha-<12 hex of BUILT_SHA> (the meta step's "
-        "tags), the image that tag names carries BUILT_SHA as its "
-        "org.opencontainers.image.revision label, and the run is no release build or that "
-        "image's org.opencontainers.image.version label is the run's own. The kept step skips on "
-        "merge_group, so the term is true there: ci.yaml's worker-image job, which its Bazel "
-        "answer selects for every change to a build input, builds and probes the tree that lands "
-        "whatever the registry holds. Where the term is false, the job hands on as its digest an "
-        "image whose revision label is this very commit, so an image of every input the trigger "
-        "covers at this commit. What the trigger exists to guarantee, an image of the pushed "
-        "commit for every change to a build input, is therefore already true wherever the build "
-        "is skipped, and the term cannot hide a changed input: a changed input is a new commit, "
-        "whose tag the registry does not hold until a build of that commit pushes it. The other "
-        "half of the argument is the script and the release's verify step. The script fails the "
-        "job, so no digest is handed on, on a kept image whose revision label is not BUILT_SHA, "
-        "on a failed tag read whose last line is not buildx's exact not-found line for that tag, "
-        "on a failed labels read, and on a digest that is not sha256:<64 hex>, so a read it "
-        "cannot make never reads as an image to keep. A tag that a run of another branch's copy "
-        "of this workflow pointed at an image with a false revision label passes the script, and "
-        "release.yaml's worker_image_release refuses it: its `gh "
-        "attestation verify` accepts only a digest that a run of this workflow on main attested "
-        "as built from the run's commit.",
+        "tags), and `gh attestation verify` passes for the image that tag names with the "
+        "consumers' terms: signed by this workflow at refs/heads/main, for source ref "
+        "refs/heads/main and source digest BUILT_SHA, on a GitHub-hosted runner (and, on a "
+        "release build, only where that image's org.opencontainers.image.version label is the "
+        "release's version). The kept step skips on merge_group, so the term is true there: "
+        "ci.yaml's worker-image job, which its Bazel answer selects for every change to a build "
+        "input, builds and probes the tree that lands whatever the registry holds. Where the term "
+        "is false, the job hands on as its digest an image a run of this workflow on main built "
+        "from this very commit, so an image of every input the trigger covers at this commit. "
+        "What the trigger exists to guarantee, an image of the pushed commit for every change to "
+        "a build input, is therefore already true wherever the build is skipped, and the term "
+        "cannot hide a changed input: a changed input is a new commit, and no run on main has "
+        "attested an image of that commit until a build of it pushed one. The other half of the "
+        "argument is that check itself. The attestation's signer, source ref and source digest "
+        "come from the signing run's OIDC token, which no edit of the workflow can change, so an "
+        "image a run of another branch's copy of this workflow pointed the tag at fails the "
+        "verify, and the run builds and moves the tag. The script fails the job, so no digest is "
+        "handed on, on a failed tag read whose last line is not buildx's exact not-found line for "
+        "that tag, on a digest that is not sha256:<64 hex>, on an attestations read GitHub "
+        "answers with neither 200 nor 404, on a verify that fails with any last line but gh's "
+        "three for attestations none of which passes the terms, and on a failed labels read, so "
+        "a read it cannot make never reads as an image to keep.",
     ),
 ]
 gate_excusals: list[str] = []
@@ -2094,18 +2096,22 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
         (
             'short="${BUILT_SHA::12}"',
             'version_label="sha-$short"',
+            'release_version=""',
             'if [ "$GITHUB_REF" = "refs/heads/main" ] && [ -n "$LEGION_VERSION" ]; then',
             'version_label="$LEGION_VERSION"',
+            'release_version="$LEGION_VERSION"',
             'fi',
             '{',
             'echo "built_sha=$BUILT_SHA"',
             'echo "version_label=$version_label"',
+            'echo "release_version=$release_version"',
             'echo "tags=${IMAGE}:sha-${short}"',
             '} >> "$GITHUB_OUTPUT"',
         ),
         "computes the image's tags and labels from the built commit and the caller's "
-        "legion_version input, and writes them to $GITHUB_OUTPUT for the push: it reads the "
-        "event context and no file at all",
+        "legion_version input, and whether this run is a release build, and writes them to "
+        "$GITHUB_OUTPUT for the kept step and the push: it reads the event context and no file "
+        "at all",
     ),
     (
         ".github/workflows/worker-image.yaml", "build", "record",
