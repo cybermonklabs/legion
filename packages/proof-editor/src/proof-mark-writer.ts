@@ -44,7 +44,9 @@ function endsInAnEscape(written: string): boolean {
  * the backslash, rather than writing the words again, writes each nested span once.
  *
  * An emphasis or strong that ends the words may ask the writer to encode the character after it.
- * That character follows `</span>`, so the request is dropped.
+ * That character follows `</span>`, and `containerPhrasing` drops the request: it takes each
+ * child's request as soon as the child is written, for the next child's first character, and the
+ * last child has no next child.
  */
 export function writeSpanMark(
   emptySpan: string,
@@ -63,7 +65,6 @@ export function writeSpanMark(
     after: info.after,
   });
   if (endsInAnEscape(words)) words += "\\";
-  state.attentionEncodeSurroundingInfo = undefined;
   return opened + tracker.move(words) + tracker.move(CLOSE);
 }
 

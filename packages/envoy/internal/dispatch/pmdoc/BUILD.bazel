@@ -408,14 +408,18 @@ filegroup(
 
 # The files the Bun tests of //packages/dispatch read by relative path or import, named in their
 # data: the block schema the web app imports, the fixture table, and the display corpus
-# e2e/stored-text-reading.e2e.ts reads when the harness lane's Playwright listing loads it.
+# e2e/stored-text-reading.e2e.ts and the span escape table e2e/span-escape.e2e.ts read when the
+# harness lane's Playwright listing loads them.
 # keep
 filegroup(
     name = "reads_dispatch",
     srcs = glob([
         "schema/**",
         "testdata/corpus-display/**",
-    ]) + ["testdata/fixtures.json"],
+    ]) + [
+        "testdata/fixtures.json",
+        "testdata/span-escape.json",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 

@@ -14,8 +14,8 @@
  *
  * How the row reaches the live editor: the server serves a Vite build, so no hook of this suite is
  * inside it. As `e2e/parse-counting.ts` does, the row rewrites every JavaScript asset the browser
- * asks for as it is served (`context.route`). The rewrite stores the receiver of each
- * `setBlockMarks` call on the window before the call runs:
+ * asks for as it is served (`rewriteScripts`, `e2e/rewrite-scripts.ts`). The rewrite stores the
+ * receiver of each `setBlockMarks` call on the window before the call runs:
  *
  *   handle.setBlockMarks(marks)  ->  (globalThis.__spanEscapeHandle=handle).setBlockMarks(marks)
  *
@@ -28,24 +28,70 @@
  * server serves, and Go's markdown round-trip route answers what the server would store of the
  * text the browser editor wrote
  */
+import { readFileSync } from "node:fs";
+
 import { createIssue, createProject, markdownRoundTrip } from "./api";
 import { documentEditor, openSpec, placeCaret } from "./editor";
-import { type BrowserContext, expect, type Page, test } from "./test";
+import { rewriteScripts } from "./rewrite-scripts";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// The paragraph, and the bytes the editor writes for it, are the `star` case of
-// `packages/envoy/internal/dispatch/pmdoc/testdata/span-escape.json`: its row for `proofAuthored`,
-// with alice's name in `data-by`. The Go reader's test (`pmdoc/span_escape_test.go`) and the
-// headless writer's test (`packages/proof-editor/tests/span-escape.test.ts`) hold both writers and
-// both readers to those bytes. This row cannot read that file: the data of the browser legs
-// carries only pmdoc's `reads_dispatch` files, and that file is not one of them.
-const BEFORE = "Alpha ";
-const TYPED = "**Zed**";
-const AFTER = "Bravo";
-/** The authorship span the editor writes around the text alice types. */
-const OPEN_TAG = '<span data-proof="authored" data-by="human:alice">';
-/** What the editor writes for `TYPED` inside that span. */
-const ESCAPED = "\\*\\*Zed\\*\\*";
+/** The parts of pmdoc's span escape table this row reads. */
+interface SpanEscapeTable {
+  readonly marks: readonly { readonly mark: string; readonly attrs: { readonly by: string } }[];
+  readonly cases: readonly {
+    readonly name: string;
+    readonly before: string;
+    readonly marked: string;
+    readonly after: string;
+    readonly rows: readonly { readonly mark: string; readonly markdown: string }[];
+  }[];
+}
+
+/**
+ * The `star` case of `packages/envoy/internal/dispatch/pmdoc/testdata/span-escape.json` under the
+ * authorship mark: the paragraph's text before, under and after the mark, the person the mark
+ * names (alice, whom the row types as), and the paragraph's line as the editor writes it, its
+ * row for `proofAuthored` without the line's end. The Go reader's test
+ * (`pmdoc/span_escape_test.go`) and the headless writer's test
+ * (`packages/proof-editor/tests/span-escape.test.ts`) hold both writers and both readers to the
+ * same table.
+ */
+function starUnderAuthorship(): {
+  after: string;
+  before: string;
+  by: string;
+  line: string;
+  typed: string;
+} {
+  const table = JSON.parse(
+    readFileSync(
+      new URL("../../envoy/internal/dispatch/pmdoc/testdata/span-escape.json", import.meta.url),
+      "utf8"
+    )
+  ) as SpanEscapeTable;
+  const star = table.cases.find((row) => row.name === "star");
+  const authorship = table.marks.find((row) => row.mark === "proofAuthored");
+  const written = star?.rows.find((row) => row.mark === "proofAuthored");
+  if (star === undefined || authorship === undefined || written === undefined) {
+    throw new Error("testdata/span-escape.json holds no star case under proofAuthored");
+  }
+  return {
+    after: star.after,
+    before: star.before,
+    by: authorship.attrs.by,
+    line: written.markdown.replace(/\n$/, ""),
+    typed: star.marked,
+  };
+}
+
+const {
+  after: AFTER,
+  before: BEFORE,
+  by: AUTHOR,
+  line: WRITTEN_LINE,
+  typed: TYPED,
+} = starUnderAuthorship();
 
 /** One inline node of a block: its text, the names of its marks, and the person its authorship
  *  mark names (`by`, which the editor draws as `data-by`), or null where no authorship mark is
@@ -61,7 +107,7 @@ const TYPED_PARAGRAPH = {
   type: "paragraph",
   runs: [
     { by: null, marks: [], text: BEFORE },
-    { by: "human:alice", marks: ["proofAuthored"], text: TYPED },
+    { by: AUTHOR, marks: ["proofAuthored"], text: TYPED },
     { by: null, marks: [], text: AFTER },
   ],
 };
@@ -130,25 +176,6 @@ function capturingHandles(source: string): { code: string; rewritten: number } {
   return { code, rewritten };
 }
 
-/** Serves each JavaScript asset that `context` asks for through `capturingHandles`. Returns a
- *  function that answers how many calls have been rewritten so far. Install it before the first
- *  page opens: the browser serves an asset already in its cache unrewritten. */
-async function captureHandles(context: BrowserContext): Promise<() => number> {
-  let rewritten = 0;
-  await context.route(/\.js(\?|$)/, async (route) => {
-    const response = await route.fetch();
-    const served = capturingHandles(await response.text());
-    const headers = { ...response.headers() };
-    // The body is the decoded one, so what the response said about its encoding and its length
-    // is no longer true.
-    delete headers["content-encoding"];
-    delete headers["content-length"];
-    rewritten += served.rewritten;
-    await route.fulfill({ body: served.code, headers, status: response.status() });
-  });
-  return () => rewritten;
-}
-
 /** The first block of the captured editor's document: its type and its inline nodes (`Run`). */
 function firstBlock(page: Page): Promise<{ type: string; runs: Run[] }> {
   return page.evaluate(() => {
@@ -183,7 +210,7 @@ test("**Zed** typed into the spec editor without its input rules is written esca
   });
   const context = await asUser(browser, "alice");
   try {
-    const rewritten = await captureHandles(context);
+    const rewritten = await rewriteScripts(context, capturingHandles);
     const page = await context.newPage();
     await openSpec(page, issue.key, `${BEFORE}${AFTER}`);
 
@@ -236,7 +263,7 @@ test("**Zed** typed into the spec editor without its input rules is written esca
       return handle.getMarkdown();
     });
     await test.info().attach("markdown", { body: markdown, contentType: "text/plain" });
-    expect(markdown).toContain(`${BEFORE}${OPEN_TAG}${ESCAPED}</span>${AFTER}`);
+    expect(markdown).toContain(WRITTEN_LINE);
     expect(markdown).not.toContain(TYPED);
 
     // Go reads the text back and writes it again as the same bytes, the stars still escaped

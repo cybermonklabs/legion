@@ -535,17 +535,6 @@ function renderInlineNode(node: MdastNode): string {
       return typeof node.value === "string" ? node.value : "";
     case "dispatchMark":
       return renderDispatchMarkNode(node as MdastNode & DispatchMarkNode);
-    // A dispatchMark can nest inside a proofMark (e.g. an Ask anchored fully
-    // within a Comment's range). The reverse — a proofMark nested inside a
-    // dispatchMark's children — is handled here by delegating to upstream's
-    // exported `proofMarkHandler`, which is a public API, not an edit to
-    // remark-proof-marks.ts. The other direction (dispatchMark nested inside
-    // a proofMark's own inline renderer) cannot be fixed without editing that
-    // upstream file's switch statement; a dispatchAsk mark that is fully
-    // contained within a proofComment/proofSuggestion/etc. mark's range will
-    // lose its <span data-dispatch> wrapper on markdown serialization only
-    // (the ProseMirror doc and DOM rendering are unaffected). See the PR
-    // description for this known, documented limitation.
     case "proofMark":
       return proofMarkHandler.call({}, node as never);
     default:
