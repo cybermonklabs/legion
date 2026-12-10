@@ -1664,7 +1664,7 @@ func TestAPodReviewersCloneFetchesAHeadTheSharedCloneLacksWithItsOwnCredentialHe
 					t.Fatalf("git reads the parents of the head %s as %q, want %s alone, so this row tests no header git reads as no parent", second, parents, f.first)
 				}
 			}
-			f.setup.Run(f.origin, f.git, "push", "--quiet", github.remote, "HEAD:refs/heads/"+Bookmark("ACME-4"))
+			f.setup.Run(f.origin, f.git, "push", "--quiet", github.Remote, "HEAD:refs/heads/"+Bookmark("ACME-4"))
 			for _, commit := range []string{second, behind} {
 				if commit == "" {
 					continue
@@ -1699,7 +1699,7 @@ func TestAPodReviewersCloneFetchesAHeadTheSharedCloneLacksWithItsOwnCredentialHe
 					}
 				}
 			}
-			github.tokensPresented(t, podReviewerToken)
+			github.TokensPresented(t, podReviewerToken)
 		})
 	}
 }
@@ -1710,9 +1710,9 @@ const podReviewerToken = "reviewer-helper-token"
 // podReviewerGitHub is a GitHub stand-in that takes podReviewerToken alone, and a runner whose git
 // reaches it and finds first on PATH a stand-in `legion`, which answers `git-credential get` as the
 // reviewer's gh bundle does: with that token, for github.com and acme/widgets alone.
-func (f reviewFixture) podReviewerGitHub(t *testing.T) (Runner, *gitHubStandIn) {
+func (f reviewFixture) podReviewerGitHub(t *testing.T) (Runner, *fixturegit.GitHubStandIn) {
 	t.Helper()
-	github := newGitHubStandIn(t, false, podReviewerToken)
+	github := fixturegit.NewGitHubStandIn(t, localBareRemote(t), false, podReviewerToken)
 	bin := t.TempDir()
 	writeExecutable(t, filepath.Join(bin, "legion"), `#!/bin/sh
 [ "$1 $2" = "git-credential get" ] || exit 0
@@ -1721,7 +1721,7 @@ printf '%s\n' "$request" | grep -qx 'host=github.com' || exit 0
 printf '%s\n' "$request" | grep -qx 'path=acme/widgets' || exit 0
 printf 'username=x-access-token\npassword=%s\n' '`+podReviewerToken+`'
 `)
-	env := slices.Concat(f.setup.Env, github.env, []string{"PATH=" + bin + ":" + filepath.Dir(f.git) + ":/usr/bin:/bin"})
+	env := slices.Concat(f.setup.Env, github.Env, []string{"PATH=" + bin + ":" + filepath.Dir(f.git) + ":/usr/bin:/bin"})
 	return NewRunnerIn(procgroup.NoReaper, env, testTimeout, map[string]string{"git": f.git, "jj": f.jj}), github
 }
 
@@ -1759,15 +1759,15 @@ func TestAPodReviewerStartsOnTheHeadOfAMergedPullRequestWhoseBranchIsGone(t *tes
 	// The branch, rebased on main, changes one line of the file, and only GitHub takes it.
 	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "-B", branch, "main")
 	head := f.commit(t, strings.Replace(file, "line 200 ", changed, 1))
-	f.setup.Run(f.origin, f.git, "push", "--quiet", "--force", github.remote, "main:refs/heads/main", "HEAD:refs/heads/"+branch, "HEAD:refs/pull/7/head")
+	f.setup.Run(f.origin, f.git, "push", "--quiet", "--force", github.Remote, "main:refs/heads/main", "HEAD:refs/heads/"+branch, "HEAD:refs/pull/7/head")
 
 	// The pull request merges as GitHub squashes it, and GitHub deletes the branch.
 	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "main")
 	f.setup.Run(f.origin, f.git, "merge", "--quiet", "--squash", branch)
 	f.setup.Run(f.origin, f.git, "commit", "--quiet", "--message", "the pull request (#7)")
 	f.setup.Run(f.origin, f.git, "branch", "--quiet", "--delete", "--force", branch)
-	f.setup.Run(f.origin, f.git, "push", "--quiet", github.remote, "main:refs/heads/main", ":refs/heads/"+branch)
-	if out, err := f.setup.Try(github.remote, f.git, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+	f.setup.Run(f.origin, f.git, "push", "--quiet", github.Remote, "main:refs/heads/main", ":refs/heads/"+branch)
+	if out, err := f.setup.Try(github.Remote, f.git, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
 		t.Fatalf("GitHub still holds %s (%s), so this test reads no deleted branch", branch, out)
 	}
 
@@ -1793,7 +1793,7 @@ func TestAPodReviewerStartsOnTheHeadOfAMergedPullRequestWhoseBranchIsGone(t *tes
 	if lacking := f.lacking(t, f.request.Dir); slices.Contains(lacking, base) || !slices.Contains(lacking, older) {
 		t.Errorf("the review clone lacks %v: it must hold %s, the parent's version of the file, which only a delta of GitHub's pack against it needed, and lack %s, an older version nothing read; else this test met no thin pack", lacking, base, older)
 	}
-	github.tokensPresented(t, podReviewerToken)
+	github.TokensPresented(t, podReviewerToken)
 
 	gone := strings.Repeat("cd", 20)
 	request.Head = gone
