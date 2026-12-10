@@ -36,6 +36,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
@@ -127,7 +128,7 @@ import {
 } from "./page-words";
 import { nodeLineOf, Publisher, publishedNames, publishedTree } from "./projection-fixture";
 import { ROW_PAINT_PENDING_ATTRIBUTE } from "./row-paint";
-import { EditorBox } from "./StagedDocument";
+import { EditorBox, ROW_EDITOR_UNDO } from "./StagedDocument";
 import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
 import { FAILED_READ_RETRY } from "./slots/failed-read-line";
@@ -787,7 +788,7 @@ test("the whole tree is one tab stop, and the focused row's keys work its contro
 test("Enter sends the change the reader typed, instead of putting a caret in the row", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const sent = spyOn(api, "createComment").mockResolvedValue({ id: "comment-1" } as never);
+  const sent = answerIssueComments().mockResolvedValue({ id: "comment-1" } as never);
   const read = readSpecText();
   const root = node({
     children: [
@@ -894,7 +895,7 @@ test("Send change keeps the focus on its decision's row while the comment is out
   setViewport(1440);
   const user = userEvent.setup();
   const answer = Promise.withResolvers<never>();
-  const sent = spyOn(api, "createComment").mockReturnValue(answer.promise);
+  const sent = answerIssueComments().mockReturnValue(answer.promise);
   const read = readSpecText();
   const view = renderTree(decisionTree(), {
     artifacts: [specDocument],
@@ -5118,6 +5119,184 @@ test("a hold let go changes none of its editor's plugins, and refuses no edit fr
       updates.mockRestore();
     }
     expect(changes, "letting go of the hold changed the editor's plugins").toBe(0);
+  } finally {
+    await handle.destroy();
+    root.remove();
+  }
+});
+
+// Two rows of one document share its one editor, and the hold goes with the row being edited.
+// The page makes that editor with its own history (`StagedDocument.tsx`'s `ROW_EDITOR_UNDO`), so
+// Mod+Z is a transaction of the editor's own, which the hold checks (`holdEditsToBlock`): in row B
+// it takes back row B's edit, and not the reader's earlier edit in row A's block.
+test("Mod+Z in a row's editor takes back that row's edit and none an earlier row made", async () => {
+  const room = liveRoom();
+  room.server.getXmlFragment("prosemirror").insert(0, liveBlocks().map(roomBlock));
+  const root = document.createElement("div");
+  document.body.append(root);
+  const handle = await createEditor(root, {
+    awareness: null,
+    blockSchema: compiledBlockSchema,
+    onAskBlockHosts: () => {},
+    undo: ROW_EDITOR_UNDO,
+    user: { color: "#f59e0b", name: "alice" },
+    watchPicture: () => () => {},
+    ydoc: room.browser,
+  });
+  const { view } = handle;
+  // The block of the row being edited: row A's, then row B's.
+  let rowBlock = "r0";
+  // The row's caret put at the start of its block, and an `X` typed there.
+  const typeInRow = () => {
+    let at = -1;
+    view.state.doc.descendants((node, position) => {
+      if (node.attrs.blockId === rowBlock) at = position + 1;
+      return at < 0;
+    });
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+    typeInEditor(view, "X");
+  };
+  // `Mod-z` is the key of the platform the editor's keymap read as it loaded
+  // (`prosemirror-keymap`).
+  const mod = MAC_PLATFORM.test(navigator.platform) ? "metaKey" : "ctrlKey";
+  try {
+    const held = Promise.withResolvers<void>();
+    nodeCaret.holdEditsToBlock(view, () => rowBlock, nodeCaret.loadEditsHold(), held.resolve);
+    await held.promise;
+    const before = blocksOf(view);
+    expect(before, "the editor did not draw the document").toHaveLength(3);
+    typeInRow();
+    const rowA = withWords(before, "r0", "XThe words above the statement.");
+    expect(blocksOf(view), "row A's edit did not go in").toEqual(rowA);
+    rowBlock = "r1";
+    typeInRow();
+    expect(blocksOf(view), "row B's edit did not go in").toEqual(
+      withWords(rowA, "r1", "XA statement of the spec.")
+    );
+
+    pressIn(view.dom, "z", { [mod]: true });
+    expect(blocksOf(view), "Mod+Z in row B did not take back row B's edit alone").toEqual(rowA);
+    pressIn(view.dom, "z", { [mod]: true });
+    expect(blocksOf(view), "Mod+Z in row B took back row A's edit").toEqual(rowA);
+  } finally {
+    await handle.destroy();
+    root.remove();
+  }
+});
+
+// What this row guards against is an Undo or Redo key that goes on to a keymap once the row's
+// editor has none of its own history left. The collaboration's keymap (`@milkdown/plugin-collab`)
+// undoes through y-prosemirror, whose Undo comes back from the room as the collaboration's change,
+// which the hold lets through, so a manager there that recorded the editor's own Undo in row A as
+// a step would put the edit the reader undid back into row A's block while row B holds the editor.
+// And `prosemirror-keymap` reads a Mod+Shift+Z whose key is "z", as a browser reports it with Caps
+// Lock on, again as Mod+Z once Redo declines it, so its Undo would take row B's redone edit back.
+// Two guards close it (`ROW_EDITOR_UNDO`): the editor answers each Undo and Redo key with its own
+// history before any keymap sees it, even with nothing left to undo or redo
+// (`@legion/proof-editor`'s `withLocalUndoKeys`), and y-prosemirror's manager records nothing
+// (`connectWithLocalUndo`). So neither Mod+Z, nor any Redo key once row B's own edit is redone,
+// changes the document or the room's.
+// The row takes the editor as the page constructs it (`beforeBuild`), so its hold is on before
+// the collaboration's plugins are made, and nothing changes the editor's plugins after them:
+// y-prosemirror's manager stops recording once its plugin's view is made again. The reader undoes
+// row A's edit later, past the 500 ms within which each history joins one edit to the next.
+test("Mod+Z, Mod+Shift+Z and Mod+Y in a row's editor whose own history is spent change nothing", async () => {
+  const room = liveRoom();
+  // The document as the room holds it.
+  const roomDocument = room.server.getXmlFragment("prosemirror");
+  roomDocument.insert(0, liveBlocks().map(roomBlock));
+  const root = document.createElement("div");
+  document.body.append(root);
+  // The block of the row being edited: row A's, then row B's.
+  let rowBlock = "r0";
+  const parts = nodeCaret.loadEditsHold();
+  await parts;
+  const held = Promise.withResolvers<void>();
+  const handle = await createEditor(root, {
+    awareness: null,
+    beforeBuild: (view) => {
+      nodeCaret.holdEditsToBlock(view, () => rowBlock, parts, held.resolve);
+    },
+    blockSchema: compiledBlockSchema,
+    onAskBlockHosts: () => {},
+    undo: ROW_EDITOR_UNDO,
+    user: { color: "#f59e0b", name: "alice" },
+    watchPicture: () => () => {},
+    ydoc: room.browser,
+  });
+  const { view } = handle;
+  // The row's caret put at the start of its block, and an `X` typed there.
+  const typeInRow = () => {
+    let at = -1;
+    view.state.doc.descendants((node, position) => {
+      if (node.attrs.blockId === rowBlock) at = position + 1;
+      return at < 0;
+    });
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+    typeInEditor(view, "X");
+  };
+  // `Mod-z` is the key of the platform the editor's keymap read as it loaded
+  // (`prosemirror-keymap`).
+  const mod = MAC_PLATFORM.test(navigator.platform) ? "metaKey" : "ctrlKey";
+  // Each Redo key as a browser reports it: Shift+Z as key "Z" with key code 90, through which
+  // `prosemirror-keymap` finds `Mod-Shift-z`, and, with Caps Lock on, as key "z", which it finds by
+  // that name.
+  const redoKeys = [
+    ["Mod+Shift+Z", "Z", { keyCode: 90, shiftKey: true }],
+    ["Mod+Y", "y", { keyCode: 89 }],
+    ["Mod+Shift+Z read as key z", "z", { keyCode: 90, shiftKey: true }],
+  ] as const;
+  try {
+    await held.promise;
+    const before = blocksOf(view);
+    expect(before, "the editor did not draw the document").toHaveLength(3);
+    jest.useFakeTimers();
+    try {
+      typeInRow();
+      expect(blocksOf(view), "row A's edit did not go in").toEqual(
+        withWords(before, "r0", "XThe words above the statement.")
+      );
+      await jump(1000);
+      pressIn(view.dom, "z", { [mod]: true });
+      expect(blocksOf(view), "Mod+Z in row A did not take back row A's edit").toEqual(before);
+      rowBlock = "r1";
+      typeInRow();
+      const rowB = withWords(before, "r1", "XA statement of the spec.");
+      expect(blocksOf(view), "row B's edit did not go in").toEqual(rowB);
+      const typed = roomDocument.toString();
+      pressIn(view.dom, "z", { [mod]: true });
+      expect(blocksOf(view), "Mod+Z in row B did not take back row B's edit").toEqual(before);
+      const spent = roomDocument.toString();
+      pressIn(view.dom, "z", { [mod]: true });
+      expect(
+        blocksOf(view),
+        "Mod+Z in row B with its own history spent changed the document"
+      ).toEqual(before);
+      expect(
+        roomDocument.toString(),
+        "Mod+Z in row B with its own history spent changed the room's"
+      ).toBe(spent);
+
+      const [, redoKey, redoHeld] = redoKeys[0];
+      pressIn(view.dom, redoKey, { [mod]: true, ...redoHeld });
+      expect(blocksOf(view), "Mod+Shift+Z in row B did not redo row B's edit").toEqual(rowB);
+      expect(
+        roomDocument.toString(),
+        "Mod+Shift+Z in row B left the room's document unlike row B's"
+      ).toBe(typed);
+      for (const [name, key, keyHeld] of redoKeys) {
+        pressIn(view.dom, key, { [mod]: true, ...keyHeld });
+        expect(blocksOf(view), `${name} with nothing left to redo changed the document`).toEqual(
+          rowB
+        );
+        expect(
+          roomDocument.toString(),
+          `${name} with nothing left to redo changed the room's`
+        ).toBe(typed);
+      }
+    } finally {
+      realClock();
+    }
   } finally {
     await handle.destroy();
     root.remove();

@@ -200,15 +200,30 @@ each warning of a claim that landed at warn level with the role and the session.
 The session's messages come from a durable consumer the listener keeps for it on Envoy's
 notification stream and relays on `notifications.envoy.deliver.<session id>`, which
 the session subscribes before it registers: its own agent subject, the stored copies of role
-messages to a role it holds, and every followed topic, in stream order. No session receives from
-any other NATS subscription. The
-session answers each frame `received` as it decodes, `done` once Oh My Pi wrote the card or turn
-to the session file (its `message_end`) and no sooner, and `nak` when the host lets the frame go
-unwritten, so a frame not written when the session stops, or published while it was down or
-disconnected, comes again and is shown once, for up to 72 hours. A
-`notifications.team.<name>` topic is stored and delivered like any other followed topic.
+messages to a role it holds, and every followed topic, in stream order.
+No session receives from any other NATS subscription.
+The session answers each frame `received` as it decodes.
+It answers `done` after writing the card or turn to the session file (`message_end`).
+It also answers `done` when it deliberately skips or suppresses the frame.
+It answers `nak` when the host leaves the frame unwritten and unsettled.
+After a stop or disconnect, frames without `done` return for up to 72 hours.
+A frame published while the session is stopped or disconnected also waits for replay.
+Each frame is shown once unless the session skips or suppresses it.
+A `notifications.team.<name>` topic is stored and delivered like any other followed topic.
 `packages/envoy/docs/architecture.md`, "Runtime shape", states the listener's side for every host
 (its "Session consumers" item).
+
+A Legion controller's role-owned watched default-branch workflow topics receive completed runs
+of the configured events.
+Before claiming a delivery or sending a card, the extension acknowledges an explicit
+`conclusion: "success"` in a GitHub envelope's JSON object payload with `done` and persists the
+consumer's resume point.
+That run creates no inbox entry, card, model turn or deferred wake.
+Only a completed default-branch workflow subject bound to the controller's role qualifies;
+ordinary subscriptions, including a controller's non-role-bound subscriptions, still deliver
+successful runs.
+Every other conclusion and every missing, unreadable or non-object payload keeps ordinary
+delivery, even when its summary says "success".
 
 A message published while the session's NATS connection was down, or while the session was not
 running, waits in that consumer: nothing has to be fetched back. It is shown once when the
@@ -503,10 +518,12 @@ carries the stopped request's list where it went, and the two never both add the
 ## The run-end self-check
 
 A run that a person's input armed (a typed prompt, or a Dispatch card from a person) ends with
-one side turn over the conversation, which answers WAITING or PROCEEDING. Only a reply whose first
-word is WAITING steers the agent to open a question in Dispatch. The parse is strict because a
-false WAITING has the agent page a person for nothing, while a false PROCEEDING is only silence.
-A Legion-driven session, a `task` subagent and a run with no UI context are never checked.
+one side turn over the conversation, which answers WAITING or PROCEEDING. The self-check prompt
+lists up to five of the session's open asks, each with its formatted age before its first line.
+Only a reply whose first word is WAITING steers the agent to open a question in Dispatch. The
+parse is strict because a false WAITING has the agent page a person for nothing, while a false
+PROCEEDING is only silence. A Legion-driven session, a `task` subagent and a run with no UI
+context are never checked.
 
 The self-check is on by default.
 Either switch turns it off:
@@ -527,6 +544,38 @@ An invalid file setting produces a startup warning naming the file and `askNudge
 Each warning says the check stays on only when neither form disables it.
 Otherwise, it says which form turns the check off.
 A checkout's `askNudge` section is ignored with a startup notice naming the section and file.
+
+## The turn-end stale-ask check
+
+When a main agent's turn settles, the plugin's `session_stop` handler reads the session's open
+asks from Dispatch (`GET /api/v1/asks/open?author_session=<id>`, bounded at 3 seconds). When at
+least one open ask is at least 24 hours old and no reminder has named it within that same span,
+the handler continues the turn once with a reminder listing the session's open asks with their
+ages, links and per-case instructions (whether a person replied, an approval moved, or a question
+or approval is waiting). `ENVOY_STALE_ASK_HOURS` sets the threshold and cooldown in hours, and
+`0` turns the check off. The run-end self-check's switches (`ENVOY_ASK_NUDGE`,
+`askNudge.enabled`) do not turn this check off.
+
+The cooldown is written to the session transcript (`envoy-stale-asks-prompted`, keyed by session
+id) only when the continuation's run starts (`agent_start`), after an `agent_end` said the host
+goes on with it (`willContinue`). An `agent_end` without `willContinue` drops it. A cancellation
+of the continuation before its run starts drops it too: Esc, `/new`, a switch to another session,
+a session reset and `/btw` abort the signal the host handed the `session_stop` pass, and a move
+along the session tree, which aborts nothing and keeps the session id, emits `session_tree`. A
+`/fork` or a branch into a new session needs neither: it moves to a new session id, whose runs
+never write the old id's cooldown, and the way back to the old id is a session switch, which
+aborts first. So neither a mandatory stop that discards continuations, nor a continuation the host
+drops after announcing it (it then publishes the same `agent_end` again without `willContinue`),
+nor one cancelled before it runs silences asks the agent did not see. Reading across every branch
+of the session file preserves the cooldown across resume and branch navigation, while a `/fork`
+mints a new session id and inherits no cooldown. Multiple loaded copies of the plugin coordinate
+in-process so one stop makes at most one read and one continuation. The check runs in Legion
+sessions as well, stays quiet after a session answers `ready_for_update` until its next run
+starts, and skips `task` subagents, headless runs (`!hasUI`) and continuation stops
+(`stop_hook_active`). It continues only a turn that settled normally (the last reply's
+`stopReason` is `stop`): a stop after a provider refusal or other error, a truncation, an abort,
+a reply ending on a tool call, or no reply at all makes no read, and its asks stay due for the
+next normal stop.
 
 ## Development install
 
@@ -1244,61 +1293,72 @@ CLI outside the form the gate reads and carried an ask for a person (`outcome: "
 - **Which project.** `OMP_ASKGATE_RECORD_PROJECT`, else `LEGION_PROJECT` (a Legion pod has no
   envoy.json, so its environment is the only setting it can carry), else no record at all and no
   Dispatch call.
-- **When.** Once the call has been answered: the gate appends the call's `advisor-gate` entry,
+
+- **When.**
+  Once the call has been answered: the gate appends the call's `advisor-gate` entry,
   returns, and then hands the record to the session's recorder, so no review is ever cut short to
-  pay for it. It never changes the decision. The write runs until Dispatch has answered it or the
-  session's shutdown cuts it — the client asks again under the call's own `Idempotency-Key`, and
-  nothing retries it from outside — so a Dispatch that is slow under load is waited
-  out rather than given up. A record that fails or that the shutdown cuts writes one line to the
-  host's log and appends one `advisor-gate-record` entry, carrying `toolCallId`, `tool`,
-  `recordError` and, for an unmarked write, the record's own `recordId`; the decision's own entry
-  stands as written. Once the session is shutting down, the one `session_shutdown` handler the
+  pay for it.
+  It never changes the decision.
+  Each record's client has a named minute (`DISPATCH_IN_PROCESS_DEADLINE_MS`) for its read, create and append, unless the session's shutdown cuts it first: within that minute the client asks again under the call's own `Idempotency-Key`, and nothing retries it from outside.
+  Dispatch may keep running a write after that minute, and the record then answers `RecordStillRunning`, naming the write and its key, rather than holding the session's later records for the whole server run.
+  An append still running needs no resend; a create still running leaves this record unwritten, and the session's next record collects that create under the document's same key.
+  A record that fails, that is still running at its minute or that the shutdown cuts writes one line to the host's log and appends one `advisor-gate-record` entry, carrying `toolCallId`, `tool`, `recordError` and, for an unmarked write, the record's own `recordId`; the decision's own entry stands as written.
+  Once the session is shutting down, the one `session_shutdown` handler the
   gate binds gives the records 1.25 s from that moment and then cuts them, whether or not the
   gate loaded, and the gate's own handler waits for what is still pending inside the 1.5 s it
   holds shutdown for, so a record still lands, and the entry of one that could not, before the
-  session is sealed; a record cut that way says the shutdown cut it. An unmarked write's record is
+  session is sealed; a record cut that way says the shutdown cut it.
+  An unmarked write's record is
   started from the `tool_result` the CLI's line reached, after that write's `advisor-gate` entry
   is appended and awaited by nothing of the tool result, which returns while the record is still
   in flight: the records of a session are written one at a time and each has the client's own
-  deadline, so a Dispatch that does not answer would otherwise stall every such write. It goes
-  through the one recorder the gate's own records use.
-- **One document per session, written once and appended to.** The document's create carries a
+  deadline, so a Dispatch that does not answer would otherwise stall every such write.
+  It goes through the one recorder the gate's own records use.
+
+- **One document per session, written once and appended to.**
+  The document's create carries a
   header paragraph and no record; every record, the session's first included, is a fenced JSON
-  line appended through `docEdit`. That rule is what keeps a record safe, because an upload of a
+  line appended through `docEdit`.
+  That rule is what keeps a record safe, because an upload of a
   name Dispatch already holds stores a new version of that document and the reader reads the
-  latest version alone, so a second upload would erase every record appended since the first. A
-  process holding no id for the session — a fresh process serving it, or one whose create was cut
+  latest version alone, so a second upload would erase every record appended since the first.
+  A process holding no id for the session — a fresh process serving it, or one whose create was cut
   — reads the document by its name, one request of a few bytes, and appends to that; it creates
-  one only where that read answers 404. The create carries an `Idempotency-Key` of the document's
+  one only where that read answers 404.
+  The create carries an `Idempotency-Key` of the document's
   own, `askgate-doc.` and the sha256 of the project and the name, and a body fixed for the
   session — the header alone, with no record, no time and no plugin version in it — so every
   attempt of it, in this process or another, is one intent Dispatch runs once: it replays a key
   that finished, answers `409 KEY_IN_FLIGHT` while the first run lives, `409 KEY_COMMITTED` where
   that run landed and lost its answer, and `422 KEY_REUSED` for a different body, and the last two
-  send the recorder back to the read and then to the append. Each append carries a key of its own,
+  send the recorder back to the read and then to the append.
+  Each append carries a key of its own,
   the sha256 of the session and the record's id, so an append Dispatch ran late is replayed to its
   next attempt rather than written twice; the same record sent again with another time in its body
-  gets `422 KEY_REUSED`, is not written, and is counted as not confirmed. An append Dispatch made
+  gets `422 KEY_REUSED`, is not written, and is counted as not confirmed.
+  An append Dispatch made
   and gave no copy of its answer for (`409 KEY_COMMITTED`, or a replay of an answer it kept none
-  of) is in the document, so the record is written and counted nowhere as not confirmed. Keys
-  belong to the login that sent them, and every Legion pod writes under the shared agent token,
+  of) is in the document, so the record is written and counted nowhere as not confirmed.
+  Keys belong to the login that sent them, and every Legion pod writes under the shared agent token,
   which is one login for all of them (`requestKeyLogin`,
   `packages/envoy/internal/dispatch/api/request_keys.go`); Dispatch keeps a key 24 h
   (`IdempotencyKeyTTL`), well past the 10 minutes a create's run can hold it
-  (`keyedHandlerLimit`). The records of one session are written one at a time, each sent once the
+  (`IDEMPOTENCY_RUN_LIMIT_MS` in `@legion/contracts`, `contracts.IdempotencyRunLimit` in Go).
+  The records of one session are written one at a time, each sent once the
   one before it has settled, and each carries the time the gate made it, which is what the reader
   counts and sorts by: a write given up on this side may still be running on Dispatch's while the
   next is sent, so the order they land in is not the order they were made.
-- **What is lost, and what is counted.** A session killed between a decision and its write loses
-  that one record, and a session that never reached a gated call writes no document. A record
-  that fails, or that the shutdown cuts, is unconfirmed too — and one given up that way may have
-  landed all the same, so a record the session could not confirm can still be in the document,
-  where the reader counts it once by its `id` and counts the second copy as a duplicate. What no
-  longer happens: a create given up here and committed on Dispatch after later records were
+
+- **What is lost, and what is counted.**
+  A session killed between a decision and its write loses
+  that one record, and a session that never reached a gated call writes no document.
+  A record that fails, that is still running on Dispatch at its named minute, or that the shutdown cuts, is unconfirmed too — and one given up that way may have landed all the same, so a record the session could not confirm can still be in the document, where the reader counts it once by its `id` and counts the second copy as a duplicate.
+  A create still running at its minute leaves its own record unwritten, and the session's next record collects that create under the same key.
+  What no longer happens: a create given up here and committed on Dispatch after later records were
   written cannot replace them, since every create of that document is the one keyed create, and
   two processes writing one session's first record at the same moment make that same one create
-  between them. What the
-  machine could not get Dispatch to confirm is counted on the machine's own side: `--sessions`
+  between them.
+  What the machine could not get Dispatch to confirm is counted on the machine's own side: `--sessions`
   counts the entries carrying a `recordError` as **decision records not confirmed**, an upper
   bound on what the day's `--dispatch-project` counts cannot hold.
 

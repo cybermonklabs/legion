@@ -546,7 +546,7 @@ async function requestsOf(
 
 /** Who is reading as a surface that calls `useIsHuman` with `options` reads it: the hook alone. */
 function ReadsWhoIsReading({ options }: { options?: EventFreshness }): ReactNode {
-  useIsHuman(options);
+  useIsHuman({ freshness: options });
   return null;
 }
 
