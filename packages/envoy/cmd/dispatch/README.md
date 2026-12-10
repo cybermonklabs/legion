@@ -8587,10 +8587,31 @@ Each item below names a path with its method and identity, then its purpose.
   At each connection of the hub's listener to Postgres, the hub reads every `legion` and `legion_issue` view again, so a notification sent while the listener was down leaves no view stale.
   Dispatch never refuses a `legion_issue` view for a project that names no daemon: its body then says `configured` `false`.
   A well-formed view has one refusal, an `error` frame with the route's code `NOT_FOUND`, for a key that names no issue.
-  An events subscription resumes after a decimal event id;
-  its `events_start` says `replay_complete: true` when that id is at or below the log's head and the gap fits the replay's bounds (at most 256 events whose frames total at most 1 MiB), so every event after it is replayed before it goes live and a client may skip the refresh it would owe the gap, and `false` with no resume, past either bound, or above the head (a log that was reset).
-  An events subscription that falls 64 events behind the relay catches up from the log within the same bounds and goes on;
-  past them, or once the log is reset, it ends as `behind` and the page subscribes again.
+  An events subscription replays the events it missed, catches up after a drop, and logs each drop, catch-up and end:
+
+  - An events subscription resumes after a decimal event id;
+    its `events_start` says `replay_complete: true` when that id is at or below the log's head and the gap fits the replay's bounds (at most 3000 events whose encodings, display trees included, total at most 16 MiB: `maxLiveReplay` and `maxLiveReplayBytes`), so every event after it is replayed before it goes live and a client may skip the refresh it would owe the gap, and `false` with no resume, past either bound, or above the head (a log that was reset).
+    The bounds limit the memory and the work of one replay, not a span of time: how many events commit in a minute varies.
+    An events subscription that falls 64 events behind the relay catches up from the log within the same bounds and goes on;
+    past them, or once the log is reset, it ends as `behind` and the page subscribes again.
+
+  - Each drop of an events subscription, each catch-up after a drop, and each `ended` frame of an events subscription logs one line:
+    `dispatch: the event relay dropped an events subscription that fell behind` at the drop, `dispatch: an events subscription caught up from the event log after a relay drop` once the events it caught up are queued for the socket, `dispatch: an events subscription stopped before it queued its catch-up` when the socket or the subscription ends first, and `dispatch: an events subscription ended as behind` at each `ended` frame.
+    A read that fails before the feed starts also warns `dispatch: an events subscription could not …; it ends, and its page subscribes again` before the retry's wait that comes ahead of its `ended` frame.
+    That warning carries only the read's `error`, and the `ended` line logged after it carries the rest.
+
+  - Each line of a drop, a catch-up or an `ended` frame names the subscription (`sub`) and `after`, the id it holds every event through, which a subscription that named no since and has not started lacks.
+    A line whose catch-up or replay read the relay's cursor also names that cursor as `through`, so the gap it counted is `(after, through]`.
+    The group `lag` holds what the reads counted of that gap: `lag.events`, its events, and `lag.bytes`, the bytes of the frames' `event` members (`encodeLiveEvent`, display trees included).
+    Beside each, `lag.events_measure` or `lag.bytes_measure` says how far it is known.
+    `exact` is the whole count.
+    `at_least` is a lower bound, where a read stopped just past a bound: an event count of 3001, whose bytes are `unknown`, or the bytes encoded through the first event past 16 MiB, beside an exact event count.
+    `unknown`, with no number, is a count nothing took: at the drop, at a reset or a shutdown, or where a read failed before it counted.
+    No read runs or goes on only to fill a line.
+
+  - An `ended` line's `reason` is `past the replay's event bound`, `past the replay's byte bound`, `the event log was reset`, `the event relay ended its run: the event log was reset, or the server is shutting down`, or `could not …` for a read or a relay subscription that failed, and then the line is a warning that carries the `error`.
+    Its `queued` says whether the `ended` frame was queued for the socket, and is `false` when the socket or the subscription ended first.
+
   An agent view holds at most 8 MiB of queued frames and ends as `behind` past that.
   Every agent view open when Dispatch's agent-stream NATS connection drops or closes also ends as `behind`, since a frame a session publishes before the reconnect reaches no view; the connection's own log line, `envoy nats disconnected` with a `name` that begins with `dispatch-agent-stream`, marks each outage.
   An agent view whose session listens on its control subject but answers no replay request within 2 s (`agentStreamReplayTimeout`) sends none of the session's frames until the session answers the request of a later re-arm, every 10 s: the page marks a gap before a frame that comes ahead of any replay, but can load that gap only from the cursor a replay gives, so the replay goes first; a session nobody listens for gets its frames at once.
