@@ -575,6 +575,11 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.RunIdentityChecks: update table":                   {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: update table":      {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: insert into table": {},
+	// A consumer-name family's selection records and sentinel (consumernames/pgstore's put, the
+	// store of Dispatch's and the daemons' families): intake_consumers
+	// (consumernames.IntakeConsumersTable), which is not projected.
+	"packages/envoy/consumernames/pgstore/pgstore.go#pgstore.*Store.put: insert into table": {},
+	"packages/envoy/consumernames/pgstore/pgstore.go#pgstore.*Store.put: update table":      {},
 	// The writer hold's tables in cipher's own database (natshold.Store, created by
 	// internal/cipher/store/migrations/0044_nats_hold.up.sql), each named by its schema at runtime
 	// (Store.table): nats_hold and its log, the hold records and their deletes, and the cutover
