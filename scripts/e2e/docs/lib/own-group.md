@@ -17,3 +17,4 @@ It reads the ignored signals through the shell's own `trap -p` of each signal, a
 It holds that `untilExecDone` resolves for a process whose environment reads, and that for a process whose environment reads empty, as one inside its exec does, it fails at the end it is given, naming what the exe link and the environment read.
 `lib/run-processes.test.ts`, `lib/process-tree.test.ts`, `lib/leftovers.test.ts`, `lib/unread-proc.test.ts`, `lib/claude-backend-guards.test.ts` and `packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts` use `ownGroup`.
 The `lib/` files gate those rows on perl with `hostGate` (`@legion/test-fixtures/host-tools`): a host without perl skips them by name outside CI and fails them by name under `GITHUB_ACTIONS`.
+`packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts` gates its rows on perl with `skipWithout("perl")` from the same module: a host without perl skips them by name, under `GITHUB_ACTIONS` too.

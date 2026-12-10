@@ -171,6 +171,8 @@ filegroup(
 filegroup(
     name = "reads_pi_legion",
     srcs = [
+        # scripts/skill-scenarios/rig.test.ts's judge-omp rows and its controller profile row run
+        # rig.sh's judge_profiles and cmd_profile, which read the Oh My Pi pin.
         ".omp-pin",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],

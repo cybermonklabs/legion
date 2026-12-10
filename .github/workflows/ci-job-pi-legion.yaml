@@ -72,7 +72,7 @@ jobs:
     # score.test.ts in four workers (`bun test --parallel=4 --timings=test-timings.json`; README.md,
     # "Development", says why the count is fixed and why the slowest files start first), one per
     # CPU of this runner, so it lasts as long as its slowest worker. The 500 s allowance is over
-    # the single Test pi-legion command's measured 442 s (run 46871977679, job 143429515410).
+    # the 442 s an earlier single Test pi-legion command took (run 46871977679, job 143429515410).
     # Run one after another, the files took a median 774 s on 2026-11-22. The step's second
     # command, `test:score`, runs score.test.ts alone, which gives the other 20: in main's
     # merge-group runs 45723571545, 45721434343 and 45721301880 the file took at most 20 s inside

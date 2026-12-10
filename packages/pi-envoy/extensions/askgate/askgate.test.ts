@@ -5868,7 +5868,8 @@ describe("the literal grammar, widened to forms with no expansion", () => {
 // carries no marker, and the CLI refuses its gated write (the real-binary rows in
 // askgate-omp.test.ts drive both languages).
 describe("eval cells that run the dispatch CLI (A1)", () => {
-  /** Main's spec scorer fixture of an agent that ran the CLI from a Python cell (score.test.ts). */
+  /** The Python cell an earlier spec scorer fixture staged: it runs the CLI's doc-edit through
+   * subprocess.run and prints its output. */
   const SCORER_PYTHON =
     "import subprocess\nr = subprocess.run(['dispatch', 'doc-edit', '--issue', 'LWEVAL-7', '--artifact', 'spec', '--ops-json-file', 'ops.json'], capture_output=True, text=True)\nprint(r.stdout)";
   const CELLS: Array<[string, string]> = [

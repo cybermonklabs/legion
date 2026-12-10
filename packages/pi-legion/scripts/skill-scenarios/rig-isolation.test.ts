@@ -28,8 +28,8 @@ import { fileRowLimit, RIG_BATCH, SCRIPT_RUN } from "./test-limit";
 //     its DATABASE_URL names;
 //   - seed.ts: records the Dispatch that each seed reached, and writes the fixture;
 //   - tmux: runs the pane's command at once;
-//   - systemd-run and bwrap: run the command after their `--` (launch's own scope and view are
-//     rig.test.ts's rows; a user scope needs a user bus, which a CI runner has not got);
+//   - systemd-run and bwrap: run the command after their `--` (launch's view is rig.test.ts's
+//     rows; a user scope needs a user bus, which a CI runner has not got);
 //   - mise: answers `mise where <pin>` with a pin whose bin/omp is the agent, which records the
 //     Dispatch variables of its environment, and runs `mise x <pin> -- <command>` as the command
 //     (a run names its pin's omp by path).
