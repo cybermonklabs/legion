@@ -425,6 +425,9 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	a.last = nil
 	a.fact = startFact(fact, a.now())
 	defer func() { a.fact = factRun{} }()
+	// The fact's reads of the project's live records are counted in the context it hands down
+	// (factReadsKey), so a read outside any fact, which runs beside this one, counts in none.
+	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
 	if read, ok := fact.(intake.RankDecisionRead); ok {
 		matched, err := a.applyRankRead(ctx, tx, read)
 		if err != nil || !matched {

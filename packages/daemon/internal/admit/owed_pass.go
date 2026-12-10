@@ -71,15 +71,15 @@ type owedTodoWake struct {
 	due   time.Time
 }
 
-// factRun is what Apply records of the fact it runs: its type name and when Apply began it, the
-// reads of the project's live records it made (liveIssues), whether it owes a pass (endFact),
-// whether it owes it for a record admission reads it wrote (record.RecordsWritten, owe), the todo
-// wake it owes with it, and the pass it runs (beginPass), nil for none.
+// factRun is what Apply records of the fact it runs: its type name and when Apply began it,
+// whether it owes a pass (endFact), whether it owes it for a record admission reads it wrote
+// (record.RecordsWritten, owe), the todo wake it owes with it, and the pass it runs (beginPass),
+// nil for none. The fact's reads of the project's live records are counted in the context Apply
+// hands down (factReadsKey) rather than here, since a read outside any fact runs while a fact does.
 type factRun struct {
 	name     string
 	owedPass bool
 	began    time.Time
-	reads    int
 	owes     bool
 	wrote    bool
 	todo     *owedTodoWake
@@ -91,6 +91,11 @@ func startFact(fact intake.Fact, now time.Time) factRun {
 	_, owedPass := fact.(intake.OwedPass)
 	return factRun{name: fmt.Sprintf("%T", fact), owedPass: owedPass, began: now}
 }
+
+// factReadsKey is the context key of the count of the reads of the project's live records the
+// fact Apply runs has made (liveIssues): Apply puts it in the context it hands down, and its
+// pass's line names it (endFact, logPass).
+type factReadsKey struct{}
 
 // passRun is a pass Apply runs (beginPass): its report as it stands once its transaction commits
 // (passed), the owed todo wake it found standing when it began, which it pays, whether it pays the
@@ -107,9 +112,15 @@ type passRun struct {
 }
 
 // liveIssues is the project's live records (record.Store.LiveIssues), counted among the reads of
-// the fact Apply runs, which its pass's line names.
+// the fact Apply runs where ctx carries that fact's count (factReadsKey), which its pass's line
+// names. A read outside any fact counts nothing and writes nothing of admission's: the state
+// route's reading of the architect-stalled arms (ArchitectStallArms) and the entry sweep's gate
+// (OwesEntryWork) read the project on goroutines of their own while a fact runs, and a pass's
+// reads are the reads of its own fact alone.
 func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
-	a.fact.reads++
+	if reads, ok := ctx.Value(factReadsKey{}).(*int); ok {
+		*reads++
+	}
 	return a.store.LiveIssues(ctx, tx, a.project)
 }
 
@@ -185,7 +196,8 @@ func (a *Admission) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func()
 // endFact registers what the fact's commit records before the next fact can take its turn
 // (afterCommitBeforeNextFact): the pass it owes, which raises the owed count (owe), and the pass it
 // ran, which pays what it read (passed). The pass's line is written once the fact commits, after
-// the turn is handed on, since a hook that holds the turn writes nothing (logPass). A fact whose
+// the turn is handed on, since a hook that holds the turn writes nothing (logPass), with the reads
+// of the project's live records the fact made, as ctx counted them (factReadsKey). A fact whose
 // transaction rolls back records nothing and writes no line. A pass whose commit's outcome the
 // store cannot say records that it is unsettled (unsettle) before the fact hands its turn on
 // (store.OnCommitOutcomeUnknown), while its other hooks wait for the store's answer; a joined
@@ -197,7 +209,9 @@ func (a *Admission) endFact(ctx context.Context) {
 		afterCommitBeforeNextFact(ctx, func() { a.owe(todo, wrote) })
 	}
 	if run := a.fact.pass; run != nil {
-		run.reads = a.fact.reads
+		if reads, ok := ctx.Value(factReadsKey{}).(*int); ok {
+			run.reads = *reads
+		}
 		afterCommitBeforeNextFact(ctx, func() { a.passed(run) })
 		afterCommit(ctx, func() { a.logPass(run) })
 		if store.CommitScoped(ctx) {

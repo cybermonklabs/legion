@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -696,6 +697,112 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	applyOwedPass(t, pool, admission, last.Began)
 	if reads.live != 0 || len(loggedAs(t, &logged, "admission: pass")) != 1 {
 		t.Fatalf("an owed pass with nothing owed read the project %d times or wrote a pass line, want no pass", reads.live)
+	}
+}
+
+// readBesideTheFacts marks the context of a read of the project that runs outside any fact, on a
+// goroutine of its own beside them, as the state route's and the entry sweep's gate's do.
+type readBesideTheFacts struct{}
+
+// factLiveReads counts the reads of the project's live records admission makes through its store
+// in the facts it applies, and holds each of them for factReadHold before it reads, as a read of a
+// large project takes its time, so the reads beside the facts land while a fact stands between
+// its count of a read and its next statement. A read whose context is marked as one beside the
+// facts (readBesideTheFacts) it neither counts nor holds. Every other read and write is the real
+// store's.
+type factLiveReads struct {
+	record.Store
+	live atomic.Int64
+}
+
+// factReadHold is how long factLiveReads holds a fact's read of the project's live records. It is
+// a sleep rather than a signal to the goroutine beside the facts: a signal would order the fact's
+// count before the read beside it, and the race detector would see no race between the two.
+const factReadHold = 20 * time.Millisecond
+
+func (s *factLiveReads) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]record.Issue, error) {
+	if ctx.Value(readBesideTheFacts{}) == nil {
+		s.live.Add(1)
+		time.Sleep(factReadHold)
+	}
+	return s.Store.LiveIssues(ctx, tx, project)
+}
+
+// A pass line's reads are the reads of the project's live records its own fact made, whatever
+// reads the project beside the facts: the state route reads the architect-stalled arms
+// (ArchitectStallArms) and the entry sweep's gate asks whether the sweep owes work
+// (OwesEntryWork), each in a read-only transaction of its own on a goroutine of its own, outside
+// any fact and while one runs. Here a goroutine asks both over and over while controller ticks,
+// each of which runs its pass and holds each of its reads a moment (factLiveReads), are applied
+// one after another, and each tick's line names exactly the reads the store saw in that tick's own
+// transaction. A read outside a fact that counted itself among the fact's reads would write
+// admission's record of the fact while Apply writes it, which the race detector reports, and would
+// add to the line of whatever fact ran beside it.
+func TestAPassLineCountsItsOwnFactsReadsWhileTheStateAndTheSweepsGateRead(t *testing.T) {
+	t.Parallel()
+	const root, ticks = "LEGION-100", 20
+	pool := migratedPool(t)
+	var logged bytes.Buffer
+	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
+	reads := &factLiveReads{Store: admission.store}
+	admission.store = reads
+	seedSlotted(t, pool, root, "A")
+
+	beside := context.WithValue(context.Background(), readBesideTheFacts{}, true)
+	done := make(chan struct{})
+	var asked atomic.Int64
+	var readers sync.WaitGroup
+	readers.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			if err := pgx.BeginTxFunc(beside, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+				if _, err := admission.ArchitectStallArms(beside, tx); err != nil {
+					return fmt.Errorf("read the architect-stalled arms: %w", err)
+				}
+				if _, err := admission.OwesEntryWork(beside, tx); err != nil {
+					return fmt.Errorf("ask the entry sweep's gate: %w", err)
+				}
+				return nil
+			}); err != nil {
+				t.Errorf("read the project beside the facts: %v", err)
+				return
+			}
+			asked.Add(1)
+		}
+	})
+	stop := sync.OnceFunc(func() {
+		close(done)
+		readers.Wait()
+	})
+	defer stop()
+
+	own := make([]int64, ticks)
+	for i := range ticks {
+		reads.live.Store(0)
+		applyUnsettled(t, pool, "controller", fmt.Sprintf("tick-%d", i), intake.ControllerTick{}, admission)
+		own[i] = reads.live.Load()
+	}
+	stop()
+
+	if asked.Load() == 0 {
+		t.Fatal("the goroutine beside the facts read the project not once, want it reading while the ticks ran")
+	}
+	lines := loggedAs(t, &logged, "admission: pass")
+	if len(lines) != ticks {
+		t.Fatalf("the ticks wrote %d pass lines, want %d, one each: %v", len(lines), ticks, lines)
+	}
+	for i, line := range lines {
+		if own[i] == 0 {
+			t.Fatalf("tick %d read none of the project's live records, want its pass's read", i)
+		}
+		if line["fact"] != "intake.ControllerTick" || line["reads"] != float64(own[i]) {
+			t.Errorf("the pass line of tick %d = %v, want the tick's and %d reads, its own fact's: a read outside any fact counts in none",
+				i, line, own[i])
+		}
 	}
 }
 

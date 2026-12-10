@@ -2724,7 +2724,7 @@ tells nothing: that completion decides the issue.
   A fact that keeps its own pass, such as the controller tick, the boot or a rank read, writes the line with its own type (`intake.ControllerTick`, `intake.DaemonBooted`, `intake.RankDecisionRead`) and `owed` false.
   `began` is when the pass began, under the fact lock, and `duration` runs from then to its commit (integer nanoseconds in the JSON log).
   `paid` is the count of passes owed since the daemon started, as the pass read it when it began: the pass pays every owe up to that count, whatever its `fact`, so no owed pass follows it until a fact owes again.
-  `reads` counts the reads of the project's live records the pass's fact made, `paused` is true where the project's pause stopped the pass before it read anything, and `admitted` and `released` count the issues it admitted and the slots it released.
+  `reads` counts the reads of the project's live records the pass's own fact made, never a read outside any fact such as the state route's, `paused` is true where the project's pause stopped the pass before its promotion (such a pass reads the project only to judge the admission block, where it pays the owe of a fact that wrote records), and `admitted` and `released` count the issues it admitted and the slots it released.
   A pass whose transaction rolled back writes no line.
 - **`admission: the owed pass failed; the pass stays owed`** (a warning with `error` and `failures`).
   The daemon could not apply its owed admission pass: `error` says why, and `failures` counts the owed pass's failures in a row.
