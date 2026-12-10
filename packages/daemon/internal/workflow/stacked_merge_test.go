@@ -770,7 +770,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				assertStackedWait(t, pool, child, base, childAt.Add(time.Minute))
 				pr := recordedPR(t, pool, child)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					path, err := engine.stackedMergePath(t.Context(), tx, &pr, nil)
+					path, err := engine.stackedMergePath(t.Context(), tx, &pr)
 					if err == nil && (path.carrier != nil || path.waitFor != base || path.older != baseMergedEarly || path.unordered) {
 						t.Errorf("stacked path after the intermediate merge = %+v, want a wait for %s, older %t", path, base, baseMergedEarly)
 					}
