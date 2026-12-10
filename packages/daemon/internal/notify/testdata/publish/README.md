@@ -90,8 +90,8 @@ own issue, so its own role: `ACME-9001` is the role a live holder holds.
 | `503-bus-unanswered` | The NATS server stopped under the listener after `/v1` opened. |
 | `503-maybe-stored-in-process` | Three NATS servers. The listener is connected to `n1` alone; its stream is held in three copies led by `n1`, and each of its buckets in one copy on `n1` (a bucket elsewhere is raised to three copies, led by `n1`, and lowered to one, which keeps the leader), since a bucket's direct get may be answered by any copy. `n2` and `n3` are stopped (`SIGSTOP`) for the send: the first forward waits out its 2 s with no answer, and the next is refused as in process under the same `Nats-Msg-Id` until the 4 s window ends. |
 | `503-stored-copy-unreadable` | A publish stored for the holder, its stored message removed (`nats stream rmm`), and the same key again: the listener's record of that forward names the removed copy. |
-| `503-stored-copy-unreadable-maybe-stored` | A publish stored for holder B and its stored message removed, the role then claimed by holder A, and the listener started again, which keeps no record of the forward to B. The stream is filled to its `ENVOY_STREAM_MAX_BYTES`, and the same key sent: each forward to A fails with no refusal, the stream being full. A second into the send, B's claim record is written back with `nats kv put` (the listener's own claim route refuses a takeover while the stream is full, since it first stores a takeover record there), and the forward to B meets the stream's duplicate verdict, which names the removed copy. |
-| `504-delivery-failed` | A stream at its `ENVOY_STREAM_MAX_BYTES` (1 MiB), filled with `nats pub`: every forward is refused as full until the 4 s window ends. |
+| `503-stored-copy-unreadable-maybe-stored` | A publish stored for holder B and its stored message removed, the role then claimed by holder A, and the listener started again, which keeps no record of the forward to B. The stream is filled to its byte limit, 1 MiB, the limit its row takes in the full server's table apply (`fixturebuckets -row-max-bytes ENVOY_NOTIFICATIONS=1048576`), and the same key sent: each forward to A fails with no refusal, the stream being full. A second into the send, B's claim record is written back with `nats kv put` (the listener's own claim route refuses a takeover while the stream is full, since it first stores a takeover record there), and the forward to B meets the stream's duplicate verdict, which names the removed copy. |
+| `504-delivery-failed` | A stream at its byte limit (1 MiB, set by the full server's table apply), filled with `nats pub`: every forward is refused as full until the 4 s window ends. |
 | `504-receipt-timeout` | The listener at `d05a4bb416e`, and a live, self-subscribed holder no process answers for, so no receipt comes. |
 
 `503-stored-copy-unreadable-maybe-stored` is `deliveredHeld`'s stored-copy 503 with
@@ -130,8 +130,10 @@ It takes the commit of the listener, and answer ids where it makes only those; w
 every answer of a listener that confirms a role message before it answers, which is every answer
 but `504-receipt-timeout`. It builds `packages/envoy/cmd/listener` at that commit in a worktree of
 its own, `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for
-both listeners), natscli v0.5.2, and, at the checkout's own commit, the capture program and the
-notify package's test binary (`go test -c`). Every listener and NATS server it starts listens on
+both listeners), natscli v0.5.2, and, at the checkout's own commit, the capture program, the
+notify package's test binary (`go test -c`) and `fixturebuckets`, which applies the checkout's
+topology table to each NATS server before its listener starts, as the deployment's provisioning
+step does, each byte limit capped at 256 MiB. Every listener and NATS server it starts listens on
 loopback alone, and each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its
 own and the settings the script gives it. The capture program reads each bearer from a file in
 `CAPTURE_WORK` (`-token-file`).

@@ -359,16 +359,22 @@ start_process() {
   record_start "$!" || started_at[$!]=gone
 }
 
-# provision_fixture_buckets BIN URL [LOG] runs BIN, a build of envoy's fixturebuckets command, on
-# the run's own NATS server at URL, which then holds every bucket a listener copies: no listener
-# creates one, so a run provisions its server after it starts and before any listener
-# does. Its output goes to LOG, or its standard output nowhere without one, and a failure fails the
-# run naming URL, and LOG when there is one.
+# provision_fixture_buckets BIN URL [LOG [FLAG…]] runs BIN, a build of envoy's fixturebuckets
+# command, with each FLAG, on the run's own NATS server at URL: it applies the topology table there
+# (every stream and bucket a listener opens) and marks the server as a fixture's. No listener
+# creates a bucket it copies, so a run provisions its server after it starts and before any
+# listener does. A server with no file store limit of its own (plain `nats-server -js`, the NATS
+# image) takes `-max-bytes-cap $((256 << 20))`, since it cannot reserve the table's byte limits;
+# natsd's file store holds them. Its output goes to LOG, or its standard output nowhere when LOG is
+# empty or not given, and a failure fails the run naming URL, and LOG when there is one.
 provision_fixture_buckets() {
-  if [ -n "${3:-}" ]; then
-    "$1" -url "$2" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the buckets a listener copies; see $3"
+  local bin=$1 url=$2 log=${3:-}
+  shift 2
+  [ "$#" -eq 0 ] || shift
+  if [ -n "$log" ]; then
+    "$bin" -url "$url" "$@" >"$log" 2>&1 || fail "fixturebuckets could not apply the topology table to $url; see $log"
   else
-    "$1" -url "$2" >/dev/null || fail "fixturebuckets could not provision $2 with the buckets a listener copies"
+    "$bin" -url "$url" "$@" >/dev/null || fail "fixturebuckets could not apply the topology table to $url"
   fi
 }
 

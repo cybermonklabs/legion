@@ -373,9 +373,9 @@ means carrying the patch to the new version.
 `@legion/envoy-client/test/stall-scenario` (Bun only, not built, in `test/`) are what the stall
 tests run: a TCP proxy whose `freeze()` stops forwarding on, and stops reading, the connections
 open at that moment without closing either side, and which records when each connection was
-accepted, first subscribed and closed; a real natsd and listener on loopback, with the copied
-key-value buckets provisioned by `fixturebuckets` before the listener starts (`monitorUrl` is
-natsd's monitoring port); and
+accepted, first subscribed and closed; a real natsd and listener on loopback, with the topology
+table applied to natsd by `fixturebuckets` before the listener starts, at the session age a caller
+gives as `sessionMaxAge` (`monitorUrl` is natsd's monitoring port); and
 `runFreezeScenario`, the freeze both plugins' stall tests put their session through. The stack's
 `exited()` names natsd or the listener once either has exited, with its exit code or signal, and
 each live wait (`@legion/test-fixtures/wait`'s `until`) checks it on every

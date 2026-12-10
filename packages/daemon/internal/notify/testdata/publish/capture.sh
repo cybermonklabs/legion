@@ -196,7 +196,8 @@ nats_server_version=$(cd "$work/listener/packages/envoy" && go list -m -f '{{.Ve
 (cd "$work" && GOBIN="$bin" go install github.com/nats-io/natscli/nats@v0.5.2)
 (cd "$repo/packages/daemon" && go build -o "$bin/capture" ./internal/notify/publishcapture)
 (cd "$repo/packages/daemon" && go test -c -o "$bin/notify.test" ./internal/notify)
-echo "capture.sh: built the listener, nats-server $nats_server_version, natscli v0.5.2, the capture program and the notify test binary"
+(cd "$repo/packages/envoy" && go build -o "$bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+echo "capture.sh: built the listener, nats-server $nats_server_version, natscli v0.5.2, the capture program, the notify test binary and fixturebuckets"
 
 # --- NATS and the listener -----------------------------------------------------------------------
 
@@ -218,6 +219,19 @@ nats_healthy() {
 nats_login_url() {
 	printf 'nats://%s:%s' "$1" "$2"
 	printf '@127.0.0.1:%s' "$3"
+}
+
+# apply_table <name> <url> [flag...] is each NATS server's provisioning step: it applies this
+# checkout's topology table to the server at url (fixturebuckets, which takes the URL in its
+# environment, since the main server's carries the admin's login), with each flag, and keeps its
+# output in logs/fixturebuckets-<name>.log. No server here sets a file store limit that holds the
+# table's byte limits, so each is capped at 256 MiB; a flag's own row limit wins over the cap. The
+# listener commits this script captures with keep a stream the table stamped as it is.
+apply_table() {
+	local name=$1 url=$2
+	shift 2
+	FIXTUREBUCKETS_URL=$url "$bin/fixturebuckets" -max-bytes-cap $((256 << 20)) "$@" >"$logs/fixturebuckets-$name.log" 2>&1 ||
+		die "fixturebuckets could not apply the topology table to the $name NATS server; see $logs/fixturebuckets-$name.log"
 }
 
 # listener <name> <port> <VAR=value...> starts the listener built at the commit on 127.0.0.1:<port>
@@ -387,6 +401,7 @@ authorization {
 }"
 	main_nats_pid=$started
 	until_true 60 "the main NATS server answering" nats_healthy 8221
+	apply_table main "$(nats_login_url admin capture-admin 4221)"
 	listener main "$main_port" NATS_URLS="$(nats_login_url listener capture-listener 4221)" ENVOY_API_TOKEN="$token"
 	main_pid=$started
 	await_v1 "$main_port"
@@ -613,12 +628,13 @@ cluster_act() {
 }
 
 # placed is whether the cluster holds the listener's stream in three current copies led by n1, and
-# each of its buckets in one copy on n1, moving each there where it is not. A bucket's read is a
+# each other store in one copy on n1, moving each there where it is not. A bucket's read is a
 # direct get, which any copy may answer, so only a bucket held on n1 alone is read while n2 and n3
-# are stopped; the stream's forward needs copies the stopped servers hold. The listener runs with
-# one copy of each (no ENVOY_NATS_REPLICAS), and keeps the stream's three, since it only raises a
-# stream's copies. A bucket on another server is raised to three copies, led by n1, and lowered to
-# one again, which a scale down keeps on the leader (nats-server's sortScaleDownPeers).
+# are stopped; the stream's forward needs copies the stopped servers hold. The table is applied at
+# one copy of each store (apply_table, -replicas 1), the listener runs with one copy (no
+# ENVOY_NATS_REPLICAS), and keeps the stream's three, since it only raises a stream's copies. A
+# store on another server is raised to three copies, led by n1, and lowered to one again, which a
+# scale down keeps on the leader (nats-server's sortScaleDownPeers).
 placed() {
 	local stream info replicas current leader placed=0
 	for stream in $(cluster_nats stream ls --names); do
@@ -672,6 +688,7 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 	for i in 1 2 3; do
 		until_true 120 "n$i's JetStream answering" nats_healthy "823$i"
 	done
+	apply_table cluster nats://127.0.0.1:4231 -replicas 1
 	listener cluster 19030 NATS_URLS=nats://127.0.0.1:4231 ENVOY_API_TOKEN="$token"
 	local cluster_listener=$started
 	await_v1 19030
@@ -710,16 +727,16 @@ full_url=http://127.0.0.1:$full_port
 full_nats() { "$bin/nats" --server nats://127.0.0.1:4241 "$@"; }
 
 full_listener() {
-	listener full "$full_port" NATS_URLS=nats://127.0.0.1:4241 ENVOY_STREAM_MAX_BYTES=1048576 ENVOY_API_TOKEN="$token"
+	listener full "$full_port" NATS_URLS=nats://127.0.0.1:4241 ENVOY_API_TOKEN="$token"
 	full_pid=$started
 	await_v1 "$full_port"
 }
 
-# fill fills the listener's stream to its byte limit (ENVOY_STREAM_MAX_BYTES, which it refuses
-# past, keeping what it holds) with messages on a team topic, each size until one is refused. Each
-# body goes to the nats CLI on its standard input, since one argument of 256 KiB is past the bound
-# Linux puts on a single argument (MAX_ARG_STRLEN, 128 KiB), and the refusal that ends each size is
-# kept in logs/fill.log.
+# fill fills the listener's stream to its byte limit (1 MiB, its row's limit the full server's
+# apply sets, which it refuses past, keeping what it holds) with messages on a team topic, each
+# size until one is refused. Each body goes to the nats CLI on its standard input, since one
+# argument of 256 KiB is past the bound Linux puts on a single argument (MAX_ARG_STRLEN, 128 KiB),
+# and the refusal that ends each size is kept in logs/fill.log.
 fill() {
 	local size n
 	for size in 262144 16384 1024 64 1; do
@@ -744,6 +761,7 @@ http: 127.0.0.1:8241
 jetstream { store_dir: \"$work/full-nats\" }"
 	local full_nats_pid=$started
 	until_true 60 "the full NATS server answering" nats_healthy 8241
+	apply_table full nats://127.0.0.1:4241 -row-max-bytes ENVOY_NOTIFICATIONS=1048576
 	full_listener
 	register "$full_port" ses_capture_full_a
 	register "$full_port" ses_capture_full_b
@@ -796,6 +814,7 @@ http: 127.0.0.1:8251
 jetstream { store_dir: \"$work/receipt-nats\" }"
 	local receipt_nats_pid=$started
 	until_true 60 "the receipt NATS server answering" nats_healthy 8251
+	apply_table receipt nats://127.0.0.1:4251
 	listener receipt 19050 NATS_URLS=nats://127.0.0.1:4251 ENVOY_API_TOKEN="$token"
 	local receipt_pid=$started
 	await_v1 19050

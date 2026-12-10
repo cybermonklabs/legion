@@ -165,7 +165,6 @@ go_test(
         "//packages/envoy/infra/provider",
         "//packages/envoy/infra/routes",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
         "//packages/envoy/internal/dispatch/store",

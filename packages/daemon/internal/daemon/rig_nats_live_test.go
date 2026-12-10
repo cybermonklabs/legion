@@ -12,8 +12,9 @@
 //   - the daemon connects as a user of its own holding natsgrant.Daemon, read at this head,
 //     since the daemon the rig runs is this head's (natsauth.DaemonSeed, `nats_daemon_nkey_seed_file`);
 //   - Dispatch connects as a user of its own holding core.DispatchPermissions;
-//   - the rig's own reads (a stored notice, the stream's state) go through a user of the harness's
-//     that holds every subject, which no process under test is handed.
+//   - the rig's own reads (a stored notice, the stream's state) and the table's apply before any
+//     listener starts (provisionTable, the hub's provisioning step) go through a user of the
+//     harness's that holds every subject, which no process under test is handed.
 //
 // The three sets of core are read at the envoy-infra release production renders its users with
 // (testenvoy.PinnedGrantsRevision, the deployment repository's envoy-cluster/Pulumi.yaml), by
@@ -50,6 +51,7 @@ import (
 
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -152,11 +154,13 @@ type rigNATS struct {
 	url, dispatchURL string
 
 	listenerSeedFile, daemonSeedFile string
-	adminSeed                        string
-	dispatchPassword                 string
-	sessionPublic                    string
-	listenerPublic, daemonPublic     string
-	adminPublic                      string
+	// adminSeedFile holds adminSeed, for the one process outside this one that connects as the
+	// harness's user: fixturebuckets, which applies the table (provisionTable).
+	adminSeed, adminSeedFile     string
+	dispatchPassword             string
+	sessionPublic                string
+	listenerPublic, daemonPublic string
+	adminPublic                  string
 
 	log    string
 	cmd    *exec.Cmd
@@ -179,8 +183,10 @@ func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) 
 	n.dispatchPassword = strings.ToLower(randomSuffix(t)) + strings.ToLower(randomSuffix(t))
 	n.listenerSeedFile = filepath.Join(n.dir, "listener.seed")
 	n.daemonSeedFile = filepath.Join(n.dir, "daemon.seed")
+	n.adminSeedFile = filepath.Join(n.dir, "admin.seed")
 	writeProofFile(t, n.listenerSeedFile, listenerSeed+"\n")
 	writeProofFile(t, n.daemonSeedFile, daemonSeed+"\n")
+	writeProofFile(t, n.adminSeedFile, n.adminSeed+"\n")
 	if err := os.MkdirAll(filepath.Join(n.dir, "store"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -297,6 +303,17 @@ func (n *rigNATS) start() {
 	if n.js, err = jetstream.New(admin); err != nil {
 		t.Fatalf("open JetStream as the harness: %v", err)
 	}
+}
+
+// provisionTable is the hub's provisioning step: it applies the topology table to the server
+// (testbuild.ProvisionFixtureBuckets, the fixturebuckets command built from this checkout) as the
+// harness's user, which holds every subject (adminSeedFile), never as the listener's own user, at
+// the session age production's listener runs with (rigSessionAge). startRig runs it once, before
+// any listener starts: the pinned listener is given no ENVOY_SESSION_MAX_AGE, so it leaves the
+// bucket at the age the apply set, and this checkout's listener reads no such setting.
+func (n *rigNATS) provisionTable() {
+	n.t.Helper()
+	testbuild.ProvisionFixtureBuckets(n.t, n.url, testbuild.FixtureSeedFile(n.adminSeedFile), testbuild.FixtureSessionMaxAge(rigSessionAge))
 }
 
 // end ends the server and waits for it: an interrupt, and a kill after 15 s. A server that has

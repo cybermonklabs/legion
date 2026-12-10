@@ -18,10 +18,12 @@
 //   - a Go test that opens a store in its own process marks its connection as a fixture's
 //     (Connect, Fixture), and the store then creates a copied bucket it finds missing with its own
 //     configuration (bus.CreateCopiedBucketsOn);
-//   - a rig that starts a listener binary provisions its server before the listener starts
-//     (Provision, ProvisionURL, or the fixturebuckets command for a script), and marks the server
-//     as a fixture's (MarkerStream), which refillrig's destructive commands require
-//     (RequireFixtureServer).
+//   - a rig that starts a listener binary provisions its server before the listener starts: a
+//     script through the fixturebuckets command, which applies the whole table
+//     (testnats.Provision), and a Go test through testnats.Provisioned, or through Provision or
+//     ProvisionURL, which make only the copied buckets. The command, Provision and ProvisionURL
+//     mark the server as a fixture's (MarkerStream), which refillrig's destructive commands
+//     require (RequireFixtureServer).
 //
 // It holds, too, the fixture of a test whose program connects to stores it no longer makes itself
 // (provisioned.go): Provisioned applies the table through testnats.Provisioned, at the server's

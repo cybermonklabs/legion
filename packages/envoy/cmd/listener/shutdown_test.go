@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -399,16 +400,19 @@ func startListenerProcessAsIs(t *testing.T, binary, uri, machineID string, env .
 	return &listenerProcess{Process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port}
 }
 
-// provisionListenerServer creates, on the test's own server at uri, every bucket a listener copies
-// and the marker that says the server is a fixture's (bustest.Provision), at the copies the
-// listener's environment env asks for (ENVOY_NATS_REPLICAS, else one), as the operator's
-// `envoy-infra buckets` does before a deployment's first listener starts: no listener creates one,
-// and a listener started without them waits at its start. It acts once per server, so a test that
-// deletes a bucket and starts a listener again on the same server finds the bucket still missing.
-// It connects as the listener does, with the nkey seed env names (NATS_NKEY_SEED) when it names
-// one, and closes that connection before it returns, so the listener finds the server's
-// connections as the test left them.
-func provisionListenerServer(t *testing.T, uri string, env []string) {
+// provisionListenerServer applies the topology table to the test's own server at uri
+// (testnats.ProvisionedConn), each byte limit under testnats.FixtureMaxBytesCap, at the copies the
+// listener's environment env asks for (ENVOY_NATS_REPLICAS, else one), with opts' changes after
+// those, and then marks the server as a fixture's (bustest.Mark), as a deployment's provisioning
+// step applies the table before its first listener starts: no listener creates a bucket it copies,
+// and a listener started without one waits at its start. It acts once per server, read from the
+// marker, so a test that deletes a store and starts a listener again on the same server finds the
+// store still missing. It connects with the nkey seed env names (NATS_NKEY_SEED) when it names
+// one: every such test's server lets that user publish to every subject while the harness
+// provisions it, as an admin may (testnats.StartNkeyGranted with ">", before the test narrows the
+// grant; testnats.SubscribeGrantConfig). It closes its connection before it returns, so the
+// listener finds the server's connections as the test left them.
+func provisionListenerServer(t *testing.T, uri string, env []string, opts ...testnats.ProvisionOption) {
 	t.Helper()
 	replicas := 1
 	var seed string
@@ -425,17 +429,30 @@ func provisionListenerServer(t *testing.T, uri string, env []string) {
 			seed = value
 		}
 	}
+	var conn *natsgo.Conn
 	if seed == "" {
-		bustest.ProvisionURL(t, uri, replicas)
-		return
-	}
-	conn, err := testnats.ConnectSeed(t, uri, seed)
-	if err != nil {
-		t.Fatalf("connect to %s with the listener's seed: %v", uri, err)
+		conn = testnats.Connect(t, uri)
+	} else {
+		var err error
+		if conn, err = testnats.ConnectSeed(t, uri, seed); err != nil {
+			t.Fatalf("connect to %s with the seed the listener's environment names: %v", uri, err)
+		}
 	}
 	defer conn.Close()
-	if err := bustest.Provision(conn, replicas); err != nil {
-		t.Fatalf("provision the listener's NATS server %s with the buckets it copies: %v", uri, err)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream on %s: %v", uri, err)
+	}
+	if _, err := js.StreamInfo(bustest.MarkerStream); err == nil {
+		return
+	} else if !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("read %s on %s: %v", bustest.MarkerStream, uri, err)
+	}
+	testnats.ProvisionedConn(t, conn, append([]testnats.ProvisionOption{
+		testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithReplicas(replicas),
+	}, opts...)...)
+	if err := bustest.Mark(js); err != nil {
+		t.Fatalf("mark %s as a fixture's server: %v", uri, err)
 	}
 }
 

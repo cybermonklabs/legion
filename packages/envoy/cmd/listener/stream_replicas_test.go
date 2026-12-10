@@ -115,15 +115,16 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 // Legion agent registry's bucket and the spent-proof bucket (every listener opens it) at one copy,
 // and its next start creates and updates nothing. The buckets it copies (interests, role claims,
 // sessions, known sessions, CI state; the GitHub route opens the last) it creates no more than a
-// deployment's listener does: the server is provisioned with them before the first start
-// (provisionListenerServer), as `envoy-infra buckets` provisions a deployment's, and the first
-// start's writes are read from there on, so a create of one of them fails the test.
+// deployment's listener does: the server is given them, and the fixture's marker, before the first
+// start (bustest.ProvisionURL), as `envoy-infra buckets` gave a deployment's before the topology
+// table, so the harness applies no table on it (provisionListenerServer acts once per server) and
+// the first start's own creates are what the test reads; a create of a copied bucket fails it.
 func TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStartWritesNothing(t *testing.T) {
 	t.Parallel()
 	const machineID = "replicas-default"
 	uri := testnats.URL(t)
 	binary := cmdtest.Build(t, "envoy-listener")
-	provisionListenerServer(t, uri, nil)
+	bustest.ProvisionURL(t, uri, 1)
 	streams := []string{bus.Stream, "KV_" + bus.LegionAgentBucket, "KV_" + bus.DPoPProofBucket}
 
 	bustest.RequireFirstStartAtOneCopyAndNoSecondWrite(t, uri, streams, func() {

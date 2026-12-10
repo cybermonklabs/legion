@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -502,9 +501,9 @@ func startGrantServer(t *testing.T, image string, grant core.Permissions) (strin
 	return seed, server, uri
 }
 
-// liveOperator is the operator of a test's hub: an nkey user granted everything, as the
-// credentials `envoy-infra buckets` runs with are, and its seed. No listener or session connects as
-// it.
+// liveOperator is the operator of a test's hub: an nkey user granted everything, a superset of the
+// topology identity's grant (natsgrant.Topology) that `envoy-infra topology apply` runs with, and
+// its seed. No listener or session connects as it.
 func liveOperator(t *testing.T) (string, core.User) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -512,11 +511,11 @@ func liveOperator(t *testing.T) (string, core.User) {
 	return seed, core.User{Name: "example-operator", NKey: public, Publish: &everything, Subscribe: &everything, HasSeed: true}
 }
 
-// provisionAsOperator creates, on the test's hub at uri, the buckets a listener copies and the
-// marker that says the hub is a fixture's (bustest.Provision), as the operator, whose seed is seed,
-// does with `envoy-infra buckets` before a hub's first listener starts: no listener creates one,
-// and one started without them waits at its start. The listener then runs with the environment its
-// config renders, and nothing else.
+// provisionAsOperator applies the topology table to the test's hub at uri (testnats.ProvisionedConn,
+// each byte limit capped for a hub with no file store limit of its own), as the operator, whose
+// seed is seed, as a deployment's provisioning step applies it before a hub's first listener
+// starts: no listener creates a bucket it copies, and one started without them waits at its start.
+// The listener then runs with the environment its config renders, and nothing else.
 func provisionAsOperator(t *testing.T, uri, seed string) {
 	t.Helper()
 	conn, err := testnats.ConnectSeed(t, uri, seed)
@@ -526,7 +525,7 @@ func provisionAsOperator(t *testing.T, uri, seed string) {
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { _, err := js.AccountInfo(); return err == nil }, 30*time.Second, 100*time.Millisecond,
 		"JetStream did not answer the operator on %s", uri)
-	require.NoError(t, bustest.Provision(conn, 1), "provision %s with the buckets a listener copies", uri)
+	testnats.ProvisionedConn(t, conn, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 }
 
 // startListener runs the listener binary as machine liveMachineID against uri, with the environment

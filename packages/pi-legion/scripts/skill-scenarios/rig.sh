@@ -1554,19 +1554,21 @@ start_listener() {
   await_start listener "$listener_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
-# listener_up builds the Envoy listener and fixturebuckets from this checkout, provisions the
-# batch's NATS with every bucket a listener copies, makes the batch's two tokens, and starts the
-# listener (start_listener) on the NATS nats_url names. services_up sets nats_url and nats_at, the
-# host and port nats_endpoint read or the container's.
+# listener_up builds the Envoy listener and fixturebuckets from this checkout, applies the topology
+# table to the batch's NATS, makes the batch's two tokens, and starts the listener (start_listener)
+# on the NATS nats_url names. services_up sets nats_url and nats_at, the host and port
+# nats_endpoint read or the container's.
 listener_up() {
   (cd "$root/packages/envoy" && go build -o "$S/envoy-listener" ./cmd/listener &&
     go build -o "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
-  # No listener creates a bucket it copies: the batch provisions its own NATS with them before the
-  # listener starts. A given NATS's URL can carry a password or a token, so fixturebuckets takes it
-  # in its environment (FIXTUREBUCKETS_URL), out of the process list, the failure names the server
-  # by its host and port, and fixturebuckets names it in its log without the URL's user info.
-  FIXTUREBUCKETS_URL=$nats_url "$S/fixturebuckets" >"$S/logs/fixturebuckets.log" 2>&1 ||
-    fail "fixturebuckets could not provision the NATS at $nats_at with the buckets a listener copies; see $S/logs/fixturebuckets.log"
+  # No listener creates a bucket it copies: the batch applies the topology table to its own NATS
+  # before the listener starts, its byte limits capped, since neither the container nor a given
+  # NATS is known to set a file store limit that holds the table's. A given NATS's URL can carry a
+  # password or a token, so fixturebuckets takes it in its environment (FIXTUREBUCKETS_URL), out of
+  # the process list, the failure names the server by its host and port, and fixturebuckets names
+  # it in its log without the URL's user info.
+  FIXTUREBUCKETS_URL=$nats_url "$S/fixturebuckets" -max-bytes-cap $((256 << 20)) >"$S/logs/fixturebuckets.log" 2>&1 ||
+    fail "fixturebuckets could not apply the topology table to the NATS at $nats_at; see $S/logs/fixturebuckets.log"
   openssl rand -hex 24 | owner_only "$S/envoy-token"
   printf 'e2e-token\n' | owner_only "$S/dispatch-token"
   start_listener

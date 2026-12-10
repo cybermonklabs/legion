@@ -55,6 +55,13 @@ func Provision(conn *natsgo.Conn, replicas int) error {
 			return fmt.Errorf("create %s: %w", bucket, err)
 		}
 	}
+	return Mark(js)
+}
+
+// Mark makes the marker stream that says the server js reaches is a fixture's (MarkerStream), and
+// leaves one the server holds already as it is. Provision ends with it, and so does the
+// fixturebuckets command, once it has applied the table.
+func Mark(js natsgo.JetStreamContext) error {
 	if _, err := js.AddStream(&natsgo.StreamConfig{Name: MarkerStream, Subjects: []string{markerSubject}, Storage: natsgo.MemoryStorage}); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
 		return fmt.Errorf("mark the server as a fixture's (%s): %w", MarkerStream, err)
 	}

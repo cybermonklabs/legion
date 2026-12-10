@@ -1247,9 +1247,9 @@ while IFS= read -r line; do note "$line"; done <<<"$built"
 start_postgres
 start_nats
 note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on 127.0.0.1:$port_nats"
-# No listener creates a bucket it copies: the run provisions its own server with them
-# before the listener starts.
-provision_fixture_buckets "$work/fixturebuckets" "nats://127.0.0.1:$port_nats"
+# No listener creates a bucket it copies: the run applies the topology table to its own server
+# before the listener starts, its byte limits capped, since the server sets no file store limit.
+provision_fixture_buckets "$work/fixturebuckets" "nats://127.0.0.1:$port_nats" "" -max-bytes-cap $((256 << 20))
 dispatch_identity_start
 start_listener
 start_dispatch
