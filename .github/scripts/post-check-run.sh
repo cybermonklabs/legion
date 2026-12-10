@@ -45,6 +45,10 @@
 #   JOB_TIMEOUT_MINUTES, STEP_TIMEOUT_MINUTES  the posting job's and step's timeout-minutes, from
 #                      the job's env and the step's, the limits gh-read.sh's wait stays within.
 #
+# A transient refusal of the post is retried to the end of its ladder (below), and a known
+# permanent refusal ends the post at the attempt that got it. Either final refusal ends this
+# script with status 1, never with the helper's own status.
+#
 # Run from anywhere: HEAD_SHA=... CHECK_NAME=... CONCLUSION=... TITLE=... SUMMARY_FILE=...
 #   DETAILS_URL=... EXTERNAL_ID=... .github/scripts/post-check-run.sh
 # Its tests are in ci-ok-report.test.sh, which ci.yaml's test job runs.

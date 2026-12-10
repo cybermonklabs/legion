@@ -51,7 +51,8 @@ remote_url() { echo "${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY
 # fails the step, and a cancel that fails leaves a warning and not a red job, since the run it
 # names may have completed between the list and the call. The list retries, retry_fetch's five
 # attempts under gh_wait_reset, so one refusal GitHub lifts by itself is read again rather than
-# failing the merge group.
+# failing the merge group. A known permanent answer ends the list at the attempt that got it, and
+# the bare assignment below then ends the step with the helper's status, 77.
 started_act() {
   local acts act id
   # The `--limit` is 100, well above the number of groups main's merge queue builds at once, and

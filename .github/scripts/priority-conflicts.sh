@@ -103,7 +103,9 @@
 #   GITHUB_EVENT_NAME, GITHUB_EVENT_PATH  the event and the payload Actions wrote for it.
 #   GITHUB_SHA         the run's commit: a pull request's test merge, or a merge group's head.
 #   GH_TOKEN           the job's github.token, with `pull-requests: read`: the label read, whose
-#                      gh_wait_reset waits out a spent budget within the limits below.
+#                      gh_wait_reset waits out a spent budget within the limits below, and whose
+#                      ladder retries only transient or unclassified failures: a known permanent
+#                      answer ends a page's read at the attempt that got it, and the check fails.
 #   JOB_TIMEOUT_MINUTES, STEP_TIMEOUT_MINUTES  the job's and the step's timeout-minutes, which
 #                      gh_wait_reset's wait stays within (gh-read.sh's header).
 #   GITHUB_REPOSITORY, GITHUB_SERVER_URL  as Actions sets them: the repository read and fetched.

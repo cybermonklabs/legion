@@ -69,7 +69,12 @@
 #      jobs answered 404 still ends its ladder at that one attempt: exit 1;
 #  13. the run's read refused for GitHub's secondary rate limit at each of the ladder's five
 #      attempts: gh_wait_reset waits its 5 s retry-after and runs the ladder once more, which
-#      reads the run: exit 0.
+#      reads the run: exit 0;
+#  14. answers no retry changes, replayed from the captured gh traces of testdata/gh-read/: the
+#      first read of a run this step has just dispatched answered 404, 401, 403 or 410 keeps its
+#      ladder, whose next attempt reads the run; a listed run's 404, and a 404 to a read of the
+#      jobs, first or after a build job in progress, each end the step with exit 1 at that one
+#      read; empty jobs keep the wait; a 502 to the run is read again, and five of them exit 1.
 # WAIT_SECONDS is 0 in every case, `sleep` is a stand-in that returns at once (below), and every
 # case runs under `timeout`, so a script that waits for ever fails its case rather than hanging
 # the job. Every case runs the script under a stand-in Runner.Worker, bash under the name GitHub's
@@ -188,6 +193,12 @@ traced() {
   echo "gh: \$3 (HTTP \$1)" >&2
   exit 1
 }
+# Route-pairing variant: captured SDK bytes are unchanged while the consumer route is counted here.
+replay() {
+  if [ "\${GH_DEBUG:-}" = api ]; then cat "$script_dir/testdata/gh-read/api-\$1.stderr" >&2
+  else tail -n 1 "$script_dir/testdata/gh-read/api-\$1.stderr" >&2; fi
+  exit 1
+}
 case \$route in
   repos/$repo/actions/workflows/worker-image.yaml/dispatches)
     printf '%s\n' "\$*" >> "$work/dispatch-calls"
@@ -222,8 +233,7 @@ case \$route in
     refused=\$(wc -l < "$work/refused-list-calls")
     if [ "\$refused" -lt "\$(cat "$work/stage/refuse-list")" ]; then
       printf '%s\n' "\$*" >> "$work/refused-list-calls"
-      echo "gh: Server Error (HTTP 502)" >&2
-      exit 1
+      replay 502
     fi
     printf '%s\n' "\$*" >> "$work/list-calls"
     answer "$fixtures/\$(cat "$work/stage/list")"
@@ -243,8 +253,11 @@ case \$route in
     refused=\$(wc -l < "$work/refused-run-calls")
     if [ "\$refused" -lt "\$(cat "$work/stage/refuse")" ]; then
       printf '%s\n' "\$*" >> "$work/refused-run-calls"
-      echo "gh: Server Error (HTTP 502)" >&2
-      exit 1
+      replay 502
+    fi
+    if [ "\$(cat "$work/stage/permanent-run")" != 0 ] && [ ! -s "$work/refused-run-calls" ]; then
+      printf '%s\n' "\$*" >> "$work/refused-run-calls"
+      replay "\$(cat "$work/stage/permanent-run")"
     fi
     printf '%s\n' "\$*" >> "$work/run-calls"
     n=\$(wc -l < "$work/run-calls")
@@ -262,8 +275,12 @@ case \$route in
     refused=\$(wc -l < "$work/refused-jobs-calls")
     if [ "\$refused" -lt "\$(cat "$work/stage/refuse-jobs")" ]; then
       printf '%s\n' "\$*" >> "$work/refused-jobs-calls"
-      echo "gh: Server Error (HTTP 502)" >&2
-      exit 1
+      replay 502
+    fi
+    if [ "\$(cat "$work/stage/permanent-jobs")" != 0 ] &&
+      [ "\$((\$(wc -l < "$work/jobs-calls") + \$(wc -l < "$work/refused-jobs-calls") + 1))" -eq "\$(cat "$work/stage/permanent-jobs-at")" ]; then
+      printf '%s\n' "\$*" >> "$work/refused-jobs-calls"
+      replay "\$(cat "$work/stage/permanent-jobs")"
     fi
     printf '%s\n' "\$*" >> "$work/jobs-calls"
     n=\$(wc -l < "$work/jobs-calls")
@@ -308,8 +325,11 @@ ln -s "$(command -v bash)" "$work/bin/Runner.Worker"
 # sets them, are how many of the first reads of that list, of the run and of its jobs GitHub
 # refuses; NOT_FOUND_READS and LIMITED_READS, 0 unless the case sets them, are how many of the
 # first reads of the run GitHub answers with a 404, then with its secondary rate limit, before
-# those, and NOT_FOUND_JOBS_READS how many of the first reads of its jobs it answers with a 404.
-# Sets out and status.
+# those, and NOT_FOUND_JOBS_READS how many of the first reads of its jobs it answers with a 404;
+# PERMANENT_RUN_STATUS, 0 (none) unless the case sets it, is the status whose captured trace
+# (testdata/gh-read/api-<status>.stderr) answers the first read of the run, and
+# PERMANENT_JOBS_STATUS the same for the PERMANENT_JOBS_AT-th read of its jobs (the first unless
+# the case sets it). Sets out and status.
 drive() {
   local ref=$1 sha=$2
   local -a jobs
@@ -330,6 +350,9 @@ drive() {
   echo "${NOT_FOUND_JOBS_READS:-0}" > "$work/stage/not-found-jobs"
   : > "$work/list-calls"
   : > "$work/refused-list-calls"
+  echo "${PERMANENT_RUN_STATUS:-0}" > "$work/stage/permanent-run"
+  echo "${PERMANENT_JOBS_STATUS:-0}" > "$work/stage/permanent-jobs"
+  echo "${PERMANENT_JOBS_AT:-1}" > "$work/stage/permanent-jobs-at"
   : > "$work/dispatch-calls"
   : > "$work/run-calls"
   : > "$work/refused-run-calls"
@@ -567,5 +590,53 @@ check "  after the ladder's four waits, the wait of up to 6 s" \
   "$([[ $(waited) =~ ^10\ 20\ 40\ 80\ [1-6]$ ]] && echo true || echo false)"
 check "reads the jobs to the build job's success" "$(is "$(count jobs-calls)" 1)"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
+
+# The read just after this step's own dispatch keeps every attempt for each answer no retry
+# changes, the 404 above and the 401, 403 and 410 here, since gh-read.sh's stop reads one word for
+# all four (dispatch-worker-image.sh says why). The stand-in answers the first read of the run
+# alone with the captured trace, so the ladder's next attempt reads the run.
+for code in 404 401 403 410; do
+  echo "case: a fresh dispatch's first run read answered HTTP $code keeps its ladder"
+  PERMANENT_RUN_STATUS=$code JOBS=jobs-47589722506.json \
+    drive fixture-branch "$head_sha" accepted run-success.json
+  check "its next attempt reads the run, with no redispatch, and the jobs read follows" \
+    "$(is "$status|$(count refused-run-calls)|$(count run-calls)|$(count dispatch-calls)|$(count jobs-calls)" '0|1|1|1|1')"
+  check "after the ladder's first wait of 10 s" "$(is "$(waited)" 10)"
+  check "no budget probe" "$(is "$(count rate-calls)" 0)"
+done
+
+echo "case: a reused run metadata 404 is terminal"
+PERMANENT_RUN_STATUS=404 RUNS_LIST=runs-list-success.json JOBS=jobs-47589722506.json \
+  drive fixture-branch "$head_sha" accepted run-success.json
+check "one refused read and no dispatch" "$(is "$status|$(count refused-run-calls)|$(count run-calls)|$(count dispatch-calls)" '1|1|0|0')"
+
+echo "case: permanent worker-image poll read is terminal"
+PERMANENT_JOBS_STATUS=404 PERMANENT_JOBS_AT=2 \
+  JOBS="jobs-build-in-progress.hand-made.json jobs-47589722506.json" \
+  drive fixture-branch "$head_sha" accepted run-in-progress.json
+check "successful unfinished polling precedes exactly one refusal" \
+  "$(is "$status|$(count jobs-calls)|$(count refused-jobs-calls)|$(count dispatch-calls)" '1|1|1|1')"
+check "no budget probe" "$(is "$(count rate-calls)" 0)"
+
+echo "case: a jobs 404 after successful metadata is terminal"
+PERMANENT_JOBS_STATUS=404 JOBS=jobs-47589722506.json \
+  drive fixture-branch "$head_sha" accepted run-success.json
+check "one refused jobs read, no polling of the queued success answer" \
+  "$(is "$status|$(count run-calls)|$(count jobs-calls)|$(count refused-jobs-calls)|$(count dispatch-calls)" '1|1|0|1|1')"
+
+echo "case: successful empty jobs keep post-dispatch polling"
+JOBS="jobs-none.hand-made.json jobs-47589722506.json" \
+  drive fixture-branch "$head_sha" accepted run-in-progress.json
+check "success after two jobs reads and one dispatch" "$(is "$status|$(count jobs-calls)|$(count dispatch-calls)" '0|2|1')"
+
+echo "case: a transient run 502 recovers without redispatch"
+REFUSE_READS=1 JOBS=jobs-47589722506.json drive fixture-branch "$head_sha" accepted run-success.json
+check "one refused and one successful run read" "$(is "$status|$(count refused-run-calls)|$(count run-calls)|$(count dispatch-calls)" '0|1|1|1')"
+
+echo "case: transient run 502 exhaustion keeps all five attempts"
+REFUSE_READS=5 JOBS=jobs-47589722506.json drive fixture-branch "$head_sha" accepted run-success.json
+check "five refusals, failure with status 1, no jobs or redispatch" \
+  "$(is "$status|$(count refused-run-calls)|$(count jobs-calls)|$(count dispatch-calls)" '1|5|0|1')"
+check "the ladder's four pauses, unchanged" "$(is "$(waited)" '10 20 40 80')"
 
 summary "dispatch-worker-image.sh"

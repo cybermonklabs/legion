@@ -2,8 +2,9 @@
 12 to 19 (its header numbers and says each): what no condition in ci.yaml may say, what every
 job's condition must say, what the cache fill workflows (CACHE_WORKFLOWS) must save for the entries ci.yaml
 restores, that no other workflow of this repository runs on a merge group, the shape of ci.yaml's
-jobs that ci-ok's accounting reads, what ci-caches.yaml's browser-binaries fill must run, what a
-job that runs the results action may run go test with, and what
+jobs that ci-ok's accounting reads, with no `always()` in the job condition of a job that can carry
+ci-ok, what ci-caches.yaml's browser-binaries fill must run, what a job that runs the results action
+may run go test with, and what
 .github/workflows/ci-results.yaml, the workflow that reports CI results, with ci-results-push.yaml,
 which calls it, and the program checks of .dispatch/spec must hold. None of them reads which files
 a change touched.
@@ -32,7 +33,7 @@ from pathlib import Path
 
 import yaml
 
-from ci_router_outputs import (EMBEDDED, Evaluator, Refused, Unknown, Unresolved, input_enabled,
+from ci_router_outputs import (EMBEDDED, STRING, Evaluator, Refused, Unknown, Unresolved, input_enabled,
                                interpolate, resolved_matrix, runs, text_of, workflow_inputs)
 
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
@@ -52,7 +53,6 @@ REPO = Path.cwd().resolve()
 # private-names and cancel-started needs, and which makes it the router: a ci.yaml without it (a
 # test's fixture of another rule) is held to none of ROUTER_RULES.
 ROUTER_JOB = "changes"
-EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 
 
 @dataclass(frozen=True)
@@ -1318,8 +1318,9 @@ def check_action_restores(saves: list, calls: dict, problems: list) -> None:
         held = []
         for path, job_id, action, run in found:
             restored_key, restored_paths = str(run.get("key", "")).rstrip(), path_lines(run.get("path", ""))
-            if any(INPUT_READ.search(body) for text in (restored_key, str(run.get("path", "")))
-                   for body in EXPRESSION.findall(text)):
+            if any(INPUT_READ.search(QUOTED_STRING.sub(" ", body))
+                   for text in (restored_key, str(run.get("path", "")))
+                   for body in quote_aware_expressions(text)):
                 problems.append(error(path, f"job {job_id} restores cache family {family} through action {action} "
                                             f"under key `{restored_key}` into {', '.join(restored_paths) or '(no path)'}, "
                                             f"a key or a path that still reads an input of the action: this check "
@@ -1916,8 +1917,12 @@ RESULTS_WHY = {
           f"workflow, and no step joins the tailnet ({TAILNET_ACTION}) or writes results to Dispatch through the "
           f"secrets broker ({RESULTS_ACTION})"),
 }
-# The contexts rules (d) and (q) look for in a GitHub expression (EXPRESSION): vars and secrets, in
-# any case. A name inside a quote, or after a dot (steps.secrets), is no context.
+# How rule 14's key/path scan and rules 19 (d) and (q) read a GitHub expression
+# (quote_aware_expressions): it ends at the first `}}` outside a single-quoted string
+# (QUOTED_STRING), and a quoted string reads no context. They look for inputs, vars and secrets
+# in any case. A name inside a quote, or after a dot (steps.secrets), is no context.
+EXPRESSION_OPEN = "${{"
+QUOTED_STRING = re.compile(STRING)
 VARS_CONTEXT = re.compile(r"(?<![\w.'\"-])vars(?![\w-])", re.I)
 SECRETS_CONTEXT = re.compile(r"(?<![\w.'\"-])secrets(?![\w-])", re.I)
 
@@ -1957,6 +1962,22 @@ def strings_of(node, path: tuple = ()):
         yield path, node
 
 
+def quote_aware_expressions(text: str):
+    """Each `${{ … }}` expression of a string, as GitHub reads it: it ends at the first `}}` outside
+    a single-quoted string (actions/runner's TemplateReader), so a `}}` inside quotes ends nothing.
+    An expression with no end runs to the end of the string.
+    The cursor only advances, keeping the scan linear even for incomplete workflow text."""
+    start = text.find(EXPRESSION_OPEN)
+    while start != -1:
+        position, inside = start + len(EXPRESSION_OPEN), False
+        while position < len(text) and (inside or not text.startswith("}}", position)):
+            if text[position] == "'":
+                inside = not inside
+            position += 1
+        yield text[start + len(EXPRESSION_OPEN):position]
+        start = text.find(EXPRESSION_OPEN, position + 2)
+
+
 def results_place(file: str, document: dict, path: tuple) -> str:
     """Where a string of one of rule 19's two files (file, parsed as document) stands, for a
     message, given the keys and indexes that lead to it (path): its job and step, when it is in
@@ -1978,25 +1999,30 @@ def results_place(file: str, document: dict, path: tuple) -> str:
 def cache_save(step: dict, seen: frozenset = frozenset()) -> str | None:
     """How a step saves a cache, or None where it saves none: actions/cache, whose post step
     saves; actions/cache/save; actions/setup-go with any cache input but false, whose post step
-    saves the Go caches; and a local action whose steps save one, at any depth. A local action
-    this rule cannot read may save one, so it is named as one."""
-    action = clean_dir(str(step.get("uses", "")).split("@")[0]) if step.get("uses") else ""
+    saves the Go caches; and a local action whose steps save one, at any depth. A remote action is
+    read as action_of names it, its owner and repository in any case, as GitHub reads them; a local
+    action's path keeps its case, since the runner reads it from the checkout's file system. A
+    local action this rule cannot read may save one, so it is named as one."""
+    uses, action = str(step.get("uses", "")), action_of(step)
     given = step.get("with") if isinstance(step.get("with"), dict) else {}
     if action in ("actions/cache", "actions/cache/save"):
         return action if action.endswith("/save") else f"{action}, whose post step saves"
     if action == "actions/setup-go":
         return None if spelt(given.get("cache", True)) == "false" else "actions/setup-go, whose cache input is not false"
-    if not str(step.get("uses", "")).startswith("./") or action in seen:
+    if not uses.startswith("./"):
         return None
-    document = next((load_repository_yaml(REPO / action / name) for name in ("action.yml", "action.yaml")
-                     if (REPO / action / name).is_file()), None)
+    local = clean_dir(uses.split("@")[0])
+    if local in seen:
+        return None
+    document = next((load_repository_yaml(REPO / local / name) for name in ("action.yml", "action.yaml")
+                     if (REPO / local / name).is_file()), None)
     if document is None:
-        return f"./{action}, which this rule cannot read, so it may save one"
+        return f"./{local}, which this rule cannot read, so it may save one"
     runs = document.get("runs") if isinstance(document, dict) else None
     for inner in results_steps(runs if isinstance(runs, dict) else {}):
-        found = cache_save(inner, seen | {action})
+        found = cache_save(inner, seen | {local})
         if found:
-            return f"./{action}, whose step {step_label(inner)} saves one: {found}"
+            return f"./{local}, whose step {step_label(inner)} saves one: {found}"
     return None
 
 
@@ -2073,16 +2099,19 @@ def same(value, wanted) -> bool:
 
 def check_private_inputs(file: str, document: dict, refuse) -> None:
     """Rules (d) and (q) over one of rule 19's two files (file, parsed as document): no expression
-    of it, an `if:` read whole, reads the vars context or the secrets context; no `permissions:` of
-    the file or of a job grants `id-token: write`, by that key or as write-all; and no step uses
+    of it, each read whole as quote_aware_expressions reads it, and an `if:` read whole, reads the
+    vars context or the secrets context outside a quoted string; no `permissions:` of the file or
+    of a job grants `id-token: write`, by that key or as write-all; and no step uses
     TAILNET_ACTION or RESULTS_ACTION."""
     for path, text in strings_of(document):
         # An if: is an expression whole where it holds no ${{ }}.
-        expressions = EXPRESSION.findall(text) or ([text] if path[-1:] == ("if",) else [])
+        expressions = list(quote_aware_expressions(text)) or ([text] if path[-1:] == ("if",) else [])
         for expression in dict.fromkeys(squash(e) for e in expressions):
-            if VARS_CONTEXT.search(expression):
+            # A quoted string reads no context, so its text is blanked before the contexts are read.
+            read = QUOTED_STRING.sub(" ", expression)
+            if VARS_CONTEXT.search(read):
                 refuse("d", results_place(file, document, path), f"reads the vars context in `{expression}`", file)
-            if SECRETS_CONTEXT.search(expression):
+            if SECRETS_CONTEXT.search(read):
                 refuse("q", results_place(file, document, path), f"reads the secrets context in `{expression}`",
                        file)
 
@@ -2436,6 +2465,33 @@ def quoted_names(named: str) -> set:
     return set(re.findall(r"'([^']*)'", named)) if "${{" in named else set()
 
 
+# A job that can be named ci-ok must not keep always() true after the whole run is cancelled.
+# Only job conditions are read: the verdict's reconcile step still needs always(). A
+# single-quoted string calls nothing; ci_router_outputs.STRING reads one ('' is a quote inside it).
+STRING_LITERAL = re.compile(STRING)
+ALWAYS_FUNCTION = re.compile(r"\balways\s*\(\s*\)", re.I)
+
+
+def check_ci_ok_cancellation(document: dict, problems: list) -> None:
+    """Refuse always() in the job-level `if:` of a job that can carry VERDICT_JOB: one whose id is
+    that name with no `name:`, one whose plain `name:` is that name, or one whose `name:`
+    expression holds it among quoted_names' literals. always() is true on a cancelled run too,
+    which would start the verdict on a runner after the whole run is cancelled. It reads neither a
+    step's condition nor a call inside a quoted string, and it checks the workflow's structure, not
+    how GitHub ends a cancelled run."""
+    for job_id, job in (document.get("jobs") or {}).items():
+        job = job or {}
+        named = str(job.get("name", job_id))
+        if named != VERDICT_JOB and VERDICT_JOB not in quoted_names(named):
+            continue
+        condition = str(job.get("if", ""))
+        if ALWAYS_FUNCTION.search(STRING_LITERAL.sub("''", condition)):
+            problems.append(error(WORKFLOW, f"job {job_id} can carry {VERDICT_JOB} (`name: {squash(named)}`) and its "
+                                            f"`if:` calls `always()` (`if: {squash(condition)}`), which is true on a "
+                                            f"cancelled run too: use `!cancelled()` so failures and skips still reach "
+                                            f"the verdict without starting it after the whole run is cancelled"))
+
+
 def check_ci_ok(documents: dict, problems: list) -> None:
     """Rule 16. ci-ok-classes.jq leaves unclassified a job CI_OK_EXEMPT does not name whose if:
     tests two outputs of changes, or one for not 'true', since ci-ok.sh judges a job by one output
@@ -2451,7 +2507,8 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     needs: ends after the verdict that says nothing about it. A job EXEMPT_LIST names is outside
     all of that: it is in no class, it needs no report step, and it must carry none, since ci-ok.sh
     fails a result for a job in no class; it passes no `ci-ok-changes` either, the input a called
-    workflow's report step reads.
+    workflow's report step reads. A job that can carry VERDICT_JOB, by any of the three names
+    check_ci_ok_cancellation reads, must not call always() in its job-level `if:`.
 
     It judges ci.yaml's jobs alone: the classes are read off ci.yaml's jobs, and a job that gave
     its steps to a called file keeps its caller here, which is the job ci-ok's verdict needs and the
@@ -2460,6 +2517,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     import ci_ok_classes
 
     document = documents[WORKFLOW]
+    check_ci_ok_cancellation(document, problems)
     dispatch = events(document).get("workflow_dispatch") or {}
     deep_dispatch = "formal-models-deep" in ((dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {})
     limited = limited_dispatch(deep_dispatch)

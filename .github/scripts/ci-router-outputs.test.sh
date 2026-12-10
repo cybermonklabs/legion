@@ -107,6 +107,8 @@ outputs_of() {
   "$script_dir/ci_router_outputs.py" "$workflow" "$@" | sort
 }
 outputs() { outputs_of "$repo/.github/workflows/ci.yaml" "$@"; }
+# Complete-value readers need the producer's record order, before scalar comparisons sort it.
+raw_outputs() { "$script_dir/ci_router_outputs.py" "$repo/.github/workflows/ci.yaml" "$@"; }
 # value <outputs text> <name>: one output's value.
 value() { sed -n "s/^$2=//p" <<<"$1"; }
 # others_equal <outputs> <baseline> <name>...: true when every output but those named reads as
@@ -1583,23 +1585,26 @@ check "but no longer runs the same steps on the dispatch selecting as that pull 
 
 # The worker-image job across events and the tool's answers, through the job's own if: and ci-ok's
 # verdict.
-# outputs_json <outputs text>: what ci_router_outputs.py printed, in its order, as the JSON object
-# toJSON(needs.changes.outputs) is. A line that starts `<name>=` begins an output, and any other
-# line goes on the value before it.
+# outputs_json <workflow> <raw outputs text>: the complete strings that
+# toJSON(needs.changes.outputs) carries, framed by that workflow's declared output names.
 outputs_json() {
-  python3 -c '
-import json, re, sys
-out, name = {}, None
-for line in sys.argv[1].split("\n"):
-    match = re.match(r"([a-z0-9_]+)=(.*)$", line)
-    if match:
-        name = match.group(1)
-        out[name] = match.group(2)
-    elif name is not None:
-        out[name] += "\n" + line
-print(json.dumps(out))
-' "$1"
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import json, sys
+from ci_router_outputs_test_lib import declared_outputs, read_outputs
+print(json.dumps(read_outputs(sys.argv[2], declared_outputs(sys.argv[1]))))
+' "$1" "$2"
 }
+
+echo "case: the changes-output reader retains complete raw records and their declared order"
+reader_units=$'{\n  "worker-image": {\n    "worker-image": [1]\n  }\n}'
+reader_raw=$(raw_outputs --event merge_group --ref refs/heads/gh-read-reader-fixture \
+  --base 3333333333333333333333333333333333333333 \
+  --verdicts false --verdict "bazel_units=$reader_units")
+reader_rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" \
+  python3 "$script_dir/ci_router_outputs_test_lib.py" reader "$ci" "$reader_raw")
+while IFS=$'\t' read -r description result; do
+  check "$description" "$result"
+done <<<"$reader_rows"
 # verdict_needs <outputs JSON> <image result> [job]: the NEEDS the ci-ok job hands ci-ok.sh with
 # toJSON(needs), over the jobs its needs: names (ci_ok_needs, read below): changes succeeded with
 # those outputs, the named job (worker-image by default) ended with the result given, and every
@@ -1725,7 +1730,7 @@ for row in "${image_rows[@]}"; do
     label+=", every job selected"
   fi
   got=$("$script_dir/ci_router_outputs.py" "$ci" "${args[@]}")
-  got_json=$(outputs_json "$got")
+  got_json=$(outputs_json "$ci" "$got")
   check "$label: worker_image's output is $want_output" "$(is "$(value "$got" worker_image)" "$want_output")"
   image_runs=$(value "$("$script_dir/ci_router_outputs.py" "$ci" "${args[@]}" --ci-jobs)" worker-image)
   check "$label: the job's if: $([ "$want_runs" = true ] && echo runs it || echo skips it)" \
@@ -1770,7 +1775,7 @@ for failed in false true; do
     check "  $job still runs" "$(is "$(value "$native_jobs" "$job")" true)"
   done
 done
-got_json=$(outputs_json "$(outputs --event merge_group --verdicts false)")
+got_json=$(outputs_json "$ci" "$(raw_outputs --event merge_group --verdicts false)")
 for job in "${native_image_jobs[@]}"; do
   image_verdict merge_group "$got_json" success "$job"
   check "$job: ci-ok passes with no graph unit and a successful native job" "$(is "$verdict_status" 0)"
@@ -1789,7 +1794,7 @@ for output in "${native_outputs[@]}"; do
       "$(is "$(value "$(outputs --event merge_group --verdicts "$reach" --ci-jobs)" "$job")" true)"
     check "$output preserves native admission" "$(is "$(value "$got" "$output")" true)"
   done
-  got_json=$(outputs_json "$(outputs --event merge_group --verdicts false)")
+  got_json=$(outputs_json "$ci" "$(raw_outputs --event merge_group --verdicts false)")
   image_verdict merge_group "$got_json" success "$job"
   check "$job: success satisfies ci-ok without any graph unit" "$(is "$verdict_status" 0)"
   for result in skipped failure cancelled absent; do
@@ -1798,7 +1803,7 @@ for output in "${native_outputs[@]}"; do
   done
   got=$(outputs --event pull_request --verdicts false)
   check "$job retains the unlabelled PR hold" "$(is "$(value "$got" "$output")" false)"
-  image_verdict pull_request "$(outputs_json "$got")" skipped "$job"
+  image_verdict pull_request "$(outputs_json "$ci" "$(raw_outputs --event pull_request --verdicts false)")" skipped "$job"
   check "$job's policy-held skip is accepted" "$(is "$verdict_status" 0)"
   got=$(outputs --event pull_request --verdicts false --label "lane:$output")
   check "$job's lane label admits the native suite with no reached target" \
@@ -1816,12 +1821,12 @@ check "a merge group does not start the PR-only caller" \
   "$(is "$(value "$(outputs --event merge_group --verdicts false --ci-jobs)" dispatch-browser-pr)" false)"
 check "the native ask-card job runs on that PR" \
   "$(is "$(value "$(jobs_of "$ci" dispatch-browser-pr --event pull_request --verdicts false)" ask-card)" true)"
-got_json=$(outputs_json "$(outputs --event pull_request --verdicts false)")
+got_json=$(outputs_json "$ci" "$(raw_outputs --event pull_request --verdicts false)")
 for result in skipped failure cancelled absent; do
   image_verdict pull_request "$got_json" "$result" dispatch-browser-pr
   check "the required native caller cannot be $result" "$(is "$verdict_status" 1)"
 done
-image_verdict merge_group "$(outputs_json "$(outputs --event merge_group --verdicts false)")" skipped dispatch-browser-pr
+image_verdict merge_group "$(outputs_json "$ci" "$(raw_outputs --event merge_group --verdicts false)")" skipped dispatch-browser-pr
 check "ci-ok accepts its non-PR event skip" "$(is "$verdict_status" 0)"
 
 summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, the fault lanes only on a dispatch given download-retry=true, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"

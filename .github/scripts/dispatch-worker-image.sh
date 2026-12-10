@@ -33,7 +33,9 @@
 #   * every read of the run's jobs is refused,
 #   * the run's build job completes with any conclusion but success,
 #   * or the run completes while its jobs list no build job, so with no result of that job.
-# A read refused at every attempt has the ladder's own ::error:: of exhaustion above that line.
+# A read refused at every attempt has the ladder's own ::error:: of exhaustion above that line,
+# and a read GitHub gave an answer no retry changes ends at that attempt, with the ladder's
+# ::error:: naming the answer, except the read of a run this step has just dispatched (below).
 #
 # It sends the dispatch once, through gh-read.sh's gh_wait_reset, and never through a ladder. It
 # reads the list of runs, the run and the run's jobs through .github/scripts/ci-retry.sh's
@@ -76,6 +78,9 @@ if ! runs=$(gh_wait_reset retry_fetch "worker-image.yaml's dispatched runs of $S
   echo "::error::GitHub refused every read of worker-image.yaml's dispatched runs of $SHA (see gh's error above). This job cannot tell whether a build of $SHA already runs, so it dispatches none." >&2
   exit 1
 fi
+# after_dispatch: the words in front of gh in the read of the run once this step has dispatched
+# that run itself (the read says why); none for a listed run.
+after_dispatch=()
 if [ -n "$runs" ]; then
   read -r run_id run_url <<<"$runs"
   echo "reusing worker-image.yaml run $run_id, a dispatched build of $SHA: $run_url"
@@ -91,18 +96,20 @@ else
     exit 1
   fi
   echo "dispatched worker-image.yaml on $REF: run $run_id, $run_url"
+  after_dispatch=(env CI_RETRY_PERMANENT_ANSWER=)
 fi
 
-# This read follows this step's own dispatch where there was one, and a 404 there is GitHub not
-# yet showing the run the dispatch's answer named, which a later read finds: so every attempt of
-# this ladder runs, as main's gh_read retried it. `env CI_RETRY_PERMANENT_ANSWER=` runs gh with
-# that variable empty, so gh-read.sh's gh leaves retry_fetch no word (_gh_read_permanent): a 404
-# or a 410 takes all five attempts, and so do a 401 and a 403 that names no rate limit. No line gh
-# writes for any of them matches retry_fetch's default pattern. gh_wait_reset still reads each
-# answer's status and headers off gh's request trace, so it still waits out a rate limit. Every
-# other read here keeps the stop at an answer no retry changes.
+# A 404 to the read just after this step's own dispatch is GitHub not yet showing the run the
+# dispatch's answer named, which a later read finds: so after a dispatch every attempt of this
+# ladder runs. `env CI_RETRY_PERMANENT_ANSWER=` runs gh with that variable empty, so gh-read.sh's
+# gh leaves retry_fetch no word (_gh_read_permanent): a 404 or a 410 takes all five attempts, and
+# so do a 401 and a 403 that names no rate limit, since that one word is all the helper's stop
+# reads. No line gh writes for any of them matches retry_fetch's default pattern. gh_wait_reset
+# still reads each answer's status and headers off gh's request trace, so it still waits out a
+# rate limit. A listed run, which GitHub already shows, keeps the stop at an answer no retry
+# changes, as every other read here does.
 if ! run=$(gh_wait_reset retry_fetch "worker-image.yaml run $run_id" 30 -- \
-  env CI_RETRY_PERMANENT_ANSWER= gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '"\(.head_sha) \(.html_url)"'); then
+  "${after_dispatch[@]}" gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '"\(.head_sha) \(.html_url)"'); then
   echo "::error::GitHub refused every read of worker-image.yaml run $run_id (see gh's error above). This job cannot tell whether the run built $SHA." >&2
   exit 1
 fi

@@ -7,67 +7,42 @@
 # the check run concludes failure the moment it ends.
 #
 # Why it waits. The queue counts a group whose ci-ok failed as no longer building and builds the
-# next entry at once, on top of the failed one, and it takes a failed entry out only once every
-# group in front of it has ended (ci-ok-report.sh's header holds both measurements). So a failing
-# ci-ok that a group behind the front concludes takes that group out no sooner and buys the queue
-# groups it will throw away. Measured from 2026-11-22T10:34Z (#4983, which stopped the early
-# posts of groups behind the front) to 2026-11-23T02:23Z: 8 groups failed, and the entry left the
-# queue within 0.4 minutes of the later of its first failed job and the moment it became the
-# front in 6 of them, and 1.9 and 5.6 minutes after it in the 2 whose group became the front
-# before its run ended. Each of the 12 failing ci-oks concluded behind the front in that time was
-# followed within 90 seconds by a group built on the group that concluded it (18 groups, where
-# the whole queue built 0.45 groups in 90 seconds on average). 16 groups were built on a failed
-# entry within 90 seconds of such a verdict with no merge between, and they spent 1,537
-# runner-minutes up to two minutes after the entry left, when the rebuild threw them away: about
-# 24 groups and 2,300 runner-minutes a day. #4820's run 45095618270 is one: its test job failed at
-# 01:46:36Z, its ci-ok job concluded failure at 02:19:18Z, a group was built on it at 02:19:42Z,
-# and the entry left at 02:23:12Z, the second the group in front of it merged. This step would
-# have held the verdict those four minutes, and the entry would have left one read later, with
-# nothing built on it. The verdict never moves: the job fails because the verdict step failed, and
-# this step only decides when.
+# next entry on top of it. It takes a failed entry out only once every group in front has ended.
+# A failing verdict behind the front therefore starts groups the queue will discard without
+# removing the failed entry sooner. This step delays only the conclusion, not the verdict:
+# the job fails because the verdict step failed.
 #
 # What it reads, and how. Once, at its start, the creation time of its own run, through the REST
 # API: a group's age is what the queue's check timeout counts, and the bound below is an age.
-# Then one `git ls-remote` of this public repository every CI_OK_HOLD_POLL_SECONDS, which answers
-# two refs at once: the queue's branch (BASE_REF), whose tip says whether the group is the front,
-# and the group's own branch (HEAD_REF, the gh-readonly-queue/<base>/pr-<n>-<parent sha> ref the
-# merge_group event names). The queue keeps that branch at the group's head while the group is in
-# the queue and deletes it when the group leaves: read at 2026-11-23T05:30Z, each of the 11
-# entries the queue was building had its branch at its group's head, and the branches of the
-# groups taken out earlier that night (#4820's pr-4820-77eac01e…, #4626's pr-4626-cdf532a8…)
-# were gone. So a branch that is gone or moved says the queue dropped the group; a branch that is
-# there says nothing, since one outlived its group (pr-2865-52913999…), and the age bound decides
-# that case. A git read spends none of the installation's REST API budget, which ran out twice on
-# 2026-11-22, so a held group never waits on a spent budget between its reads; the one REST read
-# runs with no deadline for gh-read.sh to wait within, so a spent budget fails it once its ladder
-# ends, without a wait for the reset.
+# Then one `git ls-remote` of this public repository every CI_OK_HOLD_POLL_SECONDS answers two
+# refs: the queue's branch (BASE_REF) and the group's own branch (HEAD_REF, the full
+# gh-readonly-queue/<base>/pr-<n>-<parent sha> ref the merge_group event names).
+# The queue's tip at the group's base means the group is the front. A group branch that is gone
+# or moved means the queue dropped the group. A branch still at the group's head does not prove
+# the group remains queued, so the age bound also applies.
+# Git reads spend none of the installation's REST API budget. The one REST creation-time read
+# has no deadline for gh-read.sh to wait within, so a spent budget fails it once its ladder ends,
+# without a wait for the reset, and a known permanent answer ends it at the attempt that got it.
 #
 # When it ends, and the failing verdict goes up:
 #   * the queue's branch is at the group's base: the group is the front, and the queue takes the
 #     entry out on this verdict;
-#   * the group's branch is gone or names another commit: the queue no longer holds this group
-#     (a group in front of it failed or left, and the queue rebuilt the groups behind), so nothing
-#     can be built on it and the verdict decides nothing. cancel-started of the rebuilt group's
-#     run force-cancels this run in most such cases first (merge-group-cancels.sh), which skips
-#     this step and every later one;
+#   * the group's branch is gone or names another commit: the queue no longer holds this group,
+#     so nothing can be built on it and the verdict decides nothing. cancel-started of a rebuilt
+#     group's run usually force-cancels this run first (merge-group-cancels.sh), which skips this
+#     step and every later one;
 #   * GitHub refused the read at every attempt retry_fetch made, or answered no tip for the
-#     queue's branch: the step cannot tell where the group stands, and every refusal of the ci-ok
-#     steps prefers the failing verdict (ci-ok-report.sh's header);
+#     queue's branch: the step cannot tell where the group stands and prefers the failing verdict;
 #   * the group is CI_OK_HOLD_AGE_SECONDS old, counted from its run's creation, and still held
 #     behind the front. Main's merge_queue rule assumes a check failed when it has not concluded
-#     180 minutes into the group (check_response_timeout_minutes); the age, 170 minutes, leaves
+#     180 minutes into the group (check_response_timeout_minutes). The age, 170 minutes, leaves
 #     the last pause, the last read's ladder (five attempts, 325 s) and the job's conclusion
-#     inside that. The run's creation time is read rather than the queue commit's time, which is
-#     no clock of the group: on three runs created at 2026-11-23T06:00:26Z to 06:00:28Z the head
-#     commit's time was 74.6 to 83.7 minutes earlier. When GitHub refuses that read, the hold
-#     counts from its own start instead, with CI_OK_HOLD_RUN_SECONDS taken off the age: the
-#     longest run measured.
+#     inside that. The run's creation time measures this age, not the queue commit's time. When
+#     GitHub refuses that read, the hold counts from its own start with CI_OK_HOLD_RUN_SECONDS
+#     taken off the age as an allowance for the run before this step.
 #
-# What it costs: the ci-ok job's ubuntu-24.04-arm runner while it waits. Over those 8 failures the
-# runners would have waited 122 minutes in all: 3.9 to 19.4 minutes for each of the six failed
-# groups whose runs ended behind the front, and 66.5 for the failing groups built on them until
-# their rebuild, which their branches' deletion now ends within one read. The entry leaves up to
-# one pause between reads later than a verdict already standing would let it.
+# The ci-ok job keeps its ubuntu-24.04-arm runner while it waits. The entry leaves up to one
+# pause between reads later than a verdict already standing would let it.
 #
 # Its inputs, from the step's env:
 #   GH_TOKEN                 the job's github.token, with `actions: read` (the run's creation).

@@ -31,27 +31,45 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
 servers=()
-# `|| true`: a stand-in already gone makes kill fail, and under set -e the trap would stop there,
-# leave $work behind and exit 1.
-trap '[ ${#servers[@]} -eq 0 ] || kill "${servers[@]}" 2>/dev/null || true; rm -rf "$work"' EXIT
+pid_records=()
+cleanup() {
+  local status=$? failed=0 record server
+  trap - EXIT
+  for record in "${pid_records[@]}"; do
+    if stop_recorded_instance "$record"; then
+      rm -f -- "$record" "$record.next"
+    else
+      echo "could not safely stop or observe the instance in $record" >&2
+      failed=1
+    fi
+  done
+  for server in "${servers[@]}"; do kill "$server" 2>/dev/null || true; done
+  for server in "${servers[@]}"; do wait "$server" 2>/dev/null || true; done
+  if [ "$failed" -eq 0 ]; then
+    rm -rf "$work"
+  else
+    echo "retaining $work because recorded-instance cleanup failed" >&2
+    status=1
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
 at_least() { [ "$1" -ge "$2" ] && echo true || echo false; }
 
-# runner_worker_case: the case that reads the job's start off the real Runner.Worker. It holds only
-# where this harness runs under the job's Runner.Worker, on a step's own shell: a Bazel test is a
-# child of the Bazel server, not of the step that runs bazel, so no Runner.Worker is among its
-# parents. Under Bazel (TEST_SRCDIR) the case says so and passes over; the test job runs the complete
-# native harness on the step's shell (.github/workflows/ci-job-test.yaml), and its default path
-# calls this case.
+# runner_worker_case reads the job's start off the real Runner.Worker. It holds only when
+# this harness runs on the step's own shell under that worker, not under a Bazel server.
+# The test job runs the full harness directly before its pool, so that invocation includes
+# this case. --runner-worker remains available for a focused invocation.
 runner_worker_case() {
   echo "case: on a GitHub runner, the job's start is read off the real Runner.Worker"
   if [ "${GITHUB_ACTIONS:-}" != true ]; then
     echo "  SKIP: not on a GitHub runner (GITHUB_ACTIONS is not true)"
   elif [ -n "${TEST_SRCDIR:-}" ]; then
-    echo "  SKIP: under Bazel no Runner.Worker is among this test's parents; the test job's complete native harness runs this case by default"
+    echo "  SKIP: under Bazel no Runner.Worker is among this test's parents; the test job runs the full harness directly"
   else
     # This harness's step runs inside ci.yaml's test job, whose limit is 30 minutes, so a job still
     # running started less than 30 minutes ago and no later than now.
@@ -152,7 +170,6 @@ spent_until() { cat "$work/state/spent-until"; }
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 errors() { grep -c '^::error::' <<<"$err" || true; }
 warnings() { grep -c '^::warning::' <<<"$err" || true; }
-below() { [ "$1" -lt "$2" ] && echo true || echo false; }
 # refusals: how many requests the stand-in refused for the secondary limit.
 refusals() { [ -f "$work/state/refused" ] && wc -l < "$work/state/refused" | tr -d ' ' || echo 0; }
 # gap_at_least <path> <seconds>: whether the second request for that path came at least that many
@@ -229,38 +246,66 @@ bare_errors() {
 
 # AN ANSWER NO RETRY CHANGES, composed (gh-read.sh's header): a 401, a
 # 404, a 410, or a 403 that is no rate limit by its headers or its message ends the ladder at the
-# attempt that got it, one request, and the failure names the status; a 403 whose message names a
+# attempt that got it, one request, the failure names the status, and the call returns 77, the
+# composed form's result for such an answer; a 403 whose message names a
 # secondary rate limit, a 503 that clears and a 503 that lasts keep the ladder. These cases come
 # first and run with no stand-in Runner.Worker, since none of them meets a limit to wait within.
-echo "case: composed, a 404 is one request, and the failure names the status"
+echo "case: composed, a 404 is one request, the failure names the status, and the call returns 77"
 github never 404
 rm -f "$work/sleeps"
 drive --no-worker -- "$LADDER"'gh_wait_reset retry_fetch "the pull request" 5 -- gh api repos/o/r/pulls/1'
-check "fails as gh does" "$(is "$status" 1)"
+check "returns the composed form's permanent status" "$(is "$status" 77)"
 check "after one request" "$(is "$(calls /repos/o/r/pulls/1)" 1)"
 check "having slept nothing" "$(is "$(sleeps)" '')"
 check "naming the status in the ladder's ::error::" \
   "$(contains "$err" '^::error::the pull request failed on attempt 1 of 5 with an answer no retry changes (exit 1): GitHub answered HTTP 404 to .*/repos/o/r/pulls/1$')"
 check "and read no rate limit" "$(is "$(calls /rate_limit)" 0)"
 
-echo "case: composed, a 401 is one request"
+echo "case: composed, a 401 is one request, and the call returns 77"
 github never
 echo '401 Bad credentials' > "$work/state/reply"
 rm -f "$work/sleeps"
 drive --no-worker -- "$LADDER"'gh_wait_reset retry_fetch "the pull request" 5 -- gh api repos/o/r/pulls/1'
-check "fails as gh does" "$(is "$status" 1)"
+check "returns the composed form's permanent status" "$(is "$status" 77)"
 check "after one request" "$(is "$(calls /repos/o/r/pulls/1)" 1)"
 check "naming the status" "$(contains "$err" 'with an answer no retry changes (exit 1): GitHub answered HTTP 401 to ')"
 
-echo "case: composed, a 403 whose headers and message name no rate limit is one request"
+echo "case: composed, a 403 whose headers and message name no rate limit is one request, and the call returns 77"
 github never
 echo '403 Resource not accessible by integration' > "$work/state/reply"
 rm -f "$work/sleeps"
 drive --no-worker -- "$LADDER"'gh_wait_reset retry_fetch "the pull request" 5 -- gh api repos/o/r/pulls/1'
-check "fails as gh does" "$(is "$status" 1)"
+check "returns the composed form's permanent status" "$(is "$status" 77)"
 check "after one request" "$(is "$(calls /repos/o/r/pulls/1)" 1)"
 check "naming the status" \
   "$(contains "$err" 'GitHub answered HTTP 403 to .*/repos/o/r/pulls/1, and neither its headers nor its message name a rate limit$')"
+
+echo "case: composed, a traced 403 without gh's own (HTTP 403) line keeps the ladder"
+# The same answer as the case above, whose status, headers and body name no rate limit; but the
+# word also needs gh's own `gh: <message> (HTTP 403)` line, and without it the message is not known
+# to name no secondary limit. The gh first on PATH runs the real one and drops that line alone from
+# its stderr, so the request trace reaches the helper whole.
+mkdir -p "$work/no403line-bin"
+{
+  printf '#!/usr/bin/env bash\nreal_gh=%q\nwords=%q\n' "$(command -v gh)" "$work/no403line-words"
+  cat <<'SH'
+status=0
+"$real_gh" "$@" 2> "$words" || status=$?
+grep -v '^gh: .* (HTTP 403)$' "$words" >&2
+exit "$status"
+SH
+} > "$work/no403line-bin/gh"
+chmod +x "$work/no403line-bin/gh"
+github never
+echo '403 Resource not accessible by integration' > "$work/state/reply"
+rm -f "$work/sleeps" "$work/attempts"
+drive --no-worker PATH="$work/no403line-bin:$PATH" CI_RETRY_ATTEMPT_LOG="$work/attempts" -- \
+  "$LADDER"'gh_wait_reset retry_fetch "the pull request" 5 -- gh api repos/o/r/pulls/1'
+check "the ladder's result after five attempts, five requests and its four waits" \
+  "$(is "$status|$(wc -l < "$work/attempts")|$(calls /repos/o/r/pulls/1)|$(sleeps)" "1|5|5|$ladder_slept")"
+check "naming no answer no retry changes, with gh's own 403 line withheld" \
+  "$(is "$(contains "$err" 'with an answer no retry changes')|$(contains "$err" '^gh: .* (HTTP 403)$')" 'false|false')"
+rm -rf "$work/no403line-bin" "$work/no403line-words"
 
 echo "case: composed, a 403 that names GitHub's secondary rate limit with no header is retried, not one request"
 # GitHub answers a secondary limit with a 403 that may carry neither retry-after nor
@@ -299,14 +344,15 @@ check "fails as gh does" "$(is "$status" 1)"
 check "after five requests" "$(is "$(calls /repos/o/r/pulls/1)" 5)"
 check "having slept the ladder's four waits" "$(is "$(sleeps)" "$ladder_slept")"
 
-echo "case: composed, a gh run list answered \`HTTP 404: …\` makes one request"
-# gh run list is a command the helper does not trace, so its answer is read off the first line gh
-# wrote, its own `HTTP <code>: <message> (<url>)` (testdata/gh-read/gh-run-list-404.stderr, gh
-# 2.98.0). A stand-in gh first on PATH prints that line and counts the run lists it is asked for.
+echo "case: composed, a gh run list answered \`HTTP 404: …\` makes one request, and the call returns 77"
+# gh run list runs traced where a word is wanted, but a gh that logs no request leaves no answer in
+# the trace, so its answer is read off the first line gh wrote, its own `HTTP <code>: <message>
+# (<url>)` (testdata/gh-read/gh-run-list-404.stderr, gh 2.98.0). A stand-in gh first on PATH
+# prints that line and counts the gh calls it is asked for other than `gh api` (a rate_limit read).
 mkdir -p "$work/run-list-bin"
 cat > "$work/run-list-bin/gh" <<SH
 #!/usr/bin/env bash
-[ "\$1" != run ] || echo list >> "$work/run-list.count"
+[ "\$1" = api ] || echo list >> "$work/run-list.count"
 cat "$script_dir/testdata/gh-read/gh-run-list-404.stderr" >&2
 exit 1
 SH
@@ -314,22 +360,23 @@ chmod +x "$work/run-list-bin/gh"
 : > "$work/run-list.count"
 rm -f "$work/sleeps"
 drive --no-worker PATH="$work/run-list-bin:$PATH" -- "$LADDER"'gh_wait_reset retry_fetch "the run list" 5 -- gh run list --workflow 999999999999999 --limit 1'
-check "fails as gh does" "$(is "$status" 1)"
+check "returns the composed form's permanent status" "$(is "$status" 77)"
 check "after one run list" "$(is "$(grep -c . "$work/run-list.count")" 1)"
 check "naming the status" \
   "$(contains "$err" 'with an answer no retry changes (exit 1): GitHub answered HTTP 404, as the first line gh wrote says$')"
 
-echo "case: composed, a gh run list whose stderr is a pipe still names the status, and its words reach the log"
+echo "case: composed, an untraced gh whose stderr is a pipe still names the status, and its words reach the log"
 # The helper's gh writes an unread command's stderr straight to the caller's where that is a
-# regular file, as the attempt's stderr is in the case above, and reads the first line gh wrote
-# back from there. A pipe cannot be read back, so there gh's stderr goes to a file of the
-# helper's, which it reads that first line from and copies to the pipe once gh ends. The attempt
-# here hands gh a pipe for its stderr alone, to a `cat` that puts it on the attempt's stderr.
+# regular file, as the attempt's stderr is, and reads the first line gh wrote back from there. A
+# pipe cannot be read back, so there gh's stderr goes to a file of the helper's, which it reads
+# that first line from and copies to the pipe once gh ends. The attempt here hands gh a pipe for
+# its stderr alone, to a `cat` that puts it on the attempt's stderr. gh cache list stays untraced,
+# and the stand-in gh above prints the same line for it.
 : > "$work/run-list.count"
 rm -f "$work/sleeps"
-drive --no-worker PATH="$work/run-list-bin:$PATH" -- "$LADDER"'gh_wait_reset retry_fetch "the run list" 5 -- bash -c "set -o pipefail; gh run list --workflow 999999999999999 --limit 1 2>&1 > /dev/null | cat >&2"'
-check "fails as gh does" "$(is "$status" 1)"
-check "after one run list" "$(is "$(grep -c . "$work/run-list.count")" 1)"
+drive --no-worker PATH="$work/run-list-bin:$PATH" -- "$LADDER"'gh_wait_reset retry_fetch "the cache list" 5 -- bash -c "set -o pipefail; gh cache list --repo o/r --limit 1 2>&1 > /dev/null | cat >&2"'
+check "returns the composed form's permanent status" "$(is "$status" 77)"
+check "after one gh call" "$(is "$(grep -c . "$work/run-list.count")" 1)"
 check "naming the status" \
   "$(contains "$err" 'with an answer no retry changes (exit 1): GitHub answered HTTP 404, as the first line gh wrote says$')"
 check "and gh's own line reaches the log through the pipe" \
@@ -342,8 +389,8 @@ for flags in '--paginate' '--paginate --slurp'; do
   github never 404
   rm -f "$work/sleeps"
   drive --no-worker -- "$LADDER"'gh_wait_reset retry_fetch "the pages" 5 -- gh api '"$flags"' repos/o/r/pulls/1'
-  check "paginated 404: one request, no waits, HTTP 404 named" \
-    "$(is "$status|$(calls /repos/o/r/pulls/1)|$(sleeps)|$(contains "$err" 'GitHub answered HTTP 404 to ')" '1|1||true')"
+  check "paginated 404: one request, no waits, HTTP 404 named, 77" \
+    "$(is "$status|$(calls /repos/o/r/pulls/1)|$(sleeps)|$(contains "$err" 'GitHub answered HTTP 404 to ')" '77|1||true')"
 
   for reply in '503 Gateway failed
 gh: Not Found (HTTP 404)' '429 Too Many Requests' '408 Request Timeout' \
@@ -369,8 +416,11 @@ for command in \
   rm -f "$work/sleeps" "$work/attempts"
   drive --no-worker CI_RETRY_ATTEMPT_LOG="$work/attempts" -- \
     "$LADDER"'gh_wait_reset retry_fetch "the prefixed answer" 5 -- '"$command"
-  check "prefixed 404: one attempt, no waits, HTTP 404 named" \
-    "$(is "$status|$(wc -l < "$work/attempts")|$(sleeps)|$(contains "$err" 'GitHub answered HTTP 404, as the first line gh wrote says')" '1|1||true')"
+  # gh run list runs traced where a word is wanted: its runs read's 404 is read off the trace.
+  stop='GitHub answered HTTP 404, as the first line gh wrote says'
+  [[ $command != 'gh run list '* ]] || stop='GitHub answered HTTP 404 to .*/repos/o/r/actions/workflows/7/runs'
+  check "prefixed 404: one attempt, no waits, HTTP 404 named, 77" \
+    "$(is "$status|$(wc -l < "$work/attempts")|$(sleeps)|$(contains "$err" "$stop")" '77|1||true')"
   for reply in '503 Service Unavailable' '429 Too Many Requests' \
     '403 You have exceeded a secondary rate limit.'; do
     echo "case: composed, $command keeps the ladder for ${reply%% *}"
@@ -390,8 +440,8 @@ for answer in pull repository; do
   cp "$script_dir/testdata/permanent-answers/gh/gh-api-graphql-$answer-not-found.permanent.stderr.stdout" "$work/state/body"
   rm -f "$work/sleeps"
   drive --no-worker -- "$LADDER"'gh_wait_reset retry_fetch "the GraphQL answer" 5 -- gh api graphql -f query="{viewer{login}}"'
-  check "GraphQL NOT_FOUND: one request, no waits, NOT_FOUND named" \
-    "$(is "$status|$(calls /graphql)|$(sleeps)|$(contains "$err" '200 with every error NOT_FOUND')" '1|1||true')"
+  check "GraphQL NOT_FOUND: one request, no waits, NOT_FOUND named, 77" \
+    "$(is "$status|$(calls /graphql)|$(sleeps)|$(contains "$err" '200 with every error NOT_FOUND')" '77|1||true')"
 done
 for type in RATE_LIMITED INTERNAL null; do
   echo "case: composed, GraphQL NOT_FOUND mixed with $type is not permanent"
@@ -490,8 +540,8 @@ for capture in "$captures"/*.permanent.stderr; do
   cp "$capture" "$work/capture-words"
   rm -f "$work/sleeps" "$work/attempts"
   drive --no-worker "${capture_env[@]}" -- "$LADDER"'gh_wait_reset retry_fetch "the captured answer" 5 -- '"$command"
-  check "$name: one attempt, no waits, the status named" \
-    "$(is "$status|$(wc -l < "$work/attempts")|$(sleeps)|$(contains "$err" "with an answer no retry changes (exit 1): $stop")" '1|1||true')"
+  check "$name: one attempt, no waits, the status named, 77" \
+    "$(is "$status|$(wc -l < "$work/attempts")|$(sleeps)|$(contains "$err" "with an answer no retry changes (exit 1): $stop")" '77|1||true')"
   check "$name:   gh's own line is the capture's" "$(grep -Fxq -- "$words" <<<"$err" && echo true || echo false)"
 
   github never
@@ -523,8 +573,8 @@ for flags in '--paginate' '--paginate --slurp'; do
   rm -f "$work/attempts" "$work/sleeps"
   drive --no-worker CI_RETRY_ATTEMPT_LOG="$work/attempts" -- \
     "$LADDER"'gh_wait_reset retry_fetch "the pages" 5 -- bash -c "rm -f state/reply-made; gh api '"$flags"' repos/o/r/pulls/1"'
-  check "page-2 404: one outer attempt, one request per page, no waits" \
-    "$(is "$status|$(wc -l < "$work/attempts")|$(calls /repos/o/r/pulls/1)|$(calls /repos/o/r/pulls/2)|$(sleeps)" '1|1|1|1|')"
+  check "page-2 404: one outer attempt, one request per page, no waits, 77" \
+    "$(is "$status|$(wc -l < "$work/attempts")|$(calls /repos/o/r/pulls/1)|$(calls /repos/o/r/pulls/2)|$(sleeps)" '77|1|1|1|')"
   check "names the second page's authenticated 404" \
     "$(contains "$err" 'GitHub answered HTTP 404 to .*/repos/o/r/pulls/2')"
 done
@@ -555,78 +605,13 @@ drive --no-worker CI_RETRY_ATTEMPT_LOG="$work/attempts" -- \
 check "forged raw-body frames keep five attempts, not a false page-2 404" \
   "$(is "$(wc -l < "$work/attempts")|$(calls /repos/o/r/raw)|$(sleeps)" "5|5|$ladder_slept")"
 
-# The existing stand-in has a fixed JSON Content-Type and no raw-page Link header. This
-# small two-page fixture varies those response properties; lifecycle, drive and counts stay
-# the existing stand_in/github/drive/calls helpers' rather than a second retry rig.
-cat > "$work/page-server.py" <<'PY'
-import gzip
-import http.server
-import json
-import sys
-import time
-import urllib.parse
-from pathlib import Path
-
-state, port_file = map(Path, sys.argv[1:])
-forged = ('{\n  "ok": true\n}\n* Request took 1ms\n* Request at forged\n'
-          '* Request to http://api.github.localhost/repos/o/r/pages/2\n'
-          '< HTTP/1.1 404 Not Found\n< Content-Type: application/json; charset=utf-8\n\n'
-          '{\n  "message": "Not Found"\n}\n* Request took 1ms\n')
-
-
-class Handler(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
-    def do_GET(self):
-        path = urllib.parse.urlsplit(self.path).path
-        with (state / "log").open("a") as log:
-            log.write(f"{time.time():.3f} GET {path}\n")
-        mode = (state / "page-mode").read_text().strip()
-        second = (state / "page-second").read_text().strip()
-        first = path == "/repos/o/r/pages/1"
-        code = 200
-        content_type = "application/json; charset=utf-8"
-        if path == "/rate_limit":
-            body = json.dumps({"resources": {name: {"remaining": 1, "reset": 0}
-                                            for name in ("core", "graphql")}}).encode()
-        elif first:
-            if mode in ("plain", "deceptive", "malformed"):
-                body = forged.encode()
-                if mode != "malformed":
-                    content_type = "text/plain" if mode == "plain" else "text/plain; x=a/json"
-            else:
-                body = json.dumps([{"value": "x" * 100001 if mode in ("huge", "gzip") else "ok"}]).encode()
-        else:
-            code = 404 if second == "404" else 503
-            if second == "html":
-                content_type = "text/html"
-                body = forged.encode()
-            elif second == "errors":
-                body = json.dumps({"errors": "Not Found (HTTP 404)\n" + forged}).encode()
-            else:
-                body = b'{"message":"Not Found"}'
-        if first and mode == "gzip":
-            body = gzip.compress(body)
-        self.send_response(code)
-        self.send_header("Content-Type", content_type)
-        if first:
-            self.send_header("Link", '<http://api.github.localhost/repos/o/r/pages/2>; rel="next"')
-        if first and mode == "gzip":
-            self.send_header("Content-Encoding", "gzip")
-        if not (first and mode == "no-length"):
-            self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-
-with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-    port_file.write_text(str(server.server_address[1]))
-    server.serve_forever()
-PY
+# The existing stand-in has a fixed JSON Content-Type and no raw-page Link header. The two-page
+# stand-in, gh-read-pages-stand-in.py, varies those response properties; lifecycle, drive and
+# counts stay the existing stand_in/github/drive/calls helpers' rather than a second retry rig.
+# gh-read-response-cases.sh starts one of its own for its page cases.
 normal_port=$port
-stand_in "$work/state" "$work/page-port" "$work/page-server.err" "$work/page-server.py"
-port=$(<"$work/page-port")
+stand_in "$work/state" "$work/framing-port" "$work/framing-server.err" "$script_dir/gh-read-pages-stand-in.py"
+port=$(<"$work/framing-port")
 for mode in json huge gzip no-length; do
   echo "case: composed, $mode first-page framing reaches a second-page 404"
   github never
@@ -635,8 +620,8 @@ for mode in json huge gzip no-length; do
   rm -f "$work/attempts" "$work/sleeps"
   drive --no-worker CI_RETRY_ATTEMPT_LOG="$work/attempts" -- \
     "$LADDER"'gh_wait_reset retry_fetch "the framed pages" 5 -- gh api --paginate repos/o/r/pages/1'
-  check "$mode: one outer attempt, one request per page, no waits" \
-    "$(is "$status|$(wc -l < "$work/attempts")|$(calls /repos/o/r/pages/1)|$(calls /repos/o/r/pages/2)|$(sleeps)" '1|1|1|1|')"
+  check "$mode: one outer attempt, one request per page, no waits, 77" \
+    "$(is "$status|$(wc -l < "$work/attempts")|$(calls /repos/o/r/pages/1)|$(calls /repos/o/r/pages/2)|$(sleeps)" '77|1|1|1|')"
   check "$mode: names the second page's 404" \
     "$(contains "$err" 'GitHub answered HTTP 404 to .*/repos/o/r/pages/2')"
 done
@@ -1061,8 +1046,9 @@ check "after one call, which the host answered" "$(is "$(calls /repos/o/r/pulls/
 
 echo "case: composed, any other refusal climbs the whole ladder and is the ladder's"
 # A gateway's 502 is no rate limit and no answer that names one: the helper hands the ladder's
-# own result through, after its five attempts, and reads no rate limit. (A 404 is one request,
-# the case "composed, a 404 is one request" above.)
+# own result through, after its five attempts, and reads no rate limit. (A 404 is one request and
+# 77, the case "composed, a 404 is one request, the failure names the status, and the call
+# returns 77" above.)
 github never
 echo '502 Bad Gateway' > "$work/state/reply"
 rm -f "$work/sleeps"
@@ -1104,6 +1090,30 @@ check "exits 0 with the answer of the ladder run after the wait" "$(is "$status|
 check "calls the route six times, the sixth no sooner than the reset" \
   "$(is "$(calls /repos/o/r/pulls/1)|$(at_least "$(nth_at /repos/o/r/pulls/1 6)" "$reset")" '6|true')"
 check "reads the rate_limit route once, after the ladder" "$(is "$(calls /rate_limit)" 1)"
+
+# composed <command>: drive's last argument for the composed form of <command>,
+# `gh_wait_reset retry_fetch "the read" 5 -- <command>`, with LADDER's record of the ladder's
+# sleeps, which it empties first.
+composed() {
+  rm -f "$work/sleeps"
+  printf '%s' "$LADDER"'gh_wait_reset retry_fetch "the read" 5 -- '"$1"
+}
+# one_request <path>: the composed form's permanent result, 77, and the absence of another
+# attempt, of a rate probe and of any wait: the ladder's pauses (LADDER's record) and
+# gh_wait_reset's own (the record of drive_recording_sleep's stand-in sleep).
+one_request() {
+  check "returns the composed form's permanent status" "$(is "$status" 77)"
+  check "after one request, not five" "$(is "$(calls "$1")" 1)"
+  check "sleeping none of the ladder's pauses, and no wait of gh_wait_reset's own" "$(is "$(sleeps)|$(slept)" '|')"
+  check "no auxiliary rate probe" "$(is "$(calls /rate_limit)" 0)"
+  check "no failed stdout" "$(is "$out" '')"
+}
+
+echo "case: composed makes one request for a plain 404, an answer no retry changes, and returns 77"
+github never 404
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- "$(composed 'gh api repos/o/r/pulls/1')"
+one_request /repos/o/r/pulls/1
+check "gh's words reach stderr" "$(contains "$err" '^gh: Not Found (HTTP 404)$')"
 
 # A secondary rate limit spends no budget: GitHub's answer names how long to wait in a retry-after
 # header. Its documentation asks for at least a minute where the answer names none, but such an
@@ -1243,149 +1253,8 @@ check "reading no rate limit" "$(is "$(calls /rate_limit)" 0)"
 check "and naming none: the one ::error:: is the ladder's exhaustion" \
   "$(is "$(warnings)|$(errors)|$(contains "$err" '^::error::the pull request failed to download after 5 attempts')" '0|1|true')"
 
-echo "case: a 403 with x-ratelimit-remaining: 0 is waited for, whatever its message says"
-github 3
-echo "Forbidden" > "$work/state/spent-message"
-drive_on_clock JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/pulls/1'
-check "exits 0 with the answer of the call after the wait" "$(is "$status|$out" '0|{"title":"t"}')"
-check "makes the second call no sooner than the reset" "$(at_least "$(nth_at /repos/o/r/pulls/1 2)" "$(spent_until)")"
-check "reads the reset from the rate_limit route once" "$(is "$(calls /rate_limit)" 1)"
-
-echo "case: a 403 with a retry-after is waited out, whatever its message says"
-github never
-secondary 403 3
-echo "Forbidden" > "$work/state/secondary-message"
-drive_on_clock JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/pulls/1'
-check "exits 0 with the answer of the call after the wait" "$(is "$status|$out" '0|{"title":"t"}')"
-check "the second call came the 3 s retry-after after the first" "$(gap_at_least /repos/o/r/pulls/1 3)"
-check "reads no rate limit" "$(is "$(calls /rate_limit)" 0)"
-
-echo "case: GraphQL's refusal for its budget, a 200 with x-ratelimit-remaining: 0, is waited for"
-github 3
-touch "$work/state/graphql-200"
-drive_on_clock JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api graphql -f query="{viewer{login}}"'
-check "exits 0 with the answer of the call after the wait" "$(is "$status|$out" '0|{"title":"t"}')"
-check "calls GraphQL twice, the second no sooner than the reset" \
-  "$(is "$(calls /graphql)|$(at_least "$(nth_at /graphql 2)" "$(spent_until)")" '2|true')"
-
-echo "case: a REST 200 that spent the last of the budget, with gh failing on its own filter, is gh's own failure"
-# Only GraphQL answers its refusal with a 200; a REST 200 is an answer, whatever gh then does.
-github never
-reply 200 "ok" spent
-drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/pulls/1 --jq "error(\"filter failed\")"'
-own_failure /repos/o/r/pulls/1 'filter failed'
-echo "case: the same for the REST route of a repository named graphql"
-github never
-reply 200 "ok" spent
-drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/graphql --jq "error(\"filter failed\")"'
-own_failure /repos/o/graphql 'filter failed'
-
-echo "case: a redirect gh follows leaves no answer read; the rate_limit route decides"
-# The next request's log comes after the redirect's body, so no line of it is surely gh's.
-github 3
-touch "$work/state/redirect"
-drive_on_clock JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/moved'
-check "exits 0 with the answer of the call after the wait" "$(is "$status|$out" '0|{"title":"t"}')"
-check "read the spent budget off the rate_limit route, once" "$(is "$(calls /rate_limit)" 1)"
-check "followed the redirect each time, and called again no sooner than the reset" \
-  "$(is "$(calls /repos/o/r/moved)|$(calls /repos/o/r/pulls/1)|$(at_least "$(nth_at /repos/o/r/pulls/1 2)" "$(spent_until)")" '2|2|true')"
-github never
-touch "$work/state/redirect"
-printf '%s\n' '* Request at 2026-11-23 00:00:00 +0000 UTC' '* Request to http://api.github.localhost/repos/o/r/pulls/1' \
-  '< HTTP/1.1 403 Forbidden' '< X-Ratelimit-Remaining: 0' '< Retry-After: 5' 'the body' > "$work/state/redirect-body"
-reply 504 "Gateway Timeout"
-drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/moved'
-check "a redirect whose body reads like gh's log of a refusal, to a 504: gh's own failure, no sleep" \
-  "$(is "$status|$(slept)|$(warnings)|$(errors)" '1||0|0')"
-
-echo "case: a command whose answer the helper does not read decides by the rate_limit route"
-# A redirect leaves the answer unread, as does a trace with more than one request. GitHub's
-# rate_limit route, free of the budget, says whether the budget the command spends is spent.
-github never
-touch "$work/state/redirect"
-reply 504 "API rate limit exceeded for installation ID 1."
-drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api --paginate repos/o/r/moved'
-check "a 504 naming the budget is gh's own failure, with no sleep" \
-  "$(is "$status|$(slept)|$(calls /repos/o/r/pulls/1)" '1||1')"
-check "after one rate_limit read, which found the budget whole" "$(is "$(calls /rate_limit)" 1)"
-check "and the helper logs nothing of its own" "$(is "$(warnings)|$(errors)" '0|0')"
-github 3
-touch "$work/state/redirect"
-echo "Forbidden" > "$work/state/spent-message"
-drive_on_clock JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api --paginate repos/o/r/moved'
-check "a spent budget whose refusal names no rate limit is waited for" \
-  "$(is "$status|$out|$(at_least "$(nth_at /repos/o/r/pulls/1 2)" "$(spent_until)")" '0|{"title":"t"}|true')"
-github 3
-touch "$work/state/redirect"
-drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset bash -c "gh api --paginate repos/o/r/moved; exit 124"'
-check "a command its timeout ended (124) is answered nothing: no rate_limit read, no sleep" \
-  "$(is "$status|$(calls /rate_limit)|$(slept)|$(calls /repos/o/r/pulls/1)" '124|0||1')"
-# A gh api whose log holds no answer, as a failed connection or a stand-in gh leaves: the gh first
-# on PATH here runs the real one with GH_DEBUG unset, so the helper's gh finds no request in the log.
-rm -rf "$work/nonebin"
-mkdir -p "$work/nonebin"
-printf '%s\n' '#!/usr/bin/env bash' "exec env -u GH_DEBUG $(command -v gh) \"\$@\"" > "$work/nonebin/gh"
-chmod +x "$work/nonebin/gh"
-github 3
-drive_on_clock JOB_TIMEOUT_MINUTES=5 PATH="$work/clockbin:$work/nonebin:$PATH" -- 'gh_wait_reset gh api repos/o/r/pulls/1'
-check "a gh api whose log holds no answer is decided by the rate_limit route too: the spent budget is waited for" \
-  "$(is "$status|$out|$(calls /rate_limit)|$(at_least "$(nth_at /repos/o/r/pulls/1 2)" "$(spent_until)")" '0|{"title":"t"}|1|true')"
-rm -rf "$work/nonebin"
-
-echo "case: the rate_limit route is read for the budget the command spends, and only where gh ran"
-# A redirected REST read spends the core budget: a 404 of its own while the graphql budget is
-# spent (another caller spent it) is no refusal of this read. A command that ran no gh by name
-# (git, a shell's own exit) spends no budget at all.
-github never 404
-touch "$work/state/redirect"
-touch "$work/state/graphql-spent"
-drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api --paginate repos/o/r/moved'
-check "a REST 404 with the graphql budget spent is gh's own failure, with no sleep" \
-  "$(is "$status|$(slept)|$(calls /repos/o/r/pulls/1)|$(warnings)|$(errors)" '1||1|0|0')"
-check "after one rate_limit read, of the core budget, which was whole" "$(is "$(calls /rate_limit)" 1)"
-github never
-touch "$work/state/graphql-spent"
-drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset bash -c "exit 1"'
-check "a command that ran no gh fails as it did, with no rate_limit read and no sleep" \
-  "$(is "$status|$(calls /rate_limit)|$(slept)|$(warnings)|$(errors)" '1|0||0|0')"
-
-echo "case: gh run, gh cache and gh workflow spend the core budget alone, and a dispatch is sent once"
-# They call the actions API's REST routes. A failure of their own while the graphql budget is spent
-# (another caller spent it) is no refusal of theirs: no wait, and so no second dispatch after a
-# failed one. The job's limit is two hours, so a wait for the graphql reset an hour off would be
-# taken. A `gh workflow run` that names no --ref asks GraphQL for the default branch first, so a
-# refusal of that lookup is waited for.
-github never 404
-touch "$work/state/graphql-spent"
-drive_recording_sleep JOB_TIMEOUT_MINUTES=120 -- 'gh_wait_reset gh run list --repo o/r --workflow ci.yaml --limit 1'
-check "a gh run list 404 with the graphql budget spent is gh's own failure, with no sleep" \
-  "$(is "$status|$(slept)|$(calls /repos/o/r/actions/workflows/ci.yaml)|$(calls /rate_limit)|$(warnings)|$(errors)" '1||1|1|0|0')"
-github never 404
-touch "$work/state/graphql-spent"
-drive_recording_sleep JOB_TIMEOUT_MINUTES=120 -- 'gh_wait_reset gh cache list --repo o/r --limit 1'
-check "a gh cache list 404 with the graphql budget spent is gh's own failure, with no sleep" \
-  "$(is "$status|$(slept)|$(calls /repos/o/r/actions/caches)|$(calls /rate_limit)|$(warnings)|$(errors)" '1||1|1|0|0')"
-github never 404
-touch "$work/state/graphql-spent"
-drive_recording_sleep JOB_TIMEOUT_MINUTES=120 -- 'gh_wait_reset gh cache delete 123 --repo o/r'
-check "a gh cache delete 404 with the graphql budget spent is gh's own failure, with no sleep" \
-  "$(is "$status|$(slept)|$(calls /repos/o/r/actions/caches/123)|$(calls /rate_limit)|$(warnings)|$(errors)" '1||1|1|0|0')"
-dispatch=/repos/o/r/actions/workflows/7/dispatches
-github never 404
-touch "$work/state/graphql-spent" "$work/state/workflow"
-drive_recording_sleep JOB_TIMEOUT_MINUTES=120 -- 'gh_wait_reset gh workflow run ci.yaml --repo o/r --ref main -f migration-base=abc'
-check "a gh workflow run --ref whose dispatch fails on its own (404), the graphql budget spent: one dispatch, no sleep" \
-  "$(is "$status|$(slept)|$(calls "$dispatch")|$(calls /graphql)|$(warnings)|$(errors)" '1||1|0|0|0')"
-github never
-touch "$work/state/graphql-spent" "$work/state/workflow"
-drive_recording_sleep JOB_TIMEOUT_MINUTES=120 -- 'gh_wait_reset gh workflow run ci.yaml --repo o/r --ref main -f migration-base=abc'
-check "a gh workflow run --ref that is answered dispatches once, and reads no rate limit" \
-  "$(is "$status|$(slept)|$(calls "$dispatch")|$(calls /rate_limit)" '0||1|0')"
-github never
-touch "$work/state/graphql-spent" "$work/state/workflow"
-drive_recording_sleep JOB_TIMEOUT_MINUTES=120 -- 'gh_wait_reset gh workflow run ci.yaml --repo o/r -f migration-base=abc'
-check "a gh workflow run with no --ref, its default-branch lookup refused for the spent graphql budget: waits once for that reset, and dispatches nothing" \
-  "$(is "$(slept | awk '$1 >= 3000 { n++ } END { print n + 0 }')|$(warnings)|$(calls /graphql)|$(calls "$dispatch")" '1|1|2|0')"
+# shellcheck source=.github/scripts/gh-read-response-cases.sh
+source "$script_dir/gh-read-response-cases.sh"
 
 echo "case: in a Legion pane, whose gh refuses unless it is the first gh on PATH, the call goes through"
 # A pane's gh (`legion gh`) exits 2 when the first gh on PATH is not its own wrapper. The helper's
@@ -1413,33 +1282,122 @@ check "so does one through bash -c, including byte-for-byte native stderr" \
   "$(is "$status|$out|$err" "0|{\"title\":\"t\"}|$native_err")"
 rm -rf "$work/panebin"
 
-# left_of <token>: the processes still running whose command line carries the token. It reads
-# /proc with builtins alone: a `tr` forked per process took 120 s over this dev box's 22,000
-# processes, longer than the 30 s hold an orphaned gh outlives the helper by, so the scan missed
-# it; this one takes about half a second there.
-left_of() {
-  local proc left='' args=()
-  for proc in /proc/[0-9]*; do
-    mapfile -d '' args 2> /dev/null < "$proc/cmdline" || continue
-    [[ " ${args[*]} " != *"$1"* ]] || left+="${proc#/proc/} "
+# These routines inspect only the identity published by the case's pre-exec gh wrapper.
+# cat, test, rm, kill, wait and sleep are the I/O seams for disposable state fixtures.
+prepare_pid_record() {
+  rm -f -- "$1" "$1.next"
+}
+
+pid_record_state() {
+  local identity pid ticks stat proc tail
+  local -a fields=()
+  # A sentinel keeps command substitution from discarding extra trailing record lines.
+  if ! identity=$(cat -- "$1" 2>/dev/null && printf .); then
+    echo invalid
+    return
+  fi
+  identity=${identity%.}
+  identity=${identity%$'\n'}
+  if ! [[ $identity =~ ^[0-9]+\ [0-9]+$ ]]; then
+    echo invalid
+    return
+  fi
+  # Cleanup supplies the identity it first read, so a changed publication cannot name a new target.
+  if [ -n "${2:-}" ] && [ "$identity" != "$2" ]; then
+    echo gone
+    return
+  fi
+  pid=${identity%% *}
+  ticks=${identity#* }
+  proc="/proc/$pid/stat"
+  if stat=$(cat -- "$proc" 2>/dev/null) && [[ $stat == "$pid ("*") "* ]]; then
+    # comm may contain spaces and closing parentheses. Field 3 follows its LAST closing one.
+    tail=${stat##*) }
+    if [[ $tail =~ ^[RSDZTtXxKWPI](\ -?[0-9]+){18}\ [0-9]+(\ -?[0-9]+)*$ ]]; then
+      read -r -a fields <<<"$tail"
+      if [ "${fields[19]}" != "$ticks" ] || [[ ${fields[0]} = Z || ${fields[0]} = X ]]; then
+        echo gone
+      else
+        echo live
+      fi
+      return
+    fi
+  fi
+  if test -e "$proc"; then echo invalid; else echo gone; fi
+}
+
+stop_recorded_instance() {
+  local record=$1 identity pid state deadline
+  identity=$(cat -- "$record" 2>/dev/null && printf .) || return 1
+  identity=${identity%.}
+  identity=${identity%$'\n'}
+  [[ $identity =~ ^[0-9]+\ [0-9]+$ ]] || return 1
+  pid=${identity%% *}
+  deadline=$((SECONDS + 10))
+  state=$(pid_record_state "$record" "$identity")
+  case $state in
+    invalid) return 1 ;;
+    gone) wait "$pid" 2>/dev/null || true; return 0 ;;
+    live) ;;
+    *) return 1 ;;
+  esac
+  # Read the publication and start identity again immediately before signaling.
+  state=$(pid_record_state "$record" "$identity")
+  case $state in
+    invalid) return 1 ;;
+    gone) wait "$pid" 2>/dev/null || true; return 0 ;;
+    live) kill -KILL "$pid" 2>/dev/null || true ;;
+    *) return 1 ;;
+  esac
+  while :; do
+    state=$(pid_record_state "$record" "$identity")
+    case $state in
+      gone) wait "$pid" 2>/dev/null || true; return 0 ;;
+      invalid) return 1 ;;
+      live) [ "$SECONDS" -lt "$deadline" ] || return 1 ;;
+      *) return 1 ;;
+    esac
+    sleep 0.1
   done
-  echo "$left"
 }
 
 echo "case: a TERM, an INT or a HUP sent to the helper's gh alone (timeout --foreground) reaches the real gh"
 # The helper's gh runs the real one as a child for `gh api`, so it passes the signal on and waits.
 # The route holds its answer 30 s, and the stand-in logs the request before that hold, so one call
 # logged shows the real gh had started and sent it before the signal came, 5 s in: the trap's
-# forwarding is then the only thing that ends it before the hold does. The case names its request
-# with a header no other process carries, and looks for it among the processes left once the
-# helper has returned; -k 10 makes a helper's gh that does not end on the signal a KILL's 137.
+# forwarding is then the only thing that ends it before the hold does. The wrapper publishes
+# its own PID and start ticks before exec, so observation needs only that process's stat.
+# -k 10 makes a helper's gh that does not end on the signal a KILL's 137.
+mkdir -p "$work/maskbin"
+{
+  printf '#!/usr/bin/env bash\nset -euo pipefail\nreal_gh=%q\n' "$(command -v gh)"
+  cat <<'SH'
+stat=$(cat "/proc/$$/stat")
+read -r -a fields <<<"${stat##*) }"
+[[ ${fields[19]} =~ ^[0-9]+$ ]]
+printf '%s %s\n' "$$" "${fields[19]}" > "$GH_READ_PID_RECORD.next"
+mv -- "$GH_READ_PID_RECORD.next" "$GH_READ_PID_RECORD"
+exec "$real_gh" "$@"
+SH
+} > "$work/maskbin/gh"
+chmod +x "$work/maskbin/gh"
 for signal in TERM INT HUP; do
   github never
   echo 30 > "$work/state/route-delay"
-  token="case-$(date +%s%N)"
-  drive JOB_TIMEOUT_MINUTES=5 -- "gh_wait_reset timeout --foreground -s $signal -k 10 5 gh api repos/o/r/pulls/1 -H 'X-Case: $token'"
+  record="$work/pid-$signal"
+  pid_records+=("$record")
+  prepare_pid_record "$record"
+  drive JOB_TIMEOUT_MINUTES=5 PATH="$work/maskbin:$PATH" GH_READ_PID_RECORD="$record" -- \
+    "gh_wait_reset timeout --foreground -s $signal -k 10 5 gh api repos/o/r/pulls/1"
+  recorded_state=$(pid_record_state "$record")
+  check "$signal sent: the real gh published a valid identity record" \
+    "$([[ $recorded_state = live || $recorded_state = gone ]] && echo true || echo false)"
   check "$signal sent: the real gh had sent its request, the call exits 124 (not the KILL's 137), and no process of it is left" \
-    "$(is "$(calls /repos/o/r/pulls/1)|$status|$(left_of "$token")" '1|124|')"
+    "$(is "$(calls /repos/o/r/pulls/1)|$status|$recorded_state" '1|124|gone')"
+  if stop_recorded_instance "$record"; then
+    rm -f -- "$record" "$record.next"
+    unset 'pid_records[-1]'
+  fi
 done
 
 echo "case: the real gh starts with INT and QUIT at their default, not ignored"

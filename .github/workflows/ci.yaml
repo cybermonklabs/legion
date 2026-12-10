@@ -1049,7 +1049,7 @@ jobs:
       - browser-image
       - pgvector-textsearch-image
       - merge-window-image
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 189 # its verdict, hold and reconcile steps' arithmetic: .github/ci-notes/ci.md#the-ci-ok-jobs-budget
     env:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: fourteen cases for refusals, -download, events and
+# packages/envoy/scripts/forced-order.test.sh: fifteen cases for refusals, -download, events and
 # verdicts. Each refusal case requires a non-zero exit and its own message, with nothing printed
 # past the refusal. A stand-in that fails earlier must fail each refusal case, and a -download
 # that stops after the read of nats-server's tree must fail download-build. The summary and
@@ -70,6 +70,9 @@ refused drop-not-a-point 'forced-order.sh: -drop stream: no hook of nats-server 
 # -server with an empty value is no version, not the default.
 refused server-empty "forced-order.sh: -server '' names no version" \
   '^=== RUN' -server '' ./internal/testnats/hooktest/
+# -timeout with an empty value is no duration, not go test's 10 minutes.
+refused timeout-empty "forced-order.sh: -timeout '' names no duration" \
+  '^=== RUN' -timeout '' ./internal/testnats/hooktest/
 # -C with an empty value names no module, not the caller's directory.
 refused c-empty "forced-order.sh: -C '' names no module directory" \
   '^=== RUN' -C '' ./internal/testnats/hooktest/
@@ -479,5 +482,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 14"
+echo "forced-order.test.sh: $failed failed of 15"
 [ "$failed" -eq 0 ]

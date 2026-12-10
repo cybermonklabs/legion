@@ -22,13 +22,11 @@
 # Why it is not every other ci-ok on the head. One of them can be another workflow run's own
 # ci-ok job check run: main-bypass-check.yaml starts this workflow with `gh workflow run ci.yaml
 # --ref main`, so that dispatched run's github.sha is main's tip, and the queue landed that tip
-# carrying its own merge group's green ci-ok. GitHub will not let this step rewrite it, which the
-# k28 probe of INFRA-1066 measured on 2026-11-06: an unfiltered copy of this step, run under
-# GITHUB_TOKEN against another run's completed ci-ok job check run (127883380092), was refused
-# three times with "Check run status and conclusions can only be updated internally by GitHub
-# Actions". So the rewrite is impossible rather than merely wrong, and what an unfiltered step
-# costs is the whole retry ladder against a call that cannot succeed, under this job's
-# timeout-minutes, and a warning saying a verdict stands that was never this step's to change.
+# carrying its own merge group's green ci-ok. GitHub owns that job check run's conclusion and
+# refuses a rewrite with "Check run status and conclusions can only be updated internally by
+# GitHub Actions". A known permanent refusal ends after one request, while an ordinary transient
+# failure can cost the whole ladder. Either leaves a warning about a verdict this step cannot
+# change.
 #
 # The external_id is what separates the two, by what wrote the check run rather than by what it
 # says, and post-check-run.sh's header gives its three shapes. This step PATCHes a
@@ -133,6 +131,10 @@ jq -n --arg conclusion "$CONCLUSION" \
     output: {title: $title, summary: $summary}}' >"$body"
 
 reconciled=0
+# Duplicate rows keep their order and eligibility tests. Only an eligible PATCH refused with
+# status 77 records its ID in this action's process-local set. Successes and transient failures
+# do not.
+declare -A permanently_refused=()
 while read -r id status was marker; do
   [ -n "$id" ] || continue
   if [ "$id" = "$CHECK_RUN_ID" ]; then
@@ -154,6 +156,7 @@ while read -r id status was marker; do
       continue
       ;;
   esac
+  [ -z "${permanently_refused[$id]:-}" ] || continue
   # The loop is over the check runs to set, not over the attempts: those are the helper's, at
   # the same 30 s an attempt and through the same wait as the read above.
   if gh_wait_reset retry_fetch "the PATCH of ci-ok check run $id" 30 -- \
@@ -161,6 +164,8 @@ while read -r id status was marker; do
     echo "set ci-ok check run $id from $was to $CONCLUSION"
     reconciled=$((reconciled + 1))
   else
+    refused_status=$?
+    if [ "$refused_status" -eq 77 ]; then permanently_refused[$id]=yes; fi
     echo "::warning::GitHub refused the PATCH of ci-ok check run $id at every attempt, so it stands at $was while this attempt's verdict is $CONCLUSION" >&2
   fi
 done <<<"$runs"

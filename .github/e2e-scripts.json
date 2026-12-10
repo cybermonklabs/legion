@@ -153,6 +153,19 @@
       "jj": false
     },
     {
+      "script": "dispatch-openapi-document.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "needs": "Go, git, tar, curl, jq, python3, libpq and a loopback PostgreSQL server with pgvector (LEGION_TEST_PG_DSN)",
+      "apt": ["libpq5", "jq"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "",
+      "timeout_minutes": 30,
+      "why_hosted": "The hosted pgvector service supplies a database server; the proof builds both Dispatch binaries and its sign-in issuer and reaches GitHub only for the anonymous compare and the base commit. It runs only by dispatch because main's nightly has no distinct merge base.",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "handoff-records.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

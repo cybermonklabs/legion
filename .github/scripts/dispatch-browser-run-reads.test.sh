@@ -526,11 +526,15 @@ entries() { jq -r 'length' "$work/out.json"; }
 job_records() { jq -cS 'sort_by(.id)' "$work/out.json"; }
 field() { jq -r --argjson id "$1" ".[] | select(.id == \$id) | $2" "$work/out.json"; }
 # Every `::error::` line the drive printed. A refused jobs read prints two: the ladder's own
-# exhaustion line, which ci-retry.sh writes and ci-retry.test.sh holds, and the script's
-# refusal line, which is the one that names the route and the attempt that decided the failure.
+# line, which ci-retry.sh writes and ci-retry.test.sh holds - its exhaustion, or the answer no
+# retry changes it stopped at - and the script's refusal line, which is the one that names the
+# route and the attempt that decided the failure.
 errors() { grep -c '::error::' <<<"$out" || true; }
-# The script's own line of those two: the ladder's is the one that says it failed to download.
-error_line() { grep '::error::' <<<"$out" | grep -v 'failed to download after' || true; }
+# The script's own line of those two: the ladder's is the one that says it failed to download,
+# or that an attempt failed with an answer no retry changes.
+error_line() {
+  grep '::error::' <<<"$out" | grep -v -e 'failed to download after' -e 'with an answer no retry changes' || true
+}
 wrote_out_file() { [ -e "$work/out.json" ] && echo yes || echo no; }
 
 echo "case: this attempt's jobs become the four fields the readings consume"
@@ -897,15 +901,13 @@ echo "case: an attempt whose wrapper was killed leaves no exit status on record"
 # the branch exists for - the attempt's redirection has made `stderr.<n>`, gh has put nothing
 # on it, and nothing has written `status.<n>`.
 #
-# The lock is not an empty one: with the fourth branch removed, so that the third branch
-# prints the empty status it holds, this case reads `exited , printing no HTTP status` and the
-# suite fails 2 checks, both in this case, measured 2026-11-08.
+# The lock is not an empty one: with the fourth branch removed, the third branch prints the
+# empty status it holds, `exited , printing no HTTP status`, which the checks below refuse.
 #
 # The kill is held as well, because a kill that does not reach the wrapper leaves a case that
 # holds nothing: the stand-in then says it could not stage the case and exits 70, the wrapper
-# writes that 70 to `status.5`, and the line reads `exited 70, printing no HTTP status`. With
-# the kill pointed at pid 999999 in a scratch copy on 2026-11-08, both cases that stage a
-# killed wrapper go red - four checks here and two in the one after it, 6 in all.
+# writes that 70 to `status.5`, and the line reads `exited 70, printing no HTTP status`, which
+# the staging check and the missing-status checks here and in the case after this one refuse.
 #
 # The attempt is still counted, because the wrapper counts it before it runs gh, so the line
 # says five attempts and names the four that answered.
@@ -970,6 +972,23 @@ check "while the four earlier attempts keep the status they were answered" \
     'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502 and attempt 3 answered HTTP 502 and attempt 4 answered HTTP 502')"
 check "and the attempt the wrapper never finished is still counted" \
   "$(contains "$(error_line)" 'the ladder made 5 attempts')"
+
+for capture in api-404 pages-json-404-slurp; do
+  echo "case: permanent browser read emits one failure with no output ($capture)"
+  fixture 1
+  # Route-pairing variant: unchanged captured SDK bytes answer the counted consumer command.
+  # A second command would receive happy_page. The ladder stops at that attempt, before any
+  # budget probe or pause, and writes its own ::error:: naming the answer beside the script's.
+  cp "$script_dir/testdata/gh-read/$capture.stderr" "$work/stderr.0"
+  drive jobs "$work/out.json" "$caller"
+  check "reader normalizes its result to 1" "$(is "$status" 1)"
+  check "one command and no budget probe or pause" "$(is "$(calls)|$(rate_calls)|$(sleeps)" '1|0|0')"
+  check "no output file" "$(is "$(wrote_out_file)" no)"
+  check "one contextual error of its own, beside the ladder's, and no third" "$(is "$(errors)" 2)"
+  check "the ladder's naming the answer no retry changes at attempt 1" \
+    "$(contains "$out" "^::error::this run's attempt's jobs failed on attempt 1 of 5 with an answer no retry changes")"
+  check "failure context names this attempt's jobs route" "$(contains "$(error_line)" 'of GET repos/o/r/actions/runs/41/attempts/4/jobs?per_page=30, attempt 1')"
+done
 
 echo "case: refused once, answered on the second attempt"
 fixture 1

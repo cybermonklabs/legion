@@ -428,12 +428,13 @@ container a pid 1 that reaps the browsers' orphans, which four stacks of them ma
 
 This job runs no `go` command, directly or through a script: the binaries job builds every binary
 the suite's scripts would have built and hands them over in one artifact. This job pins no
-`defaults.run.shell` and no step-level `shell:`. So every `run:` of this job is executed by
-`sh -e {0}`, not bash, as each step's log shows, and each
-one must stay POSIX. A script a step calls runs in the shell its own first line names, out of reach
-of that `-e`: the suite's, PostgreSQL's and the record's scripts carry `#!/usr/bin/env bash`. The
-file store's wait script and the one-collection.sh it runs carry `#!/bin/sh` and begin with
-`set -eu`.
+`defaults.run.shell`, so a `run:` that names no `shell:` is executed by `sh -e {0}`, not bash, as
+each step's log shows, and must stay POSIX. The one step that names one is the step that tests the
+leg's target by name: its `shell: bash` lets it build the label with bash's `${VAR//-/_}`, which
+`sh` refuses as a bad substitution (the alone job's step of that name does the same). A script a
+step calls runs in the shell its own first line names, out of reach of that `-e`: the suite's,
+PostgreSQL's and the record's scripts carry `#!/usr/bin/env bash`. The file store's wait script
+and the one-collection.sh it runs carry `#!/bin/sh` and begin with `set -eu`.
 
 The stacks' PostgreSQL binaries, this run's worker count, and the browser-suite script inputs are
 passed as arguments or set inside `.github/scripts/dispatch-browser-shard-suite.sh` rather than in
@@ -855,7 +856,7 @@ minutes, which is also the rule's floor. The readiness object's wait keeps its 6
 once prepare has seen the volume server registered. With prepare's own bounds
 (one-collection.sh's head says how) the script could run 11 minutes on a store that answers
 some requests and not others; the step's 3 minutes end it first, well before the job's 56. The
-script is POSIX sh, as this job's own steps are.
+script is POSIX sh, as this job's steps that name no `shell:` are.
 
 ## Shard browser budget
 
@@ -1273,15 +1274,18 @@ median 428 s over the legs its budget was read from.
 ## Alone binaries
 
 What the binaries job built, in place of this job's own actions/setup-go
-and go-envoy cache restore, which are gone: the shard job's step of this name says why,
-and this job runs the same two scripts from the same directory.
+and go-envoy cache restore, which are gone: the shard job's step of this name says why.
+This job runs the server out of the same directory as the shard job, through run-server.sh, and
+`chromium-bus`'s natsd out of it, through packages/dispatch/e2e/harness-bus.ts; its projects
+select no row of packages/dispatch/e2e/broker-approval.e2e.ts, so it starts no run-broker.sh
+(packages/dispatch/e2e/harness-real-broker.ts).
 The shard job's steps of these names say why each attempt carries its own budget and
 directory and why there is a second; the four steps are the same here.
 
 ## Alone executable bits
 
 actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
-`packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable,
+`packages/dispatch/e2e/run-server.sh#server_bin` refuses a server that is not executable,
 and `packages/dispatch/e2e/harness-bus.ts#natsdBinary` refuses a natsd that is not, and that
 refusal would otherwise surface in a stack's own log, far from this cause.
 
@@ -2089,23 +2093,27 @@ attempt 0 s, Merge the legs' blob reports 3 s, Upload the merged report 3 s, Rea
 4 s, Reading two 1 s, Reading three 1 s, the verdict step 1 s, the ci-ok report 1 s, Post
 setup-bun 1 s, Post checkout 1 s, Complete job 1 s.
 
-Before dispatch://INFRA-1545 one step carried a budget of its own: "Reading one, the rows",
+Before the read took retry_fetch's ladder, one step carried a budget of its own: "Reading one, the rows",
 which calls .github/scripts/dispatch-browser-run-reads.sh and so waited on the ladder
 gh-read.sh held then. The
 ladder bounds that wait rather than measuring it - three attempts, each bounded by
 `timeout 30`, with waits of 10 s and 20 s between them, which is 120 s at most - and a
 bound takes no 15 per cent. The step's own work has a measured maximum of 4 s, and
 4 x 1.15 = 4.6 s, so 120 + 4.6 = 124.6 s, at the next whole minute above, is the 3 min
-that step carried. The rule's two-minute floor does not bind. Main's #4987 has the step also
-run packages/dispatch/e2e/tools/leg-rows.ts over the shard legs' row lists (1.1 MB for the
+that step carried. The rule's two-minute floor does not bind. The step also runs packages/dispatch/e2e/tools/leg-rows.ts over the shard legs' row lists (1.1 MB for the
 full lane's 1,617 rows at four legs; each leg lists the whole selection and its own rows, so at
 six legs and 2,255 rows about 2.1 MB), measured at 0.02 to 0.08 s on the development box over
 three runs;
 counted at a whole second, (4 + 1) x 1.15 = 5.75 s and 120 + 5.75 = 125.75 s, still the 3 min.
-Main's #5154 has gh-read.sh read the rate limit of a paginated read off GitHub's rate_limit
+gh-read.sh then read the rate limit of a paginated read off GitHub's rate_limit
 route, bounded by its own `timeout 30`, after each of that ladder's attempts that exits 1. So
 each attempt took up to 30 + 30 s, the ladder 3 x 60 + 10 + 20 = 210 s at most, and
 210 + 5.75 = 215.75 s, at the next whole minute above, the 4 min main's step carries.
+
+The read now runs retry_fetch's ladder through gh_wait_reset. An answer no retry changes ends that
+ladder at the attempt that got it, before a budget probe, a pause or a restart, and the composed
+form returns 77, which the reader turns into its own status 1 and one error naming the read, with
+no output file.
 
 A spent API budget is not in the ladder's bound: when the rate_limit route shows the core budget
 this read spends at 0, gh-read.sh's gh_wait_reset, which the read's ladder runs through, waits

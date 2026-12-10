@@ -25,7 +25,7 @@ Those are build, lint and typecheck checks, which run on a pull request when Baz
 merge queue, on a branch dispatch, or on a pull request carrying `lane:test`,
 .github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), it runs its
 complete set of native harnesses and suites — the `*.test.sh` harnesses under `.github/scripts`,
-`bazel/`, and `scripts/` (`daemon-contract-order.test.sh` and `red-at-base.test.sh`), the Bun
+`bazel/`, and `scripts/` (`daemon-contract-order.test.sh` and `red-at-base.test.sh`, and also `leak-guard-image-job.test.sh`), the Bun
 suites of `scripts/` and `scripts/e2e/lib`, the Python unittest suite in `scripts/search-measure`,
 and `.github/scripts/check-go-work-sum.sh`.
 
