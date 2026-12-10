@@ -53,7 +53,7 @@ const headIssueRepoRead = issueRepoTerms + `
 // own a repository, inherit one from an ancestor, or take their project's default. Stored
 // settings.repo_project.updated events record the mapping's writes.
 //
-// Its census counts 0. After it, each default is on its project and on no other project, each
+// After it, each default is on its project and on no other project, each
 // issue resolves to the repository it resolved to before, and every row of repo_projects, every
 // column projects had, and every stored event are as they were. The boot's pass then writes the
 // pair's new name in each field that held the old one, and still writes no row of the mapping and
@@ -98,9 +98,6 @@ func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWrit
 		t.Fatalf("seed as the release before %d wrote: %v", projectsDefaultRepoVersion, err)
 	}
 
-	if got := store.CensusCount(t, database, projectsDefaultRepoVersion); got != 0 {
-		t.Fatalf("the census at %d = %d, want 0", projectsDefaultRepoVersion-1, got)
-	}
 	const wantResolved = "BETA-1=acme/widgets BETA-2=acme/widgets BETA-3=none GAMMA-1=none GAMMA-2=acme/elsewhere " +
 		"INFRA-1=sjawhar/legion INFRA-2=sjawhar/legion INFRA-3=cybermonklabs/legion INFRA-4=cybermonklabs/legion INFRA-5=sjawhar/dotfiles"
 	resolved := store.ReadText(t, database, baseIssueRepoRead)

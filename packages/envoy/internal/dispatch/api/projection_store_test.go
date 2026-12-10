@@ -565,7 +565,7 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	// (requireEveryCursorFillDeclared, which requireEveryWriteIsOnTheStorePath calls).
 	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*CursorFill.batch: update f.table": {},
 	// A migration runner's version table, which its caller names: schema_migrations for
-	// Dispatch's store (store.VersionTable) and the broker's own for the broker. pgmigrate records
+	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
 	// each migration it applies and fills the identity of a row an earlier runner wrote; its test
 	// helper package, which every runner's tests share, writes rows of that table to drive the
 	// refusals. Neither reaches a projected table.

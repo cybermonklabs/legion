@@ -13,11 +13,6 @@ func MigrationsThrough(t *testing.T, version int) fstest.MapFS {
 	return migrationsThrough(t, version)
 }
 
-func CensusCount(t *testing.T, store *Store, version int) int64 {
-	t.Helper()
-	return censusCount(t, store, version)
-}
-
 func ReadText(t *testing.T, database *Store, query string) string {
 	t.Helper()
 	return readText(t, database, query)

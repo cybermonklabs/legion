@@ -391,7 +391,6 @@ packages/envoy:
       - internal/dispatch/store/accessrule
       - internal/dispatch/store/cmd/connections
       - internal/dispatch/store/dpopreplay
-      - internal/dispatch/store/migrationcensus
       - internal/dispatch/store/peoplestore
       - internal/dispatch/store/projectowners
       - internal/dispatch/store/reporename

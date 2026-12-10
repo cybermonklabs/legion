@@ -6465,7 +6465,7 @@ func liveTree(t *testing.T, service *Service, artifactID string) *pmdoc.Node {
 	var tree *pmdoc.Node
 	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
 		var readErr error
-		tree, readErr = service.liveTree(artifactID, doc)
+		tree, readErr = service.liveTree(doc)
 		if readErr != nil {
 			t.Errorf("read live tree: %v", readErr)
 		}

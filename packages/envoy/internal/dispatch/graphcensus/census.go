@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/migrationcensus"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -20,10 +19,6 @@ import (
 // name. The count beside them is every one there is, so a store that drifted by a million rows
 // prints a million in its count and twenty rows to start from.
 const reportedDifferences = 20
-
-func storeSchema() migrationcensus.Schema {
-	return migrationcensus.Schema{Migrations: store.Migrations(), VersionTable: store.VersionTable, DSNSetting: store.DSNSetting, ConnConfig: store.ConnConfig}
-}
 
 // projection is one kind of the store held against what projects it.
 //
@@ -385,7 +380,7 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 // storeAbsence says why the database tx reads is no store this build can census, "" where it is
 // one. Every read of a kind is written against the schema this build's migrations leave, so the
 // census reads the store only over a database that records every migration this binary embeds
-// (migrationcensus.UnappliedMigrations): the release before this one, or its parent's, may hold a store of
+// (store.UnappliedMigrations): the release before this one, or its parent's, may hold a store of
 // its own - graph_nodes and the rest - without the tables and columns a later migration adds, and
 // a census taken there before the rollout migrates it would fail at the first statement that names
 // one. graph_nodes missing is said first, since then no store exists at all.
@@ -397,7 +392,7 @@ func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
 	if missing {
 		return "graph_nodes does not exist", nil
 	}
-	unapplied, err := migrationcensus.UnappliedMigrations(ctx, storeSchema(), tx)
+	unapplied, err := store.UnappliedMigrations(ctx, tx)
 	if err != nil {
 		return "", fmt.Errorf("read which of this build's migrations the database has applied: %w", err)
 	}
