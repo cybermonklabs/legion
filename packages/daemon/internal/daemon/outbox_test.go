@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -40,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -1482,6 +1484,580 @@ func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
 			t.Errorf("a role message answered %s: %s (%v), want %s", tc.name, got, err, tc.want)
 		}
 	}
+}
+
+// A role message that a project's pause held for the role it stopped (record.OutboxRow.HeldByPause,
+// heldMessageOwed) and a merge-conflict notice (record.RoleMessage.Conflict, conflictRoleMessage)
+// each wait on the listener's 404 for a role nobody holds, where a plain role message ends there:
+// the held message is owed to a role that is coming back, and the conflict notice to the session of
+// the phase owner's launch (deliverHeld). Neither wait covers the listener's refusal of the message
+// itself, its own 413 for a message past the max payload, which it answers the same way however
+// often the message is sent: the run's error is that refusal (notify.ErrMessageRefused) and no wait,
+// and settle finishes the row at that run (permanentRefusal, finishRefused), where a wait would hold
+// it on its backoff for ever. Each row is queued on Postgres as its kind's own tests queue it
+// (queuePauseHeldRoleMessage, queueConflictNotice), claimed as a lane claims it (claimedRow), and
+// run as runRow runs it: execute, then settle with execute's answer. Each answer comes from a
+// listener answering as the real one does (listenerStandIn) and is read by the real publisher
+// (notify.HTTPPublisher). The controls are the 404s: each is a wait, the rule of both kinds for a
+// role nobody holds, so the row is kept for its next attempt.
+func TestOutboxRoleMessageThatWaitsOnANoHolderEndsOnTheListenersRefusal(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, held := range []struct {
+		name  string
+		queue func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string)
+	}{
+		{"a role message a pause held for the role it stopped", queuePauseHeldRoleMessage},
+		{"a merge-conflict notice", queueConflictNotice},
+	} {
+		for _, answer := range []struct {
+			name    string
+			status  int
+			body    string
+			refused bool
+		}{
+			{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge, listenerTooLarge, true},
+			{"control: the listener's 404 for a role nobody holds", http.StatusNotFound, listenerNoHolder, false},
+		} {
+			t.Run(held.name+", "+answer.name, func(t *testing.T) {
+				listener := newListenerStandIn(t, answer.status, answer.body)
+				runner, id, topic := held.queue(t, listener)
+				row := claimedRow(t, runner, id)
+
+				err := runner.execute(ctx, row)
+				waits, permanent := errors.Is(err, wait.ErrWaiting), permanentRefusal(row, err)
+				runner.settle(ctx, row, err)
+
+				if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic {
+					t.Fatalf("UNKNOWN: publishes = %+v, want the row's one publish to %s, so the listener's answer was met", published, topic)
+				}
+				_, kept := outboxRowOf(t, runner.pool, id)
+				if answer.refused {
+					var refused notify.ErrMessageRefused
+					if !errors.As(err, &refused) || refused.Status != answer.status || waits || !permanent || kept {
+						t.Fatalf("the run = %v (a wait: %t, refused for good: %t), row kept: %t; want the listener's %d refusal of the message itself, no wait, and the row finished at this run",
+							err, waits, permanent, kept, answer.status)
+					}
+					return
+				}
+				if !errors.Is(err, notify.ErrNoHolder) || !waits || permanent || !kept {
+					t.Fatalf("the run = %v (a wait: %t, refused for good: %t), row kept: %t; want a wait on the role nobody holds and the row kept for its next attempt",
+						err, waits, permanent, kept)
+				}
+			})
+		}
+	}
+}
+
+// An architect's notice (record.Notice, deliverNotice) the listener refuses for the message itself,
+// its own 413 for a message past the max payload or its own 400 for a field it requires, ends at
+// that run (notify.ErrMessageRefused, permanentRefusal, finishRefused) whoever its architect is:
+// one that holds its role, and one whose claim retired, which will not hold the role again
+// (architectEnded). The listener answers the same message the same way however often it is sent,
+// so no wait for the architect (noticeAnswered) and no copy (reholdNotice) can get it delivered.
+// Each notice is queued on Postgres as notice_exceptions_test.go queues one (queueNotice), claimed
+// as a lane claims it (claimedRow), and run as runRow runs it: execute, then settle with execute's
+// answer. Each answer comes from a listener answering as the real one does (listenerStandIn) and is
+// read by the real publisher (notify.HTTPPublisher).
+//
+// The controls are the listener's other answers, each keeping its own rule: its 404 for a role
+// nobody holds is a wait for an architect whose claim relaunches, which can hold the role again
+// (errNoticeWaits), and the row is kept; the same 404 for the architect whose claim retired
+// finishes the row undelivered, the run returning nil; and its 504 receipt_timeout for the
+// architect that holds its role queues a copy of the notice and finishes the row it copies.
+func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		// state and session are the architect's claim (architectClaimOn).
+		state   supervise.ClaimState
+		session string
+		status  int
+		body    string
+		// want is what the run comes to: "refused", "waits", "finished undelivered" or "copied".
+		want string
+	}{
+		{"an architect that holds its role, answered the listener's 413", supervise.StateWorking, "ses_live",
+			http.StatusRequestEntityTooLarge, listenerTooLarge, "refused"},
+		{"an architect that holds its role, answered the listener's 400", supervise.StateWorking, "ses_live",
+			http.StatusBadRequest, listenerFieldRequired, "refused"},
+		{"an architect that will not hold its role again, answered the listener's 413", supervise.StateRetired, "",
+			http.StatusRequestEntityTooLarge, listenerTooLarge, "refused"},
+		{"an architect that will not hold its role again, answered the listener's 400", supervise.StateRetired, "",
+			http.StatusBadRequest, listenerFieldRequired, "refused"},
+		{"control: an architect that relaunches, answered the listener's 404", supervise.StateLaunching, "",
+			http.StatusNotFound, listenerNoHolder, "waits"},
+		{"control: an architect that will not hold its role again, answered the listener's 404", supervise.StateRetired, "",
+			http.StatusNotFound, listenerNoHolder, "finished undelivered"},
+		{"control: an architect that holds its role, answered the listener's 504 receipt_timeout", supervise.StateWorking, "ses_live",
+			http.StatusGatewayTimeout, listenerReceiptTimeout, "copied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener := newListenerStandIn(t, tc.status, tc.body)
+			runner, id, topic := queueNotice(t, listener, tc.state, tc.session)
+			row := claimedRow(t, runner, id)
+
+			err := runner.execute(ctx, row)
+			waits, permanent := errors.Is(err, wait.ErrWaiting), permanentRefusal(row, err)
+			runner.settle(ctx, row, err)
+
+			if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic {
+				t.Fatalf("UNKNOWN: publishes = %+v, want the notice's one publish to %s, so the listener's answer was met", published, topic)
+			}
+			_, kept := outboxRowOf(t, runner.pool, id)
+			queued := queuedNotices(t, runner.pool)
+			switch tc.want {
+			case "refused":
+				var refused notify.ErrMessageRefused
+				if !errors.As(err, &refused) || refused.Status != tc.status || waits || !permanent || kept || len(queued) != 0 {
+					t.Fatalf("the run = %v (a wait: %t, refused for good: %t), row kept: %t, notices queued %v; want the listener's %d refusal of the message itself, no wait, the row finished at this run and no copy",
+						err, waits, permanent, kept, queued, tc.status)
+				}
+			case "waits":
+				if !errors.Is(err, errNoticeWaits) || !errors.Is(err, notify.ErrNoHolder) || permanent || !kept || len(queued) != 1 {
+					t.Fatalf("the run = %v (refused for good: %t), row kept: %t, notices queued %v; want the notice held for its architect, the row kept alone",
+						err, permanent, kept, queued)
+				}
+			case "finished undelivered":
+				if err != nil || kept || len(queued) != 0 {
+					t.Fatalf("the run = %v, row kept: %t, notices queued %v; want the row finished undelivered with no error and no copy", err, kept, queued)
+				}
+			case "copied":
+				if err != nil || kept || len(queued) != 1 || !strings.Contains(queued[0], fmt.Sprintf(`"resend_of": %d`, id)) {
+					t.Fatalf("the run = %v, row kept: %t, notices queued %v; want the row finished and one copy of it queued", err, kept, queued)
+				}
+			}
+		})
+	}
+}
+
+// Every kind whose row publishes a message to one role (record.OutboxKind.WaitsForRole) ends that
+// row at its run when the listener refuses the message itself, its own 413 for a message past the
+// max payload or its own 400 for a field it requires (notify.ErrMessageRefused): the listener
+// answers the same message the same way however often it is sent, so a retry would never end. The
+// outbox's own run of the row on Postgres, as a lane and RunOnce's drain run each row (runRow),
+// publishes it once, finishes it and writes no other row, no follow-up of its kind among them, and
+// logs exactly one line at Error, messageRefusedLine, naming the row, its kind, its issue, its
+// attempts and the refusal with the role's topic, and no "outbox row failed" line (settle,
+// messageRefused, finishRefused). Each row is queued as its kind's own tests queue it, so its run
+// reaches its publish: a merge-conflict notice is a role message its own executor runs
+// (conflictRoleMessage), so it has a row beside the plain role message's, and its row is run alone,
+// since the read that confirms the conflict stays queued beside it as its own tests leave it. Each
+// answer comes from a listener answering as the real one does (listenerStandIn) and is read by the
+// real publisher (notify.HTTPPublisher). The rows hold every kind the lanes run that WaitsForRole
+// names, so a kind added to that list fails this test until somebody gives it a row.
+//
+// The control of each row is the listener's 503 of a bus that did not answer, a plain failure: the
+// row is retried on its backoff, kept with one attempt more, and no refusal line is logged.
+func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rows := []struct {
+		name  string
+		kind  record.OutboxKind
+		queue func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string)
+	}{
+		{"a hook prompt", record.OutboxKindHookPrompt, queueHookPrompt},
+		{"a phase-ended message", record.OutboxKindPhaseEnded, queuePhaseEnded},
+		{"the review round cap's prompt", record.OutboxKindCapPrompt, queueCapPrompt},
+		{"an architect's notice", record.OutboxKindNotice, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+			return queueNotice(t, listener, supervise.StateWorking, "ses_live")
+		}},
+		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice},
+		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval},
+		{"a merge forward's ask to the merger", record.OutboxKindMergeForward, queueMergeForward},
+		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage},
+		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice},
+		{"an update round's ask", record.OutboxKindUpdateAsk, queueUpdateAsk},
+	}
+	answers := []struct {
+		name    string
+		status  int
+		body    string
+		refusal string
+	}{
+		{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge, listenerTooLarge,
+			"too large to publish whole: a message of 2097331 bytes, its headers included, against the server's max payload of 1048576 bytes"},
+		{"the listener's 400 for a field it requires", http.StatusBadRequest, listenerFieldRequired, "message is required"},
+		{"control: the listener's 503 of a bus that did not answer", http.StatusServiceUnavailable, listenerBusDown, ""},
+	}
+	for _, kind := range rows {
+		for _, answer := range answers {
+			t.Run(kind.name+", "+answer.name, func(t *testing.T) {
+				listener := newListenerStandIn(t, answer.status, answer.body)
+				runner, id, topic := kind.queue(t, listener)
+				logs := &syncBuffer{}
+				runner.log = jsonLogger(logs)
+				queued, ok := outboxRowOf(t, runner.pool, id)
+				if !ok || queued.Kind != kind.kind {
+					t.Fatalf("UNKNOWN: the outbox holds %v, row %d of kind %q among them: %t; want a %s row", queuedRows(t, runner.pool), id, queued.Kind, ok, kind.kind)
+				}
+				before := queuedRows(t, runner.pool)
+
+				if err := runner.runRow(ctx, queued); err != nil {
+					t.Fatalf("run row %d: %v", id, err)
+				}
+
+				if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic || published[0].DedupeKey != record.OutboxKey(id) {
+					t.Fatalf("publishes = %+v, want the row's one publish to %s under %s", published, topic, record.OutboxKey(id))
+				}
+				refusedLines := loggedLines(t, logs.String(), messageRefusedLine)
+				if answer.refusal == "" {
+					retried, kept := outboxRowOf(t, runner.pool, id)
+					if !kept || retried.Attempts != queued.Attempts+1 || len(refusedLines) != 0 {
+						t.Fatalf("after the 503 the row is kept: %t with %d attempts, and the refusal lines are %v; want the row retried on its backoff, %d attempts, and no refusal line",
+							kept, retried.Attempts, refusedLines, queued.Attempts+1)
+					}
+					return
+				}
+				want := slices.DeleteFunc(slices.Clone(before), func(row string) bool { return strings.HasPrefix(row, fmt.Sprintf("%d ", id)) })
+				if left := queuedRows(t, runner.pool); !slices.Equal(left, want) {
+					t.Fatalf("the outbox holds %v after the run, want %v: the refused row finished at its run, and no other row written:\n%s", left, want, logs.String())
+				}
+				errorLines := loggedLines(t, logs.String(), `"level":"ERROR"`)
+				if len(errorLines) != 1 || errorLines[0]["msg"] != messageRefusedLine {
+					t.Fatalf("the lines at Error are %v, want the one line %q:\n%s", errorLines, messageRefusedLine, logs.String())
+				}
+				line := errorLines[0]
+				for field, want := range map[string]any{"row": float64(id), "kind": string(kind.kind), "issue": queued.Issue, "attempts": float64(queued.Attempts)} {
+					if line[field] != want {
+						t.Errorf("the refusal line's %s = %v, want %v", field, line[field], want)
+					}
+				}
+				said, _ := line["error"].(string)
+				if want := fmt.Sprintf("the listener refused the message itself (%d: %s)", answer.status, answer.refusal); !strings.Contains(said, topic) || !strings.Contains(said, want) {
+					t.Errorf("the refusal line's error = %q, want it to name the topic %s and %q", said, topic, want)
+				}
+				if failed := loggedLines(t, logs.String(), `"msg":"outbox row failed"`); len(failed) != 0 {
+					t.Errorf("logged %v, want no failed row: the refusal line is the row's one line", failed)
+				}
+			})
+		}
+	}
+	held := map[record.OutboxKind]bool{}
+	for _, kind := range rows {
+		held[kind.kind] = true
+	}
+	for _, lane := range record.OutboxLanes() {
+		for _, kind := range record.LaneKinds(lane) {
+			if kind.WaitsForRole() != held[kind] {
+				t.Errorf("%s: WaitsForRole() = %t, and this test holds a row of it: %t; want a row for every kind that publishes to one role and for no other", kind, kind.WaitsForRole(), held[kind])
+			}
+		}
+	}
+}
+
+// messageRefusedLine is the one line, at Error, that finishRefused writes once it has finished a
+// row of a kind that publishes to one role whose message the listener refused for the message
+// itself (messageRefused).
+const messageRefusedLine = "outbox row's message refused by the listener and dropped; no retry of the same message is taken, since the listener refuses it however often it is sent"
+
+// The bodies of the listener's answers these tests send, each as the real listener writes it
+// (packages/envoy/cmd/listener): its 413 for a message past the server's max payload and its 400 for
+// a field it requires, each an error of its own it writes before it stores anything
+// (notify.ErrMessageRefused); its 404 for a role nobody claims (notify.ErrNoHolder); its 504 for a
+// holder that sent no receipt in time (notify.ErrNotDelivered, receipt_timeout); and the 503 of a
+// bus that did not answer, a plain failure.
+const (
+	listenerTooLarge       = `{"error":"too large to publish whole: a message of 2097331 bytes, its headers included, against the server's max payload of 1048576 bytes"}`
+	listenerFieldRequired  = `{"error":"message is required","expected":["message"]}`
+	listenerNoHolder       = `{"error":"no holder for the role","reason":"unclaimed","claim_revision":0}`
+	listenerReceiptTimeout = `{"error":"event evt-1 was not confirmed by its holder within 4s (receipt_timeout)","reason":"receipt_timeout","event_id":"evt-1","dedupe_key":"legion-outbox:1","holder":"ses_live","attempts":2}`
+	listenerBusDown        = `{"error":"envoy: the message bus did not answer: context deadline exceeded"}`
+)
+
+// listenerStandIn is the Envoy listener as the daemon's own publisher (publisher, a
+// notify.HTTPPublisher pointed at it) meets it: its publish route (POST /v1/messages/publish)
+// records every publish and answers each with status and body, and its role route
+// (GET /v1/roles/<role>) names the session holders maps a role to as that role's live holder, and
+// answers every other role unclaimed.
+type listenerStandIn struct {
+	publisher *notify.HTTPPublisher
+	mu        sync.Mutex
+	status    int
+	body      string
+	holders   map[string]string
+	published []listenerwire.PublishRequest
+}
+
+// newListenerStandIn serves a listenerStandIn that answers every publish with status and body until
+// the test ends.
+func newListenerStandIn(t *testing.T, status int, body string) *listenerStandIn {
+	t.Helper()
+	listener := &listenerStandIn{status: status, body: body, holders: map[string]string{}}
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	listener.publisher = notify.New(server.URL, "")
+	return listener
+}
+
+func (l *listenerStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if role, ok := strings.CutPrefix(r.URL.Path, "/v1/roles/"); ok && r.Method == http.MethodGet {
+		if holder, held := l.holders[role]; held {
+			_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": holder, "holder_state": notify.StateLive, "capabilities": []string{}})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = fmt.Fprintf(w, `{"error":"role %s is unclaimed","reason":"unclaimed"}`, role)
+		return
+	}
+	var request listenerwire.PublishRequest
+	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" || json.NewDecoder(r.Body).Decode(&request) != nil {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":"not found"}`)
+		return
+	}
+	l.published = append(l.published, request)
+	w.WriteHeader(l.status)
+	_, _ = io.WriteString(w, l.body)
+}
+
+// holds makes session the live holder of role at the role route.
+func (l *listenerStandIn) holds(role, session string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.holders[role] = session
+}
+
+// publishes is every publish the listener was asked for, in order.
+func (l *listenerStandIn) publishes() []listenerwire.PublishRequest {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.published)
+}
+
+// claimedRow is outbox row id leased as a lane leases the row it runs (record.Store.ClaimRow, as
+// runRow claims it), at the runner's moment, with every column the run reads.
+func claimedRow(t *testing.T, runner *outbox, id int64) record.OutboxRow {
+	t.Helper()
+	var row record.OutboxRow
+	var claimed bool
+	if err := store.Transact(context.Background(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		row, claimed, err = runner.records.ClaimRow(ctx, tx, id, runner.now().UTC(), outboxLease)
+		return err
+	}); err != nil || !claimed {
+		t.Fatalf("claim outbox row %d: claimed %t, %v", id, claimed, err)
+	}
+	return row
+}
+
+// outboxRowOf is outbox row id's kind, issue and attempts as the store holds them, and false once
+// the row is gone.
+func outboxRowOf(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, bool) {
+	t.Helper()
+	row := record.OutboxRow{ID: id}
+	err := pool.QueryRow(context.Background(), `select kind, issue, attempts from outbox where id = $1`, id).Scan(&row.Kind, &row.Issue, &row.Attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return record.OutboxRow{}, false
+	}
+	if err != nil {
+		t.Fatalf("read outbox row %d: %v", id, err)
+	}
+	return row, true
+}
+
+// queuedRows is every outbox row but the state lane's, as "<id> <kind> on <issue> due <next_at>",
+// in id order.
+func queuedRows(t *testing.T, pool *store.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), "select id, kind, issue, next_at from outbox where "+notStateRows+" order by id")
+	if err != nil {
+		t.Fatalf("read the outbox: %v", err)
+	}
+	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var id int64
+		var kind, issue string
+		var due time.Time
+		err := row.Scan(&id, &kind, &issue, &due)
+		return fmt.Sprintf("%d %s on %s due %s", id, kind, issue, due.UTC().Format(time.RFC3339)), err
+	})
+	if err != nil {
+		t.Fatalf("read the outbox: %v", err)
+	}
+	return queued
+}
+
+// queueHookPrompt queues the prompt a hook writes when it fires on a move back (firedHook) to
+// LEGION-208's implementer, as hook_prompt_test.go's TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow
+// queues it, and answers the runner, the row's id and the implementer's topic.
+func queueHookPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	runner, _, pool := hookRunner(t, listener.publisher)
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now().Add(-time.Minute)))
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
+}
+
+// queuePhaseEnded queues the phase-ended message of a tester whose testing phase the admission pass
+// ended (endedByTheWait), as phase_ended_test.go queues it, and answers the runner, the row's id and
+// the tester's topic.
+func queuePhaseEnded(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	runner, _, pool := hookRunner(t, listener.publisher)
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now().Add(-time.Minute)))
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
+}
+
+// queueCapPrompt queues the review round cap's prompt to LEGION-208's reviewer, the row
+// cap_prompt_test.go's move writes for each agent of the task, on a runner over the issue in
+// reviewing as that test makes one, and answers the runner, the row's id and the reviewer's topic.
+func queueCapPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	runner, _, pool := runnerIn(t, phase.Reviewing, "needs_review", listener.publisher, quietLogger())
+	holdSlot(t, pool, "LEGION-208")
+	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.CapPrompt{Role: claim.RoleReviewer, Claim: reviewer,
+		Body: "The review round cap is reached. Agree one list of every finding still open with the task's other agents, and write one final patch that closes it."},
+		time.Now().Add(-time.Minute)))
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(reviewer)
+}
+
+// queueNotice queues a pr-blocked notice of LEGION-2, which its tree's root architect, LEGION-1's,
+// owns, as notice_exceptions_test.go queues one, with that architect's claim in state on session
+// (architectClaimOn), and answers the runner, the row's id and the architect's topic.
+func queueNotice(t *testing.T, listener *listenerStandIn, state supervise.ClaimState, session string) (*outbox, int64, string) {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, "LEGION-1", state, session)
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now()))
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher, supervisor: sup,
+		project: "legion", now: time.Now}
+	return runner, noticeRowID(t, pool), architectTopic(t, "LEGION-1")
+}
+
+// queueControllerNotice queues a controller's notice of LEGION-2, as controller_role_topic_test.go
+// queues one, with the project's controller registered as ses_controller and that session the live
+// holder of the controller's role at the listener, so the row publishes (controllerHolds), and
+// answers the runner, the row's id and the controller's role topic.
+func queueControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+	listener.holds(legionController, "ses_controller")
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher,
+		project: "legion", now: time.Now}
+	return runner, noticeRowID(t, pool), controllerRoleTopic
+}
+
+// queueMergeQueueRemoval queues the merger's message that LEGION-208's pull request #86 left the
+// merge queue at its head, with the issue in merging and its merger launched and ready, as
+// merge_forward_relaunch_test.go queues one, and answers the runner, the row's id and the merger's
+// topic.
+func queueMergeQueueRemoval(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool, _ := mergeForwardRunnerAt(t, listener.publisher, phase.Merging, workflow.PhaseStatus(phase.Merging), record.PullRequestOpen, nil)
+	merger := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Number: 86, Head: "sha-1"}, time.Now().Add(-time.Minute)))
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(merger)
+}
+
+// queueMergeForward queues the merge forward's ask to LEGION-208's merger in merging, with the ask
+// the record holds and the merger launched and ready, as merge_forward_test.go's
+// TestAMergeForwardAskInMergingGoesToTheMerger queues it, and answers the runner, the row's id and
+// the merger's topic.
+func queueMergeForward(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	asked := &record.MergeForward{Head: "sha-1", Base: "main", Role: claim.RoleMerger, Phase: phase.Merging,
+		Why: record.ConflictMergeNext, AskedAt: time.Now()}
+	runner, sup, pool, _ := mergeForwardRunnerAt(t, listener.publisher, phase.Merging, "retro", record.PullRequestOpen, asked)
+	merger := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk,
+		Head: "sha-1", Base: "main", Phase: phase.Merging, PullRequest: 86, Why: record.ConflictMergeNext}, time.Now().Add(-time.Minute)))
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(merger)
+}
+
+// queueRoleMessage queues a role message to LEGION-208's implementer, whose claim the daemon
+// supervises and has not released (startedClaim), as TestOutboxRoleMessageToAClaimNotReleasedIsPublished
+// queues it, and answers the runner, the row's id and the implementer's topic.
+func queueRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool := hookRunner(t, listener.publisher)
+	startedClaim(t, sup, claim.RoleImplementer)
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(token)
+}
+
+// queuePauseHeldRoleMessage is queueRoleMessage's row as a project's pause held it for the role the
+// pause stopped (record.OutboxRow.HeldByPause): the pause has ended, and its stop of the
+// implementer's claim ended `stopped`, recorded as TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt
+// records one, so the row is owed to the role while its claim is not gone (heldMessageOwed).
+func queuePauseHeldRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	ctx := context.Background()
+	runner, id, topic := queueRoleMessage(t, listener)
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	var pause int64
+	if err := runner.pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
+		values ('LEGION', now() - interval '1 hour', 'operator', 'a pause of the test', now() - interval '10 minutes', 'operator', '') returning id`).Scan(&pause); err != nil {
+		t.Fatalf("record a pause: %v", err)
+	}
+	if _, err := runner.pool.Exec(ctx, `insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as)
+		values ($1, 'LEGION', $2, 'LEGION-208', 'implementer', now() - interval '50 minutes', now() - interval '50 minutes', $3)`,
+		pause, string(token), string(store.PauseStopStopped)); err != nil {
+		t.Fatalf("record pause %d's stop of %s: %v", pause, token, err)
+	}
+	if _, err := runner.pool.Exec(ctx, `update outbox set held_by_pause = $2 where id = $1`, id, pause); err != nil {
+		t.Fatalf("mark row %d held by pause %d: %v", id, pause, err)
+	}
+	if owed, err := runner.heldMessageOwed(ctx, record.OutboxRow{ID: id, Issue: "LEGION-208", HeldByPause: pause}, runner.supervisedClaim(token)); err != nil || owed != pause {
+		t.Fatalf("UNKNOWN: the held row is owed under pause %d (%v), want pause %d, so it waits on a role nobody holds", owed, err, pause)
+	}
+	return runner, id, topic
+}
+
+// queueConflictNotice queues the merge-conflict notice the workflow writes for LEGION-208's tester
+// once a second read confirms that its pull request's head conflicts, with the tester launched and
+// ready, as conflict_notice_delivery_test.go's TestConflictNoticeReplaysWhenTheFirstDeliveryNamesNoHolder
+// queues it, so the row's run reaches its publish (deliverHeld). It answers the runner, at the
+// moment that test's first drain runs at, the row's id and the tester's topic.
+func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool, _ := mergeForwardRunner(t, listener.publisher, nil)
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	tester := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleTester)
+	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
+		Rules: &record.BaseRules{}, ReadAt: time.Now().Add(-2 * time.Minute)}
+	applyFact(t, pool, "github", "conflict-first", read, engine)
+	read.ReadAt = read.ReadAt.Add(time.Minute)
+	applyFact(t, pool, "github", "conflict-second", read, engine)
+	messages := roleMessageRows(t, pool, "LEGION-208")
+	if len(messages) != 1 {
+		t.Fatalf("UNKNOWN: the confirmed conflict queued the role messages %+v, want one conflict notice", messages)
+	}
+	payload, err := record.DecodeOutboxPayload(messages[0])
+	if message, ok := payload.(record.RoleMessage); err != nil || !ok || message.Conflict == nil {
+		t.Fatalf("UNKNOWN: the role message the confirmed conflict queued is %#v (%v), want a merge-conflict notice", payload, err)
+	}
+	at := time.Now().Add(4 * time.Minute)
+	runner.now = func() time.Time { return at }
+	return runner, messages[0].ID, notify.RoleTopicPrefix + string(tester)
+}
+
+// queueUpdateAsk queues an update round's ask to LEGION-208's tester, whose claim records that
+// round, as podupdate_ask_test.go's askRunner and askRow make them, and answers the runner, the
+// row's id and the tester's topic.
+func queueUpdateAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool := hookRunner(t, listener.publisher)
+	tester := mustClaimToken(t, "LEGION-208", claim.RoleTester)
+	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: askedRound}, ""); err != nil {
+		t.Fatalf("create the tester's claim: %v", err)
+	}
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: claim.RoleTester, Round: askedRound, Pod: askedPod, Text: askedText},
+		time.Now().Add(-time.Minute)))
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(tester)
 }
 
 // Every kind the lanes run is decided here as a message to one role or as no such message: the
