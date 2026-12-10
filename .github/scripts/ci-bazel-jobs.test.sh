@@ -527,7 +527,7 @@ AUDITED_GO_SCRIPTS = {
         "its go test is replay-seed-patch-check's, a verb of stack.sh, which sources it; no target or "
         "workflow runs that verb (run-step.test.sh runs stack.sh setup with a stand-in go)",
         (("packages/envoy/loadtest/stack.sh",
-          "af1e15684c8b095f95ee79481feebd624d2525e511f854533eaf94329465986f"),)),
+          "1f32003cccb84a90d7b5270679b7ea38da1733f3eb2730c94a1e344446d9423b"),)),
     "packages/envoy/infra/scripts/quoted-path-control.sh": AuditedScript(
         "0238191094175ddb7a1afa2b506d544f10736861df41a591edfa4f3137549ab9",
         (("packages/envoy/infra", 'go test -c -race -o "$test_bin" ./gcp'),),
