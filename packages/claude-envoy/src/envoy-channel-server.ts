@@ -125,7 +125,7 @@ import { name as packageName, version as packageVersion } from "../package.json"
   type: "json",
 }
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
-import { rememberBoundedEntry } from "./bounded-set"
+import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import {
   admittingMoves,
   channelReopener,
@@ -840,15 +840,19 @@ export function createChannelDelivery(input: {
    *  shows Dispatch holding the attempt's outcome, which `bridgeWithdrew` reads in its place, or
    *  the record's own bound dropped the settled withdrawal: no later Stop's names evict it. */
   const namedByStops = new Map<string, UserTurnState>()
-  /** By message id, the attempt (`handledAttemptKey`) whose frame's closed relay answered it with
-   *  the moved Send's reply, which says the Send can reach the agent if this session resumes: it
-   *  is marked under the attempt's owner, once no withdrawal stands, before the reply is posted.
-   *  A Stop records no withdrawal of it (`markWaitingPersonMessages`), which would keep the Send
-   *  from ever running under that reply, and counts its message covered where the bridge's answer
-   *  names it. A mark stands only while the marked attempt is the one attempt of its message this
-   *  process has seen a frame of: a frame of another attempt drops it (`enqueue`), since a line
-   *  the bridge withdrew can then be that attempt's. Retained as long as the handled-key history. */
-  const movedReplies = new Map<string, string>()
+  /** The attempts whose frame's closed relay answered them with the moved Send's reply, which says
+   *  the Send can reach the agent if this session resumes: each is marked under the attempt's
+   *  owner, once no withdrawal stands, before the reply is posted, and stays marked for as long
+   *  as the handled-key history. A Stop records no withdrawal of a marked attempt
+   *  (`markWaitingPersonMessages`), which would keep the Send from ever running under that reply.
+   *  It counts the attempt's message covered only where `framedAttempt` holds that attempt. */
+  const movedReplies = new Set<string>()
+  /** By message id, the one attempt (`handledAttemptKey`) every frame this process took of the
+   *  message names, or "" once frames of two attempts came, in either order (`enqueue`). A line
+   *  the bridge withdrew can then be the other attempt's, so a moved Send's reply covers its
+   *  message only while the entry is still the marked attempt (`finish`). Bounded as the
+   *  handled-key history: a dropped entry only takes that cover away. */
+  const framedAttempt = new Map<string, string>()
   let readingUnread:
     | { readonly recipient: string; readonly promise: Promise<readonly string[]> }
     | undefined
@@ -1263,14 +1267,15 @@ export function createChannelDelivery(input: {
         checkSession()
       }
       const routing = rendered.delivery === undefined ? undefined : input.routing?.()
-      // A frame of another attempt of a message whose moved Send's reply this process posted drops
-      // that mark (`movedReplies`): a line the bridge withdraws can then be either attempt's.
+      // The attempt every frame of this message has named, or "" once two attempts' frames came
+      // (`framedAttempt`), which a moved Send's reply needs to cover the message (`finish`).
       if (rendered.delivery !== undefined) {
         const { id, attempt } = rendered.delivery
-        const marked = movedReplies.get(id)
-        if (marked !== undefined && marked !== handledAttemptKey(id, attempt)) {
-          movedReplies.delete(id)
-        }
+        const framedKey = handledAttemptKey(id, attempt)
+        const framed = framedAttempt.get(id)
+        if (framed === undefined) {
+          rememberBoundedEntry(framedAttempt, id, framedKey, HANDLED_ATTEMPTS_MAX)
+        } else if (framed !== framedKey) framedAttempt.set(id, "")
       }
       const candidate =
         input.bridgeQueue === true || input.unreadPersonMessages !== undefined
@@ -1462,7 +1467,7 @@ export function createChannelDelivery(input: {
                     if (state.withdrawal(key) !== undefined) return
                     // Marked before the post, while this action holds the owner, so a Stop that
                     // commits during the post reads it too.
-                    rememberBoundedEntry(movedReplies, target.id, key, HANDLED_ATTEMPTS_MAX)
+                    rememberBounded(movedReplies, key, HANDLED_ATTEMPTS_MAX)
                     await movedReply(target, { body: MOVED_ACCEPTED_SEND_REPLY }, recipient)
                   })
                 }
@@ -1694,8 +1699,8 @@ export function createChannelDelivery(input: {
                 // the mod's, names it, the scan of those answers below withdraws the attempt,
                 // whose line may be the one withdrawn, and the frame reads that withdrawal before
                 // any handoff. An attempt whose moved Send's reply its frame's closed relay posted
-                // already, with its mark standing (`movedReplies`), is never withdrawn: that reply
-                // is its outcome.
+                // already (`movedReplies`) is never withdrawn here, whatever frames of other
+                // attempts came since: that reply is its outcome.
                 // An action that holds the attempt's owner with no such claim, a recovery pass's
                 // step among them, does not keep the Stop away: the record only adds the
                 // withdrawal, which that action reads.
@@ -1703,7 +1708,7 @@ export function createChannelDelivery(input: {
                   !canWithdraw(routing, key) ||
                   state.withdrawal(key) !== undefined ||
                   frameOwnsHandoff(key) ||
-                  movedReplies.get(id) === key
+                  movedReplies.has(key)
                 ) {
                   continue
                 }
@@ -1770,10 +1775,14 @@ export function createChannelDelivery(input: {
             }
             const namedIds = new Set(named.map(({ id }) => id))
             // A legacy accept retires its reservation, so the attempt its moved reply marks is in
-            // no scan below. While that mark stands, no other attempt of the message has had a
-            // frame here, so the line the bridge withdrew can only be the marked attempt's, which
-            // keeps that reply as its outcome: the message counts as covered.
-            const covered = new Set([...namedIds, ...elsewhereOf.keys(), ...movedReplies.keys()])
+            // no scan below. Where every frame this process took of the message named that one
+            // attempt (`framedAttempt`), the line the bridge withdrew can only be its own, which
+            // keeps that reply as its outcome: the message counts as covered. Once a frame of
+            // another attempt came, before the mark or after it, the line may be that attempt's.
+            const covered = new Set([...namedIds, ...elsewhereOf.keys()])
+            for (const [id, framed] of framedAttempt) {
+              if (movedReplies.has(framed)) covered.add(id)
+            }
             const unidentified: string[] = []
             for (const id of new Set(stopped)) {
               if (namedIds.has(id)) continue
