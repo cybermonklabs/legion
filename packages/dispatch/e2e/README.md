@@ -736,7 +736,9 @@ Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
 The edit the engine makes for a text inserted in one piece, as an input method's commit or
 autocorrect inserts it, which ProseMirror reads back as one text input the editor's input rules
-see whole: `whole-text-input`'s three rows of words put in as one inserted text.
+see whole, and which this engine makes of a line break in it unless the editor puts the text in:
+`whole-text-input`'s five rows of words put in as one inserted text, one at each of its three
+places, the row of `**Zed**` and a line break, and the row of a code block.
 A closed select's `change` dispatched inside the key's own task, which the live header
 pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
 The keys a text box takes, and how the engine takes the focus out of one on Tab, which the
@@ -928,7 +930,9 @@ Native editing over what follows a block's last line break, which this engine mi
 `code-line-replace`'s two rows.
 The edit the engine makes for a text inserted in one piece, as an input method's commit or
 autocorrect inserts it, which ProseMirror reads back as one text input the editor's input rules
-see whole: `whole-text-input`'s three rows of words put in as one inserted text.
+see whole, and which this engine makes of a line break in it unless the editor puts the text in:
+`whole-text-input`'s five rows of words put in as one inserted text, one at each of its three
+places, the row of `**Zed**` and a line break, and the row of a code block.
 The engine's focus rule for a click on a link inside the editor, where Firefox focuses the
 editing host rather than the link: `picture-link-click`'s one row.
 A closed select's `change` dispatched inside the key's own task, which the live header
