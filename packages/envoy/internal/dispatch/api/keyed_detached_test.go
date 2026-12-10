@@ -259,7 +259,7 @@ func requestKeyLeasedAt(t *testing.T, ctx context.Context, rig *keyedRig, key st
 }
 
 // The handler's context is the server's, not the client's: the client's cancellation mid-run does
-// not reach it. The fake clock ends the handler's context at keyedHandlerLimit.
+// not reach it. The fake clock ends the handler's context at contracts.IdempotencyRunLimit.
 func TestAKeyedHandlerRunsUnderTheServersOwnBound(t *testing.T) {
 	t.Parallel()
 	running := make(chan context.Context, 1)
@@ -283,7 +283,7 @@ func TestAKeyedHandlerRunsUnderTheServersOwnBound(t *testing.T) {
 		rig.handler.ServeHTTP(response, request)
 	}()
 	run := testwait.Receive(t, "the keyed handler's run context", running)
-	bound := fakeClockEpoch.Add(keyedHandlerLimit)
+	bound := fakeClockEpoch.Add(contracts.IdempotencyRunLimit)
 	fake.AwaitArmedAt(t, "the handler's own run bound", bound)
 	cancel()
 	fake.Set(bound.Add(-time.Nanosecond))
@@ -332,7 +332,7 @@ func TestTheBackgroundWaitWaitsForARunningKeyedHandler(t *testing.T) {
 // backgroundWork's wait returns only once nothing runs, however work starts and ends around it:
 // work that starts while it waits, which a sync.WaitGroup forbids, is waited for too. The
 // synctest bubble lets the waiter run before the test starts more work, and moves its clock on by
-// keyedHandlerLimit before it reads for an early return, so a wait that gave up at a bound of its
+// contracts.IdempotencyRunLimit before it reads for an early return, so a wait that gave up at a bound of its
 // own shorter than that would have returned by then. Only synctest.Wait and a select follow, so no
 // shared wait meets the moved clock.
 func TestTheBackgroundWaitWaitsForWorkStartedWhileItWaits(t *testing.T) {
@@ -349,7 +349,7 @@ func TestTheBackgroundWaitWaitsForWorkStartedWhileItWaits(t *testing.T) {
 		synctest.Wait()
 		work.start()
 		work.done()
-		testwait.Idle(t, keyedHandlerLimit, "backgroundWork arms no timer, and among the work it waits for is a keyed handler's run past its client, which keyedHandlerLimit ends: a wait that gave up at a bound of its own shorter than that would return under a run still inside its limit")
+		testwait.Idle(t, contracts.IdempotencyRunLimit, "backgroundWork arms no timer, and among the work it waits for is a keyed handler's run past its client, which IdempotencyRunLimit ends: a wait that gave up at a bound of its own shorter than that would return under a run still inside its limit")
 		select {
 		case <-waited:
 			t.Fatal("the wait returned with work still running")
@@ -624,7 +624,7 @@ func TestARunPastItsLimitStopsRenewingItsLease(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(t, "a", nil, "alice", "overrun") }()
 	run := testwait.Receive(t, "the first handler's run context", runContext)
-	bound := fakeClockEpoch.Add(keyedHandlerLimit)
+	bound := fakeClockEpoch.Add(contracts.IdempotencyRunLimit)
 	fake.AwaitArmedAt(t, "the handler's run bound", bound)
 	for tick := fakeClockEpoch.Add(keyedLeaseRenewal); !tick.After(bound); tick = tick.Add(keyedLeaseRenewal) {
 		if tick.Equal(bound) {
@@ -673,7 +673,7 @@ func settleDocumentNow(t *testing.T, documents *docs.Service, database *store.St
 }
 
 // A keyed close whose settlement, before its transaction, waits on a lock ends at the keyed run's
-// bound (keyedHandlerLimit), as every keyed handler does, and releases its key, so the repeat runs it
+// bound (IdempotencyRunLimit), as every keyed handler does, and releases its key, so the repeat runs it
 // once the lock is free. The close settles the issue's documents before its transaction and
 // sweeps them after it (the next test), on a context that must outlive the client; a keyed
 // request's context already does, and context.WithoutCancel on it dropped the bound with the
@@ -709,7 +709,7 @@ func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(
 		answered <- keyedRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, closing, "alice", "close-held")
 	}()
 	waitForDatabaseLocks(t, holder, 1)
-	bound := fakeClockEpoch.Add(keyedHandlerLimit)
+	bound := fakeClockEpoch.Add(contracts.IdempotencyRunLimit)
 	fake.AwaitArmedAt(t, "the close's run bound", bound)
 	fake.Set(bound)
 	// The owner lock is still held, so a close its run's bound did not end never answers.
@@ -795,7 +795,7 @@ func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *te
 	}
 	releaseHold()
 	waitForDatabaseLocks(t, holder, 1)
-	bound := fakeClockEpoch.Add(keyedHandlerLimit)
+	bound := fakeClockEpoch.Add(contracts.IdempotencyRunLimit)
 	fake.AwaitArmedAt(t, "the close's run bound", bound)
 	fake.Set(bound)
 	// The owner lock is still held, so a sweep its run's bound did not end never lets the close answer.

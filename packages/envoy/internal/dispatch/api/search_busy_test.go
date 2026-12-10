@@ -95,8 +95,17 @@ type heldSearches struct {
 // holdMeaningSlots starts four meaning searches and answers once each has reached the embedder.
 func holdMeaningSlots(t *testing.T) heldSearches {
 	t.Helper()
+	return holdMeaningSlotsOn(t, nil)
+}
+
+// holdMeaningSlotsOn is holdMeaningSlots on a server over database, which a test seeded through
+// a server of its own whose embedder answers: a write that runs the related-item check asks the
+// held server's embedder for a query embedding and waits on it. A nil database is the server's
+// own.
+func holdMeaningSlotsOn(t *testing.T, database *store.Store) heldSearches {
+	t.Helper()
 	e := newHeldSearchEmbedder()
-	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
+	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, store: database})
 	hold := heldSearches{
 		embedder:   e,
 		handler:    handler,
