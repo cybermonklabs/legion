@@ -345,6 +345,22 @@ func (r *exportRig) cursor(g audit.SourceGeneration) audit.Cursor {
 	}
 	return c
 }
+
+// newest reads generation g's newest committed audit row in export order: the row with the
+// highest xact_id, the highest id among those, or, when no row of g has an xact_id, the legacy
+// row with the highest id, since the legacy phase is exported first.
+func (r *exportRig) newest(g audit.SourceGeneration) audit.Cursor {
+	var xid string
+	var id int64
+	if err := r.db.QueryRow(r.ctx, "select coalesce(xact_id::text, ''), id from audit where source_generation = $1 order by xact_id desc nulls last, id desc limit 1", g.String()).Scan(&xid, &id); err != nil {
+		r.t.Fatal(err)
+	}
+	if xid == "" {
+		return audit.Cursor{Generation: g, Phase: audit.CursorLegacy, AuditID: id}
+	}
+	x, _ := strconv.ParseUint(xid, 10, 64)
+	return audit.Cursor{Generation: g, Phase: audit.CursorXact, XactID: x, AuditID: id}
+}
 func (r *exportRig) restoreCursor(c audit.Cursor) {
 	phase := "legacy"
 	var xid any
@@ -777,6 +793,40 @@ func exportDigest(data []byte) string { sum := sha256.Sum256(data); return hex.E
 func exportFresh() string             { return uuid.NewString() }
 func exportSQLIsCAS(sql string) bool {
 	return strings.HasPrefix(sourceSQL(sql), "update audit_export_cursor")
+}
+
+// exportAwaitResidual takes each CAS the drain's steer holds, from holds, within the bound
+// exportAwaitAction keeps, until it takes one held while an index object of generation g whose
+// end_cursor metadata is end exists: that batch's index is confirmed and its CAS is the one held.
+// It closes the hold of every other CAS, so each goes on, and answers that object, with
+// CreatedInRun set when a storage call since the from'th created it, the hold it keeps, and true;
+// at the bound it takes a CAS held beside the timer, as exportAwaitAction does, and answers false
+// when none is that batch's.
+func exportAwaitResidual(r *exportRig, holds <-chan chan struct{}, g audit.SourceGeneration, end audit.Cursor, from int) (exportIndexObject, chan struct{}, bool) {
+	bound := time.NewTimer(testwait.Bounded(r.t, exportActionBound, testwait.Margin))
+	defer bound.Stop()
+	passed := false
+	for {
+		var hold chan struct{}
+		if !passed {
+			select {
+			case hold = <-holds:
+			case <-bound.C:
+				passed = true
+			}
+		}
+		if hold == nil {
+			select {
+			case hold = <-holds:
+			default:
+				return exportIndexObject{}, nil, false
+			}
+		}
+		if found := exportIndexObjects(r.storage, from, g, "end_cursor", end.Position()); len(found) > 0 {
+			return found[0], hold, true
+		}
+		close(hold)
+	}
 }
 
 type exportBurstResult struct {
