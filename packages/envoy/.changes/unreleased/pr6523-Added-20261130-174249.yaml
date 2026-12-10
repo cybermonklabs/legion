@@ -28,6 +28,9 @@ body: |-
   The panel keeps the issue's facts instead of a row's.
   On the new issue page, Dashboard draws statement link lines from their stored trees.
   Today's Dashboard still draws those lines from their excerpts.
+  Text-only agent names on the new issue page follow cached named titles without extra reads.
+  Today's page still takes those titles only from the whole agent list, even after a visit to
+  the new page.
   Each answer under an option marks what it left out (`standing_only`, `words_omitted`,
   `version_count`) or added (`cited`), and the server skips the work for what it leaves out.
   Each option is absent by default. Requests without an option and all `/api/v2` answers are

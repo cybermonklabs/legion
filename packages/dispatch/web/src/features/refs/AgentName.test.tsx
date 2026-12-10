@@ -10,6 +10,7 @@ import { queryRetry } from "../../api/query-client";
 import type { Actor, Agent } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
 import { useAgents } from "../conversation/useAgents";
+import { UnresponsiveRouteMarker } from "../issue/RouteReach";
 import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
 import {
@@ -20,6 +21,7 @@ import {
   namedAgentsQuery,
   useAgentRegistry,
 } from "./agent-registry";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { relativeTimeLabel } from "./relative-time";
 
 /** One live session, as `GET /api/v1/agents` lists it. */
@@ -560,41 +562,49 @@ test("the text API names agents by the cached registry titles and fetches nothin
   }
 });
 
-test("cached named titles override newer whole-list titles without fetching", () => {
+test("returning from the new issue page makes the header follow whole-list titles, not cached named titles", () => {
   const client = newClient();
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   const namedKey = namedAgentsQuery([LISTED_ID], []).queryKey;
-  const other = "fedcba9876543210";
-  function Title({ id }: { id: string }): ReactNode {
-    return <p data-testid={id}>{useAgentText().sessionText(id, "Stored")}</p>;
-  }
-  const { view } = renderWith(
-    <>
-      <Title id={LISTED_ID} />
-      <Title id={other} />
-    </>,
-    client
+  const drawer: MarginDrawer = { open: false, setOpen: () => {}, setPage: () => {} };
+  client.setQueryData(namedKey, [listed(LISTED_ID, "Named planner")], { updatedAt: 1 });
+  client.setQueryData(["agents"], [listed(LISTED_ID, "Whole planner")], { updatedAt: 2 });
+  const page = (newPage: boolean) => (
+    <QueryClientProvider client={client}>
+      <MarginSlotProvider drawer={newPage ? drawer : undefined}>
+        <UnresponsiveRouteMarker
+          issue={{
+            route: `session:${LISTED_ID}`,
+            route_holder: LISTED_ID,
+            route_status: "holder_unresponsive",
+            route_status_reason: null,
+          }}
+        />
+      </MarginSlotProvider>
+    </QueryClientProvider>
   );
+  const view = render(page(true));
+  const marker = () => view.getByTestId("issue-route-unresponsive");
   try {
-    expect(screen.getByTestId(LISTED_ID).textContent).toBe("Stored");
-    act(() => client.setQueryData(namedKey, [listed(LISTED_ID, "Named planner")]));
-    expect(screen.getByTestId(LISTED_ID).textContent).toBe("Named planner");
-    act(() => client.setQueryData(["agents"], [listed(other, "Whole reviewer")]));
-    expect(screen.getByTestId(other).textContent).toBe("Whole reviewer");
-    expect(screen.getByTestId(LISTED_ID).textContent).toBe("Named planner");
-    act(() => client.setQueryData(namedKey, [listed(LISTED_ID, "Renamed planner")]));
-    expect(screen.getByTestId(LISTED_ID).textContent).toBe("Renamed planner");
+    expect(marker()).toHaveTextContent("Named planner has missed its heartbeats");
+    view.rerender(page(false));
+    expect(marker()).toHaveTextContent("Whole planner has missed its heartbeats");
+
     act(() =>
-      client.setQueryData(
-        ["agents"],
-        [listed(LISTED_ID, "Whole planner"), listed(other, "Whole reviewer")]
-      )
+      client.setQueryData(["agents"], [listed(LISTED_ID, "Fresh whole planner")], {
+        updatedAt: 3,
+      })
     );
-    expect(screen.getByTestId(LISTED_ID).textContent).toBe("Renamed planner");
-    act(() => client.setQueryData(["agents", LISTED_ID, "messages"], { messages: [] }));
-    expect(screen.getByTestId(LISTED_ID).textContent).toBe("Renamed planner");
-    act(() => client.setQueryData(namedKey, []));
-    expect(screen.getByTestId(LISTED_ID).textContent).toBe("Whole planner");
+    expect(marker()).toHaveTextContent("Fresh whole planner has missed its heartbeats");
+    expect(marker().getAttribute("title")).toStartWith("Fresh whole planner has missed");
+    act(() =>
+      client.setQueryData(namedKey, [listed(LISTED_ID, "Later named planner")], { updatedAt: 4 })
+    );
+    expect(marker()).toHaveTextContent("Fresh whole planner has missed its heartbeats");
+
+    // A whole-list omission must not resurrect the named title kept by the earlier page.
+    act(() => client.setQueryData(["agents"], []));
+    expect(marker()).toHaveTextContent("session:abcdef12… has missed its heartbeats");
     expect(agents).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -602,6 +612,100 @@ test("cached named titles override newer whole-list titles without fetching", ()
     client.clear();
   }
 });
+
+test("the new issue page spells cached named titles live without fetching", () => {
+  const client = newClient();
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const namedKey = namedAgentsQuery([LISTED_ID], []).queryKey;
+  client.setQueryData(namedKey, [listed(LISTED_ID, "Named planner")], { updatedAt: 1 });
+  function Title(): ReactNode {
+    return <p data-testid="title">{useAgentText().sessionText(LISTED_ID, "Stored")}</p>;
+  }
+  const { view } = renderWith(
+    <MarginSlotProvider drawer={{ open: false, setOpen: () => {}, setPage: () => {} }}>
+      <Title />
+    </MarginSlotProvider>,
+    client
+  );
+  const title = () => screen.getByTestId("title").textContent;
+  try {
+    expect(title()).toBe("Named planner");
+    act(() => client.setQueryData(namedKey, [listed(LISTED_ID, "Renamed planner")]));
+    expect(title()).toBe("Renamed planner");
+    act(() =>
+      client.setQueryData(["agents"], [listed(LISTED_ID, "Newer whole planner")], {
+        updatedAt: Date.now() + 1_000,
+      })
+    );
+    expect(title()).toBe("Renamed planner");
+    act(() => client.setQueryData(["agents", LISTED_ID, "messages"], { messages: [] }));
+    expect(title()).toBe("Renamed planner");
+    act(() => client.setQueryData(namedKey, []));
+    expect(title()).toBe("Newer whole planner");
+    expect(agents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+    client.clear();
+  }
+});
+
+test.each([
+  ["default page", false],
+  ["new issue page", true],
+] as const)(
+  "held %s title readers take the selected cache snapshot on render and follow it when released",
+  (_label, newPage) => {
+    const client = newClient();
+    const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+    const namedKey = namedAgentsQuery([LISTED_ID], []).queryKey;
+    const drawer: MarginDrawer = { open: false, setOpen: () => {}, setPage: () => {} };
+    client.setQueryData(["agents"], [listed(LISTED_ID, "Whole planner")]);
+    client.setQueryData(namedKey, [listed(LISTED_ID, "Named planner")]);
+    function Title(): ReactNode {
+      return <p data-testid="title">{useAgentText().sessionText(LISTED_ID, "Stored")}</p>;
+    }
+    const page = (held: boolean) => (
+      <QueryClientProvider client={client}>
+        <MarginSlotProvider drawer={newPage ? drawer : undefined}>
+          <ReferenceReadsHeld.Provider value={held}>
+            <Title />
+          </ReferenceReadsHeld.Provider>
+        </MarginSlotProvider>
+      </QueryClientProvider>
+    );
+    const view = render(page(true));
+    const title = () => view.getByTestId("title").textContent;
+    const selected = newPage ? "Named" : "Whole";
+    try {
+      expect(title()).toBe(`${selected} planner`);
+      act(() => {
+        client.setQueryData(["agents"], [listed(LISTED_ID, "Whole renamed")]);
+        client.setQueryData(namedKey, [listed(LISTED_ID, "Named renamed")]);
+      });
+      expect(title()).toBe(`${selected} planner`);
+      view.rerender(page(true));
+      expect(title()).toBe(`${selected} renamed`);
+
+      act(() => {
+        client.setQueryData(["agents"], [listed(LISTED_ID, "Whole released")]);
+        client.setQueryData(namedKey, [listed(LISTED_ID, "Named released")]);
+      });
+      expect(title()).toBe(`${selected} renamed`);
+      view.rerender(page(false));
+      expect(title()).toBe(`${selected} released`);
+      act(() =>
+        client.setQueryData(newPage ? namedKey : ["agents"], [listed(LISTED_ID, "Live planner")])
+      );
+      expect(title()).toBe("Live planner");
+      expect(agents).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      agents.mockRestore();
+      client.clear();
+    }
+  }
+);
 
 function PolledAgents(): ReactNode {
   useAgents(true, true);

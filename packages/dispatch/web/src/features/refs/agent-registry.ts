@@ -591,13 +591,15 @@ interface CachedAgentRead {
 
 interface CachedRegistryStore {
   readonly snapshot: () => RegistryRows;
+  readonly wholeSnapshot: () => RegistryRows;
   readonly subscribe: (listener: () => void) => () => void;
 }
 
 const cachedRegistries = new WeakMap<QueryClient, CachedRegistryStore>();
 
-/** Title readers share one cache listener and one combined answer, without query observers.
- * Fetch progress and unrelated queries leave the snapshot and its lookup unchanged. */
+/** Title readers share one cache listener and a snapshot for each title source, without query
+ * observers: the whole list outside the new issue page, named rows over it inside the page.
+ * Fetch progress and unrelated queries leave the snapshots and their lookups unchanged. */
 function cachedRegistry(client: QueryClient): CachedRegistryStore {
   const existing = cachedRegistries.get(client);
   if (existing !== undefined) return existing;
@@ -613,6 +615,7 @@ function cachedRegistry(client: QueryClient): CachedRegistryStore {
   const reads = new Map<Query, CachedAgentRead>();
   const listeners = new Set<() => void>();
   let snapshot: RegistryRows;
+  let wholeSnapshot: RegistryRows;
   const remember = (query: Query): boolean => {
     const { data, error, errorUpdateCount, status } = query.state;
     const previous = reads.get(query);
@@ -634,37 +637,39 @@ function cachedRegistry(client: QueryClient): CachedRegistryStore {
     });
     return true;
   };
-  const combine = (): RegistryRows => {
-    let whole: CachedAgentRead | undefined;
-    const named: Agent[] = [];
-    for (const [query, read] of reads) {
-      if (query.queryKey.length === 1) {
-        whole = read;
-        continue;
+  const combine = (wholeOnly: boolean, previous: RegistryRows | undefined): RegistryRows => {
+    const wholeQuery = cache.get(AGENT_LIST_HASH);
+    const whole = wholeQuery === undefined ? undefined : reads.get(wholeQuery);
+    let agents = whole?.data ?? EMPTY_AGENTS;
+    if (!wholeOnly) {
+      const named: Agent[] = [];
+      for (const [query, read] of reads) {
+        if (query.queryKey.length === 1) continue;
+        for (const agent of read.data ?? EMPTY_AGENTS) named.push(agent);
       }
-      for (const agent of read.data ?? EMPTY_AGENTS) named.push(agent);
+      agents = mergeRegistryRows(agents, named);
     }
-    let agents = mergeRegistryRows(whole?.data ?? EMPTY_AGENTS, named);
     if (
-      snapshot !== undefined &&
-      snapshot.agents.length === agents.length &&
-      snapshot.agents.every((agent, at) => agent === agents[at])
+      previous !== undefined &&
+      previous.agents !== agents &&
+      previous.agents.length === agents.length &&
+      previous.agents.every((agent, at) => agent === agents[at])
     ) {
-      agents = snapshot.agents;
+      agents = previous.agents;
     }
     const current = whole?.status === "success";
     const held = whole?.data !== undefined;
     const isError = !current && (whole?.errorUpdateCount ?? 0) > 0;
     const refilling = isError && isAgentListRefilling(whole?.failure);
     if (
-      snapshot !== undefined &&
-      snapshot.agents === agents &&
-      snapshot.current === current &&
-      snapshot.held === held &&
-      snapshot.isError === isError &&
-      snapshot.refilling === refilling
+      previous !== undefined &&
+      previous.agents === agents &&
+      previous.current === current &&
+      previous.held === held &&
+      previous.isError === isError &&
+      previous.refilling === refilling
     ) {
-      return snapshot;
+      return previous;
     }
     return {
       agents,
@@ -679,7 +684,8 @@ function cachedRegistry(client: QueryClient): CachedRegistryStore {
   for (const query of cache.findAll({ queryKey: ["agents"] })) {
     if (isList(query)) remember(query);
   }
-  snapshot = combine();
+  snapshot = combine(false, undefined);
+  wholeSnapshot = combine(true, undefined);
   cache.subscribe((event) => {
     if (!isList(event.query)) return;
     if (event.type === "removed") {
@@ -689,13 +695,16 @@ function cachedRegistry(client: QueryClient): CachedRegistryStore {
     } else {
       return;
     }
-    const next = combine();
-    if (next === snapshot) return;
+    const next = combine(false, snapshot);
+    const nextWhole = combine(true, wholeSnapshot);
+    if (next === snapshot && nextWhole === wholeSnapshot) return;
     snapshot = next;
+    wholeSnapshot = nextWhole;
     for (const listener of listeners) listener();
   });
   const store: CachedRegistryStore = {
     snapshot: () => snapshot,
+    wholeSnapshot: () => wholeSnapshot,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -705,14 +714,17 @@ function cachedRegistry(client: QueryClient): CachedRegistryStore {
   return store;
 }
 
-/** Reads cached titles live without starting a query, a named batch or registry polling. Under a
- *  hold (`ReferenceReadsHeld`) the reader takes the shared snapshot as it renders and adds no
- *  listener to it, so a changed answer draws no far-off card again; it follows the snapshot once
- *  the hold ends. The store's one cache listener stays, so the snapshot is current for it then. */
+/** Reads cached titles live without starting a query, a named batch or registry polling.
+ * Only the new issue page (`useMarginDrawer`) reads named titles over the whole list; other
+ * surfaces read the whole list alone, even after a visit leaves named reads cached.
+ * Under a hold (`ReferenceReadsHeld`) the reader takes the shared snapshot as it renders and
+ * adds no listener, so a changed answer draws no far-off card again; it follows the snapshot
+ * once the hold ends. The store's one cache listener keeps both snapshots current. */
 export function useCachedAgentRegistry(): AgentRegistry {
   const store = cachedRegistry(useQueryClient());
+  const snapshot = useMarginDrawer() === undefined ? store.wholeSnapshot : store.snapshot;
   const subscribe = useContext(ReferenceReadsHeld) ? NO_SUBSCRIPTION : store.subscribe;
-  return useRegistry(useSyncExternalStore(subscribe, store.snapshot, store.snapshot));
+  return useRegistry(useSyncExternalStore(subscribe, snapshot, snapshot));
 }
 
 /**

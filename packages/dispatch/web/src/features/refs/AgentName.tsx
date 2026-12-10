@@ -272,8 +272,9 @@ function markedPersonName(
  * byline, chip, heading or sentence: that is `AgentName`. `label`, `part` and `sessionText` spell
  * a name by the rule `AgentName` draws by outside `NoTooltips`, on every surface, so text that is
  * stored or sent names the same session wherever it was written; `sessionShown` and `author` say
- * what `AgentName` draws on the surface they are read on. Reads the registry titles the cache
- * already holds and fetches nothing itself.
+ * what `AgentName` draws on the surface they are read on. Reads only cached registry titles:
+ * the whole list on today's page and other surfaces, with named titles taking precedence only
+ * on the new issue page. Fetches nothing itself.
  */
 export function useAgentText(): AgentText {
   const registry = useCachedAgentRegistry();
