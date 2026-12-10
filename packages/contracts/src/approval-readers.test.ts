@@ -41,10 +41,10 @@ import * as contract from "./dispatch-api";
  * `packages/daemon/internal/dispatch`, over the daemon trees that test names). In the envoy
  * module, a declaration that starts holding `model.ArtifactReview` fails until the text of an
  * entry's anchor stands inside it (`TestEveryEnvoyReviewHolderIsInTheApprovalInventory`), and a
- * file outside `internal/dispatch/docs` whose strings start naming `artifact_reviews` fails until
- * the text of an entry's anchor stands in the file
- * (`TestEveryEnvoyReviewSelectIsInTheApprovalInventory`), both in
- * `packages/envoy/internal/dispatch/api`. Real parser replay
+ * non-test file whose strings start naming `artifact_reviews` fails until the text of an entry's
+ * anchor stands in the file (`TestEveryEnvoyReviewSelectIsInTheApprovalInventory`), both in
+ * `packages/envoy/internal/dispatch/api`, and both fail on an anchor of an envoy file whose text is
+ * empty or not in its file. Real parser replay
  * proves each parse mode: the captured answers under `fixtures/approval-readers` are what this
  * build's routes answered (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in
  * `packages/envoy/internal/dispatch/api`), and each replay reads the captured value it names
@@ -186,17 +186,13 @@ const REPLAYS: Readonly<Record<string, readonly Replay[]>> = {
 
 /**
  * The five routes that answer the review a person or a plan review gives (G15), each with the API
- * version whose document declares it. Each is a Go route of `envoy/internal/dispatch/api` that
- * declares `Response: model.ArtifactReview{}`: `route_api_v1_artifacts_{id}_reviews+post.go`,
- * `route_api_v1_artifacts_{id}_versions_{number}_reviews+post.go`,
- * `route_api_v1_artifacts_{id}_plan-reviews+post.go`, `route_api_v2_artifacts_{id}_reviews+post.go`
- * and `route_api_v2_artifacts_{id}_plan-reviews+post.go`. The inventory reads them through the two
- * documents the route table generates rather than through those files: the route table writes
- * each route's answer into both documents; `TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites`
- * and envoy-go-build's `go run ./cmd/dispatch openapi --check` fail while a committed document is
- * not what the route table writes; and G15's own test fails while a committed document lacks one
- * of these routes or answers its 201 with anything but the review this build writes, or while
- * G15's anchors are not these routes in their documents.
+ * version whose document declares it. The inventory reads them through the two documents the route
+ * table generates: the route table writes each route's answer into both documents;
+ * `TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites` and envoy-go-build's
+ * `go run ./cmd/dispatch openapi --check` fail while a committed document is not what the route
+ * table writes; and G15's own test fails while a committed document lacks one of these routes or
+ * answers its 201 with anything but the review this build writes, or while G15's anchors are not
+ * these routes in their documents followed by the Go routes of REVIEW_ROUTE_FILES.
  */
 const REVIEW_ROUTES = [
   ["v1", "/api/v1/artifacts/{id}/reviews"],
@@ -204,6 +200,18 @@ const REVIEW_ROUTES = [
   ["v1", "/api/v1/artifacts/{id}/plan-reviews"],
   ["v2", "/api/v2/artifacts/{id}/reviews"],
   ["v2", "/api/v2/artifacts/{id}/plan-reviews"],
+] as const;
+/**
+ * The Go route that declares each route of REVIEW_ROUTES, in its order, relative to `packages/`.
+ * Each declares `Response: model.ArtifactReview{}`, which the envoy holding scan
+ * (`TestEveryEnvoyReviewHolderIsInTheApprovalInventory`) holds to an anchor, G15's.
+ */
+const REVIEW_ROUTE_FILES = [
+  "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_reviews+post.go",
+  "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_versions_{number}_reviews+post.go",
+  "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_plan-reviews+post.go",
+  "envoy/internal/dispatch/api/route_api_v2_artifacts_{id}_reviews+post.go",
+  "envoy/internal/dispatch/api/route_api_v2_artifacts_{id}_plan-reviews+post.go",
 ] as const;
 /** Each version's generated document, relative to `packages/`. */
 const DOCUMENT_FILES = {
@@ -550,9 +558,10 @@ function reviewRouteProblems(documents: Record<keyof typeof DOCUMENT_FILES, unkn
 describe("the review routes' answers, as the route table generates them (G15)", () => {
   test("each review route answers the review in both generated documents", () => {
     expect(reviewRouteProblems({ v1: V1, v2: V2 })).toEqual([]);
-    expect(READERS.find((reader) => reader.id === "G15")?.anchors).toEqual(
-      REVIEW_ROUTES.map(([version, route]) => [DOCUMENT_FILES[version], `"${route}"`] as const)
-    );
+    expect(READERS.find((reader) => reader.id === "G15")?.anchors).toEqual([
+      ...REVIEW_ROUTES.map(([version, route]) => [DOCUMENT_FILES[version], `"${route}"`] as const),
+      ...REVIEW_ROUTE_FILES.map((file) => [file, "Response: model.ArtifactReview{}"] as const),
+    ]);
   });
 
   // The negative control: copies of the committed documents, each with a change the route table

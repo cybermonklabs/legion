@@ -36,12 +36,6 @@ const (
 	envoyModulePath = "github.com/sjawhar/envoy"
 	// reviewModelPath is the package that declares model.ArtifactReview.
 	reviewModelPath = envoyModulePath + "/internal/dispatch/model"
-	// reviewDocsDir is the docs package's directory, relative to packages/. The package owns
-	// artifact_reviews: it is the table's one writer (TestOnlyQueueReviewWritesReviews) and declares
-	// the reads every other reader builds on (ScanReview, ReviewColumns, ReviewOrder), which entries
-	// G2, G6, G7 and G12 list. The select arm leaves it out, since its statements are the owner's
-	// own; the holding arm still reads its types.
-	reviewDocsDir = "envoy/internal/dispatch/docs/"
 )
 
 // namesReviewTable matches a string that names artifact_reviews as SQL names it: bare, quoted or
@@ -58,17 +52,20 @@ var namesReviewTable = regexp.MustCompile(`(?:^|[^\w.])` + reviewTable)
 //     generic type too (atomic.Pointer[model.ArtifactReview]); and the storage of each named type
 //     of the module it reaches, as model.MyReviewsResponse reaches the review through its rows of
 //     model.MyReviewRow;
-//   - a variable's type, or a struct, pointer, slice, array, map, channel or generic type written
-//     in the source, that reaches the review through storage of its own without entering a named
-//     type of the module: *model.ArtifactReview, []model.ArtifactReview, an anonymous struct with
+//   - a variable's type, or a type written in the source, that is the review or reaches it
+//     through storage of its own without entering a named type of the module (holdsReview): a
+//     variable, parameter or result of model.ArtifactReview or *model.ArtifactReview, a
+//     model.ArtifactReview{} literal, a function type that takes or returns the review
+//     (func(model.ArtifactReview, model.Event)), []model.ArtifactReview, an anonymous struct with
 //     a field of it. A *docs.Ledger reaches the review only through Ledger's declaration, which the
 //     first rule lists.
 //
 // What holds it is found in the type information listModule records for every package go list
 // names in the module's root, and is listed where the text of an entry's anchor stands inside its
 // declaration (holdingUnit): the function, or the type, variable or constant spec, at the top level
-// of its file. Another anchor of the same file lists only its own declaration, and an anchor whose
-// text is not in its file lists nothing (reviewModule.anchors).
+// of its file. Another anchor of the same file lists only its own declaration. An anchor of an
+// envoy file whose text is empty or not in its file lists nothing, and fails this arm and the
+// select arm (failInvalidAnchors).
 //
 // A non-test Go file of the module that go list's default build leaves out - a build constraint
 // excludes it, it is under testdata, it is another module's or it declares another package - is
@@ -105,11 +102,8 @@ func TestEveryEnvoyReviewHolderIsInTheApprovalInventory(t *testing.T) {
 		}
 	}
 	for expression, value := range info.Types {
-		switch expression.(type) {
-		case *ast.StructType, *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.StarExpr, *ast.IndexExpr, *ast.IndexListExpr:
-			if value.IsType() && module.holdsReview(value.Type) {
-				found = append(found, holding{expression.Pos(), types.TypeString(value.Type, byPackageName)})
-			}
+		if value.IsType() && module.holdsReview(value.Type) {
+			found = append(found, holding{expression.Pos(), types.TypeString(value.Type, byPackageName)})
 		}
 	}
 	slices.SortFunc(found, func(a, b holding) int { return cmp.Compare(a.pos, b.pos) })
@@ -163,9 +157,7 @@ func TestEveryEnvoyReviewHolderIsInTheApprovalInventory(t *testing.T) {
 	if len(unread) > 0 {
 		t.Logf("these non-test files of the module are outside go list's default build and declare nothing that names a holder of the review:\n\t%s", strings.Join(unread, "\n\t"))
 	}
-	if len(module.invalid) > 0 {
-		t.Logf("these anchors cite text their file does not hold, so they list nothing:\n\t%s", strings.Join(module.invalid, "\n\t"))
-	}
+	module.failInvalidAnchors(t)
 	if len(unlisted) > 0 {
 		t.Errorf("these declarations of the envoy module hold model.ArtifactReview, and no anchor of packages/contracts/testdata/approval-readers.json stands in them:\n\t%s",
 			strings.Join(unlisted, "\n\t"))
@@ -250,10 +242,11 @@ func namedHolder(node ast.Node, names map[string]bool, own []*ast.Ident) string 
 	return named
 }
 
-// TestEveryEnvoyReviewSelectIsInTheApprovalInventory checks supported string source forms
-// in non-test Go files of the envoy module outside internal/dispatch/docs. It requires an entry for
-// a file where one of these forms names artifact_reviews (namesReviewTable): a statement the module
-// scan assembles from literals and package-level values
+// TestEveryEnvoyReviewSelectIsInTheApprovalInventory checks supported string source forms in
+// every non-test Go file of the envoy module, those of internal/dispatch/docs, the package that
+// owns artifact_reviews, among them. It requires an entry for a file where one of these forms
+// names artifact_reviews (namesReviewTable): a statement the module scan assembles from literals
+// and package-level values
 // (sqlStatementsByFunction) over every non-test file; the value of a constant expression of a
 // type-checked file, which resolves a constant declared in a function or imported from another
 // package; and the value of a package-level variable bound to such a string (packageValues) where a
@@ -264,7 +257,8 @@ func namedHolder(node ast.Node, names map[string]bool, own []*ast.Ident) string 
 // statement the scan cannot assemble - a table name handed to a function that splices it in, as
 // asof's createdByTheCut("artifact_reviews") hands it to "select * from public." + table, or a
 // format argument of fmt.Sprintf - is listed rather than passed over. A file is listed where the
-// text of an entry's anchor stands in it.
+// text of an entry's anchor stands in it, and an anchor of an envoy file whose text is empty or not
+// in its file fails this arm as it fails the holding arm (failInvalidAnchors).
 //
 // Literals inside composites in the same file are scanned. The scan does not follow composite
 // values or function return values across files, or resolve table names built only at run time.
@@ -283,7 +277,7 @@ func TestEveryEnvoyReviewSelectIsInTheApprovalInventory(t *testing.T) {
 	reads := map[string]string{}
 	var order []string
 	read := func(file, in, text string) {
-		if strings.HasPrefix(file, reviewDocsDir) || !namesReviewTable.MatchString(text) {
+		if !namesReviewTable.MatchString(text) {
 			return
 		}
 		if _, seen := reads[file]; seen {
@@ -370,11 +364,9 @@ func TestEveryEnvoyReviewSelectIsInTheApprovalInventory(t *testing.T) {
 			unlisted = append(unlisted, file+": "+reads[file])
 		}
 	}
-	if len(module.invalid) > 0 {
-		t.Logf("these anchors cite text their file does not hold, so they list nothing:\n\t%s", strings.Join(module.invalid, "\n\t"))
-	}
+	module.failInvalidAnchors(t)
 	if len(unlisted) > 0 {
-		t.Errorf("these files of the envoy module outside internal/dispatch/docs read artifact_reviews, and no anchor of packages/contracts/testdata/approval-readers.json stands in them:\n\t%s",
+		t.Errorf("these non-test files of the envoy module read artifact_reviews, and no anchor of packages/contracts/testdata/approval-readers.json stands in them:\n\t%s",
 			strings.Join(unlisted, "\n\t"))
 	}
 }
@@ -447,9 +439,20 @@ type reviewModule struct {
 	checked map[string]moduleSource
 	// anchors is, by the file it names, the byte offset of each place where an anchor's text stands
 	// in that file. An anchor whose text is empty or not in its file stands nowhere, and is in
-	// invalid.
+	// invalid, by its entry's id, its file and its text, which fails both arms
+	// (failInvalidAnchors).
 	anchors map[string][]int
 	invalid []string
+}
+
+// failInvalidAnchors fails t on each anchor of an envoy file that stands nowhere (invalid): both
+// arms read every such anchor, and one whose text is empty or not in its file lists nothing.
+func (m *reviewModule) failInvalidAnchors(t *testing.T) {
+	t.Helper()
+	if len(m.invalid) > 0 {
+		t.Errorf("these anchors of packages/contracts/testdata/approval-readers.json are empty or cite text their file does not hold, so they list nothing:\n\t%s",
+			strings.Join(m.invalid, "\n\t"))
+	}
 }
 
 var sharedReviewModule = sync.OnceValues(loadReviewModule)
@@ -503,6 +506,7 @@ func loadReviewModule() (*reviewModule, error) {
 	}
 	var inventory struct {
 		Readers []struct {
+			ID      string     `json:"id"`
 			Anchors [][]string `json:"anchors"`
 		} `json:"readers"`
 	}
@@ -531,7 +535,7 @@ func loadReviewModule() (*reviewModule, error) {
 				offset += index + len(text)
 			}
 			if len(module.anchors[file]) == start {
-				module.invalid = append(module.invalid, fmt.Sprintf("%s: %q", file, text))
+				module.invalid = append(module.invalid, fmt.Sprintf("%s: %s: %q", reader.ID, file, text))
 			}
 		}
 	}
@@ -639,12 +643,9 @@ func (m *reviewModule) anchoredWithin(file string, start, end int) bool {
 	return slices.ContainsFunc(m.anchors[file], func(offset int) bool { return offset >= start && offset < end })
 }
 
-// holdsReview reports whether typ, a variable's or a written type, holds the review through storage
-// of its own: it is not the review, and reaches it without entering a named type of the module.
+// holdsReview reports whether typ, a variable's or a written type, is the review or holds it
+// through storage of its own: it reaches the review without entering a named type of the module.
 func (m *reviewModule) holdsReview(typ types.Type) bool {
-	if named, ok := types.Unalias(typ).(*types.Named); ok && named.Obj() == m.review {
-		return false
-	}
 	return m.reachesReview(typ, nil)
 }
 

@@ -16,10 +16,12 @@ body: |-
   captured answers, and the tests of each package whose trees the inventory's `deployed_sources`
   lists, and of the daemon, fail on a file there that parses the shapes or decodes an approval and
   that no entry names. In the envoy module, `TestEveryEnvoyReviewHolderIsInTheApprovalInventory`
-  fails on a declaration that holds `model.ArtifactReview` and in which no entry's anchor text
-  stands, and `TestEveryEnvoyReviewSelectIsInTheApprovalInventory` on a file outside
-  `internal/dispatch/docs` whose strings name `artifact_reviews` and in which no entry's anchor
-  text stands. No shape, schema or route changes.
+  fails on a declaration that holds `model.ArtifactReview` (a variable, parameter or result whose
+  type is the review or a pointer to it, or a type or literal written there that holds the review)
+  and in which no entry's anchor text stands, `TestEveryEnvoyReviewSelectIsInTheApprovalInventory`
+  on a non-test file of the module whose strings name `artifact_reviews` and in which no entry's
+  anchor text stands, and both on an entry's anchor of an envoy file whose text is empty or not in
+  that file. No shape, schema or route changes.
 time: 2026-12-07T05:30:00Z
 custom:
     Issue: pr7728

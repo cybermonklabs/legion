@@ -13,14 +13,15 @@
     },
     {
       "id": "G2",
-      "reads": "docs.ScanReview and ReviewColumns, every newest, approved and person-review read",
+      "reads": "docs.ScanReview and ReviewColumns, every newest, approved and person-review read, and changesRequestedSince, which reads a given review's artifact_id, created_at, id and event_seq to ask whether a request for changes followed it and answers no review, so it drops no member; no non-test code calls it",
       "anchors": [
         ["envoy/internal/dispatch/docs/approval_review.go", "func ScanReview("],
         ["envoy/internal/dispatch/docs/approval_review.go", "const ReviewColumns ="],
         ["envoy/internal/dispatch/docs/approval_review.go", "func LatestApprovedReview("],
         ["envoy/internal/dispatch/docs/approval_review.go", "func NewestReview("],
         ["envoy/internal/dispatch/docs/approval_review.go", "func namedDocumentsApproved("],
-        ["envoy/internal/dispatch/docs/approval_review.go", "func newestReview("]
+        ["envoy/internal/dispatch/docs/approval_review.go", "func newestReview("],
+        ["envoy/internal/dispatch/docs/approval_review.go", "func changesRequestedSince("]
       ],
       "mode": "go typed",
       "held": [],
@@ -86,7 +87,7 @@
     },
     {
       "id": "G7",
-      "reads": "the carry: the reads of a document's newest review that decide one, a closed issue's version follow among them, the carry's writer and the original approval version recorded in carries_version",
+      "reads": "the carry: the reads of a document's newest review that decide one, a closed issue's version follow among them, the carry's writer and the original approval version recorded in carries_version. carryStandingApproval and carryNewestApproval hand the newest review whole to the writer, restoredReason reads its version and carries_version, and approverAnswers its actor and created_at, and neither of those two hands a review on: none of the four drops a member, and carries_version reaches the carried review through approvalOrigin",
       "anchors": [
         ["envoy/internal/dispatch/docs/approval_carry.go", "func writeCarriedReview("],
         [
@@ -95,7 +96,14 @@
         ],
         ["envoy/internal/dispatch/docs/approval_carry.go", "func (s *Service) carryApproval("],
         ["envoy/internal/dispatch/docs/approval_carry.go", "func CarryUploadedApproval("],
-        ["envoy/internal/dispatch/docs/ask_lifecycle.go", "func (s *Service) followVersion("]
+        ["envoy/internal/dispatch/docs/ask_lifecycle.go", "func (s *Service) followVersion("],
+        [
+          "envoy/internal/dispatch/docs/approval_carry.go",
+          "func (s *Service) carryStandingApproval("
+        ],
+        ["envoy/internal/dispatch/docs/approval_carry.go", "func carryNewestApproval("],
+        ["envoy/internal/dispatch/docs/approval_carry.go", "func restoredReason("],
+        ["envoy/internal/dispatch/docs/approval_carry.go", "func approverAnswers("]
       ],
       "mode": "go typed",
       "held": [],
@@ -142,8 +150,12 @@
     },
     {
       "id": "G12",
-      "reads": "the one writer of a review's row and its event, with the immutable content hash",
-      "anchors": [["envoy/internal/dispatch/docs/approval_review.go", "func queueReview("]],
+      "reads": "the one writer of a review's row and its event, with the immutable content hash, and its two exported entries, QueueReview and Ledger.QueueReview, which hand their caller's written the whole review the writer reads back (ReviewColumns) with its event_seq, so neither drops a member",
+      "anchors": [
+        ["envoy/internal/dispatch/docs/approval_review.go", "func queueReview("],
+        ["envoy/internal/dispatch/docs/approval_review.go", "func QueueReview("],
+        ["envoy/internal/dispatch/docs/approval_review.go", "func (l *Ledger) QueueReview("]
+      ],
       "mode": "go typed",
       "held": [
         [
@@ -202,7 +214,7 @@
     },
     {
       "id": "G15",
-      "reads": "the review routes of both versions and the plan-review routes, which answer a review",
+      "reads": "the review routes of both versions and the plan-review routes, which answer a review: each route's declaration answers the whole review (Response: model.ArtifactReview{}), whose schema in both documents holds every member the review's JSON writes, carries_version among them, so none drops a member; the review's JSON never holds event_seq, which the approval read answers as seq",
       "anchors": [
         ["contracts/schemas/dispatch-openapi.json", "\"/api/v1/artifacts/{id}/reviews\""],
         [
@@ -211,7 +223,27 @@
         ],
         ["contracts/schemas/dispatch-openapi.json", "\"/api/v1/artifacts/{id}/plan-reviews\""],
         ["contracts/schemas/dispatch-openapi-v2.json", "\"/api/v2/artifacts/{id}/reviews\""],
-        ["contracts/schemas/dispatch-openapi-v2.json", "\"/api/v2/artifacts/{id}/plan-reviews\""]
+        ["contracts/schemas/dispatch-openapi-v2.json", "\"/api/v2/artifacts/{id}/plan-reviews\""],
+        [
+          "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_reviews+post.go",
+          "Response: model.ArtifactReview{}"
+        ],
+        [
+          "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_versions_{number}_reviews+post.go",
+          "Response: model.ArtifactReview{}"
+        ],
+        [
+          "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_plan-reviews+post.go",
+          "Response: model.ArtifactReview{}"
+        ],
+        [
+          "envoy/internal/dispatch/api/route_api_v2_artifacts_{id}_reviews+post.go",
+          "Response: model.ArtifactReview{}"
+        ],
+        [
+          "envoy/internal/dispatch/api/route_api_v2_artifacts_{id}_plan-reviews+post.go",
+          "Response: model.ArtifactReview{}"
+        ]
       ],
       "mode": "go typed",
       "held": [
@@ -341,11 +373,12 @@
     },
     {
       "id": "G22",
-      "reads": "the review and approval-request routes' own holds of a review: recordReview and queueApprovalReviews hold the reviews the routes write and answer, and openApprovalAsk reads the latest approved review (docs.LatestApprovedReview) before it opens an approval ask",
+      "reads": "the review, plan-review and approval-request routes' own holds of a review: recordReview and queueApprovalReviews hold the reviews the review routes write and answer; recordPlanReview holds the review both plan-review routes write (Ledger.QueueReview) and answers it whole, so it drops no member the review's JSON writes; and openApprovalAsk reads the latest approved review (docs.LatestApprovedReview) before it opens an approval ask",
       "anchors": [
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) recordReview("],
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) queueApprovalReviews("],
-        ["envoy/internal/dispatch/api/reviews.go", "func (s *server) openApprovalAsk("]
+        ["envoy/internal/dispatch/api/reviews.go", "func (s *server) openApprovalAsk("],
+        ["envoy/internal/dispatch/api/reviews.go", "func (s *server) recordPlanReview("]
       ],
       "mode": "go typed",
       "held": [],
