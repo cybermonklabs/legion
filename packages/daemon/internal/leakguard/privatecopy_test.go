@@ -97,11 +97,11 @@ func watchInstall(t *testing.T, dir string) int {
 	return fd
 }
 
-// readClosed reads the watch fd holds (watchInstall) until ctx ends or each answers false, handing
-// each the name of every file a reader closed there, in the order the kernel queued them. A read
-// that finds no event yet (EAGAIN, the descriptor being non-blocking) or that a signal interrupted
-// (EINTR) is asked again; any other failure is the test's error and ends the read.
-func readClosed(t *testing.T, ctx context.Context, fd int, each func(name string) bool) {
+// readInotifyNames reads the watch fd holds until ctx ends or each answers false, handing each
+// the name in each event in the order the kernel queued them. A read that finds no event yet
+// (EAGAIN, the descriptor being non-blocking) or that a signal interrupted (EINTR) is asked
+// again; any other failure is the test's error and ends the read.
+func readInotifyNames(t *testing.T, ctx context.Context, fd int, each func(name string) bool) {
 	buf := make([]byte, 64<<10)
 	for ctx.Err() == nil {
 		n, err := unix.Read(fd, buf)
@@ -124,7 +124,7 @@ func readClosed(t *testing.T, ctx context.Context, fd int, each func(name string
 	}
 }
 
-// swapper is that writer, reading the watch fd holds of the install dir (readClosed). Once armed,
+// swapper is that writer, reading the watch fd holds of the install dir (readInotifyNames). Once armed,
 // the moment a reader has closed README.md and then must-pass-lines.txt — the last two files of the
 // manifest, in the order the guard reads them, so the guard's digest of the install has just held
 // — it renames its own program over public_leak_check.py, makes the file go names, counts the swap
@@ -132,7 +132,7 @@ func readClosed(t *testing.T, ctx context.Context, fd int, each func(name string
 // round.
 func swapper(t *testing.T, ctx context.Context, fd int, dir, evil, goFile string, armed *atomic.Bool, swaps *atomic.Int64) {
 	prev := ""
-	readClosed(t, ctx, fd, func(name string) bool {
+	readInotifyNames(t, ctx, fd, func(name string) bool {
 		if name == "must-pass-lines.txt" && prev == "README.md" && armed.CompareAndSwap(true, false) {
 			swapPlace(t, dir, checkProgram, evil)
 			if err := os.WriteFile(goFile, nil, 0o600); err != nil {
@@ -469,8 +469,9 @@ func TestACallersPrivateCopyBaseIsWhereTheCopyIsMade(t *testing.T) {
 // (rolefile.RemoveTree): without a plain open of the directory's parent, which would wait on a fifo
 // there until a writer came. os.RemoveAll makes that open whenever it cannot unlink its path
 // outright. In a pod the parent is the role's private directory, a mount point nothing can rename,
-// so this row's parent is a directory of its own, swapped for a fifo once the copy has made its
-// directory and before it writes the first file (beforeTheFirstWrite): that write then fails
+// so this row's parent is a directory of its own, swapped for a fifo after the copy's directory is
+// chmodded and before it writes the first file (beforeTheFirstWrite). The chmod is not protected
+// by ForkLock, so the test watches for it before replacing the parent; then the write fails
 // (ENOTDIR), and the removal meets the fifo.
 func TestAFailedPrivateCopyAnswersAParentSwappedForAFifo(t *testing.T) {
 	root := t.TempDir()
@@ -478,8 +479,26 @@ func TestAFailedPrivateCopyAnswersAParentSwappedForAFifo(t *testing.T) {
 	if err := os.Mkdir(base, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	if _, err := unix.InotifyAddWatch(fd, base, unix.IN_ATTRIB); err != nil {
+		t.Fatal(err)
+	}
 	held := aHeldCheck()
-	err := beforeTheFirstWrite(t, filepath.Join(base, "leak-check-*"), func(string) (string, error) {
+	err = beforeTheFirstWrite(t, filepath.Join(base, "leak-check-*"), func(dir string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		chmodded := false
+		readInotifyNames(t, ctx, fd, func(name string) bool {
+			chmodded = name == filepath.Base(dir)
+			return !chmodded
+		})
+		if !chmodded {
+			return base, errors.New("the private copy directory was not chmodded")
+		}
 		if err := os.Rename(base, out); err != nil {
 			return base, err
 		}
