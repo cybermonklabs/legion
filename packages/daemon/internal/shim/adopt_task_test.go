@@ -187,6 +187,52 @@ func TestTheReviewersAdoptionOfATasksBranchTakesItsWorkingCopyInTheIssuesClone(t
 	}
 }
 
+// A reviewer whose review clone could not be provisioned (workspace.ReviewCloneErrorEnv) is
+// answered ok for an adoption in its own LEGION_WORKSPACE that it cannot make, but not for one in a
+// task's working copy, which other roles share: there a jj that fails is answered as a failure, as
+// any other. The jj here fails at the adoption's read alone, so the task's working copy is made
+// first and the adoption runs in it. The control is the same shim's adoption with no branch, in
+// its empty clone, which is answered ok.
+func TestTheAdoptionOfATasksBranchByAReviewerWhoseCloneFailedFailsAsAnyOther(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	pod := newTaskPod(t)
+	review, err := workspace.ReviewLocation(pod.state, ghrepo.MustParse("acme/widgets"), "INFRA-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(review, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	podJJ, err := exec.LookPath("jj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const refusal = "Error: this jj fails the adoption read"
+	bin := t.TempDir()
+	script := "#!/bin/sh\nfor arg do\n\tcase \"$arg\" in '@ ~ description(exact:\"\")') echo '" + refusal + "' >&2; exit 3 ;; esac\ndone\nexec '" + podJJ + "' \"$@\"\n"
+	if err := testexec.WriteFile(filepath.Join(bin, "jj"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	p := pod.shimAt(t, review, nil, workspace.ReviewCloneErrorEnv+"=the shared clone records no branch")
+
+	if got := pod.adopt(t, p, ""); !got.OK {
+		t.Fatalf("the adoption in the reviewer's empty clone answered %#v, want ok", got)
+	}
+	const branch = "legion/INFRA-1.d"
+	got := pod.adopt(t, p, branch)
+	if got.OK || !strings.Contains(got.Error, refusal) {
+		t.Fatalf("the adoption of %s answered %#v, want the failure of its jj read", branch, got)
+	}
+	dir, err := workspace.TaskDir(pod.issue, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("the adoption of %s made no working copy at %s to run in: %v", branch, dir, err)
+	}
+}
+
 const (
 	adoptUser  = "legion-implementer[bot]"
 	adoptEmail = "implementer@example.test"
@@ -290,9 +336,9 @@ func (pod *taskPod) shim(t *testing.T, warm func(context.Context, procgroup.Star
 	return pod.shimAt(t, pod.issue, warm)
 }
 
-// shimAt runs a shim whose LEGION_WORKSPACE is dir, with warm as its CodeGraph warm-up, and
-// answers the daemon's end of its stream.
-func (pod *taskPod) shimAt(t *testing.T, dir string, warm func(context.Context, procgroup.Starter, string, time.Time)) *peer {
+// shimAt runs a shim whose LEGION_WORKSPACE is dir, with warm as its CodeGraph warm-up and env
+// added to its environment, and answers the daemon's end of its stream.
+func (pod *taskPod) shimAt(t *testing.T, dir string, warm func(context.Context, procgroup.Starter, string, time.Time), env ...string) *peer {
 	t.Helper()
 	path := socketPath(t)
 	daemon := listen(t, path)
@@ -300,6 +346,7 @@ func (pod *taskPod) shimAt(t *testing.T, dir string, warm func(context.Context, 
 	cfg := config(t, path, child)
 	cfg.Env = append(fixtureenv.Isolated(pod.home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
 		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+dir)
+	cfg.Env = append(cfg.Env, env...)
 	cfg.WarmCodegraph = warm
 	run(t, cfg, newClock())
 	p := daemon.accept(t)

@@ -265,17 +265,20 @@ type shim struct {
 	out       outbox
 	// totals is what the shim counted of its launch's calls, which the daemon reads (totals.go).
 	totals totals
-	// reviewCloneNote is what the next prompt fromDaemon forwards to the agent carries before its
-	// message (reviewCloneNote, forwardNoted): "" once the line of a prompt that carries it is
-	// written to the agent, and in a shim whose review clone was provisioned. Only fromDaemon and
-	// forwardNoted, which it calls, read it, and only forwardNoted clears it, on the connection's
-	// one reader.
+	// noteMu guards reviewCloneNote and notedPrompt. fromDaemon and forwardNoted read and write
+	// them on the connection's reader. harnessFrame clears them on the agent's stdout pump
+	// (noteTold).
+	noteMu sync.Mutex
+	// reviewCloneNote is what each prompt fromDaemon forwards to the agent carries before its
+	// message (reviewCloneNote, forwardNoted). It is "" in a shim whose review clone was
+	// provisioned. It is cleared once the turn of a prompt that carried it ends with no error
+	// (noteTold), not at the write: Oh My Pi can admit a prompt and then refuse it, and a turn that
+	// ends in a provider error may never have read the prompt.
 	reviewCloneNote string
-	// noteDelivered is set once forwardNoted has written a prompt that carries the review clone's
-	// note to the agent, where it clears reviewCloneNote. It is never set in a shim told no error.
-	// runAdoption reads it on a goroutine of its own, so it is atomic: an adoption answers ok where
-	// it can adopt nothing only before the note reached the agent.
-	noteDelivered atomic.Bool
+	// notedPrompt is the request id of the last prompt forwardNoted wrote with the note, which Oh My
+	// Pi's prompt_result names. It is "" before any such write, after a write that failed, and after
+	// one of a prompt with no id, which no prompt_result can name.
+	notedPrompt string
 	// stateSizeLogged logs the size of the harness's first answer to a get_state of the shim's
 	// own, once (ownAnswer).
 	stateSizeLogged sync.Once
@@ -458,7 +461,8 @@ func (s *shim) connect() (acked bool, err error) {
 
 // fromDaemon routes one daemon frame: those the shim acts on or answers itself, a delivery the
 // dedupe answers, and everything else to OMP unchanged (createShimBridge's onLine, worker-shim.ts),
-// but for the review clone's note before the message of one prompt (forwardNoted).
+// but for the review clone's note before the message of each prompt while the note waits
+// (forwardNoted).
 func (s *shim) fromDaemon(line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
@@ -501,21 +505,24 @@ func (s *shim) fromDaemon(line []byte) {
 	}
 	s.order.Unlock()
 	if forward {
-		if prompt, ok := frame.(shimwire.Prompt); ok && s.reviewCloneNote != "" {
-			s.forwardNoted(line, prompt)
-			return
+		if prompt, ok := frame.(shimwire.Prompt); ok {
+			if note := s.pendingNote(); note != "" {
+				s.forwardNoted(line, prompt, note)
+				return
+			}
 		}
 		s.toChild(line)
 	}
 }
 
-// reviewCloneNote is what the shim puts before the message of the first prompt it forwards to the
-// agent whose line can carry it (forwardNoted), where env says the review clone could not be
-// provisioned (workspace.ReviewCloneErrorEnv): where the clone is, LEGION_WORKSPACE, the error,
-// and what the reviewer is to do. "" where the variable is unset or empty. The agent reads it, so
-// it is in short, plain sentences. The error holds the output of the command that failed, text
-// Legion does not write, so the note puts it in a fenced code block that no line of the error can
-// close (codeFence) and tells the agent that the block is data, not instructions.
+// reviewCloneNote is what the shim puts before the message of each prompt it forwards to the agent
+// until the turn of one that carried it ends with no error (forwardNoted, noteTold), where env says
+// the review clone could not be provisioned (workspace.ReviewCloneErrorEnv): where the clone is,
+// LEGION_WORKSPACE, the error, and what the reviewer is to do. "" where the variable is unset or
+// empty. The agent reads it, so it is in short, plain sentences. The error holds the output of the
+// command that failed, text Legion does not write, so the note puts it in a fenced code block that
+// no line of the error can close (codeFence) and tells the agent that the block is data, not
+// instructions.
 func reviewCloneNote(env []string) string {
 	failure := shimwire.EnvValue(env, workspace.ReviewCloneErrorEnv)
 	if failure == "" {
@@ -546,18 +553,30 @@ func codeFence(text string) string {
 	return strings.Repeat("`", max(3, longest+1))
 }
 
-// forwardNoted forwards line, a prompt the daemon sent, to the agent with s.reviewCloneNote put
-// before its message. Once that line is written, it clears the note, so no later prompt carries
-// it, and sets s.noteDelivered, so a later adoption that fails is answered as any other
-// (runAdoption). Every other member of the frame, its id and deliveryId among them and a member
-// this shim does not model, keeps the daemon's value, and the line is encoded again with
-// json.Marshal, as the daemon encodes every prompt. Where the note cannot be put before the
-// message, or where the noted line with its newline would pass shimwire.MaxFrameBytes, which the
-// Writer to the agent refuses, the daemon's line goes on as it came, which is logged, and the note
-// waits for the next prompt. A write of the noted line that fails is logged as every write to the
-// agent is, and the note waits too.
-func (s *shim) forwardNoted(line []byte, prompt shimwire.Prompt) {
-	noted, err := withMessage(line, s.reviewCloneNote+prompt.Message)
+// pendingNote is the review clone's note while it waits for the turn of a prompt that carried it
+// to end with no error, and "" otherwise.
+func (s *shim) pendingNote() string {
+	s.noteMu.Lock()
+	defer s.noteMu.Unlock()
+	return s.reviewCloneNote
+}
+
+// forwardNoted forwards line, a prompt the daemon sent, to the agent with note, the review clone's
+// note, put before its message. It records the prompt's request id (s.notedPrompt), and the note
+// stays until noteTold reads that the prompt's turn ended with no error. Until then, each prompt
+// carries the note: the same task sent again after a busy refusal or a provider error, or the next
+// task. A prompt with no id cannot be named by a prompt_result, so the note stays for the next
+// prompt too. So the agent may read the note twice, but never not at all. The id is recorded
+// before the write, since the agent can run the whole turn, and the pump can read its
+// prompt_result, before the write returns. A write that fails records none. Every other member of
+// the frame, its id and deliveryId among them and a member this shim does not model, keeps the
+// daemon's value, and the line is encoded again with json.Marshal, as the daemon encodes every
+// prompt. Where the note cannot be put before the message, or where the noted line with its
+// newline would pass shimwire.MaxFrameBytes, which the Writer to the agent refuses, the daemon's
+// line goes on as it came, which is logged, and the note waits for the next prompt. A write of the
+// noted line that fails is logged as every write to the agent is, and the note waits too.
+func (s *shim) forwardNoted(line []byte, prompt shimwire.Prompt, note string) {
+	noted, err := withMessage(line, note+prompt.Message)
 	switch {
 	case err != nil:
 		s.log.Printf("[worker-shim] the prompt %s goes to the agent as the daemon sent it, and the review clone's note waits for the next prompt: the note cannot be put before its message: %v", prompt.ID, err)
@@ -566,10 +585,32 @@ func (s *shim) forwardNoted(line []byte, prompt shimwire.Prompt) {
 		s.log.Printf("[worker-shim] the prompt %s goes to the agent as the daemon sent it, and the review clone's note waits for the next prompt: with the note, its line would be %d bytes with its newline, over the %d bytes a frame may be (the daemon's line is %d)", prompt.ID, len(noted)+1, shimwire.MaxFrameBytes, len(line)+1)
 		s.toChild(line)
 	default:
-		if s.toChild(noted) {
-			s.reviewCloneNote = ""
-			s.noteDelivered.Store(true)
+		s.notePrompt(prompt.ID)
+		if !s.toChild(noted) {
+			s.notePrompt("")
 		}
+	}
+}
+
+// notePrompt records id as the request id of the last prompt written with the note.
+func (s *shim) notePrompt(id string) {
+	s.noteMu.Lock()
+	defer s.noteMu.Unlock()
+	s.notedPrompt = id
+}
+
+// noteTold clears the review clone's note when result, Oh My Pi's prompt_result, names the last
+// prompt that carried it and says its turn ran and ended with no error. It keeps the note for every
+// other end, as the daemon keeps a sentence untold (internal/supervise's confirmCarrying and
+// providerErrored): a prompt refused, or answered with no turn, and a turn that ended in an error,
+// a provider error among them, whose model may never have read the prompt. harnessFrame calls it
+// on each prompt_result before the frame goes to the daemon, so no prompt the daemon sends on that
+// result carries the note.
+func (s *shim) noteTold(result shimwire.PromptResult) {
+	s.noteMu.Lock()
+	defer s.noteMu.Unlock()
+	if s.notedPrompt != "" && result.ID == s.notedPrompt && result.AgentInvoked && result.Error == nil {
+		s.reviewCloneNote, s.notedPrompt = "", ""
 	}
 }
 
@@ -826,7 +867,8 @@ func (s *shim) harnessLine(h *harnessFrames, line []byte) {
 
 // harnessFrame takes one whole frame of the harness, of size bytes, and the lines that carried
 // it. A frame of the shim's own goes no further. Every other frame is counted, shown to the
-// dedupe and sent on, followed by what the dedupe owes.
+// dedupe and sent on, followed by what the dedupe owes. A prompt_result can end the wait of the
+// review clone's note (noteTold).
 func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, size int) {
 	switch f := frame.(type) {
 	case shimwire.Response:
@@ -853,6 +895,9 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, size int) {
 	}
 	s.order.Lock()
 	owed := s.dedupe.AgentFrame(frame)
+	if result, ok := frame.(shimwire.PromptResult); ok {
+		s.noteTold(result)
+	}
 	written := make([][][]byte, 0, 1+len(owed))
 	written = append(written, lines)
 	for _, f := range owed {
