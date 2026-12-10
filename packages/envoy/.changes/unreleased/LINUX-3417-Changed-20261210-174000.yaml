@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A Markdown replace that changes a list's type (bullet to ordered, or ordered to bullet) now
+  keeps the block ids of the items it pairs with the old list's items, as a replace that keeps the
+  list's type already does: each paired item keeps its id, so do its unchanged descendants and the
+  changed untyped containers inside it (a nested list, a blockquote, a table with its rows and
+  cells, a footnote definition), and the new list itself takes a fresh id. Anchors, comments and
+  references on those blocks now follow them through the retype, where before they were left on
+  deleted blocks, and a page that typed into a kept item finds that item again by its id.
+time: 2026-12-10T17:40:00Z
+custom:
+    Issue: LINUX-3417

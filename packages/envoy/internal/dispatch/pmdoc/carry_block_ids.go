@@ -12,20 +12,23 @@ import "slices"
 // untouched block keeping its id is what keeps an upload from writing those, and keeps an anchor
 // or a reference keyed on the block on it.
 //
-// next's children are paired with live's as Update's updateChildren aligns them (carryChildren), so
-// the ids land where Update keeps elements. live is compared with its anchor marks stripped, which
-// the markdown never holds, with every untyped block's id masked, and with a typed block's id
-// masked too where next names none for it, along with the whole of that block's server state,
-// which an upload resets (unchangedAttrs). An id goes to unchanged content at its paired
-// position, and to an untyped container the alignment keeps at that position though its
-// contents changed, whose identity is that place rather than what it holds (carryKept). It goes
-// onto nothing else: every other changed untyped block, a leaf included - an edited, moved,
-// swapped or retyped paragraph, heading, code block or frontmatter, and every one a moved block
-// passes, which the alignment pairs with a changed neighbour - a changed typed block whose
-// markdown names no id, and every block the alignment pairs with nothing still take a fresh id
-// from EnsureBlockIDs. An id next names anywhere is not carried, nor is one no ask row or anchor
-// could store (storedBlockID). A repeat live carries may be carried to both holders, and
-// EnsureBlockIDs keeps it for the first, as it would have.
+// next's children are paired with live's as Update's updateChildren aligns them (carryChildren).
+// A bullet-to-ordered or ordered-to-bullet retype replaces the list and gives it a fresh id, but
+// pairs its items in turn: each paired item keeps its id despite changed label and listType
+// attributes, along with its unchanged descendants and the changed untyped containers carryKept
+// pairs inside it. live is compared with its anchor marks stripped, which the markdown never
+// holds, with every untyped block's id masked, and with a typed block's id masked too where next
+// names none for it, along with the whole of that block's server state, which an upload resets
+// (unchangedAttrs). An id goes to unchanged content at its paired position, and to an untyped
+// container the alignment keeps at that position though its contents changed, whose identity is
+// that place rather than what it holds (carryKept). It goes onto nothing else: every other changed
+// untyped block, a leaf included - an edited, moved, swapped or retyped paragraph, heading, code
+// block or frontmatter, and every one a moved block passes, which the alignment pairs with a
+// changed neighbour - a changed typed block whose markdown names no id, and every block the
+// alignment pairs with nothing still take a fresh id from EnsureBlockIDs. An id next names
+// anywhere is not carried, nor is one no ask row or anchor could store (storedBlockID). A repeat
+// live carries may be carried to both holders, and EnsureBlockIDs keeps it for the first, as it
+// would have.
 func carryBlockIDs(next, live *Node) {
 	if next == nil || live == nil {
 		return
@@ -44,11 +47,12 @@ type blockIDCarrier struct {
 // tree's children with a Yjs fragment's: their common prefix and suffix of unchanged children
 // (unchangedEnds), whose ids are carried, and then the middle, where a text run advances past a
 // text run, a same-kind element at the left or right end is kept (by the larger child equality
-// factor when both are), and a run of children neither end keeps is replaced. A kept pair that is
-// unchanged carries its ids; one that changed carries its own where carryKept's rule carries it,
-// and its children are paired in turn. What is left unpaired takes fresh ids. The ends are found
-// before any id is carried, and an id lands only on a child a pass has already taken, so nothing
-// carried is compared again.
+// factor when both are), and a run of children neither end keeps is replaced. A retyped list
+// takes a fresh id, but its children are paired in turn. A kept pair that is unchanged carries
+// its ids; one that changed carries its own where carryKept's rule carries it, and its children
+// are paired in turn. What is left unpaired takes fresh ids. The ends are found before any id is
+// carried, and an id lands only on a child a pass has already taken, so nothing carried is
+// compared again.
 func (c blockIDCarrier) carryChildren(next, live []*Node) {
 	nextChildren := normalizePNodeContent(next)
 	liveChildren := normalizePNodeContent(live)
@@ -95,9 +99,14 @@ func (c blockIDCarrier) carryChildren(next, live []*Node) {
 		case rightMatches:
 			c.carryKept(rightNext.element, rightLive.element)
 			right++
+		case retypedList(leftNext, leftLive):
+			c.carryChildren(leftNext.element.Children, leftLive.element.Children)
+			left++
 		default:
 			run := 1
-			for left+run < len(liveChildren)-right && left+run < len(nextChildren)-right && !sameChildKind(nextChildren[left+run], liveChildren[left+run]) {
+			for left+run < len(liveChildren)-right && left+run < len(nextChildren)-right &&
+				!sameChildKind(nextChildren[left+run], liveChildren[left+run]) &&
+				!retypedList(nextChildren[left+run], liveChildren[left+run]) {
 				run++
 			}
 			left += run
@@ -105,19 +114,29 @@ func (c blockIDCarrier) carryChildren(next, live []*Node) {
 	}
 }
 
-// carryKept carries ids for a pair of blocks updateChildren keeps, one for the other: all of them
-// when the pair is unchanged, and otherwise the block's own id and those of its unchanged
-// descendants.
+// retypedList reports a bullet/ordered list pair whose elements Update replaces, but whose
+// children carryChildren still pairs so kept items and their descendants retain their ids.
+func retypedList(next, live normalizedChild) bool {
+	if next.isText() || live.isText() {
+		return false
+	}
+	return next.element.Type == "bullet_list" && live.element.Type == "ordered_list" ||
+		next.element.Type == "ordered_list" && live.element.Type == "bullet_list"
+}
+
+// carryKept carries ids for a same-kind pair chosen by updateChildren's alignment. An unchanged
+// pair carries every id; otherwise an untyped container keeps its own id and its children are
+// paired in turn. This carries unchanged descendants and changed untyped containers inside it.
 //
 // An untyped container (isUntypedContainer) keeps its id though its contents changed, because its
 // identity is its place in the tree and not what it holds: a list that gains, loses or alters an
 // item is still that list, so carrying its id states what is true, where a fresh one would
 // assert that a new list exists where none does and reparent every untouched sibling onto it.
 // That place is what the call site has established, so it is not weighed again here:
-// carryChildren comes here only for the pair it keeps at one position of one parent, whose kinds
-// match (sameChildKind), and a container it pairs with nothing - another kind in that place, one
-// under another parent, one live never held - reaches EnsureBlockIDs instead and is minted a
-// fresh id there.
+// carryChildren comes here only for a same-kind pair it keeps at one position of one parent
+// (sameChildKind), including items paired inside a retyped list and the containers inside them.
+// The retyped list itself takes a fresh id. So does a container it pairs with nothing: another
+// kind in that place, one under another parent, or one live never held.
 //
 // Every other changed untyped block takes a fresh id, a leaf included, as the spec has it: "A
 // changed leaf still takes a fresh id". A paragraph, a heading, a code block or a frontmatter

@@ -495,3 +495,53 @@ func TestUpdateWritesEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 		t.Fatalf("Update wrote %d new bytes for an equal tree", len(after)-len(before))
 	}
 }
+
+// Update replaces a retyped list's Yjs element, but writes the old ids onto the new items and
+// their unchanged descendants. Both directions read those ids off the actual Yjs elements.
+func TestARetypeWritesTheItemsIDsOnTheNewList(t *testing.T) {
+	t.Parallel()
+	const bullet = "- Alpha item\n  - Nested item\n- Beta item\n"
+	const ordered = "1. Alpha item\n   - Nested item\n2. Beta item\n"
+	doc, frag, live, _ := liveMarkdown(t, bullet)
+	for _, markdown := range []string{ordered, bullet} {
+		oldList := frag.Children()[0].(*crdt.YXmlElement)
+		next, err := ParseForWrite(markdown, live)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeUpdate(t, doc, frag, next)
+		list := frag.Children()[0].(*crdt.YXmlElement)
+		if list == oldList {
+			t.Fatal("Update kept the retyped list's Yjs element, want its replacement")
+		}
+		if got := list.GetAttributeValues()["blockId"]; got == live.Children[0].ID() {
+			t.Errorf("the retyped list kept id %q, want a fresh one", got)
+		}
+		var check func(*crdt.YXmlElement, *Node)
+		check = func(element *crdt.YXmlElement, before *Node) {
+			t.Helper()
+			if element.NodeName != before.Type {
+				t.Fatalf("new Yjs element = %s, want %s", element.NodeName, before.Type)
+			}
+			if got := element.GetAttributeValues()["blockId"]; got != before.ID() {
+				t.Errorf("new Yjs %s holding %q has id %q, want old id %q", element.NodeName, TextContent(before), got, before.ID())
+			}
+			children := element.Children()
+			for index, child := range before.Children {
+				if child.Type != "text" {
+					check(children[index].(*crdt.YXmlElement), child)
+				}
+			}
+		}
+		for index, item := range live.Children[0].Children {
+			check(list.Children()[index].(*crdt.YXmlElement), item)
+		}
+		live, err = Read(frag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rendered, err := Render(live); err != nil || rendered != markdown {
+			t.Fatalf("stored markdown = %q (%v), want %q", rendered, err, markdown)
+		}
+	}
+}

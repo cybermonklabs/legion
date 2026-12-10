@@ -19,10 +19,11 @@ import (
 // attribute it did not change, and an anchor or a reference keyed on such a block's id stays on
 // it; an ask keeping its id is what keeps the row holding a person's answer on the question it
 // answers. Only the changed block itself takes a fresh id, and an untyped container holding it
-// keeps its own, whose identity is its place in the tree (carryKept); an id never moves onto
-// other content (a swapped, retyped, moved or replaced block), a typed block whose markdown
-// names an id holds the one it names, and a repeat live carries is kept for its first holder
-// alone.
+// keeps its own, whose identity is its place in the tree (carryKept). A retyped list takes a fresh
+// id, but its paired items keep theirs, along with their unchanged descendants and the changed
+// untyped containers carryKept pairs inside them. No other id moves onto other content (a swapped,
+// retyped, moved or replaced block), a typed block whose markdown names an id holds the one it
+// names, and a repeat live carries is kept for its first holder alone.
 func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	t.Parallel()
 	spec, _, _ := crafted.LoadSpec(rand.New(rand.NewPCG(715, 1)), "LOAD-1", 25_000)
@@ -579,6 +580,158 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 			t.Fatalf("%s resolves past the bullet list, whose id is %q", text.TargetID(found[0]), got)
 		}
 	})
+}
+
+// A retype replaces the list itself, but pairs its items just as a replace of the same list
+// kind does. Paired items keep their ids, as do unchanged descendants and changed untyped
+// containers inside them; rewritten paragraphs and inserted items take fresh ids.
+func TestARetypedListKeepsItsItemsIDs(t *testing.T) {
+	t.Parallel()
+	const bullet = "- Alpha item\n- Beta item\n- Gamma item\n"
+	const ordered = "1. Alpha item\n2. Beta item\n3. Gamma item\n"
+	const tasks = "- [ ] Alpha item\n- [x] Beta item\n"
+	const orderedTasks = "1. [ ] Alpha item\n2. [x] Beta item\n"
+	type keptBlock struct {
+		path    []int
+		subtree bool
+	}
+	for _, test := range []struct {
+		name       string
+		before     string
+		after      []string
+		pageLabels bool
+		kept       []keptBlock
+		fresh      [][]int
+		deleted    [][]int
+	}{
+		{
+			name: "bullet to ordered", before: bullet, after: []string{ordered},
+			kept:  []keptBlock{{[]int{0, 0}, true}, {[]int{0, 1}, true}, {[]int{0, 2}, true}},
+			fresh: [][]int{{0}},
+		},
+		{
+			name: "ordered to bullet with page-derived labels", before: ordered, after: []string{bullet}, pageLabels: true,
+			kept:  []keptBlock{{[]int{0, 0}, true}, {[]int{0, 1}, true}, {[]int{0, 2}, true}},
+			fresh: [][]int{{0}},
+		},
+		{
+			name: "a task list retyped and retyped back", before: tasks, after: []string{orderedTasks, tasks},
+			kept:  []keptBlock{{[]int{0, 0}, true}, {[]int{0, 1}, true}},
+			fresh: [][]int{{0}},
+		},
+		{
+			name: "an item the replace rewrites", before: bullet,
+			after: []string{"1. Alpha item\n2. Rewritten item\n3. Gamma item\n"},
+			kept:  []keptBlock{{[]int{0, 0}, true}, {[]int{0, 1}, false}, {[]int{0, 2}, true}},
+			fresh: [][]int{{0}, {0, 1, 0}},
+		},
+		{
+			name: "an item the replace deletes", before: bullet,
+			after: []string{"1. Alpha item\n2. Beta item\n"},
+			kept:  []keptBlock{{[]int{0, 0}, true}, {[]int{0, 1}, true}},
+			fresh: [][]int{{0}}, deleted: [][]int{{0, 2}},
+		},
+		{
+			name: "an item the replace inserts", before: bullet,
+			after: []string{ordered + "4. Delta item\n"},
+			kept:  []keptBlock{{[]int{0, 0}, true}, {[]int{0, 1}, true}, {[]int{0, 2}, true}},
+			fresh: [][]int{{0}, {0, 3}, {0, 3, 0}},
+		},
+		{
+			name:   "a paragraph becomes a heading beside the retype",
+			before: "Opening text\n\n" + bullet, after: []string{"## Opening text\n\n" + ordered},
+			kept:  []keptBlock{{[]int{1, 0}, true}, {[]int{1, 1}, true}, {[]int{1, 2}, true}},
+			fresh: [][]int{{0}, {1}},
+		},
+		{
+			name:   "two lists retyped in one replace",
+			before: bullet + "\n1. Delta item\n2. Epsilon item\n",
+			after:  []string{ordered + "\n- Delta item\n- Epsilon item\n"},
+			kept:   []keptBlock{{[]int{0, 0}, true}, {[]int{0, 1}, true}, {[]int{0, 2}, true}, {[]int{1, 0}, true}, {[]int{1, 1}, true}},
+			fresh:  [][]int{{0}, {1}},
+		},
+		{
+			name:   "an outer retype adds an item to its nested list",
+			before: "- Alpha item\n  - Nested alpha\n  - Nested beta\n- Beta item\n",
+			after:  []string{"1. Alpha item\n   - Nested alpha\n   - Nested beta\n   - Nested gamma\n2. Beta item\n"},
+			kept: []keptBlock{
+				{[]int{0, 0}, false}, {[]int{0, 0, 0}, true}, {[]int{0, 0, 1}, false},
+				{[]int{0, 0, 1, 0}, true}, {[]int{0, 0, 1, 1}, true}, {[]int{0, 1}, true},
+			},
+			fresh: [][]int{{0}, {0, 0, 1, 2}, {0, 0, 1, 2, 0}},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			parsed, err := Parse(test.before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.pageLabels {
+				for index, item := range parsed.Children[0].Children {
+					attrs := attrsOf[ListItemAttrs](item.Attrs.Core)
+					attrs.Label, attrs.ListType = Some(fmt.Sprintf("%d.", index+1)), Some("ordered")
+					item.Attrs.Core = attrs
+				}
+			}
+			doc, frag, live := writeLiveDocument(t, parsed)
+			at := func(tree *Node, path []int) *Node {
+				t.Helper()
+				for _, index := range path {
+					if index >= len(tree.Children) {
+						t.Fatalf("path %v reaches beyond %s's %d children", path, tree.Type, len(tree.Children))
+					}
+					tree = tree.Children[index]
+				}
+				return tree
+			}
+			for step, markdown := range test.after {
+				// Check the parsed replacement before Update can hide a missing carried id.
+				next, err := ParseForWrite(markdown, live)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, kept := range test.kept {
+					before, after := at(live, kept.path), at(next, kept.path)
+					got, want := []string{blockIDOfNode(t, after)}, []string{blockIDOfNode(t, before)}
+					if kept.subtree {
+						got, want = blockIDsOf(after), blockIDsOf(before)
+					}
+					if !slices.Equal(got, want) {
+						t.Errorf("step %d: kept %s at %v has ids %q, want %q", step, after.Type, kept.path, got, want)
+					}
+				}
+				oldIDs := blockIDsOf(live)
+				for _, path := range test.fresh {
+					node := at(next, path)
+					if id := blockIDOfNode(t, node); slices.Contains(oldIDs, id) {
+						t.Errorf("step %d: new %s at %v has live id %q, want a fresh one", step, node.Type, path, id)
+					}
+				}
+				for _, path := range test.deleted {
+					for _, id := range blockIDsOf(at(live, path)) {
+						if slices.Contains(blockIDsOf(next), id) {
+							t.Errorf("step %d: deleted block at %v still has id %q in the replacement", step, path, id)
+						}
+					}
+				}
+				if test.before == tasks {
+					for index, item := range next.Children[0].Children {
+						if got := attrsOf[ListItemAttrs](item.Attrs.Core).Checked; got != Some(index == 1) {
+							t.Errorf("step %d: task %d has checked %#v, want %t", step, index, got, index == 1)
+						}
+					}
+				}
+				writeUpdate(t, doc, frag, next)
+				live, err = Read(frag)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rendered, err := Render(live); err != nil || rendered != markdown {
+					t.Fatalf("step %d: stored markdown = %q (%v), want %q", step, rendered, err, markdown)
+				}
+			}
+		})
+	}
 }
 
 // A changed block that is no untyped container takes a fresh id, a leaf included, as the spec
