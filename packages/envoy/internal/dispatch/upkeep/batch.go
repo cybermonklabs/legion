@@ -22,9 +22,12 @@ type mark struct {
 	key    *string
 }
 
-type class struct {
-	kind, model   string
-	matched, dead bool
+// Class is a row's key in search_upkeep_counts: its kind, the model of the vector that holds its
+// current text (the empty string where none does), whether one does, and whether its queue row is
+// dead.
+type Class struct {
+	Kind, Model   string
+	Matched, Dead bool
 }
 
 func (r *runner) batch(ctx context.Context) (bool, error) {
@@ -89,7 +92,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		slices.Sort(keys)
 		keys = slices.Compact(keys)
 		issues = len(keys)
-		deltas := make(map[class]int64)
+		deltas := make(map[Class]int64)
 		if len(keys) != 0 {
 			owners := make([]store.Owner, len(keys))
 			slots := make([]Slot, len(keys))
@@ -123,7 +126,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		if err != nil {
 			return err
 		}
-		if err := applyCounts(ctx, tx, deltas); err != nil {
+		if err := AddCounts(ctx, tx, deltas); err != nil {
 			return err
 		}
 		if err := deleteMarks(ctx, tx, ids); err != nil {
@@ -157,7 +160,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 	return selected != 0, err
 }
 
-func sumNumericMarks(ctx context.Context, tx pgx.Tx, ids []int64, deltas map[class]int64) (int, error) {
+func sumNumericMarks(ctx context.Context, tx pgx.Tx, ids []int64, deltas map[Class]int64) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
@@ -170,17 +173,17 @@ func sumNumericMarks(ctx context.Context, tx pgx.Tx, ids []int64, deltas map[cla
 	n := 0
 	for rows.Next() {
 		var source string
-		var c class
+		var c Class
 		var key *string
 		var items int64
-		if err := rows.Scan(&source, &c.kind, &key, &items); err != nil {
+		if err := rows.Scan(&source, &c.Kind, &key, &items); err != nil {
 			return 0, err
 		}
 		if source == "window" {
 			if key == nil {
-				return 0, fmt.Errorf("window mark for %s has no class", c.kind)
+				return 0, fmt.Errorf("window mark for %s has no class", c.Kind)
 			}
-			if err := json.Unmarshal([]byte(*key), &[3]any{&c.model, &c.matched, &c.dead}); err != nil {
+			if err := json.Unmarshal([]byte(*key), &[3]any{&c.Model, &c.Matched, &c.Dead}); err != nil {
 				return 0, fmt.Errorf("read window mark class %q: %w", *key, err)
 			}
 		}
@@ -190,7 +193,10 @@ func sumNumericMarks(ctx context.Context, tx pgx.Tx, ids []int64, deltas map[cla
 	return n, rows.Err()
 }
 
-func applyCounts(ctx context.Context, tx pgx.Tx, deltas map[class]int64) error {
+// AddCounts adds each class's delta to its row of search_upkeep_counts, in class order, and
+// writes nothing for a delta of 0. The worker's batch and the upkeep recount both add to the counts
+// through it.
+func AddCounts(ctx context.Context, tx pgx.Tx, deltas map[Class]int64) error {
 	if len(deltas) == 0 {
 		return nil
 	}
@@ -199,8 +205,8 @@ func applyCounts(ctx context.Context, tx pgx.Tx, deltas map[class]int64) error {
 	items := make([]int64, 0, len(deltas))
 	for c, n := range deltas {
 		if n != 0 {
-			kinds, models = append(kinds, c.kind), append(models, c.model)
-			matched, dead = append(matched, c.matched), append(dead, c.dead)
+			kinds, models = append(kinds, c.Kind), append(models, c.Model)
+			matched, dead = append(matched, c.Matched), append(dead, c.Dead)
 			items = append(items, n)
 		}
 	}
@@ -210,13 +216,10 @@ func applyCounts(ctx context.Context, tx pgx.Tx, deltas map[class]int64) error {
 	_, err := tx.Exec(ctx, `insert into search_upkeep_counts as c (kind, model, matched, dead, items)
 		select * from unnest($1::text[], $2::text[], $3::bool[], $4::bool[], $5::bigint[])
 		as d(kind, model, matched, dead, items) order by kind, model, matched, dead
-	`+AddCountChanges,
+		on conflict (kind, model, matched, dead) do update set items = c.items + excluded.items`,
 		kinds, models, matched, dead, items)
 	return err
 }
-
-// AddCountChanges adds the incoming class totals to the counts insert's target, aliased c.
-const AddCountChanges = `on conflict (kind, model, matched, dead) do update set items = c.items + excluded.items`
 
 func deleteMarks(ctx context.Context, tx pgx.Tx, ids []int64) error {
 	if len(ids) != 0 {

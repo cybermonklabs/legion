@@ -511,12 +511,15 @@ const initialCounts = `with windows as (
 		from embeddings where kind in ` + refs.WindowKinds + `) e
 	full join (select kind, id, text_snapshot, content_hash, dead from embedding_queue where kind in ` + refs.WindowKinds + `) q
 	using (kind, id)
-), counts(kind, model, matched, dead, items) as (` + SourceCounts + `)
+), counts(kind, model, matched, dead, items) as (` + sourceCounts + `)
 insert into search_upkeep_counts (kind, model, matched, dead, items)
 select kind, model, matched, dead, items from counts order by kind, model, matched, dead`
 
-// SourceCounts totals the searchable items from a windows CTE and the other upkeep inputs.
-const SourceCounts = `
+// sourceCounts totals the searchable items, as (kind, model, matched, dead, items), from a CTE
+// windows of the window kinds' rows (kind, model, matched, dead, has_text) and the other upkeep
+// inputs. The activation's fill (initialCounts) and the recount's measurement (sourceDrift) count
+// from it.
+const sourceCounts = `
 	select kind, case when matched then coalesce(model, '') else '' end as model, matched, dead, count(*) as items
 	from windows where has_text group by 1, 2, 3, 4
 	union all select 'issue', model, matched, dead, count(*) from search_upkeep_issues where has_text group by model, matched, dead
@@ -524,3 +527,70 @@ const SourceCounts = `
 	union all select 'result', '', false, false, count(*) from check_results
 	union all select 'handoff', '', false, false, count(*) from handoffs
 	union all select 'component', '', false, false, count(*) from components`
+
+// sourceDrift reads, at its one snapshot, where the base stands apart from the source. A row whose
+// first column is false is a class whose source total (sourceCounts) differs from its base count,
+// as (kind, model, matched, dead, the source total less the base count). A row whose first column
+// is true is a window, as (kind, id), whose vector holds its current text and whose stored age is
+// not the one its vector and queue row name, or whose text is still queued.
+//
+// The worker writes source classes of marked issues minus their state classes. The recount's
+// repairs (RepairIssueClasses) write that same difference for unmarked issues. Subtracting both
+// from the source's issue total leaves exactly the state classes to compare with the base;
+// comparing those directly avoids counting each unmarked repair twice.
+const sourceDrift = `
+	with windows as materialized (
+		select coalesce(e.kind, q.kind) as kind, coalesce(e.id, q.id) as id,
+			e.model, e.pending_since, q.id is not null as queued, coalesce(q.dead, false) as dead,
+			coalesce(q.has_text, e.has_text) as has_text,
+			coalesce(e.has_vector and e.embedded_hash = coalesce(q.content_hash, e.content_hash), false) as matched
+		from (
+			select kind, id, model, pending_since, content_hash, embedded_hash,
+				embedding is not null as has_vector, text_snapshot ~ '[^[:space:]]' as has_text
+			from embeddings where kind in ` + refs.WindowKinds + ` offset 0
+		) e full join (
+			select kind, id, dead, content_hash, text_snapshot ~ '[^[:space:]]' as has_text
+			from embedding_queue where kind in ` + refs.WindowKinds + ` offset 0
+		) q using (kind, id)
+	), expected_ages as (
+		select kind, id, model, pending_since, queued
+		from windows where matched and (queued or has_text)
+	), differences(kind, model, matched, dead, items) as (` + sourceCounts + `
+		union all select kind, model, matched, dead, -items from search_upkeep_counts
+	)
+	select false, kind, model, matched, dead, sum(items)::bigint
+	from differences group by kind, model, matched, dead having sum(items) <> 0
+	union all
+	select true, coalesce(w.kind, a.kind), coalesce(w.id, a.id), false, false, 0
+	from expected_ages w full join search_upkeep_window_ages a using (kind, id)
+	where w.queued or (w.model, w.pending_since) is distinct from (a.model, a.written_at)`
+
+// WindowKey is a window's key in embeddings, embedding_queue and search_upkeep_window_ages.
+type WindowKey struct{ Kind, ID string }
+
+// MeasureDrift reads in tx where the base stands apart from the source, in one statement
+// (sourceDrift): it adds to deltas, for each class whose source total differs from its base count,
+// the source total less the base count, and answers each window whose stored age
+// RefreshWindowAges would change, or whose text is still queued though its vector holds it.
+func MeasureDrift(ctx context.Context, tx pgx.Tx, deltas map[Class]int64) ([]WindowKey, error) {
+	rows, err := tx.Query(ctx, sourceDrift)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var windows []WindowKey
+	for rows.Next() {
+		var age, matched, dead bool
+		var kind, windowIDOrModel string
+		var items int64
+		if err := rows.Scan(&age, &kind, &windowIDOrModel, &matched, &dead, &items); err != nil {
+			return nil, err
+		}
+		if age {
+			windows = append(windows, WindowKey{Kind: kind, ID: windowIDOrModel})
+		} else {
+			deltas[Class{Kind: kind, Model: windowIDOrModel, Matched: matched, Dead: dead}] += items
+		}
+	}
+	return windows, rows.Err()
+}
