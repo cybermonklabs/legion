@@ -58,7 +58,11 @@ import { staleGitLockNote } from "./git-lock";
  * issue's branch (`record.LetsImplementationMove`, `MergedIntoIssueBase`), which the record serves
  * as `merged` too: the pane lets that one through, and the daemon refuses it
  * `HANDOFF_NO_PULL_REQUEST` (`packages/daemon/internal/api/handoff.go`,
- * `implementationPullRequest`). These checks hold in the phase the implementer works alone.
+ * `implementationPullRequest`). This deleted-branch exception completes the already merged work.
+ * It does not resolve a next change that opened no own pull request and corrected only an external
+ * record. That change follows
+ * `skill://legion-worker/references/next-change-with-no-pull-request.md`, without a
+ * completion claim. These checks hold in the phase the implementer works alone.
  *
  * The left-phase rule, which every other comment of this module and its tests points at: a role
  * whose phase the issue has left never runs a workspace check, and where it holds a record of that
