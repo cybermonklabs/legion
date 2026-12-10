@@ -855,24 +855,26 @@ const IDAmbiguous = "ID_AMBIGUOUS"
 const DispatchSignInRequired = "SIGN_IN_REQUIRED"
 
 // DispatchReadOnlyToken is the code of the 403 for a request by a read-only token (any token that
-// holds read, a broker's or a personal one) to a route outside the read class: the route ran
-// nothing, and the request wrote only the record of the token's use. Generated from
-// DISPATCH_READ_ONLY_TOKEN in packages/contracts so the server's refusal and every client's
-// reading of it cannot drift apart.
+// holds read, a broker's or a personal one) to a route outside the read class and the
+// caller-introspection routes: the route ran nothing, and the request wrote only the record of
+// the token's use. Generated from DISPATCH_READ_ONLY_TOKEN in packages/contracts so the
+// server's refusal and every client's reading of it cannot drift apart.
 const DispatchReadOnlyToken = "READ_ONLY_TOKEN"
 
 // DispatchApproveOnlyToken is the code of the 403 for a request by an approve-only token - the
 // token the secrets broker mints for a person's approve grant and spends through Cipher's proxy -
-// to a route the approve list does not name, or for its answer of an ask that is not an approval
-// request: nothing ran and nothing was recorded. Generated from DISPATCH_APPROVE_ONLY_TOKEN in
-// packages/contracts so the server's refusal and every client's reading of it cannot drift apart.
+// to a route outside the approve list and the caller-introspection routes, or for its answer
+// of an ask that is not an approval request: nothing ran and nothing was recorded. Generated
+// from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the server's refusal and every
+// client's reading of it cannot drift apart.
 const DispatchApproveOnlyToken = "APPROVE_ONLY_TOKEN"
 
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to a read that holds no past answer: GET /ws/live, and each read route
-// that does not answer as_of except GET /api/v1/whoami and GET /api/v2/me. A route that answers
-// as_of answers such a token as of its cut, and GET /api/v1/whoami and GET /api/v2/me name the cut.
-// No /api/v2 route answers as_of. The route ran nothing rather than answer with the present.
+// carries a cut (as_of) to GET /ws/live or to a read that holds no past answer, except
+// GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route that answers
+// as_of answers as of the cut, the two identity reads name the cut, and caller-introspection
+// routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route answers as_of.
+// The refused route ran nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = "AS_OF_TOKEN_NOT_SERVED"

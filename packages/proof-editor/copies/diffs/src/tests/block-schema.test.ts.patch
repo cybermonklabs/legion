@@ -3,10 +3,20 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/tests/block-schema.test.ts
 +++ b/src/tests/block-schema.test.ts
-@@ -1,19 +1,17 @@
+@@ -1,19 +1,27 @@
 +import { DISPATCH_BLOCK_POINTER_VALUES, DISPATCH_TASK_SIZE_VALUES } from "@legion/contracts";
-+import { type Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
++import {
++  DOMParser,
++  DOMSerializer,
++  type Node as ProseMirrorNode,
++  Schema,
++} from "@milkdown/kit/prose/model";
 +import { EditorState } from "@milkdown/kit/prose/state";
++import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
++import * as Y from "yjs";
++import minutesAttributeValues from "../../../contracts/fixtures/minutes-attribute-values.json";
++import { withMarksEditor } from "../../tests/marks-editor.js";
++import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "../../tests/paste.js";
 +import {
 +  type BlockSchema,
 +  type BlockTypeSchema,
@@ -35,7 +45,7 @@
    if (!condition) throw new Error(message);
  }
  
-@@ -59,6 +57,32 @@ await test("headless Proof registers a typed block and round-trips its remark-di
+@@ -59,6 +67,32 @@ await test("headless Proof registers a typed block and round-trips its remark-di
    assert(proof.serializeMarkdown(doc) === markdown, "typed block markdown did not round-trip");
  });
  
@@ -68,7 +78,7 @@
  const serverOwnedSchema = {
    version: 1,
    types: [
-@@ -285,6 +309,8 @@ await test("headless Proof rejects a content rule naming an unknown node type",
+@@ -285,6 +319,8 @@ await test("headless Proof rejects a content rule naming an unknown node type",
    let thrown: unknown;
    try {
      await createHeadlessProof({
@@ -77,7 +87,7 @@
        blockSchema: {
          version: 1,
          types: [
-@@ -295,7 +321,7 @@ await test("headless Proof rejects a content rule naming an unknown node type",
+@@ -295,7 +331,7 @@ await test("headless Proof rejects a content rule naming an unknown node type",
              attributes: {},
            },
          ],
@@ -86,7 +96,7 @@
      });
    } catch (error) {
      thrown = error;
-@@ -306,4 +332,708 @@ await test("headless Proof rejects a content rule naming an unknown node type",
+@@ -306,4 +342,917 @@ await test("headless Proof rejects a content rule naming an unknown node type",
      `unknown content rule error = ${(thrown as Error).message}`
    );
  });
@@ -255,6 +265,215 @@
 +  }
 +  return undefined;
 +}
++
++await test("minutes attributes parse, edit and serialize whole minutes", async () => {
++  const schemaWithDefault = (value: string | boolean | number = 0): BlockSchema => ({
++    version: 1,
++    types: [
++      {
++        name: "timed",
++        content: "paragraph+",
++        render: "host",
++        attributes: { duration: { kind: "minutes", default: value } },
++      },
++    ],
++  });
++  const minutesSchema = schemaWithDefault();
++  const proof = await createHeadlessProof({ blockSchema: minutesSchema });
++  const markdown = (value: string) => `:::timed{#timed-1 duration="${value}"}\nBody.\n:::\n`;
++  const { valid, invalid: invalidWritten } = minutesAttributeValues;
++  for (const { written, minutes } of valid) {
++    const doc = proof.parseMarkdown(markdown(written));
++    assert(doc.child(0).attrs.duration === minutes, `${written} did not parse to ${minutes}`);
++    const json = proof.schema.nodeFromJSON(JSON.parse(JSON.stringify(doc.toJSON())));
++    const canonical = proof.serializeMarkdown(json);
++    assert(canonical === markdown(`${minutes}m`), `${written} serialized as ${canonical}`);
++    assert(
++      proof.parseMarkdown(canonical).child(0).attrs.duration === minutes,
++      `${written} did not read back as ${minutes}`
++    );
++  }
++  for (const value of [0, 45, Number.MAX_SAFE_INTEGER]) {
++    const schema = schemaWithDefault(value);
++    const defaults = await createHeadlessProof({ blockSchema: schema });
++    const doc = defaults.parseMarkdown(":::timed{#timed-1}\nBody.\n:::\n");
++    assert(doc.child(0).attrs.duration === value, `numeric default ${value} was lost`);
++    assert(
++      defaults.serializeMarkdown(doc) === markdown(`${value}m`),
++      `numeric default ${value} did not serialize with a unit`
++    );
++  }
++  let state = EditorState.create({
++    schema: proof.schema,
++    doc: proof.parseMarkdown(markdown("45m")),
++  });
++  const commands = createTypedBlockCommands({
++    blockSchema: minutesSchema,
++    getState: () => state,
++    dispatch: (tr) => {
++      state = state.apply(tr);
++    },
++  });
++  for (const value of [120, 90, Number.MAX_SAFE_INTEGER, 0]) {
++    assert(commands.setBlockAttributes("timed-1", { duration: value }), "minutes edit was refused");
++    const serialized = proof.serializeMarkdown(state.doc);
++    assert(
++      serialized === markdown(`${value}m`) &&
++        proof.parseMarkdown(serialized).child(0).attrs.duration === value,
++      `edited duration ${value} did not round-trip`
++    );
++  }
++  for (const value of invalidWritten) {
++    const error = thrownBy(() => proof.parseMarkdown(markdown(value.replaceAll("\n", "&#xA;"))));
++    assert(error?.message.includes('"duration"') === true, `accepted written minutes ${value}`);
++  }
++  for (const value of [
++    -1,
++    1.5,
++    NaN,
++    Infinity,
++    -Infinity,
++    Number.MAX_SAFE_INTEGER + 1,
++    "45m",
++    true,
++  ]) {
++    const before = state.doc;
++    const commandError = thrownBy(() =>
++      commands.setBlockAttributes("timed-1", { duration: value })
++    );
++    assert(
++      commandError?.message.includes('"duration"') === true,
++      `accepted minutes state ${value}`
++    );
++    assert(state.doc.eq(before), `refused minutes ${value} changed the document`);
++    const schema = schemaWithDefault(value);
++    const defaultError = thrownBy(() => validateBlockSchema(schema));
++    assert(
++      defaultError?.message.includes('"duration"') === true,
++      `accepted minutes default ${value}`
++    );
++    const invalid = proof.schema.nodeFromJSON({
++      ...before.toJSON(),
++      content: [{ ...before.child(0).toJSON(), attrs: { blockId: "timed-1", duration: value } }],
++    });
++    const serializeError = thrownBy(() => proof.serializeMarkdown(invalid));
++    assert(
++      serializeError?.message.includes('"duration"') === true,
++      `serialized invalid minutes ${value}`
++    );
++  }
++
++  // Exercise the live editor's parser, commands, serializer and the browser clipboard's actual
++  // DOM rules, not a second grammar or a mock of the typed-block parser.
++  await withMarksEditor(
++    markdown("45m"),
++    ({ handle, view }) => {
++      const container = document.createElement("div");
++      for (const { written, minutes } of valid) {
++        handle.setMarkdown(markdown(written));
++        assert(view.state.doc.child(0).attrs.duration === minutes, `live parse of ${written}`);
++        assert(handle.setBlockAttributes("timed-1", { duration: minutes }), "live minutes edit");
++        const canonical = handle.getMarkdown();
++        assert(canonical === markdown(`${minutes}m`), `live serialization of ${written}`);
++        container.replaceChildren(
++          DOMSerializer.fromSchema(view.state.schema).serializeFragment(view.state.doc.content, {
++            document,
++          })
++        );
++        const element = container.querySelector("section")!;
++        assert(
++          element.getAttribute("data-proof-block-attr-duration") === `${minutes}m`,
++          `DOM carried bare or changed minutes for ${written}`
++        );
++        const parsed = DOMParser.fromSchema(view.state.schema).parse(container);
++        assert(parsed.child(0).attrs.duration === minutes, `DOM round trip of ${written}`);
++        const html = container.innerHTML;
++        handle.setMarkdown("");
++        withHTMLElementGlobal(() => pasteHtml(view, html));
++        assert(
++          view.state.doc.child(0).type.name === "timed" &&
++            view.state.doc.child(0).attrs.duration === minutes,
++          `HTML clipboard changed minutes for ${written}`
++        );
++        handle.setMarkdown("");
++        pastePlainText(view, markdown(written));
++        assert(
++          view.state.doc.child(0).type.name === "timed" &&
++            view.state.doc.child(0).attrs.duration === minutes,
++          `Markdown clipboard changed minutes for ${written}`
++        );
++      }
++      const element = container.querySelector("section")!;
++      for (const value of invalidWritten) {
++        element.setAttribute("data-proof-block-attr-duration", value);
++        const refused = DOMParser.fromSchema(view.state.schema).parse(container);
++        assert(refused.child(0).type.name !== "timed", `DOM accepted minutes ${value}`);
++      }
++    },
++    { blockSchema: minutesSchema, proofMarks: false }
++  );
++
++  const nonzeroDefaultSchema = schemaWithDefault(45);
++  const nonzeroDefaults = await createHeadlessProof({ blockSchema: nonzeroDefaultSchema });
++  await withMarksEditor(
++    ":::timed{#timed-1}\nBody.\n:::\n",
++    ({ handle, view, ydoc }) => {
++      assert(view.state.doc.child(0).attrs.duration === 45, "initial numeric default was not 45");
++      assert(
++        handle.setBlockAttributes("timed-1", { duration: 0 }),
++        "explicit zero edit was refused"
++      );
++      const fromJSON = nonzeroDefaults.schema.nodeFromJSON(
++        JSON.parse(JSON.stringify(view.state.doc.toJSON()))
++      );
++      assert(fromJSON.child(0).attrs.duration === 0, "JSON replaced explicit zero with default 45");
++      const reloaded = new Y.Doc();
++      try {
++        Y.applyUpdate(reloaded, Y.encodeStateAsUpdate(ydoc));
++        const fromYjs = yXmlFragmentToProseMirrorRootNode(
++          reloaded.getXmlFragment("prosemirror"),
++          nonzeroDefaults.schema
++        );
++        assert(fromYjs.child(0).attrs.duration === 0, "Yjs replaced explicit zero with default 45");
++        assert(
++          nonzeroDefaults.serializeMarkdown(fromYjs) === markdown("0m"),
++          "Yjs zero did not serialize with its unit"
++        );
++      } finally {
++        reloaded.destroy();
++      }
++      const canonical = handle.getMarkdown();
++      assert(
++        canonical === markdown("0m"),
++        "live serialization replaced explicit zero with default 45"
++      );
++      assert(
++        nonzeroDefaults.parseMarkdown(canonical).child(0).attrs.duration === 0,
++        "Markdown replaced explicit zero with default 45"
++      );
++      handle.setMarkdown(canonical);
++      assert(
++        view.state.doc.child(0).attrs.duration === 0,
++        "live Markdown parse replaced explicit zero with default 45"
++      );
++      const container = document.createElement("div");
++      container.appendChild(
++        DOMSerializer.fromSchema(view.state.schema).serializeFragment(view.state.doc.content, {
++          document,
++        })
++      );
++      assert(
++        container.querySelector("section")!.getAttribute("data-proof-block-attr-duration") === "0m",
++        "DOM did not carry explicit zero with its unit"
++      );
++      assert(
++        DOMParser.fromSchema(view.state.schema).parse(container).child(0).attrs.duration === 0,
++        "DOM replaced explicit zero with default 45"
++      );
++    },
++    { blockSchema: nonzeroDefaultSchema, proofMarks: false }
++  );
++});
 +
 +await test("a block pointer attribute reads and writes exactly the values the shared table accepts", async () => {
 +  const claims = await createHeadlessProof({ blockSchema: pointerSchema });
