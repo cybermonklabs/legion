@@ -329,8 +329,8 @@ Each entry of `builds` is one program under test.
 | `steps` | none | The stepped schedule: the multiples of the one-times profile, one step each. R4's runs use `[1, 2, 4, 6, 8, 10]`. |
 | `step_duration` | required with `steps` | Each step's duration after its ramp. |
 | `axes` | `{}` | A multiplier for each axis, by the axis's name; each other axis stays at its value. |
-| `ramp` | `0s` | The time from the phase's start to its steady window. |
-| `duration` | required without `steps` | The steady window's length: offered load is measured from the ramp's end to the phase's end. |
+| `ramp` | `0s` | The time from the start of the phase's schedule to its steady window. A step first starts its sessions and binds its roles (`prepared_at` in the record), and its schedule's clock starts once they all have (`started_at`). |
+| `duration` | required without `steps` | The steady window's length: offered load is measured from the ramp's end (`ramp_end_at`) to the end of the schedule (`ended_at`), before the settle. |
 | `replay_rate_per_s` | none | Replays the run's corpus at this rate in place of the profile's webhook axis for the phase. |
 | `events` | `[]` | Events of the catalogue, each `{event: <name>, at: <time from the phase's start>, <parameters>}`. An event the catalogues lack is refused. |
 | `fault` | none | One planted fault of the catalogue, `{fault: <name>, <parameters>}`. A fault with no maker is refused. |
@@ -615,7 +615,7 @@ Each axis holds `value` and exactly one of `source` and `assumed`.
 
 ### The axes and their measures
 
-The run measures each axis from the harness's own record over a phase's steady window, from the ramp's end to the phase's end, never from a program's metric, and writes it under `phases[].offered` of `results.json` by the axis's name.
+The run measures each axis from the harness's own record over a phase's steady window, from the ramp's end to the end of its schedule, never from a program's metric, and writes it under `phases[].offered` of `results.json` by the axis's name.
 
 | Axis | Value in the profile | Measure in the record |
 | --- | --- | --- |

@@ -502,6 +502,7 @@
             "seed": { "type": "integer" }
           }
         },
+        "prepared_at": { "$ref": "#/$defs/time" },
         "started_at": { "$ref": "#/$defs/time" },
         "ramp_end_at": { "$ref": "#/$defs/nullable_time" },
         "ended_at": { "$ref": "#/$defs/nullable_time" },

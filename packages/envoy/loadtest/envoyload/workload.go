@@ -2150,8 +2150,13 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if err := sessions.beginStep(ctx, fmt.Sprintf("phase %s step %d", phase.Name, index), schedule); err != nil {
 		return err
 	}
-	started := time.Now().UTC()
-	rampEnd := started.Add(phase.Ramp)
+	// The step prepares first: its sessions start and its roles bind. Its window is its schedule's
+	// (README "ramp" and "duration"): it starts when the schedule's clock starts, its steady window
+	// at the ramp's end, and it ends with the schedule, before the settle, so neither the
+	// preparation nor the settle dilutes the offered load it measures.
+	prepared := time.Now().UTC()
+	started, rampEnd, ended := prepared, prepared.Add(phase.Ramp), time.Time{}
+	scheduleStarted := make(chan struct{})
 	firstSeq := w.tracker.LastObservedSeq()
 	beforeKV, err := w.kvSequences(ctx)
 	if err != nil {
@@ -2204,7 +2209,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 	}
 	defer func() {
-		ended := time.Now().UTC()
+		if ended.IsZero() {
+			ended = time.Now().UTC()
+		}
 		sessions.recordRegistrations()
 		byKind := RegisteredEventMakers()
 		eventNames := []string{}
@@ -2285,7 +2292,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		w.phases = append(w.phases, map[string]any{
 			"name": phase.Name, "profile": map[string]any{"version": profile.Version, "provisional": profile.Provisional,
 				"scale": profile.Scale, "steps": profileSteps, "axes": profileAxes, "seed": schedule.Seed},
-			"started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
+			"prepared_at": prepared, "started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
 			"offered": w.tracker.MeasureSteadyWindow(rampEnd, ended), "counts": counts,
 			"answers": w.answerSummary(rampEnd, ended), "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
@@ -2293,6 +2300,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		})
 	}()
 	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: workloadSessionConcurrency}
+	options.ScheduleStarted = func(at time.Time) {
+		started, rampEnd = at, at.Add(phase.Ramp)
+		close(scheduleStarted)
+	}
 	firstClient := func() (*listenerclient.Client, error) {
 		for _, replica := range eventContext.liveReplicas() {
 			if client := w.clients[replica.InstanceID]; client != nil {
@@ -2486,6 +2497,14 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		replayed = make(chan replayDone, 1)
 		go func() {
+			// The replay starts at the ramp's end of the schedule's clock, as the profile's own
+			// operations do.
+			select {
+			case <-scheduleStarted:
+			case <-replayCtx.Done():
+				replayed <- replayDone{err: replayCtx.Err()}
+				return
+			}
 			if err := workloadSleep(replayCtx, phase.Ramp); err != nil {
 				replayed <- replayDone{err: err}
 				return
@@ -2495,6 +2514,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}()
 	}
 	records, err = RunScheduleOnSessions(scheduleCtx, schedule, sessions, events, options)
+	ended = time.Now().UTC()
 	if replayed != nil {
 		if err != nil {
 			stopReplay()

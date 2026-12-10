@@ -50,6 +50,9 @@ type workloadTestRig struct {
 	// deregistrations they took of each session; mu guards both.
 	subscribes   []workloadTestSubscribe
 	unsubscribes map[string]int
+	// subscribeDelay, set before the run starts, is how long a stub takes to answer each
+	// registration, so a step's preparation takes a measurable time.
+	subscribeDelay time.Duration
 }
 
 // workloadTestSubscribe is a registration a stub listener took: its session, and when.
@@ -83,7 +86,9 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			r.mu.Lock()
 			r.registrations[body.SessionID] = body
 			r.subscribes = append(r.subscribes, workloadTestSubscribe{session: body.SessionID, at: time.Now()})
+			delay := r.subscribeDelay
 			r.mu.Unlock()
+			time.Sleep(delay)
 			if _, err := r.kv.Put(body.SessionID, workloadRaw(body)); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
@@ -1195,5 +1200,57 @@ func TestASessionsOwnRegistrationNeverDoublesTheScheduledOnes(t *testing.T) {
 	}
 	if within != 1+3 {
 		t.Errorf("the session registered %d times from its start to its schedule's end (at %v), want its start's and the schedule's 3", within, times)
+	}
+}
+
+// TestThePhaseWindowIsItsSchedulesWindow runs a phase whose sessions take 200 ms each to register,
+// and requires its record's window to be its schedule's: it starts once every initial session has
+// registered, and lasts the schedule's duration, so neither the preparation nor the settle dilutes
+// the offered load measured over it.
+func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	run.rig.subscribeDelay = 200 * time.Millisecond
+	end := run.run(ctx, t, "load-phase-window")
+	if end.Status != StatusComplete {
+		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
+	}
+	var phases []struct {
+		PreparedAt time.Time `json:"prepared_at"`
+		StartedAt  time.Time `json:"started_at"`
+		RampEndAt  time.Time `json:"ramp_end_at"`
+		EndedAt    time.Time `json:"ended_at"`
+	}
+	if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
+		t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
+	}
+	phase := phases[0]
+	var firstArrival, lastArrival time.Time
+	for _, session := range []string{"load-session-00000000", "load-session-00000001", "load-session-00000002"} {
+		times := run.rig.subscribeTimes(session)
+		if len(times) == 0 {
+			t.Fatalf("%s never registered", session)
+		}
+		if firstArrival.IsZero() || times[0].Before(firstArrival) {
+			firstArrival = times[0]
+		}
+		if times[0].After(lastArrival) {
+			lastArrival = times[0]
+		}
+	}
+	if phase.PreparedAt.After(firstArrival) {
+		t.Errorf("prepared_at %v is after the first registration at %v", phase.PreparedAt, firstArrival)
+	}
+	if !phase.StartedAt.After(lastArrival.Add(200 * time.Millisecond)) {
+		t.Errorf("started_at %v is before the last initial registration's answer (taken at %v, answered 200 ms later)", phase.StartedAt, lastArrival)
+	}
+	if !phase.RampEndAt.Equal(phase.StartedAt) {
+		t.Errorf("ramp_end_at %v differs from started_at %v with no ramp", phase.RampEndAt, phase.StartedAt)
+	}
+	// The test schedule lasts one second; the settle and the step's reads come after its end.
+	if window := phase.EndedAt.Sub(phase.StartedAt); window < time.Second || window > 1500*time.Millisecond {
+		t.Errorf("the window lasts %v, want the schedule's 1s", window)
 	}
 }
