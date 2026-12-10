@@ -38,15 +38,15 @@ at_least() { [ "$1" -ge "$2" ] && echo true || echo false; }
 # runner_worker_case: the case that reads the job's start off the real Runner.Worker. It holds only
 # where this harness runs under the job's Runner.Worker, on a step's own shell: a Bazel test is a
 # child of the Bazel server, not of the step that runs bazel, so no Runner.Worker is among its
-# parents. Under Bazel (TEST_SRCDIR) the case says so and passes over; the test job's step "Read
-# the job's start off the real Runner.Worker" (.github/workflows/ci-job-test.yaml) runs it with
-# --runner-worker, on its own shell, alone.
+# parents. Under Bazel (TEST_SRCDIR) the case says so and passes over; the test job runs the complete
+# native harness on the step's shell (.github/workflows/ci-job-test.yaml), and its default path
+# calls this case.
 runner_worker_case() {
   echo "case: on a GitHub runner, the job's start is read off the real Runner.Worker"
   if [ "${GITHUB_ACTIONS:-}" != true ]; then
     echo "  SKIP: not on a GitHub runner (GITHUB_ACTIONS is not true)"
   elif [ -n "${TEST_SRCDIR:-}" ]; then
-    echo "  SKIP: under Bazel no Runner.Worker is among this test's parents; the test job's step runs this case with --runner-worker"
+    echo "  SKIP: under Bazel no Runner.Worker is among this test's parents; the test job's complete native harness runs this case by default"
   else
     # This harness's step runs inside ci.yaml's test job, whose limit is 30 minutes, so a job still
     # running started less than 30 minutes ago and no later than now.
@@ -762,22 +762,31 @@ done
 
 echo "case: the real gh starts with INT and QUIT at their default, not ignored"
 # A background simple command starts with both ignored, and gh keeps an ignored INT until it
-# installs a handler of its own, so an INT that comes first would be lost; the helper's gh starts gh
-# from a subshell, whose exec does not ignore them. The gh first on PATH here records the signals it
-# was started with ignored, as a process's SigIgn mask, which an exec keeps, and then runs the real
-# gh; the helper takes it for the real gh.
+# installs a handler of its own, so an INT that comes first would be lost. The helper's gh starts
+# gh from a subshell whose exec does not ignore them.
 rm -rf "$work/maskbin"
 mkdir -p "$work/maskbin"
-printf '%s\n' '#!/usr/bin/env bash' "awk '/^SigIgn:/ { print \$2 }' /proc/self/status > \"$work/sigign\"" \
-  "exec $(command -v gh) \"\$@\"" > "$work/maskbin/gh"
+cat > "$work/maskbin/gh" <<'PY'
+#!/usr/bin/env python3
+import os
+import signal
+import sys
+
+with open(os.environ["GH_READ_TEST_SIGNALS"], "w") as log:
+    log.write("|".join(str(int(signal.getsignal(sig) == signal.SIG_IGN))
+                       for sig in (signal.SIGINT, signal.SIGQUIT)) + "\n")
+real = os.environ["GH_READ_TEST_REAL_GH"]
+os.execv(real, [real, *sys.argv[1:]])
+PY
 chmod +x "$work/maskbin/gh"
 github never
-drive JOB_TIMEOUT_MINUTES=5 PATH="$work/maskbin:$PATH" -- 'gh_wait_reset gh api repos/o/r/pulls/1'
+drive JOB_TIMEOUT_MINUTES=5 PATH="$work/maskbin:$PATH" \
+  GH_READ_TEST_SIGNALS="$work/sigign" GH_READ_TEST_REAL_GH="$(command -v gh)" \
+  -- 'gh_wait_reset gh api repos/o/r/pulls/1'
 sigign=$(cat "$work/sigign" 2> /dev/null)
 check "the call was answered through the recording gh" "$(is "$status|$out" '0|{"title":"t"}')"
-check "and its mask was read" "$([[ $sigign =~ ^[0-9a-f]+$ ]] && echo true || echo false)"
-check "with neither INT (bit 2) nor QUIT (bit 3) ignored" \
-  "$([[ $sigign =~ ^[0-9a-f]+$ ]] && (( (16#$sigign & 0x6) == 0 )) && echo true || echo false)"
+check "both inherited dispositions were recorded" "$([[ $sigign =~ ^[01]\|[01]$ ]] && echo true || echo false)"
+check "with neither INT nor QUIT ignored" "$(is "$sigign" '0|0')"
 rm -rf "$work/maskbin" "$work/sigign"
 
 echo "case: a KILL that ends the command leaves nothing of the helper's in TMPDIR"

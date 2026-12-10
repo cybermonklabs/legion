@@ -146,11 +146,9 @@ DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   bash packages/dispatch/e2e/acceptance/verification.sh
 ```
 
-`e2e/acceptance/write-guards.sh` drives the three guards on a write the same way, through the
-real CLI and the HTTP API beside it. A person approves an issue's specification and the question
-`dispatch ask` opens on that issue names the review: who gave it, when, that they approved, their
-reason, and the line asking the sender to say what changed since it. An agent uploads a document
-holding a question, the person answers it, and the agent uploads the body it composed again,
+`e2e/acceptance/write-guards.sh` drives the two guards on a write the same way, through the
+real CLI and the HTTP API beside it. An agent uploads a document holding a question, a person
+answers it, and the agent uploads the body it composed again,
 writing the same question with no `#id`: the uploaded block takes the live block's id, so the
 issue still holds that one answered ask and the settlement writes the answer onto the block
 again. An upload naming a token the live document has moved past is refused `409 PRECONDITION_FAILED`,
@@ -159,9 +157,8 @@ non-zero, nothing is written, and the same upload naming the token `dispatch doc
 taken. A replacement that names no token at all is taken unchecked, since no deployed `dispatch`
 command could name one, so that check runs against the one
 server the rest of the script drives. Its inputs are `DISPATCH_URL`, the bearer, `PROJECT` and
-`DEV_SIGNIN_LOGIN`, which is required here because the review and the answer are a person's
-writes. It writes three issues in
-`PROJECT` and closes all three, also when a check fails. Against `bun run dispatch:local`:
+`DEV_SIGNIN_LOGIN`, which is required here because the answer is a person's write. It writes two
+issues in `PROJECT` and closes both, also when a check fails. Against `bun run dispatch:local`:
 
 ```bash
 DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE DEV_SIGNIN_LOGIN=alice \
@@ -669,17 +666,17 @@ their agents, on their own machine and on the public internet, work with ours th
 origins, and the gate both legs make before a real person from outside is named on an access
 list. The tailnet leg is the one command and runs on a developer box; it starts the public leg
 on a runner on the public internet. `e2e/acceptance/outside-agent-acceptance.md` says how to run
-them, what each row reads, and the controls. `cd packages/dispatch && bun test
-e2e/__tests__/outside-agent-acceptance.test.ts e2e/__tests__/outside-agent-public.test.ts` checks
-that each leg prints `UNKNOWN`, never `PASS`, for a row whose target is absent, and that each leg
-holds its rows to their controls (the public leg's P6, P7, P10 and T5 part; the tailnet leg's T2,
-T3, T5, P7, the sweep, the workflow's inputs and the pins) against stand-ins of what it drives.
-These two files and `e2e/__tests__/outside-agent-codex.test.ts` give every leg they run a `HOME` and a `TMPDIR` under the test file's scratch root.
-This includes the absent-target runs.
+them, what each row reads, and the controls.
+`cd packages/dispatch && bun test e2e/__tests__/outside-agent-acceptance.test.ts` runs six credential-protection cases against stand-ins.
+The credential-protection cases keep workflow inputs on stdin in private or internal repositories.
+They check revocation of the full member's agent token and helper login on the normal path, helper-login revocation on TERM, and failed-preparation cleanup.
+In the browser gate's owner-command run, invitation links stay out of `workflow-args` (argv).
+They stay out of stdout and stderr in all three browser runs: owner-command, already-listed address and the owner's browser session.
+The mixed grants case keeps its aggregation assertions and controls beside the no-probe assertions.
+When no grant has both no operator and no approver, the workflow gets no `grants_probe_id`: probing a grant that names either could revoke a person's credential.
+That file gives every leg it runs a `HOME` and a `TMPDIR` under its scratch root.
 `memoryRoot` selects that root: writable, executable tmpfs with enough free space, else `tmpdir()`.
-Each file's need starts from the peak that its scratch reached in a sampled whole-file run.
-Up to eight concurrent runs may share the host, so the need is eight times that peak.
-The file rounds that product up to a power-of-two number of MiB.
-The comment above each file's `memoryRoot` call gives its peak and its need.
+It checks free space without reserving it.
+The credential-protection file keeps a 32 MiB free-space threshold.
 The leg's `TMPDIR` is a `tmp` leaf under its `HOME`.
 It adds each listed character once, in this order, if the caller's `TMPDIR` contains it: space, `'`, `"`, `?`, `\`.

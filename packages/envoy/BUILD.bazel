@@ -81,6 +81,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
+        "//packages/envoy/cmd/github-native-cost:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",
         "//packages/envoy/cmd/merge-window:all_files",
@@ -462,6 +463,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-modules:context_files",
         "//packages/envoy/cmd/dispatch-route-adopt:context_files",
         "//packages/envoy/cmd/dispatch-seed:context_files",
+        "//packages/envoy/cmd/github-native-cost:context_files",
         "//packages/envoy/cmd/listener:context_files",
         "//packages/envoy/cmd/mcp:context_files",
         "//packages/envoy/cmd/merge-window:context_files",
@@ -1074,6 +1076,71 @@ step_test(
 # keep
 go_vet_darwin(name = "go_vet_darwin")
 
+# Job envoy-go-build: its step "Check Go formatting" (.github/workflows/ci-job-envoy-go-build.yaml),
+# which job envoy-infra-build's step of the same name repeats for packages/envoy/infra
+# (.github/workflows/ci-job-envoy-infra-go.yaml): `gofmt -l packages/envoy`, from the root of the
+# checkout, with the host gofmt the job's setup-go puts on PATH (go.mod's version, which is
+# go.work's). gofmt -l exits 0 whatever it lists, so the target fails when the list is not empty,
+# and under -e when gofmt itself fails, such as on a file it cannot parse. The tree holds every Go
+# file under packages/envoy, packages/envoy/infra's among them.
+# keep
+step_test(
+    name = "gofmt",
+    command = [
+        "bash",
+        "-e",
+        "-c",
+        "unformatted=$$(gofmt -l packages/envoy); " +
+        "if [ -n \"$$unformatted\" ]; then " +
+        "echo 'gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:' >&2; " +
+        "echo \"$$unformatted\" >&2; exit 1; fi",
+    ],
+    data = [":tree"],
+    tags = ["no-sandbox"],
+)
+
+# Job envoy-go-build: its step "Pack envoy binaries" (.github/workflows/ci-job-envoy-go-build.yaml),
+# the release's archives (release-envoy-listener.yaml): for each architecture the envoy row of
+# .github/go-release-targets.json lists, the host go builds ./cmd/listener for linux with no
+# CGO_ENABLED, as the release does, scripts/go-third-party-notices.sh writes its
+# THIRD_PARTY_NOTICES, and tar packs the two and lists the archive. tar fails on a missing notices
+# file, and the target fails when the row lists no architecture, so it never passes having packed
+# nothing. The archives are the test's outputs ($TEST_UNDECLARED_OUTPUTS_DIR). The host go reads
+# this module, the infra module it imports through go.work, the workspace files and the module
+# cache, and the notices script installs go-licenses.
+# keep
+step_test(
+    name = "pack_envoy_binaries",
+    timeout = "long",
+    command = [
+        "bash",
+        "-eo",
+        "pipefail",
+        "-c",
+        "archs=$$(jq -r '.envoy[]' ../../.github/go-release-targets.json); " +
+        "[ -n \"$$archs\" ] || { echo 'the envoy row of .github/go-release-targets.json lists no architecture' >&2; exit 1; }; " +
+        "for arch in $$archs; do " +
+        "out=\"$$TEST_TMPDIR/envoy-$$arch\"; " +
+        "mkdir -p \"$$out\"; " +
+        "GOOS=linux GOARCH=$$arch go build -buildvcs=false -o \"$$out/envoy-listener\" ./cmd/listener; " +
+        "GOOS=linux GOARCH=$$arch ../../scripts/go-third-party-notices.sh \"$$out/THIRD_PARTY_NOTICES\" ./cmd/listener; " +
+        "tar czf \"$$TEST_UNDECLARED_OUTPUTS_DIR/legion-envoy-$$arch.tar.gz\" -C \"$$out\" envoy-listener THIRD_PARTY_NOTICES; " +
+        "tar tzvf \"$$TEST_UNDECLARED_OUTPUTS_DIR/legion-envoy-$$arch.tar.gz\"; " +
+        "done",
+    ],
+    data = [
+        ":tree",
+        "//:.github/go-release-targets.json",
+        "//:go_work",
+        "//scripts:go-third-party-notices.sh",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
 # builds them for the legs, and the multiprocess and embedder jobs build the server), and the
 # connection-limit command four of its jobs go run: the legs of //packages/dispatch name their
@@ -1300,6 +1367,7 @@ go_srcs(
         "//packages/envoy/cmd/dispatch-modules",
         "//packages/envoy/cmd/dispatch-route-adopt",
         "//packages/envoy/cmd/dispatch-seed",
+        "//packages/envoy/cmd/github-native-cost",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/mcp",
         "//packages/envoy/cmd/merge-window",
@@ -1653,6 +1721,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-modules:go_files",
         "//packages/envoy/cmd/dispatch-route-adopt:go_files",
         "//packages/envoy/cmd/dispatch-seed:go_files",
+        "//packages/envoy/cmd/github-native-cost:go_files",
         "//packages/envoy/cmd/listener:go_files",
         "//packages/envoy/cmd/mcp:go_files",
         "//packages/envoy/cmd/merge-window:go_files",

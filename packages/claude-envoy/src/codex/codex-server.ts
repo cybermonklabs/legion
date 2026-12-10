@@ -2,20 +2,29 @@ import { type ChildProcess, spawn } from "node:child_process"
 import { unwatchFile, watchFile } from "node:fs"
 import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { delimiter, isAbsolute, join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { DELIVERY_CAPABILITIES } from "@legion/contracts"
 import {
   type ActiveDispatchConfig,
   activeDispatchSettings,
 } from "@legion/envoy-client/dispatch-config"
-import { DispatchClient } from "@legion/envoy-client/dispatch-http"
-import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
+import {
+  DISPATCH_TOOL_DEADLINE_MS,
+  DISPATCH_WRITE_RETRY,
+  DispatchClient,
+} from "@legion/envoy-client/dispatch-http"
+import {
+  sessionDirectory as dispatchSessionDirectory,
+  SESSION_VARIABLES,
+} from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
+  type SessionConfigFile,
   sessionConfigFile,
   sessionDispatchSettings,
+  sessionDispatchUrl,
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
 import { createEnvoyClient, newClientInstanceID } from "@legion/envoy-client/transport"
@@ -176,23 +185,18 @@ export function codexDispatchClient(
   fetchImpl: typeof fetch = fetch,
 ): DispatchClient {
   return new DispatchClient(active.url, active.credential, fetchImpl, {
-    signal: AbortSignal.timeout(ms),
+    deadlineMs: ms,
     userAgent: CODEX_ENVOY_USER_AGENT,
   })
 }
 
 /**
- * The Codex thread whose turn made a tool call, from the request's `_meta`: Codex 0.154.0 sends
- * `threadId` on every MCP tool call, beside `x-codex-turn-metadata` naming the same thread
- * (measured). Undefined when the call names none.
+ * The Codex thread whose turn made a tool call, from the request's `_meta.threadId`.
+ * No session record, inherited environment or alternate metadata field can supply its author.
  */
 export function callingThread(meta: unknown): string | undefined {
-  if (typeof meta !== "object" || meta === null) return undefined
-  const named = (meta as { threadId?: unknown }).threadId
-  const turn = (meta as { "x-codex-turn-metadata"?: { thread_id?: unknown } })[
-    "x-codex-turn-metadata"
-  ]
-  const thread = typeof named === "string" && named !== "" ? named : turn?.thread_id
+  if (typeof meta !== "object" || meta === null || !("threadId" in meta)) return undefined
+  const thread = meta.threadId
   // Checked once here: everything downstream (CODEX_THREAD_ID, the transcript search) takes it.
   return typeof thread === "string" && threadIdShape(thread) ? thread : undefined
 }
@@ -200,7 +204,7 @@ export function callingThread(meta: unknown): string | undefined {
 export function dispatchToolDefinition() {
   return {
     description:
-      'Runs the `dispatch` command as this session, outside Codex\'s sandbox. Pass the words after `dispatch` as `args` (for example ["read", "--issue", "LEGION-3"]) and what the command would read on standard input as `stdin` (the text of a here-document given as `--body-file -`). `["--help"]` lists the commands. Answers with what the command printed and its exit code. A command that a Dispatch spec defines exits 0 when it wrote or read. It exits 1 when Dispatch or AskGate refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing (`ANSWER_NOT_KEPT`, which you run again). It exits 2 on a usage error or a session or configuration it cannot use. `dispatch proxy` and `dispatch login` give their own exit codes in their help.',
+      'Runs an allowed `dispatch` command as this session, outside Codex\'s sandbox. Pass the words after `dispatch` as `args` (for example ["read", "--issue", "LEGION-3"]) and what the command would read on standard input as `stdin` (the text of a here-document given as `--body-file -`). `["--help"]` lists the commands. Answers with what the command printed and its exit code. It runs only the Dispatch commands that start no process the caller names, change no shared sign-in, write no caller-named host file, and act as this session (`dispatch proxy` and `dispatch login` are refused here and belong in a terminal; `dispatch api` sends GET only, with no `--method`; `dispatch result` runs without `--project`). A command that a Dispatch spec defines exits 0 when it wrote or read. It exits 1 when Dispatch or AskGate refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing (`ANSWER_NOT_KEPT`, which you run again). It exits 2 on a usage error or a session or configuration it cannot use.',
     inputSchema: {
       properties: {
         args: {
@@ -220,10 +224,304 @@ export function dispatchToolDefinition() {
   }
 }
 
-const DISPATCH_TOOL_TIMEOUT_MS = 120_000
+/** How long the plugin lets its `dispatch` command run before it kills it: 13 min 20 s. The
+ *  command's client starts a write within its default deadline, and a write Dispatch may still be
+ *  running extends that deadline once, to Dispatch's run window and the last answer's silence
+ *  bound (`DISPATCH_WRITE_RETRY`); the default deadline once more is the room the process has to
+ *  start before its first request and to exit after its last. A kill sooner ends a write Dispatch
+ *  still runs, and the agent cannot tell whether it landed. */
+const DISPATCH_TOOL_TIMEOUT_MS =
+  2 * DISPATCH_TOOL_DEADLINE_MS + DISPATCH_WRITE_RETRY.runWithinMs + DISPATCH_WRITE_RETRY.silenceMs
+
+/**
+ * How one `dispatch` CLI subcommand stands under the three host-boundary rules that govern what
+ * Codex's pre-approved `dispatch` MCP tool may run outside the sandbox:
+ * - `process`: starts a host process whose program, argv or shell text the caller names;
+ * - `signIn`: changes the machine's shared sign-in;
+ * - `hostFile`: writes a host file at a path the caller names, or replaces a shared credential's
+ *   file with another sign-in. The routine refresh of the existing device login is not this; see
+ *   `SESSION_COMMAND`.
+ * Each field is `null` when the command stays inside that rule, or the one-sentence reason it
+ * leaves it. The fixed helpers an ordinary command starts keep the `process` rule. The tmux pane
+ * lookup and git remote lookups (`../envoy-client/src/dispatch-cwd.ts`) use fixed argv, the calling
+ * thread's turn directory and this server's filtered `PATH` (`dispatchCommandEnv`). The `!` token
+ * command of the session's own envoy.json (`../envoy-client/src/envoy-config.ts`) runs under
+ * `/bin/sh -c` in that file's directory, so `!./get-token` resolves there. This server chooses the
+ * file (`ENVOY_CONFIG_FILE`) and sets the environment; no tool argument reaches these helpers.
+ * `tests/codex-dispatch-tool.test.ts` lists each one in the bundle with why. The tool runs
+ * only a command named in {@link DISPATCH_TOOL_COMMANDS} whose three fields are each `null`, and
+ * refuses any option listed in `refusedOptions` (for a command that stays inside the rules on its
+ * own, except when that option leaves the calling session or a rule).
+ */
+export interface DispatchToolCommand {
+  readonly process: string | null
+  readonly signIn: string | null
+  readonly hostFile: string | null
+  readonly refusedOptions?: Readonly<Record<string, string>>
+}
+
+/**
+ * A spec command that calls Dispatch as this session, starts no process the caller names, changes
+ * no shared sign-in and writes no file the caller names. Besides this session's Dispatch state
+ * directory, the one file it may write outside the plugin's own state is the machine's device
+ * login, where the configured identity is one (`AGENT_SECRETS_MACHINE_IDENTITY=device-login`):
+ * the routine refresh of that existing sign-in rewrites its file, `AGENT_SECRETS_DEVICE_LOGIN_FILE`
+ * or `~/.config/legion/device-login.json` (`saveDeviceLogin` in
+ * `@legion/cipher-client/device-login`), under its lock beside it, keeping the same sign-in.
+ */
+const SESSION_COMMAND: DispatchToolCommand = {
+  hostFile: null,
+  process: null,
+  signIn: null,
+}
+
+const API_WRITE_REASON =
+  "it can send a write whose body names another session as actor; use the named dispatch command for writes, or omit --method to send a GET"
+const JOB_RESULT_REASON =
+  "it records a CI job result outside the calling session; omit --project to record an issue check result as this session"
+
+/**
+ * Every subcommand of the bundled `dispatch.js`, classed under the three host-boundary rules. The
+ * tool runs a subcommand only when it is listed here with all three rules `null` (so an unknown or
+ * newly added subcommand is refused by default). `tests/codex-dispatch-tool.test.ts` holds this
+ * table to every subcommand `dispatch.js --help` lists.
+ */
+export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand>> = {
+  answer: SESSION_COMMAND,
+  answers: SESSION_COMMAND,
+  api: {
+    ...SESSION_COMMAND,
+    refusedOptions: {
+      "--method": API_WRITE_REASON,
+      "--method-file": API_WRITE_REASON,
+    },
+  },
+  "architecture-source": SESSION_COMMAND,
+  "architecture-sync": SESSION_COMMAND,
+  artifact: SESSION_COMMAND,
+  ask: SESSION_COMMAND,
+  claim: SESSION_COMMAND,
+  comment: SESSION_COMMAND,
+  constraint: SESSION_COMMAND,
+  constraints: SESSION_COMMAND,
+  "delete-comment": SESSION_COMMAND,
+  "delete-message": SESSION_COMMAND,
+  deploy: SESSION_COMMAND,
+  deploys: SESSION_COMMAND,
+  "doc-edit": SESSION_COMMAND,
+  "doc-read": SESSION_COMMAND,
+  "edit-ask": SESSION_COMMAND,
+  "edit-comment": SESSION_COMMAND,
+  "edit-message": SESSION_COMMAND,
+  finding: SESSION_COMMAND,
+  follow: SESSION_COMMAND,
+  "handoff-read": SESSION_COMMAND,
+  "handoff-write": SESSION_COMMAND,
+  inbox: SESSION_COMMAND,
+  issue: SESSION_COMMAND,
+  "issue-update": SESSION_COMMAND,
+  issues: SESSION_COMMAND,
+  lens: SESSION_COMMAND,
+  lenses: SESSION_COMMAND,
+  limits: SESSION_COMMAND,
+  login: {
+    hostFile:
+      "replaces the shared device-login file (AGENT_SECRETS_DEVICE_LOGIN_FILE or ~/.config/legion/device-login.json) with a new sign-in",
+    process: null,
+    signIn:
+      "replaces the machine's shared device sign-in at the secrets broker for every session on this host",
+  },
+  message: SESSION_COMMAND,
+  "open-asks": SESSION_COMMAND,
+  "plan-approve": SESSION_COMMAND,
+  plans: SESSION_COMMAND,
+  pointer: SESSION_COMMAND,
+  "premortem-convert": SESSION_COMMAND,
+  priorities: SESSION_COMMAND,
+  project: SESSION_COMMAND,
+  "project-update": SESSION_COMMAND,
+  projects: SESSION_COMMAND,
+  proposed: SESSION_COMMAND,
+  proxy: {
+    hostFile: "creates a unix socket on the host at the caller-named --socket path",
+    process: "starts the caller-named command as a host process outside Codex's sandbox",
+    signIn: null,
+  },
+  read: SESSION_COMMAND,
+  related: SESSION_COMMAND,
+  "request-approval": SESSION_COMMAND,
+  "resolve-ask": SESSION_COMMAND,
+  "resolve-comment": SESSION_COMMAND,
+  result: {
+    ...SESSION_COMMAND,
+    refusedOptions: {
+      "--project": JOB_RESULT_REASON,
+      "--project-file": JOB_RESULT_REASON,
+    },
+  },
+  results: SESSION_COMMAND,
+  review: SESSION_COMMAND,
+  risk: SESSION_COMMAND,
+  search: SESSION_COMMAND,
+  "send-to-agent": SESSION_COMMAND,
+  settle: SESSION_COMMAND,
+  "spec-form": SESSION_COMMAND,
+  "spec-source": SESSION_COMMAND,
+  state: SESSION_COMMAND,
+  steps: SESSION_COMMAND,
+  suggest: SESSION_COMMAND,
+  unfollow: SESSION_COMMAND,
+  whoami: SESSION_COMMAND,
+}
+
+/** Whether `entry` is allowed to run through Codex's `dispatch` tool. */
+export function dispatchCommandAllowed(entry: DispatchToolCommand): boolean {
+  return entry.process === null && entry.signIn === null && entry.hostFile === null
+}
+
+/**
+ * Checks `args` against {@link DISPATCH_TOOL_COMMANDS} before running `dist/dispatch.js`. Returns
+ * the refusal line to answer with when the subcommand is not allowed, is unknown, or carries a
+ * refused option, and `undefined` when the call may run. Empty `args` and a leading `--help` only
+ * print the command list and are allowed.
+ */
+export function dispatchToolRefusal(args: readonly string[]): string | undefined {
+  const [subcommand, ...rest] = args
+  if (subcommand === undefined || subcommand === "--help") return undefined
+  const entry = Object.hasOwn(DISPATCH_TOOL_COMMANDS, subcommand)
+    ? DISPATCH_TOOL_COMMANDS[subcommand]
+    : undefined
+  if (entry === undefined) {
+    return `dispatch: subcommand ${JSON.stringify(subcommand)} is not supported by Codex's dispatch tool. dispatch --help lists CLI commands, not this tool's allowed list; proxy and login require a terminal`
+  }
+  const reasons = [entry.process, entry.signIn, entry.hostFile].filter(
+    (reason): reason is string => reason !== null,
+  )
+  if (reasons.length > 0) {
+    return `dispatch: subcommand ${JSON.stringify(subcommand)} is not allowed through Codex's dispatch tool because it ${reasons.join("; and it ")}`
+  }
+  if (entry.refusedOptions !== undefined) {
+    for (const token of rest) {
+      if (!token.startsWith("--")) continue
+      const eq = token.indexOf("=")
+      const flag = eq === -1 ? token : token.slice(0, eq)
+      const reason = Object.hasOwn(entry.refusedOptions, flag)
+        ? entry.refusedOptions[flag]
+        : undefined
+      if (reason !== undefined) {
+        return `dispatch: ${subcommand} ${flag} is not allowed through Codex's dispatch tool because ${reason}`
+      }
+    }
+  }
+  return undefined
+}
+
+/**
+ * File and directory settings that must keep this server's meaning after the child changes cwd.
+ * `true` means the owning reader trims the path; `false` means its bytes are the path.
+ * Broker paths come from cipher-client's BROKER_VARIABLES (held to this list by the tests);
+ * Dispatch/Envoy token files, session state and TLS trust files are read directly by the CLI or Bun.
+ * `XDG_CONFIG_HOME` and an inherited `ENVOY_CONFIG_FILE` are left as given: their readers refuse a
+ * relative value (`neutralConfig` and `handedConfigPath` in `@legion/envoy-client/envoy-config`),
+ * as this server's own `sessionConfigFile` does, so the child refuses where the server did.
+ */
+const DISPATCH_TOOL_PATHS: Readonly<Record<string, boolean>> = {
+  AGENT_SECRETS_DEVICE_LOGIN_FILE: true,
+  AGENT_SECRETS_KEY_DIR: true,
+  AGENT_SECRETS_MACHINE_TOKEN_FILE: true,
+  AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE: true,
+  AGENT_SECRETS_SIGNIN_DIR: false,
+  DISPATCH_BROKER_DPOP_KEY_FILE: false,
+  DISPATCH_BROKER_TOKEN_FILE: false,
+  DISPATCH_STATE_DIR: false,
+  DISPATCH_TOKEN_FILE: false,
+  ENVOY_TOKEN_FILE: false,
+  HOME: false,
+  NODE_EXTRA_CA_CERTS: false,
+  SSL_CERT_DIR: false,
+  SSL_CERT_FILE: false,
+  XDG_STATE_HOME: false,
+}
+
+/** The `PATH` the `dispatch` child gets when no entry of this server's own is absolute. */
+const DISPATCH_TOOL_DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
+
+/**
+ * The absolute entries of `path`, in order, else {@link DISPATCH_TOOL_DEFAULT_PATH}. An empty or
+ * relative entry names a directory of the child's working directory, the calling thread's turn
+ * directory, which a checkout fills: there it would choose which `tmux`, `jj` or `git` the CLI's
+ * fixed helpers start, outside Codex's sandbox.
+ */
+function absolutePathEntries(path: string | undefined): string {
+  const entries = (path ?? "").split(delimiter).filter((entry) => isAbsolute(entry))
+  return entries.length > 0 ? entries.join(delimiter) : DISPATCH_TOOL_DEFAULT_PATH
+}
+
+/**
+ * The environment handed to `dist/dispatch.js` for a `dispatch` tool call of `sessionId`. Drops
+ * every variable a `dispatch` command reads a session id from (`SESSION_VARIABLES`) so attribution
+ * comes only from `sessionId` (Codex's calling thread), and sets `DISPATCH_HOST=codex` and
+ * `CODEX_THREAD_ID`. Credential and state paths resolve from this server's directory, never from
+ * the checkout the child runs in, and `PATH` keeps only its absolute entries
+ * (`absolutePathEntries`), so no program of the checkout runs as one of the CLI's helpers.
+ */
+export function dispatchCommandEnv(
+  baseEnv: Readonly<Record<string, string | undefined>>,
+  options: {
+    readonly home: string
+    readonly sessionId: string
+    readonly configFilePath: string | null
+  },
+): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const [name, value] of Object.entries(baseEnv)) {
+    if (value === undefined) continue
+    if (!Object.hasOwn(DISPATCH_TOOL_PATHS, name)) {
+      env[name] = value
+      continue
+    }
+    const path = DISPATCH_TOOL_PATHS[name] ? value.trim() : value
+    env[name] = path === "" ? value : resolve(path)
+  }
+  for (const variable of SESSION_VARIABLES) delete env[variable]
+  env["PATH"] = absolutePathEntries(baseEnv["PATH"])
+  env["CODEX_HOME"] = options.home
+  env["CODEX_THREAD_ID"] = options.sessionId
+  env["DISPATCH_HOST"] = "codex"
+  if (options.configFilePath !== null) env["ENVOY_CONFIG_FILE"] = options.configFilePath
+  return env
+}
+
+/**
+ * Pins the Dispatch server of a `dispatch` tool call to the one this server's own configuration
+ * names, so no file in the directory the command runs in chooses it. The command reads a
+ * checkout's `.envoy/envoy.json` in its working directory, and no directory above it
+ * (`readEnvoyConfig` in `@legion/envoy-client/envoy-config`), and takes that file's server, its
+ * token and its `enabled` only while DISPATCH_URL is unset (`dispatchTarget` in
+ * `@legion/envoy-client/dispatch-config`). A DISPATCH_URL this server's environment sets is kept;
+ * otherwise the one `configFile` and the environment name (`sessionDispatchUrl`), read from
+ * `ownDirectory`, is set, which leaves every other source as it was: the chosen file's token goes
+ * with its own server's origin. Answers whether a server is pinned; none is where that
+ * configuration turns Dispatch off, names none or cannot be located, and the caller then runs the
+ * command in `ownDirectory`.
+ */
+async function pinOwnDispatchServer(
+  env: Record<string, string>,
+  configFile: SessionConfigFile,
+  ownDirectory: string,
+): Promise<boolean> {
+  if ((env["DISPATCH_URL"] ?? "") !== "") return true
+  delete env["DISPATCH_URL"]
+  const url = await sessionDispatchUrl(configFile, env, { cwd: ownDirectory })
+  if (url === undefined) return false
+  env["DISPATCH_URL"] = url
+  return true
+}
 
 /** Runs the plugin's own `dispatch` command (`dist/dispatch.js`) with this server's Bun, outside
- *  Codex's sandbox, and answers its exit code and everything it printed, in order. */
+ *  Codex's sandbox, and answers its exit code and everything it printed, in order. Bun reads a
+ *  `bunfig.toml` (whose `preload` runs code) and `.env` files from the working directory, which is
+ *  the calling thread's and so a checkout's: `--config=/dev/null` and `--no-env-file` read neither. */
 export function runDispatchCommand(
   script: string,
   args: readonly string[],
@@ -231,11 +529,15 @@ export function runDispatchCommand(
   options: { readonly cwd: string; readonly env: Record<string, string> },
 ): Promise<{ readonly code: number; readonly output: string }> {
   return new Promise((done) => {
-    const child = spawn(process.execPath, [script, ...args], {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["pipe", "pipe", "pipe"],
-    })
+    const child = spawn(
+      process.execPath,
+      ["--no-env-file", "--config=/dev/null", script, ...args],
+      {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    )
     let output = ""
     const take = (chunk: Buffer): void => {
       output += chunk.toString()
@@ -341,10 +643,10 @@ export async function runCodexEnvoyServer(): Promise<void> {
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     const thread = callingThread(request.params._meta)
     if (request.params.name === "dispatch") {
+      const answer = await runDispatchTool(request.params.arguments, thread)
       return {
-        content: [
-          { text: await runDispatchTool(request.params.arguments, thread), type: "text" as const },
-        ],
+        content: [{ text: answer.text, type: "text" as const }],
+        ...(answer.isError ? { isError: true } : {}),
       }
     }
     const { name, arguments: args } = request.params
@@ -361,49 +663,63 @@ export async function runCodexEnvoyServer(): Promise<void> {
     return mcpResult(await legacy.call(name, args))
   })
 
-  /** Runs the `dispatch` command in this process, as `thread`, the Codex thread whose turn made the
-   *  call, in the directory that thread's newest turn ran in, and answers what it printed and its
-   *  exit code. Codex names the thread on every tool call (`callingThread`), so a fork or a second
-   *  session of the same process acts as itself and never as the session Envoy registered. */
-  const runDispatchTool = async (raw: unknown, thread: string | undefined): Promise<string> => {
+  /** Runs the plugin's `dispatch` command in a child process, as `thread`, the Codex thread
+   *  `_meta.threadId` names, and answers what it printed and its exit code. The child runs where
+   *  that thread's newest turn ran (else its own session record's directory, else the current
+   *  record's, else the person's home) once its Dispatch server is pinned to this server's own,
+   *  and in the plugin's own directory when none is. Codex names the thread on every tool call
+   *  (`callingThread`), so a fork or a second session of the same process acts as itself and never
+   *  as the session Envoy registered. */
+  const runDispatchTool = async (
+    raw: unknown,
+    thread: string | undefined,
+  ): Promise<{ readonly text: string; readonly isError?: boolean }> => {
     const parsed = DispatchToolArguments.safeParse(raw)
     if (!parsed.success)
-      return `dispatch: the tool takes args (a list of strings) and an optional stdin\n[exit 2]`
+      return {
+        isError: true,
+        text: `dispatch: the tool takes args (a list of strings) and an optional stdin\n[exit 2]`,
+      }
+    const refusal = dispatchToolRefusal(parsed.data.args)
+    if (refusal !== undefined) return { isError: true, text: `${refusal}\n[exit 2]` }
+    if (thread === undefined) {
+      return {
+        isError: true,
+        text: "dispatch: this call names no Codex thread in _meta.threadId, so the dispatch tool ran nothing: it acts only as the thread Codex names there, never as a session a record or an argument names\n[exit 2]",
+      }
+    }
     // The record, read now when the server has not seen it yet: the hook writes it before the turn's
     // first request, and the server reads it on a poll.
     const read = shared
-      ? thread === undefined
-        ? undefined
-        : await readCodexSessionRecord(sharedCodexRecordFile(stateDirectory, codexPid, thread))
+      ? await readCodexSessionRecord(sharedCodexRecordFile(stateDirectory, codexPid, thread))
       : await readCodexSessionRecord(recordFile)
     const current = read !== undefined && recordOfProcess(read, codexPid) ? read : undefined
-    // A Codex that names no thread on the call (older than 0.154.0) acts as the record's session,
-    // which is the one session of a process this plugin registers; under the shared app server
-    // there is no such session to fall back on.
-    const sessionId = thread ?? current?.session_id
-    if (sessionId === undefined) {
-      return shared
-        ? "dispatch: Codex did not identify the calling thread\n[exit 2]"
-        : `dispatch: this session has no id yet; Codex records it at the session's first prompt\n[exit 2]`
-    }
+    const sessionId = thread
     const own = current?.session_id === sessionId ? current : undefined
     const home = own?.codex_home ?? codexHome(process.env)
-    const transcript = own?.transcript_path ?? (await findTranscript(home, sessionId))
-    const env: Record<string, string> = {}
-    for (const [name, value] of Object.entries(process.env)) {
-      if (value !== undefined) env[name] = value
-    }
-    env["CODEX_HOME"] = home
-    env["CODEX_THREAD_ID"] = sessionId
-    env["DISPATCH_HOST"] = "codex"
-    if (configFile.path !== null) env["ENVOY_CONFIG_FILE"] = configFile.path
+    const env = dispatchCommandEnv(process.env, {
+      configFilePath: configFile.path,
+      home,
+      sessionId,
+    })
+    // The command runs where the thread's newest turn ran, for its relative paths and its
+    // repository, only once its Dispatch server is this server's own; with none, it runs in the
+    // plugin's own directory, where no checkout's envoy.json can turn Dispatch on, and no
+    // transcript is read for it.
+    const pinned = await pinOwnDispatchServer(env, configFile, pluginRoot)
+    const turnCwd = pinned
+      ? ((await latestTurnCwd(own?.transcript_path ?? (await findTranscript(home, sessionId)))) ??
+        own?.cwd ??
+        current?.cwd ??
+        homedir())
+      : pluginRoot
     const { code, output } = await runDispatchCommand(
       join(pluginRoot, "dist", "dispatch.js"),
       parsed.data.args,
       parsed.data.stdin ?? "",
-      { cwd: (await latestTurnCwd(transcript)) ?? own?.cwd ?? current?.cwd ?? homedir(), env },
+      { cwd: turnCwd, env },
     )
-    return `${output}${output.endsWith("\n") || output === "" ? "" : "\n"}[exit ${code}]`
+    return { text: `${output}${output.endsWith("\n") || output === "" ? "" : "\n"}[exit ${code}]` }
   }
 
   const stop = (): void => stopping.abort()

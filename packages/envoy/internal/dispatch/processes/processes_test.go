@@ -741,6 +741,52 @@ func underRegistryLock(t *testing.T, database *store.Store, change func(tx pgx.T
 	}
 }
 
+// holdsRegistryLock reads whether backend pid holds the registry's lock (registryLock), on
+// database's own connection, which no link carries. It takes no *testing.T, since it runs on the
+// goroutine of a rollback a storetest.StatementGate holds. A lock on one bigint key shows its high
+// half as classid and its low half as objid, with objsubid 1.
+func holdsRegistryLock(database *store.Store, pid uint32) (bool, error) {
+	var locked bool
+	err := database.Pool.QueryRow(context.Background(), `
+		select exists (
+			select from pg_locks
+			 where pid = $1 and locktype = 'advisory' and granted and objsubid = 1
+			   and database = (select oid from pg_database where datname = current_database())
+			   and ((classid::bigint << 32) | objid::bigint) = $2)`, int64(pid), registryLock).Scan(&locked)
+	return locked, err
+}
+
+// registryRollback is what readRegistryRollback read at the entry of the rollback of a
+// transaction under the registry's lock: conn, the connection the rollback is to be sent on; its
+// backend; and whether that backend holds the registry's lock, with lockErr the read of it that
+// failed.
+type registryRollback struct {
+	conn    *pgx.Conn
+	backend storetest.Backend
+	locked  bool
+	lockErr error
+}
+
+// readRegistryRollback reads conn's backend (storetest.ReadBackend) and whether it holds the
+// registry's lock (holdsRegistryLock), on database's own connection, which no link carries. It
+// takes no *testing.T, since it runs on the goroutine of a rollback a storetest.StatementGate
+// holds.
+func readRegistryRollback(database *store.Store, conn *pgx.Conn) registryRollback {
+	pid := conn.PgConn().PID()
+	read := registryRollback{conn: conn, backend: storetest.ReadBackend(database, pid)}
+	read.locked, read.lockErr = holdsRegistryLock(database, pid)
+	return read
+}
+
+// require fails t unless the backend read at the rollback, whose names, was idle in transaction,
+// holding the registry's lock.
+func (r registryRollback) require(t *testing.T, whose string) {
+	t.Helper()
+	if !r.backend.IdleInTransaction() || r.lockErr != nil || !r.locked {
+		t.Fatalf("at its rollback %s backend read %+v, the registry's lock held %t (%v); want it idle in transaction, holding the registry's lock", whose, r.backend, r.locked, r.lockErr)
+	}
+}
+
 // lapse dates the row's heartbeat past the live window, as a process frozen or cut from the
 // database for that long leaves it.
 func lapse(t *testing.T, tx pgx.Tx, id string) {
