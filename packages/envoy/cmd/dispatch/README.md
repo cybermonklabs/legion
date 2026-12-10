@@ -9879,7 +9879,7 @@ Each item below names a path with its method and identity, then its purpose.
     The owner and the name are read by the patterns every name GitHub allows is read by, an owner of a letter or digit and then up to 38 letters, digits, `-` and `_` (a managed user's `mona-cat_octo` among them) and a name of letters, digits, `.`, `-` and `_`, and a name of `.` or `..` alone names no pull request, so a link cannot send a read of GitHub up the path.
     A link to a pull request of the issue's own repository adds nothing: the attribution alone decides which pull requests of that repository are the issue's.
 
-  - An `after_merge` check compares with nothing (`not_merged`) until its issue has a merge of its own or linked work.
+  - An `after_merge` check compares with nothing (`not_merged`) until its issue has a merge of its own or linked work, unless a failed discovery leaves it `read_failed` (below).
     In each repository it names the last merge's base branch.
     It names the default branch with a merge only where the work's merge reached that branch.
     That can be a direct merge or a recorded landing of the integration branch.
@@ -9892,7 +9892,7 @@ Each item below names a path with its method and identity, then its purpose.
     A result on one of those branches reads unknown.
 
   - A `default_branch` check names each repository's default branch alone.
-    With no merge of the work anywhere, any commit on that branch can count.
+    With no merge of the work anywhere, any commit on that branch can count unless a discovery failed (below).
     No merge is required.
     Once any own or linked work merged, the result must hold the work's merge on its repository's default branch.
     A known absence of that merge cannot count.
@@ -9998,13 +9998,13 @@ Each item below names a path with its method and identity, then its purpose.
   - A discovery that does not answer leaves every check it could change not known, never a commit no pull request heads: GitHub's error after its retries, a rate limit or the App's refusal of that read, a read of the repository that fails for any reason but the App not seeing it (a 5xx, a rate limit), a failed read of the stored heads at the commit, a failed claim, an open or merged row at the commit whose attribution is still incomplete after the read, or an open or merged pull request GitHub names for the commit, wherever its head is, whose attribution the read could not complete and that credits another issue or none.
     A pull request whose full read names no head repository, as a deleted fork's does, has no commit messages to read, so that read's attribution is complete; a `pull_request` envelope that names no head repository is not.
     Each `before_merge` result at a commit no basis names then reads `unknown` for `read_failed`, naming the linked repository it is of only where the discovery that failed was of that repository, and each `before_merge` check whose heads that discovery could add to (a check that names no `ci_repo`, or one that names the repository the discovery read) reads `pass_stands` `unknown` for `read_failed`, a yes and a no alike, while each subject keeps the state its own results give it.
+    The exception is a check whose subject holds a pass and a fail at one commit, which stays `unknown` for `pass_and_fail`.
     For an `after_merge` or `default_branch` check with no known merge in any repository, a failed discovery in any repository leaves every result and `pass_stands` `unknown` for `read_failed`, also where the check holds no result, since the missed pull request could supply the issue's merge.
     Such a check keeps every basis it would name, and an `after_merge` check, which names none then, compares with nothing for `read_failed` in place of `not_merged`.
     With a known merge, only results of a repository whose discovery failed become `unknown` for `read_failed`, while other repositories' results and checks with none in the failed repository keep their answers, and `pass_stands` follows the newest deciding result unless a newer unknown precedes it (`not_placed`).
-    A branch result's `read_failed` names a linked repository in `repo` only where the result is of that repository and its discovery failed, and names none for the issue's own repository.
+    A branch result left `unknown` for `read_failed` by a failed discovery names a linked repository in `repo` only where the result is of that repository and its discovery failed, and names none for the issue's own repository.
     A result of a linked repository the App cannot see reads `unknown` for `repository_unreadable` instead, and names that repository.
     A failed read of a repository holds no later read of that repository off GitHub, so the next read asks again, while the branch steps of a writer's read made while it is fresh take it for their own; a repository the App cannot see is held unreadable for `delivery.BranchCommitStaleAfter`.
-    The exception is a check whose subject holds a pass and a fail at one commit, which stays `unknown` for `pass_and_fail`.
     A cancelled request is no failed discovery.
 
   - One read asks GitHub each of its dependencies once: a commit's pull requests, a pull request and its commit messages (two commits that name one pull request, or a discovery and the refresh of a merged row, page its commits once), a commit on a branch, a merge a commit holds, a repository's default branch, a head's check runs, and an installation and its token while the cached token is unexpired.
