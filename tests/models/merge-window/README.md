@@ -569,8 +569,8 @@ A call alone establishes no replayed decision: the last column names the compare
 Outside the model: no Quint definition states it, and no replay compares its own decisions, although a replay may call it.
 A class names a definition, a call path and a comparison, not a result: no replay named here binds anything before its run passes ("Results at this revision"), and every path of "Not bound, and so no implementation proof" stays not bound.
 
-`CarryQuestions` and `carryQuestions` in `carryproof.go` share the live evaluator's ordered, deduplicated carry-query selection, before memo lookup, including eligibility and each layer's own base.
-No registered model comparison checks that exact question set or its per-layer selection, so this planning boundary is outside the model.
+`CarryQuestions` and `carryQuestions` in `carryproof.go` share the live evaluator's ordered, deduplicated carry-query selection for a known base (`BaseSHA != ""`), before memo lookup, including eligibility and each layer's own base; with an empty `BaseSHA`, `CarryQuestions` returns nil while `Evaluator.carry` still calls `carryQuestions` (differing only in the pass's logged counts).
+No registered model comparison checks that exact question set or its per-layer selection; `CarryQuestions` stays outside the model, while `carryQuestions` is Replayed through `Evaluator.carry` on the same basis as `approvalPairs`.
 The public `mergewindowreplay` preparation and evaluation API reuses this planner, `ProveCarry` and `ConflictKeyOf`, but no registered model comparison calls that API.
 Its explicitly local Git executor and the conflict worker's direct batch and temporary read-only-origin APIs are also outside the model; their behavior tests do not establish model conformance or recorded-history coverage.
 
@@ -658,7 +658,7 @@ Its explicitly local Git executor and the conflict worker's direct batch and tem
 | `evaluator.go` | `needsCarry` | Modeled | `readiness` (the queued and base-conflict rows come before the carry); `TestWindowCarryAgreesWithTheModel` |
 | `evaluator.go` | `approvalPairs` | Replayed | `TestWindowCarryAgreesWithTheModel`: the real worker answers these forward-merge questions, and `compareReadiness` compares carried readiness after clean merges and refusal across a resolution; no query-list comparison is claimed |
 | `evaluator.go` | `baseHeads` | Replayed | `TestWindowCarryAgreesWithTheModel`: `compareReadiness` compares approval carried across merges of the default branch using proofs asked at that branch's head; stacks and unknown base heads are outside that replay |
-| `evaluator.go` | `Evaluator.carry` | Replayed | `TestWindowCarryAgreesWithTheModel`: `compareReadiness` compares queued, head-approved, carried and refused readiness derived through `ProveCarry` |
+| `evaluator.go` | `Evaluator.carry` | Replayed | `TestWindowCarryAgreesWithTheModel`: `compareReadiness` compares head-approved, carried and refused readiness derived through `ProveCarry` (queued pull requests bypass the carry proof) |
 | `evaluator.go` | `approvalMerges` | Replayed | `TestWindowCarryAgreesWithTheModel`: `compareReadiness` compares refusal after a resolving merge beyond the earlier approved boundary, then independent-review recovery; missing-boundary evidence is not exercised and the independent-read gate stays not bound ("Not bound") |
 | `evaluator.go` | `proveApprovals` | Modeled | `readiness`'s carry (`carriedFrom` but not `resolvedFrom`); `TestWindowCarryAgreesWithTheModel` |
 | `evaluator.go` | `proveBaseUnknown` | Outside the model | no replay reaches an unknown base head, and the model carries no approval by base branch ("Not bound": unread approval carry and an unknown base head) |
@@ -732,8 +732,8 @@ Its explicitly local Git executor and the conflict worker's direct batch and tem
 | `approvalcheck.go` | `ApprovalCheck.CheckMode` | Outside the model | check mode (the approval-check mode gap) |
 | `approvalcheck.go` | `ParseApprovalCheck` | Outside the model | parsing of configuration (the approval-check mode gap) |
 | `carryproof.go` | `CarryQuestions` | Outside the model | exposes the shared carry-query plan to recorded-snapshot callers; no registered model comparison calls it or compares the selected question set |
-| `carryproof.go` | `carryQuestions` | Outside the model | `Evaluator.carry` calls this shared selector, but the carry comparison does not compare its exact ordered query set, eligibility decisions or per-layer bases |
-| `carryproof.go` | `ProveCarry` | Replayed | `TestWindowCarryAgreesWithTheModel`, through `Evaluator.carry`: `compareReadiness` compares the queued, head-approved, carried and refused readiness derived from `CarryLookups.Answer` and `Account`; missing lookups are not exercised |
+| `carryproof.go` | `carryQuestions` | Replayed | `TestWindowCarryAgreesWithTheModel`, through `Evaluator.carry`: the real worker answers the selected forward-merge keys and `compareReadiness` compares carried readiness after clean merges and refusal across a resolution; no query-list or per-layer-base comparison is claimed |
+| `carryproof.go` | `ProveCarry` | Replayed | `TestWindowCarryAgreesWithTheModel`, through `Evaluator.carry`: `compareReadiness` compares head-approved, carried and refused readiness derived from `CarryLookups.Answer` and `Account` (queued pull requests are skipped); missing lookups are not exercised |
 | `checkrun.go` | `headTitle` | Replayed | `TestWindowSequenceAgreesWithTheModel`: `codeCheck` parses the title kind and holder numbers and `compareSequencePosts` compares them with `modelCheck`; the cap-tail replay also compares the cap-wait and give-way title kinds |
 | `checkrun.go` | `clipTitle` | Replayed | `TestWindowSequenceAgreesWithTheModel`: `codeCheck` parses the holder names joined under the held prefix and `compareSequencePosts` compares them; clipping beyond `maxTitleBytes` stays outside (the rendered-text and truncation gaps) |
 | `checkrun.go` | `pullNames` | Replayed | `TestWindowSequenceAgreesWithTheModel`: `codeCheck` parses the `#N` holder names used by `headTitle`, and `compareSequencePosts` compares the numbers; other uses stay outside (the rendered-text gap) |
@@ -757,7 +757,7 @@ Its explicitly local Git executor and the conflict worker's direct batch and tem
 
 The table has 178 rows, one for each declaration: 3 of `rank.go`, 9 of `ready.go`, 44 of `window.go`, 50 of `evaluator.go`, 22 of `evaluator_state.go`, 18 of `queuecap.go`, 2 of `tail.go`, 5 of `snapshot.go`, 2 of `approvalcheck.go`, 3 of `carryproof.go` and 20 of `checkrun.go`.
 `awk '/^func /{n++} END{print n}'` over those eleven files prints 178.
-Of the rows, 66 are Modeled, 29 Replayed and 83 Outside the model; none is left not classified.
+Of the rows, 66 are Modeled, 30 Replayed and 82 Outside the model; none is left not classified.
 
 #### Delivery window functions the replays drive
 

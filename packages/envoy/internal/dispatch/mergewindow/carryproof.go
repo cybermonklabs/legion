@@ -23,9 +23,9 @@ type CarryLookups struct {
 // CarryQuestion is one immutable forward-merge question at a pull request's own base.
 type CarryQuestion = carryKey
 
-// CarryQuestions is exactly the ordered, deduplicated question set the live evaluator
-// selects before consulting its memo. Unread history, an unknown base, check mode,
-// a known refusal and a read queue place add no questions.
+// CarryQuestions is the ordered, deduplicated question set the live evaluator selects before
+// consulting its memo when s.BaseSHA is known. Unread history, an empty s.BaseSHA, an unknown
+// layer base, check mode, a known refusal and a read queue place add no questions.
 func CarryQuestions(s Snapshot) []CarryQuestion {
 	if s.ApprovalCheck.CheckMode(s.RequiredChecks) || s.BaseSHA == "" {
 		return nil
