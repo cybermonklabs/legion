@@ -4713,7 +4713,7 @@ In shared mode, `priority_members_recompute` takes its target rows in `issues` `
 A status, claim, close or event append updates its issue row (the append advances `last_seq`) and holds it through its deferred field trigger.
 If that writer committed first, the recompute's next statement sees its fields; if it comes later, its update waits for the recompute to commit, then its field trigger updates the recomputed rows.
 An in-flight target writer makes the nonwaiting lock refuse with SQLSTATE `40001` and `priority_members_recompute: a target issue's row is held by a write in flight`.
-`writeIssue` answers `503 WRITE_CONFLICT` with `Retry-After: 1` and keeps the PostgreSQL cause through `apiError.Unwrap()`; the route's error log records that cause.
+`writeIssue` answers `503 WRITE_CONFLICT` with `Retry-After: 1` and keeps the PostgreSQL cause through `apiError.Unwrap()`; its WARN line records the cause's SQLSTATE, the site and the route, never its message, as "Handler error lines" says.
 Exclusive-mode membership recomputes take no such row lock, and `issue_resolved_recompute` takes none in either mode because its inputs are protected by the tree locks or the exclusive key.
 
 The row locks on `issues` therefore include the marked recompute's nonwaiting `for share`, alongside row updates, the event broker's `for no key update` (`store.QueueOwnerRow`), compatibility-mode owner locks, a parent-status create's parent `for share`, foreign keys' `for key share`, and the last-event-pair backfill's `for no key update skip locked`.

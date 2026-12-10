@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -705,31 +708,46 @@ func TestOnlyTheProjectionTargetRowRefusalIsAWriteConflict(t *testing.T) {
 	}
 }
 
+// A projection write conflict writes one WARN line through logHandlerError: the answer's code, the
+// cause's SQLSTATE, the site of the handler that answered it and the registered route, served
+// through the access log's recorder as a route is. The line holds neither the PostgreSQL message
+// nor the words of any wrapper, and no ERROR line calls the refusal a server fault. The caller is
+// answered 503 WRITE_CONFLICT.
 func TestAProjectionWriteConflictLogsItsRouteAndCause(t *testing.T) {
 	// Not parallel: captureLogs swaps the default logger.
 	logs := captureLogs(t)
 	pgErr := &pgconn.PgError{Code: "40001", Message: priorityMembersRowLockMessage}
 	conflict := priorityMembersWriteConflict(fmt.Errorf("commit issue write: %w", pgErr))
-	mux := http.NewServeMux()
-	mux.HandleFunc("PATCH /api/v2/issues/{key}", withAPIVersion(apiV2, func(w http.ResponseWriter, r *http.Request) {
-		// A caller's wrapper is not part of the logged cause.
+	const route = "PATCH /api/v2/issues/{key}"
+	var site string
+	handler := accesslog.HandlerFunc(route, withAPIVersion(apiV2, func(w http.ResponseWriter, r *http.Request) {
+		pc, _, _, _ := runtime.Caller(0)
+		site = path.Base(runtime.FuncForPC(pc).Name())
 		(&server{}).writeHandlerError(w, r, fmt.Errorf("outer-caller-context: %w", conflict))
-	}))
-	request := httptest.NewRequest(http.MethodPatch, "/api/v2/issues/ALPHA-1", nil)
+	}), nil)
 	response := httptest.NewRecorder()
-	mux.ServeHTTP(response, request)
-	line := logs.String()
-	for _, want := range []string{
-		"level=WARN", "dispatch: projection write conflicted with a write in flight",
-		"method=PATCH", `route="PATCH /api/v2/issues/{key}"`, "code=WRITE_CONFLICT",
-		"commit issue write:", priorityMembersRowLockMessage, "40001",
-	} {
-		if !strings.Contains(line, want) {
-			t.Errorf("log lacks %q: %s", want, line)
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPatch, "/api/v2/issues/ALPHA-1", nil))
+	logged := logs.String()
+	var warnings []string
+	for line := range strings.Lines(logged) {
+		if strings.Contains(line, `msg="dispatch: projection write conflicted with a write in flight"`) {
+			warnings = append(warnings, line)
 		}
 	}
-	if strings.Contains(line, "outer-caller-context") || strings.Contains(line, "level=ERROR") {
-		t.Errorf("conflict logged outer caller context or a server fault: %s", line)
+	if len(warnings) != 1 {
+		t.Fatalf("logged %d projection-conflict lines, want 1:\n%s", len(warnings), logged)
+	}
+	for _, want := range []string{
+		"level=WARN", "code=WRITE_CONFLICT", "error.sqlstate=40001", `route="` + route + `"`, "site=" + site + ":",
+	} {
+		if !strings.Contains(warnings[0], want) {
+			t.Errorf("the conflict's line lacks %q: %s", want, warnings[0])
+		}
+	}
+	for _, unwanted := range []string{priorityMembersRowLockMessage, "commit issue write:", "outer-caller-context", "level=ERROR"} {
+		if strings.Contains(logged, unwanted) {
+			t.Errorf("the log holds %q:\n%s", unwanted, logged)
+		}
 	}
 	if got := dependencyAnswerOf(t, response); got != (dependencyAnswer{http.StatusServiceUnavailable, "WRITE_CONFLICT"}) {
 		t.Fatalf("answered %d %s, want 503 WRITE_CONFLICT", response.Code, response.Body)

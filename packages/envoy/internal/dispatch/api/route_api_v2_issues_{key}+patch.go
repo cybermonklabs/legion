@@ -150,6 +150,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
 			specWriterNotArchitectRefusal,
 			apicode.Refusal{Condition: apicode.LegionStatusWriteWithoutScope, Code: apicode.LegionStatusScopeRequired},
+			apicode.Refusal{Condition: apicode.ProjectionWriteConflict, Code: apicode.WriteConflict},
 		)...),
 	}
 })

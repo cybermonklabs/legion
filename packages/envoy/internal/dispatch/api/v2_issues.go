@@ -75,7 +75,6 @@ func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.ParentInvalid, Code: apicode.ParentInput},
 		{Condition: apicode.ParentChainTooDeep, Code: apicode.ParentTooDeep},
 		{Condition: apicode.DependencyLockContended, Code: apicode.DependencyContended},
-		{Condition: apicode.ProjectionWriteConflict, Code: apicode.WriteConflict},
 	}, more...)
 }
 

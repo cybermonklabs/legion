@@ -172,8 +172,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 			logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		if apiErr.code == apicode.WriteConflict && !closed {
-			slog.Warn("dispatch: projection write conflicted with a write in flight",
-				"method", r.Method, "route", r.Pattern, "code", name, "error", apiErr.cause)
+			logHandlerError(r, slog.LevelWarn, "dispatch: projection write conflicted with a write in flight", err, "code", name)
 		}
 		return
 	}

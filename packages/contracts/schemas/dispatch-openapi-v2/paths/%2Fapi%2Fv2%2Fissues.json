@@ -417,8 +417,7 @@
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401,
-      "WRITE_CONFLICT": 503
+      "UNAUTHORIZED": 401
     },
     "x-write-scope": "project-in-body"
   }

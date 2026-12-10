@@ -311,8 +311,9 @@ const priorityMembersRowLockMessage = "priority_members_recompute: a target issu
 // priorityMembersWriteConflict maps only the recompute's refusal of an in-flight target row
 // to 503 WRITE_CONFLICT with Retry-After: 1. The PostgreSQL cause has SQLSTATE 40001 and
 // message "priority_members_recompute: a target issue's row is held by a write in flight".
-// apiError.Unwrap preserves it for errors.As, conflict classification and route error logs;
-// callers receive the coded refusal rather than an uncoded 500.
+// apiError.Unwrap preserves it for errors.As and conflict classification, and the handler's
+// WARN line (logHandlerError) records its SQLSTATE, not its message; callers receive the coded
+// refusal rather than an uncoded 500.
 func priorityMembersWriteConflict(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "40001" && pgErr.Message == priorityMembersRowLockMessage {
