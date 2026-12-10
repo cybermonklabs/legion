@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk this package owns over
@@ -33,10 +36,19 @@ import (
 // that took a pod a pause held (endTakenPodHold retells the start of each wake still coming back,
 // read by the start's own claim, startNamesClaim), and a project's pause's stops of its live
 // claims (the pause's transaction and the boot's pass read them, liveClaimsOf; the daemon's
-// catch-up and the boot's pass ask each stop the pause has not asked, askPauseStopsTx). A row's
-// control reads the claim by role — the role's own token alone where the walk must reach a second
-// claim, or every claim of the role where it must leave one alone — under which the walk acts on
-// the wrong set of claims.
+// catch-up and the boot's pass ask each stop the pause has not asked, askPauseStopsTx). They are
+// also the release's record and the give-up's settle of a release whose record failed, which each
+// tell again the start of each wake taken under the release's mark (RecordPodRelease and
+// SettleUnrecordedRelease, through retellWakesUnderRelease, which reads each start by the claim it
+// names, startNamesClaimIn), and two guards that wait for every claim before the issue's disk or
+// the tree goes: a close's wait for each stored claim of its issue that may still run
+// (IssueSuspension, through issueStopFences) and the reserved cleanup's wait for each claim of the
+// tree that has not retired (CleanupReservedTree, through pendingTreeClaims). A row's control reads
+// the claim by role — the role's own token alone where the walk must reach a second claim, or every
+// claim of the role where it must leave one alone — under which the walk acts on the wrong set of
+// claims. The two guards' reads and the retell's read of the starts are SQL over the claims or the
+// starts and resolve no role to a claim, so their control keeps only the role's own token at that
+// read (ownTokenSQL, startOwnTokenSQL), under which the read sees no second claim.
 func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -50,6 +62,9 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"the finish of a replacement reaches the second claim's held wake", endTakenPodHoldReachesSecondClaim},
 		{"the pause's stops ask the stop of the second claim of a role", pauseStopsReachSecondClaim},
 		{"the cancel retells the start of the second claim's wake", cancelRetellsSecondClaimsWake},
+		{"the release's record and the give-up's settle retell the start of the second claim's wake", releaseRecordRetellsSecondClaimsWake},
+		{"the close's suspension waits for the second claim of a role that may still run", issueStopFencesWaitsForSecondClaim},
+		{"the tree's cleanup waits for the second claim of a role that has not retired", pendingTreeClaimsWaitsForSecondClaim},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
 	}
@@ -604,5 +619,139 @@ func cancelRetellsSecondClaimsWake(t *testing.T) {
 				t.Fatalf("the own claim's wake start task = %q, want %q unchanged: no wake of it was taken under the mark, so the retell leaves it; the role join would retell it", task, ownTask)
 			}
 		})
+	}
+}
+
+// releaseRecordRetellsSecondClaimsWake seeds a release of the root's pod that suspended two claims
+// of the implementer, the role's own and a numbered agent's (releaseTwoClaimsOfTheImplementer), a
+// wake's own start of each queued after it (queueClaimWakeStart) and an open resume of the second
+// claim alone, as a wake of it taken under the mark leaves it. Each write that ends the release
+// tells again the start of each wake taken under its mark (retellWakesUnderRelease): the release's
+// record (RecordPodRelease) and the give-up's settle of a release whose record failed
+// (SettleUnrecordedRelease). Each reads the claims of the resumes taken under the mark
+// (wakeTakenUnderMark), here the second claim's alone, and their starts by the claim each start
+// names, or by its role's own claim where it names none (startNamesClaimIn). So each tells the
+// second claim's start again in the release's words and leaves the own claim's, whose claim no wake
+// brought back. A read of the starts by the role's own token alone tells the second claim's start
+// nothing, and the woken agent reads that a pause kept the pod the release took.
+func releaseRecordRetellsSecondClaimsWake(t *testing.T) {
+	t.Parallel()
+	retold := func(kind, detail, task string) string {
+		return "the release's " + kind + " wake of " + detail + ": " + task
+	}
+	for _, tc := range []struct {
+		name string
+		end  func(ctx context.Context, st *Store) error
+	}{
+		{name: "the release's record", end: func(ctx context.Context, st *Store) error {
+			_, wrote, err := st.RecordPodRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue, Generation: 1,
+				Roles: []string{string(claim.RoleImplementer)}, At: time.Now().UTC(), WakeTask: retold})
+			if err == nil && !wrote {
+				return errors.New("the record wrote no row of the release")
+			}
+			return err
+		}},
+		{name: "the give-up's settle of a release whose record failed", end: func(ctx context.Context, st *Store) error {
+			recorded, err := st.SettleUnrecordedRelease(ctx, "legion", rootIssue, 0, time.Now().UTC(), retold)
+			if err == nil && recorded {
+				return errors.New("the settle read a record of the release, so it settled nothing")
+			}
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := context.Background()
+			openRunningTree(t, st)
+			second := secondAgentClaimToken(t, claim.RoleImplementer)
+			releaseTwoClaimsOfTheImplementer(t, st, second)
+			const ownTask, secondTask = "the own claim's wake task", "the second claim's wake task"
+			queueClaimWakeStart(t, st, "", ownTask)
+			queueClaimWakeStart(t, st, second, secondTask)
+			if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at)
+				values (0, 'legion', $1, 'implementer', $2, 'checks', now())`, rootIssue, string(second)); err != nil {
+				t.Fatalf("open the resume of the second claim: %v", err)
+			}
+			if err := tc.end(ctx, st); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if task, want := wakeStartTaskOf(t, st, second), retold(pods.WakeChecks, "the wake's detail", secondTask); task != want {
+				t.Fatalf("the second claim's wake start task after %s = %q, want %q retold: the retell reaches the second claim, whose wake was taken under the mark",
+					tc.name, task, want)
+			}
+			if task := wakeStartTaskOf(t, st, ""); task != ownTask {
+				t.Fatalf("the own claim's wake start task after %s = %q, want %q unchanged: no wake of it was taken under the mark, so the retell leaves it",
+					tc.name, task, ownTask)
+			}
+		})
+	}
+}
+
+// issueStopFencesWaitsForSecondClaim seeds the lingering root's two claims of the implementer: the
+// role's own, suspended with no process recorded, and a numbered agent's, still working. A close's
+// authorizer (IssueSuspension) waits, before the issue's Sandbox and its disk are deleted, for each
+// stored claim of the issue that may still hold a process (issueStopFences, claimMayRun), so it
+// waits on the second claim and authorizes nothing. A read of the issue's claims narrowed to the
+// role's own token finds no claim that may run, and the close deletes the disk under the second
+// claim's turn.
+func issueStopFencesWaitsForSecondClaim(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	openLingeringTree(t, st)
+	own, second := rootToken(claim.RoleImplementer), secondAgentClaimToken(t, claim.RoleImplementer)
+	for _, c := range []struct {
+		token claim.Token
+		state supervise.ClaimState
+	}{{own, supervise.StateSuspended}, {second, supervise.StateWorking}} {
+		if err := st.PutClaim(ctx, supervise.Claim{Token: c.token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: c.state}); err != nil {
+			t.Fatalf("seed the %s claim %s: %v", c.state, c.token, err)
+		}
+	}
+	act, err := st.IssueSuspension(ctx, "legion", IssueClose{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: 10},
+		record.OutOfWorkflow)
+	if !errors.Is(err, wait.ErrWaiting) || act || !strings.Contains(err.Error(), string(second)+":") {
+		t.Fatalf("the suspension of %s = %t, %v; want a wait naming the second claim %s, which may still run: the close waits for every stored claim of the issue",
+			rootIssue, act, err, second)
+	}
+}
+
+// pendingTreeClaimsWaitsForSecondClaim admits two claims of the implementer of the lingering tree,
+// the role's own and a numbered agent's, retires the own claim, and reserves the tree's cleanup. The
+// cleanup (CleanupReservedTree) waits, releasing nothing, for each claim of the tree that has not
+// retired (pendingTreeClaims), so it waits on the second claim, still queued. A census narrowed to
+// the role's own token sees only the retired own claim, and the release deletes the tree's
+// resources under the second claim.
+func pendingTreeClaimsWaitsForSecondClaim(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	openLingeringTree(t, st)
+	own := supervise.Claim{Token: rootToken(claim.RoleImplementer), Project: "legion", Tree: rootIssue, Issue: rootIssue,
+		Role: claim.RoleImplementer, State: supervise.StateQueued}
+	second := own
+	second.Token = secondAgentClaimToken(t, claim.RoleImplementer)
+	bound, err := st.AdmitClaim(ctx, own)
+	if err != nil {
+		t.Fatalf("admit the own claim %s: %v", own.Token, err)
+	}
+	if _, err := st.AdmitClaim(ctx, second); err != nil {
+		t.Fatalf("admit the second claim %s: %v", second.Token, err)
+	}
+	bound.State = supervise.StateRetired
+	if err := st.PutClaim(ctx, bound); err != nil {
+		t.Fatalf("retire the own claim %s: %v", own.Token, err)
+	}
+	lifecycle, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	if err != nil || !reserved {
+		t.Fatalf("reserve the cleanup of %s = reserved %t, %v", rootIssue, reserved, err)
+	}
+	releaser := &countingReleaser{}
+	err = st.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser)
+	if !errors.Is(err, wait.ErrWaiting) || releaser.calls != 0 || !strings.Contains(err.Error(), string(second.Token)+":"+string(supervise.StateQueued)) {
+		t.Fatalf("the cleanup of %s = %v after %d releases; want a wait naming the second claim %s and no release: the cleanup waits for every claim of the tree",
+			rootIssue, err, releaser.calls, second.Token)
 	}
 }
