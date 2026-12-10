@@ -324,13 +324,15 @@ func declaredPinnedFootnotes(t *testing.T) {
 		storeDeclaredVersion(t, database, issues[index].PrimaryArtifactID, 1, v)
 	}
 	for index, v := range variants {
-		pinned := url.Values{"to": {"dispatch://" + issues[index].Key + "/spec#b-r1@v1"}}.Encode()
-		for _, target := range []string{"/api/v1/references?" + pinned, "/api/v2/references?" + pinned} {
-			tree := treeAt(t, handler, target, "node.pin.text_tree")
-			if labelled := strings.Contains(string(tree), "footnote_reference"); labelled == v.newer {
-				t.Errorf("GET %s (footnoteParseOf) over %s draws the pin's tree with footnote labels %t, want %t:\n\t%s", target, v.name, labelled, !v.newer, tree)
+		t.Run(v.name, func(t *testing.T) {
+			pinned := url.Values{"to": {"dispatch://" + issues[index].Key + "/spec#b-r1@v1"}}.Encode()
+			for _, target := range []string{"/api/v1/references?" + pinned, "/api/v2/references?" + pinned} {
+				tree := treeAt(t, handler, target, "node.pin.text_tree")
+				if labelled := strings.Contains(string(tree), "footnote_reference"); labelled == v.newer {
+					t.Errorf("GET %s (footnoteParseOf) over %s draws the pin's tree with footnote labels %t, want %t:\n\t%s", target, v.name, labelled, !v.newer, tree)
+				}
 			}
-		}
+		})
 	}
 }
 
@@ -370,29 +372,31 @@ func declaredLatestFootnotes(t *testing.T) {
 	}
 	type drawnTree struct{ target, path string }
 	for index, v := range variants {
-		issue := issues[index]
-		latest, err := documents.TextWithSchemaVersion(context.Background(), issue.PrimaryArtifactID)
-		if served := err == nil && latest.RendererVersion != nil && latest.Text == stored[index] && latest.SchemaVersion == v.declares; !served {
-			t.Errorf("the document service reads the latest text of %s's spec over %s as %q declaring %d, with a renderer version %t (%v); want version 1 as it is stored (storedText), %q declaring %d with its renderer version, so the reads take the path this row walks",
-				issue.Key, v.name, latest.Text, latest.SchemaVersion, latest.RendererVersion != nil, err, stored[index], v.declares)
-			continue
-		}
-		requirement := refs.BlockRef("dispatch://"+issue.Key+"/spec", "r1")
-		unpinned := url.Values{"to": {requirement}}.Encode()
-		reads := []drawnTree{
-			{"/api/v1/references?" + unpinned, "node.text_tree"},
-			{"/api/v2/references?" + unpinned, "node.text_tree"},
-			{"/api/v1/issues/" + issue.Key + "/proposed", "nodes.0.excerpt.text_tree"},
-		}
-		for _, route := range referenceTargetsRoutes {
-			reads = append(reads, drawnTree{route.target(requirement), route.members + ".0.text_tree"})
-		}
-		for _, read := range reads {
-			tree := treeAt(t, handler, read.target, read.path)
-			if labelled := strings.Contains(string(tree), "footnote_reference"); labelled == v.newer {
-				t.Errorf("GET %s (documentVersionAt, footnoteParseOf) over %s draws the requirement's tree with footnote labels %t, want %t:\n\t%s", read.target, v.name, labelled, !v.newer, tree)
+		t.Run(v.name, func(t *testing.T) {
+			issue := issues[index]
+			latest, err := documents.TextWithSchemaVersion(context.Background(), issue.PrimaryArtifactID)
+			if served := err == nil && latest.RendererVersion != nil && latest.Text == stored[index] && latest.SchemaVersion == v.declares; !served {
+				t.Errorf("the document service reads the latest text of %s's spec over %s as %q declaring %d, with a renderer version %t (%v); want version 1 as it is stored (storedText), %q declaring %d with its renderer version, so the reads take the path this row walks",
+					issue.Key, v.name, latest.Text, latest.SchemaVersion, latest.RendererVersion != nil, err, stored[index], v.declares)
+				return
 			}
-		}
+			requirement := refs.BlockRef("dispatch://"+issue.Key+"/spec", "r1")
+			unpinned := url.Values{"to": {requirement}}.Encode()
+			reads := []drawnTree{
+				{"/api/v1/references?" + unpinned, "node.text_tree"},
+				{"/api/v2/references?" + unpinned, "node.text_tree"},
+				{"/api/v1/issues/" + issue.Key + "/proposed", "nodes.0.excerpt.text_tree"},
+			}
+			for _, route := range referenceTargetsRoutes {
+				reads = append(reads, drawnTree{route.target(requirement), route.members + ".0.text_tree"})
+			}
+			for _, read := range reads {
+				tree := treeAt(t, handler, read.target, read.path)
+				if labelled := strings.Contains(string(tree), "footnote_reference"); labelled == v.newer {
+					t.Errorf("GET %s (documentVersionAt, footnoteParseOf) over %s draws the requirement's tree with footnote labels %t, want %t:\n\t%s", read.target, v.name, labelled, !v.newer, tree)
+				}
+			}
+		})
 	}
 }
 
