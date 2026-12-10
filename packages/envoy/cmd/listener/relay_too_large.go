@@ -96,6 +96,7 @@ func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID str
 	if err := m.delivery.consumers.Publish(ctx, frame); err != nil {
 		return errors.Join(refusal, fmt.Errorf("publish its notice: %w", err))
 	}
+	_ = msg.Ack()
 	m.logger.Warn("session relay sent a notice in place of a message too large to relay; the session's answer to the notice settles the message",
 		slog.String("session_id", sessionID),
 		slog.Uint64("stream_seq", msg.StreamSeq),
