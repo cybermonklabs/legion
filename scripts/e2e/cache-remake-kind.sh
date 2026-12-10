@@ -39,6 +39,10 @@ begin() { check=$1; check_started=$SECONDS; echo "== $check"; }
 note() { echo "   $*"; }
 pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
+# fail_quoting is fail for a message that quotes GitHub's answer: its FAIL line goes out inside a
+# ci_log_guard block (lib/kind-sandbox.sh sources .github/scripts/ci-log-guard.sh), which closes
+# before the run exits.
+fail_quoting() { ci_log_guard echo "FAIL $check: $*"; exit 1; }
 void() { void_reason=$*; echo "VOID $check: $*" >&2; exit 2; }
 
 cleanup() {
@@ -110,22 +114,27 @@ pass
 
 begin arms
 head=$(git -C "$root" rev-parse HEAD)
-compare=$(curl -sS --max-time 60 -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' \
+compare=$(ci_log_guard_stderr curl -sS --max-time 60 -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' \
   "https://api.github.com/repos/cybermonklabs/legion/compare/main...$head") || fail "could not read GitHub's compare of main...$head"
 code=${compare##*$'\n'} answer=${compare%$'\n'*}
 case $code in
   200) ;;
-  403 | 429) void "GitHub's anonymous compare of main...$head answered $code (rate limit): $(jq -r '.message // empty' <<<"$answer" 2>/dev/null || true)" ;;
-  *) fail "GitHub's compare of main...$head answered $code: $(head -c 500 <<<"$answer")" ;;
+  403 | 429)
+    # GitHub's message goes out inside a block, and the void's reason, which the run's last line
+    # repeats, leaves it out.
+    ci_log_guard printf "GitHub's message: %s\n" "$(jq -r '.message // empty' <<<"$answer" 2>/dev/null || true)"
+    void "GitHub's anonymous compare of main...$head answered $code (rate limit); its message is above"
+    ;;
+  *) fail_quoting "GitHub's compare of main...$head answered $code: $(head -c 500 <<<"$answer")" ;;
 esac
 base=$(jq -r '.merge_base_commit.sha // empty' <<<"$answer") || fail "GitHub's compare of main...$head did not return JSON"
 [[ $base =~ ^[0-9a-f]{40}$ ]] || fail "GitHub's compare of main...$head did not name a merge base SHA"
 [ "$base" != "$head" ] || fail "$head is its own merge base with main; there is no negative control"
 git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null || {
   if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
-    git -C "$root" fetch --depth=1 origin "$base"
+    ci_log_guard git -C "$root" fetch --depth=1 origin "$base"
   else
-    git -C "$root" fetch origin "$base"
+    ci_log_guard git -C "$root" fetch origin "$base"
   fi
 } || fail "could not fetch merge base $base from origin"
 image=${LEGION_E2E_IMAGE:-}
@@ -157,8 +166,8 @@ while IFS= read -r -d '' path; do
   jq -cn --arg path "$root/$path" --arg replacement "$replacement" '{($path): $replacement}' >>"$overlay_entries"
 done <"$changes"
 jq -s '{Replace: add}' "$overlay_entries" >"$overlay"
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/head.test" ./internal/daemon
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -overlay "$overlay" -o "$work/base.test" ./internal/daemon
+CGO_ENABLED=0 ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e -o "$work/head.test" ./internal/daemon
+CGO_ENABLED=0 ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e -overlay "$overlay" -o "$work/base.test" ./internal/daemon
 pass
 
 run_arm base "$work/base.test"

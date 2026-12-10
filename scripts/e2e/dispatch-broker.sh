@@ -79,6 +79,8 @@ done
 # call comes after the tool check above.
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 # require_loopback_env assigns db_host the host libpq reads, or its own refusal line.
 db_host=''
@@ -87,7 +89,7 @@ require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops data
 echo "PostgreSQL at $db_host (LEGION_TEST_PG_DSN, not printed); BROKER_TEST_DATABASE_URL is set to it"
 if [ ! -d "$root/node_modules" ]; then
   echo "$root/node_modules is missing; running bun install at the checkout's root"
-  (cd "$root" && bun install) || fail "bun install at $root failed"
+  (cd "$root" && ci_log_guard bun install) || fail "bun install at $root failed"
 fi
 
 export_broker_database_url() {
@@ -113,6 +115,6 @@ echo "go test's output goes to $log as well"
 check=tests
 cd "$root/packages/daemon"
 GOCACHE=${GOCACHE:-${TMPDIR:-/tmp}/go-build} GOGC=20 GOMAXPROCS=2 \
-  go test -p=1 -tags e2e -count=1 -timeout 30m -v -run "$run" ./internal/daemon/ 2>&1 | tee "$log"
+  go test -p=1 -tags e2e -count=1 -timeout 30m -v -run "$run" ./internal/daemon/ 2>&1 | tee "$log" | ci_log_guard cat
 missing=$(go_tests_passed "$log" "${tests[@]}") ||
   fail "go test exited 0, and printed no --- PASS line for $missing: a skipped test, or a -run that matches no test, exits 0; see $log"

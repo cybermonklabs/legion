@@ -60,6 +60,8 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/tar-pin-verdict.sh
 . "$root/scripts/e2e/lib/tar-pin-verdict.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 
 # The three ci copies of .github/ci-images.yaml: alpine 3.24.4, the base of the tar stage, which
 # compiles the wrapper; ubuntu 26.04; debian trixie-slim, the worker image's runtime-base.
@@ -87,7 +89,8 @@ fail() {
   tar_pin_error "$check: $*" >&2
   exit 1
 }
-# indent FILE prints FILE under the step's notes.
+# indent FILE prints FILE under the step's notes. A file that holds an archive's or a registry's
+# text is printed through ci_log_guard, and fail's annotation follows once its block has closed.
 indent() { sed 's/^/   | /' "$1"; }
 
 # cleanup removes the two long-lived containers and the work directory, and prints the run's last
@@ -125,7 +128,7 @@ stanzas() {
   note "$pocket main: $index"
   in_ubuntu /usr/lib/apt/apt-helper cat-file "$index" | awk 'BEGIN{RS="";ORS="\n\n"} /^Package: tar\n/' > "$file" ||
     fail "/usr/lib/apt/apt-helper cat-file $index failed"
-  indent "$file"
+  ci_log_guard indent "$file"
   mapfile -t versions < <(tar_pin_versions "$file")
   if [ "${#versions[@]}" -eq 0 ]; then
     note "$pocket main holds no Package: tar stanza"
@@ -166,14 +169,14 @@ begin wrapper
 docker run --rm --cpus 1 --memory 1g -v "$root:/repo:ro" -v "$work:/work" "$alpine_image" \
   sh -c 'apk add --no-cache gcc musl-dev linux-headers && gcc --version | sed -n 1p && gcc -static -O2 -Wall -Wextra -Werror -o /work/openat2-enosys /repo/packages/daemon/docker/tar/openat2-enosys.c && chown "$1:$2" /work/openat2-enosys' \
   sh "$(id -u)" "$(id -g)" > "$evidence/wrapper.log" 2>&1 || {
-  indent "$evidence/wrapper.log"
+  ci_log_guard indent "$evidence/wrapper.log"
   fail "alpine 3.24.4 did not compile packages/daemon/docker/tar/openat2-enosys.c; its log is above"
 }
-indent "$evidence/wrapper.log"
+ci_log_guard indent "$evidence/wrapper.log"
 pass
 
 begin ubuntu-apt
-docker run -d --rm --cpus 2 --memory 2g --name "$ubuntu" -v "$root:/repo:ro" -v "$work:/work:ro" "$ubuntu_image" sleep infinity >/dev/null ||
+ci_log_guard_stderr docker run -d --rm --cpus 2 --memory 2g --name "$ubuntu" -v "$root:/repo:ro" -v "$work:/work:ro" "$ubuntu_image" sleep infinity >/dev/null ||
   fail "docker run of ubuntu 26.04 failed"
 # shellcheck disable=SC2016 # expanded by the container's shell
 note "$(in_ubuntu sh -c '. /etc/os-release && echo "$PRETTY_NAME"')"
@@ -183,7 +186,7 @@ in_ubuntu cat /etc/apt/sources.list.d/ubuntu.sources > "$evidence/ubuntu.sources
   fail "ubuntu 26.04 holds no /etc/apt/sources.list.d/ubuntu.sources"
 indent "$evidence/ubuntu.sources"
 in_ubuntu apt-get update --error-on=any -o Acquire::Retries=3 > "$evidence/ubuntu-apt.log" 2>&1 || {
-  indent "$evidence/ubuntu-apt.log"
+  ci_log_guard indent "$evidence/ubuntu-apt.log"
   fail "apt-get update failed in ubuntu 26.04; its log is above"
 }
 # shellcheck disable=SC2016 # apt's own format fields, not the shell's
@@ -213,12 +216,12 @@ control ubuntu-enosys "$ubuntu" setpriv --reuid=1000 --regid=1000 --clear-groups
 pass
 
 begin debian-tar
-docker run -d --rm --cpus 2 --memory 2g --name "$debian" -v "$root:/repo:ro" -v "$work:/work:ro" "$debian_image" sleep infinity >/dev/null ||
+ci_log_guard_stderr docker run -d --rm --cpus 2 --memory 2g --name "$debian" -v "$root:/repo:ro" -v "$work:/work:ro" "$debian_image" sleep infinity >/dev/null ||
   fail "docker run of debian trixie-slim failed"
 # shellcheck disable=SC2016 # expanded by the container's shell
 note "$(in_debian sh -c '. /etc/os-release && echo "$PRETTY_NAME"')"
 { in_debian apt-get update --error-on=any -o Acquire::Retries=3 && in_debian apt-get install -y --only-upgrade tar; } > "$evidence/debian-apt.log" 2>&1 || {
-  indent "$evidence/debian-apt.log"
+  ci_log_guard indent "$evidence/debian-apt.log"
   fail "apt-get update or the upgrade of tar failed in debian trixie-slim; its log is above"
 }
 note "installed: nothing beyond the upgrade of tar, since tar-check.sh's runs need no program trixie-slim lacks"

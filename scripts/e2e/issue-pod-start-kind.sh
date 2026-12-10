@@ -102,6 +102,10 @@ begin() { check=$1; check_started=$SECONDS; echo "== $check"; }
 note() { echo "   $*"; }
 pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
+# fail_quoting is fail for a message that quotes a server's text (git's or GitHub's, or the
+# workspace-init log that holds git's): its FAIL line goes out inside a ci_log_guard block
+# (lib/kind-sandbox.sh sources .github/scripts/ci-log-guard.sh), which closes before the run exits.
+fail_quoting() { ci_log_guard echo "FAIL $check: $*"; exit 1; }
 # void ends the run with exit 2: what it would measure cannot be measured on this runner now.
 void() { void_reason=$*; echo "VOID $check: $*" >&2; exit 2; }
 
@@ -110,7 +114,7 @@ void() { void_reason=$*; echo "VOID $check: $*" >&2; exit 2; }
 # busybox container removes it.
 remove_arm_volumes() {
   [ -n "$arm_volumes" ] || return 0
-  docker run --rm --cpus 1 --memory 256m -v "$volumes:$volumes" "$kind_busybox" rm -rf -- "$arm_volumes" ||
+  ci_log_guard docker run --rm --cpus 1 --memory 256m -v "$volumes:$volumes" "$kind_busybox" rm -rf -- "$arm_volumes" ||
     echo "could not remove $arm_volumes, which the arm's volumes are in; remove it by hand" >&2
   arm_volumes=
 }
@@ -136,13 +140,13 @@ worker_image() {
 }
 
 # github_tip prints GitHub's tip of the repository's default branch, as git ls-remote reads it. git's
-# own stderr, a refusal's reason among it, goes to the transcript.
+# own stderr, a refusal's reason among it, goes to the transcript inside a ci_log_guard block.
 github_tip() {
   local answer
-  answer=$(GIT_TERMINAL_PROMPT=0 git ls-remote "https://github.com/$repository" "refs/heads/$default_branch") ||
+  answer=$(GIT_TERMINAL_PROMPT=0 ci_log_guard_stderr git ls-remote "https://github.com/$repository" "refs/heads/$default_branch") ||
     fail "git ls-remote https://github.com/$repository refs/heads/$default_branch failed"
   answer=${answer%%[[:space:]]*}
-  [[ $answer =~ ^[0-9a-f]{40}$ ]] || fail "git ls-remote names no $default_branch of https://github.com/$repository: $answer"
+  [[ $answer =~ ^[0-9a-f]{40}$ ]] || fail_quoting "git ls-remote names no $default_branch of https://github.com/$repository: $answer"
   echo "$answer"
 }
 
@@ -262,10 +266,10 @@ run_arm() {
 
   begin "$arm-log"
   local log
-  log=$(kind_k -n legion logs "$pod" -c workspace-init) || fail "kubectl logs $pod -c workspace-init: $log"
+  log=$(kind_k -n legion logs "$pod" -c workspace-init) || fail_quoting "kubectl logs $pod -c workspace-init: $log"
   printf '%s\n' "$log" >"$arm_evidence/workspace-init.log"
   workspace=$(sed -n 's|^workspace-init: \(/[^ ]*\) on [^ ]* from [^ ]*$|\1|p' <<<"$log" | tail -n 1)
-  [ -n "$workspace" ] || fail "pod $pod's workspace-init log ends with no workspace line: $(tail -n 3 <<<"$log")"
+  [ -n "$workspace" ] || fail_quoting "pod $pod's workspace-init log ends with no workspace line: $(tail -n 3 <<<"$log")"
   if [ "$arm" = head ]; then
     local steps bad sum total
     steps=$(grep '^workspace-init: step ' <<<"$log") || fail "pod $pod's workspace-init log has no step line"
@@ -280,9 +284,9 @@ run_arm() {
   else
     local summary
     summary=$(grep -E '^workspace-init: [0-9,]+ bytes from the repository cache .+ in [^ ]+, its history verified in [^;]+; [0-9,]+ bytes from GitHub for the delta \([0-9]+ refs?\)$' <<<"$log" | tail -n 1) ||
-      fail "pod $pod's workspace-init log has no summary line of the repository cache: $(tail -n 3 <<<"$log")"
-    note "the summary line's durations: the transfer $(sed -E 's/.* in ([^ ]+), its history verified in .*/\1/' <<<"$summary"), the history check $(sed -E 's/.*, its history verified in ([^;]+);.*/\1/' <<<"$summary")"
-    note "$summary"
+      fail_quoting "pod $pod's workspace-init log has no summary line of the repository cache: $(tail -n 3 <<<"$log")"
+    ci_log_guard note "the summary line's durations: the transfer $(sed -E 's/.* in ([^ ]+), its history verified in .*/\1/' <<<"$summary"), the history check $(sed -E 's/.*, its history verified in ([^;]+);.*/\1/' <<<"$summary")"
+    ci_log_guard note "$summary"
   fi
   note "the workspace: $workspace"
   pass
@@ -329,7 +333,7 @@ run_arm() {
     scratch=$arm_work/tips.git
     git init -q --bare "$scratch"
     git -C "$scratch" remote add origin "https://github.com/$repository"
-    GIT_TERMINAL_PROMPT=0 git -C "$scratch" fetch -q --no-tags --filter=tree:0 origin "$tip_t1" ||
+    GIT_TERMINAL_PROMPT=0 ci_log_guard git -C "$scratch" fetch -q --no-tags --filter=tree:0 origin "$tip_t1" ||
       fail "git fetch --filter=tree:0 of $tip_t1 from https://github.com/$repository"
     git -C "$scratch" merge-base --is-ancestor "$tip_t0" "$parent" ||
       fail "GitHub's tip before the second launch, $tip_t0 (T0), is no ancestor of @- $parent"
@@ -392,19 +396,22 @@ pass
 
 begin arms
 head=$(git -C "$root" rev-parse HEAD)
-compare=$(curl -sS -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' \
+compare=$(ci_log_guard_stderr curl -sS -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' \
   "https://api.github.com/repos/cybermonklabs/legion/compare/main...$head") ||
   fail "GitHub's compare of main...$head could not be read"
 code=${compare##*$'\n'} answer=${compare%$'\n'*}
 case $code in
   200) ;;
   403 | 429)
-    void "GitHub answered the anonymous compare of main...$head with $code (its rate limit): $(jq -r '.message // empty' <<<"$answer" 2>/dev/null || true)"
+    # GitHub's message goes out inside a block, and the void's reason, which the run's last line
+    # repeats, leaves it out.
+    ci_log_guard printf "GitHub's message: %s\n" "$(jq -r '.message // empty' <<<"$answer" 2>/dev/null || true)"
+    void "GitHub answered the anonymous compare of main...$head with $code (its rate limit); its message is above"
     ;;
-  *) fail "GitHub answered the compare of main...$head with $code: $(head -c 500 <<<"$answer")" ;;
+  *) fail_quoting "GitHub answered the compare of main...$head with $code: $(head -c 500 <<<"$answer")" ;;
 esac
 base=$(jq -r '.merge_base_commit.sha // empty' <<<"$answer") || true
-[[ $base =~ ^[0-9a-f]{40}$ ]] || fail "GitHub's compare of main...$head names no merge base commit: $(head -c 500 <<<"$answer")"
+[[ $base =~ ^[0-9a-f]{40}$ ]] || fail_quoting "GitHub's compare of main...$head names no merge base commit: $(head -c 500 <<<"$answer")"
 [ "$base" != "$head" ] || fail "$head is its own merge base with main, so the base arm and the head arm would run one commit"
 base_image=$(worker_image "$base")
 head_image=$(worker_image "$head")
@@ -413,7 +420,7 @@ note "base $base, the merge base of main and the head, runs $base_image"
 pass
 
 begin binaries
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/issue-pod-start.test" ./internal/daemon
+CGO_ENABLED=0 ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e -o "$work/issue-pod-start.test" ./internal/daemon
 pass
 
 run_arm base "$base" "$base_image"
@@ -423,9 +430,9 @@ head_run=$arm_run head_create_to_roles=$arm_create_to_roles
 
 begin verdict
 echo "ARM base commit=$base image=$base_image run=${base_run}s create-to-roles=${base_create_to_roles}s"
-cat "$evidence/base/workspace-init.log"
+ci_log_guard cat "$evidence/base/workspace-init.log"
 echo "ARM head commit=$head image=$head_image run=${head_run}s create-to-roles=${head_create_to_roles}s"
-cat "$evidence/head/workspace-init.log"
+ci_log_guard cat "$evidence/head/workspace-init.log"
 [ "$base_run" -gt 0 ] || fail "the base arm's workspace-init ran ${base_run}s, which no ratio can divide"
 ratio=$(awk -v head="$head_run" -v base="$base_run" 'BEGIN { printf "%.2f", head / base }')
 echo "ratio: the head's run is $ratio of the base's (${head_run}s / ${base_run}s)"

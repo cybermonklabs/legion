@@ -28,6 +28,10 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
+        # live-daemon-proof.sh and dispatch-broker.sh, which live-daemon-proof.test.ts,
+        # approved-version-news-runs.test.ts, go-tests-passed.test.ts and loopback-dsn.test.ts run,
+        # source it.
+        "//.github/scripts:ci-log-guard.sh",
         "//:reads_scripts_e2e_lib",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",

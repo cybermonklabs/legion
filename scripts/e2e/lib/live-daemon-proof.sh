@@ -82,6 +82,10 @@
 # with. It needs nothing of this file's.
 # shellcheck source-path=SCRIPTDIR source=go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# .github/scripts/ci-log-guard.sh holds ci_log_guard, which the run sends go's builds and install
+# and the driver's output through, so a server's text they copy to the log is no workflow command.
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 
 # require_dispatch_cli refuses a host where the proof's driver could not run the `dispatch` CLI,
 # with exit 1 and a FAIL line of its own, before the run builds or starts anything: that CLI is
@@ -177,7 +181,7 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 build_daemon_driver() {
   local ldflags=()
   [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2")
-  go -C "$root/packages/daemon" test -c -tags e2e "${ldflags[@]}" -o "$1" ./internal/daemon
+  ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e "${ldflags[@]}" -o "$1" ./internal/daemon
 }
 
 # require_test_pg_dsn TOOL... is the store's part of the prerequisites both runs make,
@@ -215,7 +219,7 @@ require_nats_server() {
     # go refuses.
     local goroot
     goroot=$(go env GOROOT) || fail "go env GOROOT failed"
-    GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
+    GOBIN="$work/bin" GOROOT=$goroot ci_log_guard "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
       fail "could not install nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
     nats_bin=$work/bin/nats-server
   fi
@@ -309,12 +313,13 @@ live_daemon_proof() {
   begin proof
   # The driver's steps print their own `== <name>` / `ok <name>` pair between this check's, so the
   # run's checks and the proof's read alike. The daemon's own log goes to the evidence directory
-  # rather than into them.
+  # rather than into them. proof.log keeps the driver's output bare, for go_tests_passed; the copy
+  # the transcript shows goes through ci_log_guard, since the driver prints go build's output.
   LEGION_E2E_NATS_URL="nats://127.0.0.1:$port_nats" \
     LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" \
     TMPDIR="$work" \
     "$driver" -test.count=1 -test.timeout="$timeout" -test.v \
-    -test.run "^$test_name\$" 2>&1 | tee "$evidence/proof.log" ||
+    -test.run "^$test_name\$" 2>&1 | tee "$evidence/proof.log" | ci_log_guard cat ||
     fail "the proof's driver failed; see $evidence/proof.log and $evidence/daemon.log"
   # A driver that skipped, or whose -test.run matched nothing, exits 0 having proved nothing.
   missing=$(go_tests_passed "$evidence/proof.log" "$test_name") ||

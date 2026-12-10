@@ -158,6 +158,8 @@ for variable in $(compgen -e); do
   esac
 done
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 drivers=$root/packages/pi-envoy/scripts/role-takeover
 channel_server=$root/packages/claude-envoy/bin/envoy-channel.ts
 
@@ -453,7 +455,8 @@ stack_pid=$!
 stack_ready() {
   grep -q '^dev-stack: ready\.' "$stack_log" 2>/dev/null && return 0
   kill -0 "$stack_pid" 2>/dev/null || {
-    tail -n 30 "$stack_log" >&2
+    # The log holds dev-stack.sh's go build output, whose own guard block a tail can cut in two.
+    ci_log_guard tail -n 30 "$stack_log"
     refuse "dev-stack.sh stopped before it was ready"
   }
   return 1

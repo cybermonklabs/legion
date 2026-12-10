@@ -498,6 +498,9 @@ const proofTools = [
   "paste",
   "grep",
   "rm",
+  "od",
+  "tr",
+  "cat",
 ];
 const proofPrograms = new Map(proofTools.map((name) => [name, hostTool(name)] as const));
 const proofHost = hostGate({ programs: proofTools });

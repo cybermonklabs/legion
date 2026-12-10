@@ -312,7 +312,8 @@ const mergedForward: History = ({ git, commit }, c0) => {
 
 /**
  * Lays out a scratch checkout in DIR/checkout and builds its history. Its first commit holds the
- * script and the libraries it sources, this checkout's part two driver (sessions_file), part one's
+ * script and the libraries it sources, .github/scripts/ci-log-guard.sh, which
+ * lib/live-daemon-proof.sh sources, this checkout's part two driver (sessions_file), part one's
  * three driver files and the Go of each of the control's seams (controlSeamFiles), each at the
  * path it has here, a placeholder of packages/envoy, which the control's base must hold, and the
  * two prompt files part two's base arm takes, with no news mark. HISTORY builds the rest on that
@@ -331,7 +332,12 @@ function scratchCheckout(dir: string, history: History) {
   for (const path of sourcedLibraries(script)) {
     copyFileSync(path, place(join("scripts", "e2e", relative(dirname(script), path))));
   }
-  for (const path of [sessionsFile, ...partOneDriverFiles, ...controlSeamFiles]) {
+  for (const path of [
+    sessionsFile,
+    ".github/scripts/ci-log-guard.sh",
+    ...partOneDriverFiles,
+    ...controlSeamFiles,
+  ]) {
     copyFileSync(join(repoRoot, path), place(path));
   }
   write({

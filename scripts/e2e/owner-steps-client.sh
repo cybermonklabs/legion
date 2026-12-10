@@ -51,6 +51,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 command -v bun >/dev/null || {
   echo "FAIL prerequisites: bun is not on PATH; the plugin's client runs under it" >&2
   exit 1
@@ -72,7 +74,7 @@ if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
 else
   fetch+=(origin refs/heads/main:refs/remotes/origin/main)
 fi
-"${fetch[@]}" || {
+ci_log_guard "${fetch[@]}" || {
   echo "FAIL prerequisites: ${fetch[*]} failed; the driver's merge order and its release before read the history of HEAD and of main" >&2
   exit 1
 }

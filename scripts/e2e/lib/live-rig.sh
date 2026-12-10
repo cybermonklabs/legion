@@ -370,7 +370,9 @@ EOF
   # run's checks and the proof's read alike. The daemon's own log goes to the evidence directory
   # rather than into them. The variables unset are those an agent's session carries that name the
   # Envoy, Dispatch and NATS it reaches, who it is there and its credentials, and where its Oh My Pi
-  # session is kept: the names the plugins and the daemon read. The rig names its own.
+  # session is kept: the names the plugins and the daemon read. The rig names its own. proof.log
+  # keeps the driver's output bare, for the reads below; the copy the transcript shows goes through
+  # ci_log_guard (lib/live-daemon-proof.sh sources it), since the driver prints go build's output.
   : >"$evidence/daemon.log"
   rm -f "$evidence/proof.log"
   env -u ENVOY_CONFIG_FILE -u ENVOY_MACHINE_ID -u ENVOY_URL -u ENVOY_TOKEN -u ENVOY_TOKEN_FILE \
@@ -392,7 +394,7 @@ EOF
     LEGION_E2E_RIG_LEAVE_OUT="${LEGION_E2E_RIG_LEAVE_OUT:-}" \
     TMPDIR="$work" \
     "$driver" -test.count=1 -test.timeout="${LIVE_RIG_TEST_TIMEOUT:-90m}" -test.v -test.run "$pattern" 2>&1 |
-    tee "$evidence/proof.log" || live_rig_status=${PIPESTATUS[0]}
+    tee "$evidence/proof.log" | ci_log_guard cat || live_rig_status=${PIPESTATUS[0]}
   note "the driver exited $live_rig_status"
   # A driver that skipped, or whose -test.run matched nothing, exits 0 having proved nothing.
   if ! grep -qxF "=== RUN   $test_name" "$evidence/proof.log"; then
