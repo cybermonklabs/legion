@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
 
@@ -822,21 +824,57 @@ func sameValue(a, b any) bool {
 	}
 }
 
-// showJSON is value, a JSON value, as a line shows it: compact, with no character escaped that
-// JSON does not require, or "absent" for nil.
+// showJSON is value, a JSON value, as a line shows it: compact, with each character escaped that
+// JSON requires or that strconv.IsPrint refuses (escapeUnprintable), and no other, or "absent" for
+// nil. A value it cannot decode or encode again shows as it is held, with the same escapes of
+// escapeUnprintable, so no path prints a refused rune raw.
 func showJSON(value json.RawMessage) string {
 	if value == nil {
 		return "absent"
 	}
 	decoded, err := decodeJSON(value)
 	if err != nil {
-		return string(value)
+		return escapeUnprintable(string(value))
 	}
 	var shown bytes.Buffer
 	encoder := json.NewEncoder(&shown)
 	encoder.SetEscapeHTML(false)
 	if encoder.Encode(decoded) != nil {
-		return string(value)
+		return escapeUnprintable(string(value))
 	}
-	return strings.TrimSuffix(shown.String(), "\n")
+	return escapeUnprintable(strings.TrimSuffix(shown.String(), "\n"))
+}
+
+// escapeUnprintable is shown, a compact JSON encoding or a value as the hub holds it, with each
+// rune strconv.IsPrint refuses written as JSON's \u escape of it, or of its UTF-16 surrogate pair
+// for a rune above U+FFFF. encoding/json escapes the bytes below 0x20, U+2028, U+2029 and invalid
+// UTF-8, but writes DEL, the C1 controls and the bidi controls as they are, and a value the hub
+// holds may hold any of them. A compact encoding holds such a rune only inside a string, where the
+// escape stands for the same rune, so the result is the same JSON value; one of printable runes
+// alone is shown as it is.
+func escapeUnprintable(shown string) string {
+	first := strings.IndexFunc(shown, func(r rune) bool { return !strconv.IsPrint(r) })
+	if first < 0 {
+		return shown
+	}
+	escaped := []byte(shown[:first])
+	for _, r := range shown[first:] {
+		switch {
+		case strconv.IsPrint(r):
+			escaped = utf8.AppendRune(escaped, r)
+		case r > 0xFFFF:
+			high, low := utf16.EncodeRune(r)
+			escaped = appendEscape(appendEscape(escaped, high), low)
+		default:
+			escaped = appendEscape(escaped, r)
+		}
+	}
+	return string(escaped)
+}
+
+// appendEscape is b with JSON's escape of unit, a UTF-16 code unit, appended: \u and four
+// lowercase hex digits, as encoding/json writes one.
+func appendEscape(b []byte, unit rune) []byte {
+	const hex = "0123456789abcdef"
+	return append(b, '\\', 'u', hex[unit>>12&0xF], hex[unit>>8&0xF], hex[unit>>4&0xF], hex[unit&0xF])
 }

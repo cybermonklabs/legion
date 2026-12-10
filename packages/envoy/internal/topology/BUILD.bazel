@@ -20,15 +20,16 @@ go_test(
     name = "topology_test",
     srcs = [
         "isolation_test.go",
+        "show_internal_test.go",
         "topology_test.go",
     ],
+    embed = [":topology"],
     # Its isolation tests build calloutd with the host go in the checkout (cmdtest), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
     deps = [
-        ":topology",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/topology",
