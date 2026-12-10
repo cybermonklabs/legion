@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { DocumentReading } from "@legion/proof-editor/reading";
 
 import { createIssue, getArtifactText } from "./api";
@@ -11,10 +12,26 @@ export async function goReadBack(markdown: string): Promise<string> {
   return (await getArtifactText(issue.primary_artifact_id)).markdown;
 }
 
+/** engine-reading.ts, which runs the headless engine under bun. */
+const ENGINE_SCRIPT = fileURLToPath(new URL("./engine-reading.ts", import.meta.url));
+
+/** engine-reading.ts's answer for stored markdown, given `args` on its command line. */
+function runEngine(markdown: string, ...args: string[]): unknown {
+  return JSON.parse(
+    execFileSync("bun", [ENGINE_SCRIPT, ...args], { encoding: "utf8", input: markdown })
+  );
+}
+
 /** The headless engine's reading of stored markdown, from engine-reading.ts. */
 function engineReading(markdown: string): DocumentReading {
-  const script = fileURLToPath(new URL("./engine-reading.ts", import.meta.url));
-  return JSON.parse(execFileSync("bun", [script], { encoding: "utf8", input: markdown }));
+  return runEngine(markdown) as DocumentReading;
+}
+
+/** The headless engine's parse of stored markdown, from engine-reading.ts, as
+ *  `ProseMirrorNode.toJSON()` writes it: the form of a pmdoc fixture's `pm_json`, with block ids
+ *  of its own. */
+export function engineDocument(markdown: string): DocumentJSON {
+  return runEngine(markdown, "document") as DocumentJSON;
 }
 
 /** The headless engine's reading of stored markdown: each table's rows, as their cells' text. */

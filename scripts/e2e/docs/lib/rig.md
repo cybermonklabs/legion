@@ -10,7 +10,7 @@ Some call sites that [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy
 ```
 
 The caller sets `root` (the checkout), `work` (the run's scratch directory), `evidence` (each service started by `start_process` logs to `$evidence/logs/<name>.log`) and `timeout_hook` (empty, or a function a timed-out wait runs before it fails), and defines `note` and `fail`, which exits.
-A caller that sweeps, or checks that no process of its run remains, also exports `LEGION_E2E_RUN=$work` once its transcript runs, and names it in every start that clears its environment: the processes that carry that mark, or a daemon pane's `XDG_CONFIG_HOME` under `$work`, are the run's ([`marked_processes`](./process-tree.md#libprocess-treesh)), and no process that only works under `$work` or names it on its command line is.
+A caller that sweeps, or checks that no process of its run remains, also exports `LEGION_E2E_RUN=$work` once its transcript runs, and names it in every start that gives its program exactly the settings it names (`env -i`, a `--setting` list, `start_with_settings`): the processes that carry that mark, or a daemon pane's `XDG_CONFIG_HOME` under `$work`, are the run's ([`marked_processes`](./process-tree.md#libprocess-treesh)), and no process that only works under `$work` or names it on its command line is.
 Stage 1 calls `real_bin_path`, `keep_port`, `start_kept` and `held_only_by`.
 
 Each item below names a function, then what it does.
@@ -30,13 +30,35 @@ Each item below names a function, then what it does.
   A service that has already exited when its start is read, or is a zombie, is recorded `gone`, so `stop_pid` and `signal_group` send it nothing and say nothing, and `start_process` still succeeds, so a driver's `set -e` never ends the run there with no line saying why: `await_start` names the service's log.
   A `setsid` in front of CMD would fork, since the job already leads its group, and leave `NAME_pid` a `setsid` that exits at once; `lib/unread-proc.test.ts` holds both, and that the broker walkthrough rig (`docs/site/media/broker/rig.sh`) starts no service through one
 
-- `start_held NAME PORT_VAR FD_ENV [--env K=V]… -- CMD…`
+- `start_with_settings NAME NAME=value… -- CMD…`
+
+  starts CMD as the service NAME through `start_process`, with exactly the settings it names as its environment and nothing else of the caller's, so a password, a token or a key is in no process's `/proc/<pid>/cmdline`, which every user of the machine reads for as long as the process runs.
+  `start_process` runs `exec_with_env` (`packages/envoy/scripts/lib/exec-env.sh`) in the subshell it forks, so the settings are that function's arguments, which no `/proc/<pid>/cmdline` holds, and `exec_with_env` exports them and execs CMD in place: `NAME_pid` is CMD's own pid.
+  PATH is not given for free: a CMD that needs one names it among the settings.
+  `exec_with_env` refuses a setting that is no `NAME=value` with `NAME` a variable's name, naming its place among the settings and never its text, and runs nothing.
+  A tree that holds no `exec-env.sh` fails the first start that needs it, naming the file; the rig reads it at that start and not when it is sourced, so a caller from a tree of scripts/e2e alone still has every other helper
+
+- `read_exec_env`
+
+  sources `exec-env.sh` once.
+  The starts above call it; a script that starts one of its own through `exec_with_env`, as `envoy-session-states.sh` does for its `dispatch` command and for Claude Code, calls it first
+
+- `setting_flags NAME=value…`
+
+  sets the array `setting_flags` to `--setting NAME=value` for each, for a caller that keeps its settings in an array of its own, as `start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" -- CMD` takes them.
+  The array lives in the caller's shell, so a value is never a word of any command line
+
+- `start_held NAME PORT_VAR FD_ENV [--setting K=V]… [--env K=V]… -- CMD…`
 
   starts CMD as the service NAME through [`lib/held-port.py`](./held-port.md#libheld-portpy) `exec`:
   a socket listening on a port the kernel chose, held from that choice until CMD serves on it, handed over as descriptor 3 with `FD_ENV=3`;
   `{port}` in an `--env` value or in CMD is its port.
   It waits, bounded, for the helper's port file and sets PORT_VAR before CMD runs; `NAME_pid` is CMD's own pid.
-  A CMD that clears its environment (`env -i`) names `FD_ENV=3` itself
+  Each `--setting K=V` is CMD's environment and nothing else's: the helper runs with exactly the settings (`exec_with_env`) and hands CMD the names it is given with `--pass`, so each value is in the environment of the helper and of CMD and in no process's arguments, and the names alone are.
+  A start that names one needs no `env -i` of its own, and a CMD that keeps a program on PATH names PATH among them.
+  A `--setting` word that is no `K=V` with `K` a variable's name (`exec_env_entry`, the test `exec_with_env` holds a setting to) is refused, naming the caller, the service and its place among the settings, and never the word or any part of it, which may hold a secret.
+  With settings, the helper's interpreter is the absolute path `python3` on the caller's `PATH` reports as `sys.executable`, read before `exec_with_env` clears the environment, since a version manager's shim of `python3` reads `HOME`, and the settings give the service a `HOME` of its own, such as `/nonexistent`.
+  Each `--env K=V` is an argument of `held-port.py`, for a value that holds the port, and so is on a command line: no secret goes there
 
 - `keep_port NAME PORT_VAR`
 
@@ -45,9 +67,9 @@ Each item below names a function, then what it does.
   A configuration can name the port before its service starts, and a restart cannot lose it.
   Between two servers the port listens unanswered, so every poll of it carries a timeout
 
-- `start_kept NAME KEEPER FD_ENV [--env K=V]… -- CMD…`
+- `start_kept NAME KEEPER FD_ENV [--setting K=V]… [--env K=V]… -- CMD…`
 
-  starts CMD as `start_held` does, on a copy of the socket the keeper KEEPER holds (`exec --from`)
+  starts CMD as `start_held` does, with the same settings, on a copy of the socket the keeper KEEPER holds (`exec --from`)
 
 - `report_port LOG PATTERN`
 

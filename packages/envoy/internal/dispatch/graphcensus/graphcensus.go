@@ -2,8 +2,8 @@
 // census, which reads the store against the tables that project it and refuses when the two
 // disagree; the sizing (`envoy-dispatch census --store --sizing`, readSizing), which reads in
 // the census's own snapshot how fast the store grows - the write rate by kind, the tuples and
-// nodes each write states, where graph_tuples and graph_nodes reach in a year against
-// pgmigrate.CensusTableLimit - and what the block-index reconciliation still owes; and the
+// nodes each write states, where graph_tuples and graph_nodes reach in a year, and what the
+// block-index reconciliation still owes; and the
 // backfill, which writes the nodes and tuples of the rows written before the store existed.
 //
 // The server runs parts of it too, in docs' loops. The block-index tick
@@ -27,6 +27,6 @@ package graphcensus
 // applicationName is how this package's own connection appears in pg_stat_activity: an operator
 // reading the activity of a database the census is being taken of sees which pass holds it. The
 // census opens that one connection (store.Connect) and uses no pool and migrates nothing: it is
-// taken before a deployment rolls, exactly as the pre-deploy census is (store.Census). The
-// backfill writes and holds the server's own pool instead (cmd/dispatch's openMigrated).
+// taken independently of deployment. The backfill writes and holds the server's own pool instead
+// (cmd/dispatch's openMigrated).
 const applicationName = "envoy-dispatch census --store"

@@ -48,11 +48,7 @@ func secondProcess(t *testing.T, database *store.Store) (http.Handler, *eventStr
 	second := storetest.SecondProcess(t, database)
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
-	testcleanup.Add(t, func() {
-		if err := documentService.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown the second process's document service: %v", err)
-		}
-	})
+	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{
 		Store:       second,
 		Identity:    headerIdentity(second),

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -1641,6 +1642,10 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // backlink counts. An issue with no artifact and no open ask names nothing, so it makes no
 // second round trip at all.
 //
+// A request whose referenced_by_count is none (issueReadCountsBacklinks) reads no backlink count
+// of the issue's own: the dispatch command reads the issue on almost every call and shows no such
+// count, and on an issue many documents cite the count is most of the read's database time.
+//
 // Each batch's results are closed before anything else reads: a batch holds its connection until
 // then, and a second connection taken while it is held is the nesting store.ErrNestedAcquire exists
 // to stop. The pool would not refuse it here: store.Pool.SendBatch checks the request's mark when
@@ -1653,8 +1658,13 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	counted, err := issueReadCountsBacklinks(r.URL.Query()["referenced_by_count"])
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	trees := wantsDisplayTrees(r)
-	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees)
+	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees, counted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1673,6 +1683,21 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
 	}
 	WriteJSON(w, http.StatusOK, read)
+}
+
+// issueReadCountsBacklinks reads the values of GET /api/v1/issues/{key}'s referenced_by_count
+// (issueReadQuery): no value answers that the read counts the issue's backlinks, and `none` that
+// it counts none. Any other value, an empty one or the key
+// given twice is refused 400 INVALID_QUERY rather than read as either, so a caller that misspells
+// it learns it.
+func issueReadCountsBacklinks(values []string) (bool, error) {
+	switch {
+	case len(values) == 0:
+		return true, nil
+	case len(values) == 1 && values[0] == "none":
+		return false, nil
+	}
+	return false, errorf(apicode.InvalidQuery, "referenced_by_count must be given once, as none")
 }
 
 // issueDetail is everything GET /api/v1/issues/{key} answers, in the shape its response carries:
@@ -1722,15 +1747,16 @@ type issueDetail struct {
 	DesignGates []issueDesignGate `json:"design_gates"`
 	// ReferencedByCount is what the header's `Referenced by (N)` control names. The page
 	// pays for it here, with the detail it already reads, instead of a graph request of
-	// its own; the edges themselves are read only when the reader opens the panel.
-	ReferencedByCount int `json:"referenced_by_count"`
+	// its own; the edges themselves are read only when the reader opens the panel. It is null
+	// for a read that asks for no count (?referenced_by_count=none, issueReadCountsBacklinks).
+	ReferencedByCount *int `json:"referenced_by_count"`
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), which its writer typed in a box that carries
 	// the reference picker and the header's Components line draws through the renderer. It
 	// stands beside the issue rather than inside its components because model.Issue is the
 	// payload of the issue's events and no payload gains a field, and it stands last, so an
 	// answer to a caller that asked for no trees keeps its bytes.
-	ComponentsReasonTree model.DisplayTree `json:"components_reason_tree,omitempty"`
+	ComponentsReasonTree displaymodel.DisplayTree `json:"components_reason_tree,omitempty"`
 }
 
 // issuePullRequest is the pull request an issue's read names (issueDetail.PullRequest): its
@@ -1746,7 +1772,8 @@ type issuePullRequest struct {
 }
 
 // issueReadParts are the parts of an issue's read beyond its row, its progress and its external
-// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart), and GET
+// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart), less the issue's own
+// backlink count where its query asks for none (issueReadCountsBacklinks), and GET
 // /api/v2/issues/{key} its artifacts unless its exclude= names them and each other part only where
 // its include= names it (the route map's J3). Given no part, readIssueParts reads the row alone:
 // one batch of the row's statement and its external links', the two statements PATCH's answer
@@ -1788,6 +1815,8 @@ type issueRead struct {
 // refs.BacklinkCounts - so the two paths answer the same bytes. trees is what the request asked
 // for (wantsDisplayTrees): the display trees of the documents' approval reasons, the open asks'
 // texts and the attachment's reason for touching no component, which only the dashboard reads.
+// counted is whether it counts the issue's own backlinks (issueReadCountsBacklinks); a read that
+// counts none answers a null count.
 // At a cut it reads the blocks and the children by their forms at the cut, as the row
 // (issueBlocksStatementAt, issueChildrenStatementAt, issueRowStatementAt), and it does not read
 // the design gates or the issue's backlink count, which keep no history and which the answer
@@ -1796,16 +1825,20 @@ type issueRead struct {
 // state of each pull request.
 //
 // The first batch also reads the project's gated steps and the issue's attributed pull request.
-func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool) (issueDetail, error) {
-	parts, err := s.readIssueParts(ctx, who, key, everyIssueReadPart)
+func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees, counted bool) (issueDetail, error) {
+	everyPart := everyIssueReadPart
+	everyPart.referencedByCount = counted
+	parts, err := s.readIssueParts(ctx, who, key, everyPart)
 	if err != nil {
 		return issueDetail{}, err
 	}
 	read := issueDetail{
 		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
 		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
-		ReferencedByCount: parts.referencedByCount,
-		ApprovalGate:      issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
+		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
+	}
+	if counted {
+		read.ReferencedByCount = &parts.referencedByCount
 	}
 	// The approvals are read by the second batch, so their reasons are registered after it,
 	// where the sequential loader read them after loadArtifacts. The reasons, the open asks'

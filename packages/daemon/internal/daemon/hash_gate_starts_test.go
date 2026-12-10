@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -34,35 +36,49 @@ const (
 )
 
 // startsStanding is Dispatch's approval of the root's spec standing for its latest version with a
-// Dispatch that sends the hash gate's fields: the approval of version 3, current for version 4.
+// Dispatch that sends the hash gate's fields: a person's approval of version 3, current for
+// version 4.
 func startsStanding() dispatch.Approval {
 	return dispatch.Approval{IssueKey: startsRoot, State: "approved", Version: new(3), LatestVersion: 4, DigestOwed: new(false),
-		CurrentSHA256: new(fixtureDigest)}
+		CurrentSHA256: new(fixtureDigest), By: dispatch.Actor{Kind: "user", ID: "alice"}}
 }
 
 // startsNotStanding is that approval once a version 5 is written whose digest Dispatch still owes:
 // Dispatch shows the approval, but it does not stand for the latest version (Stands).
 func startsNotStanding() dispatch.Approval {
-	return dispatch.Approval{IssueKey: startsRoot, State: "approved", Version: new(3), LatestVersion: 5, DigestOwed: new(true)}
+	return dispatch.Approval{IssueKey: startsRoot, State: "approved", Version: new(3), LatestVersion: 5, DigestOwed: new(true),
+		By: dispatch.Actor{Kind: "user", ID: "alice"}}
 }
 
 // standingDispatch is a Dispatch that shows every document's approval standing for its latest
-// version (dispatch.Approval.Stands), and reaches the nil Client it embeds for every other call:
-// the read before each start the design gate holds (designGateStandsInDispatch), for a test whose
-// gate is the record's alone. It is no gate seed's answer: it names no version.
-type standingDispatch struct{ dispatch.Client }
+// version (dispatch.Approval.Stands), serves no stored Dispatch event, so a read-back through it
+// fails t (IssueEvent), which a rig that hands the fake to a consumer sets, and reaches the nil
+// Client it embeds for every other call: the read before each start the design gate holds
+// (designGateStandsInDispatch), for a test whose gate is the record's alone. It is no gate seed's
+// answer: it names no version.
+type standingDispatch struct {
+	dispatch.Client
+	t testing.TB
+}
 
 func (standingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
-	return dispatch.Approval{State: "approved", DigestOwed: new(false)}, nil
+	return dispatch.Approval{State: "approved", DigestOwed: new(false), By: dispatch.Actor{Kind: "user", ID: "alice"}}, nil
+}
+
+func (d standingDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "standingDispatch", key, id)
 }
 
 // startsDispatch is a Dispatch that answers each document's approval with answer and counts the
-// reads. Every other call reaches the nil Client it embeds: a start reads nothing else of it.
+// reads. It serves no stored Dispatch event, so a read-back through it fails t (IssueEvent), which a
+// rig that hands the fake to a consumer sets. Every other call reaches the nil Client it embeds: a
+// start reads nothing else of it.
 type startsDispatch struct {
 	dispatch.Client
 	mu     sync.Mutex
 	read   int
 	answer func(ctx context.Context, artifactID string) (dispatch.Approval, error)
+	t      testing.TB
 }
 
 func (d *startsDispatch) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
@@ -71,6 +87,10 @@ func (d *startsDispatch) Approval(ctx context.Context, artifactID string) (dispa
 	answer := d.answer
 	d.mu.Unlock()
 	return answer(ctx, artifactID)
+}
+
+func (d *startsDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "startsDispatch", key, id)
 }
 
 // reads is how many approval reads the fake has answered.

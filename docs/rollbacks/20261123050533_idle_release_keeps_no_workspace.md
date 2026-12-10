@@ -42,3 +42,5 @@ Every daemon that shares the database moves together, on the way up and on the w
 A bundle the earlier daemon saves after the rollback is dropped by that roll forward, so copy it out first as above.
 A pod this release started still runs a launcher with no restore: the earlier daemon's `launcher_bundle` slices close that launcher's connection, its start fails once, and the retry starts the role with the workspace the pod has, since the earlier daemon spent the bundle's one attempt on the first send.
 An earlier daemon's `bundle-workspace` frame reaches this release's shim as an unknown command and is refused, so that daemon cancels the release and keeps the pod.
+
+A rollback past `20261207034849_workspace_no_reader` runs the way back in its rollback file, [Rolling back the release that keeps a pod no path can read until a person confirms](20261207034849_workspace_no_reader.md#rolling-back-the-release-that-keeps-a-pod-no-path-can-read-until-a-person-confirms), before the block above, which drops `idle_release_declines`.

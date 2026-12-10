@@ -1,0 +1,19 @@
+# Squawk's configuration for the migrations of packages/envoy, which
+# .github/scripts/squawk-migrations.sh lints in CI (envoy-go-build). Every rule Squawk turns on by
+# default stays on unless a line below turns it off with its reason, and no opt-in rule is on.
+# A migration that needs to break a rule says so beside the statement with Squawk's own
+# `-- squawk-ignore <rule>` comment, where the review reads it.
+
+# Production Dispatch runs PostgreSQL 18, and so does CI's test Postgres (.github/ci-images.yaml's
+# pgvector-textsearch row, PostgreSQL 18.6).
+pg_version = "18.0"
+
+excluded_rules = [
+  # pgmigrate.Locking.Pin in packages/envoy/internal/pgmigrate/lock.go sets lock_timeout at five
+  # seconds for every transactional migration. The runner tries at most three times in total.
+  # ExecNonTransactional sets the concurrent build or drop's own lock_timeout.
+  "require-lock-timeout",
+  # Pin sets transaction-local statement_timeout at five minutes. A migration can change it
+  # with SET LOCAL. Concurrent builds and drops intentionally have no runner-set statement bound.
+  "require-statement-timeout",
+]

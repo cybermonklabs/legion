@@ -792,10 +792,10 @@ if [[ -z "$prebuilt_listener" || -z "$prebuilt_legion" ]]; then
     { [[ -n "$prebuilt_legion" ]] || (cd "$tree/packages/daemon" && go build -o "$legion_bin" ./cmd/legion); }) >"$work/logs/build-tree.log" 2>&1 ||
     fail "the listener or legion did not build from $tree; see $work/logs/build-tree.log"
 fi
-(cd "$tree" && bun install --frozen-lockfile) >"$work/logs/bun-install.log" 2>&1 ||
+(cd "$tree" && bun install --frozen-lockfile --ignore-scripts) >"$work/logs/bun-install.log" 2>&1 ||
   fail "bun install in $tree failed; see $work/logs/bun-install.log"
 if [[ "$plugins_tree" != "$tree" ]]; then
-  (cd "$plugins_tree" && bun install --frozen-lockfile) >"$work/logs/bun-install-plugins.log" 2>&1 ||
+  (cd "$plugins_tree" && bun install --frozen-lockfile --ignore-scripts) >"$work/logs/bun-install-plugins.log" 2>&1 ||
     fail "bun install in $plugins_tree failed; see $work/logs/bun-install-plugins.log"
 fi
 # pi-envoy packed as the release packs it (that tree's lib/pack-plugin.sh) and unpacked as the
@@ -853,7 +853,7 @@ if [[ -n "$resume_plugins_from" ]]; then
   mkdir -p "$before_tree"
   git -C "$repo_root" archive "$before_rev" | tar -x -C "$before_tree" ||
     fail "git archive $before_rev | tar -x failed"
-  (cd "$before_tree" && bun install --frozen-lockfile) >"$work/logs/bun-install-before.log" 2>&1 ||
+  (cd "$before_tree" && bun install --frozen-lockfile --ignore-scripts) >"$work/logs/bun-install-before.log" 2>&1 ||
     fail "bun install in $before_tree failed; see $work/logs/bun-install-before.log"
   before_tarball=$(bash "$before_tree/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack-before" 2>"$work/logs/pack-pi-envoy-before.log") ||
     fail "pi-envoy did not pack from $before_tree; see $work/logs/pack-pi-envoy-before.log"
@@ -1735,8 +1735,8 @@ tally() {
   for label in pi cc; do
     while read -r m line; do
       [[ -n "$m" ]] || continue
-      count[$label:$m]=$((${count[$label:$m]:-0} + 1))
-      [[ -n "${first_line[$label:$m]:-}" ]] || first_line[$label:$m]=$line
+      count["$label:$m"]=$((${count["$label:$m"]:-0} + 1))
+      [[ -n "${first_line["$label:$m"]:-}" ]] || first_line["$label:$m"]=$line
     done < <(markers_in "$label")
   done
 }
@@ -1745,7 +1745,7 @@ window_shown() {
   local m s
   tally
   while read -r m s; do
-    ((${count[$s:$m]:-0} >= 1)) || return 1
+    ((${count["$s:$m"]:-0} >= 1)) || return 1
   done < <(jq -r --arg d "$1" 'select(.disruption == $d and .expected == 1) | .marker as $m | .sessions[] | "\($m) \(.)"' "$events")
 }
 # settle D: up to settle_s for window D's events, plus, for window e, the outbox's one-minute claim
@@ -2005,7 +2005,7 @@ table="$work/table.txt"
     row=""
     for label in pi cc; do
       if [[ " $sessions " == *" $label "* ]]; then
-        n=${count[$label:$m]:-0}
+        n=${count["$label:$m"]:-0}
         cell=$n
         if ((n != expected)); then
           cell="${n}!"
@@ -2084,7 +2084,7 @@ compare_issue_order() {
     last=0
     shown=""
     for m in "${published_order[@]}"; do
-      line=${first_line[$label:$m]:-}
+      line=${first_line["$label:$m"]:-}
       if [[ -z "$line" ]]; then
         printf 'issue order in %s: %s (stream seq %s) is in no transcript line\n' "$label" "$m" "${stream_seq[$m]:-?}" | tee -a "$table"
         order_ok=0
@@ -2128,8 +2128,8 @@ if ((bad == 1)); then
   for label in pi cc; do
     while IFS=$'\t' read -r m sessions expected; do
       [[ " $sessions " == *" $label "* ]] || continue
-      ((${count[$label:$m]:-0} == expected)) && continue
-      printf '%s %s: count %s, expected %s; entries:\n' "$label" "$m" "${count[$label:$m]:-0}" "$expected"
+      ((${count["$label:$m"]:-0} == expected)) && continue
+      printf '%s %s: count %s, expected %s; entries:\n' "$label" "$m" "${count["$label:$m"]:-0}" "$expected"
       while IFS= read -r file; do
         [[ -n "$file" && -f "$file" ]] || continue
         grep -Hn -- "$m" "$file" | cut -c1-400 | sed 's/^/   /' || true

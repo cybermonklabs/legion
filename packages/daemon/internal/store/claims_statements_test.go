@@ -291,7 +291,7 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	var keys []string
 	t.Run("the fixture", func(t *testing.T) {
-		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed), fixtureRows())...)
+		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed), fixtureRows(t))...)
 	})
 	t.Run("the project fixture", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ProjectFixture), projectRows())...)
@@ -313,7 +313,7 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 // one: done.
 func outOfWorkflow(status string) bool { return status == "done" }
 
-func fixtureRows() []planRow {
+func fixtureRows(t *testing.T) []planRow {
 	at := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	records := func(f *planFixture) *PodRecords { return &PodRecords{store: f.st, project: "legion"} }
 	tx := func(body func(ctx context.Context, tx pgx.Tx, f *planFixture) error) func(ctx context.Context, f *planFixture) error {
@@ -325,6 +325,9 @@ func fixtureRows() []planRow {
 	release := byIssueScan(2)
 	// A release mark names at most the issue's two fixture claims (readReleaseMark).
 	mark := scans(pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: 2})
+	// A decline of planIssue's pod pod that no path can read, with its two notices.
+	const pod = "pod-plan"
+	noReader := noReaderDeclineOf(t, planIssue, pod, at, PodReleaseLeftPodClose)
 	return []planRow{
 		one("internal/store ClaimTx 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := ClaimTx(ctx, tx, planToken)
@@ -584,16 +587,34 @@ func fixtureRows() []planRow {
 				return err
 			}),
 		},
+		// The decline of planIssue's pod that no path can read writes the observation that a person's
+		// confirmation of that pod needs, so the confirmation's rows follow it, before the failed read
+		// of recordDecline 2 replaces the decline's reason.
 		one("internal/store recordDecline 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			_, err := recordDecline(ctx, tx, "legion", planIssue, noReader)
+			return err
+		})),
+		// No claim of planIssue records a process, so the call reads the issue's claims once and
+		// records the confirmation.
+		one("internal/store Store.ConfirmPodRelease 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
+			_, _, err := f.st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: planIssue, PodUID: pod,
+				By: PauseActor{Kind: PauseByOperator}, Reason: "the plan rows"})
+			return err
+		}),
+		one("internal/store confirmationHolds 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			_, err := confirmationHolds(ctx, tx, "legion", planIssue, pod, PodReleaseConfirmation{PodUID: pod})
+			return err
+		})),
+		one("internal/store recordDecline 2", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := recordDecline(ctx, tx, "legion", planIssue, IdleReleaseDecline{At: at, Role: claim.RoleImplementer, Reason: pods.DeclineWorkspaceUnread})
 			return err
 		})),
-		one("internal/store recordDecline 3", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+		one("internal/store recordDecline 4", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := recordDecline(ctx, tx, "legion", "LEGION-8", IdleReleaseDecline{At: at, Role: claim.RoleImplementer,
 				Reason: pods.DeclineUnpushedWork, Head: "head-1", Commits: 1, Changed: true})
 			return err
 		})),
-		one("internal/store recordDecline 2", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+		one("internal/store recordDecline 3", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := recordDecline(ctx, tx, "legion", "LEGION-8", IdleReleaseDecline{At: at, Role: claim.RoleImplementer,
 				Reason: pods.DeclineUnpushedWork, Head: "head-1", Commits: 1, Changed: true})
 			return err

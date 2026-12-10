@@ -45,10 +45,13 @@ func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
 	return caps, nil
 }
 
-// Apply is s with its repository's cap. It is the one place a cap enters a snapshot, so the
-// evaluator's pass and the tail removal's command read the setting alike.
+// Apply is s with its repository's cap only while its required checks name CheckRunName. It is
+// the one place a cap enters a snapshot, so the evaluator and tail removal read the setting alike.
 func (caps QueueCaps) Apply(s Snapshot) Snapshot {
-	s.QueueCap = caps[s.Repo]
+	s.QueueCap = 0
+	if slices.Contains(s.RequiredChecks, CheckRunName) {
+		s.QueueCap = caps[s.Repo]
+	}
 	return s
 }
 

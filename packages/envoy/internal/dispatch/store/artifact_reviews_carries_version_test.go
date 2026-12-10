@@ -3,14 +3,11 @@ package store
 import (
 	"context"
 	"fmt"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -86,11 +83,8 @@ const (
 // The database is migrated through the migration before the column's, the store of the release
 // before, and holds one issue's documents, versions and reviews as that release writes them: each
 // review through its own insert (previousReleaseReviewInsert). Each case is a document of its
-// own, so no case's approvals reach another's reviews. The census a deploy takes over the
-// embedded migrations through the back-fill must hold exactly the two as pending, each with no
-// refusal and a census count of 0, the column's migration exempt from the table size limit as
-// catalog-only, and end `census: ok`, as TestTheDeploysCensusAdmitsBothMigrationsOverIssuesWithEvents
-// holds the newest-event pair. Then the store's runner applies the column's migration.
+// own, so no case's approvals reach another's reviews. Then the store's runner applies the
+// column's migration.
 //
 // Between the two, the release before still serves, and the trigger gives its carry the rule's
 // answer though no review of the carry's chain holds a carries_version yet: a carry of a carry
@@ -352,43 +346,6 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 	raceThird := write(previousReleaseReviewInsert, "a chain the back-fill is filling, the release before's carry of version 2 to version 3", race,
 		review{3, "approved", alice, new(unchangedCarry(2)), new(1)})
 
-	migrations := migrationsThrough(t, artifactReviewsCarriesVersionBackfillVersion)
-	report, err := census(ctx, store.Pool.Config().ConnString(), migrations, pgmigrate.CensusOptions{})
-	if err != nil {
-		t.Fatalf("census: %v", err)
-	}
-	printed := reportText(report)
-	if refused := refusals(report); len(refused) > 0 {
-		t.Fatalf("the deploy's census refuses %d of the pending migrations over %d reviews:\n  %s\nreport:\n%s",
-			len(refused), len(reviews), strings.Join(refused, "\n  "), printed)
-	}
-	var pending []int
-	for _, entry := range report.Pending {
-		pending = append(pending, entry.Migration.Version)
-		if entry.Count == nil || *entry.Count != 0 {
-			counted := "no count"
-			if entry.Count != nil {
-				counted = fmt.Sprintf("a count of %d", *entry.Count)
-			}
-			t.Errorf("%s's census answers %s, want 0; report:\n%s", entry.Migration.Name, counted, printed)
-		}
-		if entry.Migration.Version != artifactReviewsCarriesVersionVersion {
-			continue
-		}
-		if entry.TableSizeExemption == "" {
-			t.Errorf("%s is not exempt from the table size limit, want every statement of it admitted as catalog-only; report:\n%s", entry.Migration.Name, printed)
-		} else {
-			t.Logf("%s is exempt from the table size limit: its statements are only %s", entry.Migration.Name, entry.TableSizeExemption)
-		}
-	}
-	if want := []int{artifactReviewsCarriesVersionVersion, artifactReviewsCarriesVersionBackfillVersion}; !slices.Equal(pending, want) {
-		t.Fatalf("the census holds %v pending, want exactly %v; report:\n%s", pending, want, printed)
-	}
-	if !strings.HasSuffix(printed, "census: ok\n") {
-		t.Fatalf("the census report does not end census: ok:\n%s", printed)
-	}
-	t.Logf("the deploy's census over %d reviews admits both migrations, each counting 0:\n%s", len(reviews), printed)
-
 	if err := store.migrate(ctx, migrationsThrough(t, artifactReviewsCarriesVersionVersion)); err != nil {
 		t.Fatalf("apply the column's migration: %v", err)
 	}
@@ -437,7 +394,7 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 
 	// The runner's own application of the back-fill writes no row: every row already holds the
 	// rule's answer, from the back-fill above or from the trigger.
-	if err := store.migrate(ctx, migrations); err != nil {
+	if err := store.migrate(ctx, migrationsThrough(t, artifactReviewsCarriesVersionBackfillVersion)); err != nil {
 		t.Fatalf("apply the back-fill: %v", err)
 	}
 	for id, row := range stored() {

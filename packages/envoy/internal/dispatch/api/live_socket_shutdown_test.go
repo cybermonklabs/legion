@@ -49,7 +49,7 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 	const pages = 16
 	serving := make([]*socketClient, pages)
 	for i := range serving {
-		serving[i] = rig.dial(t, asUser("alice"))
+		serving[i] = rig.dialBuild(t, "dev", asUser("alice"))
 	}
 
 	type pageRun struct {
@@ -86,7 +86,7 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 					last = true
 				default:
 				}
-				conn, release, err := dialLiveSocketAsAlice(pagesCtx, rig.url)
+				conn, release, err := dialLiveSocketAsAlice(pagesCtx, liveSocketOfBuild(rig, "dev"))
 				run.opened++
 				if run.opened == 1 {
 					dialed <- struct{}{}
@@ -209,7 +209,7 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 	conn := dialShutdownAgentStream(t, hold.URL())
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: agentstream.NewNATS(conn)}, nil)
 	// Keep one agent view on each of two sockets, so the warning has to count both.
-	clients := []*socketClient{rig.dial(t, asUser("alice")), rig.dial(t, asUser("alice"))}
+	clients := []*socketClient{rig.dialBuild(t, "dev", asUser("alice")), rig.dialBuild(t, "dev", asUser("alice"))}
 	for _, client := range clients {
 		client.subscribeAgent(t, "agent", plannerSessionID)
 		client.agentFrame(t, "agent", agentEventResponder)
@@ -260,7 +260,7 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 		entered: make(chan struct{}), ended: make(chan struct{}),
 	}
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	client.agentFrame(t, "agent", agentEventResponder)
 

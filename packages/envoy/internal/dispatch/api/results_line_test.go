@@ -13,7 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // lineIssueKeys are the issue keys the tests below write into a reading or a check's words, each
@@ -657,7 +657,7 @@ func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 			t.Fatalf("%s carries no ci", check.BlockID)
 		}
 		ciPrefix := "- Check " + check.BlockID + " (before_merge): pass at " + headCommit + ", from CI run " + ciCheckRun + ". "
-		raw := model.CheckBlock{BlockID: check.BlockID, When: check.When, Text: host.text}
+		raw := displaymodel.CheckBlock{BlockID: check.BlockID, When: check.When, Text: host.text}
 		for _, pairing := range []struct{ line, parse, got, want string }{
 			{"recorded", "unparsed", recordedLine(host.text), recordedPrefix + host.text},
 			{"recorded", "parsed", recordedLine(check.Text), recordedPrefix + host.parsed},
@@ -786,7 +786,7 @@ func TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing(t *testing.T) {
 		{"a cut inside a word that names no project", strings.Repeat("/", 73) + "abcdefgh tail words",
 			prefix + " " + strings.Repeat("/", 73) + "abcdefg…"},
 	} {
-		check := model.CheckBlock{BlockID: "c1", When: "before_merge", Text: row.text}
+		check := displaymodel.CheckBlock{BlockID: "c1", When: "before_merge", Text: row.text}
 		if got := ciVerdictLine(check, ciCheckRun, "pass", headCommit, words); got != row.want {
 			t.Errorf("%s: the CI line = %q, want %q", row.name, got, row.want)
 		}
@@ -838,7 +838,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			check := resolvedCheck{checkBlockRef: checkBlockRef{BlockID: "k1"}}
 			check.Attributes.When = "before_merge"
-			result := model.CheckResult{
+			result := displaymodel.CheckResult{
 				Role: "implementer", Verdict: "pass", CommitSHA: headCommit, Observed: row.reading,
 			}
 			recordedWant := "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. "
@@ -851,7 +851,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 			if recorded != recordedWant {
 				t.Errorf("recorded line = %q, want %q", recorded, recordedWant)
 			}
-			ciCheck := model.CheckBlock{BlockID: "k1", When: "before_merge", Text: row.reading}
+			ciCheck := displaymodel.CheckBlock{BlockID: "k1", When: "before_merge", Text: row.reading}
 			ciWant := "- Check k1 (before_merge): pass at " + headCommit + ", from CI run checks."
 			if row.want != "" {
 				ciWant += " " + row.want

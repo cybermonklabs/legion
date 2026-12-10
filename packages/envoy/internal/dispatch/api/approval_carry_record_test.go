@@ -16,10 +16,11 @@ import (
 // person's name at a later version holds carries_version, the version the person approved,
 // however many carries stand between, and every other review holds the key at null, whatever its
 // reason says. Each read of a review serves the key, null included, so a reader tells a Dispatch
-// that records the carry from one released before it: the v1 and v2 reviews reads, the approval
-// of the document read, and the payload of the artifact.approved or artifact.changes_requested
-// the review appended, beside the review's kind. These tests read each answer as the JSON Dispatch
-// wrote, member by member, so a key that is missing fails where a decoded null would pass.
+// that records the carry from one released before it: the v1 and v2 reviews reads,
+// GET /api/v1/me/reviews, the approval of the document read, and the payload of the
+// artifact.approved or artifact.changes_requested the review appended, beside the review's kind.
+// These tests read each answer as the JSON Dispatch wrote, member by member, so a key that is
+// missing fails where a decoded null would pass.
 
 // carriesVersionOf is the carries_version member of object as the JSON text Dispatch wrote it,
 // "null" for a review that is no carry; it fails t when object holds no such key.
@@ -172,6 +173,34 @@ func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	reviseDocument(t, handler, spec, "revised twice", "revised three times", 8)
 	reviewDocument(t, handler, spec, "alice", "changes_requested", "Name the rollback path.")
 	requireRecordedCarry(t, handler, issue.Key, spec, 8, "artifact.changes_requested", "person", "null")
+
+	// Every review of the spec is alice's and answers no ask, so each is a row of her
+	// /me/reviews; the plan review recorded later is not hers.
+	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil, "alice")
+	if listed.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/me/reviews: status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	rows := decodeBody[struct {
+		Rows []map[string]json.RawMessage `json:"rows"`
+	}](t, listed).Rows
+	byVersion := make(map[string]map[string]json.RawMessage, len(rows))
+	for _, row := range rows {
+		byVersion[string(row["version"])] = row
+	}
+	wants := []struct{ version, carries string }{{"1", "null"}, {"3", "1"}, {"5", "1"}, {"6", "null"}, {"7", "null"}, {"8", "null"}}
+	if len(rows) != len(wants) || len(byVersion) != len(wants) {
+		t.Fatalf("GET /api/v1/me/reviews lists %d reviews of %d versions, want one of each of versions 1, 3, 5, 6, 7 and 8: %s", len(rows), len(byVersion), listed.Body.String())
+	}
+	for _, want := range wants {
+		row, present := byVersion[want.version]
+		if !present {
+			t.Fatalf("GET /api/v1/me/reviews lists no review of version %s: %s", want.version, listed.Body.String())
+		}
+		where := "the review of version " + want.version + " on GET /api/v1/me/reviews"
+		if got := carriesVersionOf(t, where, row); got != want.carries {
+			t.Fatalf("%s holds carries_version %s, want %s", where, got, want.carries)
+		}
+	}
 
 	plan := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
 	if recorded := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews",

@@ -474,7 +474,7 @@ func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 		"actor": claimActorBody(claimant, "Implementer"),
 	}), http.StatusOK)
 	head := eventHead(t, rig.database)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	subscribeEvents(t, client, "feed", &head)
 	requireTaken(t, "a person's write of R's priority to 0", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+seed.r, map[string]any{
 		"priority": 0,

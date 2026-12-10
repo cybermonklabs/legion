@@ -222,8 +222,7 @@ async function deliveryRequest(page: Page, path: string): Promise<unknown> {
   return response.json();
 }
 
-// @pr: Live delivery: a merge reaches the open page over the socket, with no delivery GET behind it.
-test("a merge appears without a reload, and the page issues no delivery GET @pr", async ({
+test("a merge appears without a reload, and the page issues no delivery GET", async ({
   browser,
 }, testInfo) => {
   await seedDeliveryFixture();
@@ -465,8 +464,7 @@ test("the Pipeline page updates live", async ({ browser }) => {
   }
 });
 
-// @pr: Live delivery: the freshness row is how a reader knows the page is live, and it must say Reconnecting while it is not.
-test("the freshness row says Live with the last change, and Reconnecting while dropped @pr", async ({
+test("the freshness row says Live with the last change, and Reconnecting while dropped", async ({
   browser,
 }) => {
   await seedDeliveryFixture();

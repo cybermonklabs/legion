@@ -51,12 +51,10 @@
 # release.
 #
 # It then runs TestTheTablesThisChildsMigrationsTouch in packages/envoy, requires its
-# `--- PASS:` line, and prints the tables it names (`touched: <table>` each, or `touched: none`)
-# and the limit it prints, pgmigrate.CensusTableLimit as this branch holds it. For each table it
-# reads pg_total_relation_size over the database (0 for a table the base schema does not hold
-# yet, which no migration can be held up on) and prints
+# `--- PASS:` line, and prints the tables it names (`touched: <table>` each, or `touched: none`).
+# For each table it reads pg_total_relation_size over the database (0 for a table the base schema
+# does not hold yet) and prints
 #     pg_total_relation_size table=<table> bytes=<n> at=<UTC>
-# A reading at or above the limit fails the run.
 #
 # Then the pull request body. Without PR_BODY_FILE it is the body of pull request #4173, this
 # branch's: read with `gh pr view 4173 --repo cybermonklabs/legion --json body --jq .body` where gh
@@ -74,7 +72,7 @@
 #     - measurement colliding_block_ids=<n> at=<YYYY-MM-DDTHH:MM:SSZ>
 #     - pg_total_relation_size table=<table> bytes=<n> at=<YYYY-MM-DDTHH:MM:SSZ>
 # the first three each with the count this run read and the time that reading was taken, and the
-# last once for each table the test names, its bytes below the limit. A body missing one of them,
+# last once for each table the test names. A body missing one of them,
 # holding one twice, or recording another count, fails naming that measurement or table.
 #
 # MEASURE_ONLY=1 reads no body. It does everything above up to the body, then prints the block
@@ -386,8 +384,8 @@ printf 'corpus standing_approvals_read_at_the_oldest_review=%s standing_approval
     "read at the oldest review $oldest_first, at the newest $approvals"
 pass corpus "the standing approvals ($approvals) read apart from the count each document's oldest review gives ($oldest_first): the statement's order of reviews decides it"
 
-# The tables this child's migrations touch, as the Go test names them, and the limit each is held
-# to. `go -C` runs it from packages/envoy, as `(cd ../envoy && go test …)` from packages/dispatch.
+# The tables this child's migrations touch, as the Go test names them. `go -C` runs it from
+# packages/envoy, as `(cd ../envoy && go test …)` from packages/dispatch.
 go -C "$envoy_dir" test ./internal/dispatch/store -run "^$test_name\$" -count=1 -v \
   >"$work/touched.log" 2>&1 ||
   fail touched "run $test_name" "go test exited non-zero: $(tail -n 20 "$work/touched.log")"
@@ -395,12 +393,8 @@ grep -q "^--- PASS: $test_name " "$work/touched.log" ||
   fail touched "$test_name passes" "no '--- PASS: $test_name' line in: $(tail -n 20 "$work/touched.log")"
 pass touched "$test_name passes"
 mapfile -t touched < <(sed -nE 's/^[[:space:]]+[^[:space:]]+\.go:[0-9]+: touched: (.*)$/\1/p' "$work/touched.log")
-mapfile -t limits < <(sed -nE 's/^[[:space:]]+[^[:space:]]+\.go:[0-9]+: census_table_limit: (.*)$/\1/p' "$work/touched.log")
 [[ "${#touched[@]}" -gt 0 ]] ||
   fail touched "$test_name names the tables" "it printed no 'touched:' line: $(<"$work/touched.log")"
-[[ "${#limits[@]}" -eq 1 && "${limits[0]}" =~ ^[0-9]+$ ]] ||
-  fail touched "$test_name names the census table limit" "want one 'census_table_limit: <bytes>' line: $(<"$work/touched.log")"
-readonly limit="${limits[0]}"
 if [[ "${touched[*]}" == none ]]; then
   touched=()
 fi
@@ -415,7 +409,6 @@ readonly tables
 if [[ "${#tables[@]}" -eq 0 ]]; then
   printf 'touched: none\n'
 fi
-printf 'census_table_limit: %s\n' "$limit"
 
 sizes=()
 for table in "${tables[@]}"; do
@@ -425,9 +418,7 @@ for table in "${tables[@]}"; do
   size="$(<"$work/rows")"
   [[ "$size" =~ ^[0-9]+$ ]] || fail size "$table" "pg_total_relation_size answered '$size'"
   printf 'pg_total_relation_size table=%s bytes=%s at=%s\n' "$table" "$size" "$size_at"
-  [[ "$size" -lt "$limit" ]] ||
-    fail size "$table" "$size bytes is at or above pgmigrate.CensusTableLimit, $limit bytes"
-  pass size "$table is $size bytes, below pgmigrate.CensusTableLimit ($limit)"
+  pass size "$table is $size bytes"
   sizes+=("$table $size $size_at")
 done
 
@@ -506,9 +497,7 @@ for table in "${tables[@]}"; do
   recorded="${BASH_REMATCH[1]}"
   at="${BASH_REMATCH[2]}"
   date -u -d "$at" +%s >/dev/null 2>&1 || fail body "pg_total_relation_size $table" "the body's time $at is no time"
-  [[ "$recorded" -lt "$limit" ]] ||
-    fail body "pg_total_relation_size $table" "the body records $recorded bytes, at or above pgmigrate.CensusTableLimit ($limit)"
-  pass body "pg_total_relation_size $table=$recorded is recorded, taken at $at, below $limit"
+  pass body "pg_total_relation_size $table=$recorded is recorded, taken at $at"
 done
 if [[ "${#tables[@]}" -eq 0 ]]; then
   pass body "no migration of this child touches a table yet, so the body owes no pg_total_relation_size line"
