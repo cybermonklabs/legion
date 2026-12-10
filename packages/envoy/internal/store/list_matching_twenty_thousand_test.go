@@ -98,7 +98,7 @@ func TestListMatchingOverTwentyThousandInterestsAnswersOnlyTheTopicsFollowers(t 
 	t.Cleanup(conn.Close)
 	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Storage: natsgo.FileStorage})
 	fillInterestBucket(t, conn, rows)
-	registry, err := Open(t.Context(), conn, WithReplicas(1))
+	registry, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
@@ -151,7 +151,7 @@ func fillInterestBucket(t *testing.T, conn *natsgo.Conn, rows map[string]Interes
 		t.Fatalf("open JetStream: %v", err)
 	}
 	for key, item := range rows {
-		if _, err := js.PublishAsync(testnats.KVSubject(bus.InterestBucket, key), interestFixture(t, key, item), natsgo.StallWait(time.Minute)); err != nil {
+		if _, err := js.PublishAsync(testnats.KVSubject(bus.InterestBucket, key), interestFixture(t, key, item, time.Now), natsgo.StallWait(untilGiveUp(t))); err != nil {
 			t.Fatalf("write %s's interest row: %v", key, err)
 		}
 	}

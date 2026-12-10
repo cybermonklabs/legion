@@ -135,8 +135,9 @@ func keysApart(got, want []string) (extra, missing []string) {
 // The test times nothing and asserts no wall time: it reads the work of the walk itself, beside
 // the recipient-count benchmark that times the count, not instead of it.
 func TestIndexWalkWorkIsIndependentOfPopulationAndMachines(t *testing.T) {
-	// Not parallel: it builds subject indexes of 200,050 keys, one at a time, and the package's
-	// parallel tests running beside it would add their memory to that peak.
+	// Not parallel: it calls runtime.GC, which the whole test process shares, between
+	// configurations, so it holds one subject index of 200,050 keys at a time and no parallel
+	// test's memory adds to that peak.
 	forms := []indexWalkForm{
 		{
 			// Registry indexes each cached row under its session id, and a count reads the walk of

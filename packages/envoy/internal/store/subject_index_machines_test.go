@@ -195,7 +195,7 @@ func TestAMachinesMatchStillAnswersOnlyItsOwnInterests(t *testing.T) {
 	moved := rows["ses_follower_03"]
 	moved.MachineID = "machine-04"
 	rows["ses_follower_03"] = moved
-	interestCache{r}.Apply(kvwatch.Entry{Key: moved.SessionID, Value: interestFixture(t, moved.SessionID, moved), Revision: 2}, kvwatch.Read{})
+	interestCache{r}.Apply(kvwatch.Entry{Key: moved.SessionID, Value: interestFixture(t, moved.SessionID, moved, r.now), Revision: 2}, kvwatch.Read{})
 	delete(rows, "ses_follower_05")
 	interestCache{r}.Apply(kvwatch.Entry{Key: "ses_follower_05", Revision: 2, Op: kvwatch.OpDelete}, kvwatch.Read{})
 	if _, held := r.Cached("ses_follower_05"); held {
