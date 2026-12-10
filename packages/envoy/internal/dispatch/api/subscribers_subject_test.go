@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testport"
 )
@@ -57,7 +58,7 @@ func TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot(t *
 		_ = listener.Listener.Close()
 		listener.Listener = socket
 		listener.Start()
-		t.Cleanup(listener.Close)
+		testcleanup.Add(t, listener.Close)
 
 		s := &server{deps: Deps{Envoy: envoy.New(listener.URL)}}
 		response := httptest.NewRecorder()

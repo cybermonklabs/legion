@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // routeTour is the server the route tour (TestV2RouteTour) drives, and that other /api/v2
@@ -242,7 +243,7 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 			forward.ServeHTTP(w, r)
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server.URL
 }
 
@@ -304,7 +305,7 @@ func newTourSecretsBroker(t *testing.T) *tourSecretsBroker {
 		w.WriteHeader(answer.Status)
 		_, _ = io.WriteString(w, answer.Body)
 	}))
-	t.Cleanup(broker.server.Close)
+	testcleanup.Add(t, broker.server.Close)
 	return broker
 }
 

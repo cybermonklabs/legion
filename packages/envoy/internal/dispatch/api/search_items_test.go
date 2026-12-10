@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/logtest"
 )
@@ -300,7 +301,7 @@ func startSearchItemsWorker(t *testing.T, database *store.Store) {
 		defer close(stopped)
 		RunSearchItemsWorker(ctx, database)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		<-stopped
 	})
@@ -648,7 +649,7 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	taken, release := make(chan struct{}), make(chan struct{})
 	// A failure above the release calls it too, so the holder's goroutine does not outlive the test.
 	releaseHolder := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseHolder)
+	testcleanup.Add(t, releaseHolder)
 	held := make(chan bool, 1)
 	go func() {
 		held <- duty.Exclusive(ctx, nil, otherLeases, searchItemsFillLease, time.Time{}, 0, func(context.Context) {

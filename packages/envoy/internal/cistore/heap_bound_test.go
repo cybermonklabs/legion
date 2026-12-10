@@ -25,6 +25,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -153,7 +155,7 @@ func measureHeapStore(t *testing.T, server *heapServer, records int64) heapRead 
 	logs := &logtest.Buffer{}
 	opened := time.Now()
 	store, err := Open(context.Background(), conn, logging.NewWithWriter("cistore-heap", logs),
-		WithReplicas(1), WithTTL(7*24*time.Hour))
+		WithReplicas(1), WithTTL(7*24*time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
 	}
