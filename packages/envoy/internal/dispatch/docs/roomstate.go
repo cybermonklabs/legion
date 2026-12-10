@@ -91,7 +91,7 @@ type roomState struct {
 	idle wakeSignal
 	// parked are the parked bytes of commits that parked something and changed nothing, which no
 	// OnUpdate hands to the room's persistence (classifyDrained). They wait here, with the cursor
-	// of the room instance that parked them, until a drainer that holds no replica lock and no
+	// of the room instance that parked them, until a drainer that holds no room's deliver and no
 	// document lock stores them (storeParked): a drain can run under a settlement's document lock,
 	// and the store takes that lock.
 	parked []parkedBytes
@@ -183,7 +183,7 @@ type roomState struct {
 // work the room's state waits on, the browser edit's in-flight credit, nil for an update no
 // browser edit credited, and cursor, the durable version the room instance the update was made in
 // stands at, which gates and then takes in the update's own append (StoreUpdateStored). seq is the
-// update's commit position in that room instance (renderedReplica.seq): updates of one instance are
+// update's commit position in that room instance (roomRendering.seq): updates of one instance are
 // stored in seq order (flushThrough). roomCredit is, for a browser update measured as no change
 // while a live write was open, the peers connected as the room took it, outside F and with no
 // credit sequence of its own: the credit its append takes if the room's shadow measures it a
@@ -497,7 +497,8 @@ type parkedBytes struct {
 // has nothing more to wait for. Every update the room commits is recorded here once, so this is
 // also where the bytes it took count as resident, against the token of the load whose instance
 // committed it (residentLoad, countResidentBytes), which an unload of the name ends. A class
-// carrying no token - one a test built by hand - counts no bytes.
+// carrying no token - one a test built by hand - counts no bytes. A test's queue hook
+// (commitHooks.afterClassQueued) is handed the class here, under the room state's lock.
 func (s *Service) queueUpdateClass(room string, update []byte, class documentUpdateClass, stored bool) *queuedClass {
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
@@ -505,6 +506,9 @@ func (s *Service) queueUpdateClass(room string, update []byte, class documentUpd
 	queued := &queuedClass{documentUpdateClass: class}
 	queued.stored.Store(stored)
 	state.updateClasses = append(state.updateClasses, queued)
+	if hook := s.commitHooks.afterClassQueued.Load(); hook != nil {
+		(*hook)(room, class.cursor, class.seq, class.contentChanged, stored)
+	}
 	if class.durable {
 		state.pendingUpdates++
 		state.durableAppends.Add(1)

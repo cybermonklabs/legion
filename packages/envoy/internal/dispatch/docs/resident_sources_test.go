@@ -20,11 +20,9 @@ import (
 // A resident room's text read serves the sources of the one rendering it reuses - the room load's
 // here - with the anchor times of the state its tree was read from, and renders nothing for them.
 // A later margin record changes no rendering: the next read answers the record's time, still
-// with no render and no new build. The load holds its rendering only weakly (keepReplica), so the
-// collector stays paused until the reads are done.
+// with no render and no new build.
 func TestAResidentReadServesTheSourcesAndAnchorTimesOfTheRenderingItReuses(t *testing.T) {
-	// Not parallel: countRenders installs documentRenders, and pauseCollections sets the
-	// process's debug.SetGCPercent.
+	// Not parallel: countRenders installs documentRenders.
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "source ranges")
 	service := newTestServiceOnTo(t, database, nil)
@@ -33,7 +31,6 @@ func TestAResidentReadServesTheSourcesAndAnchorTimesOfTheRenderingItReuses(t *te
 	state, markdown := markedReadState(t, 3)
 	appendUpdates(t, NewPgVersioned(database), artifactID, state)
 
-	resume := pauseCollections(t)
 	peer := newRoomPeer(t, service, artifactID, 1, reuseBob, nil)
 	builds := residentReadBuildCounter(t, service)
 	before := builds()
@@ -71,7 +68,6 @@ func TestAResidentReadServesTheSourcesAndAnchorTimesOfTheRenderingItReuses(t *te
 	read("the read after a margin record", []*string{new(sourceCreatedAt), new(later), nil})
 
 	rendered := renders()
-	resume()
 	if len(rendered) != 0 {
 		t.Errorf("the resident reads rendered %d times, want 0: the load's rendering carries the sources:\n%s", len(rendered), renderedList(rendered))
 	}
@@ -101,7 +97,7 @@ func TestAResidentReadAfterAMarginCommitDoesNotJoinAnEarlierBuild(t *testing.T) 
 	testcleanup.Add(t, unhold)
 	var holding atomic.Bool
 	holding.Store(true)
-	service.BeforeResidentReadBuildForTest(func() {
+	service.OnResidentBuildForTest(func(string) {
 		if holding.CompareAndSwap(true, false) {
 			close(held)
 			<-proceed
@@ -168,13 +164,12 @@ func TestAResidentReadAfterAMarginCommitDoesNotJoinAnEarlierBuild(t *testing.T) 
 // write, so its fork takes a new render; an unanchored fork reuses the target's. Both published
 // renderings must carry their sources through the warm room to the next resident read.
 func TestAnUploadsResidentReadKeepsItsAnchorSourcesWithoutAnotherRender(t *testing.T) {
-	// Not parallel: countRenders installs documentRenders, and pauseCollections changes the GC.
+	// Not parallel: countRenders installs documentRenders.
 	for _, anchored := range []bool{false, true} {
 		t.Run(fmt.Sprintf("anchored=%t", anchored), func(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			holdRoomsResident(t, service)
-			resume := pauseCollections(t)
 			seedServiceText(t, service, artifactID, "The quick brown fox.\n")
 			settleCurrentGeneration(t, service, artifactID)
 			alice := model.Actor{Kind: "user", ID: "alice"}
@@ -201,19 +196,16 @@ func TestAnUploadsResidentReadKeepsItsAnchorSourcesWithoutAnotherRender(t *testi
 			if live == nil {
 				t.Fatal("the upload left no resident room")
 			}
-			snapshot, err := snapshotDocument(live)
+			var times anchorTimes
+			tree, err := service.liveTreeWithTimes(live, &times)
 			if err != nil {
-				t.Fatalf("snapshot the uploaded document: %v", err)
-			}
-			tree, err := treeOf(snapshot)
-			if err != nil {
-				t.Fatalf("read the uploaded tree for a fresh render: %v", err)
+				t.Fatalf("read the uploaded tree and its anchor times for a fresh render: %v", err)
 			}
 			markdown, _, want, err := renderTextSources(tree)
 			if err != nil || markdown != uploadedText || len(want.TopLevel) != 2 {
 				t.Fatalf("fresh render = %q, sources %#v, error %v; want the uploaded text and two ranges", markdown, want, err)
 			}
-			want.takeMarginTimes(snapshot)
+			want.setTimes(times)
 			if anchored {
 				if len(want.Anchors) != 1 {
 					t.Fatalf("the uploaded document has %d anchors, want the open comment", len(want.Anchors))
@@ -231,7 +223,6 @@ func TestAnUploadsResidentReadKeepsItsAnchorSourcesWithoutAnotherRender(t *testi
 			renders := countRenders(t)
 			got, err := service.TextWithAsks(WithTextSources(t.Context()), artifactID, true)
 			rendered := renders()
-			resume()
 			if err != nil || got.Markdown != markdown {
 				t.Fatalf("the resident read = %q, error %v; want %q", got.Markdown, err, markdown)
 			}

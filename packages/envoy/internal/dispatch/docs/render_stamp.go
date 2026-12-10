@@ -221,22 +221,38 @@ func (s *Service) storedTextSources(ctx context.Context, id string, read *stored
 	if found && len(sources.Anchors) == 0 {
 		return sources, true
 	}
-	var tree *pmdoc.Node
+	if read.live == nil {
+		return TextSources{}, false
+	}
+	// The marks map is resolved before the read, which must take no lock of the document
+	// (readLive).
+	margin := s.marginOf(read.live)
+	timeOf := func(view *crdt.ApplyView) func(id string) *string {
+		return func(id string) *string { return marginTimeInView(view, margin, id) }
+	}
+	var snapshot *pmdoc.Node
 	var times anchorTimes
-	var treeErr error
-	if err := s.readLive(id, read.live, func(doc *crdt.Doc) {
+	var readErr error
+	if err := s.readLive(read.live, func(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
 		if found {
-			sources.takeMarginTimes(doc)
-		} else {
-			tree, treeErr = treeOf(doc)
-			times = readAnchorTimes(doc, tree)
+			sources.setAnchorTimes(timeOf(view))
+			return
 		}
-	}); err != nil || treeErr != nil || !s.roomAtStoredText(id, read) {
+		snapshot, readErr = pmdoc.ReadOwnedInView(view, fragment)
+		if readErr == nil {
+			times = anchorTimesOf(snapshot, timeOf(view))
+		}
+	}); err != nil || !s.roomAtStoredText(id, read) {
 		return TextSources{}, false
 	}
 	if found {
 		return sources, true
 	}
+	valid, err := validOwnedTree(snapshot, readErr)
+	if err != nil {
+		return TextSources{}, false
+	}
+	tree := valid.Node()
 	token, err := nodeToken(tree)
 	if err != nil || token != read.token {
 		return TextSources{}, false

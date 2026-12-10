@@ -158,7 +158,7 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 	if withSources {
 		takeTimes = &times
 	}
-	read, tree, err := s.readDocumentWithTimes(ctx, artifactID, takeTimes)
+	read, tree, err := s.readDocumentForAsks(ctx, artifactID, takeTimes)
 	if err != nil {
 		if stored != nil && errors.Is(err, ErrDocumentUnloadable) {
 			return s.storedAskedText(ctx, artifactID, stored, err, kept, withSources)
@@ -166,12 +166,15 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 		return AskedText{}, err
 	}
 	// text is the rendering of tree where the read holds one: the cache's, whose blocks are every
-	// reader's.
+	// reader's. For a resident room, readDocumentForAsks supplies the owned tree alongside read
+	// and read.tree is nil; for a cold cache hit, read.tree holds the cached tree.
 	var text *renderedDocument
 	switch {
 	case read != nil:
 		text = &renderedDocument{markdown: read.markdown, token: read.token, blocks: read.blocks, sources: read.sources}
-		tree = read.tree
+		if tree == nil {
+			tree = read.tree
+		}
 	case tree == nil:
 		return AskedText{}, nil
 	}
