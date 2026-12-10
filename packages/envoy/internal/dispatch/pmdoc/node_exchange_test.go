@@ -1723,9 +1723,12 @@ func TestExchangeKeepsCarriageReturnText(t *testing.T) {
 
 // A character reference can put a carriage return in a link or image title, in an image alt and
 // in a destination, where a backslash can stand right before it. Each of those places has a writer
-// of its own (titleSuffix, imageAlt, escapeDestination), and each case is one writer's: the
-// document's rendering reads back through ParseForWrite, which reads a raw carriage return as a
-// line feed (LineFeeds), and through an exchange with the carriage return in its place.
+// of its own (titleSuffix, imageAlt, escapeDestination), and imageAlt writes an alt in one of three
+// forms (its fast path, its written form and its fallback), each with a case of its own. Each case
+// is one writer's: the document's rendering reads back through ParseForWrite, which reads a raw
+// carriage return as a line feed (LineFeeds), and through an exchange with the carriage return in
+// its place. The fallback reads the written form's alt back as well, so that case also holds the
+// rendering to its bytes (rendered).
 func TestWriteBackKeepsCarriageReturnsInLinksAndImages(t *testing.T) {
 	t.Parallel()
 	linked := func(href string, title Attr[string]) *Node {
@@ -1736,6 +1739,9 @@ func TestWriteBackKeepsCarriageReturnsInLinksAndImages(t *testing.T) {
 		inline *Node
 		// place is the value of an inline node of inline's type that the carriage return stands in.
 		place func(inline *Node) string
+		// rendered, where it is set, is the rendering the document must have: a round trip alone
+		// cannot tell two forms of a writer apart where both read back as the value.
+		rendered string
 	}{
 		{
 			name:   "a link title (titleSuffix)",
@@ -1745,6 +1751,19 @@ func TestWriteBackKeepsCarriageReturnsInLinksAndImages(t *testing.T) {
 		{
 			name:   "an image alt (imageAlt)",
 			inline: &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("u"), Alt: Some("a\rb"), Title: Null[string]()}}},
+			place:  func(inline *Node) string { return attrsOf[ImageAttrs](inline.Attrs.Core).Alt.Value() },
+		},
+		{
+			name:   "an image alt with a bracket (imageAlt's written form)",
+			inline: &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("u"), Alt: Some("a].\rb"), Title: Null[string]()}}},
+			place:  func(inline *Node) string { return attrsOf[ImageAttrs](inline.Attrs.Core).Alt.Value() },
+			// The written form escapes the bracket alone, where the fallback, `a\]\.&#13;b`, escapes
+			// the full stop too.
+			rendered: "![a\\].&#13;b](u)\n",
+		},
+		{
+			name:   "an image alt with a backslash before the carriage return (imageAlt's fallback)",
+			inline: &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("u"), Alt: Some("a\\\rb"), Title: Null[string]()}}},
 			place:  func(inline *Node) string { return attrsOf[ImageAttrs](inline.Attrs.Core).Alt.Value() },
 		},
 		{
@@ -1766,6 +1785,9 @@ func TestWriteBackKeepsCarriageReturnsInLinksAndImages(t *testing.T) {
 			}
 			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some("p")}, Children: []*Node{test.inline}}}}
 			markdown := mustRender(t, doc)
+			if test.rendered != "" && markdown != test.rendered {
+				t.Errorf("Render() = %q, want %q", markdown, test.rendered)
+			}
 			written, err := ParseForWrite(markdown, nil)
 			if err != nil {
 				t.Fatalf("ParseForWrite(%q) = %v", markdown, err)
