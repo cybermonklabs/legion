@@ -1,6 +1,8 @@
 {
 	"Markdown": "# Decisions\n\nIntro paragraph holds edited words.\n\n:::ask{#ask-transport urgency=\"high\" multiple=\"false\"}\nWhich transport should we expose for the first release?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n\n:::ask{#ask-region urgency=\"med\" multiple=\"true\"}\nWhich regions should host the service?\n\n- East: Close to most users\n- West: Close to the team\n:::\n\nClosing paragraph holds words.\n",
+	"Math": false,
 	"Kept": "# Decisions\n\nIntro paragraph holds edited words.\n\n:::ask{#ask-transport urgency=\"high\" multiple=\"false\"}\nWhich transport should we expose for the first release?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n\n:::ask{#ask-region urgency=\"med\" multiple=\"true\"}\nWhich regions should host the service?\n\n- East: Close to most users\n- West: Close to the team\n:::\n\nClosing paragraph holds words.\n",
+	"KeptMath": false,
 	"Token": "sha256:40af50824d0802f6af84ef31365cb489f412da37b42a2a0dafda753af05f4ce1",
 	"Blocks": null,
 	"Asks": [
