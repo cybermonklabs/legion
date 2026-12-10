@@ -47,7 +47,7 @@ func newCensusRig(t *testing.T, client *bus.Client, url string, replicas int, ed
 		defer cancel()
 		relays.stop(ctx)
 	})
-	census := startCensusStore(relays, replicas)
+	census := startCensusStore(relays, replicas, metrics.New())
 	t.Cleanup(census.stopWatch)
 	return &censusRig{sessionConsumerRig: consumers, relays: relays, census: census}
 }

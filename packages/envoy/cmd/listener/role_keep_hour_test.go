@@ -32,8 +32,8 @@ import (
 // The lines and the counters the tests of a kept copy's hour read, by the text and the series name
 // a listener writes, so a test reads what an operator reads. The counters are the harness's own
 // names for the listener's envoy_role_kept_expired_total, envoy_role_dead_letters_total and
-// envoy_role_kept_undecodable_total; envoy_messages_delivered_total is read as deliveredSeries
-// names it.
+// envoy_role_kept_undecodable_total; envoy_listener_durable_outcomes_total is read as
+// deliveredSeries names it.
 const (
 	hourDropLine        = "listener dropped a kept role message older than the keep window"
 	hourDeadLetterLine  = "listener stored a dead letter for a kept role message"
@@ -1453,7 +1453,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			}
 		}
 		if delivered := rig.count(deliveredSeries("delivered")); delivered != copies {
-			t.Fatalf("envoy_messages_delivered_total counts %d delivered, want %d", delivered, copies)
+			t.Fatalf("envoy_listener_durable_outcomes_total counts %d delivered, want %d", delivered, copies)
 		}
 		if stored := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(stored) != copies {
 			t.Fatalf("the holder's agent subject holds %d copies, want %d", len(stored), copies)

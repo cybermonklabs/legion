@@ -133,6 +133,37 @@ func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64
 	return last.Sequence, nil
 }
 
+// StoredMessageExists reports whether the notification stream still holds the message at stream
+// sequence seq, with one STREAM.MSG.GET that names that sequence alone and asks for no headers:
+// true when the server answers that message, false when it answers that it holds none there
+// (nats.ErrMsgNotFound), which it answers for a sequence a DeleteMsg removed, one below the
+// stream's first and one past its last. Only the answer's sequence and API error are decoded.
+//
+// Every other answer is an error, so a caller never reads a removal from a read that proved
+// nothing: the stream's other API errors as *nats.APIError, an answer that names another sequence
+// or none, and NextStoredMessage's transport errors (ErrPublishDenied, ErrRequestLostWithConnection,
+// ErrReconnecting, ctx's error), since the read goes through requestConfirmed as every
+// stored-message read does.
+func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, error) {
+	type sequenceOnly struct {
+		Sequence uint64 `json:"seq"`
+	}
+	stored, err := requestStoredMessage[sequenceOnly](ctx, c, struct {
+		Seq      uint64 `json:"seq"`
+		NoHeader bool   `json:"no_hdr"`
+	}{Seq: seq, NoHeader: true})
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if stored.Sequence != seq {
+		return false, fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, seq, stored.Sequence)
+	}
+	return true, nil
+}
+
 // KeptRoleForLaneSubjects lists the keep-time copy subjects the stream holds for role. A role
 // has at most 180 valid keep-time subjects, so they fit in one filtered stream info response.
 // The STREAM.INFO waits under a watch of the connection it went out on (RequestOnConnection), as

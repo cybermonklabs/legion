@@ -249,8 +249,14 @@ func observedListenerBarriers(t *testing.T) {
 	seq = control.Seq(t)
 	control.Release(t, restartHold.ID)
 	after := control.AwaitReached(t, seq, afterHold)
-	if after.RunID != second.RunID || after.Boundary == nil || after.Boundary.StreamID == "" || after.Boundary.Kept || after.Boundary.LastSeq != 0 {
-		t.Fatalf("relay-after-restart-before-pull held %+v with boundary %+v, want run %s with the start's boundary, recreated, its last sequence not yet reported", after.Point, after.Boundary, second.RunID)
+	// Nothing is stored between the held start's read and this one, so the start reports the
+	// stream's last sequence this reads: the message stored for s2 among them.
+	stream, err := publisher.JS().StreamInfo(bus.Stream, natsgo.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("read the stream's last sequence: %v", err)
+	}
+	if after.RunID != second.RunID || after.Boundary == nil || after.Boundary.StreamID == "" || after.Boundary.Kept || after.Boundary.LastSeq == 0 || after.Boundary.LastSeq != stream.State.LastSeq {
+		t.Fatalf("relay-after-restart-before-pull held %+v with boundary %+v, want run %s with the start's boundary, recreated, its last sequence the stream's %d", after.Point, after.Boundary, second.RunID, stream.State.LastSeq)
 	}
 	control.Release(t, afterHold.ID)
 	firstPull := control.AwaitReached(t, seq, pullHold)

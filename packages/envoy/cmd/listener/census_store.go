@@ -11,15 +11,22 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/censusstate"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // censusStore is the listener's census store (internal/censusstate), the private bucket the stream
 // census and the floor counting commit to, with what opens it once the listener's grant is known
-// to carry it and what retires it at a shutdown. It is telemetry: no delivery reads it, it is in
-// no listenerCaches, so the self-health monitor never restarts a listener over it, and nothing it
+// to carry it and what retires it at a shutdown, and the census's series, which it registers on the
+// listener's registry at that same moment. It is telemetry: no delivery reads it, it is in no
+// listenerCaches, so the self-health monitor never restarts a listener over it, and nothing it
 // meets ends the start.
 type censusStore struct {
 	store *censusstate.Store
+	// met is the listener's registry, which series registers on once the grant's evidence came.
+	met *metrics.Registry
+	// series is the census's series (registerStreamCensusSeries), nil until openOnceGranted
+	// registers them, before it opens the store.
+	series *streamCensusSeries
 	// stop ends the wait for the grant's evidence and the first open; stopOnce closes it once.
 	stop     chan struct{}
 	stopOnce sync.Once
@@ -41,14 +48,17 @@ const censusGrantProbeInterval = 30 * time.Second
 // answer to a session consumer call is the evidence that the NATS user holds a listener grant
 // (natsgrant.Listener), which alone carries the census bucket's calls (natsgrant.Census). So a
 // listener connecting as a host or Dispatch user never asks for the bucket, and never registers it
-// with its keeper. The store registers the bucket with the client's one keeper
-// (bus.Client.KeepBucket) each time an attempt of its own opens it, so
-// the keeper reads the bucket only once the grant has let the store open it, and the keeper the
-// connect started is the only one. A bucket that does not open is logged once and attempted again
-// in the background and at each connection event (censusstate.Store.Open). An edge listener, whose
-// grant holds none of the bucket's calls (natsgrant.Edge), gets nil, a store that does not run and
-// whose stop does nothing; so does a connection that gives no JetStream context, logged at ERROR.
-func startCensusStore(relays *sessionRelays, replicas int, options ...censusstate.Option) *censusStore {
+// with its keeper. The same evidence registers every census series on met
+// (registerStreamCensusSeries), so such a listener serves no line of any of them. The store
+// registers the bucket with the client's one keeper (bus.Client.KeepBucket) each time an attempt
+// of its own opens it, so the keeper reads the bucket only once the grant has let the store open
+// it, and the keeper the connect started is the only one. A bucket that does not open is logged
+// once and attempted again in the background and at each connection event
+// (censusstate.Store.Open). An edge listener, whose grant holds none of the bucket's calls
+// (natsgrant.Edge), gets nil, a store that does not run and whose stop does nothing; so does a
+// connection that gives no JetStream context, logged at ERROR.
+// Neither registers a census series.
+func startCensusStore(relays *sessionRelays, replicas int, met *metrics.Registry, options ...censusstate.Option) *censusStore {
 	if relays.cfg.edge != nil {
 		return nil
 	}
@@ -65,7 +75,7 @@ func startCensusStore(relays *sessionRelays, replicas int, options ...censusstat
 			slog.String("bucket", bus.CensusBucket), slog.String("error", err.Error()))
 		return nil
 	}
-	c := &censusStore{store: store, stop: make(chan struct{})}
+	c := &censusStore{store: store, met: met, stop: make(chan struct{})}
 	client.AddDisconnectHook(store.Disconnected)
 	client.AddReconnectHook(censusStoreMoveHook(store, logger))
 	client.AddDrainHook(store.EndWatch)
@@ -73,10 +83,10 @@ func startCensusStore(relays *sessionRelays, replicas int, options ...censusstat
 	return c
 }
 
-// openOnceGranted opens the store once delivery holds the session consumers' grant, unless the
-// listener stops first: it probes the grant at once, each probe bounded by bus.RequestTimeout, and
-// again at each censusGrantProbeInterval until a probe or another consumer call of the listener
-// answers yes. The stop also ends a probe and the open's first attempt.
+// openOnceGranted registers the census series and opens the store once delivery holds the session
+// consumers' grant, unless the listener stops first: it probes the grant at once, each probe
+// bounded by bus.RequestTimeout, and again at each censusGrantProbeInterval until a probe or another
+// consumer call of the listener answers yes. The stop also ends a probe and the open's first attempt.
 func (c *censusStore) openOnceGranted(delivery *sessionDelivery) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -88,6 +98,7 @@ func (c *censusStore) openOnceGranted(delivery *sessionDelivery) {
 		}
 	}()
 	if awaitConsumerGrant(ctx, delivery) {
+		c.series = registerStreamCensusSeries(c.met, c.store)
 		c.store.Open(ctx)
 	}
 }

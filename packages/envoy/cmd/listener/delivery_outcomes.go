@@ -1,0 +1,216 @@
+// The series of what each delivery to a session came to, from the frame a session relay sends to
+// the session's receipt (docs/architecture.md, "Delivery and traffic series"): one counter of the
+// outcomes, the refusals and the expiries by their reasons, the receipts after a hand-over and the
+// open receipts a relay counts when it ends, and the gauges of the receipts open now, the messages
+// framed with no receipt yet and the age of the oldest message owed. Every label takes its values
+// from a fixed list, and metrics.Other for a value outside it, so the series a listener serves stay
+// the ones these lists name. The session relay that owns a frame counts it once (sessionRelays and
+// its identity records, delivery_identity.go); the socket bridge counts nothing a second time.
+
+package main
+
+import (
+	"sync/atomic"
+
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+// Every series deliveryOutcomes writes.
+const (
+	deliveryOutcomesMetric  = "envoy_session_delivery_outcomes_total"
+	deliveryRefusalsMetric  = "envoy_session_delivery_refusals_total"
+	deliveryExpiriesMetric  = "envoy_session_delivery_expiries_total"
+	handoverReceiptsMetric  = "envoy_session_delivery_handover_receipts_total"
+	openReceiptsTotalMetric = "envoy_session_delivery_open_receipts_total"
+	openReceiptsMetric      = "envoy_session_delivery_open_receipts"
+	awaitingReceiptMetric   = "envoy_session_delivery_awaiting_receipt"
+	owedOldestMetric        = "envoy_session_delivery_owed_oldest_seconds"
+)
+
+// The outcomes envoy_session_delivery_outcomes_total counts, each written at 0 from the start.
+const (
+	// outcomeSent: a frame a session relay published, once for each copy; a task frame and a
+	// connection probe are no frame of a relay and count nothing.
+	outcomeSent = "sent"
+	// outcomeReceived: the relay's first receipt of a message, above its boundary H: the delivered
+	// count.
+	outcomeReceived = "received"
+	// outcomeDone: the relay's first completion of a message by the session.
+	outcomeDone = "done"
+	// outcomeNak: a session's nak of a frame.
+	outcomeNak = "nak"
+	// outcomeRedelivered: a copy that is not the message's first send in the relay.
+	outcomeRedelivered = "redelivered"
+	// outcomeRefused: the relay's first refusal of a message, by its reason
+	// (envoy_session_delivery_refusals_total).
+	outcomeRefused = "refused"
+	// outcomeExpired: an owed copy the delivery path dropped, by its reason
+	// (envoy_session_delivery_expiries_total).
+	outcomeExpired = "expired"
+	// outcomeDeadLetter: a kept role copy that ended with a dead letter stored for its sender.
+	outcomeDeadLetter = "dead_letter"
+	// outcomeGap: a notice to a session that messages may be missing.
+	outcomeGap = "gap"
+)
+
+// deliveryOutcomeValues is the fixed list of envoy_session_delivery_outcomes_total's outcome label.
+var deliveryOutcomeValues = []string{outcomeSent, outcomeReceived, outcomeDone, outcomeNak, outcomeRedelivered, outcomeRefused, outcomeExpired, outcomeDeadLetter, outcomeGap}
+
+// refusalTooLarge is the refusal of a message whose frame NATS refused as past the server's
+// maximum payload (sessionRelays.passTooLarge).
+const refusalTooLarge = "too_large"
+
+// deliveryRefusalReasons is the fixed list of envoy_session_delivery_refusals_total's reason label:
+// a frame too large to relay, and each verdict the edge withholds a frame for (edgeFrameVerdict).
+var deliveryRefusalReasons = []string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown}
+
+// The reasons envoy_session_delivery_expiries_total counts an expiry by.
+const (
+	// expiryKeptHour: a kept role copy dropped at the end of its keep window (keptRoleDroppedReport).
+	expiryKeptHour = "kept_hour"
+	// expiryStreamRemoved: a framed copy the stream removed before the session completed it.
+	expiryStreamRemoved = "stream_removed"
+	// expirySessionGone: the messages a session's consumer still owed when a delete took it
+	// (sessionDelivery.deleteConsumer).
+	expirySessionGone = "session_gone"
+)
+
+// deliveryExpiryReasons is the fixed list of envoy_session_delivery_expiries_total's reason label.
+var deliveryExpiryReasons = []string{expiryKeptHour, expiryStreamRemoved, expirySessionGone}
+
+// The states envoy_session_delivery_owed_oldest_seconds reads the oldest owed message by: the
+// state of the session it is owed to (session.SessionRegistry.Lookup). A session past its gone
+// horizon whose relay still runs answers nothing either, and reads unresponsive.
+const (
+	recipientLive         = "live"
+	recipientUnresponsive = "unresponsive"
+)
+
+// deliveryOutcomes is the delivery series of one listener. A nil deliveryOutcomes counts nothing:
+// a test's delivery that reads no count.
+type deliveryOutcomes struct {
+	outcomes   *metrics.FixedCounter
+	refusals   *metrics.FixedCounter
+	expiries   *metrics.FixedCounter
+	handovers  *metrics.FixedCounter
+	openTotals *metrics.FixedCounter
+	// relays is the session relay whose identity records the three gauges read at each scrape
+	// (follow); nil until one follows, and the gauges read 0.
+	relays atomic.Pointer[sessionRelays]
+}
+
+// newDeliveryOutcomes registers the delivery series on met, every series of their lists written
+// from the start: the counters at 0, and the gauges computed at each scrape from the records of
+// the relay that follows them (follow).
+func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
+	o := &deliveryOutcomes{
+		outcomes: met.NewFixedCounter(deliveryOutcomesMetric,
+			"Outcomes of the deliveries the listener's session relays made, each counted once by the relay that owns the frame: sent (each copy of a frame), received (the relay's first receipt of a message above its boundary, the delivered count), done (its first completion), nak (a session's nak), redelivered (a copy that is not the message's first send in the relay), refused, expired, dead_letter, gap, other",
+			metrics.Label{Name: "outcome", Values: deliveryOutcomeValues}),
+		refusals: met.NewFixedCounter(deliveryRefusalsMetric,
+			"Messages a session relay refused, once each, by the reason of the first refusal: too_large, or the edge's verdict (not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, answer_unknown), other",
+			metrics.Label{Name: "reason", Values: deliveryRefusalReasons}),
+		expiries: met.NewFixedCounter(deliveryExpiriesMetric,
+			"Owed messages the delivery path dropped, by reason: kept_hour (a kept role copy past its keep window), stream_removed (a framed copy the stream removed before its completion), session_gone (the messages a deleted session consumer still owed), other",
+			metrics.Label{Name: "reason", Values: deliveryExpiryReasons}),
+		handovers: met.NewFixedCounter(handoverReceiptsMetric,
+			"First receipts of a session relay for a message at or below the relay's boundary, the stream's last sequence when the relay started or last recreated its consumer: messages an earlier relay may have framed and counted"),
+		openTotals: met.NewFixedCounter(openReceiptsTotalMetric,
+			"Receipts a session relay took and saw no completion for, counted when the relay ends; a run that a new run of the same relay replaces adds nothing"),
+	}
+	met.NewFixedGaugeFunc(openReceiptsMetric,
+		"Receipts the listener's session relays hold open now: taken, and no completion seen",
+		func(...string) float64 { return float64(o.relays.Load().openReceiptsNow()) })
+	met.NewFixedGaugeFunc(awaitingReceiptMetric,
+		"Distinct stored messages the listener's session relays framed to a session with no receipt yet; a copy sent again counts once",
+		func(...string) float64 { return float64(o.relays.Load().awaitingReceiptsNow()) })
+	met.NewFixedGaugeFunc(owedOldestMetric,
+		"Age in seconds of the oldest stored message a session relay of this listener framed and saw no completion for, by the state of the session it is owed to: live, unresponsive, other; 0 when none is owed",
+		func(values ...string) float64 { return o.relays.Load().owedOldestSeconds(values[0]) },
+		metrics.Label{Name: "recipient_state", Values: []string{recipientLive, recipientUnresponsive}})
+	return o
+}
+
+// follow has the gauges read relays' identity records from here on.
+func (o *deliveryOutcomes) follow(relays *sessionRelays) {
+	if o != nil {
+		o.relays.Store(relays)
+	}
+}
+
+// count counts one outcome.
+func (o *deliveryOutcomes) count(outcome string) {
+	if o != nil {
+		o.outcomes.Inc(outcome)
+	}
+}
+
+// sent counts one copy a relay published, and redelivered beside it when it is not the message's
+// first send in the relay.
+func (o *deliveryOutcomes) sent(redelivered bool) {
+	if o == nil {
+		return
+	}
+	o.outcomes.Inc(outcomeSent)
+	if redelivered {
+		o.outcomes.Inc(outcomeRedelivered)
+	}
+}
+
+// received counts a relay's first receipt of a message: as a receipt after a hand-over where its
+// sequence is at or below the relay's boundary, and as received otherwise.
+func (o *deliveryOutcomes) received(handover bool) {
+	if o == nil {
+		return
+	}
+	if handover {
+		o.handovers.Inc()
+		return
+	}
+	o.outcomes.Inc(outcomeReceived)
+}
+
+// refused counts a relay's first refusal of a message, under reason.
+func (o *deliveryOutcomes) refused(reason string) {
+	if o == nil {
+		return
+	}
+	o.outcomes.Inc(outcomeRefused)
+	o.refusals.Inc(reason)
+}
+
+// expired counts n owed messages the delivery path dropped, under reason.
+func (o *deliveryOutcomes) expired(reason string, n uint64) {
+	if o == nil || n == 0 {
+		return
+	}
+	o.outcomes.Add(int64(n), outcomeExpired)
+	o.expiries.Add(int64(n), reason)
+}
+
+// relayEnded counts the open receipts of a relay the finisher ended.
+func (o *deliveryOutcomes) relayEnded(open int) {
+	if o != nil {
+		o.openTotals.Add(int64(open))
+	}
+}
+
+// listenerDeliverySeries is the series of a session's registration and delivery a listener builds
+// on its registry: the refused registrations by cause (registration_refusals.go), the sessions
+// without their consumer and the consumers' restarts (sessionConsumerCounts), and the delivery
+// outcomes. main builds them here, and so does the test that holds every label of them to a fixed
+// list.
+type listenerDeliverySeries struct {
+	refusals  *registrationRefusals
+	consumers *sessionConsumerCounts
+	outcomes  *deliveryOutcomes
+}
+
+// newListenerDeliverySeries registers a listener's registration and delivery series on met.
+func newListenerDeliverySeries(met *metrics.Registry) listenerDeliverySeries {
+	return listenerDeliverySeries{
+		refusals:  newRegistrationRefusals(met),
+		consumers: newSessionConsumerCounts(met),
+		outcomes:  newDeliveryOutcomes(met),
+	}
+}

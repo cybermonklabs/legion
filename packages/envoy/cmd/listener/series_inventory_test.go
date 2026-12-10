@@ -1,0 +1,62 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/censusstate"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/metrics/metricstest"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+// censusSeriesNames are the census's series of docs/architecture.md's "Delivery and traffic
+// series", by the names its catalogue gives them.
+var censusSeriesNames = []string{
+	"envoy_stream_messages_stored_total",
+	"envoy_stream_message_recipients",
+	"envoy_stream_message_recipients_max",
+	"envoy_stream_message_size_bytes",
+	"envoy_stream_message_size_bytes_max",
+	"envoy_stream_messages_uncounted_total",
+	"envoy_stream_census_baseline_sequence",
+	"envoy_stream_census_baseline_timestamp_seconds",
+	"envoy_stream_census_resets_total",
+	"envoy_stream_census_pending",
+	"envoy_stream_census_list_reads_total",
+}
+
+// listenerInventoryRegistry is a registry holding the listener's series that the inventories below
+// hold to their rules, each registered by the function the listener registers it through: the
+// census's (registerStreamCensusSeries), over a census store on a connection of the test's.
+func listenerInventoryRegistry(t *testing.T) *metrics.Registry {
+	t.Helper()
+	store, err := censusstate.New(testnats.Connect(t, testnats.URL(t)))
+	if err != nil {
+		t.Fatalf("build the census store: %v", err)
+	}
+	met := metrics.New()
+	registerStreamCensusSeries(met, store)
+	return met
+}
+
+// Every new series of the listener takes each of its labels from a list in code that holds other,
+// or keeps it whole where its row says so, and is served once (metricstest.CheckLabels).
+func TestEveryNewListenerSeriesTakesItsLabelsFromAListOrKeepsThemWhole(t *testing.T) {
+	t.Parallel()
+	rows := make([]metricstest.Row, 0, len(censusSeriesNames))
+	for _, name := range censusSeriesNames {
+		rows = append(rows, metricstest.Row{Name: name})
+	}
+	if err := metricstest.CheckLabels(listenerInventoryRegistry(t), rows...); err != nil {
+		t.Fatalf("the listener's new series break the label inventory:\n%v", err)
+	}
+}
+
+// Every traffic histogram of the listener carries its maximum gauge, <name>_max over the same
+// labels and values (metricstest.CheckMaxGauges): the census's recipients and stored sizes.
+func TestEveryTrafficHistogramHasItsMaxGauge(t *testing.T) {
+	t.Parallel()
+	if err := metricstest.CheckMaxGauges(listenerInventoryRegistry(t), "envoy_stream_message_recipients", "envoy_stream_message_size_bytes"); err != nil {
+		t.Fatalf("a traffic histogram of the listener lacks its maximum gauge:\n%v", err)
+	}
+}
