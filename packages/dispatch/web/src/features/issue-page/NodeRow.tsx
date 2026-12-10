@@ -1660,6 +1660,10 @@ export interface SharedNodeRowProps {
   readonly focused?: boolean;
   readonly tabStop?: boolean;
   readonly onFocus?: () => void;
+  /** The read's node state and visibility, as the row's own `data-node-state` and
+   *  `data-node-visibility`, so every view's row says them as the read answered them. */
+  readonly state?: string;
+  readonly visibility?: string;
   readonly fold?: {
     readonly folded: boolean;
     readonly summary: string;
@@ -1679,6 +1683,8 @@ export function NodeMarks({
     <span
       className={`inline-flex items-center gap-1 ${mark.className}`}
       data-node-mark-place={place}
+      data-node-state={mark.glyph === "only-you" ? undefined : mark.glyph}
+      data-node-visibility={mark.glyph === "only-you" ? "author" : undefined}
       key={mark.glyph}
       {...pageChrome}
     >
@@ -1708,6 +1714,8 @@ export function SharedNodeRow({
   focused = false,
   tabStop = false,
   onFocus,
+  state,
+  visibility,
   fold,
 }: SharedNodeRowProps): ReactNode {
   const row = useRef<HTMLDivElement | null>(null);
@@ -1722,6 +1730,8 @@ export function SharedNodeRow({
       data-node-id={nodeId}
       data-node-layout={reserved ? "reserved-lines" : "inline-attribution"}
       data-node-row=""
+      data-node-state={state}
+      data-node-visibility={visibility}
       onFocus={onFocus}
       onPointerDown={press}
       ref={row}
