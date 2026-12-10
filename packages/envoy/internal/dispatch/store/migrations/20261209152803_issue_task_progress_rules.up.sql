@@ -23,9 +23,12 @@
 -- normal operations take no issue key twice, and the browser suite's reset, which takes keys
 -- again, empties the table (packages/dispatch/e2e/seed.ts). The release before reads and writes
 -- none of it and boots and writes over the schema this leaves, so an image rollback needs no down
--- migration. Its census is `select 0`: it reads, refuses and rewrites no existing row.
+-- migration. It reads, refuses and rewrites no existing row.
 create table issue_task_progress_rules (
   issue_key text primary key,
+  -- A version number, as artifact_versions.number and issues.tasks_version are, both integer,
+  -- and compared with them.
+  -- squawk-ignore prefer-bigint-over-int
   counted_version integer not null,
   rule text not null
 );
