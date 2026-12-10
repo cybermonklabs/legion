@@ -4,9 +4,10 @@ import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   type Lists,
@@ -25,14 +26,17 @@ import {
 } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRequests } from "../../__tests__/network";
 import { ownReplies } from "../../__tests__/own-replies";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
 import { api } from "../../__tests__/shared-api";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { wholeText } from "../../__tests__/whole-text";
+import { type Admission, backgroundAdmission } from "../../api/background-admission";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, commentBodyRequest } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
+import { readInBackground } from "../../api/read-purpose";
 import type {
   Actor,
   Agent,
@@ -60,6 +64,7 @@ import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
+import { conversationCommentsQuery } from "./conversation-comments";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
 import { threadReplySendKey } from "./usePhoneThread";
 
@@ -3433,5 +3438,149 @@ test("a reply open when its message is deleted sends nothing, and Cancel reply t
   } finally {
     view.unmount();
     stub.restore();
+  }
+});
+
+// The Conversation reads on through the pages of older comments by itself while the reader uses
+// the cards it has drawn, so each page of that walk is a background read, which waits for the
+// browser's budget of background starts. A page the reader waits on is theirs: once the line
+// under the list that says older comments are on their way is on the screen, the page out goes
+// at once as the person's read, and so does each page after it while the line stays there. The
+// tab's first page is read as it mounts, before the budget is shut: a row opens no scope, so a
+// mount's reads are background reads, which the suite's budget starts at once
+// (`__tests__/setup.ts`). From the moment that page is out the budget hands out no start, as
+// where the browser's storage refused it, so the walk's own page waits until the line is on the
+// screen, and the page's own background read waits throughout.
+test("read ownership: the Conversation reads its older pages in the background until the line that says they are on their way is on the screen, and as the person's from then on, while admission stays shut", async () => {
+  const user = userEvent.setup();
+  const viewport = installIntersectionObserver();
+  /** A thread of one comment, its last activity at minute `minute`. */
+  const written = (id: string, minute: number) =>
+    comment(id, { created_at: `2026-09-20T00:0${minute}:00Z` });
+  // Six threads, two to each of the route's three pages, the newest activity first.
+  const firstPage = [written("newest", 6), written("newer", 5)];
+  const secondPage = [written("older", 4), written("old", 3)];
+  const thirdPage = [written("earlier", 2), written("oldest", 1)];
+  const threads = [...firstPage, ...secondPage, ...thirdPage];
+  /** The threads whose cards the list draws, by id. */
+  const drawn = () =>
+    threads.filter((row) => screen.queryAllByText(row.body).length > 0).map((row) => row.id);
+  // Each read of the pages that reached the network, by the page it names (`before`) and what it
+  // names itself for (`Dispatch-Web-Read`); the first page answers only once the row says. The
+  // walk's own reads are those of the pages after the first.
+  const reads: { before: string | null; read: string | null }[] = [];
+  const walk = () => reads.filter(({ before }) => before !== null);
+  const firstAnswer = Promise.withResolvers<void>();
+  // How many requests of the page's own background read reached the network.
+  let stateSent = 0;
+  answerRequests(
+    http.get("/api/v1/issues/:key/comments", async ({ request }) => {
+      const before = new URL(request.url).searchParams.get("before");
+      reads.push({ before, read: request.headers.get("Dispatch-Web-Read") });
+      if (before === null) await firstAnswer.promise;
+      return Response.json(
+        before === null
+          ? { ...commentThreadPage(firstPage), before: "older-1", remaining: 4 }
+          : before === "older-1"
+            ? { ...commentThreadPage(secondPage), before: "older-2", remaining: 2 }
+            : commentThreadPage(thirdPage)
+      );
+    }),
+    http.get("/api/v1/me/state", () => {
+      stateSent += 1;
+      return Response.json({});
+    })
+  );
+  const stub = stubLists();
+  // The pages are read from the network, where the row answers them, not from the stub's page.
+  (api.listCommentThreads as Mock<typeof api.listCommentThreads>).mockRestore();
+  const pages = conversationCommentsQuery("CORE-1").queryKey;
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  let admit: { mockRestore(): void } | undefined;
+
+  try {
+    await waitFor(() => expect(reads, "the first page was never sent").toHaveLength(1));
+    // From here the budget hands out no start: a background read waits until it is called off.
+    let starts = 0;
+    admit = spyOn(backgroundAdmission, "admit").mockImplementation(({ signal }) => {
+      starts += 1;
+      const { promise, reject } = Promise.withResolvers<Admission>();
+      if (signal?.aborted === true) reject(signal.reason);
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    });
+    act(() => {
+      readInBackground(queryClient, () => {
+        void queryClient.prefetchQuery(userStateQuery());
+      });
+    });
+    await waitFor(() =>
+      expect(starts, "the page's own read asked for no start").toBeGreaterThan(0)
+    );
+    const automaticStarts = starts;
+
+    // The first page drawn, the walk asks for the next by itself while the screen reports no part
+    // of the line under the list: that page asks the budget for a start and waits, and nothing of
+    // it reaches the network.
+    firstAnswer.resolve();
+    await waitFor(() =>
+      expect({
+        asked: starts > automaticStarts,
+        drawn: drawn(),
+        line: screen.queryByText("Loading older comments…") !== null,
+        out: queryClient.getQueryState(pages)?.fetchStatus,
+        walk: walk(),
+      }).toEqual({
+        asked: true,
+        drawn: ["newest", "newer"],
+        line: true,
+        out: "fetching",
+        walk: [],
+      })
+    );
+    // The cards drawn are the reader's to use meanwhile.
+    const card = screen.getByText("Body of newest").closest("[data-turn]") as HTMLElement;
+    await user.click(within(card).getByRole("button", { name: "Expand thread" }));
+    await screen.findByRole("textbox", { name: "Reply" });
+    expect({ drawn: drawn(), stateSent, walk: walk() }).toEqual({
+      drawn: ["newest", "newer"],
+      stateSent: 0,
+      walk: [],
+    });
+
+    // The line comes on the screen: the page out goes at once as the person's read, the page after
+    // it goes as theirs too, and the older cards draw.
+    act(() => viewport.show(screen.getByText("Loading older comments…")));
+    await waitFor(() =>
+      expect({
+        drawn: drawn(),
+        line: screen.queryByText("Loading older comments…") !== null,
+      }).toEqual({
+        drawn: ["newest", "newer", "older", "old", "earlier", "oldest"],
+        line: false,
+      })
+    );
+    expect({
+      automatic: queryClient.getQueryState(userStateQuery().queryKey)?.fetchStatus,
+      stateSent,
+      walk: walk(),
+    }).toEqual({
+      automatic: "fetching",
+      stateSent: 0,
+      walk: [
+        { before: "older-1", read: "interactive" },
+        { before: "older-2", read: "interactive" },
+      ],
+    });
+  } finally {
+    await act(async () => {
+      view.unmount();
+      queryClient.clear();
+      firstAnswer.resolve();
+    });
+    admit?.mockRestore();
+    stub.restore();
+    viewport.restore();
   }
 });
