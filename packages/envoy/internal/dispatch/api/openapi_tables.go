@@ -47,6 +47,10 @@ var schemaNames = map[reflect.Type]string{
 	// command bar's goingCapability; no /api/v2 row answers that type, so each document declares
 	// the name once.
 	reflect.TypeOf(textModelSetting{}): "GoingCapability",
+	// Both API versions keep their published answer type names. The v1 row embeds
+	// the frozen item and adds context, while v2 reflects only that item.
+	reflect.TypeOf(model.MyAnswerItem{}):       "MyAnswerRow",
+	reflect.TypeOf(page[model.MyAnswerItem]{}): "PageOfMyAnswerRow",
 
 	// This package's own shapes, whose Go names say what the handler called them and whose
 	// TypeScript names say what a client reads.
