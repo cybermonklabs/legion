@@ -113,8 +113,6 @@ copies:
   - {path: "scripts/approval-eval/__tests__/trees.test.ts", symbol: "event", at: "function event(", schema: "DispatchEvent", child: "events"}
   - {path: "scripts/approval-eval/dispatch-read.ts", symbol: "DispatchEvent", schema: "DispatchEvent", child: "events"}
   - {path: "scripts/e2e/dispatch-claimant-delivery.ts", symbol: "DispatchEvent", schema: "DispatchEvent", child: "events"}
-  - {path: "scripts/e2e/lib/dispatch-live-events.test.ts", symbol: "event", at: "const event = (id: number, extra: object = {}) =>#1", schema: "DispatchEvent", child: "events"}
-  - {path: "scripts/e2e/lib/dispatch-live-events.test.ts", symbol: "event", at: "const event = (id: number, extra: object = {}) =>#2", schema: "DispatchEvent", child: "events"}
 kept_names: []
 kept_matches:
   - {path: "packages/contracts/src/dispatch-api-messages.ts", symbol: "MessageSchema", schema: "DispatchTargetedMessagePayload", reason: "MessageSchema matches the frame payload by members alone and holds the handwritten HTTP Message row. Its own-contract copies rows are dispatch-api-v1:Message and dispatch-api-v2:Message with dispatch-copies; those rows retain its deletion."}
