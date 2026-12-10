@@ -69,10 +69,11 @@ interface Request {
  *  session holds a reservation of every Send it accepted. `recovered`, asked as each recovery
  *  comes, gives what Dispatch's recovery answer says beside that. `restored` is the turn state the
  *  server starts from, in `stateFile` where given, as a restarted server reads a file a server
- *  before it wrote. `nativeRows` is the restore's read of Claude Code's transcript that failed,
- *  whose `read` each recovery pass makes again (`userTurnState`). `thread`, where given, is the
- *  attempts Dispatch's thread of a message holds (`DispatchClient.getMessageThread`). `now` is the
- *  clock the turn state times its withdrawals by. */
+ *  before it wrote. `nativeRows` is the restore's read of Claude Code's transcript: the user rows
+ *  it found, or the read that failed, whose `read` each recovery pass makes again
+ *  (`userTurnState`). `thread`, where given, is the attempts Dispatch's thread of a message holds
+ *  (`DispatchClient.getMessageThread`). `now` is the clock the turn state times its withdrawals
+ *  by. */
 async function bridge(
   beforeAccept?: (id: string) => Promise<void> | Promise<string | undefined>,
   withdrawing?: { readonly entered: () => void; readonly written: Promise<void> },
@@ -82,7 +83,7 @@ async function bridge(
     readonly stateFile?: string
     readonly now?: () => number
     readonly recovered?: (id: string) => Readonly<Record<string, unknown>>
-    readonly nativeRows?: UnreadNativeRows
+    readonly nativeRows?: ReadonlySet<string> | UnreadNativeRows
     readonly thread?: (id: string) => readonly number[]
   } = {},
 ) {
@@ -1251,6 +1252,69 @@ for (const found of [false, true] as const) {
     } finally {
       rig.close()
       await sent.catch(() => undefined)
+    }
+  })
+}
+
+// The process stops after the Stop, before recovery. Only Z/8 is withdrawn, and Z/7's saved unknown
+// mark prevents another handoff after a restart, even when a transcript read then finds no row.
+for (const restart of ["finds no row of it", "fails"] as const) {
+  test(`a Stop saves its unknown mark across a restart whose read ${restart}`, async () => {
+    const sequence = restart === "fails" ? 334 : 333
+    const id = messageId(sequence)
+    const restoredKey = `${id}#7`
+    const rig = await bridge(undefined, undefined, {
+      receipts: true,
+      restored: reservedAttempt(id, 7),
+      nativeRows: unreadTranscript([]),
+      thread: () => [7, 8],
+    })
+    let sent: Promise<unknown> = Promise.resolve()
+    try {
+      sent = rig.delivery.enqueue(send(sequence, { attempt: 8 }), openDelivery)
+      void sent.catch(() => undefined)
+      const line = await rig.next(0)
+      const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+      const stop = await rig.next(1)
+      stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
+      expect(await stopped).toEqual({
+        outcome: "stopped",
+        withdrawn: [id],
+        withdrawn_attempts: [8],
+      })
+      const saved = await readUserTurnState(rig.stateFile)
+      expect(saved.withdrawn).toEqual([[`${id}#8`, ""]])
+      expect(saved.unknown_writes).toEqual([restoredKey])
+      line.answer({ ok: false, code: "withdrawn" })
+      expect(await sent).toBe("withdrawn")
+      await rig.state.idle()
+    } finally {
+      rig.close()
+      await sent.catch(() => undefined)
+    }
+    const restarted = await bridge(undefined, undefined, {
+      receipts: true,
+      restored: await readUserTurnState(rig.stateFile),
+      stateFile: rig.stateFile,
+      nativeRows: restart === "fails" ? unreadTranscript([]) : new Set(),
+      thread: () => [7, 8],
+    })
+    try {
+      expect(restarted.state.writeUnknown(restoredKey)).toBe(true)
+      await restarted.router.recover()
+      expect(restarted.state.receiptConfirmed(restoredKey)).toBe(true)
+      expect(restarted.replies).toEqual([
+        expect.objectContaining({ id, error: NATIVE_WRITE_UNKNOWN_REPLY }),
+      ])
+      expect(restarted.written).toEqual([])
+      // A frame of Z/7 that comes back hands the bridge nothing.
+      expect(await restarted.delivery.enqueue(send(sequence, { attempt: 7 }), openDelivery)).toBe(
+        true,
+      )
+      expect(restarted.requests).toHaveLength(0)
+      expect((await readUserTurnState(restarted.stateFile)).unknown_writes).toBeUndefined()
+    } finally {
+      restarted.close()
     }
   })
 }

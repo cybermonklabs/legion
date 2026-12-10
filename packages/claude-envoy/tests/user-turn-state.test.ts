@@ -615,6 +615,114 @@ test("a guarded bridge's hold leaves an attempt unknown that no thread settles u
   expect(state.nativeWritten("answered#1")).toBe(true)
 })
 
+/** The restore's read of Claude Code's transcript, which failed: a later read finds `rows`. */
+const unreadTranscript = (rows: readonly string[] = []) => ({
+  read: async (): Promise<ReadonlySet<string>> => new Set(rows),
+})
+
+// The Stop cannot tell which attempt owned the bridge's line. Save that uncertainty until the
+// attempt settles, so a restart cannot treat a transcript miss as permission to hand it over.
+test("a Stop saves its unknown mark until confirmation or retirement", async () => {
+  const file = userTurnStateFile(commandState(), "stop-left-unknown")
+  const keys = ["own#1", "another-message#1"]
+  const state = userTurnState(
+    file,
+    {
+      handled: keys,
+      commands: [],
+      rows: [],
+      receipt_states: keys.map((key): [string, "reserved"] => [key, "reserved"]),
+    },
+    undefined,
+    unreadTranscript(),
+  )
+  for (const key of keys) {
+    expect(state.transcriptUnread(key)).toBe(true)
+    await state.stopLeftUnknown(key)
+    expect(state.writeUnknown(key)).toBe(true)
+  }
+  expect((await readUserTurnState(file)).unknown_writes).toEqual(keys)
+  await state.confirmReceipt("own#1")
+  expect((await readUserTurnState(file)).unknown_writes).toEqual(["another-message#1"])
+  await actOnAttempt("another-message#1", () => state.retireReservation("another-message#1"))
+  expect((await readUserTurnState(file)).unknown_writes).toBeUndefined()
+})
+
+/** Reads a saved unknown mark through the schema, as a restart does. */
+async function restoreStopLeftUnknown(file: string, keys: readonly string[]) {
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    `${JSON.stringify({
+      handled: keys,
+      commands: [],
+      rows: [],
+      receipt_states: keys.map((key) => [key, "reserved"]),
+      unknown_writes: keys,
+    })}\n`,
+  )
+  return await readUserTurnState(file)
+}
+
+// Restore the mark before applying transcript rows. An attempt's own row still proves its write,
+// but a transcript miss cannot clear the Stop's uncertainty, on restore or on a later read.
+for (const restoreRead of ["succeeds", "fails"] as const) {
+  test(`a saved Stop unknown mark survives a restore whose read ${restoreRead}`, async () => {
+    const file = userTurnStateFile(commandState(), "stop-left-unknown-restore")
+    const unseen = "absent-message#1"
+    const own = "own#1"
+    const restored = await restoreStopLeftUnknown(file, [unseen, own])
+    const rows = [FIRST_ATTEMPT_ROW.own]
+    const state = userTurnState(
+      file,
+      restored,
+      undefined,
+      restoreRead === "fails" ? unreadTranscript(rows) : new Set(rows),
+    )
+    if (restoreRead === "fails") {
+      for (const key of [unseen, own]) {
+        expect(state.transcriptUnread(key)).toBe(true)
+        expect(state.writeUnknown(key)).toBe(true)
+      }
+      await state.readNativeWrites()
+    }
+    expect(state.transcriptUnread(unseen)).toBe(false)
+    expect(state.writeUnknown(unseen)).toBe(true)
+    expect(state.nativeUnknown(unseen)).toBe(true)
+    expect(state.nativeWritten(unseen)).toBe(false)
+    expect(state.nativeWritten(own)).toBe(true)
+    expect(state.nativeUnknown(own)).toBe(false)
+    // The own row's evidence stays in memory, as every restored row's does, so the file keeps the
+    // mark until the attempt settles, and the next restart's read finds the row again.
+    await state.handle("other#1")
+    expect((await readUserTurnState(file)).unknown_writes).toEqual([unseen, own])
+  })
+}
+
+// Unknown marks cannot override a withdrawal or positive write evidence.
+test("a Stop leaves withdrawn and written attempts unmarked", async () => {
+  const file = userTurnStateFile(commandState(), "stop-left-unknown-settled")
+  const state = userTurnState(
+    file,
+    restoredWithCommandAndWithdrawal,
+    undefined,
+    new Set([FIRST_ATTEMPT_ROW["written-message"]]),
+  )
+  await state.handle("recorded#1")
+  await state.recordNativeWrite("recorded#1")
+  const before = await readFile(file, "utf8")
+  for (const key of ["withdrawn#1", "written-message#1", "recorded#1"]) {
+    await state.stopLeftUnknown(key)
+    expect(state.writeUnknown(key)).toBe(false)
+  }
+  expect(state.withdrawal("withdrawn#1")).toBe("")
+  expect(state.nativeWritten("written-message#1")).toBe(true)
+  expect(state.nativeWritten("recorded#1")).toBe(true)
+  expect(await readFile(file, "utf8")).toBe(before)
+  await state.handle("other#1")
+  expect((await readUserTurnState(file)).unknown_writes).toBeUndefined()
+})
+
 test("unresolved command replies survive the settled-history bound", async () => {
   const file = userTurnStateFile(commandState(), "command-retention")
   const pending = Array.from({ length: HANDLED_ATTEMPTS_MAX + 1 }, (_, i) => `pending-${i}#1`)

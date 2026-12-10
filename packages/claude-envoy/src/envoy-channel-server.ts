@@ -1567,6 +1567,7 @@ export function createChannelDelivery(input: {
           const fromBridge: StopRecord[] = []
           const fromQueue: StopRecord[] = []
           const fromRestored: StopRecord[] = []
+          const leftUnknown: Promise<void>[] = []
           try {
             for (const entry of captured) {
               if (
@@ -1771,14 +1772,22 @@ export function createChannelDelivery(input: {
               // bridge withdrew. As the one attempt of its message here, the line can only be its
               // own, and it is withdrawn as any other: left alone, the next read would find no row
               // of it and hand its frame over again. Beside another attempt of the message, the
-              // line may be that one's, so this Stop neither withdraws nor names it, and it stays
-              // unknown even where a later read finds no row of it (`UserTurnState.legacyAnswer`).
+              // line may be that one's, so this Stop neither withdraws nor names it, and saves it
+              // unknown (`UserTurnState.stopLeftUnknown`). A later read that finds no row of it
+              // leaves it unknown, also after a restart.
               // Both scans have taken their candidates by now, so their order changes nothing.
               if (candidates.size > 1) {
                 for (const [key, entry] of held) {
                   if (!entry.state.transcriptUnread(key)) continue
                   held.delete(key)
-                  entry.state.legacyAnswer(key)
+                  leftUnknown.push(
+                    entry.state.stopLeftUnknown(key).catch((error: unknown) => {
+                      input.stderr(
+                        `envoy-channel: could not save the unknown write of message ${id} ` +
+                          `after a Stop — ${messageFor(error)}\n`,
+                      )
+                    }),
+                  )
                   ambiguous = true
                 }
               }
@@ -1808,9 +1817,10 @@ export function createChannelDelivery(input: {
               ...fromHost,
               ...[...fromBridge, ...fromQueue, ...fromRestored].map((record) => ({ record })),
             ]
-            const onDisk = await Promise.all(
-              ordered.map((entry) => ("record" in entry ? entry.record.onDisk : true)),
-            )
+            const [onDisk] = await Promise.all([
+              Promise.all(ordered.map((entry) => ("record" in entry ? entry.record.onDisk : true))),
+              Promise.all(leftUnknown),
+            ])
             // Dispatch marks Not run every message the answer names, and takes no answer that names
             // more than `AGENT_STREAM_LIMITS.withdrawnMessages`: past that bound, each recorded
             // withdrawal is left out and answered with an error reply instead.

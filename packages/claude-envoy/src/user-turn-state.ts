@@ -30,6 +30,10 @@
 //     for such a row or line (`legacyConflict`) leaves the attempt unknown too, and is no write
 //     whatever the thread holds. This evidence stays in memory and is never saved as an
 //     attempt's own write.
+//   - the reserved attempts a Stop left unknown beside another attempt of the same message
+//     (`stopLeftUnknown`): the bridge withdrew a line, but the Stop cannot tell whose it was.
+//     The saved mark keeps them unknown across a restart, even if a later transcript read finds
+//     no row of their own.
 //   - the attempts whose write a Stop withdrew before Claude Code took it, each with the
 //     bridge's reason, or "" for a withdrawal the Stop recorded itself, also while the Send's
 //     accept was still open, and when it was recorded, beside them (`withdrawn_recorded_at`). A
@@ -103,6 +107,8 @@ export const UserTurnStateSchema = z.object({
   host_queued: z.array(z.string()).optional(),
   withdrawn: z.array(z.tuple([z.string(), z.string()])).optional(),
   withdrawn_recorded_at: z.array(z.tuple([z.string(), z.number()])).optional(),
+  /** Reserved attempts a Stop left unknown, saved so a restart keeps them unknown. */
+  unknown_writes: z.array(z.string()).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -193,7 +199,7 @@ export interface UserTurnState {
    *  live row of its own (`nativeRow`) has settled it. A Stop the Legion bridge answers by the
    *  message's id withdraws such an attempt only where it is the one unsettled attempt of its
    *  message, since the line the bridge withdrew can then only be its own; beside another, the
-   *  Stop leaves it unknown (`legacyAnswer`). */
+   *  Stop leaves it unknown (`stopLeftUnknown`). */
   transcriptUnread(key: string): boolean
   /** Whether the reservation `key` names is still reserved and whether Claude Code has the Send
    *  cannot be told from what the bridge gave of it: a row or answer under its message's tag
@@ -201,13 +207,13 @@ export interface UserTurnState {
    *  or line of the message (`legacyConflict`). No Stop withdraws or names such an attempt, and
    *  recovery answers it with an error unless Dispatch's thread settles its row. */
   writeUnknown(key: string): boolean
-  /** Whether the reservation `key` names is still reserved and the only native evidence of it is
+  /** Whether the reservation `key` names is still reserved and its native evidence is only
    *  message-scoped: a row Claude Code's transcript holds, read at the restore or appended live,
    *  under its message's tag (`inboxUserUUID`) and no row of its own attempt
-   *  (`inboxAttemptUUID`), or a bridge's answer under that tag alone (`legacyAnswer`). That tag
-   *  names no attempt, so no read of the transcript settles it but one that finds its own row: it
-   *  is this attempt's write only where Dispatch's thread of the message holds this one attempt
-   *  (`acceptLegacyRow`). */
+   *  (`inboxAttemptUUID`), a bridge's answer under that tag alone (`legacyAnswer`), or a Stop that
+   *  left it unknown beside another attempt (`stopLeftUnknown`). No read of the transcript
+   *  settles it but one that finds its own row: it is this attempt's write only where Dispatch's
+   *  thread of the message holds this one attempt (`acceptLegacyRow`). */
   legacyUnknown(key: string): boolean
   /** Takes the message-scoped evidence of the reservation `key` names (`legacyUnknown`) as its
    *  own write, in memory (`nativeWritten`): Dispatch's thread of the message holds this one
@@ -217,12 +223,17 @@ export interface UserTurnState {
   /** Takes a bridge's answer that names the reserved attempt `key` names by its message's tag
    *  alone as message-scoped evidence (`legacyUnknown`), in memory: its answer `taken` to a line
    *  that carried that tag (`InboxRows` `message`), which the bridge matches against every row
-   *  and line of the message, another attempt's included; or a Stop's answer naming the message,
-   *  where the line the bridge withdrew may be another attempt's and this attempt's transcript
-   *  read failed (`transcriptUnread`), so this one may have run. A later read that finds its own
-   *  row counts it written, and one that finds none leaves it unknown. A withdrawn attempt, and
-   *  one already counted written, is left as it is. */
+   *  and line of the message, another attempt's included. A later read that finds its own row
+   *  counts it written, and one that finds none leaves it unknown. A withdrawn attempt, and one
+   *  already counted written, is left as it is. */
   legacyAnswer(key: string): void
+  /** Records that a Stop left the reserved attempt `key` names unknown (`legacyUnknown`): its
+   *  transcript read failed (`transcriptUnread`), and another attempt of the message may own the
+   *  line the bridge withdrew. A later read that finds its own row counts it written, and one
+   *  that finds none leaves it unknown, also after a restart. Resolves once the mark is saved;
+   *  a failed write leaves it in memory. A withdrawn attempt, and one already counted written,
+   *  is left as it is. */
+  stopLeftUnknown(key: string): Promise<void>
   /** Takes a guarded bridge's hold of the line of the reserved attempt `key` names
    *  (`InboxLegacyConflictError`): an earlier release's row or line of its message, written or
    *  still waiting, may be the same Send, so the attempt is neither written nor unwritten
@@ -242,8 +253,8 @@ export interface UserTurnState {
   /** Reads Claude Code's transcript again where the restore's read failed: each restored
    *  reservation whose own row it holds counts as written, one with only a row under its
    *  message's tag becomes unknown (`legacyUnknown`), and every other one is known unwritten
-   *  from then on. Reads that overlap share one. A failed read rejects and changes nothing.
-   *  Undefined where no restored reservation waits on such a read. */
+   *  unless a Stop left it unknown (`stopLeftUnknown`). Reads that overlap share one. A failed
+   *  read rejects and changes nothing. Undefined where no restored reservation waits on a read. */
   readNativeWrites(): Promise<void> | undefined
   /** Records positive native evidence of the attempt `key` names at once, in memory and then on
    *  disk, without posting its receipt. An attempt that holds no reservation, or whose outcome
@@ -384,9 +395,16 @@ export function userTurnState(
     if (keys === undefined) restoredByLegacyRow.set(legacy, [key])
     else keys.push(key)
   }
-  /** The reservations whose only native evidence is message-scoped (`legacyUnknown`): a row under
-   *  their message's tag alone, or a bridge's answer to a line under it. */
+  /** The reservations whose native evidence is only message-scoped (`legacyUnknown`): a row under
+   *  their message's tag alone, a bridge's answer to a line under it, or a Stop's unknown mark. */
   const legacyUnknown = new Set<string>()
+  /** The reservations a Stop left unknown, saved while their receipts are still reserved. */
+  const stopUnknown = new Set<string>()
+  for (const key of restored.unknown_writes ?? []) {
+    if (!restoredRows.has(key)) continue
+    stopUnknown.add(key)
+    legacyUnknown.add(key)
+  }
   /** The reservations whose line a guarded bridge held back (`legacyConflict`), each with its
    *  message's tag (`inboxUserUUID`), which a row under it matches (`nativeRow`), or undefined
    *  for a key that names no attempt. */
@@ -486,10 +504,12 @@ export function userTurnState(
         ? []
         : [[key, withdrawal.recordedAt]],
     )
+    const unknownWrites = [...stopUnknown].filter((key) => receipts.get(key) === "reserved")
     const state: UserTurnStateFile = {
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
       ...(receipts.size === 0 ? {} : { receipt_states: [...receipts] }),
       ...(hostQueued.size === 0 ? {} : { host_queued: [...hostQueued] }),
+      ...(unknownWrites.length === 0 ? {} : { unknown_writes: unknownWrites }),
       ...(withdrawals.size === 0
         ? {}
         : {
@@ -561,7 +581,7 @@ export function userTurnState(
   const transcriptUnread = (key: string): boolean =>
     nativeUnknown.has(key) && receipts.get(key) === "reserved"
   /** Whether the attempt `key` names may be held neither written nor unwritten (`legacyAnswer`,
-   *  `legacyConflict`): it is reserved, no Stop withdrew it, and nothing counts it written. */
+   *  `stopLeftUnknown`, `legacyConflict`): reserved, no Stop withdrew it, and not counted written. */
   const mayMarkUnknown = (key: string): boolean =>
     receipts.get(key) === "reserved" && !withdrawals.has(key) && !recoverNative.has(key)
   return {
@@ -686,6 +706,12 @@ export function userTurnState(
     },
     legacyAnswer(key) {
       if (mayMarkUnknown(key)) legacyUnknown.add(key)
+    },
+    stopLeftUnknown(key) {
+      if (!mayMarkUnknown(key)) return Promise.resolve()
+      legacyUnknown.add(key)
+      stopUnknown.add(key)
+      return write()
     },
     legacyConflict(key) {
       if (!mayMarkUnknown(key) || legacyConflicts.has(key)) return
