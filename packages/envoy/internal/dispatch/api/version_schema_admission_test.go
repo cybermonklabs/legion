@@ -175,11 +175,14 @@ func declaredIssue(t *testing.T, handler http.Handler, project, spec string) mod
 // at a version of its document that sends no side question, the block's wording there read as
 // empty (blockWordingAt), and a person's Rewrite of a decision block whose record keeps the ask
 // row's wording (blockQuestion) and which fails because the block cannot be read in its document
-// (keepOptionLines). Each of those differs from what the same known elements get declaring
-// nothing or this build's version, which each row asserts too, so a row fails where the admission
-// is taken out. An unknown element gets the same outcomes by its parse, declared or not. The raw
-// download, the version JSON without blocks and the text at a cut of a version holding no ask
-// block parse nothing, and give every variant its stored bytes.
+// (keepOptionLines). A references read of a block of a document whose block index is owed, which
+// reads the block's text at the owed version (VersionTexts.BlockText, versionBlockOffsets),
+// answers 409 BLOCK_INDEX_OWED, as it answers a version holding an element this build does not
+// know. Each of those differs from what the same known elements get declaring nothing or this
+// build's version, which each row asserts too, so a row fails where the admission is taken out.
+// An unknown element gets the same outcomes by its parse, declared or not. The raw download, the
+// version JSON without blocks and the text at a cut of a version holding no ask block parse
+// nothing, and give every variant its stored bytes.
 // The background passes (the settlement's carry, the ask repair's follow, the block index's
 // window pass and its dating of a block's text, the edit notices, the stored-order check, the
 // decisions step's carry of a Keep across a renderer change and its census) are docs'
@@ -204,6 +207,7 @@ func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse(t *testing.T) {
 		{"the spec-form reads (specFormJudge.read, approvedSpecTexts, definitionJoins)", declaredSpecForm},
 		{"a Define at a version of a decision block (blockWordingAt)", declaredDefineAtAVersion},
 		{"the record of a decision block's Rewrite and its keep check (blockQuestion, keepOptionLines)", declaredRewriteRecord},
+		{"the text of a block of a document whose block index is owed (VersionTexts.BlockText, versionBlockOffsets)", declaredOwedBlockText},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -760,4 +764,40 @@ func decisionBlockText(request string) string {
 	}
 	text, _, _ := strings.Cut(request[start:], "</text>")
 	return text
+}
+
+// declaredOwedBlockText walks the text of a block of a document whose block index is owed
+// (VersionTexts.BlockText, versionBlockOffsets): for each variant a spec whose newest version owes
+// its block index (newOwedSpecRig), that version stored as the variant holds it, and both
+// references reads of its decision d1, which the store holds a node of, so each reads d1's text at
+// that version (blockWithText). A version this build reads answers 200 with d1's words as the
+// version holds them. A version this build cannot read holds no block, whether its admission or
+// its parse refuses it, so each read answers 409 BLOCK_INDEX_OWED naming the spec and that
+// version. That is this branch's answer for unknown content, so the walk holds each read to it
+// itself: requireDeclaredOutcome holds a read to 409 DOC_NEWER_CONTENT.
+func declaredOwedBlockText(t *testing.T) {
+	const words = "The heavy spec decides once."
+	for _, v := range declaredVariants() {
+		t.Run(v.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newOwedSpecRig(t)
+			storeDeclaredVersion(t, rig.database, rig.specID, rig.owed, v)
+			query := url.Values{"to": {rig.address("d1")}}.Encode()
+			for _, target := range []string{"/api/v1/references?" + query, "/api/v2/references?" + query} {
+				what := fmt.Sprintf("GET %s (VersionTexts.BlockText, versionBlockOffsets) over %s", target, v.name)
+				response := dispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice")
+				if v.newer {
+					rig.requireOwed(what, response)
+					continue
+				}
+				read := decodeBody[struct {
+					Node model.GraphNode `json:"node"`
+				}](t, wantStatus(t, what, response, http.StatusOK)).Node
+				if read.ID != rig.refKey+"#d1" || !strings.Contains(read.Text, words) {
+					t.Errorf("%s answers the node %s with the text %q, want %s#d1 with its words %q as version %d holds them",
+						what, read.ID, read.Text, rig.refKey, words, rig.owed)
+				}
+			}
+		})
+	}
 }
