@@ -42,6 +42,11 @@ var _ = declareRow(func(s *server) routeRow {
 		// A definition is the calling person's own, as the `me` rows are: it reads the ask or the
 		// document it names as any read does, and writes nothing of theirs (definitions.go).
 		Scope: scopeSession,
+		// A repeat whose key kept an answer is answered that answer, unless the definition
+		// committed and the key kept no success - its answer lost, or a 5xx after the commit -
+		// when it is answered the definition the key's recovery point names, read now
+		// (replayDefinition), at both /api/v1 and /api/v2.
+		Replay: replayKeptOrRecovered(s, s.replayDefinition),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, defineModelRefusal,
 			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal,
