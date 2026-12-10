@@ -406,6 +406,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_backlog_moves",
 		"events_issue_ask_turns",
 		"events_issue_status_marks",
+		"events_issue_person_events",
+		"events_issue_session_writes",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname

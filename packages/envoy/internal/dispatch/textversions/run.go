@@ -120,15 +120,17 @@ type Config struct {
 	Clock clock.Clock
 	// waiting, when set, is called in await before it waits for the next pass, with the wait due
 	// then, zero for none, on the fill's own goroutine. awaitingServing, when set, is called in run
-	// before it waits for Serving. sweepRows and staleMarks, when set, bound a batch of the spec
-	// vector pass to that many rows, and its delete of the marks of a table a reset emptied to that
-	// many marks, in place of sweepRows and sweepStaleMarks, and sweepWritten is called in each
-	// batch of the pass once it has written, before it commits (filler.sweepWritten). Nil and zero,
-	// as every serving process leaves them, call nothing and keep the production bounds; a test of
-	// this package reads the fill's state and the pass's batches through them.
+	// before it waits for Serving. sweepRows, sweepBytes and staleMarks, when set, bound a batch of
+	// the spec vector pass to that many rows and that many bytes of the vectors it reads, and its
+	// delete of the marks of a table a reset emptied to that many marks, in place of sweepRows,
+	// sweepBytes and sweepStaleMarks, and sweepWritten is called in each batch of the pass once it
+	// has written, before it commits (filler.sweepWritten). Nil and zero, as every serving process
+	// leaves them, call nothing and keep the production bounds; a test of this package reads the
+	// fill's state and the pass's batches through them.
 	waiting         func(due time.Duration)
 	awaitingServing func()
 	sweepRows       int
+	sweepBytes      int64
 	staleMarks      int
 	sweepWritten    func(ctx context.Context, tx pgx.Tx, result sweepResult)
 }
@@ -213,6 +215,7 @@ func newRunner(cfg Config) (*runner, error) {
 	// The fill runs the spec vector pass, so it keeps the keys of the issues it writes for it.
 	fill.kept = map[string]struct{}{}
 	fill.maxSweepRows = cmp.Or(cfg.sweepRows, sweepRows)
+	fill.maxSweepBytes = cmp.Or(cfg.sweepBytes, sweepBytes)
 	fill.maxStaleMarks = cmp.Or(cfg.staleMarks, sweepStaleMarks)
 	fill.sweepWritten = cfg.sweepWritten
 	return &runner{cfg: cfg, fill: fill}, nil
