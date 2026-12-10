@@ -39,7 +39,7 @@ func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry)
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+	registry := openBindingRegistry(t, client, WithSessionTTL(0))
 	if err := registry.Put(sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
