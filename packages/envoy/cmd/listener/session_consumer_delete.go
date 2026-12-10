@@ -208,9 +208,12 @@ func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, s
 	if m.beforeDeleteRepair != nil {
 		m.beforeDeleteRepair(sessionID)
 	}
-	m.repairRegistered(ctx, d, sessionID, floor, repairAfterDelete)
+	repair := m.repairRegistered(ctx, d, sessionID, floor, repairAfterDelete)
 	if m.afterDeleteRepairFence != nil {
 		m.afterDeleteRepairFence(sessionID)
+	}
+	if repair.created {
+		m.rewriteAfterDelete(ctx, d, sessionID)
 	}
 	return true
 }

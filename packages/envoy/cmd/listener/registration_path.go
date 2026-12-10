@@ -91,7 +91,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		if err != nil {
 			return registered, &sessionEntryWriteError{cause: err}
 		}
-		return registeredSession{}, nil
+		return registeredSession{fellBack: true}, nil
 	}
 	m.registrations.written(body.SessionID, generation, written)
 	return registered, nil
