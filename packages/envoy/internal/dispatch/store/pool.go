@@ -980,13 +980,14 @@ const textTreePoolSize = 2
 
 // TextTreeStatementTimeout is the statement_timeout of every connection of the display tree
 // fill's pool (Pool.TextTrees), which Postgres holds each of the fill's statements to and ends
-// with 57014 past it: the reads that take a batch's rows and texts by key, the count of the rows
-// left that a pass makes as it begins, the inserts of the trees and the retention's deletes. Each
-// of those is sized to take seconds (texttreefill's fillBatch, fillChunk and retainBatch), so a
-// statement still running after a minute is one the database is too loaded to answer, and the
-// pass that sent it is better ended - its next tick starts again at its cursor - than left holding
-// a backend for as long as the load lasts. The requests' reads and stores of trees run on the
-// shared pool, which this does not bound.
+// with 57014 past it. The reads that take a batch's rows and texts by key, the inserts of the
+// trees and the retention's deletes are each sized to take seconds (texttreefill's fillBatch,
+// fillChunk and retainBatch), so one still running after a minute is one the database is too
+// loaded to answer, and the pass that sent it is better ended - its next tick starts again at its
+// cursor - than left holding a backend for as long as the load lasts. The count of the rows left
+// that a pass makes as it begins grows with the tables instead (texttreefill's rowsLeft): one
+// past the minute is logged as a warning and the pass goes on without it. The requests' reads and
+// stores of trees run on the shared pool, which this does not bound.
 const TextTreeStatementTimeout = time.Minute
 
 // textTreeSessionSettings are the settings each connection of the display tree fill's pool sends
