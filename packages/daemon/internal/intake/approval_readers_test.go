@@ -95,7 +95,7 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 				}
 				subject := "notifications.dispatch.issue.READER." + key + "." + tc.eventType
 				envelope := envelopeJSON(t, fmt.Sprintf("dispatch-%s", tc.scenario), "dispatch", string(event))
-				delivered, err := decodeMessage(subject, "READER", capturedRepositories, envelope, nil)
+				delivered, err := decodeMessage(subject, "READER", capturedRepositories, nil, envelope, nil)
 				if err != nil || delivered.LegacyName || len(delivered.Unread) != 0 || !reflect.DeepEqual(delivered.Fact, tc.want) {
 					t.Fatalf("%s: fact from the envelope on %s = %#v (legacy name %t, unread %v), %v; want %#v",
 						name, subject, delivered.Fact, delivered.LegacyName, delivered.Unread, err, tc.want)
