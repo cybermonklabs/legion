@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -93,38 +92,11 @@ func TestDocumentSearchFastupdateMigrationLeavesTheListItInheritsToTheNextVacuum
 	}
 }
 
-// document_search is above the census's table limit on a database of production's size, and the
-// migration ships because its one statement is the census's catalog-only alter index: of a GIN
-// index, setting fastupdate off alone (pgmigrate catalogOnlyAlterIndex). The limit is injected at
-// one byte so the test needs no gigabyte, over a database at the migration before it, where
-// document_search, with its index, is already above that.
-func TestCensusExemptsTheDocumentSearchFastupdateMigrationFromTheTableLimit(t *testing.T) {
+// What the migration names in its own text: no table, since its statement names the index. The
+// alter writes the index's one catalog row and reads and rewrites no row of document_search or of
+// the index.
+func TestTheDocumentSearchFastupdateMigrationNamesNoTable(t *testing.T) {
 	t.Parallel()
-	store := openMigratedTestStore(t, documentSearchFastupdate-1)
-	report, err := census(context.Background(), store.Pool.Config().ConnString(),
-		migrationsThrough(t, documentSearchFastupdate), pgmigrate.CensusOptions{TableLimit: 1})
-	if err != nil {
-		t.Fatalf("census: %v", err)
-	}
-	if report.Refused() {
-		t.Errorf("the migration was refused: %v", refusals(report))
-	}
-	if len(report.Pending) != 1 || report.Pending[0].TableSizeExemption != "alter index" {
-		t.Errorf("pending = %+v, want %d alone, exempt as an alter index", report.Pending, documentSearchFastupdate)
-	}
-	if out := reportText(report); !strings.Contains(out, "touches document_search: ") ||
-		!strings.Contains(out, "from which the migration is exempt because its statements are only alter index") {
-		t.Errorf("report:\n%s", out)
-	}
-}
-
-// What the migration locks above ACCESS SHARE, read as the census reads it: document_search, and
-// nothing else. Its statement names the index, so TouchedTables, which reads the text alone,
-// answers no table, and CensusTables resolves the index to the table it belongs to.
-func TestTheDocumentSearchFastupdateMigrationTouchesOnlyDocumentSearch(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, documentSearchFastupdate)
 	const file = "20261209161923_document_search_fastupdate.up.sql"
 	sql, err := migrationFiles.ReadFile("migrations/" + file)
 	if err != nil {
@@ -132,16 +104,5 @@ func TestTheDocumentSearchFastupdateMigrationTouchesOnlyDocumentSearch(t *testin
 	}
 	if touched := pgmigrate.TouchedTables(string(sql)); len(touched) != 0 {
 		t.Fatalf("%s names the tables %v in its own text, want none: it names the index", file, touched)
-	}
-	reading, err := pgmigrate.CensusTables(ctx, store.Pool, string(sql))
-	if err != nil {
-		t.Fatalf("read %s's census tables: %v", file, err)
-	}
-	var names []string
-	for _, table := range reading {
-		names = append(names, table.Name)
-	}
-	if !slices.Equal(names, []string{"document_search"}) {
-		t.Fatalf("%s touches %v, want document_search alone", file, names)
 	}
 }

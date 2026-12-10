@@ -1,3 +1,4 @@
+-- replaces: 20261209031040_search_coverage_window_parts.up.sql sha256:b70d72f3efb680d5f6320d0f36a1ccbf9c3388c00a3d7ce06c51a02f802f7927
 -- Window counts are repaired by fixed primary-key range, never by a full embeddings scan
 -- holding the counts lock. This insert-only ledger keeps the same class effects as the original
 -- delta table, with a part number as well. Writers update no shared counter row and take no
@@ -14,8 +15,8 @@
 -- Otherwise an old-body writer could commit after its part was repaired without a ledger row.
 -- SHARE blocks writes, not reads; the 500 ms lock bound makes a busy migration retry rather
 -- than hold new writes behind a long writer. The runner first excludes autovacuum on embeddings.
--- No existing row is read or rewritten: all statements are catalog-only or take a lock, so the
--- census's table-size exemption applies whatever embeddings holds. The census answers zero.
+-- No existing row is read or rewritten: all statements change only the catalog or take a lock,
+-- so the lock hold does not grow with embeddings.
 --
 -- Bounds and the width_bucket comparison use the id column's database collation. The first and
 -- last ranges have no lower and upper bound respectively, so arbitrary text ids, not only UUIDs,
@@ -47,6 +48,8 @@ lock table public.embeddings in share mode;
 
 create table public.search_coverage_window_parts (
   kind text not null,
+  -- Parts are fixed ranges numbered 0 through 4,095, not a counter that grows with row count.
+  -- squawk-ignore prefer-bigint-over-smallint
   part smallint not null,
   id bigint generated always as identity,
   model text not null,

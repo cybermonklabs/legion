@@ -32,7 +32,7 @@ func changeLogSettingOf(t *testing.T, q rowQueryer) string {
 // after `discard all` (pgmigrate.ResetSession), which keeps a startup default; the connection a
 // hold waits on and then runs its transaction on (Pool.BeginHolding); a listener and a dedicated
 // connection of the separate pools (Pool.Listener, Pool.Dedicated); the document rooms' pool
-// (Pool.Rooms); a connection of its own opened from ConnConfig (Census, CheckVersions); and a pool
+// (Pool.Rooms); a connection of its own opened from ConnConfig (CheckVersions); and a pool
 // configured as the transaction observer's (configureObserver). The control is a connection of the
 // same configuration with the setting removed, which reads none. On a connection of this build a
 // delivery write's change row goes to the outbox, and on the control's into the log, so the setting

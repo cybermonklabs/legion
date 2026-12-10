@@ -1,3 +1,4 @@
+-- replaces: 20261209104327_search_coverage_row_parts.up.sql sha256:3d1568ef6ae2541a5c60897cf504789f08d2ccd773ca5b99311a75a469965b4e
 -- Document versions, results and handoffs are recounted by fixed primary-key range, never by one
 -- count over a whole table. artifact_versions, check_results and handoffs each gain a row with
 -- every version, run result or handoff written and keep it, and the absolute recount's one
@@ -28,15 +29,15 @@
 -- holds it. The wait is bounded by the migration's own lock_timeout of 500 ms, after the runner's
 -- first lock (SHARE UPDATE EXCLUSIVE on the three tables, which no read or write waits for, under
 -- pgmigrate.FirstLockTimeout's 2 s); a busy attempt gives up with 55P03 having applied nothing,
--- holds nothing during the runner's pause, and is tried again (pgmigrate.LockTimeoutAttempts).
+-- holds nothing during the runner's pause, and is tried again within pgmigrate.LockTimeoutRetryBudget.
 -- Once granted, the lock is held to the commit, through statements that write only the catalog
 -- and read no row of the three tables, so the hold does not grow with them. 500 ms is shorter
 -- than deadlock_timeout (1 s by default), so against a writer that holds one of the three and
 -- waits for another, the migration gives up first and the writer finishes. The three tables are
 -- locked in one statement in the order 20261124011834 takes them in. components' writers run the
 -- same delta statement in the new body as in the old, so it is not locked.
--- No existing row is read or rewritten: all statements are catalog-only or take a lock, so the
--- census's table-size exemption applies whatever the three tables hold. The census answers zero.
+-- No existing row is read or rewritten: all statements change only the catalog or take a lock,
+-- so the lock hold does not grow with the three tables.
 --
 -- The counting function is shared by the triggers of the four not-indexed tables; it keeps the
 -- original delta statement in each branch and adds the ledger insert for the three kinds alone,
@@ -48,6 +49,8 @@ lock table public.artifact_versions, public.check_results, public.handoffs in sh
 
 create table public.search_coverage_row_parts (
   kind text not null,
+  -- A part is the first byte of a UUID, always 0 through 255.
+  -- squawk-ignore prefer-bigint-over-smallint
   part smallint not null,
   id bigint generated always as identity,
   items bigint not null,

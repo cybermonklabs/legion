@@ -1,3 +1,4 @@
+-- replaces: 20261209161923_document_search_fastupdate.up.sql sha256:9c22e0b347e333a316b07f2325a48f8f1a9e1bbbf8b0d84eb18ad12bb5d150cd
 -- 20261209161923_document_search_fastupdate.up.sql — document_search_vector takes each
 -- document's entries into the index at its write, so no document save empties a pending list.
 --
@@ -28,8 +29,7 @@
 -- index, as every search has done before this migration, and the list no longer grows: at most
 -- gin_pending_list_limit, about 500 pages. The migration does not call gin_clean_pending_list, as
 -- 20261108015800 does for issues_search: the time that takes grows with the list it moves (the
--- measurement above), so it would hold that time inside the migration's transaction, and the
--- census does not admit it on a table above its limit.
+-- measurement above), so it would hold that time inside the migration's transaction.
 --
 -- The alter writes the index's pg_class row and takes ACCESS EXCLUSIVE on the index alone, no
 -- lock on document_search, for the instant that write takes, its wait bounded by the runner's
@@ -45,11 +45,8 @@
 -- builds serve over it at once. Rolling back past it is an image rollback alone: the release
 -- before writes through the index as well.
 --
--- document_search is above the census's 1 GiB table limit on a database of production's size
--- (pgmigrate.CensusTableLimit). The census admits this statement all the same, as catalog-only
--- work (pgmigrate catalogOnlyAlterIndex): an alter index, of an index the catalog shows is GIN,
--- whose one subcommand sets fastupdate off, writes one catalog row and reads no row, so the time
--- it holds its lock does not grow with the table.
+-- This alter index of a GIN index sets fastupdate off, writes one catalog row and reads no row,
+-- so the time it holds its lock does not grow with document_search.
 --
 -- Its identifier is the UTC moment it was written, as `migrationid` requires of every migration
 -- past the numbered series, which closed at 0161 (cmd/dispatch/README.md, "Database migrations").

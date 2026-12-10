@@ -1,3 +1,4 @@
+-- replaces: 20261210105529_delivery_change_log_pending.up.sql sha256:b2a539b3f1ebdfe4cb42ea9a81260f8959d54c8ff531b7db69433c52118d074e
 -- 20261210105529_delivery_change_log_pending.up.sql
 --
 -- The delivery intake's change rows go to the change log's outbox on this build's connections, so
@@ -41,8 +42,10 @@
 -- kinds into the outbox, so the widening is an expand step.
 --
 -- This migration locks delivery_changes_pending alone (ACCESS EXCLUSIVE, for the catalogue
--- change), for milliseconds (0073's reason). Replacing a function locks no table. It reads no row,
--- and its census answers 0.
+-- change), for milliseconds (0073's reason). Replacing a function locks no table. It reads no row.
+-- The check is replaced in the same transaction with a strict superset of its admitted kinds;
+-- ACCESS EXCLUSIVE prevents other sessions from writing while the check is absent.
+-- squawk-ignore ban-drop-constraint
 alter table delivery_changes_pending drop constraint delivery_changes_pending_kind_check;
 alter table delivery_changes_pending add constraint delivery_changes_pending_kind_check check (
   kind in ('pull_request', 'run', 'run_job', 'session_group', 'settings', 'issue_facts',

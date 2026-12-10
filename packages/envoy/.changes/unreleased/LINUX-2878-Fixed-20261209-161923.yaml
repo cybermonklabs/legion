@@ -6,9 +6,7 @@ body: |-
   entries into the index itself. On a fixture of production's shape, 400 version inserts took at
   most 7,658 ms with the index as it was, the slowest the one that moved 502 pending pages, and at
   most 1,155 ms after the change. The list already pending stays until the next vacuum of
-  `document_search`. The pre-deploy census admits an `alter index` of a GIN index whose one
-  subcommand sets `fastupdate` off as catalog-only work, at any table size, and refuses every
-  other `alter index`; an enabled event trigger on `ALTER INDEX` takes that exemption away.
+  `document_search`.
 time: 2026-12-09T16:19:23Z
 custom:
     Issue: LINUX-2878

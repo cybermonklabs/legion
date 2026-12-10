@@ -75,11 +75,6 @@ var transactionSources = map[string]connectionSource{
 		what:    "the server process registry's pool, a copy of the shared pool's configuration",
 		bound:   transactionBound{text: "none", why: "each heartbeat is one statement under its caller's context; the registry installs no whole-transaction timeout"},
 	},
-	"internal/dispatch/store.censusOf": {
-		what:   "the connection of envoy-dispatch census (store.Census), configured by store.ConnConfig",
-		reason: "a standalone operator command's, which the serving process never opens",
-		bound:  operatorTransactionBound,
-	},
 	"internal/dispatch/store.CheckVersions": {
 		what:   "the connection of envoy-dispatch versions, configured by store.ConnConfig",
 		reason: "a standalone operator command's, which the serving process never opens",

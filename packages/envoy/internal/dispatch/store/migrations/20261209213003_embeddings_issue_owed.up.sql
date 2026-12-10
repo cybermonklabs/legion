@@ -1,3 +1,4 @@
+-- replaces: 20261209213003_embeddings_issue_owed.up.sql sha256:044b85f0612bd0af53b29ede255c1b735d1d6240db58f91266f8e5681a994991
 -- 20261209213003_embeddings_issue_owed.up.sql - a new version of an issue's spec records the
 -- issue as owed its embedding text, and writes no row of embeddings.
 --
@@ -50,11 +51,9 @@
 -- No foreign key to issues, as embedding_issue_sources has none: an owed row of an issue that is
 -- gone is deleted by the queue's claim, and no write here takes a lock on issues for the key.
 --
--- What it costs to apply, and the census. Every statement is a catalog-only kind
--- (internal/pgmigrate/exempt.go): a create table of a new table, a create index on it, and two
--- create or replace function, which write pg_proc and run neither body. So the census admits it
--- whatever the size of the tables the bodies name, and its census answers 0. No table of the
--- release before is locked or rewritten.
+-- What it costs to apply. Every statement changes only the catalog: a create table of a new
+-- table, a create index on it, and two create or replace function statements, which write pg_proc
+-- and run neither body. No table of the release before is locked or rewritten.
 --
 -- During a roll and after one. The release before this one keeps serving: the trigger and the
 -- refresh are the database's, so its spec writes record owed rows too, and its coverage report

@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261209040244_events_artifact_created.up.sql sha256:04292cfd0f79ae7dc96318b4a1b53942e17a4ef5c6d47bc4d6abcee94b51b9dd
 -- 20261209040244_events_artifact_created.up.sql: the index on events through which the object
 -- pass finds an issue's document's own create event, built concurrently.
 --
@@ -28,14 +29,10 @@
 -- serves. It adds nothing and drops nothing, so the release before reads and writes events beside
 -- it unchanged while a roll runs. Each artifact.created event a writer appends adds one entry.
 --
--- Why it is exempt from the census's size limit. events is larger than the 1 GiB that a migration
--- may touch (pgmigrate.CensusTableLimit). A migration whose first line is
--- `-- pgmigrate:non-transactional` and that holds exactly one non-unique
--- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction, and
--- the census does not apply its size limit to it (pgmigrate/nontransactional.go, concurrentIndex,
--- and pgmigrate/census.go, Census). The build takes SHARE UPDATE EXCLUSIVE on events, which no
--- ordinary read or write of events waits on. It waits for each older snapshot between its two
--- reads of the table.
+-- The first-line marker runs this one non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS outside
+-- the runner's transaction (pgmigrate/nontransactional.go, concurrentIndex). The build takes
+-- SHARE UPDATE EXCLUSIVE on events, which no ordinary read or write of events waits on. It waits
+-- for each older snapshot between its two reads of the table.
 --
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
