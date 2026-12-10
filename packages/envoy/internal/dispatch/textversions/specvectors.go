@@ -533,7 +533,8 @@ func (f *filler) sweep(ctx context.Context, first bool, pick func(context.Contex
 	if err != nil {
 		return sweepResult{}, fmt.Errorf("keyword spec vector pass: begin a batch: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	// On the batch's context, as a fill batch rolls back (filler.batch).
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, sweepBoundsQuery, statementTimeout(0)); err != nil {
 		return sweepResult{}, fmt.Errorf("keyword spec vector pass: bound the batch: %w", err)
 	}
