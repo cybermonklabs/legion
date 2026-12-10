@@ -80,10 +80,13 @@ type event struct {
 // Code's own content blocks where it carries more than its text — a person's own message and the
 // pictures it embeds — and nil where content is the whole of it; the bridge reads none of it
 // (writeUser). seq is its place among the deliveries the loop queued, which is how a stop names
-// those it captured (turnStop).
+// those it captured (turnStop). legacy is the legacy UUID an exact line names beside its own uuid
+// (InboxDelivery.LegacyUUID), and empty for every other line; the bridge never writes it to Claude
+// Code.
 type delivery struct {
 	id      string
 	uuid    string
+	legacy  string
 	message string // Dispatch message id; empty for agent and phase deliveries
 	content string
 	blocks  []json.RawMessage
@@ -108,11 +111,14 @@ type bridge struct {
 	// (unechoed, turnStop.taking), and reads each transcript file on from where the last read that
 	// succeeded ended in it (nativeFiles). reading receives the snapshot of the read under way
 	// (readNative), and is nil when none is; reads is how many reads have started, which makes the
-	// one under way read number reads.
-	native      map[string]struct{}
-	nativeFiles map[string]nativeFile
-	reading     <-chan nativeSnapshot
-	reads       uint64
+	// one under way read number reads. nativeFamilies is the family of each UUID native holds
+	// (familyOf), indexed as each is added, so a line of a person's message is matched against
+	// another attempt's row of it after a restart without reading native again (superseded).
+	native         map[string]struct{}
+	nativeFamilies map[uuidFamily]struct{}
+	nativeFiles    map[string]nativeFile
+	reading        <-chan nativeSnapshot
+	reads          uint64
 	// unechoed is the deliveries with a native UUID that a step ended without their echo, each
 	// waiting for a read of the transcript that starts after its step ended to say whether Claude
 	// Code wrote it, and each redelivery of one of their UUIDs, behind it (answeredNatively). The
@@ -124,6 +130,15 @@ type bridge struct {
 	// settling is the stops whose turn ended while what they withdraw waits for the transcript's
 	// read (awaitsTranscript), in the order they were pressed; reconciled settles them.
 	settling []*turnStop
+	// offered is every native UUID the bridge has written to Claude Code as a user message
+	// (sendQueued), for the bridge's life: Claude Code may have written a row of each whatever an
+	// echo or a read said since, a read that failed or found nothing included, so it is evidence of
+	// a possible write and never proof of one. claimed is every legacy UUID an exact line has
+	// claimed (claimLegacy), for the bridge's life too: a line of that UUID that names no legacy
+	// UUID of its own is superseded, never written (answeredNatively, supersedeQueued). Neither
+	// outlives the bridge; after a restart the transcript's rows of a message's other attempts
+	// supersede such a line instead (nativeFamilies).
+	offered, claimed map[string]struct{}
 
 	// Startup holds prompts and queues deliveries until the fresh session's `/rename` result
 	// or the resumed session's initialize answer (or timeout). Neither is a turn.
@@ -214,7 +229,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// The bridge's own lines pass the URL rule: a turn report's failure quotes the daemon's URL,
 	// its user name among it. Claude Code's stderr is logOut itself, below, so a file stays the
 	// file Claude Code writes to and exec's Wait copies nothing.
-	b := &bridge{cfg: cfg, log: log.New(redact.Writer(logOut), "[claude-bridge] ", 0)}
+	b := &bridge{cfg: cfg, log: log.New(redact.Writer(logOut), "[claude-bridge] ", 0),
+		offered: make(map[string]struct{}), claimed: make(map[string]struct{})}
 	b.frames = shimwire.NewWriter(&b.encoded)
 	b.reports = startTurnReports(cfg, b.log)
 	// stop ends the outputs' writers and every reader's send, once Run returns. It does not
@@ -236,7 +252,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	defer closeInbox()
 
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
-	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path)
+	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path,
+		InboxAttemptRowsVariable+"="+inbox.path)
 	cmd.Stderr = logOut
 	setParentDeathSignal(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -552,18 +569,35 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 //
 // A delivery with a native UUID is reconciled first: one the session's transcript records, or one
 // of a UUID already waiting, is answered and never queued, and one of a UUID whose step ended
-// without its echo joins the read that answers that one (answeredNatively). The transcript is
+// without its echo joins the read that answers that one (answeredNatively). An exact line, one
+// that names a legacy UUID, is checked against the lines of that UUID there too, and where it
+// claims the UUID, an unsent queued line of it is superseded (supersedeQueued). The transcript is
 // read apart from the loop at the first such delivery, again at the next one after a read that
 // failed, and after each step that ended without the echo of one (readNative). Until the first
 // read succeeds, each delivery with a UUID waits unread in its place in the queue, and each
 // delivery behind one waits behind it (sendable); reconciled answers them in order once it ends.
+// Meanwhile a line that names no legacy UUID, whose UUID a queued exact line names as its legacy
+// UUID, is superseded at once: that exact line was there first.
 func (b *bridge) deliver(d delivery) {
 	if d.uuid != "" {
-		if b.native != nil && b.answeredNatively(d, b.queue) {
-			return
-		}
-		if b.native == nil && b.reading == nil {
-			b.readNative()
+		if b.native != nil {
+			answered := b.answeredNatively(d, b.queue)
+			if d.legacy != "" {
+				b.supersedeQueued()
+			}
+			if answered {
+				return
+			}
+		} else {
+			if d.legacy == "" {
+				if why := b.superseded(d.uuid, b.queue); why != "" {
+					b.supersede(d, why)
+					return
+				}
+			}
+			if b.reading == nil {
+				b.readNative()
+			}
 		}
 	}
 	d.seq = b.arrivals
@@ -596,12 +630,16 @@ func (b *bridge) startQueued() {
 }
 
 // sendQueued sends the oldest queued delivery, which sendable allows, as the next user message, a
-// step of the turn running or else the first of a turn, and waits for Claude Code to take it.
+// step of the turn running or else the first of a turn, and waits for Claude Code to take it. A
+// native UUID it sends stays offered for the bridge's life, whatever later answers the delivery.
 func (b *bridge) sendQueued() {
 	d := b.queue[0]
 	b.queue[0] = delivery{}
 	b.queue = b.queue[1:]
 	b.taking = append(b.taking, d)
+	if d.uuid != "" {
+		b.offered[d.uuid] = struct{}{}
+	}
 	if b.turn == "" {
 		b.beginRun("")
 	}
@@ -893,6 +931,7 @@ func (b *bridge) echoed(message json.RawMessage, uuid string) {
 		if d.uuid != "" && d.uuid == uuid || d.uuid == "" && d.content == text {
 			if d.uuid != "" && b.native != nil {
 				b.native[d.uuid] = struct{}{}
+				b.indexFamily(d.uuid)
 			}
 			d.respond(nil)
 			b.taking = slices.Delete(b.taking, i, i+1)

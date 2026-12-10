@@ -215,6 +215,7 @@ func fakeClaude() int {
 	fmt.Fprintf(record, "argv %s\n", strings.Join(os.Args[1:], " "))
 	fmt.Fprintf(record, "inbox %s\n", os.Getenv(InboxVariable))
 	fmt.Fprintf(record, "inbox-stop %s\n", os.Getenv("LEGION_CLAUDE_INBOX_STOP"))
+	fmt.Fprintf(record, "inbox-attempt-rows %s\n", os.Getenv("LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"))
 	fmt.Fprintf(record, "pid %d\n", os.Getpid())
 	out := json.NewEncoder(os.Stdout)
 	emit := func(v any) { _ = out.Encode(v) }

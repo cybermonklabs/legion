@@ -60,16 +60,17 @@ func (b *bridge) readNative() {
 // read starts; one that failed proves nothing and leaves both as they were. The deliveries whose
 // steps ended unechoed before the read started are answered next (answerUnechoed). Then each
 // queued delivery with a native UUID is answered as deliver answers one once a snapshot is
-// loaded, in the order they came, or else keeps its place in the queue. Those queued before the
-// first snapshot loaded waited for it: where that read failed, each of them is refused, and the
-// next delivery with a UUID reads the transcript again. The stops whose turns ended while their
-// withdrawals waited for a read are settled next, in order, each unless its bound passed first: a
-// stop whose step ended a delivery with a native UUID unechoed waits for a read that started after
-// that step's end (readFrom), and keeps waiting in settling, the next read starting, until one
-// has. Where this read reaches it, each such delivery the loaded snapshot records was taken, so
-// the stop neither withdraws it nor answers it not taken (takeWritten), whether or not this read
-// succeeded: one that failed proves nothing by itself, but leaves the snapshot what the reads
-// before it and the echoes proved. Then the queue goes on.
+// loaded, in the order they came, or else keeps its place in the queue; once that pass has ended,
+// each unsent queued line whose UUID an exact line claimed is superseded (supersedeQueued). Those
+// queued before the first snapshot loaded waited for it: where that read failed, each of them is
+// refused, and the next delivery with a UUID reads the transcript again. The stops whose turns
+// ended while their withdrawals waited for a read are settled next, in order, each unless its
+// bound passed first: a stop whose step ended a delivery with a native UUID unechoed waits for a
+// read that started after that step's end (readFrom), and keeps waiting in settling, the next
+// read starting, until one has. Where this read reaches it, each such delivery the loaded
+// snapshot records was taken, so the stop neither withdraws it nor answers it not taken
+// (takeWritten), whether or not this read succeeded: one that failed proves nothing by itself,
+// but leaves the snapshot what the reads before it and the echoes proved. Then the queue goes on.
 func (b *bridge) reconciled(snapshot nativeSnapshot) {
 	b.reading = nil
 	if snapshot.err == nil {
@@ -78,6 +79,9 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 			b.native = snapshot.written
 		} else {
 			maps.Copy(b.native, snapshot.written)
+		}
+		for uuid := range snapshot.written {
+			b.indexFamily(uuid)
 		}
 		b.nativeFiles = snapshot.files
 	} else {
@@ -98,6 +102,7 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 	}
 	clear(b.queue[len(kept):])
 	b.queue = kept
+	b.supersedeQueued()
 	settling := b.settling
 	b.settling = nil
 	for _, p := range settling {
@@ -169,17 +174,57 @@ func (b *bridge) awaitUnechoed(d delivery) {
 // UUID a stop's ended step left unechoed (turnStop.taking) while that stop waits in settling: d
 // joins the stop's taking, and what the read and the stop decide for that delivery they decide
 // for d. It reports whether it answered d or made it wait so.
+//
+// An exact line, one that names a legacy UUID (delivery.legacy), claims that UUID for its family
+// (claimLegacy) before any of those answers or waits, since its own UUID's row or line is the
+// message's write. Where nothing above holds its own UUID, a line of its legacy UUID that the
+// snapshot records, that the bridge wrote to Claude Code, or that waits in earlier may be or become
+// the message's write (legacyWrite): d is answered legacy_unknown and claims nothing. Otherwise it
+// claims the UUID and waits in the queue. Another attempt's row of the same message is no such
+// line: each attempt's exact line is its own. A line that names no legacy UUID, and that nothing
+// above holds, is superseded where an exact line has claimed its UUID, where the snapshot records
+// a row of the same message (familyOf), or where one in earlier names its UUID as its legacy UUID
+// (superseded). Each answer is by the line's own UUID: neither family's write answers the other's
+// line taken, and a match of a message's UUIDs proves no write.
 func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 	same := func(other delivery) bool { return other.uuid == d.uuid }
 	_, written := b.native[d.uuid]
+	waiting := slices.ContainsFunc(earlier, same)
+	awaiting := slices.ContainsFunc(b.taking, same)
+	unechoed := slices.ContainsFunc(b.unechoed, same)
+	var stop *turnStop
+	for _, p := range b.settling {
+		if slices.ContainsFunc(p.taking, same) {
+			stop = p
+			break
+		}
+	}
+	held := written || waiting || awaiting || unechoed || stop != nil
+	switch {
+	case d.legacy != "" && held:
+		b.claimLegacy(d)
+	case d.legacy != "":
+		if why := b.legacyWrite(d.legacy, earlier); why != "" {
+			b.log.Printf("Envoy delivery %s is not written: %s, so which attempt was written is unknown", d.id, why)
+			d.refuse(codeLegacyUnknown, why+"; this line was not written, and its answer proves no write")
+			return true
+		}
+		b.claimLegacy(d)
+		return false
+	case !held:
+		if why := b.superseded(d.uuid, earlier); why != "" {
+			b.supersede(d, why)
+			return true
+		}
+	}
 	switch {
 	case written:
 		d.respond(nil)
-	case slices.ContainsFunc(earlier, same):
+	case waiting:
 		d.respond(errors.New("this native turn is already waiting for Claude Code"))
-	case slices.ContainsFunc(b.taking, same):
+	case awaiting:
 		d.respond(errors.New("this native turn is awaiting Claude Code's write acknowledgement"))
-	case slices.ContainsFunc(b.unechoed, same):
+	case unechoed:
 		last := len(b.unechoed) - 1
 		for b.unechoed[last].uuid != d.uuid {
 			last--
@@ -189,17 +234,148 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 		if last < b.covered {
 			b.covered++
 		}
+	case stop != nil:
+		b.log.Printf("Envoy delivery %s joins the read of the native transcript that settles stop %s", d.id, stop.requests[0].id)
+		stop.taking = append(stop.taking, d)
 	default:
-		for _, p := range b.settling {
-			if slices.ContainsFunc(p.taking, same) {
-				b.log.Printf("Envoy delivery %s joins the read of the native transcript that settles stop %s", d.id, p.requests[0].id)
-				p.taking = append(p.taking, d)
-				return true
-			}
-		}
 		return false
 	}
 	return true
+}
+
+// legacyWrite is why a line of legacy UUID m may be, or become, the write of the message an exact
+// line names m for, and "" where nothing says so: the loaded snapshot records m, the bridge wrote
+// a line of m to Claude Code (offered), however that line was answered, or a line of m waits in
+// earlier to be written. A queued line of m that an exact line has already claimed m from is no
+// such line: it is superseded unsent (supersedeQueued).
+func (b *bridge) legacyWrite(m string, earlier []delivery) string {
+	_, recorded := b.native[m]
+	_, offered := b.offered[m]
+	_, claimed := b.claimed[m]
+	switch {
+	case recorded:
+		return "the native transcript records legacy UUID " + m
+	case offered:
+		return "the bridge wrote a line of legacy UUID " + m + " to Claude Code"
+	case !claimed && slices.ContainsFunc(earlier, func(other delivery) bool { return other.uuid == m }):
+		return "a line of legacy UUID " + m + " waits to be written"
+	}
+	return ""
+}
+
+// superseded is why a line of uuid that names no legacy UUID of its own must never be written, and
+// "" where nothing says so: an exact line has claimed uuid (claimLegacy); the loaded snapshot
+// records a row whose UUID matches uuid in all but its low 31 bits, another attempt's row of the
+// same message after a restart (familyOf); or one in queue names uuid as its legacy UUID. An exact
+// line waits in the queue unclaimed only until the first snapshot loads; a line that comes after
+// it is superseded all the same, so the exact line, which came first, is never left beside a
+// write of uuid. Its caller has found no row of uuid itself, which answers the line taken first.
+func (b *bridge) superseded(uuid string, queue []delivery) string {
+	if _, claimed := b.claimed[uuid]; claimed {
+		return "an attempt's line named " + uuid + " as its legacy UUID first"
+	}
+	if family, ok := familyOf(uuid); ok {
+		if _, recorded := b.nativeFamilies[family]; recorded {
+			return "the native transcript records a row of another attempt of the message of " + uuid
+		}
+	}
+	if slices.ContainsFunc(queue, func(other delivery) bool { return other.legacy == uuid }) {
+		return "an attempt's line that names " + uuid + " as its legacy UUID waits to be written"
+	}
+	return ""
+}
+
+// claimLegacy records d's legacy UUID as its family's for the bridge's life: a line of that UUID
+// that names no legacy UUID of its own is superseded from then on, a later one at once
+// (answeredNatively) and one that waits unsent in the queue (supersedeQueued). A line of it the
+// bridge already wrote to Claude Code cannot be taken back, which it logs.
+func (b *bridge) claimLegacy(d delivery) {
+	if _, offered := b.offered[d.legacy]; offered {
+		b.log.Printf("Envoy delivery %s claims legacy UUID %s, a line of which the bridge already wrote to Claude Code", d.id, d.legacy)
+	}
+	b.claimed[d.legacy] = struct{}{}
+}
+
+// supersedeQueued takes out of the queue, and answers superseded, each line that names no legacy
+// UUID of its own and whose UUID an exact line has claimed. None of them was written, and the
+// exact line's family writes the message. The rest keep their order. Each caller runs it once it
+// has stopped ranging over the queue.
+func (b *bridge) supersedeQueued() {
+	b.queue = slices.DeleteFunc(b.queue, func(d delivery) bool {
+		if _, claimed := b.claimed[d.uuid]; !claimed || d.legacy != "" {
+			return false
+		}
+		b.supersede(d, "an attempt's line named "+d.uuid+" as its legacy UUID")
+		return true
+	})
+}
+
+// supersede answers d, a line another attempt of its message supersedes for why, which the bridge
+// never writes.
+func (b *bridge) supersede(d delivery, why string) {
+	b.log.Printf("Envoy delivery %s is superseded: %s", d.id, why)
+	d.refuse(codeSuperseded, why+"; this line was not written")
+}
+
+// uuidFamily is a native UUID with its low 31 bits cleared. claude-envoy gives each attempt of a
+// person's message the UUID of the message's legacy line with its low 31 bits XORed with the
+// attempt's number, every other bit kept, so every native UUID of one message, its legacy UUID's
+// and each attempt's, has one family. Two messages share one only by chance: a UUIDv4 message id
+// keeps 91 random bits outside the low 31, so a match is evidence of the same message, never proof.
+type uuidFamily [16]byte
+
+// familyOf is uuid's family, and false where uuid is not a UUID in its 36-character text form, in
+// either case: such an ID is matched by equality alone.
+func familyOf(uuid string) (uuidFamily, bool) {
+	var family uuidFamily
+	if len(uuid) != 36 {
+		return family, false
+	}
+	digit := 0
+	for i := range len(uuid) {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if uuid[i] != '-' {
+				return family, false
+			}
+			continue
+		}
+		value, ok := hexValue(uuid[i])
+		if !ok {
+			return family, false
+		}
+		family[digit/2] |= value << (4 * (1 - digit%2))
+		digit++
+	}
+	family[12] &= 0x80
+	family[13], family[14], family[15] = 0, 0, 0
+	return family, true
+}
+
+// hexValue is the value of the hexadecimal digit c, and false where c is none.
+func hexValue(c byte) (byte, bool) {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0', true
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10, true
+	case 'A' <= c && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
+}
+
+// indexFamily records the family of uuid, a UUID the loaded snapshot now holds, where it has one
+// (familyOf), so a line of the same message is matched against the snapshot without reading it
+// again.
+func (b *bridge) indexFamily(uuid string) {
+	family, ok := familyOf(uuid)
+	if !ok {
+		return
+	}
+	if b.nativeFamilies == nil {
+		b.nativeFamilies = make(map[uuidFamily]struct{})
+	}
+	b.nativeFamilies[family] = struct{}{}
 }
 
 // nativeWrites reads only this session's native user UUIDs, from its transcript in each project

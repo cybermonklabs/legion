@@ -1062,6 +1062,10 @@ The bridge's `LEGION_CLAUDE_INBOX` socket also exposes a watch of the running tu
 Clients can use those lines when `LEGION_CLAUDE_INBOX_STOP` equals `LEGION_CLAUDE_INBOX`.
 A stop can withdraw a person's message that was waiting when the stop arrived; it keeps later messages, queued agent deliveries and phase notices.
 The stop does not restart Claude Code or replace its session.
+When `LEGION_CLAUDE_INBOX_ATTEMPT_ROWS` equals `LEGION_CLAUDE_INBOX`, a delivery can name a `legacy_uuid`, the message UUID an older claude-envoy gives the same message, beside its attempt's own `uuid`.
+The bridge then writes the message once across both forms: it answers `legacy_unknown`, and writes nothing, for an attempt's line whose legacy UUID the transcript, an earlier write or a queued line already holds, and `superseded` for an older client's line whose UUID an attempt's line claimed first.
+An attempt's `uuid` is the legacy UUID with its low 31 bits XORed with the attempt's number, so after the bridge restarts an older client's line is also `superseded` where the transcript holds a row of another attempt of its message: a row equal to its UUID in all but those 31 bits.
+Two attempts' rows and lines never stop each other: each attempt's line is decided by its own `uuid`, and such a match is evidence of one message, never proof of a write.
 With `--thinking-display summarized` it writes the text of its thinking rather than a thinking block with none,
 so a worker's thinking reaches the pane and Dispatch's Agents page.
 The claim's own Claude Code directory, `<state_dir>/claude/<claim token>`, is the pane's

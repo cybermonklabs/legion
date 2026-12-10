@@ -73,6 +73,31 @@
 //   - Each untaken delivery that the stop withdraws gets its own reply with ok:false
 //     and code:"withdrawn". A delivery the stop did not withdraw keeps its usual reply.
 //
+// A delivery line may name a legacy_uuid beside its uuid: the native UUID a client that predates
+// attempt rows gives the same message's line. Such an exact line carries an attempt's own uuid,
+// and names a legacy_uuid only where it differs from that uuid; a legacy_uuid with no uuid, or
+// equal to it, is refused. LEGION_CLAUDE_INBOX_ATTEMPT_ROWS advertises that the bridge reads it
+// only when it names the same socket as LEGION_CLAUDE_INBOX. The bridge writes an exact line with
+// its uuid alone, and answers it by that uuid, as it answers any line. Where neither the
+// transcript nor a line the bridge holds has that uuid, and a line of the legacy UUID is in the
+// transcript, was written to Claude Code in this bridge's life, or waits to be written, the
+// exact line is not written and is answered ok:false with code:"legacy_unknown" and the reason:
+// which attempt was written is unknown, and the answer proves no write. Otherwise the exact line
+// claims its legacy UUID for the bridge's life. A line of a claimed UUID that names no
+// legacy_uuid, an older client's, is then answered ok:false with code:"superseded" and never
+// written, unless the transcript records its own row, which answers it taken as before, or a line
+// of its own uuid already waits, which it joins or is refused beside as before. So is such a line
+// that comes while an exact line naming its UUID waits for the transcript's first read, and one
+// that waits unsent in the queue when an exact line claims its UUID. Claims last the bridge's
+// life; across a restart the transcript decides. An attempt's uuid is the message's legacy UUID
+// with its low 31 bits XORed with the attempt's number, every other bit kept, so a line that names
+// no legacy_uuid, where the transcript records a row equal to its uuid in all but those 31 bits,
+// another attempt's row of the same message, is superseded too. Such a match needs a legacy side:
+// two attempts' exact UUIDs, which match each other, never stop one another, and each exact line
+// is decided by its own uuid and by its legacy UUID itself. A match is evidence of one message,
+// never proof of a write: a UUIDv4 message id keeps 91 random bits outside the low 31. An ID that
+// is not a UUID in its text form is matched by equality alone.
+//
 // The shim's abort request is still refused.
 package claudebridge
 
@@ -90,7 +115,8 @@ type Config struct {
 	// Argv is the `claude` invocation, which names its session with exactly one of --session-id
 	// (a fresh session) and --resume.
 	Argv []string
-	// Env is the environment Claude Code runs under; Run adds InboxVariable and InboxStopVariable.
+	// Env is the environment Claude Code runs under; Run adds InboxVariable, InboxStopVariable and
+	// InboxAttemptRowsVariable.
 	Env []string
 	// SessionID is the session Argv names; Seed is whether it is fresh and so seeded with Title.
 	SessionID string

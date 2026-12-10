@@ -696,7 +696,8 @@ func TestARedeliveryDuringTheReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *testi
 // spoils, in place, every byte the reads have read, and a read that parsed them again would fail
 // on them and answer the delivery not taken. A transcript cut shorter than that end, or replaced
 // by another file, is read from its start: an offset kept past either would miss the row Claude
-// Code wrote, or start in the middle of one.
+// Code wrote, or start in the middle of one. The deliveries' UUIDs differ outside their low 31
+// bits, as different messages' UUIDs do: UUIDs equal in all but those are one message's (familyOf).
 func TestEachReadOfTheTranscriptStartsWhereTheLastEnded(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
 	path := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
@@ -715,7 +716,7 @@ func TestEachReadOfTheTranscriptStartsWhereTheLastEnded(t *testing.T) {
 			t.Fatalf("delivery %s, which Claude Code wrote to its transcript, was answered %+v, want it taken; the bridge logged:\n%s", id, answer, r.log)
 		}
 	}
-	take("first", "44444444-4444-4444-8444-444444444441")
+	take("first", "44444441-4444-4444-8444-444444444444")
 
 	spoiled, err := os.ReadFile(path)
 	if err != nil {
@@ -736,12 +737,12 @@ func TestEachReadOfTheTranscriptStartsWhereTheLastEnded(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	take("second", "44444444-4444-4444-8444-444444444442")
+	take("second", "44444442-4444-4444-8444-444444444444")
 
 	if err := os.Truncate(path, 0); err != nil {
 		t.Fatal(err)
 	}
-	take("third", "44444444-4444-4444-8444-444444444443")
+	take("third", "44444443-4444-4444-8444-444444444444")
 
 	replacement := path + ".new"
 	if err := os.WriteFile(replacement, []byte(nativeRow("a-replaced-transcript-"+strings.Repeat("p", 4096))), 0o600); err != nil {
