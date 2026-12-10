@@ -34,7 +34,11 @@ import (
 // grantGuardRig is one listener's registration and role routes over one account: a registry on a
 // clock the test moves (store.WithClock), whose role claim watcher measures on that clock too
 // (kvwatch.WithNow) and keeps its scheduled read for the test (kvwatchtest.Waits), the session
-// registry the route reads its live window from, and the routes' shared log.
+// registry the route reads its live window from, on that same clock (session.WithSessionClock),
+// and the routes' shared log. The session registry stamps each registration's time on the clock,
+// and the claim route and the registration's renewal stamp a claim with that time
+// (store.RoleClaimRequest.RegisteredAt, store.Registry.RenewRoleClaims), so a claim is stamped on
+// the clock it is judged by, as in the listener, which runs both registries on the wall clock.
 type grantGuardRig struct {
 	client    *bus.Client
 	clock     *listenerClock
@@ -64,7 +68,8 @@ func newGrantGuardRig(t *testing.T) *grantGuardRig {
 	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)),
+		session.WithSessionClock(clock.Now))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -434,9 +439,9 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		rig.register(t, holder, holdingProcess)
 
 		renewed := rig.storedClaim(t, role)
-		t.Logf("the registration after the failure renewed %s's claim at %d (the registry's clock reads %d)", role, renewed.RenewedAt, rig.clock.Now().UnixMilli())
+		t.Logf("the registration after the failure renewed %s's claim at %d (the registration time is %d)", role, renewed.RenewedAt, rig.clock.Now().UnixMilli())
 		if renewed.RenewedAt != rig.clock.Now().UnixMilli() {
-			t.Fatalf("the registration left %s's claim renewed at %d, want it renewed at the registry's moment %d", role, renewed.RenewedAt, rig.clock.Now().UnixMilli())
+			t.Fatalf("the registration left %s's claim renewed at %d, want it renewed at the registration time %d", role, renewed.RenewedAt, rig.clock.Now().UnixMilli())
 		}
 		if !rig.clock.Now().Before(failure.At.Add(rig.liveWindow())) {
 			t.Fatalf("the failure recorded at %s is past the live window at %s: the case would not show the record cleared", failure.At, rig.clock.Now())

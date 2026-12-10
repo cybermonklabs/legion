@@ -55,6 +55,19 @@ type RoleRenewal struct {
 // states a process, and by no registration after its holder has renewed it stating none
 // (renewRoleClaim).
 //
+// The moment it stamps is registeredAt, the registration time (session.SessionEntry.UpdatedAt,
+// Unix milliseconds) the registration's own entry write stamped (session.SessionRegistry.PutWithin),
+// which is what a role lookup judges the holder's state by. So a claim's renewal is never later
+// than the registration that renewed it, and a holder the lookup reads as lapsed is one whose claim
+// POST /v1/roles/set reads as no longer renewed (ClaimRenewedWithin), where a renewal stamped after
+// the entry's write would read renewed for as long again as its write came after the entry's. Nor
+// does a renewal ever move a claim's renewal back: a stored renewal later than registeredAt - one a
+// claim or a renewal of the same holder stamped from a registration written after this one - is
+// left as it stands, so the renewal is monotonic and still no later than the holder's newest
+// registration, and the claim route never reads as no longer renewed a claim whose holder the
+// lookup still reads as live. A registeredAt of zero, for a caller that wrote no registration,
+// stamps this registry's clock.
+//
 // The roles it weighs (RoleRenewal.Set) are the role topics of record and the roles the role
 // claim copy names for sessionID (RolesHeldBy), sorted and without repeats, and each is renewed
 // only as its own claim record, read here, says (renewRoleClaim). record is the interest row the
@@ -112,7 +125,7 @@ type RoleRenewal struct {
 // its roles as it holds a new claim (edgeRoleRefusal). A role of the weighed set that holds
 // refuses is not renewed. Freeing such a claim is ReleaseRefusedRoleClaims', which the edge asks
 // before it registers the session.
-func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, holds func(role string) bool) (RoleRenewal, error) {
+func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, registeredAt int64, holds func(role string) bool) (RoleRenewal, error) {
 	// A view that cannot be served leaves the record's roles alone and is no failure of the renewal.
 	set, _ := r.weighedRoles(sessionID, record.Topics)
 	var renewal RoleRenewal
@@ -122,7 +135,7 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 			continue
 		}
 		renewal.Set = append(renewal.Set, role)
-		renewed, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID)
+		renewed, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID, registeredAt)
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -323,7 +336,9 @@ func roleOfTopic(topic string) (string, bool) {
 	return role, true
 }
 
-// renewRoleClaim writes role's claim back with its renewal moved to now, conditional on the very
+// renewRoleClaim writes role's claim back with its renewal moved to registeredAt, or left where the
+// stored claim's own renewal is later, or moved to this registry's clock where registeredAt is
+// zero (RenewRoleClaims says why, and why a renewal never moves back), conditional on the very
 // revision this call read it at, and only while the stored claim still names sessionID as its
 // holder and the process it names answers to clientInstanceID. It reports whether it wrote. Which
 // roles it is asked about is RenewRoleClaims' set, from the registration's interest record and
@@ -370,7 +385,7 @@ func roleOfTopic(topic string) (string, bool) {
 // of another session or process, a handed-back claim and a role with no claim record are none:
 // the record said what stands, and nothing of sessionID's went unrenewed. A write that landed
 // clears the record of role for sessionID (renewalFailures.clear).
-func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientInstanceID string) (bool, error) {
+func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientInstanceID string, registeredAt int64) (bool, error) {
 	key := renewalFailureKey{role: role, sessionID: sessionID}
 	claim, err := r.RoleClaim(ctx, role)
 	if err != nil {
@@ -394,7 +409,13 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			renewed := claim
 			renewed.ClientInstanceID = clientInstanceID
 			renewed.RenewedWithoutProcess = clientInstanceID == ""
-			renewed.RenewedAt = r.now().UnixMilli()
+			// A renewal never moves the claim's renewal back: a claim or a renewal of this holder
+			// stamped from a later registration than this one's already stands (RenewRoleClaims).
+			if registeredAt > 0 {
+				renewed.RenewedAt = max(registeredAt, claim.RenewedAt)
+			} else {
+				renewed.RenewedAt = r.now().UnixMilli()
+			}
 			data, err := encodeRoleClaim(renewed)
 			if err != nil {
 				return 0, err

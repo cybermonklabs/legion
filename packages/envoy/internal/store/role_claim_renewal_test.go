@@ -59,6 +59,83 @@ func TestAClaimThisBuildWritesNamesItsHoldersProcessAndWhenItLastAnswered(t *tes
 	}
 }
 
+// A claim whose request refreshed the claimant's registration first is stamped claimed and renewed
+// at the registration time that refresh wrote (RoleClaimRequest.RegisteredAt), not at the later
+// reading of the registry's clock its own write comes at. A role lookup reads the holder's state
+// from that registration, so once the lookup reads the holder past its live window the claim reads
+// as no longer renewed, though its write came after the refresh.
+func TestAClaimIsStampedAtTheRegistrationTimeItsRequestWrote(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+
+	reg, _ := coldRegistry(t, conn)
+	registered := time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC)
+	// The claim's write comes after the refresh, on the registry's clock.
+	reg.now = func() time.Time { return registered.Add(1500 * time.Millisecond) }
+	const (
+		role       = "legion-controller"
+		holder     = "ses_refreshed_claimant"
+		liveWindow = time.Minute
+	)
+	claim := RoleClaimRequest{SessionID: holder, MachineID: "example-host", ClientInstanceID: roleClaimInstance, Role: role, RegisteredAt: registered.UnixMilli()}
+	if _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
+		t.Fatalf("claim %s for %s: %v", role, holder, err)
+	}
+
+	stored := storedRoleClaim(t, reg, role)
+	if want := registered.UnixMilli(); stored.ClaimedAt != want || stored.RenewedAt != want {
+		t.Fatalf("the stored claim was claimed at %d and renewed at %d, want both the registration time %d its request wrote, not the registry's clock %d",
+			stored.ClaimedAt, stored.RenewedAt, want, reg.now().UnixMilli())
+	}
+	reg.now = func() time.Time { return registered.Add(liveWindow + time.Millisecond) }
+	if reg.ClaimRenewedWithin(stored, liveWindow) {
+		t.Fatalf("the claim reads renewed within %s once its registration is %s old, past the window a lookup reads its holder live in", liveWindow, liveWindow+time.Millisecond)
+	}
+}
+
+// A claim over a claim of its own holder session never moves that claim's renewal back. Where the
+// stored claim carries a renewal later than the registration time the request wrote - a renewal of
+// the same session, stamped from a registration written after the request's refresh, landed
+// between that refresh and the claim's write - the claim keeps that renewal, and is claimed at the
+// request's own registration time. A claim over another session's claim is renewed at its own
+// registration time alone, whatever renewal the claim it replaces carries.
+func TestAClaimOverItsOwnSessionsClaimNeverMovesItsRenewalBack(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "legion-controller"
+		holder = "ses_reclaiming_holder"
+		other  = "ses_other_claimant"
+		beat   = 2 * time.Minute
+	)
+	reg, advance := renewableRoleClaim(t, role, holder, roleClaimInstance)
+	claimed := storedRoleClaim(t, reg, role)
+	advance(beat + 1500*time.Millisecond)
+	refreshed := claimed.ClaimedAt + beat.Milliseconds()
+	renewed := refreshed + time.Second.Milliseconds()
+	renewal, err := reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, registeredRow(t, reg, holder), renewed, nil)
+	if err != nil || !slices.Equal(renewal.Renewed, []string{role}) {
+		t.Fatalf("the holder's renewal of registration time %d renewed %v with %v, want [%s] and no error", renewed, renewal.Renewed, err, role)
+	}
+	claim := func(sessionID, instance string) RoleClaim {
+		t.Helper()
+		req := RoleClaimRequest{SessionID: sessionID, MachineID: "example-host", ClientInstanceID: instance, Role: role, RegisteredAt: refreshed}
+		if _, err := reg.SetRoleWithPrevious(context.Background(), req); err != nil {
+			t.Fatalf("claim %s for %s registered at %d: %v", role, sessionID, refreshed, err)
+		}
+		return storedRoleClaim(t, reg, role)
+	}
+
+	if reclaimed := claim(holder, roleClaimInstance); reclaimed.ClaimedAt != refreshed || reclaimed.RenewedAt != renewed {
+		t.Fatalf("%s's claim registered at %d over its own claim renewed at %d is claimed at %d and renewed at %d, want claimed at %d and its renewal %d kept, not moved back",
+			holder, refreshed, renewed, reclaimed.ClaimedAt, reclaimed.RenewedAt, refreshed, renewed)
+	}
+	if taken := claim(other, roleClaimSecondInstance); taken.ClaimedAt != refreshed || taken.RenewedAt != refreshed {
+		t.Fatalf("%s's claim registered at %d over %s's claim renewed at %d is claimed at %d and renewed at %d, want both its own registration time %d",
+			other, refreshed, holder, renewed, taken.ClaimedAt, taken.RenewedAt, refreshed)
+	}
+}
+
 // A record that carries no client instance and no renewal is one an earlier build wrote, and it
 // is read as it is rather than refused: both fields are zero, and the claim last answered when it
 // was claimed, which is what keeps it inside a live window its holder is still inside. The bare
@@ -338,10 +415,11 @@ func registeredRow(t *testing.T, reg *Registry, sessionID string) Interest {
 }
 
 // renewRoleClaims is RenewRoleClaims over sessionID's stored interest record (registeredRow), the
-// row a registration's write of that same record returns.
+// row a registration's write of that same record returns, with no registration time of its own,
+// so the renewal is stamped on the registry's clock, which these cases move.
 func renewRoleClaims(t *testing.T, reg *Registry, sessionID, instance string) (RoleRenewal, error) {
 	t.Helper()
-	return reg.RenewRoleClaims(context.Background(), sessionID, instance, registeredRow(t, reg, sessionID), nil)
+	return reg.RenewRoleClaims(context.Background(), sessionID, instance, registeredRow(t, reg, sessionID), 0, nil)
 }
 
 // A registration by the very process a claim names moves that claim's renewal to the moment it
@@ -419,6 +497,49 @@ func TestTheFirstRenewalOfAClaimThatNamesNoProcessAdoptsItForThatProcess(t *test
 	}
 }
 
+// A renewal never moves a claim's renewal back. A registration renews its process's claim at the
+// registration time its own entry write stamped (RenewRoleClaims' registeredAt), not at the later
+// reading of the registry's clock its renewal's write comes at, and one whose registration time is
+// older than the renewal the stored claim already carries - a claim or a renewal of the same
+// holder, stamped from a later registration, landed first - leaves that renewal where it stands,
+// so the claim route never reads as no longer renewed a claim whose holder a role lookup still
+// reads as live. A renewal whose registration time is newer still moves it forward. The claim's
+// provenance is left as the claim that took the role left it.
+func TestARenewalNeverMovesAClaimsRenewalBack(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "legion-controller"
+		holder = "ses_monotonic_holder"
+		beat   = 2 * time.Minute
+	)
+	reg, advance := renewableRoleClaim(t, role, holder, roleClaimInstance)
+	claimed := storedRoleClaim(t, reg, role)
+	advance(beat + 1500*time.Millisecond)
+	row := registeredRow(t, reg, holder)
+	renew := func(registered int64) RoleClaim {
+		t.Helper()
+		renewal, err := reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, row, registered, nil)
+		if err != nil || !slices.Equal(renewal.Renewed, []string{role}) {
+			t.Fatalf("the renewal of registration time %d renewed %v with %v, want [%s] and no error", registered, renewal.Renewed, err, role)
+		}
+		return storedRoleClaim(t, reg, role)
+	}
+
+	later := claimed.ClaimedAt + beat.Milliseconds()
+	if renewed := renew(later); renewed.RenewedAt != later || renewed.ClaimedAt != claimed.ClaimedAt {
+		t.Fatalf("the claim is %+v, want it renewed at the registration time %d, not the registry's clock %d, and still claimed at %d",
+			renewed, later, reg.now().UnixMilli(), claimed.ClaimedAt)
+	}
+	older := later - time.Second.Milliseconds()
+	if stood := renew(older); stood.RenewedAt != later {
+		t.Fatalf("a renewal of registration time %d left the claim renewed at %d, want its renewal %d left where it stood, not moved back", older, stood.RenewedAt, later)
+	}
+	newer := later + time.Second.Milliseconds()
+	if moved := renew(newer); moved.RenewedAt != newer || moved.ClaimedAt != claimed.ClaimedAt {
+		t.Fatalf("a renewal of registration time %d left the claim %+v, want it renewed at %d and still claimed at %d", newer, moved, newer, claimed.ClaimedAt)
+	}
+}
+
 // A renewal is the holder's own heartbeat and moves nothing else: not a claim a second process
 // that resumed the holder's session id registers under, not a claim naming a process when the
 // registration states none - an absent instance names no process, so it matches no claim that
@@ -448,7 +569,7 @@ func TestARenewalMovesNoClaimTheRegisteringProcessDoesNotHold(t *testing.T) {
 			advance(beat)
 
 			row := Interest{SessionID: tc.session, Topics: []string{contracts.RoleTopicPrefix + role}}
-			renewal, err := reg.RenewRoleClaims(context.Background(), tc.session, tc.instance, row, nil)
+			renewal, err := reg.RenewRoleClaims(context.Background(), tc.session, tc.instance, row, 0, nil)
 			if err != nil {
 				t.Fatalf("a renewal by %s of process %q: %v; want it to pass the claim over, not fail", tc.session, tc.instance, err)
 			}

@@ -241,9 +241,13 @@ func WithReplicas(n int) OpenOption {
 	return func(o *openOpts) { o.replicas = n }
 }
 
-// WithClock sets the registry's clock: the time every interest and role claim records, the reaper's
-// staleness window, and a restored role claim's grace window, which starts when Open returns. Tests
-// move it to end a window without waiting for it.
+// WithClock sets the registry's clock: the time every interest records, the time a role claim and
+// its renewal record where the caller states no registration time of its own
+// (RoleClaimRequest.RegisteredAt, RenewRoleClaims' registeredAt), the instant every claim's renewal
+// is weighed at (ClaimRenewedWithin), the reaper's staleness window, and a restored role claim's
+// grace window, which starts when Open returns. Tests move it to end a window without waiting for
+// it, and a test whose claims carry a session registry's registration time runs that registry on
+// the same clock (session.WithSessionClock), as the listener runs both on the wall clock.
 func WithClock(now func() time.Time) OpenOption {
 	return func(o *openOpts) { o.now = now }
 }

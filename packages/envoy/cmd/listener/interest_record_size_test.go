@@ -185,7 +185,6 @@ func requireWideRegistrationRenews(t *testing.T, sessionID string, tokenBytes in
 
 	for _, heartbeat := range []string{"the first registration", "the heartbeat after it"} {
 		fake.Advance(time.Second)
-		registered := fake.Now().UnixMilli()
 		recorder := registerTopics(t, subscribe, sessionID, topics)
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("%s was answered %d, want 200: %.400s", heartbeat, recorder.Code, recorder.Body.Bytes())
@@ -194,6 +193,13 @@ func requireWideRegistrationRenews(t *testing.T, sessionID string, tokenBytes in
 		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
 			t.Fatalf("decode the answer to %s: %v", heartbeat, err)
 		}
+		// The renewal is stamped at the registration time the session entry's write stamped
+		// (store.Registry.RenewRoleClaims), on the session registry's clock.
+		entry, err := deps.sessions.Get(sessionID)
+		if err != nil {
+			t.Fatalf("read %s's registration after %s: %v", sessionID, heartbeat, err)
+		}
+		registered := entry.UpdatedAt
 		claim, err := deps.registry.RoleClaim(ctx, role)
 		if err != nil {
 			t.Fatalf("read %s's claim after %s: %v", role, heartbeat, err)
