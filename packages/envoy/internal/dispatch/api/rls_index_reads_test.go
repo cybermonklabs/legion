@@ -613,12 +613,15 @@ var indexDisposition = map[string]indexUse{
 	// sorts off, as search_index_test.go's plans of the same statements do: the claim is that row
 	// security leaves the statement's order on the index, which a plan that could not use the index
 	// would answer with a sequential scan whatever those settings say. Search's document and comment
-	// arms walk embeddings_cosine, and its issue, ask and message arms each walk the index of its own
-	// kind's vectors (migrations 20261206023335 to 20261206023337, searchMeaningArmIndexes), as does
-	// the related-item check's cross-project leg, which reads the ask windows.
+	// arms walk embeddings_cosine, which the statements of the present leave out
+	// (searchMeaningUnindexedKinds), so their reader is the meaning statement of a search at a cut
+	// (TestASearchAtACutWalksEachArmThroughTheHNSWIndex); its issue, ask and message arms each walk
+	// the index of its own kind's vectors (migrations 20261206023335 to 20261206023337,
+	// searchMeaningArmIndexes), as does the related-item check's cross-project leg, which reads the
+	// ask windows.
 	"embeddings_cosine": {group: "B", readers: []indexReader{
-		{at: "api/search.go server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
-			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
+		{at: "api/search_as_of.go searchAsOfMeaningBody's document and comment arms, through server.runMeaningSearch at a cut", form: indexFormKept, explain: &indexExplain{
+			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: groupISearchAtACutStatement(true),
 			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel), viewer: groupAViewer}},
 	}},
 	"embeddings_cosine_issue": {group: "B", readers: []indexReader{

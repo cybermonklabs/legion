@@ -1580,6 +1580,7 @@ go_test(
         "rls_advances_event_time_test.go",
         "rls_all_public_test.go",
         "rls_ask_anchor_scope_test.go",
+        "rls_block_index_owed_test.go",
         "rls_collaborators_test.go",
         "rls_event_record_test.go",
         "rls_foreign_child_test.go",
