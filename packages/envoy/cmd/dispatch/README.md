@@ -870,6 +870,10 @@ GitHub's queue capacity and the bot's recorded outcomes do not change N.
 In `print` the merge bot records, at each pass of the evaluator that judges the repository, the group of ready pull requests it would build where it differs from the last (`merge_bot_groups`), and how each pull-request head that leaves the merge queue ended, from the queue reads and GitHub's merge-group runs (`merge_bot_outcomes`); it reads GitHub in its own loop outside the evaluator's passes, and writes nothing to GitHub.
 Dispatch refuses to start on any other entry, naming the setting and the entry.
 
+`merge_bot_judgements` holds each repository's accepted judgement sequence number, and `mergebotstore.Store.RecordGroup` locks that row while it checks whether the group changed.
+`merge_bot_outcome_claims` holds each repository's database-clock rate claim for outcome reads, not a held lease (`mergebotstore.Store.ClaimOutcomeStep`).
+`merge_bot_run_causes` keeps the cause of each failed merge-group run attempt apart from head outcomes (`mergebotstore.Store.RecordRunCause`).
+
 The core `internal/dispatch/mergebot` package imports `mergewindow`, not `delivery`; neither the window nor delivery imports the bot core.
 The composition root supplies its Postgres `mergebotstore`, its read-only `mergebot.GitHubReads` adapter (`mergebotgithub`), and the gate's answer for each issue at the pull-request head (`api.GateReader.ResultsAt`).
 The evaluator's `OnEvaluation` hook keeps the evaluated snapshot before check publication; `OnPass` supplies liveness on unchanged passes, and `WantsJudgement` limits optional recording metadata to enabled bot repositories.
