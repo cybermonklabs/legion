@@ -524,9 +524,9 @@ function checkLines(
  *  list: Dispatch answers `verification_artifact_id` "" for such an issue, never null, so that is
  *  what is compared.
  *  `repositories` names each check owner's repository, by issue key, where a check's answer names
- *  it and its bases do not (`resultsCommand`, issues.ts). At a cut (`asOf`) what GitHub and the
- *  deploys say now is left out. `at` is the commit the read named (`--at`), at which a check CI
- *  proves is read.
+ *  it and its bases do not (`resultsCommand`, result-commands.ts). At a cut (`asOf`) what GitHub
+ *  and the deploys say now is left out. `at` is the commit the read named (`--at`), at which a
+ *  check CI proves is read.
  *
  *  Every string of the answer is text this command did not write: a CI run's output, a role's
  *  reading, a check's words, a reason. Each line this prints is escaped whole (`escapeLineText`),

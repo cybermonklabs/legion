@@ -728,14 +728,14 @@ func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr
 }
 
 // mergeForwardMessageOf is the merge-forward message of step to role about the record's ask of pr's
-// head (record.PullRequest.MergeForward), naming the phase issue stands at, the ask's why, and
-// token, the claim of the worker on role's step it is for, where that claim is not role's own
-// token (claimNamed): what mergeForward, tellRole and queueAsk queue. The ask and the hold, which
-// state the reason (record.MergeForwardMessage.Message), name the checks the record's ask names
-// (record.MergeForward.Checks: the required checks with no pass on the head, for
-// required-check-not-green), so an ask sent again and a hold at a later start name what the first
-// ask named, and an ask a release before the checks made names none. A withdrawal states no
-// reason and names none.
+// head (record.PullRequest.MergeForward), naming the phase issue stands at, the pull request by its
+// repository and number, the ask's why, and token, the claim of the worker on role's step it is
+// for, where that claim is not role's own token (claimNamed): what mergeForward, tellRole and
+// queueAsk queue. The ask and the hold, which state the reason (record.MergeForwardMessage.Message),
+// name the checks the record's ask names (record.MergeForward.Checks: the required checks with no
+// pass on the head, for required-check-not-green), so an ask sent again and a hold at a later start
+// name what the first ask named, and an ask a release before the checks made names none. A
+// withdrawal states no reason and names none.
 func mergeForwardMessageOf(issue record.Issue, pr record.PullRequest, role claim.Role, token claim.Token, step record.MergeForwardStep) (record.MergeForwardMessage, error) {
 	named, err := claimNamed(issue, role, token)
 	if err != nil {
@@ -743,7 +743,7 @@ func mergeForwardMessageOf(issue record.Issue, pr record.PullRequest, role claim
 	}
 	asked := pr.MergeForward
 	message := record.MergeForwardMessage{Role: role, Claim: named, Step: step, Head: asked.Head, Base: asked.Base,
-		Phase: record.StandsAt(issue), PullRequest: pr.Number, Why: asked.Why}
+		Phase: record.StandsAt(issue), Repo: pr.Repo, PullRequest: pr.Number, Why: asked.Why}
 	if step == record.MergeForwardAsk || step == record.MergeForwardHold {
 		message.Checks = asked.Checks
 	}
@@ -888,7 +888,7 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 			return err
 		}
 		if err := e.enqueue(ctx, tx, to.issue, record.MergeForwardMessage{Role: to.role, Claim: named, Step: record.MergeForwardLanded,
-			Head: asked.Head, Landed: pr.HeadSHA, Base: asked.Base, Phase: at, PullRequest: pr.Number, Why: asked.Why}); err != nil {
+			Head: asked.Head, Landed: pr.HeadSHA, Base: asked.Base, Phase: at, Repo: pr.Repo, PullRequest: pr.Number, Why: asked.Why}); err != nil {
 			return err
 		}
 	}
@@ -928,23 +928,21 @@ func lostRole(role claim.Role, deployment plan.Deployment) bool {
 	return claim.IsDeploymentRole(role) && !deployment.Defines(string(role))
 }
 
-// MergeForwardAt reads in tx what a merge-forward message (record.MergeForwardMessage) of issue
-// key about its pull request number is judged by: the issue, whether its tree lingers
-// (record.TreeLingers) and the pull request the message is about (mergeForwardPullRequest). It
-// returns the issue and that pull request, with why a message of step to role about the merge
-// forward asked of head is no longer to be delivered (leftMergeForwardAt), "" while it is;
-// deployment is the roles of a step the reading daemon's settings define, which its engine reads
-// too. An issue the record does not hold is a nil issue, no pull request and no reason.
-// The daemon's executor is its one caller: it reads the rule in one transaction at each attempt of
-// a row, just before it delivers (the daemon's mergeForwardMessage), so the executor judges each
-// queued row by this rule, and no row outlives the state it was written for. The workflow calls
-// neither this nor leftMergeForwardAt: it writes these rows only in states the rule accepts. The
-// rule is kept beside mergeForward and mergeForwardLanded, which write the rows,
-// mergeForwardWorker, which picks the worker they tell, and clearMergeForward, which drops the ask
-// they are about, since it restates their states for a row already queued. It is exported for that
-// executor. The pull request is its row alone (record.Store.TaskPullRequestRows): the executor
-// names its repository and writes nothing of it.
-func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, key string, number int, role claim.Role, step record.MergeForwardStep, head string) (*record.Issue, *record.PullRequest, string, error) {
+// MergeForwardAt reads in tx what a merge-forward message of issue key is judged by: the issue,
+// whether its tree lingers (record.TreeLingers), and the pull request the message names. A
+// numbered message reads the row by repository and number, and that row must belong to key. A
+// message with no number searches the task rows for its asked head, then uses the merging row.
+// It returns the issue and pull request, with why the message is no longer to be delivered
+// (leftMergeForwardAt), "" while it is; deployment is the roles the reading daemon's settings
+// define, which its engine reads too. An issue the record does not hold is a nil issue, no pull
+// request and no reason.
+// The daemon's executor reads this rule in one transaction at each attempt, just before it
+// delivers (the daemon's mergeForwardMessage), so no queued row outlives the state it was written
+// for. The workflow writes these rows only in states the rule accepts. The rule is kept beside
+// mergeForward, mergeForwardLanded, mergeForwardWorker and clearMergeForward, which write the
+// messages, pick their worker and drop their ask. It is exported for the executor, which reads
+// the pull request and writes nothing of it.
+func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, key string, msg record.MergeForwardMessage) (*record.Issue, *record.PullRequest, string, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return nil, nil, "", err
@@ -953,20 +951,34 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 	if err != nil {
 		return nil, nil, "", err
 	}
-	pr, err := mergeForwardPullRequest(ctx, tx, store.TaskPullRequestRows, key, number)
+	if msg.PullRequest > 0 {
+		pr, err := store.PullRequestRowByNumber(ctx, tx, msg.RepoOf(issue.GitHubRepo), msg.PullRequest)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if pr != nil && pr.Issue != key {
+			pr = nil
+		}
+		return issue, pr, leftMergeForwardAt(*issue, lingers, pr, deployment, msg.Role, msg.Step, msg.Head), nil
+	}
+	prs, err := store.TaskPullRequestRows(ctx, tx, key)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	return issue, pr, leftMergeForwardAt(*issue, lingers, pr, deployment, role, step, head), nil
+	at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.MergeForward != nil && pr.MergeForward.Head == msg.Head })
+	if at >= 0 {
+		return issue, &prs[at], leftMergeForwardAt(*issue, lingers, &prs[at], deployment, msg.Role, msg.Step, msg.Head), nil
+	}
+	pr, err := store.MergePullRequestRow(ctx, tx, key)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return issue, pr, leftMergeForwardAt(*issue, lingers, pr, deployment, msg.Role, msg.Step, msg.Head), nil
 }
 
-// mergeForwardPullRequest is the pull request of issue key a merge-forward message about pull
-// request number is about (record.MergeForwardMessage.PullRequest): the issue's row of that number
-// among each task's (rows, pullRequestNumbered), nil for none. A pull request has one head branch,
-// so one row of the issue holds its number, while two tasks whose heads are one commit can each
-// hold an ask of that head, so the number and not the head finds the row. A reader that writes the
-// row back reads the rows whole (record.Store.TaskPullRequests: recordAskEnd); one that only
-// judges the message reads them alone (TaskPullRequestRows: MergeForwardAt).
+// mergeForwardPullRequest reads issue key's task pull requests and returns the first numbered
+// number, nil for none. Its caller writes the row back (recordAskEnd), so rows reads the whole
+// task set (record.Store.TaskPullRequests).
 func mergeForwardPullRequest(ctx context.Context, tx pgx.Tx, rows func(context.Context, pgx.Tx, string) ([]record.PullRequest, error),
 	key string, number int) (*record.PullRequest, error) {
 	prs, err := rows(ctx, tx, key)
@@ -1327,12 +1339,11 @@ func mergedForwardOf(asked *record.MergeForward, commit string) (record.LandedMe
 // names, among each task's of the issue (record.Store.TaskPullRequests), so the release writes
 // that row and no other task's.
 func (e *Engine) conflictConfirmDone(ctx context.Context, tx pgx.Tx, fact intake.ConflictConfirmDone) (intake.Result, error) {
-	prs, err := e.store.TaskPullRequests(ctx, tx, fact.Issue)
-	if err != nil {
+	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
+	if err != nil || pr == nil || pr.Issue != fact.Issue {
 		return intake.Result{}, err
 	}
-	pr := pullRequestNumbered(prs, fact.Number)
-	if pr == nil || pr.ConflictRead == nil || pr.ConflictRead.Head != fact.Head || !pr.ConflictRead.At.Equal(fact.FirstReadAt) {
+	if pr.ConflictRead == nil || pr.ConflictRead.Head != fact.Head || !pr.ConflictRead.At.Equal(fact.FirstReadAt) {
 		return intake.Result{}, nil
 	}
 	first := *pr.ConflictRead
