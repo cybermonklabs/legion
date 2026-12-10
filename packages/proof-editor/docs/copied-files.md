@@ -233,7 +233,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it, except before inline HTML in a heading, where both handlers write as the defaults do.
 
 73. `src/lib.ts` installs `taskFormCommentPlugin` from `./task-form-comment-plugin` right after `taskCheckboxesPlugin`, with a comment saying what it draws, and `src/lib.css` holds the rule that hides the comment it marks (`.dispatch-task-form-comment`).
-    The plugin draws a task whose first paragraph holds `<!-- -->` alone with that comment hidden, through a view decoration: the document, the selection, the editing keys and the Markdown the editor writes are what they are without it.
+    The plugin hides the comment through a view decoration and keeps the document, selection, editing keys and Markdown output the same as in a view that draws it.
+    At a caret immediately before the hidden comment, it takes a cancelable `beforeinput` of typed text (`insertText`) sent while no input method composes, offers the text at that same caret to the editor's ordinary typing props (`handleTextInput`), inserts it at the caret where none takes it, and prevents the browser's edit, which would put the text after the comment; so the text lands before the comment, as it does before a comment the browser draws.
 
 ## The two micromark copies
 
