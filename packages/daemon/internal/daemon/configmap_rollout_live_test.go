@@ -15,9 +15,10 @@
 //     task pending (rig_live_test.go's rig.seed holds the same shape), the role's prompt, and the
 //     project's providers Secret with the session database's URL;
 //   - stand-ins serves what the daemon and the pods reach beside the real listener, NATS and
-//     Postgres: Dispatch (liveDispatch), GitHub's REST root behind an HTTPS CONNECT proxy, and the
-//     scripted model the operator route names (paneStandin), recording every request, until the
-//     script asks it to stop;
+//     Postgres: Dispatch (liveDispatch, behind configMapRolloutDispatch, which answers the reads
+//     the pods' Oh My Pi plugins make that the board does not model), GitHub's REST root behind an
+//     HTTPS CONNECT proxy, and the scripted model the operator route names (paneStandin),
+//     recording every request, until the script asks it to stop;
 //   - observe reads the cluster, the store, the daemon's state route and claim listing, the pods'
 //     container logs and the stand-ins' records for the one check LEGION_E2E_CHECK names, and
 //     prints and keeps one JSON object for it.
@@ -44,6 +45,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -553,16 +555,141 @@ func recordedBy(recorder *configMapRolloutRecorder, model bool, next http.Handle
 	})
 }
 
+// configMapRolloutDispatch is the run's Dispatch as the pods read it: the package's board
+// (liveDispatch), with the reads the worker image's Oh My Pi plugins make that the board does not
+// model answered as Dispatch answers a session that has nothing for it and an issue with no
+// reference, no spec and no coverage. Each answer is in the shape of the route's contract
+// (packages/contracts, the Dispatch OpenAPI schema each names), and is one the client that reads
+// it takes as a valid empty answer, not an error:
+//
+//   - GET /api/v1/agents/{session_id}/answers, the people's answers pi-envoy reads for every model
+//     request (envoy-client's readSessionAnswers, through DispatchClient.sessionAnswers):
+//     SessionAnswersResponse with no item, `{session_id, since, total: 0, items: []}`, since the
+//     request's own since, else 72 hours back, as Dispatch's listSessionAnswers answers it. The
+//     reader takes any answer whose items is an array and whose total is a number;
+//   - GET /api/v1/asks/open?author_session=<id>, the session's own open asks, which pi-envoy's
+//     turn-end check reads (stale-asks-stop.ts, through DispatchClient.openAsks): OpenAsksResponse
+//     with no ask, as_of now, opened_since false and each count 0, as Dispatch's listOpenAsks
+//     answers a session that asked nothing. The check reads asks and as_of;
+//   - GET /api/v1/whoami, which `dispatch read` makes before any other request (envoy-client's
+//     readAtCut, through DispatchClient.whoami): WhoamiAgent as Dispatch's whoami answers the
+//     shared token, owner, service, session, project and cut null, scopes [] and
+//     sign_in_required false. That is the credential the pods hold in this proof: the stage names
+//     the run's dispatch-token in dispatch_token_file and sets no dispatch_token_broker, so the
+//     Sandbox runtime gives every launch that one bearer (sandbox.DispatchCredential's Bearer),
+//     which the launcher writes into the generation's private directory and the role's client
+//     reads through DISPATCH_TOKEN_FILE. Its null cut is what lets the read go on, at the present;
+//   - the reads `dispatch read --issue` makes beside the issue and its events, which stay the
+//     board's (envoy-client's readCommand): GET /api/v1/issues/{key}/references?versions=latest
+//     (issueReferencesOrUnavailable, through DispatchClient.getIssueReferences), IssueReferences
+//     with no member and no link; GET /api/v1/references with to or from the issue's address
+//     (graphReferences, through DispatchClient.getReferences), GraphReferences of the issue's
+//     node with no edge; and GET /api/v1/issues/{key}/coverage (issueCoverageOrReason, through
+//     DispatchClient.issueCoverage), IssueCoverage of an issue with no spec, whose one gap is
+//     Dispatch's `the spec marks no requirements`. pi-legion's capability report makes that read
+//     in each of its measurements, up to three in an idle session, 25 seconds apart, until every
+//     row reads ok (capability-schedule.ts, and capability-report.ts's checkDispatchEnvoyTools).
+//     It reads no live agent, since the board's issue names no claim and no route, and no
+//     picture, since the board answers no event.
+//
+// The board keeps no record of who made its issue or when, so the node names nobody and no time
+// (made_by and changed_by [], made_at and changed_at null), which the read prints as nobody
+// recorded. Each of these answers takes its route's path and query exactly as those clients send
+// them, and every other request is the board's own, so a request neither models still fails the
+// test at the board's default arm. answered counts each route the front answered, for the act's
+// result.
+type configMapRolloutDispatch struct {
+	board    *liveDispatch
+	mu       sync.Mutex
+	answered map[string]int
+}
+
+func (d *configMapRolloutDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	route, answer := configMapRolloutPluginAnswer(req)
+	if route == "" {
+		d.board.ServeHTTP(w, req)
+		return
+	}
+	d.mu.Lock()
+	d.answered[route]++
+	d.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
+		d.board.t.Errorf("write the Dispatch answer to %s: %v", route, err)
+	}
+}
+
+// reads is how many requests of each route the front has answered.
+func (d *configMapRolloutDispatch) reads() map[string]int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return maps.Clone(d.answered)
+}
+
+// configMapRolloutPluginAnswer is the route req reads among configMapRolloutDispatch's, with
+// Dispatch's answer to it, or "" for a request the board answers.
+func configMapRolloutPluginAnswer(req *http.Request) (string, any) {
+	if req.Method != http.MethodGet {
+		return "", nil
+	}
+	path, raw, query := req.URL.Path, req.URL.RawQuery, req.URL.Query()
+	issue, ref := "/api/v1/issues/"+configMapRolloutIssue, "dispatch://"+configMapRolloutIssue
+	rest, agents := strings.CutPrefix(path, "/api/v1/agents/")
+	session, answers := strings.CutSuffix(rest, "/answers")
+	switch {
+	case agents && answers && session != "" && !strings.Contains(session, "/"):
+		since := time.Now().UTC().Add(-72 * time.Hour)
+		if named, err := time.Parse(time.RFC3339, query.Get("since")); err == nil {
+			since = named.UTC()
+		}
+		return "GET /api/v1/agents/{session_id}/answers", map[string]any{"session_id": session, "since": since, "total": 0, "items": []any{}}
+	case path == "/api/v1/asks/open" && len(query["author_session"]) == 1 && query.Get("author_session") != "" && !query.Has("project"):
+		return "GET /api/v1/asks/open", map[string]any{
+			"session_id": query.Get("author_session"), "as_of": time.Now().UTC(), "opened_since": false,
+			"count": 0, "waiting_on_human": 0, "waiting_on_agent": 0, "asks": []any{},
+		}
+	case path == "/api/v1/whoami" && raw == "":
+		return "GET /api/v1/whoami", map[string]any{
+			"kind": "agent", "owner": nil, "service": nil, "session": nil, "project": nil,
+			"scopes": []string{}, "cut": nil, "sign_in_required": false,
+		}
+	case path == issue+"/references" && raw == "versions=latest":
+		return "GET /api/v1/issues/{key}/references", map[string]any{"members": []any{}, "truncated": false, "links": []any{}, "linked_from": []any{}}
+	case path == "/api/v1/references" && len(query) == 1 &&
+		(slices.Equal(query["to"], []string{ref}) || slices.Equal(query["from"], []string{ref})):
+		direction := "to"
+		if query.Has("from") {
+			direction = "from"
+		}
+		return "GET /api/v1/references?" + direction, map[string]any{"edges": []any{}, "node": map[string]any{
+			"kind": "issue", "id": configMapRolloutIssue, "ref": ref, "issue_key": configMapRolloutIssue, "project": configMapRolloutProject,
+			"made_by": []any{}, "made_at": nil, "changed_by": []any{}, "changed_at": nil, "parent": nil, "parent_version": nil,
+		}}
+	case path == issue+"/coverage" && raw == "":
+		return "GET /api/v1/issues/{key}/coverage", map[string]any{
+			"issue": configMapRolloutIssue, "spec_artifact_id": "", "has_plan": false, "requirements": []any{},
+			"gaps": []string{"the spec marks no requirements"},
+		}
+	}
+	return "", nil
+}
+
 // standIns serves the run's stand-ins on the services address until the script writes the stop
 // file: Dispatch, as liveDispatch answers every whole-daemon proof's boot and workflow, holding the
-// issue on the board in progress; the scripted model the operator route names, paneStandin, which
-// answers every turn; and GitHub's REST root, served under a certificate of the act's own behind a
-// CONNECT proxy that opens a tunnel to api.github.com and github.com alone, which the daemon's
-// container reaches through HTTPS_PROXY under that certificate alone (configMapRolloutDaemonEnv).
-// It checks the GitHub route through its own proxy before it writes the ready file the script
-// waits on. A request liveDispatch does not model fails this test (its default arm), so the
-// script's read of this act's --- PASS line is a check that the board answered every Dispatch
-// request the daemon and the pods made.
+// issue on the board in progress, behind configMapRolloutDispatch; the scripted model the operator
+// route names, paneStandin, which answers every turn; and GitHub's REST root, served under a
+// certificate of the act's own behind a CONNECT proxy that opens a tunnel to api.github.com and
+// github.com alone, which the daemon's container reaches through HTTPS_PROXY under that
+// certificate alone (configMapRolloutDaemonEnv). It checks the GitHub route through its own proxy
+// before it writes the ready file the script waits on. The pods run the worker image's real Oh My
+// Pi plugins, which read Dispatch for every model request, at each settled turn and in each
+// capability report; liveDispatch, which other proofs share with stub agents that make none of
+// those reads, models none of them, so the front answers them as Dispatch answers a session and an
+// issue with nothing to show. A request neither the front nor the board models fails this test
+// (the board's default arm), so the script's read of this act's --- PASS line is a check that one
+// of them answered every Dispatch request the daemon and the pods made; the result names the
+// front's reads apart, each route with its count (dispatchPluginReads), from the requests the
+// board does not model (dispatchUnmodeled).
 func (r *configMapRolloutLive) standIns() {
 	t := r.t
 	dir := filepath.Dir(r.run.gitHubCA())
@@ -577,13 +704,14 @@ func (r *configMapRolloutLive) standIns() {
 	githubLog := newConfigMapRolloutRecorder(t, filepath.Join(records, "github-requests.jsonl"))
 	board := newLiveDispatch(t, configMapRolloutProject)
 	board.show(configMapRolloutIssue, "in_progress")
+	front := &configMapRolloutDispatch{board: board, answered: map[string]int{}}
 	model := &paneStandin{modelStandin: &modelStandin{name: configMapRolloutModelProvider}}
 	github, ca := configMapRolloutGitHub(t, githubLog)
 	if err := os.WriteFile(r.run.gitHubCA(), ca, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	servers := []*http.Server{
-		r.serve(configMapRolloutDispatchPort, recordedBy(dispatchLog, false, board)),
+		r.serve(configMapRolloutDispatchPort, recordedBy(dispatchLog, false, front)),
 		r.serve(configMapRolloutModelPort, recordedBy(modelLog, true, model)),
 		r.serve(configMapRolloutProxyPort, recordedBy(githubLog, false, configMapRolloutProxy(github.Listener.Addr().String()))),
 	}
@@ -630,12 +758,13 @@ func (r *configMapRolloutLive) standIns() {
 		cancel()
 	}
 	unmodeled := dispatchLog.answered(http.StatusServiceUnavailable)
+	pluginReads := front.reads()
 	missing := githubLog.answered(http.StatusNotFound)
-	r.note("Dispatch answered %d requests (%d the board does not model: %v), the model %d, GitHub and its proxy %d (%d it does not serve: %v)",
-		dispatchLog.count(), len(unmodeled), unmodeled, modelLog.count(), githubLog.count(), len(missing), missing)
+	r.note("Dispatch answered %d requests (the pods' plugin reads the front answered: %v; %d the board does not model: %v), the model %d, GitHub and its proxy %d (%d it does not serve: %v)",
+		dispatchLog.count(), pluginReads, len(unmodeled), unmodeled, modelLog.count(), githubLog.count(), len(missing), missing)
 	r.report("stand-ins", map[string]any{
-		"dispatchRequests": dispatchLog.count(), "dispatchUnmodeled": unmodeled, "modelRequests": modelLog.count(),
-		"githubRequests": githubLog.count(), "githubUnserved": missing,
+		"dispatchRequests": dispatchLog.count(), "dispatchPluginReads": pluginReads, "dispatchUnmodeled": unmodeled,
+		"modelRequests": modelLog.count(), "githubRequests": githubLog.count(), "githubUnserved": missing,
 	})
 }
 

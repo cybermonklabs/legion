@@ -44,7 +44,7 @@ a directory mount of selected items, a whole-map mount holding a `binaryData` ke
 
 What the proof stands in for:
 the GitHub Apps, whose `token_command` prints a fixture installation release that the stand-in GitHub answers, reached through `HTTPS_PROXY` under the stand-in's own certificate;
-Dispatch, which is `liveDispatch`;
+Dispatch, which is `liveDispatch` behind the driver's own front (`configMapRolloutDispatch`), which answers the reads the pods' Oh My Pi plugins make that the board does not model, as Dispatch answers a session and an issue with nothing to show: the people's answers, the session's open asks, `whoami`, and the capability report's `dispatch read` of the issue's references, its reference graph and its coverage, each counted by route in the `stand-ins` result's `dispatchPluginReads`;
 and the model, which is `paneStandin`, a Go stand-in rather than `lib/live-stop-model.ts`, since the driver's acts run in a busybox container that carries no bun.
 The setup hook's command is the proof's own reader, the same in every stage, and the evidence names it as a fixture.
 The daemon, its boot and image probe, its supervision, the pods, and the workers' launcher, Oh My Pi and plugins are the real ones.
