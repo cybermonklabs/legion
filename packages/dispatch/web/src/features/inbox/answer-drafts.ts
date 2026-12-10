@@ -134,11 +134,19 @@ export function setAnswerPick(askId: string, next: SetStateAction<AnswerPick>): 
   });
 }
 
-/** Drops an ask's draft, its words and its pick, once a write of its words lands, only while its
- *  text is still the text sent: words the reader typed into the box since stay theirs, and so does
- *  the pick beside them (`clearReplyDraft`). */
+/** Lets an ask's words go once a write of them lands, only while its text is still the text sent:
+ *  words the reader typed into the box since stay theirs (`clearReplyDraft`). The pick stays: a
+ *  question back leaves the reader's answer half-made, and the card goes on offering it. */
 export function clearAnswerDraft(askId: string, sent: string): void {
-  if (store.read(askId).text.trim() === sent.trim()) store.set(askId, EMPTY_ANSWER_DRAFT);
+  if (store.read(askId).text.trim() === sent.trim()) {
+    store.set(askId, (current) => ({ ...current, held: false, text: "" }));
+  }
+}
+
+/** Drops an ask's draft whole, its words and its pick: what an answer of the ask leaves behind
+ *  once no card of this form draws it (`useAskAnswerForm`'s `landedOn`). */
+export function dropAnswerDraft(askId: string): void {
+  store.set(askId, EMPTY_ANSWER_DRAFT);
 }
 
 /** Who is signed in now: another person's sign-in forgets every answer draft, since each is the

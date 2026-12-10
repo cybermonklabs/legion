@@ -139,16 +139,12 @@ async function askBackInOnePress(
   await card.getByRole("radio", { name: option }).check();
   await expect(action).toHaveText("Answer");
   // Once an option is picked the menu offers Ask back, which sends the box at once and leaves
-  // the action Answer; `b` with the card in hand does the same.
+  // the action Answer. (`b` is the card's key, which the reading column's row below presses:
+  // where the card is in hand differs by surface.)
   await card.locator("[data-ask-answer]").fill("And the one after it?");
   await card.locator("[data-ask-menu-button]").click();
   await item.click();
   await expectAskedBack(askId, "And the one after it?", 2);
-  await expect(action).toHaveText("Answer");
-  await card.locator("[data-ask-answer]").fill("And the last one?");
-  await card.locator("[data-ask-menu-button]").focus();
-  await page.keyboard.press("b");
-  await expectAskedBack(askId, "And the last one?", 3);
   await expect(action).toHaveText("Answer");
 }
 

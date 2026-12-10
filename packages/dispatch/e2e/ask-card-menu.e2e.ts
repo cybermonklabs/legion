@@ -176,11 +176,10 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await expect(options.nth(1)).toBeChecked();
   await expect(options.first()).not.toBeChecked();
 
-  // b sends what the box holds as a question back, and leaves the action as it was.
-  await card.locator("[data-ask-answer]").fill("Which mirror do you mean?");
+  // b over an empty box refuses and sends nothing, and the action stays the answer's.
   await hand.grab();
   await page.keyboard.press("b");
-  await expect(card.locator("[data-ask-answer]")).toHaveValue("");
+  await expect(card.getByText("Write something first.")).toBeVisible();
   await expect(card.locator("[data-ask-action]")).toHaveText("Answer");
 
   // n opens Decline to answer; a opens Hand this question to.
@@ -376,6 +375,9 @@ test("with a definition open, Escape closes the definition, then goes back to th
 
     await page.keyboard.press("Escape");
     await expect(definition).toHaveCount(0);
+    // The box takes the focus, where no key of the card holds Escape any more: it is the list's
+    // way back to the row.
+    await hand.card.locator("[data-ask-answer]").focus();
     await page.keyboard.press("Escape");
     await expect(inboxRow(page, seeded.askId)).toBeFocused();
   } finally {

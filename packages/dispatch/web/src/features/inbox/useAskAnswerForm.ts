@@ -51,6 +51,7 @@ import { answerAskInput, keptAnswerPick, keptAnswerText } from "./answer-ask";
 import {
   type AnswerPick,
   clearAnswerDraft,
+  dropAnswerDraft,
   NO_PICK,
   setAnswerDraft,
   setAnswerPick,
@@ -279,7 +280,7 @@ export function useAskAnswerForm({
   const [landedOn, setLandedOn] = useState<string | undefined>(undefined);
   useEffect(() => {
     if (landedOn === undefined) return;
-    return () => clearAnswerDraft(landedOn, "");
+    return () => dropAnswerDraft(landedOn);
   }, [landedOn]);
   const [keptRefusal, setKeptRefusal] = useState<{
     readonly askId: string;
@@ -521,7 +522,7 @@ export function useAskAnswerForm({
       // answer is out still reads Answer. Where this form draws another ask by now, no card of it
       // draws the answered one, and its draft goes, pick and all, once its words are gone.
       setAnswerTextOf(press.ask.id, "");
-      if (!drawnFor(press) && !changed) clearAnswerDraft(press.ask.id, "");
+      if (!drawnFor(press) && !changed) dropAnswerDraft(press.ask.id);
       if (changed || updatedAsk === null) {
         if (updatedAsk?.answer != null) {
           const changedAnswer = updatedAsk.answer;
@@ -637,7 +638,10 @@ export function useAskAnswerForm({
   const takesSeveral = displayedAsk.multiple;
   const boxHoldsWords = ownWords(answerText).trim() !== "";
   useLayoutEffect(() => {
-    const offered = new Set((offeredOptions ?? []).map((option) => option.label));
+    // A read of the ask that carries no options at all says nothing about what it offers - a
+    // thread read drawn while the card's own read is out, say - so the pick stands.
+    if (offeredOptions == null || offeredOptions.length === 0) return;
+    const offered = new Set(offeredOptions.map((option) => option.label));
     setPick((current) => {
       const stillOffered = current.selected.filter((label) => offered.has(label));
       const kept = takesSeveral ? stillOffered : stillOffered.slice(0, 1);
