@@ -301,6 +301,12 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
+	// A deployment generates its SDK from this schema; this input is off by default, so it must be optional.
+	// It must not be a secret: it is a plain on/off setting that renders DISPATCH_CANONICAL_WORKFLOWS_ENABLED=true.
+	require.Contains(t, dispatch.InputProperties, "canonicalWorkflowsEnabled")
+	require.Equal(t, "boolean", dispatch.InputProperties["canonicalWorkflowsEnabled"].Type)
+	require.False(t, dispatch.InputProperties["canonicalWorkflowsEnabled"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "canonicalWorkflowsEnabled")
 	require.NotContains(t, dispatch.InputProperties, "azureEmbedKey")
 	// The answerer's inputs are references and identifiers too, with one exception: chatTokenSecret
 	// names a Secret Manager secret whose value is a bearer token, so it carries provider:"secret".
