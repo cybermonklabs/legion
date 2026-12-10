@@ -394,7 +394,7 @@ type workflowRuntime struct {
 	// left reading no answer (queueMergeStateFollow), that readMergeStates has not started a ladder
 	// for yet; mergeStateQueued is what each of them asked for, the pull request its ladder hands
 	// to the reads of its base, as the read that handed it over held it, or nil for a climb
-	// (queueMergeStateFollow); and mergeStateRunning each pull request whose ladder is still climbing
+	// (queueMergeStateRead); and mergeStateRunning each pull request whose ladder is still climbing
 	// (mergeStateRun), which is why a second fact of a pull request already being read starts no second
 	// ladder. mergeStateRetry is how long a ladder waits between reads of a state GitHub answers
 	// `unknown` for, the unit the reads after a ladder wait in, and how long the outbox's
