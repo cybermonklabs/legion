@@ -1,4 +1,8 @@
-import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
+import {
+  type DOMSerializer,
+  drawCellLineWidths,
+  type ProseMirrorNode,
+} from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import {
   type ReactNode,
@@ -58,6 +62,12 @@ const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 const NO_PICTURES: readonly PictureAnchor[] = [];
 /** The same, for a body with no decision card to mount. */
 const NO_ASK_HOSTS: readonly AskBlockHost[] = [];
+
+/** A running watch of an element's table cells' one-line widths (`drawCellLineWidths`). */
+interface CellLineWatch {
+  readonly element: HTMLElement;
+  readonly stop: () => void;
+}
 
 /**
  * A host for each `ask` shell `paint` drew under `element` (`renderAskBlockShell`), paired in
@@ -651,6 +661,11 @@ export function useRenderedMarkdown(
   /** A running preserving paint and the latest ready answer, if one arrived while it ran. */
   const preservingPaint = useRef<PreservingPaintRunner | undefined>(undefined);
   const drawing = useRef<(() => void) | undefined>(undefined);
+  /** The watch of the element's table cells' one-line widths. It outlives a paint, since its own
+   *  observer reads the cells a repaint changes and the tables it adds: started by the first
+   *  paint that leaves a table in the element, and stopped once the element is gone or another
+   *  one takes its place. */
+  const cellLines = useRef<CellLineWatch | undefined>(undefined);
 
   useLayoutEffect(
     () => () => {
@@ -659,6 +674,8 @@ export function useRenderedMarkdown(
       preservingPaint.current = undefined;
       active?.cancel();
       drawing.current?.();
+      cellLines.current?.stop();
+      cellLines.current = undefined;
     },
     []
   );
@@ -669,6 +686,10 @@ export function useRenderedMarkdown(
     if (runner !== undefined && (runner.element !== root.current || buildInSlices === undefined)) {
       preservingPaint.current = undefined;
       runner.cancel();
+    }
+    if (cellLines.current !== undefined && cellLines.current.element !== root.current) {
+      cellLines.current.stop();
+      cellLines.current = undefined;
     }
   });
 
@@ -762,6 +783,10 @@ export function useRenderedMarkdown(
           (source) => engine.parse(source, softBreaks, rawHtml),
           openFence
         );
+        if (cellLines.current === undefined && element.querySelector("table") !== null) {
+          // Each table cell's one-line width, which the table rules make its column's narrowest.
+          cellLines.current = { element, stop: drawCellLineWidths(element) };
+        }
         drawing.current = () => {
           stopHighlighting();
           stopDiagrams();
