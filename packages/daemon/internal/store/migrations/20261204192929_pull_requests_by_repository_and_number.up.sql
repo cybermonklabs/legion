@@ -88,8 +88,9 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack), run with every daemon of the database
--- stopped, before the earlier image is pinned, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1,
--- in its place among the ways back of the rollback ("The ways back a rollback runs" in
+-- stopped, before the earlier image is pinned, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in
 -- docs/kubernetes.md). The release before decodes an outbox row strictly
 -- and knows neither the kinds pull_request_link_read and pull_request_branch_read, nor the notice
 -- kinds pr-closed-others-open, pr-holds-close and pr-link-refused, nor the key repo on the
@@ -110,9 +111,10 @@
 -- pull_requests_repo_branch, 20261102095707's index of the repository and the number and
 -- 20261029120300's index of the open rows; drops review_decision and merged_as_own; and deletes
 -- its version row, which is owed to the roll-forward, so that it runs this file again.
--- What the way back costs is the row of each linked pull request and of each other pull request on
--- a task's branch, and what each remembered of its settled heads, each review decision, each
--- record that a merge was its task's own and each link: the earlier release reads none of them,
+-- What the way back costs is the row of each pull request that no task's branch holds, each linked
+-- one among them, and of each pull request on a task's branch other than the task's own, and what
+-- each remembered of its settled heads, each review decision, each record that a merge was its
+-- task's own and each link: the earlier release reads none of them,
 -- the roll-forward's daemon reads each linked pull request again from the issue's links, and the
 -- roll-forward's run of this file marks again, as its task's own, each merged row it finds that
 -- did not merge into another issue's branch.
