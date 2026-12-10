@@ -29,14 +29,18 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
 -- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the way back of each migration
--- the store recorded and the target release does not hold, newest release first. Run this one
--- after the ways back of 20261203095600_join_reports and then 20261203062644_plan_step_together,
--- which stand below it and ship after it, and before every other way back required for that
--- target release. It touches only these two columns, the keys startCommit and endCommit of each
--- queued step_record row and of each kept start, and this migration's schema_version row, which no
--- other way back reads or writes (each way back that strips a key of a queued row or a kept start
--- strips its own), so it changes nothing any other way back depends on. The first update takes the
--- two keys off each queued step_record row that holds
+-- the store recorded and the target release does not hold, newest release first. The ways back of
+-- each release after this one that the target release does not hold run first, newest release
+-- first, as each one's own rollback section orders them: 20261203095600_join_reports, then
+-- 20261203062644_plan_step_together, which stand below it and ship after it, then
+-- 20261206031656_next_change_follows_repo and
+-- 20261204192929_pull_requests_by_repository_and_number, where the rollback runs them.
+-- Then run this one, before every remaining way back required for that target release.
+-- It touches only these two columns, the keys startCommit and endCommit of each queued step_record
+-- row and of each kept start, and this migration's schema_version row, which no other way back
+-- reads or writes (each way back that strips a key of a queued row or a kept start strips its own),
+-- so it changes nothing any other way back depends on. The first update takes the two keys off
+-- each queued step_record row that holds
 -- either, and the second off each kept start that holds either; each leaves every other key, so the
 -- release before then sends each record as it did. The drop and the delete go together: the delete
 -- is what makes the version the store reports that release's own again, and the roll forward then

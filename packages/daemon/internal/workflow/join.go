@@ -189,20 +189,26 @@ func (s TaskScope) stepsToStart() []TaskScope {
 }
 
 // joinedStep is one step of a join as it reported: its place, its role and its role's phases row,
-// and told, the commit the task of its run named as the head it reads (workFrom: the handoff
-// commit of the step the work came from).
+// and told, the commit the task of its run named as the head it reads (workFrom). For the reviewer,
+// review and reason are its whole round's outcome and rejection body, including linked pull
+// requests, invalidated says a head or decision needs another review, waiting says only GitHub's
+// merge state holds the round, and told is the task's current head.
 type joinedStep struct {
-	place int
-	role  claim.Role
-	row   record.PhaseRow
-	told  string
+	place       int
+	role        claim.Role
+	row         record.PhaseRow
+	told        string
+	review      roundOutcome
+	reason      string
+	invalidated bool
+	waiting     bool
 }
 
 // passed says whether the step's report is a pass: the tester's verdict pass, the reviewer's
 // approval.
 func (j joinedStep) passed() bool {
 	if j.role == claim.RoleReviewer {
-		return j.row.Decision != nil && j.row.Decision.State == "approved"
+		return j.review == roundApproved
 	}
 	return j.row.Verdict == "pass"
 }
@@ -212,6 +218,9 @@ func (j joinedStep) passed() bool {
 // record whose body names no readable head), the commit its task named (told).
 func (j joinedStep) head() string {
 	if j.role == claim.RoleReviewer {
+		if j.review == roundRejected && (j.row.Decision == nil || j.row.Decision.State != "changes_requested") {
+			return j.told
+		}
 		if j.row.Decision == nil {
 			return ""
 		}
@@ -269,6 +278,8 @@ func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place
 //     report of the join.
 //   - A report is of another head: each stale step starts again on the pull request's head,
 //     and the join waits for its report before returning or advancing.
+//   - The reviews still decide the same heads, but GitHub has not given a merge state the round
+//     ends on: keep every report and decision, and wait for GitHub's later answer.
 //
 // Each step of the join ends its run with its own report (nameJoinEnds), passed or failed, the
 // failed ones returning to the step the task returns to.
@@ -307,6 +318,21 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 		steps[i] = joinedStep{place: at, role: role, row: row, told: told}
 		if role == claim.RoleReviewer {
 			review = i
+			// The reviewer's report can precede the tester's, so its running-step mark may
+			// already be gone. Judge its round on its own step's view, including every linked
+			// pull request the task works, rather than its own pull request's decision alone.
+			view := s.of(role)
+			pulls, err := e.roundPullsOn(ctx, tx, view, pr)
+			if err != nil {
+				return err
+			}
+			r := e.reviewRound(view.issue, row, pulls)
+			steps[i].review, steps[i].reason = r.outcome, r.body
+			steps[i].invalidated = r.invalidated
+			steps[i].waiting = r.waitsOnMergeState && !r.invalidated
+			if pr != nil {
+				steps[i].told = pr.HeadSHA
+			}
 		}
 		if !steps[i].passed() {
 			failed = append(failed, steps[i])
@@ -318,12 +344,17 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	}
 	var stale []joinedStep
 	for _, step := range steps {
-		if pr != nil && step.head() != pr.HeadSHA {
+		if pr != nil && (step.head() != pr.HeadSHA || step.invalidated) {
 			stale = append(stale, step)
 		}
 	}
 	if len(stale) > 0 {
 		return e.startJoinedAgain(ctx, tx, s, steps, stale, task.JoinReturnTo, pr)
+	}
+	for _, step := range steps {
+		if step.waiting {
+			return nil
+		}
 	}
 	if len(failed) > 0 {
 		return e.returnJoin(ctx, tx, s, steps, failed, task.JoinReturnTo, review, reports, pr)
@@ -362,9 +393,7 @@ func (e *Engine) returnJoin(ctx context.Context, tx pgx.Tx, s TaskScope, steps, 
 	trigger, handoff, reason := TriggerTesterFailed, failed[0].row, ""
 	if review >= 0 && !steps[review].passed() {
 		trigger, handoff = TriggerReviewRejected, steps[review].row
-		if steps[review].row.Decision != nil {
-			reason = steps[review].row.Decision.Body
-		}
+		reason = steps[review].reason
 	}
 	var to record.TaskPlace
 	if earliest > 0 {
@@ -377,10 +406,11 @@ func (e *Engine) returnJoin(ctx context.Context, tx pgx.Tx, s TaskScope, steps, 
 }
 
 // startJoinedAgain starts again each step of stale, steps of the join s's task stands at whose
-// reports are of another head than pr's, steps being every step of the join. Their reports are
-// taken back (record.Store.RetractJoinedReport) with kept, the return target a failed tester's
-// report named, kept where the tester's report is of the current head and cleared where it is
-// stale. Their handoffs are cleared (clearHandoff), and each starts on pr's head, told why.
+// reports are of another head than pr's or whose review round no longer ends on its pull requests.
+// steps is every step of the join. Their reports are taken back (record.Store.RetractJoinedReport)
+// with kept, the return target a failed tester's report named, kept where the tester's report is
+// of the current head and cleared where it is stale. Their handoffs are cleared (clearHandoff),
+// and each starts on pr's head, told why.
 func (e *Engine) startJoinedAgain(ctx context.Context, tx pgx.Tx, s TaskScope, steps, stale []joinedStep, kept int, pr *record.PullRequest) error {
 	issue, w := s.issue, s.walk
 	said := make([]string, len(steps))
@@ -407,7 +437,13 @@ func (e *Engine) startJoinedAgain(ctx context.Context, tx pgx.Tx, s TaskScope, s
 	reports := strings.Join(said, ", ")
 	reason := fmt.Sprintf("the steps that run together reported on different heads: %s, and the pull request's head is %s, so each step whose report is of another head runs again on %s; a report counts for the head its handoff record names",
 		reports, pr.HeadSHA, pr.HeadSHA)
-	e.logOnCommit(ctx, "workflow: the steps of a join reported on more than one head", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
+	for _, step := range stale {
+		if step.invalidated {
+			reason = fmt.Sprintf("the review round no longer ends on the current pull requests, so the reviewer runs again on %s; each step's report must still decide the work it reads", pr.HeadSHA)
+			break
+		}
+	}
+	e.logOnCommit(ctx, "workflow: the steps of a join need current reports again", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
 		"reports", reports, "head", pr.HeadSHA)
 	return e.start(ctx, tx, again, again.walk.endingRole(again.issue.Phase),
 		record.WaitedStart{StartReport: startReport(again.issue, record.PhaseRow{}, pr), StartReason: reason})
@@ -468,8 +504,9 @@ func moveReport(issue record.Issue, handoff record.PhaseRow, reports []record.Ph
 // the notice of that step's end (noticeFor), and, for the move of a join that tells one, reports
 // being its steps' phases rows in place order, a phase-finished for each step of the join in its
 // place, with that step's role, the phase its role runs as, its worker's summary and, from the
-// tester, its verdict. noticeFor tells a phase-finished or nothing, so the kind of each is that
-// constant, which the walk of the senders of a person's decision reads
+// tester, its verdict. The last notice keeps the move's reason, including the pull requests named
+// at acceptance. noticeFor tells a phase-finished or nothing, so the kind of each is that constant,
+// which the walk of the senders of a person's decision reads
 // (TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord).
 func endNotices(one record.Notice, w Walk, from phase.Phase, reports []record.PhaseRow) []record.Notice {
 	if reports == nil || one.Kind == "" {
@@ -484,6 +521,9 @@ func endNotices(one record.Notice, w Walk, from phase.Phase, reports []record.Ph
 			ran = w.steps()[places[i]-1]
 		}
 		notices[i] = record.Notice{Kind: "phase-finished", Role: row.Role, Phase: ran, Summary: row.Summary, Verdict: row.Verdict}
+		if i == len(reports)-1 {
+			notices[i].Reason = one.Reason
+		}
 	}
 	return notices
 }

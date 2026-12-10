@@ -52,8 +52,10 @@ func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.
 }
 
 // finishDeferredReview consumes the wait in the transaction that sends its notice. An open
-// merge request takes the notice's place. A lingering tree leaves the notice pending.
-func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, by string) error {
+// merge request takes the notice's place. A lingering tree leaves the notice pending. s is the
+// scope of the task whose round the wait is of, the one pr's facts are read on (pullRequestScope).
+func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by string) error {
+	issue := s.issue
 	if !record.InWorkflow(issue) {
 		return nil
 	}
@@ -66,7 +68,11 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue reco
 	if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 		return err
 	}
-	return e.tellStuckReview(ctx, tx, issue, e.reviewRound(issue, row, pr), by)
+	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
+	if err != nil {
+		return err
+	}
+	return e.tellStuckReview(ctx, tx, issue, e.reviewRound(issue, row, pulls), by)
 }
 
 // tellStuckReview tells the architect a stuck review round, in a notice whose summary is by and
@@ -98,7 +104,7 @@ func HasDeferredReviewDue(ctx context.Context, tx pgx.Tx, records record.Store, 
 type deferredReview struct {
 	row   *record.PhaseRow
 	issue *record.Issue
-	pr    record.PullRequest
+	pr    *record.PullRequest
 }
 
 // The gate and sweep must share eligibility: a matching wait in serial testing belongs to the
@@ -116,10 +122,6 @@ func deferredReviews(ctx context.Context, tx pgx.Tx, records record.Store, proje
 	if err != nil {
 		return nil, err
 	}
-	pulls, err := records.PullRequestsOf(ctx, tx, keys)
-	if err != nil {
-		return nil, err
-	}
 	byKey := make(map[string]*record.Issue, len(issues))
 	for i := range issues {
 		byKey[issues[i].Key] = &issues[i]
@@ -128,8 +130,17 @@ func deferredReviews(ctx context.Context, tx pgx.Tx, records record.Store, proje
 	for i := range due {
 		review := deferredReview{row: &due[i]}
 		issue := byKey[review.row.Issue]
-		review.pr = pulls[review.row.Issue]
-		if issue != nil && record.InWorkflow(*issue) && deferredReviewOf(*review.row, &review.pr) != nil {
+		if issue != nil && review.row.Decision != nil && review.row.Decision.DeferredStuck != nil {
+			waiting := review.row.Decision.DeferredStuck
+			review.pr, err = records.PullRequestRowByNumber(ctx, tx, waiting.Repo, waiting.Number)
+			if err != nil {
+				return nil, err
+			}
+			if review.pr != nil && review.pr.Issue != issue.Key {
+				review.pr = nil
+			}
+		}
+		if issue != nil && record.InWorkflow(*issue) && deferredReviewOf(*review.row, review.pr) != nil {
 			if !issue.ReviewOpen() {
 				continue
 			}
@@ -155,7 +166,11 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 			}
 			continue
 		}
-		if err := e.finishDeferredReview(ctx, tx, *review.issue, *review.row, &review.pr, "the wait for a merge-state answer expired"); err != nil {
+		s, err := pullRequestScope(ctx, e.store, tx, *review.issue, *review.pr)
+		if err != nil {
+			return err
+		}
+		if err := e.finishDeferredReview(ctx, tx, s, *review.row, review.pr, "the wait for a merge-state answer expired"); err != nil {
 			return err
 		}
 	}

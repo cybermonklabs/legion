@@ -316,7 +316,9 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // its own (record.LaneRecord). A phase that runs no step and a record key that is no issue key are
 // no step its callers find (standingStep). A start of the retro also marks the run's retro started
 // at that moment (record.Store.MarkRetroStarted), in the same transaction, so every later close of
-// the run finds the retro it had (retroAtClose), a retro after a close included.
+// the run finds the retro it had (retroAtClose), a retro after a close included. Where the record
+// holds no row of the run then, the run's start is written first, by the rule of a first phase's
+// start (markRunStartedAtRetro), and the retro's start is the retro's alone.
 func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, agent claim.Token) error {
 	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
 		return err
@@ -344,7 +346,10 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		return err
 	}
 	if step.place.Kind == record.PlaceRetro {
-		if err := e.store.MarkRetroStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, now); err != nil {
+		if err := e.markRunStartedAtRetro(ctx, tx, issue, now); err != nil {
+			return err
+		}
+		if err := e.store.MarkRetroStarted(ctx, tx, issue.Key, issue.Generation, now); err != nil {
 			return err
 		}
 	}
@@ -531,7 +536,7 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 	case phase.Merging:
 		standing := issue
 		standing.Phase = at
-		merged, err := PhaseFinished(ctx, e.store, tx, standing)
+		merged, err := PhaseFinished(ctx, e.store, e.cfg.RepositoryRenames, tx, standing)
 		if err != nil || merged {
 			return "", err
 		}

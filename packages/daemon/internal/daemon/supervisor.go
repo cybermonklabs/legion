@@ -277,13 +277,53 @@ func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt s
 	return m, true, nil
 }
 
-// Claims is every claim of this daemon's project, as the store holds them.
-func (s *supervisor) Claims(ctx context.Context) ([]supervise.Claim, error) {
-	claims, err := s.store.Claims(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return ofProject(claims, s.project), nil
+// EveryClaimOfProject is every claim of this daemon's project, as the store holds them, read in
+// one statement (store.EveryClaimOfProject): the forwarder of the operator's list asked with no
+// parameter, one of the three answers that may read every claim of the project. Every other
+// reader reads the claims its answer names.
+func (s *supervisor) EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error) {
+	return s.store.EveryClaimOfProject(ctx, s.project)
+}
+
+// LiveClaims is every claim of this daemon's project that is not retired (store.LiveClaims).
+func (s *supervisor) LiveClaims(ctx context.Context) ([]supervise.Claim, error) {
+	return s.store.LiveClaims(ctx, s.project)
+}
+
+// IssueClaims is every claim of issue under this daemon's project, in any state
+// (store.IssueClaims).
+func (s *supervisor) IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error) {
+	return s.store.IssueClaims(ctx, s.project, issue)
+}
+
+// TreeLiveClaims is every claim of tree under this daemon's project that is not retired
+// (store.TreeLiveClaims).
+func (s *supervisor) TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error) {
+	return s.store.TreeLiveClaims(ctx, s.project, tree)
+}
+
+// ClaimOfProject is the claim of token where this daemon's project holds it
+// (store.ClaimOfProject).
+func (s *supervisor) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	return s.store.ClaimOfProject(ctx, s.project, token)
+}
+
+// GrantClaim is the claim of issue under this daemon's project that stands in tree and holds
+// session (store.GrantClaim).
+func (s *supervisor) GrantClaim(ctx context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
+	return s.store.GrantClaim(ctx, s.project, issue, tree, session)
+}
+
+// ClaimsPage is one page of this daemon's project's claims in byte order of their tokens
+// (store.ClaimsPage).
+func (s *supervisor) ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	return s.store.ClaimsPage(ctx, s.project, after, limit)
+}
+
+// ReadClaim is the claim of token in any state, and false where no claim holds it
+// (store.ReadClaim).
+func (s *supervisor) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	return s.store.ReadClaim(ctx, token)
 }
 
 // Step is one claim's step record as the store holds it, for the operator routes that answer one
@@ -701,17 +741,6 @@ func claimOf(ev supervise.Event) claim.Token {
 		return ev.Claim
 	}
 	return ""
-}
-
-// ofProject is the claims of this daemon's project: a database two legions share holds both.
-func ofProject(claims []supervise.Claim, project string) []supervise.Claim {
-	var own []supervise.Claim
-	for _, c := range claims {
-		if c.Project == project {
-			own = append(own, c)
-		}
-	}
-	return own
 }
 
 // knownClaims is what the orphan sweep is told of: every claim that is not retired, with its

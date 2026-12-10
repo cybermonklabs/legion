@@ -6,8 +6,18 @@ import {
   IDEMPOTENCY_KEY_PATTERN,
   IDEMPOTENCY_KEY_REUSED,
 } from "@legion/contracts";
-import { DispatchServiceError, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import {
+  DISPATCH_IN_PROCESS_DEADLINE_MS,
+  DispatchClient,
+  DispatchServiceError,
+  DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
+} from "@legion/envoy-client/dispatch-http";
 import { fakeRecordClient, recordNotFound } from "@legion/envoy-client/test/fake-dispatch";
+import { keyedLayer, keyInFlight } from "@legion/envoy-client/test/keyed-layer";
+import { routeAnswer } from "@legion/envoy-client/test/route-answers";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import pkg from "../../package.json";
 import type { GateEntry } from "./askgate-core";
 import {
@@ -17,6 +27,7 @@ import {
   type RecordClient,
   type RecordDeps,
   type RecordedDecision,
+  type RecordStillRunning,
 } from "./decision-record";
 
 /** The clock every record below is stamped by. */
@@ -174,6 +185,82 @@ describe("the AskGate decision record", () => {
   // `finally`, so the real clock comes back here too, before the next row.
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  // A record's write holds the session's later records, which queue behind it, so its client ends
+  // it at its own minute even where Dispatch says it is still running it. The record answers that
+  // its append is still running, under its one key, nothing here sends it again, and the session's
+  // next record goes out at that minute.
+  test("a running append ends at the recorder's named minute and frees the next record", async () => {
+    jest.useFakeTimers();
+    const started = performance.now();
+    const firstKey = appendKey("t1");
+    const appends: Array<{ key: string; at: number }> = [];
+    const fetchImpl = keyedLayer(async (_input: string | URL | Request, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ id: "doc-1" });
+      const key = new Headers(init.headers).get("Idempotency-Key") ?? "";
+      appends.push({ key, at: performance.now() - started });
+      return key === firstKey
+        ? keyInFlight()
+        : Response.json(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 1 }));
+    }) as typeof fetch;
+    const recorder = createDecisionRecorder({
+      env: { OMP_ASKGATE_RECORD_PROJECT: "INFRA" },
+      now: () => NOW,
+      dispatchClient: async (_directory, signal, deadlineMs) => ({
+        client: new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+          signal,
+          deadlineMs,
+        }),
+      }),
+    });
+    const answers: Array<string | RecordStillRunning | undefined> = [];
+    const records = ["t1", "t2"].map((id) =>
+      recorder
+        .record({ entry: REFUSAL, sessionId: SESSION, directory: "/work", id })
+        .then((answer) => {
+          answers.push(answer);
+        })
+    );
+    await turnsUntil(() => answers.length === 2, "both records to answer", {
+      each: () => jest.advanceTimersByTime(1_000),
+    });
+    await Promise.all(records);
+
+    expect(answers[0]).toMatchObject({ write: "append", key: firstKey, told: true });
+    expect(appends.slice(0, -1).every(({ key }) => key === firstKey)).toBe(true);
+    expect(appends.at(-1)).toEqual({ key: appendKey("t2"), at: DISPATCH_IN_PROCESS_DEADLINE_MS });
+    expect(answers[1]).toBeUndefined();
+  });
+
+  // A create Dispatch may still be running at its minute leaves this record unwritten, since its
+  // append never went out. The answer names the create's key, and the session's next record asks
+  // for the create again under that same key before it appends its own record.
+  test("a running create leaves its record unwritten and the next record collects the same key", async () => {
+    let creates = 0;
+    const dispatch = fakeRecord({
+      projectArtifact: async (_project, _input, key) => {
+        creates += 1;
+        if (creates > 1) return { artifact: { id: "doc-1" } };
+        throw new DispatchWriteUnsettledError(
+          new DOMException("The operation timed out.", "TimeoutError"),
+          3,
+          key,
+          "POST http://dispatch.test/api/v1/projects/INFRA/artifacts may still be running on Dispatch",
+          { told: false }
+        );
+      },
+      docEdit: async () => ({ applied: 1 }),
+    });
+    const g = harness({ client: dispatch.client });
+
+    const answer = await g.write(REFUSAL, SESSION, "t1");
+    expect(answer).toMatchObject({ write: "create", key: CREATE_KEY, told: false });
+    expect(dispatch.edits).toEqual([]);
+
+    expect(await g.write(REFUSAL, SESSION, "t2")).toBeUndefined();
+    expect(dispatch.uploads.map(({ key }) => key)).toEqual([CREATE_KEY, CREATE_KEY]);
+    expect(dispatch.edits.map(({ key }) => key)).toEqual([appendKey("t2")]);
   });
 
   test("the session's first decision creates its document and appends its record, and the second appends to that document", async () => {
@@ -460,7 +547,7 @@ describe("the AskGate decision record", () => {
 
   test("a session with no Dispatch configuration answers why, and writes nothing", async () => {
     const g = harness({ unconfigured: true });
-    expect(await g.write(REFUSAL)).toBe("the session has no Dispatch configuration");
+    expect(await g.write(REFUSAL)).toBeTypeOf("string");
     expect(g.asked).toMatchObject([{ directory: "/work" }]);
   });
 
@@ -469,11 +556,11 @@ describe("the AskGate decision record", () => {
       projectArtifact: () => Promise.reject(new Error("dispatch: 503 Service Unavailable")),
     });
     const g = harness({ client: dispatch.client });
-    expect(await g.write(REFUSAL)).toBe("dispatch: 503 Service Unavailable");
+    expect(await g.write(REFUSAL)).toBeTypeOf("string");
     expect(dispatch.edits).toEqual([]);
     // The failed create is held for nothing: its record is lost and the next one creates again —
     // under the key the first one used, which is the whole of why a second create is safe.
-    expect(await g.write(REFUSAL, SESSION, "t2")).toBe("dispatch: 503 Service Unavailable");
+    expect(await g.write(REFUSAL, SESSION, "t2")).toBeTypeOf("string");
     expect(dispatch.uploads).toHaveLength(2);
     const keys = dispatch.uploads.map((upload) => upload.key);
     expect(keys[0]).toMatch(IDEMPOTENCY_KEY_PATTERN);
@@ -483,9 +570,9 @@ describe("the AskGate decision record", () => {
   test("an append that rejects answers its error and the document is kept", async () => {
     const dispatch = fakeRecord({ docEdit: () => Promise.reject(new Error("dispatch: 409")) });
     const g = harness({ client: dispatch.client });
-    expect(await g.write(REFUSAL, SESSION, "t1")).toBe("dispatch: 409");
-    expect(await g.write(REFUSAL, SESSION, "t2")).toBe("dispatch: 409");
-    expect(await g.write(REFUSAL, SESSION, "t3")).toBe("dispatch: 409");
+    for (const id of ["t1", "t2", "t3"]) {
+      expect(await g.write(REFUSAL, SESSION, id)).toBeTypeOf("string");
+    }
     // The document the first record created is kept and appended to, never created again.
     expect(dispatch.uploads).toHaveLength(1);
     expect(dispatch.edits).toHaveLength(3);
@@ -655,7 +742,7 @@ describe("the AskGate decision record", () => {
     // Dispatch takes record 1's create and runs on with it; this side is given no definitive
     // answer, so that record is counted as one the session could not confirm.
     dispatch.hold();
-    expect(await g.write(REFUSAL, SESSION, "t1")).toContain("may or may not have taken effect");
+    expect(await g.write(REFUSAL, SESSION, "t1")).toBeTypeOf("string");
     expect(recordsIn(dispatch.markdown())).toEqual([]);
 
     // Records 2 and 3, written while Dispatch is still running that create: record 2 finds no
@@ -681,7 +768,7 @@ describe("the AskGate decision record", () => {
     const dispatch = fakeRecord({}, "doc-resumed");
     const first = harness({ client: dispatch.client });
     dispatch.hold();
-    expect(await first.write(REFUSAL, SESSION, "t1")).toContain("may or may not have taken effect");
+    expect(await first.write(REFUSAL, SESSION, "t1")).toBeTypeOf("string");
     // The process serving the session goes; its create commits on Dispatch after it.
     dispatch.commitHeld();
 

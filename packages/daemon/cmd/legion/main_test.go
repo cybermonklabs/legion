@@ -2702,6 +2702,10 @@ func TestTheStateLineCountsEachOpenCheckOfAnIssue(t *testing.T) {
 //   - a merge state and no read time -> `GitHub said <state>, read time not recorded`
 //   - a read time and no merge state -> `read <time> with no merge state`
 //   - no merge state and no read time -> `no read recorded for this head`
+//
+// and names the pull request of the issue's set whose head the wait is on, with its repository
+// when that is not the repository of the issue's `pullRequest`, so the line never names one pull
+// request's number beside another's head.
 func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// No admission block: the line reads the issues alone, and an issue at reviewing or
@@ -2747,6 +2751,19 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 		`"headUpdatedAt":"2026-10-18T12:00:00Z","checkRuns":1}}`
 	// An issue whose record holds no `mergeWait`.
 	working := `"LEGION-207":{"key":"LEGION-207","generation":1,"phase":"implementing","status":"in_progress"}`
+	// LEGION-215's `pullRequest` is its own acme/widgets#1310 and its set holds that one and
+	// acme/deploy#77, which it links in Dispatch. `pullRequest` stays the own pull request
+	// whichever of the two the round waits on (projection's Project), while `mergeWait` is the
+	// round of the newest open pull request of the set (mergeWaitView), so its head may be either.
+	ownHead, linkedHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	linkedSet := `"LEGION-215":{"key":"LEGION-215","generation":1,"phase":"reviewing","status":"needs_review",` +
+		`"pullRequest":{"repo":"acme/widgets","number":1310,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
+		`"pullRequests":[{"repo":"acme/deploy","number":77,"head":"` + linkedHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","linked":true},` +
+		`{"repo":"acme/widgets","number":1310,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","task":"a","linked":false}],`
+	waitsOnLinked := linkedSet + `"mergeWait":{"waitsOn":"` + linkedHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
+		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}}`
+	waitsOnOwn := linkedSet + `"mergeWait":{"waitsOn":"` + ownHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
+		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}}`
 	for _, tc := range []struct {
 		name, issues, want string
 	}{
@@ -2784,6 +2801,16 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 			name:   "a read time with no merge state names the read and says it carried no merge state",
 			issues: `{` + oldest + `,` + stampNoState + `}`,
 			want:   "merge waits: 2; the oldest head, LEGION-214 #646, head a7b8c9d, read 2026-10-19T09:30:00Z with no merge state\n",
+		},
+		{
+			name:   "a wait on a linked pull request of another repository names that pull request with its repository",
+			issues: `{` + waitsOnLinked + `}`,
+			want:   "merge waits: 1; the oldest head, LEGION-215 acme/deploy#77, head bbbbbbb, GitHub said behind, read 2026-10-19T09:15:00Z\n",
+		},
+		{
+			name:   "a wait on the issue's own pull request names its number alone",
+			issues: `{` + waitsOnOwn + `}`,
+			want:   "merge waits: 1; the oldest head, LEGION-215 #1310, head aaaaaaa, GitHub said behind, read 2026-10-19T09:15:00Z\n",
 		},
 		{name: "none waiting", issues: `{` + working + `}`, want: "merge waits: none\n"},
 		{name: "no issues", issues: `{}`, want: "merge waits: none\n"},

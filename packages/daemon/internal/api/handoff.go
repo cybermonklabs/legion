@@ -1,12 +1,16 @@
 package api
 
 import (
+	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -18,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -313,8 +318,38 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// refused here, with the reason it gives for the task the claim holds (noRunCompletion). The
 	// owed route reads the same function (owedBy), so it never tells a claim it owes a completion
 	// this route refuses for its run or its entry.
+	//
+	// A merger's completion that function attributes to no run can be one the workflow already
+	// accepted: once the issue has left merging, the claim's next send drops the merging task the
+	// completion was taken from (supervise's dropPhaseLeft), so the same completion sent again
+	// finds a claim that holds no task. Such a retry is answered HANDOFF_ALREADY_RECORDED only
+	// where the record shows positive evidence that the workflow accepted this completion, this
+	// claim's at this commit, in verifying of the issue's current generation
+	// (recordedMergerCompletion): its receipt, or its row's completion time after the issue's
+	// newest entry into verifying. It takes that completion's run and entry (recovered), applies
+	// no fact and admits nothing. A retry of a completion whose receipt is of an earlier
+	// generation, which the issue has advanced past, is refused naming both generations
+	// (recordedEarlier). Every other retry keeps the refusal of no run, a completion accepted in
+	// merging before the merge and one the workflow refused among them.
 	completing := position.roleRow(grant.Role)
 	serving, entry, notCurrent := claimServes(c, *issue, completing.Entry)
+	recovered := false
+	if serving == 0 && grant.Role == claim.RoleMerger {
+		recorded, recordedEntry, err := s.recordedMergerCompletion(r.Context(), *issue, grant.Claim, req.Commit, completing)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read the merger's recorded completion", "issue", grant.Issue)
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the merger's recorded completion of the issue")
+			return
+		}
+		switch {
+		case recorded == 0:
+		case recorded < issue.Generation:
+			s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_RUN", recordedEarlier(grant.Issue, recorded, issue.Generation))
+			return
+		case recorded == issue.Generation && issue.Phase == phase.Verifying:
+			serving, entry, recovered = recorded, recordedEntry, true
+		}
+	}
 	if serving == 0 {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_RUN", noRunCompletion(grant.Issue, issue.Generation, issue.Phase, notCurrent))
 		return
@@ -457,18 +492,33 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			return
 		}
 	}
-	// The rating rides the fact as the completion named it, beside whether the claim must rate,
-	// and the workflow judges both (PlanRatingContract). It is left out of the key as the summary
-	// is: the first completion the workflow took is what stands, so a retry that rates again is
-	// answered already received and the first rating stands, and a completion the workflow
-	// refused for its rating leaves the key unspent, so the same completion, corrected, applies.
-	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: grant.Role, Claim: grant.Claim, Task: position.task,
-		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
-		HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
-		ReturnTo: returnTo, Entry: entry})
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
-		return
+	// A retry whose run and entry the route took from the record's evidence that the workflow
+	// accepted this completion in verifying (recovered, recordedMergerCompletion) is that
+	// completion sent again: the evidence is of this issue, this claim, this commit and the
+	// issue's current generation, so the retry, past the fences above, is answered as already
+	// received and applies no fact. Its event key is not read. A key the route builds now need not
+	// be the accepted send's, and a changed key alone does not show another completion; nor does a
+	// spent key show an acceptance: a refusal the workflow commits, HANDOFF_NOT_CURRENT_PHASE
+	// among them, keeps its key spent (intake.ApplyFact marks the key before the handlers run and
+	// takes the mark back only for a refusal the handler leaves unspent).
+	var result intake.Result
+	if recovered {
+		result.Duplicate = true
+	} else {
+		// The rating rides the fact as the completion named it, beside whether the claim must
+		// rate, and the workflow judges both (PlanRatingContract). It is left out of the key as the
+		// summary is: the first completion the workflow took is what stands, so a retry that rates
+		// again is answered already received and the first rating stands, and a completion the
+		// workflow refused for its rating leaves the key unspent, so the same completion,
+		// corrected, applies.
+		result, err = s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: grant.Role, Claim: grant.Claim, Task: position.task,
+			Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
+			HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
+			ReturnTo: returnTo, Entry: entry})
+		if err != nil {
+			s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
+			return
+		}
 	}
 	if result.Duplicate {
 		// The pass is the completing task's own (completionPosition), so for an issue with plan
@@ -605,12 +655,13 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 // phase reads (supervise.Claim.ServingAt, which says why a claim that has retired no run takes
 // them from the issue's own current task it holds), and this function has two readers. The
 // completion route (answerCompletion) refuses a completion of run 0 HANDOFF_NO_RUN with that
-// reason (noRunCompletion), one of a run the issue has left HANDOFF_STALE_GENERATION
-// (staleCompletion), and holds one of the current run to the entry its role's phases row stands
-// on (intake.EntryFence), which rowEntry names. The owed route (owedBy) reads the same answers for
-// the first and the third term of what a claim owes (record.PhaseOwed), so a claim it tells it owes
-// a completion is one this function attributes to the issue's current run and to the entry the
-// row stands on.
+// reason (noRunCompletion); for a merger's completion of run 0, it first reads whether the record
+// shows the workflow accepted that completion (recordedMergerCompletion). It refuses a
+// completion of a run the issue has left HANDOFF_STALE_GENERATION (staleCompletion). It holds a
+// completion of the current run to the entry its role's phases row stands on (intake.EntryFence),
+// which rowEntry names. The owed route (owedBy) reads the same answers for the first and the
+// third term of what a claim owes (record.PhaseOwed), so a claim it tells it owes a completion is
+// one this function attributes to the issue's current run and to the entry the row stands on.
 //
 // The merger's merge can move the issue to verifying before the merger completes it. Such a
 // completion is the merge's: the workflow records it while the issue owes it
@@ -621,7 +672,9 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 // merger's row's do not differ (record.EntriesDiffer). The exception reads the held task and its
 // entry, never the owed mark: after a completion clears the mark, that task backs a retry while
 // the claim still holds it. The retry reaches the completion's idempotency key and is answered
-// HANDOFF_ALREADY_RECORDED.
+// HANDOFF_ALREADY_RECORDED. Once the claim's next send has dropped that task (supervise's
+// dropPhaseLeft), this function answers run 0, and the route reads whether the record shows the
+// workflow accepted that completion (recordedMergerCompletion), which this function does not read.
 //
 // The fallback to the held task is narrow: apart from that merger's merging task in verifying,
 // a held task of another run, of another phase, or of no phase at all is none of the work a
@@ -718,6 +771,72 @@ func noRunCompletion(issue string, current uint64, p phase.Phase, held string) s
 		issue, held, current, p)
 }
 
+// recordedMergerCompletion is the generation and the entry of the merger's completion of issue
+// that claim token sent at commit, for a merger's completion claimServes attributes to no run
+// (answerCompletion), read only from what the workflow writes where it accepts that completion in
+// verifying; generation 0 is none. A spent key is no such write: a refusal the workflow commits,
+// HANDOFF_NOT_CURRENT_PHASE among them, keeps its key spent, since intake.ApplyFact marks the key
+// before the handlers run and takes the mark back only for a refusal the handler leaves unspent.
+//
+// The receipt answers first (record.ReadMergerCompletion, read in a read-only transaction of its
+// own): the workflow keeps one with each completion it accepts in verifying while the record owes
+// it (workflow's handoff), and it outlasts the drop of the claim's task and the next change's
+// clear of the merger's row. A receipt of the issue's generation is the answer.
+//
+// A completion accepted before receipts existed has only row, the merger's row where the task
+// stands. While the issue stands in verifying, a row that records a completion
+// (record.PhaseRow.Completed) by token at commit, compared as the store keeps it
+// (storetext.Text), is the current generation's accepted completion only where the row's
+// completion time (record.PhaseRow.CompletedAt) is after the issue's newest entry into verifying
+// (record.StoredWait.Entered, decoded from the issue record in hand): the workflow sets that time
+// only where it accepts a completion (workflow's handoff), a refusal leaving it as it stood, and
+// each merge's entry into verifying stores the moment of the entry (workflow's enterWait). A
+// completion accepted in merging before the merge, by any release, keeps no receipt and a time
+// before the entry, so it keeps the refusal of no run. This evidence answers before an older
+// receipt of the same claim and commit.
+//
+// Otherwise the receipt answers as read: one of an earlier generation is refused naming both
+// generations (recordedEarlier), and none is 0. A completion accepted before receipts existed
+// whose row has since been cleared reads as none: the route rebuilds no history from the other
+// records that outlast the clear.
+func (s *server) recordedMergerCompletion(ctx context.Context, issue record.Issue, token claim.Token, commit string, row record.PhaseRow) (uint64, int64, error) {
+	var generation uint64
+	var entry int64
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		generation, entry, err = record.ReadMergerCompletion(ctx, tx, issue.Key, token, commit)
+		return err
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	if generation == issue.Generation {
+		return generation, entry, nil
+	}
+	if issue.Phase == phase.Verifying && row.Completed() && row.Claim == token && row.HandoffCommit == storetext.Text(commit) {
+		var wait record.StoredWait
+		if len(issue.CloseWait) > 0 {
+			if err := json.Unmarshal(issue.CloseWait, &wait); err != nil {
+				return 0, 0, fmt.Errorf("read the stored wait of %s: %w", issue.Key, err)
+			}
+		}
+		if !wait.Entered.IsZero() && row.CompletedAt.After(wait.Entered) {
+			return issue.Generation, row.Entry, nil
+		}
+	}
+	return generation, entry, nil
+}
+
+// recordedEarlier is the refusal of a merger's completion of issue that the record holds as the
+// completion of generation recorded, earlier than current, the issue's generation
+// (recordedMergerCompletion): the issue advanced after that completion was taken. The call belongs
+// to no run and nothing was recorded, and the completion it repeats stands, so the refusal tells
+// the merger to send it no more rather than to wait for a task to send it in.
+func recordedEarlier(issue string, recorded, current uint64) string {
+	return fmt.Sprintf("this completion belongs to no run of %s: the daemon already recorded it as the merger's completion of generation %d, and %s is now on generation %d; nothing was recorded. That completion stands: end this turn without completing, and do not send it again",
+		issue, recorded, issue, current)
+}
+
 // staleCompletion is the refusal of a completion attributed to a run the issue has left. It names
 // the current run's task when the claim holds one, which the worker's turn began before: that task
 // is sent as the worker's next prompt, and the same completion in its turn is applied.
@@ -735,11 +854,20 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // pull request recorded open or merged for it (workflow's TriggerImplementationReady), and only
 // the opened webhook, or the daemon's per-issue read standing in for one that webhook lost
 // (readIssuePullRequest), records one open. So before the completion is applied, the open pull
-// request on branch, the completing task's (completionPosition.branch: the issue's own,
-// claim.IssueBranch, for an issue with no plan rows), is read as the implement App, minted for the
+// requests on branch, the completing task's (completionPosition.branch: the issue's own,
+// claim.IssueBranch, for an issue with no plan rows), are read as the implement App, minted for the
 // owner of the issue's repository in GitHub's spelling (record.Issue.GitHubRepo, which the
-// webhook's facts name it by), and it says whether the completion goes on. commit is the
-// completion's: the head its handoff record names, which the next step's task names.
+// webhook's facts name it by). A branch can hold several, each onto a base of its own
+// (dispatch://INFRA-5910 D1), so the completion is taken on the task's own pull request among them
+// (taskPullRequest), whether or not the issue links it, and that one says whether the completion
+// goes on. commit is the completion's: the head its handoff record names, which the next step's
+// task names.
+//
+// Where the completion goes on at an open pull request at commit, each other open pull request on
+// the branch that the record holds no row of is recorded after the task's own
+// (recordOtherPullRequests): the per-issue read lists the branch only while the task's own is not
+// recorded open, so nothing else records one whose opened webhook was lost. It moves nothing, since
+// the workflow moves a task on its own pull request alone, and a refusal records none of them.
 //
 //   - one open at commit: when the record does not already hold it open, the
 //     intake.PullRequestOpened its webhook would have carried is applied first, a reopen when the
@@ -821,12 +949,13 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	// this rule was changed for: every implementer handoff of a tree opened before the transfer
 	// was refused HANDOFF_NO_PULL_REQUEST below. A listed pull request whose head is not in its own
 	// base repository, a fork under the same owner, is not the branch's
-	// (githubrest.OpenPullRequestOn).
-	pull, found, err := github.OpenPullRequestOn(ctx, repository.Owner(), branch)
+	// (githubrest.OpenPullRequestsOn). Of the open pull requests on the branch it takes the task's
+	// own (taskPullRequest), by the record's rule and not by the order GitHub lists them in.
+	pulls, err := github.OpenPullRequestsOn(ctx, repository.Owner(), branch)
 	if err != nil {
 		return goesOnUnread(err)
 	}
-	if !found {
+	if len(pulls) == 0 {
 		// This read is GitHub's own answer on an open pull request, so of the states that let the
 		// implementation move on (record.LetsImplementationMove) only merged still does here: a
 		// record holding the pull request open is one GitHub closed or merged since the daemon last
@@ -834,13 +963,32 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen {
 			return true, false
 		}
-		message := fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
+		var message string
+		if record.OnNextChange(*issue) && issue.Merge.Merged() {
+			message = fmt.Sprintf("no open pull request on %s %s. Nothing was recorded. "+
+				"For repository work, open a new pull request. Complete on that new pull request. "+
+				"For a record change outside the repository, use independent results only if this change opened no pull request. "+
+				"For that no-PR route, write your report to your architect as one Dispatch comment on this issue. "+
+				"In that comment, name the exact changed record by its name or link. "+
+				"Give the record's version in that comment. "+
+				"Write the evidence itself in that comment. "+
+				"The evidence is what changed, for a Dispatch document the `Content: sha256:` line that `dispatch doc-read --version <n>` prints, and what you observed in each check you ran. "+
+				"A comment that only repeats this refusal is not the report. "+
+				"A comment that only points to a handoff or another record for the evidence is not the report. "+
+				"Send your architect the comment's link. "+
+				"For that no-PR route, your architect must arrange an independent run and recorded results for the carried failed checks. "+
+				"Stop without an empty pull request or a completion claim. The previous merge does not authorize this completion.",
+				issue.GitHubRepo, branch)
+		} else {
+			message = fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
+		}
 		if recorded != nil && recorded.State == record.PullRequestClosed {
 			message += fmt.Sprintf(" pull request #%d is closed; your architect was told and decides this issue's phase.", recorded.Number)
 		}
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", message)
 		return false, false
 	}
+	pull := taskPullRequest(pulls, issue.DefaultBranch)
 	if pull.Head.SHA != commit {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", fmt.Sprintf(
 			"the open pull request #%d on %s %s is at head %s, not at this completion's commit %s; nothing was recorded. "+
@@ -850,7 +998,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		return false, false
 	}
 	if recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number {
-		return true, false
+		return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number), false
 	}
 	// The completion that follows in this request decides the issue, so the opened its read
 	// stands for tells nothing of a completion held at another head: OpenedRead marks it for the
@@ -861,7 +1009,79 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the open pull request read from GitHub; this completion changed nothing")
 		return false, false
 	}
-	return true, false
+	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number), false
+}
+
+// taskPullRequest is the task's own pull request among pulls, the open pull requests GitHub lists
+// on the task's branch, which holds at least one: of them the first opened, the lowest number,
+// whose base is base, the task's base, the issue's default branch (record.Issue.DefaultBranch),
+// as the record's own rule reads a task's pull request among its rows; where none is against it,
+// or base is "", the first opened of them on any base. The numbers of one repository order its
+// pull requests as GitHub opened them, and GitHub lists them newest first, so the first it lists
+// is no part of the rule: a pull request opened later from the branch onto another base, such as
+// a draft onto a scratch base, never takes the task's own's place.
+func taskPullRequest(pulls []githubrest.PullRequest, base string) githubrest.PullRequest {
+	first, onBase := 0, -1
+	for at, pull := range pulls {
+		if pull.Number < pulls[first].Number {
+			first = at
+		}
+		if base != "" && pull.Base.Ref == base && (onBase < 0 || pull.Number < pulls[onBase].Number) {
+			onBase = at
+		}
+	}
+	if onBase >= 0 {
+		return pulls[onBase]
+	}
+	return pulls[first]
+}
+
+// recordOtherPullRequests records each of pulls, the open pull requests GitHub lists on branch of
+// issue's repository, other than the task's own (own, its number), that the record holds no row of,
+// in any state and for any issue, under either name of the repository's configured pair
+// (ghrepo.Under, the order the workflow finds a pull request's row by). Each is applied as the
+// opened the per-issue read applies for a pull request it finds (intake.OpenedOn), which no
+// completion decides, under the stable id of the completion's own read (intake.OpenedRead, against
+// no record), so a retried completion applies it once. It reads nothing where pulls holds the
+// task's own alone, and answers whether the completion goes on, false where it wrote a failure:
+// RECORD_UNAVAILABLE where the record could not be read, FACT_APPLY_FAILED where an apply failed,
+// each with the completion not applied.
+func (s *server) recordOtherPullRequests(ctx context.Context, w http.ResponseWriter, r *http.Request, issue *record.Issue, branch string, pulls []githubrest.PullRequest, own int) bool {
+	if len(pulls) < 2 {
+		return true
+	}
+	var unrecorded []githubrest.PullRequest
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		for _, pull := range pulls {
+			if pull.Number == own {
+				continue
+			}
+			row, err := ghrepo.Under(s.renames, issue.GitHubRepo, func(name string) (*record.PullRequest, error) {
+				return s.records.PullRequestRowByNumber(ctx, tx, name, pull.Number)
+			})
+			if err != nil {
+				return err
+			}
+			if row == nil {
+				unrecorded = append(unrecorded, pull)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read which open pull requests on a completing implementer's branch the record holds", "issue", issue.Key)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read which open pull requests on this branch are recorded; the completion was not applied")
+		return false
+	}
+	for _, other := range unrecorded {
+		_, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, other, issue.Generation, nil)
+		if _, err := s.apply(ctx, "github", read, intake.OpenedOn(issue.GitHubRepo, branch, other)); err != nil {
+			s.logRequestFailure(r, err, "api: apply an open pull request a completing implementer's branch shows beside the task's own", "issue", issue.Key, "pullRequest", other.Number)
+			s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", fmt.Sprintf("could not apply the open pull request #%d read from GitHub; the completion was not applied", other.Number))
+			return false
+		}
+	}
+	return true
 }
 
 // handoffPullRequestCaller is the caller kind of implementationPullRequest's GitHub calls, which
