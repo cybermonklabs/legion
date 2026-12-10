@@ -97,6 +97,7 @@ func dispatchTriggers() []triggerListing {
 		{"issues", "issues_priority_members_pair", "issues_priority_members_pair", "priorities"},
 		{"issues", "issues_priority_members_parent", "issues_priority_members_recompute", "priorities"},
 		{"issues", "issues_priority_members_parent_exclusive", "priority_members_mark_exclusive", "priorities"},
+		{"issues", "issues_priority_members_rank", "issues_priority_members_rank", "priorities"},
 		{"priority_tuples", "priority_tuples_priority_members", "priority_tuples_priority_members_recompute", "priorities"},
 		{"priority_tuples", "priority_tuples_priority_members_exclusive", "priority_members_mark_exclusive", "priorities"},
 		{"issues", "issues_issue_resolved_insert", "issues_issue_resolved", "priorities"},

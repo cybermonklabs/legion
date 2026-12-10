@@ -193,6 +193,7 @@ go_test(
         "pgwire_test.go",
         "plandocs_test.go",
         "polls_mix_test.go",
+        "pullspy_test.go",
         "reconnect_test.go",
         "recovery_test.go",
         "refs_landed_test.go",
