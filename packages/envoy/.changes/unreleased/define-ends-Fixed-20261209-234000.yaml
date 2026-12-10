@@ -1,5 +1,10 @@
 kind: Fixed
 body: |-
+  The Define popover shows which words are being defined and displays a failure's reason as text.
+  Its pending write stays out of Pending changes and ends after 145 seconds at the latest.
+  A second press of the same words in the same place and document version joins the pending Define.
+  An ambiguous proxy failure retries under the same key to recover a committed definition, while
+  an explicit Dispatch refusal ends the Define without repeating its model call.
   A Define on the server ends within 150 seconds. Dispatch bounds the run, its model call and
   each statement of its transaction included, and a run past the bound rolls back and answers
   `500`. Before, a database that held the Define's write kept the run and its `Idempotency-Key`

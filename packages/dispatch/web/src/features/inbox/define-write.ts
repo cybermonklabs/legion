@@ -2,11 +2,12 @@
 // same words in the same place joins the running Define until it answers, fails or reaches its bound.
 import type { QueryClient } from "@tanstack/react-query";
 
-import { ApiError, api, type WriteBounds } from "../../api/client";
+import { api, apiErrorCodeIn, type WriteBounds } from "../../api/client";
 import type { Definition } from "../../api/types";
 import {
   defineWriteKind,
   isLive,
+  ofKind,
   signedInLogin,
   type Writes,
   writesOf,
@@ -23,8 +24,8 @@ export const DEFINE_BOUND_MS = 145_000;
  *  under its key answered `409 KEY_COMMITTED`, or a repeat whose first answer was not kept. */
 const DEFINITION_NOT_GIVEN = "Dispatch made the definition but did not give it back.";
 
-/** A Define that ended with no definition to show, and why: Dispatch's own words for a 5xx, or
- *  `DEFINITION_NOT_GIVEN`. */
+/** A Define that ended with no definition to show, and why: Dispatch's own words for its refusal
+ *  (`DEFINE_REFUSALS`), or `DEFINITION_NOT_GIVEN`. */
 export class DefineFailedError extends Error {
   constructor(message: string) {
     super(message);
@@ -39,10 +40,19 @@ const defineWrite = defineWriteKind<null>({
   resume: () => undefined,
 });
 
-/** One attempt of a Define of `words` at `place`. A 5xx ends the Define, with Dispatch's words
- *  for it: a send after one asks the model again, since Dispatch keeps nothing under the key of a
- *  5xx. Every other answer is the store's to read, which sends again under the key after no
- *  answer at all, a 408, a 429 or `409 KEY_IN_FLIGHT`. */
+/** The codes of the 5xx answers Dispatch itself refuses a Define with: `INTERNAL`, its store
+ *  failed the Define (`writeHandlerError`), and `DEFINE_NO_MODEL`, it has no model to ask. */
+const DEFINE_REFUSALS: ReadonlySet<string> = new Set(["INTERNAL", "DEFINE_NO_MODEL"]);
+
+/** One attempt of a Define of `words` at `place`. A 5xx carrying one of Dispatch's own refusal
+ *  codes (`DEFINE_REFUSALS`) is Dispatch's refusal, and ends the Define with Dispatch's words for
+ *  it: a send after one asks the model again, since Dispatch keeps nothing under the key of a
+ *  5xx. Any other 5xx - no code, or one Dispatch does not refuse a Define with, such as what a
+ *  proxy answers when the Dispatch process it sent the Define to went away - is no refusal: that
+ *  process may have committed the definition before its answer was lost. Like every other answer
+ *  it is the store's to read, which sends again under the key after it, no answer at all, a 408,
+ *  a 429 or `409 KEY_IN_FLIGHT`, within the bound the press set (`DEFINE_BOUND_MS`); Dispatch
+ *  answers that send with the definition the key recorded, if one committed. */
 async function defineAttempt(
   place: DefinitionPlace,
   words: string,
@@ -51,7 +61,7 @@ async function defineAttempt(
   try {
     return await api.defineWords({ ...place, words: [words] }, bounds);
   } catch (error) {
-    if (error instanceof ApiError && error.status >= 500) {
+    if (apiErrorCodeIn(error, DEFINE_REFUSALS) && error.status >= 500) {
       throw new DefineFailedError(error.message);
     }
     throw error;
@@ -106,15 +116,10 @@ export function runningDefine(
   const out = defines.get(subject);
   if (
     out !== undefined &&
-    writes
-      .rows()
-      .some(
-        (write) =>
-          write.kind === defineWrite.name &&
-          write.login === login &&
-          write.subject === subject &&
-          isLive(write)
-      )
+    writes.rows().some((row) => {
+      const write = ofKind(row, defineWrite);
+      return write?.subject === subject && write.login === login && isLive(write);
+    })
   ) {
     return out;
   }
