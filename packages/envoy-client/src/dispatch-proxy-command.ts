@@ -28,7 +28,7 @@ export const SOCKET_PATH_MAX_BYTES = 107;
  * a `BROKER_TOKEN_NOT_ACTIVE` answer. The plural is fixed, so a reader matches one form.
  */
 export function proxyExitLine(requests: number, trades: number, renewed: number): string {
-  return `dispatch proxy: ${requests} requests, ${trades} trades, ${renewed} after BROKER_TOKEN_NOT_ACTIVE`;
+  return `dispatch proxy: ${requests} requests, ${trades + 1} trades, ${renewed} after BROKER_TOKEN_NOT_ACTIVE`;
 }
 
 /** What `dispatch proxy --help` prints. */
