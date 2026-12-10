@@ -642,17 +642,18 @@ jobs:
         env:
           GOCACHE: ${{ runner.temp }}/go-build-linux-vet
         run: |
+          . ../../.github/scripts/ci-log-guard.sh
           goarch=$(go env GOARCH)
           flags=$(python3 ../../.github/scripts/go_build_tags.py . linux "$goarch")
           while IFS= read -r flag; do
             echo "Vetting for linux with $flag"
-            GOOS=linux GOARCH="$goarch" go vet "$flag" ./...
+            GOOS=linux GOARCH="$goarch" ci_log_guard go vet "$flag" ./...
           done <<< "$flags"
           races=$(python3 ../../.github/scripts/go_build_tags.py --race . linux "$goarch")
           if [ -n "$races" ]; then
             while read -ra line; do
               echo "Vetting for linux under -race with ${line[*]}"
-              CGO_ENABLED=1 GOOS=linux GOARCH="$goarch" go vet -race "${line[@]}"
+              CGO_ENABLED=1 GOOS=linux GOARCH="$goarch" ci_log_guard go vet -race "${line[@]}"
             done <<< "$races"
           fi
         working-directory: packages/envoy
