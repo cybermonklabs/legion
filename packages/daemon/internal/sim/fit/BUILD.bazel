@@ -35,6 +35,7 @@ go_test(
         "load_test.go",
         "personclock_test.go",
         "redchecks_test.go",
+        "workflowstart_test.go",
     ],
     embed = [":fit"],
     deps = [

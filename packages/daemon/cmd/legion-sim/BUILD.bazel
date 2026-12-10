@@ -34,6 +34,7 @@ go_test(
     srcs = [
         "collect_test.go",
         "collectlegacy_test.go",
+        "collectnative_test.go",
         "fit_test.go",
         "load_test.go",
         "main_test.go",
@@ -63,6 +64,7 @@ go_test(
         "//packages/daemon/internal/sim/window",
         "//packages/daemon/internal/testtmp",
         "//packages/envoy/clitest",
+        "//packages/envoy/testcheckout",
         "@com_github_spf13_cobra//:cobra",
     ],
 )
