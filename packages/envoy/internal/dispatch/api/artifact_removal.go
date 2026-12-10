@@ -470,10 +470,10 @@ type artifactClear struct {
 // The first four are the foreign keys to artifacts(id) that carry no `on delete cascade` and
 // that an untouched document can hold, so the delete of the artifact row would be refused
 // while any of them stood. The rest are the artifact-keyed rows no foreign key reaches at
-// all: a `references` on them would make the pre-deploy census size the table it points at, which
+// all: a `references` on them would lock the large table it points at for the migration, which
 // those tables say in their own migrations (20261101182447_document_search.up.sql,
-// 20261028195714_doc_compaction_owed.up.sql), and artifact_versions was 27.5 GB in production
-// against a census limit of one GiB. The keys that do cascade are left to the artifact row's own
+// 20261028195714_doc_compaction_owed.up.sql); artifact_versions was 27.5 GB in production.
+// The keys that do cascade are left to the artifact row's own
 // delete, and the reference rows, which carry no key either, to package refs
 // (refs.ForgetDocument). document_search_backfill's one row is not cleared, though it carries an
 // artifact_id: that id is the search fill's keyset cursor, a position in the fill and not a row of

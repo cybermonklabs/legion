@@ -20,9 +20,12 @@ import (
 // newCapHarness is the harness with pull requests #1 (ACME-1 at P2), #2 (ACME-2 at P1) and #3
 // (ACME-3 at P3), each on main with a change of its own, approved and settled, and setting, which
 // gives the evaluator the queue caps DISPATCH_MERGE_WINDOW_QUEUE_CAPS's value names.
+// The recorded base-branch required checks include the exact name merge-window, so a configured
+// cap applies.
 func newCapHarness(t *testing.T) (*mergewindowtest.Harness, *writes, map[int]string, func(string)) {
 	t.Helper()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
 	base := h.Origin.SHA("main")
 	heads := map[int]string{}
 	for n, issue := range map[int]string{1: "ACME-1", 2: "ACME-2", 3: "ACME-3"} {
@@ -175,9 +178,9 @@ func backlog(t *testing.T, h *mergewindowtest.Harness, creates int) {
 }
 
 // twoRepositories is the harness judging two repositories, o/r with #1 and #2 and o/s with #3, #4
-// and #5 once opened, each at a cap of 1 over a queue of one entry, read, so every pull request
-// waits. Each window is o/r's facts with its own pull requests and its own queue; loading, where
-// set, runs as a repository's window is loaded.
+// and #5 once opened. Their rules require merge-window, and each has a cap of 1 over a queue of
+// one entry, read, so every pull request waits. Each window is o/r's facts with its own pull
+// requests and its own queue; loading, where set, runs as a repository's window is loaded.
 type twoRepositories struct {
 	h       *mergewindowtest.Harness
 	w       *writes
@@ -189,6 +192,7 @@ type twoRepositories struct {
 func newTwoRepositories(t *testing.T) *twoRepositories {
 	t.Helper()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
 	h.Origin.Serve(t, "o/s")
 	repos := []string{mergewindowtest.Repo, "o/s"}
 	x := &twoRepositories{h: h, w: &writes{h: h}, heads: map[int]string{}, queues: map[string][]mergewindow.QueueEntry{
@@ -421,6 +425,7 @@ func TestTheEvaluatorPostsEveryFailureBeforeAnySuccess(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
 	w := &writes{h: h}
 	base := h.Origin.SHA("main")
 	heads := map[int]string{}
@@ -527,4 +532,29 @@ func TestTheEvaluatorKeepsTheRunOfAPullRequestInTheQueueWhileALateEnqueueWaitsFo
 	h.Reconcile()
 	h.Pass()
 	w.require(t, "the queue read after the late enqueue")
+}
+
+// A changed requirement takes effect at the next real evaluator pass, without a new cap setting:
+// shadow mode frees all three ready heads, requiring the check holds two, and removing it frees
+// those two again.
+func TestQueueCapEvaluatorTracksRequiredCheckChanges(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h, w, heads, setting := newCapHarness(t)
+	setting("o/r=1")
+	h.RequireChecks("ci-ok")
+	h.Reconcile()
+	h.Pass()
+	w.require(t, "the check is not required", create(heads[1], "success", freeTitle(1)),
+		create(heads[2], "success", freeTitle(2)), create(heads[3], "success", freeTitle(3)))
+
+	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
+	h.Reconcile()
+	h.Pass()
+	w.require(t, "the check becomes required", create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))
+
+	h.RequireChecks("ci-ok")
+	h.Reconcile()
+	h.Pass()
+	w.require(t, "the check is no longer required", create(heads[1], "success", freeTitle(1)), create(heads[3], "success", freeTitle(3)))
 }
