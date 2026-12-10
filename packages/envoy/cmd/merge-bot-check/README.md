@@ -52,8 +52,14 @@ binary when a caller needs to distinguish exit 3 from exit 1.
 
 ## Measure a scratch merge queue
 
-`github-groups` writes. Use an explicitly named scratch repository, with a queue
-that builds and merges up to 50 entries and requires `pr-title` and `merge-bot`.
+`github-groups` writes. Use an explicitly named scratch repository whose queue:
+
+- Builds and merges up to 50 entries with `HEADGREEN` grouping and `SQUASH` merges.
+- Has a minimum group size of 1 and a minimum-size wait of 0 minutes.
+- Has a recorded positive check-response timeout.
+- Requires `pr-title` and `merge-bot`.
+
+The recording must retain all these settings. An absent setting gives UNKNOWN.
 Use an installation token in `GH_TOKEN` that can create refs, commits, pull
 requests and check runs, and enqueue pull requests.
 
@@ -65,10 +71,11 @@ go run ./cmd/merge-bot-check github-groups --from-file different.json --last-gro
 
 The command refuses `cybermonklabs/legion`. It creates one-file pull requests,
 posts checks and enqueues them. It records the merge groups, their trees, check
-results, merge times and queue timeline. The normal case needs every pull request
-to merge together after the final group's check. The different-tree control
-needs none to merge. The command retains the scratch refs and pull requests as
-evidence. It does not alter a repository's rulesets.
+results, merge times and queue timeline. Every earlier prefix group must have a
+recorded failure. Missing earlier-group evidence gives UNKNOWN. The normal case
+needs every pull request to merge together after the final group's check. The
+different-tree control needs none to merge. The command retains the scratch refs
+and pull requests as evidence. It does not alter a repository's rulesets.
 
 ## Local tests
 

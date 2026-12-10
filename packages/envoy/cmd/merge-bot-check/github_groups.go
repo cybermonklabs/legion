@@ -49,8 +49,9 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, data any)
 					return fmt.Errorf("scratch repository has multiple merge queue rulesets")
 				}
 				r.Ruleset = rules
-				if rule.Parameters.MaxBuild != 50 || rule.Parameters.MaxMerge != 50 {
-					return fmt.Errorf("scratch merge queue must build and merge up to 50 entries")
+				settings := checkMergeQueueSettings(rules)
+				if len(settings.unknown) > 0 || len(settings.failures) > 0 {
+					return fmt.Errorf("scratch merge queue: %s", strings.Join(append(settings.unknown, settings.failures...), "; "))
 				}
 			}
 		}
@@ -350,6 +351,13 @@ func checkGithubGroups(data any, o options) result {
 			}
 		}
 	}
+	settings := checkMergeQueueSettings(r.Ruleset)
+	out.unknown = append(out.unknown, settings.unknown...)
+	out.failures = append(out.failures, settings.failures...)
+	members := make([]int, len(r.PullRequests))
+	for i, pr := range r.PullRequests {
+		members[i] = pr.Number
+	}
 	var final *measuredGroup
 	for i := range r.Groups {
 		g := &r.Groups[i]
@@ -373,6 +381,23 @@ func checkGithubGroups(data any, o options) result {
 	}
 	if final == nil {
 		out.fail("measurement has no final merge group of all %d entries", r.Entries)
+	} else if !slices.Equal(final.Members, members) {
+		out.fail("final merge group does not hold every pull request in enqueue order")
+	}
+	for n := 1; n < len(members); n++ {
+		observed := false
+		for _, g := range r.Groups {
+			if !slices.Equal(g.Members, members[:n]) || g.HeadSHA == "" || g.Tree == "" || g.CheckAt.IsZero() || g.CheckConclusion == "" {
+				continue
+			}
+			observed = true
+			if g.CheckConclusion != "failure" {
+				out.fail("earlier merge group %s with %d members did not fail", g.HeadSHA, n)
+			}
+		}
+		if !observed {
+			out.unread("earlier merge group with %d members has no recorded result", n)
+		}
 	}
 	var mergedAt *time.Time
 	for _, pr := range r.PullRequests {
@@ -425,6 +450,57 @@ func checkGithubGroups(data any, o options) result {
 				out.fail("last merge group has no passed pr-title check")
 			}
 		}
+	}
+	return out
+}
+
+func checkMergeQueueSettings(r ruleset) result {
+	var out result
+	count := 0
+	for _, rule := range r.Rules {
+		if rule.Type != "merge_queue" {
+			continue
+		}
+		count++
+		p := rule.Parameters
+		for _, setting := range []struct {
+			name  string
+			value *int
+			want  int
+		}{
+			{"max_entries_to_build", p.MaxBuild, 50},
+			{"max_entries_to_merge", p.MaxMerge, 50},
+			{"min_entries_to_merge", p.MinMerge, 1},
+			{"min_entries_to_merge_wait_minutes", p.MinWaitMinutes, 0},
+		} {
+			if setting.value == nil {
+				out.unread("merge queue %s is unreadable", setting.name)
+			} else if *setting.value != setting.want {
+				out.fail("merge queue %s is %d, want %d", setting.name, *setting.value, setting.want)
+			}
+		}
+		for _, setting := range []struct {
+			name  string
+			value *string
+			want  string
+		}{
+			{"grouping_strategy", p.GroupingStrategy, "HEADGREEN"},
+			{"merge_method", p.MergeMethod, "SQUASH"},
+		} {
+			if setting.value == nil {
+				out.unread("merge queue %s is unreadable", setting.name)
+			} else if *setting.value != setting.want {
+				out.fail("merge queue %s is %q, want %s", setting.name, *setting.value, setting.want)
+			}
+		}
+		if p.CheckTimeoutMinutes == nil {
+			out.unread("merge queue check_response_timeout_minutes is unreadable")
+		} else if *p.CheckTimeoutMinutes <= 0 {
+			out.fail("merge queue check_response_timeout_minutes must be positive")
+		}
+	}
+	if count != 1 {
+		out.unread("measurement records %d merge queue rules, want one", count)
 	}
 	return out
 }

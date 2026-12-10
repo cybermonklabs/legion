@@ -44,8 +44,13 @@ type ruleset struct {
 			RequiredChecks []struct {
 				Context string `json:"context"`
 			} `json:"required_status_checks"`
-			MaxBuild int `json:"max_entries_to_build"`
-			MaxMerge int `json:"max_entries_to_merge"`
+			MaxBuild            *int    `json:"max_entries_to_build"`
+			MaxMerge            *int    `json:"max_entries_to_merge"`
+			GroupingStrategy    *string `json:"grouping_strategy"`
+			MergeMethod         *string `json:"merge_method"`
+			MinMerge            *int    `json:"min_entries_to_merge"`
+			MinWaitMinutes      *int    `json:"min_entries_to_merge_wait_minutes"`
+			CheckTimeoutMinutes *int    `json:"check_response_timeout_minutes"`
 		} `json:"parameters"`
 	} `json:"rules"`
 }
