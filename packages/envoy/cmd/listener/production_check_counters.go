@@ -1,6 +1,8 @@
 package main
 
 import (
+	"sync"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -93,3 +95,12 @@ func (s labelledSent) Inc(labels ...[2]string) {
 	}
 	s.counter.Inc(append([][2]string{s.label}, labels...)...)
 }
+
+// recordSent moves series once for the record write it is passed to, however many bucket writes
+// that record write sends.
+type recordSent struct {
+	series bus.Sent
+	once   sync.Once
+}
+
+func (s *recordSent) Inc(labels ...[2]string) { s.once.Do(func() { s.series.Inc(labels...) }) }
