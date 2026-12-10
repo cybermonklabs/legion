@@ -5117,6 +5117,13 @@ Both are the census's catalog-only `alter table` forms, so the migration is exem
 The release before it writes only roles of a-z and -, which the wider check takes, so the two run against it at once.
 Rolling back past it is an image rollback alone; once a row holds the empty role, the narrower check cannot be put back without refusing that row.
 
+Migration `20261210232943_check_results_id_text` builds `check_results_id_text` on `check_results ((id::text))`, the index through which every read of a recorded result by the text of its id, the address `dispatch://result/<uuid>` names it by, finds its row: the result loader of the reference graph (`refs.loadResultNodes`) and the result arm of the issue a node stands under (`refs.issueOfSQL`), which runs once for each node of kind `result` a read takes.
+The text of a uuid uses none of the table's other indexes, so without it each such read scans the table; `0032_refs_provenance` builds the same expression index on `artifacts`, `asks`, `comments` and `messages` for the same reads of their kinds.
+The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because a result may be recorded while it runs: a concurrent build takes `SHARE UPDATE EXCLUSIVE` and no `ACCESS EXCLUSIVE` lock, so no read or write of the table waits for it, and a start applies it before it serves.
+A failed build leaves an INVALID index of that name on `check_results`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot.
+Its census answers `0`: an ordinary index refuses and rewrites no row.
+The release before it reads and writes `check_results` as it did, and rolling back past it is an image rollback alone.
+
 Migration `20261125125702_after_merge_states` stores merge metadata, commit ancestry answers and deploys for result comparison.
 `pull_request_heads.merge_commit_sha` defaults to `''`, and `merged_at` is nullable.
 They hold the merge commit and GitHub's merge time.
@@ -9306,6 +9313,10 @@ Each item below names a path with its method and identity, then its purpose.
 
   - A document's address whose `moved_to` reaches a lens that stands - the pre-mortem conversion moves the address of the document it retires to the lens it writes in its place - names that lens as `node` (`movedDocumentNode`), and the edges listed beside it are the document's citations; a lens the caller may not see leaves the address answering as it would with no move.
 
+  - A recorded result's address, `dispatch://result/<uuid>`, as `to` names a `result` node (`refs.WithResultNodes`): the `check_results` row of that id, standing under its check's issue and read by the text of its id (`check_results_id_text`), `state` `live`, for a caller who may see both the result and that issue; a result nobody recorded, or one the caller may not see, is the `404` of a node that does not exist.
+    `GET /api/v1/reference-targets` answers such an address the same way, not `gone`, with kind `result`.
+    A `from` read, and the far end of every edge either direction lists, leaves result nodes out, so no edge names one.
+
   - `400 INVALID_REFERENCE` / `INVALID_SINCE`, `INVALID_REFERENCE` too for a message block pinned with `@v<N>` (a message numbers no revisions, so there is nothing to pin);
     `404` for a node that does not exist, a block no current version or revision holds (unpinned;
     an ask's part is called a part, `no part "<part>" in ask <id>`, where a comment's and a message's is called a block) or whose id is past 256 bytes (no node), or a pinned version the document lacks, has no record of the blocks of, or did not hold the block at, or a revision past the comment's or the ask's current one or that did not hold the block.
@@ -9345,7 +9356,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/lenses?on=` (GET; cookie, trusted header, or bearer)
 
   The lenses invoked on one node, and each chain of triggered lenses they stand in (`api/lens_read.go`).
-  `on` is the node's `dispatch://` address, or its store address as the `/nodes/{id}` routes take one, of any node the caller may see of a kind a lens stands on (`lensStandsOnKinds`: an issue, a document or a block of one, an ask, a comment or a message or a block of one, a lens, a finding, a risk or a constraint), of an issue or of none; a block no current version of its document, or no current revision of its ask or comment, holds is read at the version or the revision its `#b-<id>@v<N>` address pins, as `GET /api/v1/references` reads one (`pinnedBlockNode`, `pinnedItemBlockNode`), and a retired document's address reads the document itself, as `GET /api/v1/block-links` reads one (`documentAtAddress`); an address that names no node, a node of any other kind (a person, a session, a role or a page among them, refused before the store is read, so the answer says nothing of whether one exists), a node nobody holds and a node the caller may not see are one `404 NOT_FOUND`, in the same words but the address, and an empty `on` is `400 INVALID_QUERY`.
+  `on` is the node's `dispatch://` address, or its store address as the `/nodes/{id}` routes take one, of any node the caller may see of a kind a lens stands on (`lensStandsOnKinds`: an issue, a document or a block of one, an ask, a comment or a message or a block of one, a recorded result, `dispatch://result/<uuid>`, which the read takes from `check_results` and which stands under its check's issue, a lens, a finding, a risk or a constraint), of an issue or of none; a block no current version of its document, or no current revision of its ask or comment, holds is read at the version or the revision its `#b-<id>@v<N>` address pins, as `GET /api/v1/references` reads one (`pinnedBlockNode`, `pinnedItemBlockNode`), and a retired document's address reads the document itself, as `GET /api/v1/block-links` reads one (`documentAtAddress`); an address that names no node, a node of any other kind (a person, a session, a role or a page among them, refused before the store is read, so the answer says nothing of whether one exists), a node nobody holds and a node the caller may not see are one `404 NOT_FOUND`, in the same words but the address, and an empty `on` is `400 INVALID_QUERY`.
   An unpinned address of a block of a document whose block index is owed is `409 BLOCK_INDEX_OWED` (Document errors), but for a decision or a reading whose node the store holds, which reads as that node (`owedBlock`).
   It takes no other query: nothing chooses a kind, an edge or a depth.
   Answers `{on, lens, lenses, chains}`: `on` the node read (address, kind, state and visibility), its address the one a lens on it names it by; `lens` the node itself, whole, where it is a lens, so either end of a trigger reads the other, and null otherwise; `lenses` the lenses whose `part_of` tuple points at the node, in the order they were invoked, the `seq` of each one's first `part_of` tuple (`graphstore.InvokedSeqSQL`), asserted or since retracted, so neither a later write of a lens's row nor a move of the lens to another parent, which appends a later `part_of`, moves it.
@@ -9365,6 +9376,27 @@ Each item below names a path with its method and identity, then its purpose.
     A chain holds two lenses or more.
 
   - A lens, a finding or a risk the caller may not see is in no list, no chain and no count, and no chain passes through a lens the caller may not see, so a lens reached only through one is in none of that caller's chains.
+
+  - Each statement that binds a list of lenses, or of the nodes the read resolves through the registry (`refs.Nodes`), binds at most `lensReadBatch` (51) of them: a read that answers more sends one such statement for each batch.
+
+  It is the `/api/v1` row of `GET /api/v2/lenses` below, which its answers name in their `Link` header as its successor.
+
+- `/api/v2/lenses?on=|chain=` (GET; cookie, trusted header, or bearer)
+
+  The lens read of `GET /api/v1/lenses` above, from the decoded query alone (`api/lens_read.go`, `listLensesV2`).
+  It takes exactly one of `on` and `chain`: both, or neither, is `400 INVALID_QUERY`, once the caller is read, so a credential that does not read is refused first; a query key it does not declare is `400 QUERY_KEY_UNKNOWN`.
+  `on` is the node read of `GET /api/v1/lenses?on=`, answered as `/api/v1` answers it, byte for byte, its 50-lens cut and `stopped_at` among them.
+  `chain` is the `dispatch://` or store address of one lens the caller may see, and reads that lens's whole chain: `{on, lens, lenses, chains}`, `on` and `lens` the named lens, `lenses` `[]`, since the read starts at the named lens alone and loads no lens placed on it, and `chains` its one chain, every lens of it in the order they were invoked, each with its `triggered_by` and `triggered`, and `stopped_at` null: the read has no cut, and nothing bounds the chain's length.
+  It reads the ids of the whole chain in one recursive statement (`lensChainQuery`): from the named lens along the current `triggered_by` tuples in both directions, each step to a lens that is not gone and that the caller may see, its `union` dropping a lens it holds already, so a lens two paths reach is read once and no hidden lens joins the chain.
+  It then reads the chain's rows, their findings and risks, and the registry reads of their places in batches of `lensReadBatch` (51) lenses (`lensWalk.loadChain`), so a chain of 60 lenses costs two statements of each where a walk of one depth at a time would cost a statement for each depth.
+  An address that names no lens, a lens the caller may not see, a gone lens and a lens that no `triggered_by` tuple the caller may see joins to another are one `404 NOT_FOUND`, in the same words but the address.
+
+- `/api/v2/lens-kinds?limit=&offset=` (GET; none)
+
+  The lens catalogue, the kinds a lens's `kind` names, as `lens_kinds` of `GET /api/v1/schema/blocks` lists them: each kind's `id`, `ref` (`dispatch://lens_kind/<id>`), `words` and `sources`, in the list envelope `{items, total, limit, offset}` (`api/v2_lenses.go`, `listLensKindsV2`).
+  It reads the store on every request, so a kind added after start (Adding a lens kind, above) is in the next answer with no restart and no block schema version moved.
+  With no `limit` it answers the whole catalogue; `limit` (1 or more) and `offset` select a page, and `Dispatch-Trees: 1` adds the display trees of each kind's words and of its sources' texts.
+  `POST /api/v2/issues/{key}/lenses` names this read when it refuses a `kind` no `lens_kind` node holds.
 
 - `/api/v1/issues` (POST; cookie, trusted header, or bearer)
 
@@ -10378,7 +10410,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/issues/{key}/lenses` (POST; cookie, trusted header, or bearer)
 
   Invoke a lens on one node of the issue, `{on, kind, verdict?, findings?, triggered_by?, visibility?}`: one analysis of one kind of the lens catalogue, a `lens` node of the node and tuple store.
-  `on` is the `dispatch://` address, or the store address `/nodes/{id}` takes, of a node the caller may see under the issue: the issue itself, a document or a block of one, an ask, a comment or a message or a block of one, or a lens, a finding, a risk or a constraint of the issue.
+  `on` is the `dispatch://` address, or the store address `/nodes/{id}` takes, of a node the caller may see under the issue: the issue itself, a document or a block of one, an ask, a comment or a message or a block of one, a recorded result of a check of the issue (`dispatch://result/<uuid>`, which stands under its check's issue, so a result of another issue's check is that issue's), or a lens, a finding, a risk or a constraint of the issue.
   The lens stands on that node by its `part_of` tuple and holds one `has_kind` tuple to the `lens_kind` node `kind` names; `GET /api/v1/schema/blocks` lists the kinds under `lens_kinds`.
   `verdict` is stored as the lens's verdict, `triggered_by` is a `triggered_by` tuple to the lens of the issue it names, and each of `findings` is one finding: a `block` node under the lens at a random block id, addressed `dispatch://lens/<uuid>#b-<id>`, ranked in the order it was written.
   `visibility: "author"` keeps the lens and its findings to their author, and is `403 AUTHOR_NAMES_NOBODY` on a credential that proves no author, the deployment's shared bearer.
@@ -10387,6 +10419,14 @@ Each item below names a path with its method and identity, then its purpose.
   An `on` or a `triggered_by` that is a block of a document whose block index is owed is `409 BLOCK_INDEX_OWED` (Document errors), but for a decision or a reading whose node the store holds (`owedBlock`).
   The write appends no event and sends no delivery.
   Answers `201` with the lens: its address `dispatch://lens/<uuid>`, `kind`, `on`, `verdict`, `triggered_by`, `author` (the person or session its `authored_by` tuple names: the session the body named on the shared bearer, null where the write named only a workload), `created_at`, `state`, `visibility`, and each finding with its address, text, author, state and visibility.
+  It is the `/api/v1` row of `POST /api/v2/issues/{key}/lenses` below, which its answers name in their `Link` header as its successor.
+
+- `/api/v2/issues/{key}/lenses` (POST; cookie, trusted header, or bearer)
+
+  The write of `POST /api/v1/issues/{key}/lenses` above, from the decoded body (`api/v2_lenses.go`, `invokeLensV2`): the same body, the same refusals, the same `201` answer, and no event appended and no delivery sent.
+  It takes a signed-in caller, and an issue Dispatch does not hold is `404 ISSUE_NOT_FOUND`; a credential that names one project writes only under an issue of it.
+  Its `on` is a node under the issue the path names as v1's is, a recorded result under its check's issue among them, and one under another issue is `404 NOT_FOUND`.
+  A `kind` no `lens_kind` node holds is `400 INVALID_POINTER`, naming `GET /api/v2/lens-kinds`, the catalogue read of this version; a query key it does not declare is `400 QUERY_KEY_UNKNOWN`.
 
 - `/api/v1/issues/{key}/nodes/{id}/findings` (POST; cookie, trusted header, or bearer)
 
@@ -10445,6 +10485,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   - `409 NODE_STATE_NOT_WRITABLE`, naming the node's kind, its state and the value asked for, refuses `settled` (the settle below writes it) and `gone` on a block of a document or on an issue, a document, an ask, a comment or a message.
     A block of an ask, a comment or a message is no node the store holds, since no writer writes a `graph_nodes` row for one: every read answers it `live`, and every value on it is that `409`, saying so (`itemBlockRefusal`).
+    A recorded result (`dispatch://result/<uuid>`) is a `check_results` row and no node the store holds either: every value on it is that `409`, naming its kind `result`, its state `live` and the value asked for, and saying only its retraction route changes its standing (`resultRefusal`), before anything is read of an `:::ask` block or written.
 
   - A write on the block of an `:::ask` block of a document returns `409 ASK_HOLDS_STATE` and writes nothing, naming the ask whose node holds the question's state (the block's own ask or the source ask for a copy) by its `dispatch://<KEY>/ask/<uuid>` address, or saying no ask holds the question yet (`askHoldsState`).
     A write by the ask's own address, `ask/<uuid>` or `dispatch://<KEY>/ask/<uuid>`, writes the ask's node as it writes any other, so one question holds one state.
@@ -10461,6 +10502,7 @@ Each item below names a path with its method and identity, then its purpose.
   A gone node is `409 NODE_GONE`, naming it.
   A block of a document whose block index is owed is `409 BLOCK_INDEX_OWED` (Document errors), but for a decision or a reading whose node the store holds (`owedBlock`).
   A settle on the block of an `:::ask` block returns `409 ASK_HOLDS_STATE` and writes nothing, naming the ask whose node holds the question's state (the block's own ask or the source ask for a copy) or saying no ask holds it yet (`askHoldsState`).
+  A recorded result is `409 NODE_STATE_NOT_WRITABLE`, naming its kind `result`, its state `live` and `settled`, the value a settle asks for (`resultRefusal`), as the state route refuses it.
   Any other node not at `proposed` is `409 NODE_NOT_PROPOSED`.
   A person settles any proposal - a browser's cookie, or a token holding the `person` scope, whose settle is written as the person it acts for (`actingPerson`) - and any other caller only a proposal whose recorded author, its `made_by`, is the author its credential proves, by the one author rule (`maySettle`, `graphstore.SameAuthor`, the Go half of `graphstore.AuthorIsSQL`): the same person for a personal token or a broker session that names a person, the same session for a broker session that names none (`model.Actor.Proven`), and the same workload for a pod's service-account token; any other caller is `403 SETTLE_NOT_PERMITTED`, naming the node.
   A block's author is the writer of the version that first held the block, never whoever marked it proposed; the deployment's shared agent token proves no author, so it settles nothing.

@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  Dispatch serves the lens routes at `/api/v2`: `POST /api/v2/issues/{key}/lenses` writes a lens as
+  `POST /api/v1/issues/{key}/lenses` does, `GET /api/v2/lenses?on=` answers the node read of
+  `GET /api/v1/lenses?on=`, and `GET /api/v2/lens-kinds` reads the lens catalogue from the store on
+  every request, in the list envelope. Both `/api/v1` routes name their successor in their `Link`
+  header. `GET /api/v2/lenses?chain=<lens>` reads the whole visible chain of one lens with
+  `stopped_at` null: it reads the chain's ids in one recursive statement and their rows, findings,
+  risks and places in batches of 51, where `?on=` keeps its cut at 50 lenses. A query that names
+  both `on` and `chain`, or neither, is `400 INVALID_QUERY`. A lens may stand on a recorded
+  result, `dispatch://result/<uuid>`, under its check's issue: the lens read answers it,
+  `GET /api/v1/reference-targets` answers it not gone and `GET /api/v1/references?to=` answers it
+  as a `result` node, and the state and settle routes refuse it `409 NODE_STATE_NOT_WRITABLE`,
+  naming its kind, its state and the value asked for. Migration
+  `20261210232943_check_results_id_text` builds the index those reads find a result's row through.
+time: 2026-12-10T23:29:43Z
+custom:
+    Issue: pr8708

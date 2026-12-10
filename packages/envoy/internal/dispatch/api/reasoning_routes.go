@@ -256,8 +256,8 @@ type lensInvocationInput struct {
 	Actor *model.Actor `json:"actor"`
 	// On is the address of the node the lens is invoked on, which stands under the issue the
 	// path names (FindNodeUnderIssue): the issue itself, a document or a block of one, an ask, a
-	// comment or a message or a block of one, or another lens, a finding, a risk or a
-	// constraint of the issue.
+	// comment or a message or a block of one, a recorded result (`dispatch://result/<uuid>`) of a
+	// check of the issue, or another lens, a finding, a risk or a constraint of the issue.
 	On string `json:"on" required:"true"`
 	// Kind is the id of the lens_kind node of the catalogue the lens is of.
 	Kind string `json:"kind" required:"true"`

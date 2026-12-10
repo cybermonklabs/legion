@@ -19,7 +19,7 @@ const ResultNodeKind = "result"
 type resultNodesKey struct{}
 
 // WithResultNodes opts graph reads on ctx into resolving recorded check_results rows as nodes of
-// ResultNodeKind. Without it, loadResultNodes binds its visibility predicate and returns no row so
+// ResultNodeKind. Without it, loadResultNodes sends no statement and resolves no result, so
 // default reference reads stay byte-compatible for deployed clients.
 func WithResultNodes(ctx context.Context) context.Context {
 	return context.WithValue(ctx, resultNodesKey{}, true)
@@ -30,11 +30,15 @@ func allowsResultNodes(ctx context.Context) bool {
 	return allowed
 }
 
-// loadResultNodes resolves recorded check results from check_results by id. Each result stands
-// under its check's issue (check_issue_key) and is visible only to a reader whom the visibility
-// predicates of both result and its check's issue admit. When ctx does not carry WithResultNodes,
-// the query's opt-in guard evaluates false while still binding the registry's predicates.
+// loadResultNodes resolves recorded check results from check_results by id, for a read whose ctx
+// opted in (WithResultNodes), and none for any other. Each result stands under its check's issue
+// (check_issue_key) and is visible only to a reader whom the visibility predicates of both result
+// and its check's issue admit. The id is matched as text, through the expression index
+// check_results_id_text (migration 20261210232943).
 func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	if !allowsResultNodes(ctx) {
+		return nil
+	}
 	storedJoin, storedColumns := storedNode(ResultNodeKind, "r.id::text")
 	rows, err := q.Query(ctx, `
 		select r.id::text, r.check_issue_key, coalesce(i.project_key, ''), r.verdict, r.observed, r.commit_sha,
@@ -42,10 +46,10 @@ func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ st
 		from check_results r
 		left join lateral (select i.project_key from issues i where i.key = r.check_issue_key limit 1) i on true
 		`+storedJoin+`
-		where $3 and r.id::text = any($1)
+		where r.id::text = any($1)
 		  and `+VisibleKind(ResultNodeKind, "r.id::text", "$2")+`
 		  and `+VisibleKind("issue", "r.check_issue_key", "$2"),
-		ids, VisibilityArg(who), allowsResultNodes(ctx))
+		ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load result nodes: %w", err)
 	}

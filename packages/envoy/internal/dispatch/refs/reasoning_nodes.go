@@ -213,7 +213,8 @@ func CurrentFarEndSQL(fromKind, fromID, kind string) string {
 
 // issueOfSQL is the issue key of the node of no standing kind whose kind and store id are the
 // SQL kindExpr and idExpr, as every loader of those kinds answers its IssueKey: an issue is its
-// own key; a document (by its ref_key, as the store keys it) belongs to its issue; an ask, a
+// own key; a document (by its ref_key, as the store keys it) belongs to its issue; a recorded
+// result to its check's issue, read by the text of its id through check_results_id_text; an ask, a
 // comment or a message to its issue; and a block, named `<owner>#<block id>`, belongs to its
 // owner's issue, the item whose kind and uuid the owner spells (`comment/<uuid>`) or else the
 // document whose ref_key it is, whichever block kind names it, each document's issue read through

@@ -136,7 +136,11 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
 // names are read under. trees is the request's own reader, nil for a caller that asked for no
 // tree, which then reads no block's text at all.
+//
+// Each reference names its target itself, so a recorded result one names is resolved as one
+// (refs.WithResultNodes): a reference to a result the reader may see answers it, not gone.
 func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]model.ReferenceTarget, error) {
+	ctx = refs.WithResultNodes(ctx)
 	if len(raw) == 0 {
 		return nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
 	}

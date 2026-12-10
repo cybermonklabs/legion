@@ -179,7 +179,13 @@ func (s *server) readReferences(
 			}
 		}
 		if !found {
-			node, found, err = refs.Node(r.Context(), s.deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in")
+			// A ?to= names its node itself, so a recorded result it names is read as one
+			// (refs.WithResultNodes); a ?from= reads as a default read, which leaves results out.
+			nodeCtx := r.Context()
+			if query.Direction == "in" {
+				nodeCtx = refs.WithResultNodes(nodeCtx)
+			}
+			node, found, err = refs.Node(nodeCtx, s.deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in")
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return graphReferencesRead{}, false

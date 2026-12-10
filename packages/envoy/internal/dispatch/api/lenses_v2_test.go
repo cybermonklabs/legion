@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,19 +20,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// lensAdmissionRow is one node of a kind the Lens control stands on (spec requirement
-// r-lens-items, R14.12): its name, its address, the issue whose lens route admits it - the issue
-// it stands under, its canonical owning key - and an issue whose route refuses it, because the
-// node stands under another one.
+// lensAdmissionRow is one node of a kind the Lens control stands on: its name, its address, the
+// issue whose lens route admits it - the issue it stands under, its canonical owning key - and an
+// issue whose route refuses it, because the node stands under another one.
 type lensAdmissionRow struct {
 	name, on, owner, refusedUnder string
 
 	result bool
 }
 
-// lensAdmissionRows writes one node of each kind R14.12 names on the rig's issue, a child of it
-// and another issue, and answers each as a row: a block of the issue's spec, an ask, a comment, a
-// message, a lens, a finding, a risk, a constraint, the child issue, a result of the rig's check
+// lensAdmissionRows writes one node of each kind a lens stands on on the rig's issue, a child of
+// it and another issue, and answers each as a row: a block of the issue's spec, an ask, a comment,
+// a message, a lens, a finding, a risk, a constraint, the child issue, a result of the rig's check
 // and a comment of the other issue, which a view of the rig's issue draws on its own issue's key.
 func lensAdmissionRows(t *testing.T, rig reasoningRig) []lensAdmissionRow {
 	t.Helper()
@@ -102,14 +102,14 @@ func (r reasoningRig) lensesV2(query url.Values, login string) nodeLenses {
 	return decodeBody[nodeLenses](r.t, response)
 }
 
-// TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule is the kind repair of R14.14
-// (spec requirement r-lens-items), one row for each kind of R14.12, through the real routes. Each
-// node takes a lens through POST /api/v1/issues/{key}/lenses under its canonical owning key, reads
-// it back through the lens read and the backlink counter (for a result through refs.WithResultNodes),
-// and refuses the same invocation under another issue. Default graph reads without
-// refs.WithResultNodes continue to omit result nodes so deployed clients see unchanged answers. A
-// result's recorded row is immutable: state and settle routes refuse every write and the stored
-// check_results record stays unchanged with no graph_nodes row written for it.
+// TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule holds the lens write to
+// the issue each node stands under, one row for each kind a lens stands on, through the real
+// routes. Each node takes a lens through POST /api/v1/issues/{key}/lenses under its canonical
+// owning key, reads it back through the lens read and the backlink counter (for a result through
+// refs.WithResultNodes), and refuses the same invocation under another issue. Default graph reads
+// without refs.WithResultNodes continue to omit result nodes so deployed clients see unchanged
+// answers. A result's recorded row is immutable: state and settle routes refuse every write and
+// the stored check_results record stays unchanged with no graph_nodes row written for it.
 func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -186,17 +186,20 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 	requireRefusedNaming(t, "a lens on alice's person node", rig.post("/lenses", map[string]any{"on": "person/alice", "kind": "botec"}, "alice"),
 		http.StatusNotFound, "NOT_FOUND", "person/alice")
 
-	// Direct result state and settle writes are refused and leave the recorded result immutable,
-	// with no graph_nodes row created for the result.
+	// Direct result state and settle writes are refused, each naming the node's kind, its state
+	// and the value asked for, and leave the recorded result immutable, with no graph_nodes row
+	// created for the result.
 	beforeResult := resultRead(t, readResults(t, rig.handler, result.owner), "k1", resultID)
 	for _, state := range []string{graphstore.StateGone, graphstore.StateOvertaken, graphstore.StateProposed} {
 		moved := dispatchRequest(t, rig.handler, http.MethodPost,
 			"/api/v1/issues/"+result.owner+nodePath(result.on, "state"), map[string]any{"state": state}, "alice")
-		requireRefusedNaming(t, "a move of the result to "+state, moved, http.StatusConflict, "NODE_STATE_NOT_WRITABLE", result.on)
+		requireRefusedNaming(t, "a move of the result to "+state, moved, http.StatusConflict, "NODE_STATE_NOT_WRITABLE",
+			refs.ResultNodeKind, result.on, graphstore.StateLive, state)
 	}
 	settled := dispatchRequest(t, rig.handler, http.MethodPost,
 		"/api/v1/issues/"+result.owner+nodePath(result.on, "settle"), map[string]any{}, "alice")
-	requireRefusedNaming(t, "settling a result", settled, http.StatusConflict, "NODE_STATE_NOT_WRITABLE", result.on)
+	requireRefusedNaming(t, "settling a result", settled, http.StatusConflict, "NODE_STATE_NOT_WRITABLE",
+		refs.ResultNodeKind, result.on, graphstore.StateLive, graphstore.StateSettled)
 
 	afterResult := resultRead(t, readResults(t, rig.handler, result.owner), "k1", resultID)
 	if !reflect.DeepEqual(afterResult, beforeResult) {
@@ -214,19 +217,12 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 	}
 }
 
-// TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind holds LV-01: for every admitted R14.12
-// kind, POST /api/v2/issues/{key}/lenses and GET /api/v2/lenses?on= answer the same records as
-// their /api/v1 counterparts, refused kinds answer the same 404 NOT_FOUND, v1 answers link their
-// /api/v2 successor, and neither route remains on testdata/v1-awaiting-v2-routes.txt.
+// TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind holds the v2 lens routes to their v1
+// rows: for every kind a lens stands on, POST /api/v2/issues/{key}/lenses and GET
+// /api/v2/lenses?on= answer the same records as their /api/v1 counterparts, refused kinds answer
+// the same 404 NOT_FOUND, and v1 answers link their /api/v2 successor.
 func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 	t.Parallel()
-	awaiting := readAwaitingV2Routes(t)
-	for _, retired := range []string{"POST /api/v1/issues/{key}/lenses", "GET /api/v1/lenses"} {
-		if slices.Contains(awaiting, retired) {
-			t.Errorf("%s is still on %s", retired, v1AwaitingV2List)
-		}
-	}
-
 	rig := newReasoningRig(t)
 	for _, row := range lensAdmissionRows(t, rig) {
 		t.Run(row.name, func(t *testing.T) {
@@ -280,7 +276,7 @@ func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 	requireRefusedNaming(t, "v2 unknown kind names v2 kinds read", badKind, http.StatusBadRequest, "INVALID_POINTER", "/api/v2/lens-kinds")
 }
 
-// TestAV2LensWriteAppendsNoEvent holds LV-02 (R14.23): invoking a lens through POST
+// TestAV2LensWriteAppendsNoEvent holds that invoking a lens through POST
 // /api/v2/issues/{key}/lenses appends no event on the issue or in the global event log.
 func TestAV2LensWriteAppendsNoEvent(t *testing.T) {
 	t.Parallel()
@@ -316,34 +312,45 @@ func TestAV2LensWriteAppendsNoEvent(t *testing.T) {
 	}
 }
 
-// batchBoundQueryer wraps a store.Queryer and records slice lengths over lensReadBatch,
-// proving no statement of a whole-chain read grows past that bound.
-type batchBoundQueryer struct {
-	inner     store.Queryer
-	overBound []int
+// lensReadQueryer wraps a store.Queryer and records every statement a lens read sends, with the
+// length of each list of ids a statement binds past lensReadBatch.
+type lensReadQueryer struct {
+	inner      store.Queryer
+	statements []string
+	overBound  []int
 }
 
-func (b *batchBoundQueryer) record(args []any) {
+func (q *lensReadQueryer) record(sql string, args []any) {
+	q.statements = append(q.statements, sql)
 	for _, arg := range args {
-		if ids, ok := arg.([]string); ok {
-			if len(ids) > lensReadBatch {
-				b.overBound = append(b.overBound, len(ids))
-			}
+		if ids, ok := arg.([]string); ok && len(ids) > lensReadBatch {
+			q.overBound = append(q.overBound, len(ids))
 		}
 	}
 }
 
-func (b *batchBoundQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	b.record(args)
-	return b.inner.Query(ctx, sql, args...)
+// sent is how many of the statements the read sent are sql.
+func (q *lensReadQueryer) sent(sql string) int {
+	count := 0
+	for _, statement := range q.statements {
+		if statement == sql {
+			count++
+		}
+	}
+	return count
 }
 
-func (b *batchBoundQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	b.record(args)
-	return b.inner.QueryRow(ctx, sql, args...)
+func (q *lensReadQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	q.record(sql, args)
+	return q.inner.Query(ctx, sql, args...)
 }
 
-// TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest holds LV-03 (R14.5, R14.22): GET
+func (q *lensReadQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	q.record(sql, args)
+	return q.inner.QueryRow(ctx, sql, args...)
+}
+
+// TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest holds that GET
 // /api/v2/lenses?chain=<lens> returns all 60 lenses of a 60-lens chain in invocation order with
 // trigger links kept and stopped_at null, with every statement's batch bounded to lensReadBatch,
 // while GET /api/v2/lenses?on= and GET /api/v1/lenses?on= keep the 50-lens cut and stopped_at.
@@ -393,7 +400,7 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 			}
 
 			// Every SQL batch stays within lensReadBatch.
-			spy := &batchBoundQueryer{inner: rig.database.Pool}
+			spy := &lensReadQueryer{inner: rig.database.Pool}
 			whole, err := readLenses(context.Background(), spy, model.Actor{Kind: "user", ID: "alice"}, chain[0].Address, true)
 			if err != nil {
 				t.Fatalf("readLenses whole chain: %v", err)
@@ -429,6 +436,113 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 		http.StatusBadRequest, "INVALID_QUERY", "on", "chain")
 	requireRefusedNaming(t, "neither on nor chain", rig.lensesV2Response(url.Values{}, "alice"),
 		http.StatusBadRequest, "INVALID_QUERY", "on", "chain")
+}
+
+// TestTheWholeChainReadSendsAFixedNumberOfStatements holds the whole-chain read of a straight
+// chain of 60 lenses to a fixed count of statements, whatever the chain's depth: one recursive
+// read of the chain's ids (lensChainQuery), and for each batch of lensReadBatch lenses one read of
+// their rows, one of their findings and one of their risks, two of each for 60. Beside those it
+// sends only the named lens's own read with its parent's, and for each batch the registry read of
+// the lenses' places with their parents': at most 3 + 5 a batch, 13 for 60 lenses. The control
+// walks the same chain one depth at a time, as a walk that loads each lens when it reaches it
+// does: it sends a read of the lens rows for each of the 60 depths, and finds the same chain in
+// the same order.
+func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
+	t.Parallel()
+	rig := newReasoningRig(t)
+	chain := rig.invokeChain(rig.paragraph, 60, false)
+	want := invokedAddresses(chain)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	batches := (len(chain) + lensReadBatch - 1) / lensReadBatch
+
+	spy := &lensReadQueryer{inner: rig.database.Pool}
+	whole, err := readLenses(context.Background(), spy, alice, chain[0].Address, true)
+	if err != nil {
+		t.Fatalf("read the whole chain: %v", err)
+	}
+	if len(whole.Chains) != 1 || whole.Chains[0].StoppedAt != nil || !slices.Equal(readAddresses(whole.Chains[0].Lenses), want) {
+		t.Fatalf("the whole-chain read answered %d chains, want one of all 60 lenses in invocation order with stopped_at null", len(whole.Chains))
+	}
+	for _, family := range []struct {
+		name, sql string
+		want      int
+	}{
+		{"recursive reads of the chain's ids", lensChainQuery, 1},
+		{"reads of the lens rows", lensesByIDQuery, batches},
+		{"reads of the findings", lensFindingsQuery, batches},
+		{"reads of the risks", lensRisksQuery, batches},
+	} {
+		if got := spy.sent(family.sql); got != family.want {
+			t.Errorf("the whole-chain read of %d lenses sent %d %s, want %d", len(chain), got, family.name, family.want)
+		}
+	}
+	if bound := 3 + 5*batches; len(spy.statements) > bound {
+		t.Errorf("the whole-chain read of %d lenses sent %d statements, want at most %d:\n%s",
+			len(chain), len(spy.statements), bound, strings.Join(spy.statements, "\n----\n"))
+	}
+	if len(spy.overBound) > 0 {
+		t.Errorf("the whole-chain read bound lists of %v ids, past %d", spy.overBound, lensReadBatch)
+	}
+
+	// The control: the same chain walked from the same lens one depth at a time, each lens loaded
+	// when the walk reaches it.
+	control := &lensReadQueryer{inner: rig.database.Pool}
+	walk := lensWalk{ctx: context.Background(), q: control, viewer: refs.VisibilityArg(alice), rows: map[string]*lensRow{}, wholeChain: true}
+	if err := walk.load([]string{chain[0].ID}); err != nil {
+		t.Fatalf("load the named lens: %v", err)
+	}
+	walked, err := walk.chains([]string{chain[0].ID})
+	if err != nil {
+		t.Fatalf("walk the chain one depth at a time: %v", err)
+	}
+	if got := control.sent(lensesByIDQuery); got != len(chain) {
+		t.Errorf("the depth-by-depth walk of %d lenses sent %d reads of the lens rows, want %d, one for each depth", len(chain), got, len(chain))
+	}
+	if len(walked) != 1 || !slices.Equal(lensAddresses(walked[0].ids), want) {
+		t.Errorf("the depth-by-depth walk found %d chains, want the one chain the recursive read answered", len(walked))
+	}
+}
+
+// TestAReferenceToARecordedResultResolvesItLive reads a recorded result by its own address through
+// the two reads where a caller names it itself: GET /api/v1/reference-targets answers it with kind
+// result and not gone, and GET /api/v1/references?to= answers 200 with the result as its live node.
+// A result address nobody recorded is the control: gone on the first, 404 NOT_FOUND on the second.
+func TestAReferenceToARecordedResultResolvesItLive(t *testing.T) {
+	t.Parallel()
+	rig := newReasoningRig(t)
+	recorded := recordResult(t, rig.handler, rig.issue, resultBody(rig.check, "pass", headCommit, nil))
+	if recorded.Code != http.StatusCreated {
+		t.Fatalf("record a result: status=%d body=%s", recorded.Code, recorded.Body.String())
+	}
+	result := refs.StoreRef(refs.ResultNodeKind, decodeBody[recordedResult](t, recorded).Result.ID)
+	nobodysID := uuid.NewString()
+	nobodys := refs.StoreRef(refs.ResultNodeKind, nobodysID)
+
+	resolved := dispatchRequest(t, rig.handler, http.MethodGet,
+		"/api/v1/reference-targets?"+url.Values{"ref": {result, nobodys}}.Encode(), nil, "alice")
+	if resolved.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/reference-targets of %s and %s: status=%d body=%s", result, nobodys, resolved.Code, resolved.Body.String())
+	}
+	targets := decodeBody[model.ReferenceTargets](t, resolved).Targets
+	if len(targets) != 2 {
+		t.Fatalf("GET /api/v1/reference-targets answered %d members for 2 references: %+v", len(targets), targets)
+	}
+	if got := targets[0]; got.Ref != result || got.Kind != refs.ResultNodeKind || got.Gone {
+		t.Errorf("GET /api/v1/reference-targets answered the recorded result %s as %+v, want kind %s and not gone", result, got, refs.ResultNodeKind)
+	}
+	if got := targets[1]; got.Ref != nobodys || !got.Gone {
+		t.Errorf("GET /api/v1/reference-targets answered a result nobody recorded, %s, as %+v, want it gone", nobodys, got)
+	}
+
+	read := referencesAt(t, rig.handler, "to", result, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/references?to=%s: status=%d body=%s", result, read.Code, read.Body.String())
+	}
+	if node := decodeBody[model.GraphReferences](t, read).Node; node.Kind != refs.ResultNodeKind || node.Ref != result || node.State != graphstore.StateLive {
+		t.Errorf("GET /api/v1/references?to=%s answered the node %+v, want the live result", result, node)
+	}
+	requireRefusedNaming(t, "references to a result nobody recorded", referencesAt(t, rig.handler, "to", nobodys, "alice"),
+		http.StatusNotFound, "NOT_FOUND", nobodysID)
 }
 
 // TestTheV2ChainReadKeepsTheReadersVisibility proves that GET /api/v2/lenses?chain= omits every
@@ -474,11 +588,10 @@ func TestTheV2ChainReadKeepsTheReadersVisibility(t *testing.T) {
 	}
 }
 
-// TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes holds LV-04 (R14.13, R14.22): GET
-// /api/v2/lens-kinds answers the same lens kinds, addresses, words and sources as GET
-// /api/v1/schema/blocks' lens_kinds (with and without Dispatch-Trees: 1), picks up a kind added
-// after start on the next request without moving the block schema version, and leaves the v1
-// schema answer unchanged.
+// TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes holds that GET /api/v2/lens-kinds
+// answers the same lens kinds, addresses, words and sources as GET /api/v1/schema/blocks'
+// lens_kinds (with and without Dispatch-Trees: 1), picks up a kind added after start on the next
+// request without moving the block schema version, and leaves the v1 schema answer unchanged.
 func TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -76,7 +76,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// SHARE on relations that existed before this change, keyed by migration stem, with each
 	// relation's lock modes in ascending alphabetical order. The two concurrent builds of the
 	// write advice's indexes hold events to SHARE UPDATE EXCLUSIVE, which no read or write of an
-	// event waits on. The last three hold issues to SHARE UPDATE EXCLUSIVE, which no read or write
+	// event waits on, and the concurrent build of check_results_id_text holds check_results to the
+	// same lock. The last three hold issues to SHARE UPDATE EXCLUSIVE, which no read or write
 	// of an issue waits on: the fillfactor change, the concurrent build of
 	// issues_in_flight_projects, and the concurrent drop of issues_in_flight.
 	wantAboveAccessRead := map[string]map[string][]string{
@@ -115,6 +116,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261210003352_events_issue_session_writes": {
 			"events": {"ShareUpdateExclusiveLock"},
+		},
+		"20261210232943_check_results_id_text": {
+			"check_results": {"ShareUpdateExclusiveLock"},
 		},
 		"20261205093459_issues_fillfactor": {
 			"issues": {"ShareUpdateExclusiveLock"},

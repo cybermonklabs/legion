@@ -31,11 +31,14 @@ import (
 // holds the registry to the node kinds the store itself resolves, in both directions at once,
 // and holds every read of the graph to predicates the registry rendered.
 //
-// The kinds it compares against are read from the store and from no list in Go: the kinds
-// `graph_nodes` holds, and the node kinds the `graph_edges` view states as literals, read out of
-// the view's own definition in the catalogue. A node kind a later migration adds to either is a
-// kind this test asks the registry for the day that migration lands, and one the registry holds
-// that neither names is a predicate nothing can bind.
+// The kinds it compares against are read from the store and from no list in Go: in one query,
+// every kind `graph_nodes` holds a row of together with every `to_kind` a row of the
+// `graph_edges` view answers over the seeded store - a recorded result, which a lens's part_of
+// tuple names at its far end and no `graph_nodes` row holds, among them - and then the node kinds
+// the view states as literals, read out of the view's own definition in the catalogue. A node
+// kind a later migration adds to any of them is a kind this test asks the registry for the day
+// that migration lands, and one the registry holds that none names is a predicate nothing can
+// bind.
 //
 // The reads it holds to the registry are every exported function of this package that reads
 // the graph for a viewer, and the test reads that list out of the package's own source, so a
@@ -84,9 +87,11 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	}
 
 	// The document BlockLinks reads is written before any read runs: the reads share the
-	// seeded database, and none of them writes to it.
+	// seeded database, and none of them writes to it. Every read runs opted in to result nodes
+	// (WithResultNodes), so the result loader sends the statement the census holds to the
+	// registry; a read that has not opted in sends none for a result.
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(ctx, database, linked)
+	families := graphReads(WithResultNodes(ctx), database, linked)
 	// Each family of reads runs in a subtest of its own, on a recorder of its own, beside the
 	// other families and beside the parse of the package's source (storeReads). The group
 	// returns once every one of them has, and each hands what it read to the checks after it.
@@ -279,8 +284,9 @@ var SeedStoreThroughItsWriters func(t *testing.T, ctx context.Context, database 
 var viewNodeKind = regexp.MustCompile(`'([a-z_]+)'::text AS (?:from_kind|to_kind)`)
 
 // storeNodeKinds is the node kinds the store resolves, read from the store: every kind
-// `graph_nodes` holds a row of, and every kind the `graph_edges` view names as the from or the
-// to end of one of its arms.
+// `graph_nodes` holds a row of and every `to_kind` a row of the `graph_edges` view answers, in one
+// `union` - a kind a tuple names only at its far end, such as a recorded result, among them - and
+// every kind the view's definition names as a literal from or to end of one of its arms.
 func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []string {
 	t.Helper()
 	held := map[string]struct{}{}
