@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // blockIndexService is a document service whose settle delay is an hour, so no timer settles a
@@ -1398,15 +1399,11 @@ func TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID(t *
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("release the owner lock: %v", err)
 			}
-			select {
-			case got := <-ticked:
-				if got.err != nil {
-					t.Fatalf("the tick: %v", got.err)
-				}
-				arm.wrote(t, got.tick)
-			case <-time.After(30 * time.Second):
-				t.Fatal("the tick never finished once the owner lock was released")
+			got := testwait.Receive(t, "the tick to finish once the owner lock was released", ticked)
+			if got.err != nil {
+				t.Fatalf("the tick: %v", got.err)
 			}
+			arm.wrote(t, got.tick)
 		})
 	}
 }

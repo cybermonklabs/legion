@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A tail-rule compaction folds the rows older than the tail into the newest of them and leaves
@@ -549,13 +550,8 @@ func TestAJoinedWriteCommitsWhileACompactionIsInsideItsFold(t *testing.T) {
 			_, err := joinedReplaceText(service, artifactID, "Replaced.\n", model.Actor{Kind: "session", ID: "agent"})
 			done <- err
 		}()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("the joined write: %v", err)
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("the joined write did not commit while the compaction was inside its fold")
+		if err := testwait.Receive(t, "the joined write to commit while the compaction was inside its fold", done); err != nil {
+			t.Fatalf("the joined write: %v", err)
 		}
 		written, cursor = storedRows(t, service.store, artifactID), settlementCursor(t, service.store, artifactID)
 	})
@@ -629,12 +625,7 @@ func TestACompactionThatDoesNotWaitHoldsNoRoomLockWhileItWaitsForAConnection(t *
 	})
 
 	run := compactAside(versioned, artifactID, false)
-	var held []*pgxpool.Conn
-	select {
-	case held = <-occupied:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the compaction never reached its fold, so its write never came to a connection")
-	}
+	held := testwait.Receive(t, "the compaction to reach its fold, so its write comes to a connection", occupied)
 	release := sync.OnceFunc(func() {
 		for _, conn := range held {
 			conn.Release()
@@ -657,20 +648,15 @@ func TestACompactionThatDoesNotWaitHoldsNoRoomLockWhileItWaitsForAConnection(t *
 		_, err := versioned.AppendUpdate(context.Background(), artifactID, update)
 		appended <- err
 	}()
-	select {
-	case err := <-appended:
-		if err != nil {
-			t.Fatalf("append to the room while the compaction waits for a connection: %v", err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("the append never landed while the compaction waited for a compaction-pool connection: the compaction holds the room's lock across that wait")
+	if err := testwait.Receive(t, "the append to land while the compaction waits for a compaction-pool connection: a compaction holding the room's lock across that wait keeps it from landing", appended); err != nil {
+		t.Fatalf("append to the room while the compaction waits for a connection: %v", err)
 	}
 	if run.returned() {
 		t.Fatalf("the compaction returned (%+v, %v) before the append landed, so it never waited for a connection", run.result, run.err)
 	}
 
 	release()
-	run.await(t, "the compaction never returned once the connections it waited for were released")
+	run.await(t, "the compaction to return once the connections it waited for were released")
 	if run.err != nil || run.result.outcome != compactCompacted {
 		t.Fatalf("the compaction = (%+v, %v), want the rows folded once it had a connection", run.result, run.err)
 	}
@@ -701,7 +687,7 @@ func TestAWaitingCompactionWhoseReadFailedStillWaitsForTheRoomsLock(t *testing.T
 	}
 
 	unlock()
-	run.await(t, "the compaction never returned once the document's lock was let go")
+	run.await(t, "the compaction whose read failed to return once the document's lock was let go")
 	if run.err == nil || !strings.Contains(run.err.Error(), "read compaction fold point") {
 		t.Fatalf("the compaction returned %v, want the error its read failed with", run.err)
 	}
@@ -813,15 +799,11 @@ func (c *compacted) returned() bool {
 	}
 }
 
-// await waits up to roomWait for the compaction to return, and fails the test by name when it
-// never does rather than leaving the test binary's timeout to say so.
+// await waits for the compaction to return, and fails the test naming what it waited for when it
+// never does, rather than leaving the test binary's timeout to say so.
 func (c *compacted) await(t *testing.T, what string) {
 	t.Helper()
-	select {
-	case <-c.done:
-	case <-time.After(roomWait(t)):
-		t.Fatal(what)
-	}
+	testwait.Receive(t, what, c.done)
 }
 
 // waitForRoomLockUsers waits up to roomWait for want callers to be counted among the users of the

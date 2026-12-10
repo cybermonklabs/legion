@@ -238,6 +238,9 @@ type compactionQueue struct {
 	// afterStep runs on the worker after each step with what the step decided and the backoff it
 	// ran under, zero for a check. Nil outside tests; tests use it to see the steps a room takes.
 	afterStep func(room string, retry time.Duration, next compactionNext)
+	// beforeAwaitStopped runs in awaitStopped as Shutdown begins its wait for the worker, before
+	// that wait. Nil outside tests; a test uses it to see Shutdown wait for a step still in flight.
+	beforeAwaitStopped func()
 
 	mu     sync.Mutex
 	timing compactionTiming
@@ -451,6 +454,9 @@ func (q *compactionQueue) shutDown() {
 // within ctx and cancelling it once ctx ends. It always waits for the worker, so nothing of the
 // queue uses the store's pools once it returns.
 func (q *compactionQueue) awaitStopped(ctx context.Context) {
+	if q.beforeAwaitStopped != nil {
+		q.beforeAwaitStopped()
+	}
 	select {
 	case <-q.done:
 	case <-ctx.Done():
