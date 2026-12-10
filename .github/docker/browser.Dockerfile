@@ -101,8 +101,9 @@ ARG DEBIAN_FRONTEND=noninteractive
 
 # PostgreSQL's own apt repository (apt.postgresql.org), because Ubuntu noble carries 16 and the
 # harness's migration 0072 needs a `vector` extension built against the server it runs
-# (packages/dispatch/e2e/harness-postgres.ts). noble-pgdg carries postgresql-18 18.6 and
-# postgresql-18-pgvector 0.8.7.
+# (packages/dispatch/e2e/harness-postgres.ts). The install pins postgresql-18-pgvector at the
+# pgvector of CI's Postgres service (packages/envoy/internal/testpg/testpg.go), so the build
+# fails once noble-pgdg stops serving that version.
 # pg_textsearch is built above for the same server major.
 ARG PG_MAJOR=18
 ARG PGDG_KEY_SHA256
@@ -139,7 +140,7 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
       "postgresql-${PG_MAJOR}" \
       "postgresql-client-${PG_MAJOR}" \
-      "postgresql-${PG_MAJOR}-pgvector" \
+      "postgresql-${PG_MAJOR}-pgvector=0.8.7-2.pgdg24.04+1" \
       python3 \
       # yaml, which .github/scripts/ci-tools.sh imports to read a row of
       # .github/ci-tools.yaml (its functions ci_tools__row and ci_tools_rows). GitHub's
