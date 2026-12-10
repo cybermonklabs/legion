@@ -6,10 +6,12 @@
 // makes, and each part it starts is in a file of its own.
 //
 //   - NATS: the real nats-server, with the grants production renders, as its own user for each
-//     process (rig_nats_live_test.go).
+//     process, and the topology table applied to it before any listener starts, as the
+//     deployment's provisioning step applies it (rig_nats_live_test.go, provisionTable).
 //   - Envoy: the listener release production pins (testenvoy.PinnedBinary), built from that
-//     commit, with production's configured session age (rigSessionAge) and its own NATS user,
-//     which every pane and the daemon reach through a front (rigFront, rig_runtime_live_test.go).
+//     commit, on the session bucket's age production configures (rigSessionAge, which the table's
+//     apply sets) and with its own NATS user, which every pane and the daemon reach through a front
+//     (rigFront, rig_runtime_live_test.go).
 //     A run that leaves it out (rigLeaveOutEnv) starts none and points the front at a socket that
 //     never answers, so a proof's steps read what a missing listener does to them.
 //   - The daemon: run, the function `legion start` calls, over the package's run database
@@ -78,10 +80,10 @@ const (
 	// rigModelProvider is the provider name the run's models.yml gives the model, the stand-in's
 	// or the gateway's.
 	rigModelProvider = "rig-model"
-	// rigSessionAge is the session bucket's age production's listener runs with: the
-	// ENVOY_SESSION_MAX_AGE the deployment repository sets on it, which is also
-	// session.BucketMaxAge at testenvoy.PinnedRevision. Whenever the pins move, read it again as
-	// RIG.md's "The pins and how they move" says.
+	// rigSessionAge is the session bucket's age production's hub runs with: the age the deployment
+	// repository sets, which is also session.BucketMaxAge at testenvoy.PinnedRevision. The rig's
+	// provisioning step applies the table at it (provisionTable). Whenever the pins move, read it
+	// again as RIG.md's "The pins and how they move" says.
 	rigSessionAge = 2 * time.Hour
 )
 
@@ -189,6 +191,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	r.choice = model.choice
 
 	r.nats = startRigNATS(t, natsBinary, grants, r.evidence)
+	r.nats.provisionTable()
 	cfg := workflowConfig(t, r.nats.url)
 	r.liveAgentProof = liveAgentProof{liveProof: liveProof{
 		t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), records: record.NewStore(), js: r.nats.js,
@@ -211,7 +214,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		writeProofFile(t, r.cfg.EnvoyTokenFile, r.listenerToken)
 	} else {
 		r.listener = testenvoy.Start(t, listenerBinary, r.nats.url, testenvoy.Options{
-			MachineID: grants.Machine, NATSSeedFile: r.nats.listenerSeedFile, SessionAge: rigSessionAge,
+			MachineID: grants.Machine, NATSSeedFile: r.nats.listenerSeedFile,
 		})
 		r.listenerURL, r.listenerToken = r.listener.BaseURL(), r.listener.Token()
 		r.cfg.EnvoyTokenFile = r.listener.TokenFile(t)

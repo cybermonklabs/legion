@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -129,7 +128,7 @@ func listener(properties map[string]any) map[string]any {
 func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
 	image := pulumitest.HeldPortImage(t)
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionURL(t, natsURL, 1)
+	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	port := holdListenerPort(t)
 	name := containerName(t)
 
@@ -177,7 +176,7 @@ func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
 func TestLiveAdoptionPreviewsClean(t *testing.T) {
 	image := pulumitest.HeldPortImage(t)
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionURL(t, natsURL, 1)
+	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	port := holdListenerPort(t)
 	name := containerName(t)
 	healthURL := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
@@ -271,10 +270,13 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 	image := pulumitest.HeldPortImage(t)
 	seed, public := testnats.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, public)
-	// No listener creates a bucket it copies, so the server holds them before the seeded listener
-	// starts, which waits for them and answers 503 meanwhile. The server admits only the seed's
-	// user, so the provisioning connection presents the seed too.
-	bustest.ProvisionURL(t, natsURL, 1, testnats.SeedOption(t, seed))
+	// No listener creates a bucket it copies, so the table is applied before the seeded listener
+	// starts, which waits for its stores and answers 503 meanwhile. The server admits only the
+	// seed's user, which holds every permission there (no permissions block), so the provisioning
+	// connection presents the seed too, as a user that may make every store.
+	provisioning := testnats.Connect(t, natsURL, testnats.SeedOption(t, seed))
+	testnats.ProvisionedConn(t, provisioning, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	provisioning.Close()
 	ports := []int{holdListenerPort(t), holdListenerPort(t)}
 	seeded, unseeded := containerName(t), containerName(t)
 

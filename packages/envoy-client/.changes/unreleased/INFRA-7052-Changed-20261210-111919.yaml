@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `@legion/envoy-client/test/envoy-stack` applies the topology table to its natsd with
+  `fixturebuckets` before the listener starts, and `startEnvoyStack` takes `sessionMaxAge`, a Go
+  duration, which that apply sets as the session bucket's age; the listener no longer writes the
+  age, so `ENVOY_SESSION_MAX_AGE` in `listenerEnv` no longer sets it. The session-stall rig gives
+  its 30 minutes there.
+time: 2026-12-10T11:19:19Z
+custom:
+    Issue: INFRA-7052

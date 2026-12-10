@@ -605,7 +605,8 @@ nats_named() {
 }
 
 # start_nats starts NATS on a fresh JetStream store, so every start begins with no streams, and
-# provisions it with the buckets a listener copies, which no listener creates.
+# applies the topology table to it, which no listener makes, its byte limits capped, since the
+# server sets no file store limit that holds the table's.
 start_nats() {
   running nats && return 0
   check_port nats nats
@@ -619,8 +620,8 @@ start_nats() {
   wait_for "NATS /varz to name the stack" 30 nats "$log" nats_named
   set_pid nats "$(pid_of nats)"
   note "nats pid $(pid_of nats) on 127.0.0.1:$(port nats), monitor $(port nats_monitor), store $store"
-  "$BIN/fixturebuckets" -url "nats://127.0.0.1:$(port nats)" >"$LOGS/fixturebuckets.out" 2>&1 ||
-    die "fixturebuckets could not provision NATS on 127.0.0.1:$(port nats); see $LOGS/fixturebuckets.out"
+  "$BIN/fixturebuckets" -url "nats://127.0.0.1:$(port nats)" -max-bytes-cap $((256 << 20)) >"$LOGS/fixturebuckets.out" 2>&1 ||
+    die "fixturebuckets could not apply the topology table to NATS on 127.0.0.1:$(port nats); see $LOGS/fixturebuckets.out"
 }
 
 # listener_up sends the listener's bearer on curl's standard input, in no command line.

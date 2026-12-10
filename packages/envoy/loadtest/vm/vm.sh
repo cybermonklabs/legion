@@ -1260,9 +1260,10 @@ container_stop() {
   docker_on "$(container_vm "$role")" rm -f "$role" >/dev/null 2>&1 || true
 }
 
-# nats_provision: the buckets a listener copies, made on NATS before any listener starts on it,
-# since no listener creates one. up runs it once NATS is started, and reset once
-# NATS is started again on its emptied store. fixturebuckets provisions only a server on its own
+# nats_provision: the topology table applied to NATS before any listener starts on it, since no
+# listener creates a bucket it copies, each byte limit capped at 256 MiB, since the container sets
+# no file store limit that holds the table's. up runs it once NATS is started, and reset once NATS
+# is started again on its emptied store. fixturebuckets provisions only a server on its own
 # machine's loopback, so it runs on the NATS machine, from the copy up put there, against the
 # port the container publishes on that machine: once a second until NATS takes the connection,
 # for up to a minute.
@@ -1270,10 +1271,10 @@ nats_provision() {
   local vm
   vm=$(container_vm nats)
   # shellcheck disable=SC2016 # expanded by the NATS machine's sh
-  on_vm "$vm" sh -c 'i=0; until "$1" -url "$2"; do i=$((i + 1)); [ "$i" -lt 60 ] || exit 1; sleep 1; done' \
-    sh "$(remote_fixturebuckets)" "nats://127.0.0.1:$(port_of nats)" >/dev/null ||
-    die "fixturebuckets could not give NATS on the $vm VM the buckets a listener copies"
-  note "NATS on the $vm VM holds the buckets a listener copies (fixturebuckets)"
+  on_vm "$vm" sh -c 'i=0; until "$1" -url "$2" -max-bytes-cap "$3"; do i=$((i + 1)); [ "$i" -lt 60 ] || exit 1; sleep 1; done' \
+    sh "$(remote_fixturebuckets)" "nats://127.0.0.1:$(port_of nats)" "$((256 << 20))" >/dev/null ||
+    die "fixturebuckets could not apply the topology table to NATS on the $vm VM"
+  note "NATS on the $vm VM holds the topology table's stores (fixturebuckets)"
 }
 
 # ---- the stub embedder --------------------------------------------------------------------------

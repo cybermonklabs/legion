@@ -56,11 +56,11 @@
 # ---- the windows, and why they are these numbers ------------------------------------------------
 # The two running listeners judge every record with
 #   ENVOY_SESSION_LIVE_WINDOW=30s     a stall reads unresponsive six heartbeats after the last one
-#   ENVOY_SESSION_GONE_HORIZON=10m    longer than check 2's bus outage and check 8's 7-minute
-#                                     stall, so neither reads gone while it is only stalled
-#   ENVOY_SESSION_REAP_INTERVAL=20s   a change to the bucket's maximum age reaches both inside the
-#                                     two minutes check 8 allows, and a record past the horizon is
-#                                     deleted promptly
+#   ENVOY_SESSION_GONE_HORIZON=10m    longer than check 2's bus outage, so it does not read gone
+#                                     while it is only stalled
+#   ENVOY_SESSION_REAP_INTERVAL=20s   each listener reads the bucket's age on this pass, inside the
+#                                     one topology read check 8 allows, and a record past the
+#                                     horizon is deleted promptly
 #   ENVOY_ROLE_CLAIM_REAP_INTERVAL=20s  the role claim reaper has a period of its own, five
 #                                     minutes by deployment default, and checks 4 and 6 wait out a
 #                                     pass of it; at that default each wait would cost five minutes
@@ -71,16 +71,17 @@
 # thing that check measures is the latency from a SIGKILL to `gone`, and ten minutes of waiting
 # would measure the same boundary no better.
 #
-# The session bucket's maximum age is 2h for the whole run but check 8. At the 5 minutes of a
-# bucket an older listener created, which the live bucket keeps until ENVOY_SESSION_MAX_AGE raises
-# it, JetStream removes a stalled session's key at five minutes — before the gone horizon can be
-# reached — so no stalled session could ever read `unresponsive` and nothing above could be
-# proved at all. Raising it is the rollout this issue's sibling carries (dispatch://INFRA-887), and
-# check 8 is its proof: the two running listeners leave ENVOY_SESSION_MAX_AGE unset, so neither
-# writes the bucket's age and both adopt what the bucket carries (applyMaxAge, on every reaper
-# pass). The run's store is new, so fixturebuckets creates the bucket at 2h (session.BucketMaxAge),
-# and the setup checks that both listeners read that age. Only in check 8 does a listener of the
-# run's own write the age: the older 5m, the raise back to 2h, and the rollback to 5m.
+# The session bucket's maximum age is 2h for the whole run but check 8: the run's provisioning step
+# (fixturebuckets, the table's apply) makes the bucket at the table's 2h, and the setup checks that
+# both listeners read that age. At the 5 minutes of a bucket an older listener created, JetStream
+# would remove a stalled session's key at five minutes — before the gone horizon can be reached —
+# so no stalled session could ever read `unresponsive` and nothing above could be proved at all.
+# No listener writes the age: the provisioning step owns it (`envoy-infra topology apply
+# --session-max-age` in a deployment), and each listener reads the deployed age and the inputs'
+# digest on every topology read. Check 8 is the proof of that route: a second apply raises the age
+# to 3h, and both running listeners report the raised age and the new digest within one read; a
+# third apply asks for 5m, and is refused, since the apply never lowers an age (JetStream would
+# delete every record older than a lower one at once), and both listeners still report 3h.
 #
 # ---- the named checks ---------------------------------------------------------------------------
 # Each prints `PASS <name>` or `FAIL <name>: <reason>`, every selected check runs whatever the one
@@ -274,7 +275,6 @@ listener_b_pid=
 listener_a_keeper_pid=
 listener_b_keeper_pid=
 dispatch_keeper_pid=
-maxage_pid=
 shortlistener_pid=
 dispatch_pid=
 exceptions_pid=
@@ -289,7 +289,6 @@ nats_url=
 port_a=
 port_b=
 short_port=
-maxage_port=
 dispatch_port=
 dispatch_url=
 omp_session=
@@ -306,11 +305,11 @@ role_reap_interval=20s
 heartbeat_ms=5000
 max_age=2h
 max_age_shown=2h0m0s
-# older_bucket_max_age is the 5m maximum age of a bucket an older listener created. The live
-# bucket keeps that age until ENVOY_SESSION_MAX_AGE raises it. A listener of this build creates a
-# bucket at 2h.
-older_bucket_max_age=5m
-older_bucket_max_age_shown=5m0s
+# raised_max_age is check 8's raise, applied over the run's 2h; lowered_max_age is the age it then
+# asks for and is refused, the 5m of a bucket an older listener created.
+raised_max_age=3h
+raised_max_age_shown=3h0m0s
+lowered_max_age=5m
 
 # own_session PIDFILE COMMAND… runs COMMAND in a session of its own and writes its pid and its start
 # time to PIDFILE (record_pid_sh, lib/process-tree.sh, before it execs COMMAND, so both are
@@ -377,7 +376,6 @@ cleanup() {
   stop_pid "$role_forwards_pid"
   stop_pid "$dispatch_pid"
   stop_pid "$shortlistener_pid"
-  stop_pid "$maxage_pid"
   stop_pid "$listener_a_pid"
   stop_pid "$listener_b_pid"
   stop_pid "$listener_a_keeper_pid"
@@ -537,6 +535,22 @@ last_seen() {
 healthz_max_age_is() {
   api "$1" GET /healthz || return 1
   [ "$(jq -r '.session_max_age // empty' "$answer")" = "$2" ]
+}
+
+# healthz_inputs PORT prints the inputs' digest that listener's /healthz says the deployed
+# topology carries (topology.inputs).
+healthz_inputs() {
+  api "$1" GET /healthz || return 1
+  jq -er '.topology.inputs // empty' "$answer"
+}
+
+# healthz_reads_apply PORT AGE OLD: that listener's /healthz says the session bucket carries AGE and
+# the topology carries an inputs' digest other than OLD.
+healthz_reads_apply() {
+  local inputs
+  healthz_max_age_is "$1" "$2" || return 1
+  inputs=$(healthz_inputs "$1") || return 1
+  [ -n "$inputs" ] && [ "$inputs" != "$3" ]
 }
 
 # role_reason_is PORT ROLE WANT: the role lookup's `reason` is WANT (`lapsed` while its holder has
@@ -741,16 +755,18 @@ nats_port=$(report_port "$evidence/logs/natsd.log" 'Listening for client connect
   fail "natsd logged no client port; see $evidence/logs/natsd.log"
 nats_url=nats://127.0.0.1:$nats_port
 note "NATS on $nats_url, its JetStream store in $work/nats-store"
-# No listener creates a bucket it copies: the run provisions its own server with them
-# before the listeners start. The store keeps them across the outage check's restart of natsd.
+# No listener creates a bucket it copies or writes the session bucket's age: the run's provisioning
+# step applies the table to its own server, at the table's 2h, before the listeners start. natsd's
+# store keeps every store across the outage check's restart of natsd.
 provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
 
 # start_listener NAME KEEPER starts one of the two running listeners on the port its keeper holds,
 # so a listener stopped and started again comes back on the same port and nothing can take it in
-# between. Neither is given ENVOY_SESSION_MAX_AGE: both adopt the age the bucket carries, which is
-# what lets a listener of the run's own move it under them. Each listener of the run gets a machine
-# id of its own, because the durable consumer a listener binds is named after it and a second
-# listener of the same name is refused the bind and shuts itself down.
+# between. Neither writes the session bucket's age: both read the age and the inputs' digest the
+# table's apply left, on every topology read, which is what lets a later apply move them under
+# them (apply_session_age). Each listener of the run gets a machine id of its own, because the
+# durable consumer a listener binds is named after it and a second listener of the same name is
+# refused the bind and shuts itself down.
 start_listener() {
   start_kept "$1" "$2" ENVOY_LISTEN_FD -- env -i PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" \
     ENVOY_LISTEN_FD=3 ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
@@ -771,28 +787,21 @@ start_listener listener_b listener_b_keeper
 await_start listener_b "$listener_b_pid" 60 "listener B to serve" serving "$port_b"
 note "listener A on 127.0.0.1:$port_a, listener B on 127.0.0.1:$port_b"
 
-# set_max_age AGE runs one listener of the run's own with ENVOY_SESSION_MAX_AGE=AGE and stops it:
-# its registry writes that age on the session bucket as it opens, and the two running listeners
-# read it back on their own reaper passes. It is how this proof moves the bucket's maximum age
-# without restarting the listeners whose /healthz it then reads.
-set_max_age() {
-  rm -f "$work/maxage.port"
-  start_held maxage maxage_port ENVOY_LISTEN_FD -- env -i PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" \
-    ENVOY_LISTEN_FD=3 ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
-    ENVOY_MACHINE_ID="envoy-session-states-maxage-$$" ENVOY_LISTEN_HOST=127.0.0.1 \
-    NATS_URLS="$nats_url" ENVOY_SESSION_MAX_AGE="$1" "$work/bin/envoy-listener"
-  await_start maxage "$maxage_pid" 60 "the maximum-age listener to serve" serving "$maxage_port"
-  stop_pid "$maxage_pid"
-  maxage_pid=
+# apply_session_age AGE LOG applies the table again at the session age AGE (fixturebuckets
+# -session-max-age), the provisioning step's route to the bucket's age, writing what it printed to
+# LOG, and answers its exit status. It is how this proof moves the age without restarting the
+# listeners whose /healthz it then reads.
+apply_session_age() {
+  "$work/bin/fixturebuckets" -url "$nats_url" -session-max-age "$1" >"$2" 2>&1
 }
 
-# The run's store is new, so listener A created the session bucket, at the 2h a listener of this
-# build gives a new bucket. Both listeners must read that age before any check runs.
+# The run's store is new, so the run's apply made the session bucket at the table's 2h. Both
+# listeners must read that age before any check runs.
 until_true 120 "listener A to read the new bucket's $max_age maximum age" \
   healthz_max_age_is "$port_a" "$max_age_shown"
 until_true 120 "listener B to read the new bucket's $max_age maximum age" \
   healthz_max_age_is "$port_b" "$max_age_shown"
-note "the session bucket's maximum age is $max_age, the age listener A created it with"
+note "the session bucket's maximum age is $max_age, the age the run's apply made it with"
 watch_exceptions
 
 if [ -n "$needs_dispatch" ]; then
@@ -1780,39 +1789,42 @@ check_every_plugin_shows_the_state() {
 }
 
 # ---- 8. a change to the bucket's maximum age reaches both listeners ---------------------------------------
-# The rollout this issue's sibling carries (dispatch://INFRA-887). The raise is proved for a session
-# stalled *after* it, never one stalled before: raising a bucket's maximum age restores no key
-# JetStream has already removed. That restatement is this issue's architect's.
+# The provisioning step owns the session bucket's age: no listener writes it, and each reads the
+# deployed age (every ENVOY_SESSION_REAP_INTERVAL) and the inputs' digest (every topology read, 30
+# seconds) from the stores. A second apply of the table at a longer age (apply_session_age) raises
+# the bucket's age and stamps the new inputs' digest on every store, and both running listeners
+# report both within one topology read. An apply at a shorter age is refused, naming the session
+# bucket's age: internal/topology's Apply never lowers an age, since JetStream deletes every record
+# older than a lower one at once. The bucket keeps the raised age, which both listeners still
+# report a read later. After the refusal the check reads only the refusal and the age.
 check_max_age_change_reaches_both_listeners() {
-  local late=ses_ess_maxage_$$ stall=420
-  set_max_age "$older_bucket_max_age"
-  wait_until 120 "listener A to read the older bucket's $older_bucket_max_age maximum age" \
-    healthz_max_age_is "$port_a" "$older_bucket_max_age_shown" || return 1
-  wait_until 120 "listener B to read the older bucket's $older_bucket_max_age maximum age" \
-    healthz_max_age_is "$port_b" "$older_bucket_max_age_shown" || return 1
-  note "the bucket is at the older bucket's maximum age, which both listeners now report"
-  set_max_age "$max_age"
-  wait_until 120 "listener A to read the raised $max_age maximum age" \
-    healthz_max_age_is "$port_a" "$max_age_shown" || return 1
-  wait_until 120 "listener B to read the raised $max_age maximum age" \
-    healthz_max_age_is "$port_b" "$max_age_shown" || return 1
-  note "the raise to $max_age reached both running listeners' /healthz"
-  registered "$late" "notifications.agent.$late" || return 1
-  note "registered $late after the raise; stalling it ${stall}s, past the older bucket's maximum age"
-  sleep "$stall"
-  state_is "$port_a" "$late" unresponsive unresponsive ||
-    refuse "a session stalled ${stall}s after the raise reads '$state', not unresponsive; at the older bucket's maximum age its key would be gone by now" || return 1
-  state_is "$port_b" "$late" unresponsive unresponsive ||
-    refuse "listener B reads the stalled session '$state', not unresponsive" || return 1
-  set_max_age "$older_bucket_max_age"
-  wait_until 120 "listener A to read the rolled-back $older_bucket_max_age maximum age" \
-    healthz_max_age_is "$port_a" "$older_bucket_max_age_shown" || return 1
-  wait_until 120 "listener B to read the rolled-back $older_bucket_max_age maximum age" \
-    healthz_max_age_is "$port_b" "$older_bucket_max_age_shown" || return 1
-  wait_until 300 "the stalled session to be gone under the rolled-back maximum age" \
-    state_is "$port_a" "$late" unresponsive gone || return 1
-  wait_until 120 "listener B to read it gone too" state_is "$port_b" "$late" unresponsive gone || return 1
-  note "the rollback to $older_bucket_max_age reached both listeners, and the session stalled past it then reads gone"
+  local read_bound=45 before inputs_a inputs_b
+  local raise_log="$evidence/logs/fixturebuckets-raise.log" lower_log="$evidence/logs/fixturebuckets-lower.log"
+  before=$(healthz_inputs "$port_a") ||
+    refuse "listener A's /healthz names no topology inputs digest before the raise" || return 1
+  apply_session_age "$raised_max_age" "$raise_log" ||
+    refuse "the apply at a session age of $raised_max_age failed; see $raise_log" || return 1
+  wait_until "$read_bound" "listener A to read the raised $raised_max_age age and a new inputs digest" \
+    healthz_reads_apply "$port_a" "$raised_max_age_shown" "$before" || return 1
+  wait_until "$read_bound" "listener B to read the raised $raised_max_age age and a new inputs digest" \
+    healthz_reads_apply "$port_b" "$raised_max_age_shown" "$before" || return 1
+  inputs_a=$(healthz_inputs "$port_a") && inputs_b=$(healthz_inputs "$port_b") ||
+    refuse "a listener's /healthz names no topology inputs digest after the raise" || return 1
+  [ "$inputs_a" = "$inputs_b" ] ||
+    refuse "after the raise listener A reports the inputs digest $inputs_a and listener B $inputs_b, want one digest" || return 1
+  note "the raise to $raised_max_age reached both listeners within one topology read, with the inputs digest $inputs_a in place of $before"
+
+  if apply_session_age "$lowered_max_age" "$lower_log"; then
+    refuse "the apply at a session age of $lowered_max_age, below the applied $raised_max_age, succeeded; want it refused, since the apply never lowers an age" || return 1
+  fi
+  grep -qF "stream KV_envoy_sessions: max_age" "$lower_log" ||
+    refuse "the refused apply at $lowered_max_age names no session bucket age (stream KV_envoy_sessions: max_age); see $lower_log" || return 1
+  sleep "$read_bound"
+  healthz_max_age_is "$port_a" "$raised_max_age_shown" ||
+    refuse "a read after the refused apply, listener A reports the session age '$(jq -r '.session_max_age // empty' "$answer")', want the applied $raised_max_age_shown" || return 1
+  healthz_max_age_is "$port_b" "$raised_max_age_shown" ||
+    refuse "a read after the refused apply, listener B reports the session age '$(jq -r '.session_max_age // empty' "$answer")', want the applied $raised_max_age_shown" || return 1
+  note "the apply at $lowered_max_age was refused naming the session bucket's age, and both listeners still report $raised_max_age_shown a read later"
 }
 
 # ---- the run -----------------------------------------------------------------------------------------

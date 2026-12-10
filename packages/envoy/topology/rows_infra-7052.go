@@ -71,16 +71,16 @@ func measureSizing() *Sizing {
 // TestEveryNewStoreRowNamesTheSourceOfEachNumber names each owed number.
 const floorMaxBytes = 64 << 20
 
-// legionTasksSizing is legiontasks.Bucket's input: one key per claim, which the bucket keeps with
-// no age and whose delete leaves a marker for good, so no finite bound on its keys is known; and
-// the hold barrier.
+// legionTasksSizing is legiontasks.Bucket's input: no code writes the bucket, so it holds no key but
+// the hold barrier (keyedRowsDecision, item 3). Whoever writes it later brings its own bound.
 func legionTasksSizing() *Sizing {
+	const none = "no code writes it: no daemon package imports envoy/legiontasks on main or on any open head, and only the listener's task relay reads it (cmd/listener/task_relay.go). The person retired its design (dispatch://INFRA-2811/ask/b7b7f3fb-40cc-4799-b08d-23cd0a4254da), and INFRA-8609's spec version 10 replaces it (" + keyedRowsDecision + ", item 3)"
 	return &Sizing{
 		Terms: []Term{
 			{
-				What:    "claims' current tasks",
-				Size:    Number{Owed: "INFRA-7052: a bound on a key's length. A key is a claim token, legion-<project>-<issue>-<n>-<agent>, which no code bounds in length (packages/daemon/internal/claim AgentToken); a value is at most 29 bytes, {\"task\":<uint64>} (legiontasks Value.Encode), and no build carries the daemon's writer, whose headers the record holds"},
-				Count:   &Number{Owed: "INFRA-7052: a finite bound on the keys. One key per claim stays until the daemon replaces or deletes it, the bucket has no age, so a delete's marker stays for good (legiontasks Config), and no build carries the daemon's writer"},
+				What:    "task keys",
+				Size:    Number{Value: "0", Source: none},
+				Count:   &Number{Value: "0", Source: none},
 				History: oneRecordPerKey(),
 			},
 			holdBarrier(legiontasks.Bucket),
@@ -178,9 +178,9 @@ func rowsINFRA7052() []Store {
 				Replicas: 3,
 			},
 			Owner:     "INFRA-7052",
-			Writer:    "the Legion daemon, the bucket's one writer (legiontasks)",
-			WriteRule: "one key per claim holding its current task, replaced on each change",
-			Source:    "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config); the byte limit is Sizing's, and the 64 MiB floor while its keys have no finite bound",
+			Writer:    "none: no code writes it; the listener's task relay reads it (cmd/listener/task_relay.go)",
+			WriteRule: "holds no key but the hold barrier; the row stays because #6707's declared set names the bucket, and a later writer brings its own bound",
+			Source:    "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config); the byte limit is Sizing's 64 MiB floor, since no code writes the bucket (" + keyedRowsDecision + ", item 3)",
 			Sizing:    legionTasksSizing(),
 		},
 		{

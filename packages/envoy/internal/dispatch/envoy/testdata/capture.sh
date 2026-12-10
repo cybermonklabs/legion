@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Starts NATS, provisions the buckets a listener copies, then starts a development OIDC issuer
-# and the listener. --binaries must hold executable listener, natsd, fixturebuckets and
+# Starts NATS, applies the topology table to it (fixturebuckets), then starts a development OIDC
+# issuer and the listener. --binaries must hold executable listener, natsd, fixturebuckets and
 # dev-oidc-issuer binaries.
 set -euo pipefail
 
@@ -79,10 +79,11 @@ env -i PATH="$PATH" "$binaries/natsd" -p -1 -store_dir "$work/nats-store" >"$wor
 nats_pid=$!
 nats_address=$(await "$nats_pid" "$work/nats.log" 'the NATS client address' reported_address \
   'Listening for client connections on (?<address>127\.0\.0\.1:[0-9]+)$' "$work/nats.log")
-if ! "$binaries/fixturebuckets" -url "nats://$nats_address" >"$work/fixturebuckets.log" 2>&1; then
-  cat -- "$work/fixturebuckets.log" >&2
-  fail "fixturebuckets failed to provision nats://$nats_address with the buckets a listener copies"
-fi
+# No listener creates a bucket it copies: the topology table is applied to natsd before the
+# listener starts, as a deployment's provisioning step applies it. natsd's file store holds the
+# table's byte limits.
+env -i PATH="$PATH" "$binaries/fixturebuckets" -url "nats://$nats_address" >"$work/fixturebuckets.log" 2>&1 ||
+  fail "fixturebuckets could not apply the topology table to natsd: $(<"$work/fixturebuckets.log")"
 
 audience=legion-envoy-listener
 dispatch_account=system:serviceaccount:fixture:dispatch

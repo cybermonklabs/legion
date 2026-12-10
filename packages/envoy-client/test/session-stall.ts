@@ -66,7 +66,8 @@ const REAP_INTERVAL_MS = 2_000;
  * The session bucket's maximum age, far above the gone horizon. It is the setting that makes the
  * horizon mean anything: the bucket drops a record this long after the last registration whatever
  * the horizon says, so an age below the horizon would take a stalled session's record away before
- * it could be read as unresponsive — which reads as `gone`, the very bug this rig exists for.
+ * it could be read as unresponsive — which reads as `gone`, the very bug this rig exists for. The
+ * stack's provisioning step applies the table at it (`sessionMaxAge`): the listener writes no age.
  */
 const SESSION_MAX_AGE_MS = 30 * 60_000;
 
@@ -505,12 +506,12 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
   beforeAll(async () => {
     const start = startStoppableEnvoyStack({
       work: stackDirectory,
+      sessionMaxAge: goDuration(SESSION_MAX_AGE_MS),
       listenerEnv: {
         ENVOY_SESSION_LIVE_WINDOW: goDuration(LIVE_WINDOW_MS),
         ENVOY_SESSION_GONE_HORIZON: goDuration(GONE_HORIZON_MS),
         ENVOY_SESSION_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
         ENVOY_ROLE_CLAIM_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
-        ENVOY_SESSION_MAX_AGE: goDuration(SESSION_MAX_AGE_MS),
       },
     });
     stopStack = start.stop;

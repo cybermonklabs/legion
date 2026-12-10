@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/container"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
@@ -193,13 +192,15 @@ func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
 	if err != nil {
 		t.Fatalf("start NATS: %v", err)
 	}
-	// The buckets the listener copies are there before it starts, as `envoy-infra buckets` leaves a
-	// deployment's: no listener creates one, and one started without them waits at its start.
+	// The table is applied before the listener starts (testnats.Provisioned), as a deployment's
+	// provisioning step applies it: no listener creates a bucket it copies, and one started without
+	// them waits at its start. The container's file store has no limit of its own, so the rows'
+	// byte limits are capped (testnats.FixtureMaxBytesCap).
 	natsURL, err := natsC.ConnectionString(ctx)
 	if err != nil {
 		t.Fatalf("NATS connection string: %v", err)
 	}
-	bustest.ProvisionURL(t, natsURL, 1)
+	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 
 	listenerC, err := testcontainers.Run(ctx, image,
 		network.WithNetwork([]string{"listener"}, net),

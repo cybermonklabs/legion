@@ -1893,8 +1893,8 @@ kv_replicas_add() {
 }
 
 # nats_purge: ENVOY_NOTIFICATIONS, every KV bucket and the fixture's marker stream
-# (internal/bus/bustest's ENVOY_TEST_FIXTURE) removed, so the reset's nats_provision makes the
-# buckets again: fixturebuckets leaves a server that holds the marker as it is.
+# (internal/bus/bustest's ENVOY_TEST_FIXTURE) removed, so the reset's nats_provision makes them
+# again: fixturebuckets applies the topology table on every run, making each store it finds missing.
 nats_purge() {
   local streams s
   streams=$(nats_box stream ls --names) || die "nats stream ls failed through nats-box"
@@ -1908,12 +1908,13 @@ nats_purge() {
 
 kv_delete() { nats_box kv del "$1" -f >/dev/null || die "nats kv del $1 failed"; }
 
-# nats_provision: the buckets a listener copies, made on the copy's NATS on three replicas, since
-# no listener creates one: before up's first start of the listener, and before each
-# reset's, after nats_purge deleted them. fixturebuckets provisions only a server on this
-# machine's loopback, so it reaches NATS through a kubectl port-forward of the nats Service on a
-# local port the kernel chose, which ends with it. The buckets are the copy's, so the lock is read
-# first, as for every write into the copy.
+# nats_provision: the topology table applied to the copy's NATS on three replicas, each byte limit
+# capped at 256 MiB, since the chart's 18Gi file store per member cannot reserve the table's own
+# limits, and no listener creates a bucket it copies: before up's first start of the listener, and
+# before each reset's, after nats_purge deleted the stream and the buckets. fixturebuckets
+# provisions only a server on this machine's loopback, so it reaches NATS through a kubectl
+# port-forward of the nats Service on a local port the kernel chose, which ends with it. The stores
+# are the copy's, so the lock is read first, as for every write into the copy.
 nats_provision() {
   local log=$RUN_DIR/logs/nats-provision.log pf port="" deadline rc=0
   copy_is_ours "the copy's NATS" ||
@@ -1936,16 +1937,16 @@ nats_provision() {
     fi
     sleep 0.5
   done
-  "$FIXTUREBUCKETS" -url "nats://127.0.0.1:$port" -replicas 3 >>"$log" 2>&1 || rc=$?
+  "$FIXTUREBUCKETS" -url "nats://127.0.0.1:$port" -replicas 3 -max-bytes-cap $((256 << 20)) >>"$log" 2>&1 || rc=$?
   kill "$pf" 2>/dev/null || true
   wait "$pf" 2>/dev/null || true
-  ((rc == 0)) || die "fixturebuckets could not create the KV buckets of the copy's NATS on 3 replicas: $(tail -n 3 "$log" | tr '\n' ' ')"
-  note "the copy's NATS holds the buckets a listener copies, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
+  ((rc == 0)) || die "fixturebuckets could not apply the topology table to the copy's NATS on 3 replicas: $(tail -n 3 "$log" | tr '\n' ' ')"
+  note "the copy's NATS holds the topology table's stores, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
 }
 
-# start_copy: the buckets a listener copies (nats_provision), then the listener, so it creates
-# ENVOY_NOTIFICATIONS on three replicas, then Dispatch, until /healthz reports ok and nats; then
-# the replica check.
+# start_copy: the topology table (nats_provision), ENVOY_NOTIFICATIONS among its stores on three
+# replicas, then the listener, then Dispatch, until /healthz reports ok and nats; then the replica
+# check.
 start_copy() {
   nats_provision
   scale_to listener 1
@@ -4189,8 +4190,8 @@ replay_prepare_run() {
   replay_prepare_move_ids
   s_restore=$(elapsed_since "$t0")
 
-  # The buckets a listener copies made again on the purged NATS (nats_provision), the listener
-  # first (it creates ENVOY_NOTIFICATIONS on three replicas), then Dispatch at the run's commit,
+  # The table applied again to the purged NATS (nats_provision), ENVOY_NOTIFICATIONS among its
+  # stores on three replicas, then the listener, then Dispatch at the run's commit,
   # which migrates the seed forward before it serves /healthz.
   t0=$EPOCHREALTIME
   nats_purge

@@ -19,11 +19,12 @@ func TestMain(m *testing.M) {
 }
 
 // startCheckoutListener runs this checkout's listener rather than the pinned release. The
-// listener does not create copied buckets, so the test provisions its server before startup.
-func startCheckoutListener(t *testing.T, options testenvoy.Options) *testenvoy.Listener {
+// listener creates no bucket it copies, so the test applies the table to its server before startup
+// (testbuild.ProvisionFixtureBuckets, with provision's flags).
+func startCheckoutListener(t *testing.T, options testenvoy.Options, provision ...testbuild.FixtureOption) *testenvoy.Listener {
 	t.Helper()
 	url := testnats.URL(t)
-	testbuild.ProvisionFixtureBuckets(t, url)
+	testbuild.ProvisionFixtureBuckets(t, url, provision...)
 	return testenvoy.Start(t, testbuild.EnvoyBinary(t, "./cmd/listener"), url, options)
 }
 
@@ -60,12 +61,11 @@ func TestAStartedListenerAnswersItsHealthAndItsSessionList(t *testing.T) {
 }
 
 // The session age the caller names reaches the listener, so the rig runs the age production sets
-// rather than whatever the listener's own default is.
+// rather than whatever the table's own default is: the caller names it to the table's apply, which
+// sets the bucket's age before the listener starts, as a deployment's provisioning step does.
 func TestTheSessionAgeTheCallerNamesReachesTheListener(t *testing.T) {
 	t.Parallel()
-	listener := startCheckoutListener(t, testenvoy.Options{
-		SessionAge: 10 * time.Minute,
-	})
+	listener := startCheckoutListener(t, testenvoy.Options{}, testbuild.FixtureSessionMaxAge(10*time.Minute))
 
 	health := get(t, listener, "/healthz")
 	if got := health["session_max_age"]; got != "10m0s" {

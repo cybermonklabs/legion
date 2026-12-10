@@ -90,8 +90,8 @@ own issue, so its own role: `ACME-9001` is the role a live holder holds.
 | `503-bus-unanswered` | The NATS server stopped under the listener after `/v1` opened. |
 | `503-maybe-stored-in-process` | Three NATS servers. The listener is connected to `n1` alone; its stream is held in three copies led by `n1`, and each of its buckets in one copy on `n1` (a bucket elsewhere is raised to three copies, led by `n1`, and lowered to one, which keeps the leader), since a bucket's direct get may be answered by any copy. `n2` and `n3` are stopped (`SIGSTOP`) for the send: the first forward waits out its 2 s with no answer, and the next is refused as in process under the same `Nats-Msg-Id` until the 4 s window ends. |
 | `503-stored-copy-unreadable` | A publish stored for the holder, its stored message removed (`nats stream rmm`), and the same key again: the listener's record of that forward names the removed copy. |
-| `503-stored-copy-unreadable-maybe-stored` | A publish stored for holder B and its stored message removed, the role then claimed by holder A, and the listener started again, which keeps no record of the forward to B. The stream is filled to its `ENVOY_STREAM_MAX_BYTES`, and the same key sent: each forward to A fails with no refusal, the stream being full. A second into the send, B's claim record is written back with `nats kv put` (the listener's own claim route refuses a takeover while the stream is full, since it first stores a takeover record there), and the forward to B meets the stream's duplicate verdict, which names the removed copy. |
-| `504-delivery-failed` | A stream at its `ENVOY_STREAM_MAX_BYTES` (1 MiB), filled with `nats pub`: every forward is refused as full until the 4 s window ends. |
+| `503-stored-copy-unreadable-maybe-stored` | A publish stored for holder B and its stored message removed, the role then claimed by holder A, and the listener started again, which keeps no record of the forward to B. The stream is filled to its byte limit, 1 MiB, the limit its row takes in the full server's table apply (`fixturebuckets -row-max-bytes ENVOY_NOTIFICATIONS=1048576`), and the same key sent: each forward to A fails with no refusal, the stream being full. A second into the send, B's claim record is written back with `nats kv put` (the listener's own claim route refuses a takeover while the stream is full, since it first stores a takeover record there), and the forward to B meets the stream's duplicate verdict, which names the removed copy. |
+| `504-delivery-failed` | A stream at its byte limit (1 MiB, set by the full server's table apply), filled with `nats pub`: every forward is refused as full until the 4 s window ends. |
 | `504-receipt-timeout` | The listener at `d05a4bb416e`, and a live, self-subscribed holder no process answers for, so no receipt comes. |
 
 `503-stored-copy-unreadable-maybe-stored` is `deliveredHeld`'s stored-copy 503 with
@@ -129,37 +129,36 @@ cp "$CAPTURE_OUT"/*.json "$CAPTURE_OUT"/*.request.json.gz packages/daemon/intern
 It takes the commit of the listener, and answer ids where it makes only those; with none it makes
 every answer of a listener that confirms a role message before it answers, which is every answer
 but `504-receipt-timeout`. It builds `packages/envoy/cmd/listener` at that commit in a worktree of
-its own, and in the same worktree that commit's `fixturebuckets` where its tree holds one (below),
-`nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for both
-listeners), natscli v0.5.2, and, at the checkout's own commit, the capture program and the notify
-package's test binary (`go test -c`). Every listener and NATS server it starts listens on loopback
-alone, and each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its own and
-the settings the script gives it. The capture program reads each bearer from a file in
-`CAPTURE_WORK` (`-token-file`).
+its own, `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for
+both listeners), natscli v0.5.2, and, at the checkout's own commit, the capture program, the
+notify package's test binary (`go test -c`) and `fixturebuckets`, which applies the checkout's
+topology table to each NATS server before its listener starts, as the deployment's provisioning
+step does, each byte limit capped at 256 MiB (below). Every listener and NATS server it starts
+listens on loopback alone, and each listener starts under `env -i`, with an explicit `PATH`, a
+`HOME` of its own and the settings the script gives it. The capture program reads each bearer from
+a file in `CAPTURE_WORK` (`-token-file`).
 
 A listener of a commit whose tree holds `packages/envoy/internal/testnats/cmd/fixturebuckets`
 creates none of the key-value buckets it copies, and keeps its `/v1` shut until its NATS server
-holds them. For such a commit the script builds that command from the listener's worktree, with
-nothing but `go`, and runs it on each NATS server it starts, before the first listener there: the
+holds them. So the script runs `fixturebuckets`, built from the checkout with nothing but `go`, on
+each NATS server it starts, before the first listener there, whatever the listener's commit: the
 main server (port 4221), the cluster through `n1` (4231, once all three servers answer), the full
-stream's server (4241) and the receipt listener's (4251). It creates each bucket in one copy, the
-copies of a listener that sets no `ENVOY_NATS_REPLICAS`, as no listener the script starts sets it,
-and the marker stream `ENVOY_TEST_FIXTURE`, which the cluster's placement moves to `n1` as it
-moves a bucket. It acts once per server, so each later listener there, a restart included, finds
-the buckets as the run left them. On the main server it connects as `admin`, and the listener's
-own user keeps its publish deny; that URL carries the login, so it reaches the command in its
-environment (`FIXTUREBUCKETS_URL`), never in its arguments, and the command gets only that
-variable and an explicit `PATH`, none of the run's own environment. Its output goes to
+stream's server (4241) and the receipt listener's (4251). It applies the checkout's topology table
+there: each store in one copy, the copies of a listener that sets no `ENVOY_NATS_REPLICAS`, as no
+listener the script starts sets it, each byte limit capped at 256 MiB, and on the full stream's
+server the stream's own limit of 1 MiB (`-row-max-bytes ENVOY_NOTIFICATIONS=1048576`). It then
+leaves the marker stream `ENVOY_TEST_FIXTURE`, which the cluster's placement moves to `n1` as it
+moves a bucket. It runs once per server, so each later listener there, a restart included, finds
+the stores as the run left them. A listener of an older commit, such as either listener above,
+creates its buckets where it finds none, and keeps a stream the table stamped as it is; these
+fixtures were captured before the script applied the table, from such listeners on bare servers.
+On the main server `fixturebuckets` connects as `admin`, and the listener's own user keeps its
+publish deny; that URL carries the login, so it reaches the command in its environment
+(`FIXTUREBUCKETS_URL`), never in its arguments, and the command gets only that variable and an
+explicit `PATH`, none of the run's own environment. Its output goes to
 `logs/<server>.fixturebuckets.log` in `CAPTURE_WORK`. A failed build of it fails the run, and a
-failed provisioning stops the run with that output, in which the command names the server by its
-host and port alone. A commit whose tree holds no `fixturebuckets`, such as either listener above,
-built a listener that creates its own buckets: the script builds no such command for it and starts
-its listeners on bare servers, as when these fixtures were captured. It never builds the command
-from the checkout for another commit's listener. A commit whose `fixturebuckets` cannot read
-`FIXTUREBUCKETS_URL`, and answers with its usage (`usage: fixturebuckets -url ...`) where the
-variable is set, stops the run at its first provisioning with a message that says so, its output
-kept in that log: the script gives no `fixturebuckets` a server's URL in its arguments, since the
-main server's carries a login, and builds no other `fixturebuckets` for that commit.
+failed apply stops the run with that output, in which the command names the server by its host and
+port alone.
 
 Its environment:
 

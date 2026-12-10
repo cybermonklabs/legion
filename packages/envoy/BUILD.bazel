@@ -1348,8 +1348,10 @@ go_srcs(
 )
 
 # The fixture provisioning command, which packages/daemon/internal/intake and
-# packages/daemon/internal/testenvoy build with the host go (testbuild.ProvisionFixtureBuckets).
-# The other tests that start a listener provision their server in process (bustest).
+# packages/daemon/internal/testenvoy build with the host go (testbuild.ProvisionFixtureBuckets): it
+# applies the topology table (internal/testnats, internal/topology and topology, which these sources
+# hold). The other tests that start a listener provision their server in process
+# (testnats.Provisioned).
 # keep
 go_srcs(
     name = "fixturebuckets_go_srcs",

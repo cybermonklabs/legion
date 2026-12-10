@@ -10,7 +10,7 @@ These JSON bodies are the bytes a real listener returned, not answers written fo
 | `publish-kept-for.json` | `202`: Dispatch's verified principal publishes to a vacant role, and `kept_until` is about three hours after capture. |
 | `publish-kept-for-refused.json` | `403`: the same request with only the listener's shared token names `keep_for` in `expected`. |
 
-The capture starts NATS, provisions it with the buckets a listener copies, then starts a development OIDC issuer and the listener on loopback ports chosen by the kernel.
+The capture starts NATS, applies the topology table to it (`fixturebuckets`), then starts a development OIDC issuer and the listener on loopback ports chosen by the kernel.
 It registers `ses_fixture_a` with `notifications.dispatch.issue.T-1.>` and an unrelated team topic, `ses_fixture_b` with `notifications.dispatch.issue.*.marker`, and `ses_fixture_c` with only an unrelated team topic.
 B uses `*` in the issue-key position because `T` is too short to be a Dispatch project key.
 Before capturing the filtered reads, the script checks that A's unfiltered interest row includes its unrelated team topic.

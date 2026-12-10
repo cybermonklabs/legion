@@ -90,6 +90,13 @@ export interface EnvoyStackOptions {
    * is the only way to cross them in a test's seconds rather than the deployment's hour.
    */
   readonly listenerEnv?: Readonly<Record<string, string>>;
+  /**
+   * The session bucket's age, a Go duration such as `30m0s`, which the stack's provisioning step
+   * applies the table at (`fixturebuckets -session-max-age`); the table's own 2 hours when unset.
+   * The listener writes no age of its own, so this, not `ENVOY_SESSION_MAX_AGE` in
+   * `listenerEnv`, is how a caller sets how long a registration record survives.
+   */
+  readonly sessionMaxAge?: string;
   /** Called with each port the stack chooses, before the server it is for starts. */
   readonly portChosen?: PortChosen;
   /**
@@ -414,10 +421,11 @@ export async function stopProcess(child: Subprocess, signal: "SIGTERM" | "SIGINT
 }
 
 /**
- * Starts natsd with JetStream, uses fixturebuckets to provision the key-value buckets the
- * listener copies, and starts the listener on loopback. Resolves once the listener's /healthz
- * answers healthy and natsd holds `ENVOY_NOTIFICATIONS`. Invalid prebuilt binary paths, failed
- * builds, failed provisioning and startup failures reject with the cause.
+ * Starts natsd with JetStream, uses fixturebuckets to apply the topology table to it (every stream
+ * and bucket the listener opens, at `options.sessionMaxAge` when given), and starts the listener on
+ * loopback. Resolves once the listener's /healthz answers healthy and natsd holds
+ * `ENVOY_NOTIFICATIONS`. Invalid prebuilt binary paths, failed builds, failed provisioning and
+ * startup failures reject with the cause.
  * The NATS server has no authorization, and the listener holds the grant this checkout's
  * `infra/core.ListenerPermissions` renders, which answers every registration `consumer`.
  *
@@ -508,9 +516,15 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     const natsHostPort = addresses.client;
     const natsUrl = `nats://${natsHostPort}`;
     const monitor = `http://${addresses.monitor}`;
-    // No listener creates a bucket it copies: the stack's own natsd is given them first.
+    // No listener creates a bucket it copies: the table is applied to the stack's own natsd first,
+    // as a deployment's provisioning step applies it. natsd's file store holds the rows' byte
+    // limits, so the apply takes no cap.
     options.signal?.throwIfAborted();
-    const provision = Bun.spawn([path.join(bin, "fixturebuckets"), "-url", natsUrl], {
+    const provisionArgs = ["-url", natsUrl];
+    if (options.sessionMaxAge !== undefined) {
+      provisionArgs.push("-session-max-age", options.sessionMaxAge);
+    }
+    const provision = Bun.spawn([path.join(bin, "fixturebuckets"), ...provisionArgs], {
       env: { PATH },
       stdout: "ignore",
       stderr: "pipe",
@@ -522,7 +536,9 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     ]);
     options.signal?.throwIfAborted();
     if (provisionCode !== 0) {
-      throw new Error(`fixturebuckets -url ${natsUrl} exited ${provisionCode}: ${provisionError}`);
+      throw new Error(
+        `fixturebuckets ${provisionArgs.join(" ")} exited ${provisionCode}: ${provisionError}`
+      );
     }
 
     const listenerLog = path.join(work, "listener.log");

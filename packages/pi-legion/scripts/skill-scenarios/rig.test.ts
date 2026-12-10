@@ -1177,7 +1177,7 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       stderr:
         "waiting for Postgres at postgres://u@127.0.0.1:5432/postgres to answer a query\n" +
         "waiting for NATS at 127.0.0.1:4222 to send its INFO line\n" +
-        `skill-scenarios: fixturebuckets could not provision the NATS at 127.0.0.1:4222 with the buckets a listener copies; see ${services}/logs/fixturebuckets.log\n`,
+        `skill-scenarios: fixturebuckets could not apply the topology table to the NATS at 127.0.0.1:4222; see ${services}/logs/fixturebuckets.log\n`,
       log: "fixturebuckets: nats: no servers available for connection\n",
     });
   });

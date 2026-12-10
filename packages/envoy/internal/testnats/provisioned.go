@@ -3,8 +3,10 @@
 package testnats
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -13,10 +15,10 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ProvisionOption is a setting of Provisioned and ProvisionedConn: the inputs the table is declared
-// for (WithInputs), the copies its stores and declared consumers take (WithReplicas), a cap on its
-// byte limits (WithMaxBytesCap), or a change to one row (WithRowMaxBytes, WithRowMaxMsgs,
-// WithRowDiscard).
+// ProvisionOption is a setting of Provision, Provisioned and ProvisionedConn: the inputs the table
+// is declared for (WithInputs), the copies its stores and declared consumers take (WithReplicas), a
+// cap on its byte limits (WithMaxBytesCap), or a change to one row (WithRowMaxBytes,
+// WithRowMaxMsgs, WithRowDiscard).
 type ProvisionOption func(*provisioning)
 
 // provisioning is what a provisioning's options set.
@@ -55,6 +57,12 @@ func WithReplicas(n int) ProvisionOption {
 func WithMaxBytesCap(limit int64) ProvisionOption {
 	return func(p *provisioning) { p.maxBytesCap = limit }
 }
+
+// FixtureMaxBytesCap is the cap (WithMaxBytesCap) a Go test or harness gives a server with no file
+// store limit of its own, 8 MiB: every row then reserves at most that much, so the table's rows
+// fit the file store of any machine's disk, and the package's shared server (URL) holds the
+// reservations of every test that runs beside another on it.
+const FixtureMaxBytesCap int64 = 8 << 20
 
 // WithRowMaxBytes sets the byte limit of the row whose stream is name (topology.Store.Name: a
 // stream's name, KV_<bucket> for a bucket, OBJ_<store> for an object store) to maxBytes.
@@ -182,44 +190,73 @@ func Provisioned(t testing.TB, url string, opts ...ProvisionOption) {
 	ProvisionedConn(t, conn, opts...)
 }
 
-// ProvisionedConn applies the table (topology.DeclaredFor), with opts' changes, to the server conn
-// reaches, through internal/topology's Apply in the fixed consumer-name mode: every stream, bucket
-// and object store the server lacks, and each declared consumer, each store at the fixture's server
-// count of copies (fixtureReplicas, WithReplicas) on file storage, and fails t on any error. It
-// makes the stores a program's start no longer makes (dispatch://INFRA-7052, s-topology), and
-// connects no bus client: the internal tests of package bus call it, which internal/bus/bustest's
-// Provisioned cannot serve, since that package imports internal/bus. So this package imports
-// topology and internal/topology, and neither of them imports this package or internal/bus
-// (topology's TestTopologyImportsNoServingPackage).
+// ProvisionedConn applies the table to the server conn reaches, as Provision does with opts, and
+// fails t on any error. It makes the stores a program's start no longer makes
+// (dispatch://INFRA-7052, s-topology), and connects no bus client: the internal tests of package
+// bus call it, which internal/bus/bustest's Provisioned cannot serve, since that package imports
+// internal/bus. So this package imports topology and internal/topology, and neither of them
+// imports this package or internal/bus (topology's TestTopologyImportsNoServingPackage). Each
+// request waits until the end of a wait on a server's own fact (Context).
+func ProvisionedConn(t testing.TB, conn *natsgo.Conn, opts ...ProvisionOption) {
+	t.Helper()
+	if _, err := Provision(Context(t), conn, opts...); err != nil {
+		t.Fatalf("%v (the server at %s)", err, conn.ConnectedUrlRedacted())
+	}
+}
+
+// Provision applies the table (topology.DeclaredFor), with opts' changes, to the server conn
+// reaches, through internal/topology's Apply in the fixed consumer-name mode, and returns the
+// changes Apply made: every stream, bucket and object store the server lacks, and each declared
+// consumer, each store at the fixture's server count of copies (fixtureReplicas, WithReplicas) on
+// file storage, and each store the server holds moved toward its row as Apply moves one: it
+// lowers no age, message limit or copy count, sets no byte limit below the bytes a store holds,
+// and deletes nothing, and refuses each such difference in its error. So a second run with the
+// same options changes nothing, a run with a longer session age (WithInputs) raises the session
+// bucket's age and stamps the new inputs' digest on every store, and a run with a shorter one is
+// refused. It is the provisioning step of a fixture outside a test too: the fixturebuckets command
+// runs it on a script's own server, and natsd on its own behind the auth callout. Its error names
+// no part of the server's URL, which can carry a credential.
+//
+// ctx bounds each request: where ctx reports a deadline, the JetStream context Apply makes the
+// missing stores through and the jetstream client it reads and updates the others through each
+// wait for an answer until that deadline, in place of nats.go's five seconds.
 //
 // A cluster's stores are there once Apply returns, but a member that does not host one may route
 // no publish to it yet: a test that publishes through any member waits for that first
 // (Cluster.AwaitStream). A server's file store must reserve every byte limit the rows keep: three
 // copies of the table's limits fit LargeFileStoreLimit, and a server with no file store limit of
 // its own takes WithMaxBytesCap.
-func ProvisionedConn(t testing.TB, conn *natsgo.Conn, opts ...ProvisionOption) {
-	t.Helper()
+func Provision(ctx context.Context, conn *natsgo.Conn, opts ...ProvisionOption) ([]reconcile.Change, error) {
 	p := provisioning{inputs: topology.DefaultInputs()}
 	for _, opt := range opts {
 		opt(&p)
 	}
 	rows, replicas, err := p.rows(conn)
 	if err != nil {
-		t.Fatalf("provision the table: %v", err)
+		return nil, fmt.Errorf("provision the table: %w", err)
 	}
-	js, err := conn.JetStream(MaxWait(t))
+	var legacyOpts []natsgo.JSOpt
+	var clientOpts []jetstream.JetStreamOpt
+	if deadline, bounded := ctx.Deadline(); bounded {
+		wait := time.Until(deadline)
+		legacyOpts = append(legacyOpts, natsgo.MaxWait(wait))
+		clientOpts = append(clientOpts, jetstream.WithDefaultTimeout(wait))
+	}
+	js, err := conn.JetStream(legacyOpts...)
 	if err != nil {
-		t.Fatalf("provision the table: open JetStream: %v", err)
+		return nil, fmt.Errorf("provision the table: open JetStream: %w", err)
 	}
-	updater, err := jetstream.New(conn, RequestTimeout(t))
+	updater, err := jetstream.New(conn, clientOpts...)
 	if err != nil {
-		t.Fatalf("provision the table: open the jetstream client: %v", err)
+		return nil, fmt.Errorf("provision the table: open the jetstream client: %w", err)
 	}
-	if _, err := reconcile.Apply(Context(t), js, updater, rows, reconcile.FixedNames); err != nil {
+	changes, err := reconcile.Apply(ctx, js, updater, rows, reconcile.FixedNames)
+	if err != nil {
 		copies := fmt.Sprint(replicas)
 		if replicas == 0 {
 			copies = "the table's own"
 		}
-		t.Fatalf("provision the table at %s copies on %s: %v", copies, conn.ConnectedUrlRedacted(), err)
+		return changes, fmt.Errorf("provision the table at %s copies: %w", copies, err)
 	}
+	return changes, nil
 }

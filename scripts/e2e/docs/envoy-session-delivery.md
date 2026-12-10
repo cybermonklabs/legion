@@ -71,7 +71,7 @@ Everything is built from the checkout, by the script itself unless a prebuilt in
 
 - `natsd` (`packages/envoy/internal/testnats/cmd/natsd`) with JetStream on a store directory of the run's own;
 
-- `fixturebuckets` (`packages/envoy/internal/testnats/cmd/fixturebuckets`), which provisions the run's NATS server with the buckets a listener copies before either listener starts;
+- `fixturebuckets` (`packages/envoy/internal/testnats/cmd/fixturebuckets`), which applies the topology table to the run's NATS server before either listener starts;
 
 - two listeners, machine id `shared`, where both sessions register, and machine id `dispatch`, the one Dispatch sends through, which names Dispatch's principal (below);
 

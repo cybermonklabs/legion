@@ -25,7 +25,6 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -332,13 +331,14 @@ const identityProbeBody = `{"message":"identity probe","role":"-identity-probe"}
 // startCopysListener starts the listener binary as the copy's manifests/listener.yaml configures
 // it, against the issuer at issuer and a NATS of its own, with ENVOY_OIDC_ACCOUNTS accounts and
 // Dispatch's principal testDispatchSubject, under the name what for its waits and failures; it
-// answers the process and its port. The NATS holds the buckets a listener copies before the
-// listener starts (bustest.ProvisionURL), as cluster.sh's nats_provision makes them in the copy:
-// no listener creates one, and a start that finds one missing waits, answering /healthz 503 "waiting".
+// answers the process and its port. The table is applied to the NATS before the listener starts
+// (testnats.Provisioned, each byte limit capped for a server with no file store limit of its own),
+// as cluster.sh's nats_provision applies it in the copy (fixturebuckets): no listener creates a
+// bucket it copies, and a start that finds one missing waits, answering /healthz 503 "waiting".
 func startCopysListener(t *testing.T, what, binary, issuer, accounts string) (*cmdtest.Process, int) {
 	t.Helper()
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionURL(t, natsURL, 1)
+	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	held := cmdtest.HoldPort(t)
 	cmd := exec.Command(binary)
 	cmd.Env = []string{

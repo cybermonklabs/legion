@@ -24,11 +24,11 @@ func testAdminKey(t *testing.T) string {
 	return key
 }
 
-// Behind the callout natsd makes every protected stream of the declared set as its own admin user
-// before any client connects, each at the build's configuration, so the dev stack's listener and
-// Dispatch, which run beside the auth service and make none, find them; the admin's seed is
-// written nowhere, and the configuration names its public key alone.
-func TestBehindTheCalloutTheDeclaredStreamsAreMadeAsTheAdmin(t *testing.T) {
+// Behind the callout natsd applies the whole table as its own admin user before any client
+// connects, each store at the build's configuration, so the dev stack's listener and Dispatch,
+// which run beside the auth service and make none, find them; the admin's seed is written nowhere,
+// and the configuration names its public key alone.
+func TestBehindTheCalloutTheTableIsAppliedAsTheAdmin(t *testing.T) {
 	admin, err := nkeys.CreateUser()
 	require.NoError(t, err)
 	adminKey, err := admin.PublicKey()
@@ -59,9 +59,8 @@ func TestBehindTheCalloutTheDeclaredStreamsAreMadeAsTheAdmin(t *testing.T) {
 	defer conn.Close()
 	js, err := conn.JetStream()
 	require.NoError(t, err)
-	made := 0
 	for _, stream := range streamset.Declared(streamset.Settings{}) {
-		if !stream.Protected || stream.Transient {
+		if stream.Transient {
 			continue
 		}
 		info, err := js.StreamInfo(stream.Name)
@@ -71,10 +70,8 @@ func TestBehindTheCalloutTheDeclaredStreamsAreMadeAsTheAdmin(t *testing.T) {
 			drift = append(drift, difference.String())
 		}
 		require.Empty(t, drift, "%s was made unlike the build's configuration", stream.Name)
-		made++
 	}
-	require.Equal(t, 10, made, "the declared set's protected streams")
-	require.NoError(t, makeStreams(url, admin), "a restart on the same store made them again")
+	require.NoError(t, makeStreams(url, admin), "a restart on the same store applied the table again")
 }
 
 // -callout-keys makes the auth callout's three keys once, writes each seed readable by its owner

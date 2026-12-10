@@ -36,9 +36,9 @@
 # readable JSON, before it reaches a VM; (b) up starts every container of the specification, in
 # order, each with exactly the CPU, memory and image arguments the table names, Dispatch with
 # host networking and the entrypoint its image needs, each image by digest and none by tag, the
-# buckets a listener copies made on NATS, by fixturebuckets on the NATS machine against its own
-# loopback, after NATS starts and before any listener does, the stub embedder before Dispatch,
-# and waits on /healthz; (c) up refuses an image named by tag;
+# topology table applied to NATS, its byte limits capped, by fixturebuckets on the NATS machine
+# against its own loopback, after NATS starts and before any listener does, the stub embedder
+# before Dispatch, and waits on /healthz; (c) up refuses an image named by tag;
 # (d) check prints expected beside found for every value and exits 0 when they agree, and
 # non-zero when a container's memory differs, when a production address answers from a VM, and
 # when a VM's maxRunDuration is not 259200 s, naming each; (e) check reads the instance's own
@@ -1429,9 +1429,9 @@ pass "up starts the nine containers of the specification, each by image digest"
 order=$(actions | grep -E '^(start |provision-nats$)' | sed 's/^start //')
 [ "$order" = "$(printf 'nats\nprovision-nats\nauth-proxy\nhub-listener\nload-listener-1\nload-listener-2\nload-listener-3\nload-listener-4\ndispatch-listener\ndispatch\n')" ] ||
   fail "up started the containers and provisioned NATS in the order: $order"
-grep -qxF "fixturebuckets	$nats_target	-url nats://127.0.0.1:4222" "$fake/actions.log" ||
-  fail "up did not run fixturebuckets on the NATS machine against NATS on that machine's loopback: $(grep_first '^fixturebuckets' "$fake/actions.log")"
-pass "up gives NATS the buckets a listener copies, on the NATS machine against its own loopback, after NATS starts and before any listener does"
+grep -qxF "fixturebuckets	$nats_target	-url nats://127.0.0.1:4222 -max-bytes-cap 268435456" "$fake/actions.log" ||
+  fail "up did not run fixturebuckets on the NATS machine against NATS on that machine's loopback, with its byte limit cap: $(grep_first '^fixturebuckets' "$fake/actions.log")"
+pass "up applies the topology table to NATS, its byte limits capped, on the NATS machine against its own loopback, after NATS starts and before any listener does"
 grep -q 'stub-embed' "$fake/loadgen.log" || fail "up did not start the stub embedder"
 stub_at=$(line_at 'loadgen	stub-embed')
 dispatch_at=$(line_at 'docker	.*run --name dispatch ')

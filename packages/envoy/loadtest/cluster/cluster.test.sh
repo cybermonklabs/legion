@@ -40,9 +40,10 @@
 # kubectl call any of them makes, the background heartbeat and sampler included, carries
 # `-n <namespace>`; every render of postgres.yaml that up and db-size apply passes the Postgres
 # container `-c jit=off`; each step and replay writes pg-stats-before.json and pg-stats-after.json;
-# up gives the copy's NATS the buckets a listener copies, on 3 replicas, through fixturebuckets
-# over a port-forward of svc/nats, after a read of the lock and before the listener starts; a
-# step's reset removes the fixture's marker stream with the buckets so that it makes them again;
+# up applies the topology table to the copy's NATS, on 3 replicas and its byte limits capped,
+# through fixturebuckets over a port-forward of svc/nats, after a read of the lock and before the
+# listener starts; a step's reset removes the fixture's marker stream with the buckets and applies
+# the table again;
 # a step's reset looks up the nats-box pod once; loadgen, envoy-dispatch and seed.json go into the
 # runner only when it does not hold them, and a step's directory is removed from the runner once
 # copied back; up builds the stored-order checker from the dispatch commit's own archive with
@@ -1056,16 +1057,12 @@ fi
 if [ "${*: -1}" = ./internal/testnats/cmd/fixturebuckets ]; then
   cat >"$out" <<'FIXTUREBUCKETS'
 #!/usr/bin/env bash
-# The fake fixturebuckets: as the real one, it leaves a server that holds the fixture's marker
-# stream (FAKE_DIR/fixture-marker, which the fake nats-box lists and removes) as it is, and on any
-# other makes the buckets and the marker. Each call is one line of FAKE_DIR/fixturebuckets.log:
-# what it did and its arguments.
-if [ -f "$FAKE_DIR/fixture-marker" ]; then
-  printf 'kept %s\n' "$*" >>"$FAKE_DIR/fixturebuckets.log"
-else
-  : >"$FAKE_DIR/fixture-marker"
-  printf 'provisioned %s\n' "$*" >>"$FAKE_DIR/fixturebuckets.log"
-fi
+# The fake fixturebuckets: as the real one, it applies the table on every run, whatever the server
+# holds, and writes the fixture's marker stream (FAKE_DIR/fixture-marker, which the fake nats-box
+# lists and removes). Each call is one line of FAKE_DIR/fixturebuckets.log: what it did and its
+# arguments.
+: >"$FAKE_DIR/fixture-marker"
+printf 'provisioned %s\n' "$*" >>"$FAKE_DIR/fixturebuckets.log"
 FIXTUREBUCKETS
   chmod +x "$out"
   exit 0
@@ -2113,7 +2110,7 @@ run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
 cmp -s "$prebuilt/loadgen" "$run_dir/loadgen" || fail "the run's loadgen is not the prebuilt one"
 cmp -s "$prebuilt/envoy-dispatch" "$run_dir/envoy-dispatch" || fail "the run's stored-order checker is not the prebuilt one"
 cmp -s "$prebuilt/fixturebuckets" "$run_dir/fixturebuckets" || fail "the run's fixturebuckets is not the prebuilt one"
-grep -qxF -- "provisioned -url nats://127.0.0.1:14222 -replicas 3" "$fake/fixturebuckets.log" ||
+grep -qxF -- "provisioned -url nats://127.0.0.1:14222 -replicas 3 -max-bytes-cap 268435456" "$fake/fixturebuckets.log" ||
   fail "up did not provision the copy's NATS with prebuilt fixturebuckets"
 jq -e --arg c "$commit_ok" --arg s "$(sha256sum <"$prebuilt/envoy-dispatch" | cut -d' ' -f1)" \
   '.stored_order == {dispatch_commit: $c, built_from: $c, overlay_source: null, overlay_files: [], registration: null, renderer_matches: true, sha256: $s, prebuilt: true}' \
@@ -2211,10 +2208,11 @@ grep -qF "building the stored-order checker, envoy-dispatch (static) of dispatch
 jq -e '.browsertype == null' "$run_dir/state.json" >/dev/null || fail "state.json without --browsertype-commit does not record browsertype null"
 [ "$(grep -c -- "^-n $ns cp $run_dir/envoy-dispatch runner:/work/envoy-dispatch " "$fake/kubectl.log")" = 1 ] ||
   fail "up did not copy envoy-dispatch into the runner"
-# The buckets a listener copies, which no listener creates: fixturebuckets on this pod
-# makes them on the copy's NATS, on 3 replicas, through a port-forward of svc/nats, which comes
-# right after a read of the lock and before the listener is scaled up.
-grep -qxF -- "provisioned -url nats://127.0.0.1:14222 -replicas 3" "$fake/fixturebuckets.log" ||
+# The topology table, whose buckets a listener copies and creates none of: fixturebuckets on this
+# pod applies it to the copy's NATS, on 3 replicas and with its byte limits capped at 256 MiB,
+# through a port-forward of svc/nats, which comes right after a read of the lock and before the
+# listener is scaled up.
+grep -qxF -- "provisioned -url nats://127.0.0.1:14222 -replicas 3 -max-bytes-cap 268435456" "$fake/fixturebuckets.log" ||
   fail "up did not make the buckets a listener copies on the copy's NATS, on 3 replicas, through the port-forward: $(cat "$fake/fixturebuckets.log" 2>/dev/null)"
 grep -qx -- "-n $ns port-forward svc/nats :4222" "$fake/kubectl.log" || fail "up did not port-forward svc/nats to a port the kernel chose"
 guarded_by_lock_read 'port-forward svc/nats' || fail "up's port-forward to the copy's NATS did not come right after a read of the lock"
@@ -2331,16 +2329,16 @@ pass "seed's loadgen jobs read the copy's credentials from files of mode 600 the
 
 run_cluster step --namespace "$ns" smoke 1 --duration 1m
 ((RC == 0)) || fail "step exited $RC"
-# The step's reset deletes the buckets and must make them again: it removes the fixture's marker
-# with them, since fixturebuckets leaves a server that holds the marker as it is.
-[ "$(tail -n1 "$fake/fixturebuckets.log")" = "provisioned -url nats://127.0.0.1:14222 -replicas 3" ] ||
-  fail "the step's reset did not make the buckets a listener copies again: $(cat "$fake/fixturebuckets.log")"
+# The step's reset deletes the stream and the buckets, with the fixture's marker, and applies the
+# table again before the listener starts.
+[ "$(tail -n1 "$fake/fixturebuckets.log")" = "provisioned -url nats://127.0.0.1:14222 -replicas 3 -max-bytes-cap 268435456" ] ||
+  fail "the step's reset did not apply the table again: $(cat "$fake/fixturebuckets.log")"
 marker_rm_at=$(grep -nF -- 'stream rm ENVOY_TEST_FIXTURE -f' "$fake/kubectl.log" | cut -d: -f1 | tail -n1)
 forward_at=$(grep -nF -- 'port-forward svc/nats' "$fake/kubectl.log" | cut -d: -f1 | tail -n1)
 listener_at=$(grep -nF -- 'scale deployment listener --replicas 1' "$fake/kubectl.log" | cut -d: -f1 | tail -n1)
 [ -n "$marker_rm_at" ] && ((marker_rm_at < forward_at && forward_at < listener_at)) ||
-  fail "the step's reset did not remove the marker (kubectl.log line ${marker_rm_at:-none}), then make the buckets (line $forward_at), then scale the listener up (line $listener_at)"
-pass "a step's reset removes the fixture's marker with the buckets and makes them again before it scales the listener up"
+  fail "the step's reset did not remove the marker (kubectl.log line ${marker_rm_at:-none}), then apply the table (line $forward_at), then scale the listener up (line $listener_at)"
+pass "a step's reset removes the fixture's marker with the buckets and applies the table again before it scales the listener up"
 for f in reset.json copy-meta.json meta.json summary.json postgres-settings.txt containers-before.tsv containers-after.tsv pg-stats-before.json pg-stats-after.json; do
   [ -f "$run_dir/steps/smoke/$f" ] || fail "the step directory has no $f"
 done

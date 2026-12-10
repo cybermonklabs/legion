@@ -134,9 +134,9 @@ until_true 60 "Postgres" docker exec "$pg_container" pg_isready -h 127.0.0.1 -U 
 docker run -d --name "$nats_container" --cpus 0.5 --memory 512m -p 127.0.0.1::4222 "$nats_image" -js >/dev/null
 until_true 90 "NATS" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
 nats_url="nats://127.0.0.1:$(docker port "$nats_container" 4222/tcp | head -1 | sed 's/.*://')"
-# No listener creates a bucket it copies: the run provisions its own server with them
-# before the listener starts.
-provision_fixture_buckets "$work/fixturebuckets" "$nats_url"
+# No listener creates a bucket it copies: the run applies the topology table to its own server
+# before the listener starts, its byte limits capped, since the container sets no file store limit.
+provision_fixture_buckets "$work/fixturebuckets" "$nats_url" "" -max-bytes-cap $((256 << 20))
 (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$operator/envoy-token")
 (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$operator/operator-token")
 ENVOY_API_TOKEN="$(cat "$operator/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=example-host-legion NATS_URLS=$nats_url \
