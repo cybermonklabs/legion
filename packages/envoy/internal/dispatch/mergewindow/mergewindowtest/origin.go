@@ -1,7 +1,16 @@
 // Package mergewindowtest holds the merge window's real-git fixtures.
+//
+// A package whose tests make origins (NewOrigin, NewHarness) runs them through Main (or Run),
+// which builds testdata/origin.sh's origin once for the test binary, so each test copies it
+// rather than running the script again:
+//
+//	func TestMain(m *testing.M) { os.Exit(mergewindowtest.Main(m)) }
 package mergewindowtest
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,30 +28,66 @@ type Origin struct {
 	shas       map[string]string
 }
 
-// NewOrigin builds the fixture shared with the script-verdict generator. testdata/origin.sh
+// NewOrigin gives the test an origin of its own: the fixture shared with the script-verdict
+// generator, testdata/origin.sh's commit graph. Where Run built the test binary's origin, it
+// copies that origin's server tree byte for byte into a directory of the test's and shares its
+// named commits; where none was built, it runs the script into that directory. testdata/origin.sh
 // clears every GIT_ variable it inherits and gives each git it runs no global or system
 // configuration, so the caller's git settings reach none of it.
 func NewOrigin(t testing.TB) *Origin {
 	t.Helper()
-	root := t.TempDir()
-	_, source, _, _ := runtime.Caller(0)
-	cmd := exec.Command("bash", filepath.Join(filepath.Dir(testcheckout.Runfile(source)), "..", "testdata", "origin.sh"), root)
-	cmd.Dir = root
+	o := &Origin{root: t.TempDir(), home: t.TempDir()}
+	if template == nil {
+		shas, err := buildOrigin(o.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.shas = shas
+		return o
+	}
+	// The template's server holds no symbolic link: Serve makes each one, in the test's copy.
+	if err := os.CopyFS(filepath.Join(o.root, "server"), os.DirFS(filepath.Join(template.dir, "server"))); err != nil {
+		t.Fatalf("copy the template origin: %v", err)
+	}
+	o.shas = template.shas
+	return o
+}
+
+// originScript is testdata/origin.sh's path, found from this file's own, as a test's runfiles
+// hold it under Bazel (testcheckout.Runfile). It answers an error rather than failing a test,
+// since Run calls it before any test runs.
+func originScript() (string, error) {
+	_, source, _, ok := runtime.Caller(0)
+	if !ok {
+		return "", errors.New("find testdata/origin.sh: the Go runtime names no source file of this package")
+	}
+	return filepath.Join(filepath.Dir(testcheckout.Runfile(source)), "..", "testdata", "origin.sh"), nil
+}
+
+// buildOrigin runs testdata/origin.sh into dir, an empty directory it also runs in, and answers
+// the 33 commits the script names, by name. Its error carries the script's output.
+func buildOrigin(dir string) (map[string]string, error) {
+	script, err := originScript()
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command("bash", script, dir)
+	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("build conflict origin: %v\n%s", err, out)
+		return nil, fmt.Errorf("build conflict origin: %v\n%s", err, out)
 	}
-	o := &Origin{root: root, home: t.TempDir(), shas: make(map[string]string)}
+	shas := make(map[string]string)
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 2 && len(fields[1]) == 40 {
-			o.shas[fields[0]] = fields[1]
+			shas[fields[0]] = fields[1]
 		}
 	}
-	if len(o.shas) != 33 {
-		t.Fatalf("origin returned %d named commits, want 33: %s", len(o.shas), out)
+	if len(shas) != 33 {
+		return nil, fmt.Errorf("origin returned %d named commits, want 33: %s", len(shas), out)
 	}
-	return o
+	return shas, nil
 }
 
 // SHA is the commit testdata/origin.sh named name; it panics on a name the fixture lacks.
@@ -70,14 +115,44 @@ func (o *Origin) Serve(t testing.TB, repo string) {
 	}
 }
 
-// Clone gives the test a worktree with every named fixture commit.
+// Clone gives the test a worktree with every named fixture commit and every commit Push put on
+// the origin before the call. Where Run built the test binary's origin, it copies the template's
+// clone into a directory of the test's, points the copy's origin remote at this origin and
+// fetches its fixture refs (fetchFixtures), which brings what the test pushed; where none was
+// built, it clones the origin.
 func (o *Origin) Clone(t testing.TB) string {
 	t.Helper()
 	parent := t.TempDir()
 	work := filepath.Join(parent, "work")
-	o.Git(t, parent, "clone", "--quiet", "--no-checkout", o.URL()+"/o/r.git", work)
-	o.Git(t, work, "fetch", "--quiet", "origin", "+refs/fixture/*:refs/fixture/*")
+	if template == nil {
+		if err := o.clone(t.Context(), parent, work); err != nil {
+			t.Fatal(err)
+		}
+		return work
+	}
+	if err := os.CopyFS(work, os.DirFS(filepath.Join(template.dir, "work"))); err != nil {
+		t.Fatalf("copy the template clone: %v", err)
+	}
+	o.Git(t, work, "config", "remote.origin.url", o.URL()+"/o/r.git")
+	if err := o.fetchFixtures(t.Context(), work); err != nil {
+		t.Fatal(err)
+	}
 	return work
+}
+
+// clone clones o/r of the origin into work, running in parent, with no worktree checked out,
+// then fetches every fixture ref into it (fetchFixtures).
+func (o *Origin) clone(ctx context.Context, parent, work string) error {
+	if err := o.try(ctx, parent, "clone", "--quiet", "--no-checkout", o.URL()+"/o/r.git", work); err != nil {
+		return err
+	}
+	return o.fetchFixtures(ctx, work)
+}
+
+// fetchFixtures fetches into work, a clone of o/r, every ref under refs/fixture/ of its origin,
+// where origin.sh and Push put each commit and which a clone's default refspec leaves out.
+func (o *Origin) fetchFixtures(ctx context.Context, work string) error {
+	return o.try(ctx, work, "fetch", "--quiet", "origin", "+refs/fixture/*:refs/fixture/*")
 }
 
 // Environment is the whole environment of the fixture's git commands: a HOME of the test's own,
@@ -104,14 +179,29 @@ func (o *Origin) Git(t testing.TB, dir string, args ...string) string {
 // GitWithEnv is Git with env added to the fixture's environment.
 func (o *Origin) GitWithEnv(t testing.TB, dir string, env []string, args ...string) string {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-c", "user.name=CI test", "-c", "user.email=ci-test@example.com"}, args...)...)
-	cmd.Dir = dir
-	cmd.Env = append(o.Environment(), env...)
-	out, err := cmd.CombinedOutput()
+	out, err := o.command(t.Context(), dir, env, args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// try is Git answering the command's error, with its output, rather than failing a test, for a
+// caller with no test (Run) or one that fails it itself.
+func (o *Origin) try(ctx context.Context, dir string, args ...string) error {
+	if out, err := o.command(ctx, dir, nil, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("git %v: %v\n%s", args, err, out)
+	}
+	return nil
+}
+
+// command is the git command GitWithEnv and try run: git with the fixture's committer, in dir,
+// under the fixture's environment with env added.
+func (o *Origin) command(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "user.name=CI test", "-c", "user.email=ci-test@example.com"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(o.Environment(), env...)
+	return cmd
 }
 
 // Commit commits files, each slash-separated path with its content, on parent in work, a
