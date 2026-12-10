@@ -25,10 +25,13 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
-// Version 6 writes a line ending inside a code span as a space, a CRLF as one space, where the
-// line after it would change the paragraph (writeCodeSpanText, codeLinesWritten); version 5 wrote
+// Version 7 writes a line ending inside a code span as a space, a CRLF as one space, where the
+// line after it would change the paragraph (writeCodeSpanText, codeLinesWritten); version 6 wrote
 // each of those line endings as the tree holds it, so a reader read that line as a block of its
 // own or refused it.
+//
+// Version 6 writes a paragraph line with its colon escaped where the browser editor's reading
+// would refuse it as a directive after whitespace it trims, such as a no-break space.
 //
 // Version 5 writes inline HTML right after a hard break in a paragraph four columns in where Go's
 // reader would read that line at its start as a block of HTML (indentHTMLLine), and judges each
@@ -39,7 +42,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 6
+const RendererVersion = 7
 
 type renderer struct {
 	b                bytes.Buffer
@@ -51,6 +54,9 @@ type renderer struct {
 	labelBrackets labelBrackets
 	// heldLineStart is the current line's first text character, held until the line is written.
 	heldLineStart *lineCandidate
+	// textFrom is where the inline run being written begins in the markdown: its textblock's text,
+	// past the markers that open the block's first line (writeInlineRun).
+	textFrom int
 	// htmlLineAt is where the line inline HTML opens after a hard break starts, past the
 	// textblock's prefix, until that line ends (indentHTMLLine), and 0 otherwise: the break is
 	// written before any such line, so none starts at the markdown's first byte.
@@ -425,7 +431,7 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 	switch n.Type {
 	case "paragraph":
-		r.inline(n.Children, prefix)
+		r.paragraphInline(n.Children, prefix)
 	case "heading":
 		r.heading(n, prefix)
 	case "blockquote":
@@ -604,7 +610,7 @@ func (r *renderer) heading(n *Node, prefix string) {
 		if level == 1 {
 			underline = "==="
 		}
-		r.inline(n.Children, prefix)
+		r.setextInline(n.Children, prefix)
 		r.writeSyntax("\n" + prefix + underline)
 	default:
 		r.writeSyntax(strings.Repeat("#", level) + " ")

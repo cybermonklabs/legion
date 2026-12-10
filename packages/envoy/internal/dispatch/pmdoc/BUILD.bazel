@@ -162,6 +162,7 @@ go_test(
         "differential_gate_test.go",
         "differential_test.go",
         "directive_fence_test.go",
+        "directive_like_text_test.go",
         "display_body_test.go",
         "display_bytes_test.go",
         "display_cache_heap_test.go",
@@ -408,7 +409,8 @@ filegroup(
 
 # The files the Bun tests of //packages/proof-editor read by relative path, named in their data:
 # the schema files, the fixture table for tests/live-headless-parity.test.ts, the hard-break
-# grid for tests/hard-break-before-html.test.ts, the code-span rows both writers are held to for
+# grid for tests/hard-break-before-html.test.ts, the directive-like text table for
+# tests/directive-like-text.test.ts, the code-span rows both writers are held to for
 # tests/code-span-lines.test.ts and tests/code-span-line-context.test.ts, and the two typed-depth
 # documents tests/code-span-typed-depth.test.ts writes.
 # keep
@@ -419,6 +421,7 @@ filegroup(
         "testdata/code-span-opening-lines.json",
         "testdata/corpus-errors/typed-blocks-nested-33-deep.md",
         "testdata/corpus/typed-blocks-nested-32-deep.md",
+        "testdata/directive-like-text.json",
         "testdata/fixtures.json",
         "testdata/hard-break-before-html-grid.json",
     ],

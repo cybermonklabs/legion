@@ -21,6 +21,8 @@ import { $nodeSchema } from "@milkdown/kit/utils";
 import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
+import { lineFeedText, lineNumber } from "./line-feeds.js";
+import { taskContinuationLine } from "./task-continuation-line.js";
 import { markdownSource } from "./typed-block-drawing.js";
 import { typedDirectiveNestingReason } from "./typed-directive-nesting.js";
 
@@ -131,6 +133,8 @@ type MarkdownNode = {
   name?: string;
   attributes?: Record<string, string>;
   children?: MarkdownNode[];
+  /** A list item's task state: a boolean where it holds a checkbox. */
+  checked?: boolean | null;
   position?: {
     start?: { line?: number; offset?: number };
     end?: { offset?: number };
@@ -542,7 +546,7 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
  *  (pmdoc `unsupportedDirectiveReason`), or undefined when the line is ordinary text. The
  *  parser itself only knows the `:::name{...}` container, so these lines would otherwise
  *  parse here as text the server then refuses on settlement. */
-function unsupportedDirectiveReason(line: string): string | undefined {
+export function unsupportedDirectiveReason(line: string): string | undefined {
   if (line.startsWith(":::")) {
     if (line === ":::" || /^:::[A-Za-z0-9_-]+\{.*\}$/.test(line)) return undefined;
     return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
@@ -554,24 +558,48 @@ function unsupportedDirectiveReason(line: string): string | undefined {
 }
 
 export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
-  const reject = (node: MarkdownNode, directives: number): void => {
+  const ancestors: MarkdownNode[] = [];
+  const source = lineFeedText(markdown);
+  const { text } = source;
+  const reject = (node: MarkdownNode, directives: number, opensWithCheckbox = false): void => {
     if (node.type === "paragraph") {
       const start = node.position?.start;
       const end = node.position?.end;
       if (start?.offset !== undefined && end?.offset !== undefined) {
-        for (const [index, line] of markdown
-          .slice(start.offset, end.offset)
+        const taskLine = opensWithCheckbox
+          ? taskContinuationLine(source, start.offset, ancestors)
+          : undefined;
+        let lineOffset = source.at(start.offset);
+        for (const [index, line] of text
+          .slice(lineOffset, source.at(end.offset))
           .split("\n")
           .entries()) {
+          const offset = lineOffset;
+          lineOffset += line.length + 1;
+          if (index === 0 && opensWithCheckbox && taskLine === undefined) continue;
           const reason =
             typedDirectiveNestingReason(line, directives) ??
             unsupportedDirectiveReason(line.trimStart());
-          if (reason !== undefined) throw new Error(`line ${(start.line ?? 1) + index}: ${reason}`);
+          if (reason !== undefined) throw new Error(`line ${lineNumber(text, offset)}: ${reason}`);
+        }
+        if (taskLine?.line !== undefined) {
+          const reason =
+            typedDirectiveNestingReason(taskLine.line, directives) ??
+            unsupportedDirectiveReason(taskLine.line);
+          if (reason !== undefined)
+            throw new Error(`line ${lineNumber(text, taskLine.offset)}: ${reason}`);
         }
       }
     }
     const inner = node.type === "containerDirective" ? directives + 1 : directives;
-    for (const child of node.children ?? []) reject(child, inner);
+    // A task item's first paragraph holds its checkbox (mdast-util-gfm-task-list-item).
+    const checkboxParagraph =
+      typeof node.checked === "boolean"
+        ? node.children?.find((child) => child.type === "paragraph")
+        : undefined;
+    ancestors.push(node);
+    for (const child of node.children ?? []) reject(child, inner, child === checkboxParagraph);
+    ancestors.pop();
   };
   reject(tree, 0);
 }

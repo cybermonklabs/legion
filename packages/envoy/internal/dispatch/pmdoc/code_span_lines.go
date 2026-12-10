@@ -132,21 +132,21 @@ func (r *renderer) writeCodeSpanText(text string, index, offset int, crlf, recor
 }
 
 // codeLinesWritten writes nodes, a paragraph's or a setext heading's children holding a code line
-// ending, behind prefix. The run is first written with its code's text as it is, and each line
-// ending of its code is then decided against the markdown written (codeLinesJoined). Where one is
-// to be a space, the run is written again from the start with those line endings spaces in its
-// code's text, so it is read back (inlineWithEscapes) as the text it writes, and the line endings
-// left are decided again against that writing, until none is to be a space (decide). A line
-// ending is decided from the line after it, run on through the line endings after it that are
-// spaces, and the line above it as the writing holds it, so a space decided later can leave one
-// decided earlier needless: the line under that one changed the paragraph only until the later
-// space ran it on. So each line ending written as a space is then tried as it is again, from the
-// first, in a writing of the whole run that changes nothing else, and is kept so where no line
-// ending of that writing is to be a space; the tries start again from the first while one is kept
-// (restore). Every writing is built from nodes and the line endings of the run's first writing,
-// so a code span all of whose line endings are written as they are is written as given. The
-// render records each code span's text it wrote otherwise (codeJoins), from which writtenTree
-// gives the tree it wrote.
+// ending, behind prefix, each writing of them in context. The run is first written with its
+// code's text as it is, and each line ending of its code is then decided against the markdown
+// written (codeLinesJoined). Where one is to be a space, the run is written again from the start
+// with those line endings spaces in its code's text, so it is read back (inlineWithEscapes) as the
+// text it writes, and the line endings left are decided again against that writing, until none is
+// to be a space (decide). A line ending is decided from the line after it, run on through the
+// line endings after it that are spaces, and the line above it as the writing holds it, so a
+// space decided later can leave one decided earlier needless: the line under that one changed the
+// paragraph only until the later space ran it on. So each line ending written as a space is then
+// tried as it is again, from the first, in a writing of the whole run that changes nothing else,
+// and is kept so where no line ending of that writing is to be a space; the tries start again from
+// the first while one is kept (restore). Every writing is built from nodes and the line endings of
+// the run's first writing, so a code span all of whose line endings are written as they are is
+// written as given. The render records each code span's text it wrote otherwise (codeJoins), from
+// which writtenTree gives the tree it wrote.
 //
 // Each pass of decide replaces at least one code line ending with a space and introduces none, and
 // each try restore keeps takes one back, so with k line endings, j of them spaces once decide
@@ -163,7 +163,7 @@ func (r *renderer) writeCodeSpanText(text string, index, offset int, crlf, recor
 // stand-ins. joinOnward resolves an opening fence's chain of line endings in one pass rather than
 // writing the whole run again for each line. A renderer with no budget (codeWork nil) refuses to
 // decide any.
-func (r *renderer) codeLinesWritten(nodes []*Node, prefix string) {
+func (r *renderer) codeLinesWritten(nodes []*Node, prefix string, context inlineContext) {
 	if r.codeWork == nil {
 		panic("pmdoc: a renderer with no code line budget writes a code span's line endings")
 	}
@@ -171,8 +171,8 @@ func (r *renderer) codeLinesWritten(nodes []*Node, prefix string) {
 	r.codeRuns++
 	r.codeWork.runs++
 	// The probe reads the containers and prefix alone, which no writing of the run changes.
-	run := &codeLineRun{r: r, nodes: nodes, written: nodes, prefix: prefix, from: r.b.Len(), probe: r.newCodeLineProbe(prefix)}
-	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true})
+	run := &codeLineRun{r: r, nodes: nodes, written: nodes, prefix: prefix, context: context, from: r.b.Len(), probe: r.newCodeLineProbe(prefix)}
+	r.inlineWithEscapes(nodes, prefix, context)
 	if r.err != nil {
 		return
 	}
@@ -191,16 +191,17 @@ func (r *renderer) codeLinesWritten(nodes []*Node, prefix string) {
 	}
 }
 
-// codeLineRun is a run codeLinesWritten writes: its nodes as given and its prefix, where its
-// writing starts in the markdown (from), the probe its line endings are judged with, each code line
-// ending its first writing wrote (breaks), which of those its writing now writes as spaces
-// (joined), and the nodes that writing wrote (written). The writing writes the others as line
-// endings, in order, as r.codeBreaks records them.
+// codeLineRun is a run codeLinesWritten writes: its nodes as given, its prefix and the context
+// each writing of it is in, where its writing starts in the markdown (from), the probe its line
+// endings are judged with, each code line ending its first writing wrote (breaks), which of those
+// its writing now writes as spaces (joined), and the nodes that writing wrote (written). The
+// writing writes the others as line endings, in order, as r.codeBreaks records them.
 type codeLineRun struct {
 	r       *renderer
 	nodes   []*Node
 	written []*Node
 	prefix  string
+	context inlineContext
 	from    int
 	probe   *codeLineProbe
 	breaks  []codeBreak
@@ -307,7 +308,7 @@ func (run *codeLineRun) write() bool {
 	r := run.r
 	run.written = withCodeLinesJoined(run.nodes, run.breaks, run.joined)
 	r.b.Truncate(run.from)
-	r.inlineWithEscapes(run.written, run.prefix, inlineContext{startsLine: true})
+	r.inlineWithEscapes(run.written, run.prefix, run.context)
 	if r.err != nil {
 		return false
 	}
