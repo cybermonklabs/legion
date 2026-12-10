@@ -84,8 +84,8 @@ require_loopback_dsn db_host LEGION_TEST_PG_DSN "$LEGION_TEST_PG_DSN" "this run 
   refuse "$db_host"
 echo "PostgreSQL at $db_host (LEGION_TEST_PG_DSN, not printed); BROKER_TEST_DATABASE_URL is set to it"
 if [ ! -d "$root/node_modules" ]; then
-  echo "$root/node_modules is missing; running bun install --ignore-scripts at the checkout's root"
-  (cd "$root" && bun install --ignore-scripts) || fail "bun install --ignore-scripts at $root failed"
+  echo "$root/node_modules is missing; running bun install at the checkout's root"
+  (cd "$root" && bun install) || fail "bun install at $root failed"
 fi
 
 export BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN

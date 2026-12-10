@@ -611,8 +611,18 @@ STEP_TRANSITIVE_READS = [
     ),
     (
         "//.github/ci/jobs:proof_sdk_offline_test",
-        "bun.lock",
-        "proof-sdk-offline.test.sh's two installs run `bun install --frozen-lockfile --ignore-scripts` over the root lock",
+        "packages/contracts/scripts/gen-api.ts",
+        "bun install runs the root package.json postinstall (packages/contracts/scripts/gen-api.ts)",
+    ),
+    (
+        "//.github/ci/jobs:proof_sdk_offline_test",
+        "packages/contracts/schemas/dispatch-openapi.json",
+        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+    ),
+    (
+        "//.github/ci/jobs:proof_sdk_offline_test",
+        "packages/contracts/schemas/dispatch-openapi-v2.json",
+        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
     ),
     (
         "//.github/scripts:go_release_notices",
@@ -758,7 +768,7 @@ STEP_TRANSITIVE_READS = [
     (
         "//packages/envoy/scripts:dispatch_head_build",
         "bun.lock",
-        "build-dispatch-build.sh runs `bun install --frozen-lockfile --ignore-scripts` in its copy of this tree",
+        "build-dispatch-build.sh runs `bun install --frozen-lockfile` in its copy of this tree",
     ),
     (
         "//packages/envoy/scripts:dispatch_head_build",

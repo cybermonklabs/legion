@@ -338,7 +338,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile --ignore-scripts
+        run: bun install --frozen-lockfile
 
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
@@ -463,7 +463,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile --ignore-scripts
+        run: bun install --frozen-lockfile
 
       # why: .github/ci-notes/release.md#why-pi_legion_build-writes-the-contract-number
       - name: Set release version
@@ -591,7 +591,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile --ignore-scripts
+        run: bun install --frozen-lockfile
 
       - name: Set release version
         if: steps.version.outputs.skip != 'true'

@@ -14,11 +14,9 @@
 #
 # github.com itself is not faulted: a dependency's install script may fetch a prebuilt binary
 # from a release asset there, following a redirect to release-assets.githubusercontent.com.
-# The `github:` dependency route asks api.github.com for its tarball, so faulting the three hosts
-# above catches it without refusing unrelated release assets. Both installs below run with
-# --ignore-scripts, so no lifecycle script runs: no dependency's install script, and not the root
-# package.json's postinstall, which writes the generated Dispatch API modules; this proof reads
-# none of them. The verdict's tally shows every other host the installs reach through the proxy.
+# The `github:` dependency route uses api.github.com for its tarball, so faulting that host
+# catches it without refusing unrelated release assets. The verdict's tally shows every other
+# host the installs reach through the proxy.
 #
 # It fetches every package from registry.npmjs.org on purpose: a member of R13's exception class,
 # a test whose subject is a live fetch, listed so in bazel/fetch/targets.json.
@@ -97,9 +95,9 @@ grep -F 'ci-fault-proxy: pass CONNECT registry.npmjs.org:443' "$log"
 # left: the requirement is that no install reaches those hosts, warm or cold. The warm one is
 # skipped when the cold one failed.
 cold=failure warm=skipped
-if behind bun install --frozen-lockfile --ignore-scripts; then
+if behind bun install --frozen-lockfile; then
   cold=success
-  if behind bun install --frozen-lockfile --ignore-scripts; then warm=success; else warm=failure; fi
+  if behind bun install --frozen-lockfile; then warm=success; else warm=failure; fi
 fi
 
 # The verdict, read off the proxy's log: every refusal it wrote while the two installs ran. In

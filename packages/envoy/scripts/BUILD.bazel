@@ -869,8 +869,8 @@ dispatch_build(
 # This tree, built the same way from its own files, for dispatch-two-builds-same, which runs the
 # twobuild suite with this tree's build as the previous build (--config=twobuild-same), and for the
 # browser targets of //packages/dispatch, which serve its web/ as the dashboard (:e2e_dashboard).
-# srcs are what the build reads: the install's inputs (an install that runs no lifecycle script, so
-# no postinstall and none of its inputs), the contracts' `bun run gen:go` and `bun run build`,
+# srcs are what the build reads: the install's inputs (and the postinstall's
+# packages/contracts/scripts/gen-api.ts), the contracts' `bun run gen:go` and `bun run build`,
 # `bun run build:web` in packages/dispatch, `go build ./cmd/dispatch` in packages/envoy under the
 # root Go workspace, the dispatch command's bundle by packages/envoy-client's
 # build-dispatch-cli.sh, and pmdoc's corpus and block manifest and text's testdata, which it

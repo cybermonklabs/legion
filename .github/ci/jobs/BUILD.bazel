@@ -758,10 +758,11 @@ job_steps_test(
 
 # The proof-sdk-offline proof: a cold and a warm frozen install of the workspace behind a proxy that
 # refuses the old proof-sdk route's hosts (proof-sdk-offline.test.sh says what it proves). Its two
-# installs read //:bun_frozen_install_inputs and run no lifecycle script (--ignore-scripts), so a
-# change to the lock, a manifest, the proof editor's tarball, a patch or the Bun version runs it
-# again. It fetches from registry.npmjs.org on purpose (requires-network), and the remote cache
-# serves its result as any target's.
+# installs read //:bun_frozen_install_inputs and run the root postinstall
+# (packages/contracts/scripts/gen-api.ts over the two OpenAPI documents,
+# //packages/contracts:api_documents), so a change to the lock, a manifest, the proof editor's
+# tarball or the postinstall inputs runs it again. It fetches from registry.npmjs.org on purpose
+# (requires-network), and the remote cache serves its result as any target's.
 harness_test(
     name = "proof_sdk_offline_test",
     timeout = "long",
@@ -769,6 +770,7 @@ harness_test(
     data = [
         "//:bun_frozen_install_inputs",
         "//.github/scripts:ci-fault-proxy.py",
+        "//packages/contracts:api_documents",
     ],
     tags = ["requires-network"],
     tools = ["bun"],

@@ -199,9 +199,7 @@ bun_manifest_fields(
 # build-dispatch-build.sh builds this tree for dispatch-two-builds-same: `bun run gen:go`
 # (scripts/gen-go.ts and its helpers, the schemas it renders, the one fixture it reads,
 # fixtures/dispatch-frame-verdicts.json, and the modules it imports) and `bun run build` (src/**).
-# The tests and the other fixtures are read by no step of that build, and neither are
-# scripts/gen-api.ts and the two OpenAPI documents it renders the Dispatch API's types from: the
-# build's install runs no postinstall (--ignore-scripts), and nothing else of it reads them.
+# The tests and the other fixtures are read by no step of that build.
 filegroup(
     name = "head_build_inputs",
     srcs = [
@@ -212,12 +210,7 @@ filegroup(
             "schemas/**",
             "scripts/**",
         ],
-        exclude = [
-            "**/*.test.ts",
-            "schemas/dispatch-openapi.json",
-            "schemas/dispatch-openapi-v2.json",
-            "scripts/gen-api.ts",
-        ],
+        exclude = ["**/*.test.ts"],
     ),
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )

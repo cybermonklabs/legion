@@ -17,10 +17,10 @@
 #   2. it clones <commit> once for each label into a second new directory, under a name of 16
 #      random hexadecimal digits that names no label, checks that the label's patch applies there
 #      (`git apply --check`) and changes something, and applies it;
-#   3. it runs `bun install --force --ignore-scripts` in the head's checkout and in each of those
-#      checkouts, since the rig's profile build of each, the label `head` included, needs it (a
-#      frozen install of a fresh clone left the workspace packages' links unresolved), and prints
-#      its output only when it fails.
+#   3. it runs `bun install --force` in the head's checkout and in each of those checkouts, since
+#      the rig's profile build of each, the label `head` included, needs it (a frozen install of a
+#      fresh clone left the workspace packages' links unresolved), and prints its output only when
+#      it fails.
 # It prints the two directories and labels.tsv, and exits 0 only when every step held for every
 # label. On exit 0 it removes nothing: the caller deletes the two directories when the runs are
 # done. On every other exit, a refusal or a step that failed, it removes both directories itself, so
@@ -63,8 +63,8 @@ kept=''
 trap '[ -n "$kept" ] || rm -rf -- "$head" "$labels"' EXIT
 git clone --quiet --no-checkout "$repository" "$head/head"
 git -C "$head/head" checkout --quiet --detach "$commit"
-head_install=$(cd "$head/head" && bun install --force --ignore-scripts 2>&1) ||
-  refuse "bun install --force --ignore-scripts failed in the head's checkout: $head_install"
+head_install=$(cd "$head/head" && bun install --force 2>&1) ||
+  refuse "bun install --force failed in the head's checkout: $head_install"
 
 # new_checkout LABEL: a clone of <commit> under a random name, with LABEL's patch applied,
 # installed, and its line in labels.tsv.
@@ -80,7 +80,7 @@ new_checkout() {
     refuse "the patch of $label does not apply at $commit: $log"
   git -C "$checkout" apply "${patch_of[$label]}"
   [ -n "$(git -C "$checkout" status --porcelain)" ] || refuse "the patch of $label changes nothing at $commit"
-  log=$(cd "$checkout" && bun install --force --ignore-scripts 2>&1) || refuse "bun install --force --ignore-scripts failed in $label's checkout: $log"
+  log=$(cd "$checkout" && bun install --force 2>&1) || refuse "bun install --force failed in $label's checkout: $log"
   printf '%s\t%s\n' "$label" "$checkout" >>"$tsv"
 }
 for label in "${known[@]}"; do new_checkout "$label"; done

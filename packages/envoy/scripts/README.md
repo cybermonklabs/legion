@@ -1824,15 +1824,12 @@ Each pin file holds a commit and the sha256 of GitHub's archive of it,
 `https://github.com/cybermonklabs/legion/archive/<commit>.tar.gz`, on two lines; Bazel downloads the
 archive with that sha256 (`dispatch_release_source`, `bazel/dispatch/repositories.bzl`), so its
 repository cache holds it. The script builds each part as the commit's own image build does:
-`bun install --frozen-lockfile --ignore-scripts`, the contracts' `gen:go` and `build`,
-`bun run build:web`, the source's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and
-`go build ./cmd/dispatch` with `CGO_ENABLED=0`, `GOTOOLCHAIN=local`, `-trimpath`, `-buildvcs=false`
-and `-ldflags "-X main.buildCommit=<commit>"`, the pin's commit, with the go and the Bun Bazel
-fetched; `bun run build:web` is stamped with the same commit (`DISPATCH_BUILD=<commit>`). No
-install script runs: better-sqlite3's would fetch its binary from outside the lockfile's
-integrity, and the root `package.json`'s postinstall writes the Dispatch API types, which no part
-of the build reads. So the output is a function of the inputs, and the remote cache serves it to
-the tests that hold it.
+`bun install --frozen-lockfile`, the contracts' `gen:go` and `build`, `bun run build:web`, the
+source's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
+with `CGO_ENABLED=0`, `GOTOOLCHAIN=local`, `-trimpath`, `-buildvcs=false` and
+`-ldflags "-X main.buildCommit=<commit>"`, the pin's commit, with the go and the Bun Bazel fetched;
+`bun run build:web` is stamped with the same commit (`DISPATCH_BUILD=<commit>`). So the output is a
+function of the inputs, and the remote cache serves it to the tests that hold it.
 
 ```bash
 bazel build //packages/envoy/scripts:dispatch_previous_build

@@ -18,10 +18,9 @@
  *
  *  `<out>` then holds `junit.xml`, `bun.log`, `report.json` and `report.md`. Where
  *  `GITHUB_STEP_SUMMARY` is set, `report.md` is also appended to the file it names. Under GitHub
- *  Actions the tool prints one `::error` per failure that belongs to no row, then one per test file
- *  that was running when the leg was stopped, then one per test file a worker died in, then one
- *  per failing row, and then one `::notice` with the totals (`annotations`). GitHub keeps at most
- *  10 errors a step, so when there are more, the tenth error says how many more failures report.md lists.
+ *  Actions the tool prints one `::error` per failure that belongs to no row, then one per failing
+ *  row, and then one `::notice` with the totals. GitHub keeps at most 10 errors a step, so when
+ *  there are more, the tenth error says how many more failures report.md lists.
  *
  *  While Bun runs, the tool reads MemTotal and MemAvailable from /proc/meminfo, once at the start
  *  and then every 5 s. The report gives MemTotal, the lowest MemAvailable, and the difference,
@@ -970,7 +969,9 @@ function filesAt(
       rowName: place === "rows-at-once" ? null : rowName,
       nameUnread: place === "rows-at-once" ? null : nameUnread,
       quietSeconds: Math.round((at - state.lastAt) / 100) / 10,
-      reproduce: reproduceCommand(lane.script, state.file, lane.seed, number),
+      // As a failing row's command: the file alone with the seed and `--rerun-each=n` runs as it
+      // did up to run n.
+      reproduce: `bun run ${lane.script} ${state.file} --seed=${lane.seed}${number > 1 ? ` --rerun-each=${number}` : ""}`,
     });
   }
   return running.sort((one, other) => other.quietSeconds - one.quietSeconds);
@@ -1091,6 +1092,10 @@ export function summarise(run: LaneRun): Report {
     const { file, describe, name } = runs[0];
     // The message of a failed `expect` ends with a newline. The report would show an empty line.
     const message = failed[0].message.trimEnd();
+    // Bun runs a file's rows in an order that depends only on the seed and the file, and it
+    // keeps that order on every rerun (measured on Bun 1.4.4). So the file alone with the seed
+    // and `--rerun-each=n` runs as it did up to run n, the run this row first failed on.
+    const rerun = first > 1 ? ` --rerun-each=${first}` : "";
     failingRows.push({
       file,
       name: [...describe, name].join(" > "),
@@ -1098,7 +1103,7 @@ export function summarise(run: LaneRun): Report {
       runs: runs.length,
       firstFailedRun: first,
       message: message.length <= MESSAGE_LIMIT ? message : `${message.slice(0, MESSAGE_LIMIT)}…`,
-      reproduce: reproduceCommand(script, file, run.seed, first),
+      reproduce: `bun run ${script} ${file} --seed=${run.seed}${rerun}`,
     });
   }
 
@@ -1247,19 +1252,6 @@ function counted(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-/** The command, run from packages/dispatch, that runs `file` alone with the lane's `script` under
- *  `seed`, `runs` times (`--rerun-each`, left out for one run). Bun runs a file's rows in an order
- *  that depends only on the seed and the file, and it keeps that order on every rerun (measured on
- *  Bun 1.4.4), so the command runs the file as the leg ran it up to its run `runs`. */
-function reproduceCommand(script: string, file: string, seed: number, runs: number): string {
-  return `bun run ${script} ${file} --seed=${seed}${runs > 1 ? ` --rerun-each=${runs}` : ""}`;
-}
-
-/** `ms` milliseconds as seconds to a tenth, as the report writes a time: `448.1`. */
-function tenthsSeconds(ms: number): string {
-  return (ms / 1000).toFixed(1);
-}
-
 function oneRunText(report: Report): string {
   const { files, rows, skippedRows } = report.oneRun;
   return `${counted(files, "file")}, ${counted(rows, "row")}, ${counted(skippedRows, "skipped row")}`;
@@ -1290,8 +1282,8 @@ function memoryText(memory: MachineMemory | null): string {
 /** How a process group ended against its bound, in words. */
 function endText(end: BoundedEnd): string {
   return end.killed
-    ? `was killed at its ${tenthsSeconds(end.boundMs)} s bound`
-    : `ended after ${tenthsSeconds(end.ms)} s of its ${tenthsSeconds(end.boundMs)} s bound`;
+    ? `was killed at its ${(end.boundMs / 1000).toFixed(1)} s bound`
+    : `ended after ${(end.ms / 1000).toFixed(1)} s of its ${(end.boundMs / 1000).toFixed(1)} s bound`;
 }
 
 /** The summary lines of a stop: when it came, how Bun ended after it, and how each run that read
@@ -1304,7 +1296,7 @@ function stopLines(stop: StopReport): string[] {
       ([file, end]) =>
         `- The run that read the names of ${code(file)}'s rows ${
           end.read
-            ? `was ended once it had printed the names needed, after ${tenthsSeconds(end.ms)} s of its ${tenthsSeconds(end.boundMs)} s bound`
+            ? `was ended once it had printed the names needed, after ${(end.ms / 1000).toFixed(1)} s of its ${(end.boundMs / 1000).toFixed(1)} s bound`
             : endText(end)
         }`
     ),
@@ -1775,7 +1767,6 @@ export async function runLane(
     if (held.stop !== null) return;
     stoppedAt = performance.now();
     const afterMs = stoppedAt - started;
-    const after = `${tenthsSeconds(afterMs)} s`;
     if (bunEnded) {
       held.stop = {
         signal,
@@ -1789,8 +1780,8 @@ export async function runLane(
         namesRuns: {},
       };
       console.log(
-        `unit-repeat: ${signal} after ${after}, after Bun had ended by itself: the report ` +
-          "names the stop"
+        `unit-repeat: ${signal} after ${(afterMs / 1000).toFixed(1)} s, after Bun had ended by ` +
+          "itself: the report names the stop"
       );
       return;
     }
@@ -1810,8 +1801,8 @@ export async function runLane(
       namesRuns: {},
     };
     console.log(
-      `unit-repeat: ${signal} after ${after}: Bun is stopped, and the report names what ` +
-        "was running"
+      `unit-repeat: ${signal} after ${(afterMs / 1000).toFixed(1)} s: Bun is stopped, and the ` +
+        "report names what was running"
     );
     // To `bun run` alone, which passes it on to Bun's test process; that process ends its
     // workers, prints the files still running and writes its junit file, and `bun run` can end

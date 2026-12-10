@@ -158,7 +158,7 @@ negative_control() {
     fail "could not take the tree of $base_sha"
   cp "$root/$driver_file" "$base_work/$driver_file" ||
     fail "could not lay $driver_file over the tree of $base_sha"
-  (cd "$base_work" && bun install --frozen-lockfile --ignore-scripts) >"$base_evidence/bun-install.log" 2>&1 ||
+  (cd "$base_work" && bun install --frozen-lockfile) >"$base_evidence/bun-install.log" 2>&1 ||
     fail "bun install in the tree of $base_sha failed; see $base_evidence/bun-install.log"
   note "the tree of $base_sha in $base_work, with this checkout's $driver_file laid over it and node_modules of its own"
   pass

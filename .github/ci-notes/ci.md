@@ -1080,9 +1080,7 @@ Both builds inherit the job's Go SDK, GOCACHE and GOMODCACHE, so Go can reuse ma
 The report keeps its own versioned binary cache and verifies the binary's version on each side.
 It never reads the boundary target's disposable `TEST_TMPDIR` binary.
 
-The report's tools write the tree they read.
-On a change that reaches the dashboard's composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans and builds `packages/dispatch/.tsbuild/`.
-`tools/quality/internal/tools/jsenv.go#PrepareJS` runs `bun install --frozen-lockfile --ignore-scripts`, then `bun run --if-present postinstall`, and builds `packages/contracts` when that package exists.
+The report's tools write the tree they read: on a change that reaches the dashboard's composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs `bun install --frozen-lockfile` and builds packages/contracts.
 On a pull request the report takes the job's checkout for the head side, as `tools/quality/cmd/quality/report.go#headTree` does where HEAD is the head, and the `all_files` of each package (`glob(["**"])`) holds every file under `packages/dispatch`, `.tsbuild/` among them once it exists.
 So the report's steps come after the job's targets, and no target of the job reads what they write.
 

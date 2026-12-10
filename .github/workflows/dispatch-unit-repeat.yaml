@@ -10,12 +10,10 @@ name: Dispatch unit suite repeated
 # seed. Three legs a lane make nine legs a run.
 #
 # What a leg publishes. Its report goes to the step summary. The leg prints one `::error`
-# annotation for each failure that belongs to no row, then one for each test file that was running
-# when the leg was stopped, then one for each test file a worker died in, then one for each failing
-# row. GitHub keeps at most 10 error annotations a step: its REST "Check runs" page says "GitHub
-# Actions are limited to 10 warning annotations and 10 error annotations per step". So the leg
-# prints at most 10 errors. When there are more failures, the tenth error says how many more
-# report.md lists. The
+# annotation for each failure that belongs to no row, then one for each failing row. GitHub keeps
+# at most 10 error annotations a step: its REST "Check runs" page says "GitHub Actions are limited
+# to 10 warning annotations and 10 error annotations per step". So the leg prints at most 10
+# errors. When there are more failures, the tenth error says how many more report.md lists. The
 # artifact holds report.md, report.json, junit.xml and bun.log, which is Bun's whole output. The
 # leg fails when a row failed, when Bun exited non-zero, when it read no testcase, when a failure
 # belongs to no row, or when it reached its deadline.
@@ -167,14 +165,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
-      # The web lanes' web/src/features/refs/surface-lists.test.ts reads the contract's stored
-      # texts out of packages/contracts/src/dispatch-api.generated.ts, which the root
-      # package.json's postinstall writes and --ignore-scripts skips, so the job writes it here,
-      # as //packages/dispatch:bun_test writes it in its copy (GEN_API, bazel/bun/defs.bzl).
-      - name: Render the Dispatch API modules the web lanes read
-        if: matrix.lane != 'harness'
-        run: bun packages/contracts/scripts/gen-api.ts
+      - run: bun install --frozen-lockfile
       # As //packages/dispatch:bun_test_harness holds zsh, for its reason:
       # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
       # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run

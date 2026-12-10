@@ -8,11 +8,11 @@
 # with the sha256 the same file holds), and this tree, from the files of it the target names; and
 # packages/dispatch/e2e/tools/retention-pair.ts runs it outside Bazel on the `git archive` of each
 # release its walk builds. The server and its web app take the steps the commit's image build takes
-# (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, the
-# contracts' Go codegen, `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<commit>, so
-# one commit builds the same web app wherever it runs), and `go build` of ./cmd/dispatch with
-# CGO_ENABLED=0 and `-X main.buildCommit`. The image does not build the `dispatch` command: the
-# script builds the contracts bundle, then runs the source's own build-dispatch-cli.sh.
+# (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile`, the contracts' Go codegen,
+# `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<commit>, so one commit builds the
+# same web app wherever it runs), and `go build` of ./cmd/dispatch with CGO_ENABLED=0 and
+# `-X main.buildCommit`. The image does not build the `dispatch` command: the script builds the
+# contracts bundle, then runs the source's own build-dispatch-cli.sh.
 #
 #   build-dispatch-build.sh (--archive <tar.gz> | --files <list>) --commit-file <file> --out <dir>
 #                           [--go <go>] [--bun <bun>]
@@ -159,16 +159,7 @@ mkdir -p -- "$HOME"
 # The JavaScript parts: the install, the Go contracts the server compiles (regenerated, never the
 # copy in the tree) and the contracts bundle, then the web app and the command. The install, the
 # codegen and the web app are in the order the commit's image build makes them.
-# --ignore-scripts, as the image build of every commit this builds installs (legion-envoy-v30.11.0
-# and later): nothing built here needs a dependency's install script. better-sqlite3's fetches its
-# prebuilt binary from a GitHub release, else runs node-gyp@latest, which fetches Node's headers,
-# all outside the lockfile's integrity; esbuild's checks the platform binary the lockfile already
-# installs, and fetches one only when it is missing. The root package.json's postinstall, which
-# renders the Dispatch API modules (packages/contracts/src/dispatch-api*.generated.ts), is skipped
-# too: @legion/contracts imports them as types alone, which the contracts bundle, the web build
-# and the command's bundle erase.
-(cd -- "$src" && bun install --frozen-lockfile --ignore-scripts) ||
-  fail "bun install --frozen-lockfile --ignore-scripts failed in the source of $commit."
+(cd -- "$src" && bun install --frozen-lockfile) || fail "bun install --frozen-lockfile failed in the source of $commit."
 (cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
   fail "the contracts build (gen:go, build) of $commit failed."
 # The web app is stamped with the commit it builds from (`__DISPATCH_BUILD__` in

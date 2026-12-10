@@ -35,14 +35,13 @@
 # both labels at --count, or the case's count from that list. It captures no plans.
 #
 # In order: with RT_STORE, the runs an earlier pod of the Job stored (rig.sh restore-stored); `bun
-# install --frozen-lockfile --ignore-scripts`; the pod's own Postgres and NATS
-# (LEGION_TEST_PG_DSN, LEGION_TEST_NATS_URL) as the rig's SKILL_SCENARIOS_POSTGRES_URL and
-# SKILL_SCENARIOS_NATS_URL, so the batch starts no container, and its Oh My Pi (LEGION_TEST_OMP)
-# as SKILL_SCENARIOS_OMP, each unless the variable of the rig's own is set; for owner-walk, the
-# capture of a real plans read at the label checkout (rig.sh plans-capture), whose answer every
-# owner-walk run's proxy serves, its keys mapped to the run's; each label's tree, a control tree's
-# `bun install --frozen-lockfile --ignore-scripts`, and its profile; each case's batch; then the
-# rows, the reach lines and the cells.
+# install --frozen-lockfile`; the pod's own Postgres and NATS (LEGION_TEST_PG_DSN,
+# LEGION_TEST_NATS_URL) as the rig's SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL, so
+# the batch starts no container, and its Oh My Pi (LEGION_TEST_OMP) as SKILL_SCENARIOS_OMP, each
+# unless the variable of the rig's own is set; for owner-walk, the capture of a real plans
+# read at the label checkout (rig.sh plans-capture), whose answer every owner-walk run's proxy serves, its keys mapped to the
+# run's; each label's tree, a control tree's `bun install --frozen-lockfile`, and its profile; each
+# case's batch; then the rows, the reach lines and the cells.
 #
 # The model: SKILL_SCENARIOS_MODEL=standin runs every turn on the model stand-in (model-standin.ts).
 # Without it, the gateway, through Oh My Pi's built-in provider of the family, on a provider file
@@ -231,11 +230,11 @@ say "$scenario, label group $group, cases ${selected[*]}, label checkout $checko
 if [ -n "${RT_STORE:-}" ]; then
   bash "$rig" restore-stored "$scenario"
 fi
-say "bun install --frozen-lockfile --ignore-scripts"
-(cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-  refuse "bun install --frozen-lockfile --ignore-scripts failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
-[ "$checkout" = "$root" ] || (cd "$checkout" && bun install --frozen-lockfile --ignore-scripts) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-  refuse "bun install --frozen-lockfile --ignore-scripts in $checkout failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+say "bun install --frozen-lockfile"
+(cd "$root" && bun install --frozen-lockfile) >"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+  refuse "bun install --frozen-lockfile failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+[ "$checkout" = "$root" ] || (cd "$checkout" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+  refuse "bun install --frozen-lockfile in $checkout failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
 
 # The recorded plans read, at the label checkout.
 if [ "$scenario" = owner-walk ]; then
@@ -266,8 +265,8 @@ for label in "${used[@]}"; do
     bash "$rig" label-tree "$label" "$commit" "$(manifest_of "$label")"
     tree=$SKILL_SCENARIOS_WORK/label-trees/$label/tree
     [ "$label" != ctl-d ] || bash "$rig" unpatch-holds ctl-d "$here/controls/patches/owner-walk-D.patch"
-    (cd "$tree" && bun install --frozen-lockfile --ignore-scripts) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-      refuse "bun install --frozen-lockfile --ignore-scripts in the label tree $label failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+    (cd "$tree" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+      refuse "bun install --frozen-lockfile in the label tree $label failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
   fi
   bash "$rig" profile "$label" "$tree"
 done

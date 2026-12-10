@@ -184,7 +184,7 @@ archive() {
 install_tree() {
   (
     build_environment
-    cd -- "$work/$1" && native_build bun install --frozen-lockfile --ignore-scripts &&
+    cd -- "$work/$1" && native_build bun install --frozen-lockfile &&
       cd packages/contracts && native_build bun run build
   ) >"$evidence/logs/deps-$1.log" 2>&1 ||
     fail "$1 dependencies or contracts did not build; see deps-$1.log"
