@@ -8,7 +8,13 @@ A refused read exits nonzero, names the permission from GitHub's `X-Accepted-Git
 
 ## Operator read
 
-Run from `packages/envoy` with a token the operator has already put in `GITHUB_TOKEN`:
+The command's usage:
+
+```text
+intake-hooks [-api URL] [-token-env NAME] -repo owner/name ... -org owner ... -relay URL -receiver URL
+```
+
+Run it from `packages/envoy` with a token the operator has already put in `GITHUB_TOKEN`:
 
 ```sh
 go run -p 1 ./cmd/intake-hooks \
@@ -47,6 +53,34 @@ The command does not discover App webhooks or invent their configuration.
 The installation supplies its App's webhook id, App id and Cipher profile entry separately.
 The processor currently refuses repository and organization entries because only App hooks have a sweep.
 Before applying the deployment, each discovered repository or organization hook needs a sweep and scoped profile, or removal as the deployment procedure directs.
+
+## Format
+
+Standard output is one JSON object, indented by two spaces, in the hook list's format that the processor reads (`cmd/intake-processor/README.md`, "The hook list"):
+
+```json
+{
+  "hooks": [
+    {
+      "kind": "repository",
+      "owner": "octocat/Hello-World",
+      "id": "12345678",
+      "profile": ""
+    },
+    {
+      "kind": "organization",
+      "owner": "octocat",
+      "id": "1",
+      "profile": ""
+    }
+  ]
+}
+```
+
+Each entry names its `kind` (`repository` or `organization`), its `owner` (the repository's `<owner>/<name>` or the organization's login) and GitHub's webhook `id`.
+Standard error holds one line for each entry, its kind, owner and webhook id separated by tabs.
+The list the deployment applies adds the App's entry by hand: `kind` `app`, the App's slug as `owner`, its webhook id, `app_id`, the Cipher `profile` entry that sweeps it and the App's `installations`.
+`legion-envoy` is one deployment's App profile entry, an example and no default: each installation names its own.
 
 ## Local fake GitHub
 

@@ -7,6 +7,7 @@ It maps each delivery with the listener's own mappers and publishes each envelop
 It records each CI observation into the CI fold it hosts on `envoy_ci_state`, whose summary loop publishes the settlements.
 It publishes each GitHub delivery's CI-lane observation, or keeps a pending copy of it.
 It holds a delivery whose envelope NATS refuses for good in `envoy_intake_held`, and reclaims the bodies no delivery names.
+Once Dispatch hands its three CI loops over, it runs the CI reconcile, the answers to the CI store's verify and read requests, and the sweep of its App's webhook.
 `--help` prints its settings without connecting to NATS.
 
 ## Settings
@@ -17,11 +18,11 @@ Secrets, credentials and URLs are not printed.
 
 |Setting|Default|Rule|
 |---|---|---|
-|`ENVOY_INTAKE_HOOK_LIST`|Required|Readable hook list file, one JSON object `{"hooks": [...]}` (`internal/intake/hooks`); the key `hooks.json` of the ConfigMap `envoy-intake-processor-hooks`.|
-|`ENVOY_INTAKE_FAULT_REPOSITORIES`|None|Comma-separated `<owner>/<name>`; blank names none. The repositories the fault point may be armed for.|
+|`ENVOY_INTAKE_HOOK_LIST`|Required|Readable hook list file, one JSON object `{"hooks": [...]}` (`internal/intake/hooks`); the key `hooks.json` of the ConfigMap `envoy-intake-processor-hooks` ([The hook list](#the-hook-list)).|
+|`ENVOY_INTAKE_FAULT_REPOSITORIES`|None|Comma-separated `<owner>/<name>`, blank naming none: the repositories the fault point may be armed for.|
 |`ENVOY_INTAKE_ADMIN_LISTEN`|`127.0.0.1:9091`|Loopback host (`127.0.0.1`, `::1` or `localhost`) and decimal port, from 1 to 65535.|
 |`ENVOY_INTAKE_METRICS_LISTEN`|`:9090`|Metrics and health HTTP host and decimal port, from 1 to 65535.|
-|`NATS_URLS`|Required|Comma-separated NATS server URLs. The processor explicitly authorizes access to these operator-configured servers.|
+|`NATS_URLS`|Required|Comma-separated NATS server URLs, whose reach the processor explicitly authorizes as its operator's.|
 |`NATS_NKEY_SEED`|Unset|Valid user nkey seed.|
 |`NATS_NKEY_SEED_FILE`|Unset|Readable file holding a user nkey seed; wins over the direct seed.|
 |`NATS_SERVICE_TOKEN_FILE`|Unset|Readable nonblank service token, presented to the NATS auth callout as the processor's identity.|
@@ -34,16 +35,49 @@ Secrets, credentials and URLs are not printed.
 |`AGENT_SECRETS_MACHINE_IDENTITY`|Required|An identity the Cipher client proves, with the rows it needs: the processor's identity at the broker's token exchange, which it trades for its Dispatch credential.|
 |`AGENT_SECRETS_MACHINE_TOKEN_FILE`|Unset|Nonblank path of the pod's projected token for the broker's exchange audience (`BROKER_EXCHANGE_K8S_AUDIENCE`), which the `kubernetes` identity trades; that identity needs it.|
 |`AGENT_SECRETS_MACHINE_AUDIENCE`|Unset|Nonblank audience; the `metadata` identity needs it.|
-|`ENVOY_INTAKE_GITHUB_READ_PROFILE`|Required|Nonblank name of the Cipher profile entry the processor asks its GitHub read grants of.|
-|`DISPATCH_URL`|Required|Absolute `http` or `https` URL of Dispatch, whose covered-repositories route the processor reads.|
+|`ENVOY_INTAKE_GITHUB_READ_PROFILE`|Required|Nonblank name of the Cipher profile entry the processor asks its GitHub read grants of ([GitHub calls and grants](#github-calls-and-grants)).|
+|`DISPATCH_URL`|Required|Absolute `http` or `https` URL of Dispatch, whose covered-repositories route, `/api/v2/covered-repositories`, the processor reads ([The reconcile and the read answers](#the-reconcile-and-the-read-answers)).|
 |`ENVOY_MERGE_WINDOW_APP_ID`|None|The App that posts the merge window's `merge-window` runs, as the listener reads it: trimmed, blank is none, else a whole number above 0 with no leading zero.|
-|`AGENT_SECRETS_POD_TOKEN_FILE`|Required|Readable file holding the pod's nonblank projected token for the broker's pod audience (`BROKER_K8S_OIDC_AUDIENCE`), which the processor enrolls and renews its enrollment with. A missing, unreadable or blank file stops startup, naming the setting and never the file's contents.|
+|`AGENT_SECRETS_POD_TOKEN_FILE`|Required|Readable file holding the pod's nonblank projected token for the broker's pod audience (`BROKER_K8S_OIDC_AUDIENCE`), which the processor enrolls and renews its enrollment with; a missing, unreadable or blank file stops startup, naming the setting and never the file's contents.|
 
 Use one NATS credential mechanism: a seed (direct or file), a service token file, or a Google audience.
 With none, the connection carries no credential; this is useful only for a local test server.
 The processor's reply inbox prefix is its own, apart from every session's and the receiver's.
 With `ENVOY_MERGE_WINDOW_APP_ID` set, the fold marks that App's new `merge-window` runs as the merge window's own, as the listener does (`cistore.WithMergeWindowApp`).
 Unset, it marks no run.
+
+## The hook list
+
+The file `ENVOY_INTAKE_HOOK_LIST` names is one JSON object, `{"hooks": [...]}`, whose entries hold these members and no other (`hooks.Parse`):
+
+|Member|Value|
+|---|---|
+|`kind`|`app`, `repository` or `organization`.|
+|`owner`|The App's slug, the repository's `<owner>/<name>`, or the organization's login.|
+|`id`|GitHub's webhook id, as `X-GitHub-Hook-ID` carries it, at most 32 bytes.|
+|`app_id`|The App's id, as `X-GitHub-Hook-Installation-Target-ID` carries it; required for an App's entry, and empty for any other.|
+|`profile`|The Cipher profile entry whose grant sweeps the hook; required for an App's entry.|
+|`installations`|For an App's entry, each account's login, as GitHub spells it, to its installation id, a whole number above 0.|
+
+A deployment keeps the file in the key `hooks.json` of the ConfigMap `envoy-intake-processor-hooks` in namespace `envoy`, which `envoy-infra:gcp:Intake` mounts read-only at `/etc/envoy-intake/hooks.json` (`infra/README.md`, "gcp:Intake").
+`cmd/intake-hooks` lists the repository and organization hooks that deliver to intake in this format ([its README](../intake-hooks/README.md)).
+The App, its id, its installations and its profile entry are the installation's own, and no code names them: `legion-envoy` below is one deployment's profile entry, an example and no default.
+An entry of a kind the list does not name, a webhook id over 32 bytes, an App's entry with no `app_id` or no `profile`, or an installation id below 1 stops startup, naming the entry.
+
+```json
+{
+  "hooks": [
+    {
+      "kind": "app",
+      "owner": "example-app",
+      "id": "123456789",
+      "app_id": "1234567",
+      "profile": "legion-envoy",
+      "installations": {"example": 12345678}
+    }
+  ]
+}
+```
 
 ## Stores
 
@@ -89,16 +123,242 @@ Each delivery given up at three days writes one `intake gave up` line at ERROR, 
 Each refused redelivery request writes `intake sweep redelivery refused` at ERROR, with `hook`, `sender_id`, `delivery_id`, `status`, `code`, `next_attempt_at` and GitHub's `message` or the call's `error`.
 A rate limit writes `intake sweep rate-limited by GitHub` at WARN, with `method`, `path`, `status`, `until` and `message`.
 
+## The CI lane
+
+For each GitHub delivery of `workflow_job`, `workflow_run` or `check_run`, of any action and from any repository, the processor publishes one compact CI observation to the stream `ENVOY_CI_EVENTS`, on `notifications.ci.<owner>.<repo>.<kind>` (`internal/intake/cilane`).
+`<owner>` and `<repo>` are each one subject token, made as the GitHub lane makes them (`contracts.SanitizeSubjectSegment`), and `<kind>` is the event.
+The envelope's source is `github`, its `source_event_id` the delivery's GUID and its `dedupe_key` `github.<GUID>`.
+Its payload holds `schema_version` 1, `kind`, `action`, `repo`, `repository_id`, `delivery_guid` and the one object of its kind, with the members `cilane` names and no other member of the body.
+No other program publishes on these subjects, and the processor does not make `ENVOY_CI_EVENTS`: each publish names it as the stream it expects.
+
+The lane fails on a full `ENVOY_CI_EVENTS`, on a publish the grant denies and on a publish nothing answered, and writes `intake ci lane failed` at ERROR, with `delivery` (the sender's id), `hook`, `kind` and `error`.
+From then on each such delivery is copied, with no try of the lane, into `ENVOY_INTAKE_CI_PENDING` on `envoy.intake.ci-pending.github.<token>.<attempt>.<copy>`, with its body above 512 KiB in `envoy_intake_ci_pending_bodies`, before its durable acknowledges it.
+The durable `envoy-intake-ci-pending` tries one copy at most once every 10 seconds until one is published, then publishes the copies in their stored order, deleting each pending body after.
+Once the copies have drained, the GitHub durable tries the lane again, and the processor writes `intake ci lane restored` with `durable`.
+A pull that finds the pending durable gone writes `intake ci pending durable absent` at ERROR, with `durable`, `stream` and `action`, and makes no more copies.
+`envoy_intake_ci_published_total{kind}` counts each publication `ENVOY_CI_EVENTS` acknowledged, from the GitHub durable or from a pending copy, and `envoy_intake_ci_pending_copies` is the copies the pending durable has not acknowledged.
+
+A delivery whose CI-lane publication will never be published is a gap.
+It counts once in `envoy_intake_ci_gaps_total{hook,reason}` and writes `intake ci gap`, with `delivery`, `hook`, `kind`, `reason` and `error`, at ERROR, but at WARN for the second and later delivery of a run of pending writes that failed.
+No gap writes the held bucket, and no failure of the lane holds a delivery in its durable for more than one publish.
+
+|Reason|The delivery|
+|---|---|
+|`too_large`|Its publication is too large for NATS.|
+|`bad_subject`|Its subject is one NATS does not accept.|
+|`projection_refused`|The mapper refuses its projection, a malformed body of a CI kind among them.|
+|`body_absent`|Its pending copy's body is gone.|
+|`pending_full`|A full `ENVOY_INTAKE_CI_PENDING` refused its copy.|
+|`pending_body_full`|A full `envoy_intake_ci_pending_bodies` refused its body.|
+|`pending_unstored`|`ENVOY_INTAKE_CI_PENDING` did not store its copy within 5 seconds, for another reason.|
+|`pending_body_unstored`|`envoy_intake_ci_pending_bodies` did not store its body within 5 seconds, for another reason.|
+|`durable_absent`|It needed a copy once a pull had found the pending durable gone.|
+
+## Copies sent again
+
+Each envelope's publication id is the listener's, keyed on the sender's id and the topic, so a copy that the processor processes within `ENVOY_NOTIFICATIONS`' 72-hour duplicate window publishes no envelope again.
+A copy that the processor processes more than 72 hours after the receiver stored it counts in `envoy_intake_late_copies_total{hook}` and writes `intake late copy` at WARN, with `route`, `delivery` (the sender's id), `hook` and `age`: its envelopes can publish again.
+That count is no count of every copy that publishes again.
+A younger redelivery, one the receiver stored less than 72 hours before the processor took it, can publish again uncounted, when the delay of its redelivery and the delay of its processing add up to more than 72 hours.
+The processor keeps no store of seen ids.
+
+## GitHub calls and grants
+
+The processor holds no App key and no GitHub token.
+Each GitHub call goes through Cipher's airlock proxy, under a grant of one of two profile entries (`internal/intake/github`).
+The read entry, which `ENVOY_INTAKE_GITHUB_READ_PROFILE` names, serves the check runs, check suites, commit statuses and pull requests the reconcile and the read answers read, and its token needs read access to checks, commit statuses, pull requests and metadata alone.
+The App's entry, the `profile` of the hook list's App, serves the App's JSON Web Token for the sweep's and the admin port's calls on the App's webhook deliveries.
+The processor asks Cipher for each grant under its pod enrollment, waits for it to be served before the loop that needs it calls GitHub, asks again before the grant's end, and stops using a grant that Cipher ended or that a read of its live grants no longer lists.
+It asks for one read grant for each at most 100 covered repositories of one account whose installation the hook list names, never for a whole account, and asks again when Dispatch's covered list changes.
+A repository is read only while a live grant names it.
+
+Each call writes one `intake github call` line at INFO, with the field names of the merge-group canceller's request line, and counts in `envoy_intake_github_calls_total{call,answer}`:
+
+|Field|Value|
+|---|---|
+|`app_id`|The hook list's App id, as a number.|
+|`installation`|The installation the call went under, as a number; `"unknown"` for a call under the App's JSON Web Token.|
+|`auth`|`app_jwt` or `installation_token`.|
+|`call`|The caller: `reconcile`, `read`, `sweep` or `admin`.|
+|`method`|The HTTP method.|
+|`template`|The route with each id by its name, `"unknown"` for a route outside the list below.|
+|`answer`|GitHub's status as a number, or `"unknown"` for a call that got no answer.|
+|`rate_resource`|`X-RateLimit-Resource`, or `"unknown"`.|
+|`rate_limit`, `rate_remaining`, `rate_used`, `rate_reset`|`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Used` and `X-RateLimit-Reset`, each as a number, or `"unknown"` where the answer carried none.|
+
+The templates are `/repos/{owner}/{repo}`, `/repos/{owner}/{repo}/commits/{ref}/check-runs`, `/repos/{owner}/{repo}/commits/{ref}/check-suites`, `/repos/{owner}/{repo}/commits/{ref}/status`, `/repos/{owner}/{repo}/commits/{ref}/statuses`, `/repos/{owner}/{repo}/check-suites/{check_suite_id}/check-runs`, `/repos/{owner}/{repo}/pulls`, `/repos/{owner}/{repo}/pulls/{pull_number}`, the same lists under `/repositories/{repository_id}/` that GitHub's next-page links name, `/app/hook/deliveries`, `/app/hook/deliveries/{delivery_id}` and `/app/hook/deliveries/{delivery_id}/attempts`.
+
+For each installation it calls under, the processor writes a `github_rate_reading` line at INFO (`githubrate.Write`), at the first answer that names the installation's core counter, at most every 5 minutes after, and once in the last minute before that counter resets:
+
+|Field|Value|
+|---|---|
+|`program`|`intake-processor`.|
+|`process`|The pod's name.|
+|`project`, `app_slug`|Empty.|
+|`app_id`|The hook list's App id.|
+|`owner`|The installation's account.|
+|`installation_id`|The installation's id.|
+|`installations`|How many installations the hook list names.|
+|`permissions`|`{}`: the processor reads no installation's permissions.|
+|`before_reset`|Whether the reading is the one in the last minute before the reset.|
+|`core_used`, `core_limit`, `core_reset`|The core counter as GitHub's answer named it, its reset in RFC 3339.|
+|`core_own`|The processor's own calls on the installation since it started, by caller.|
+|`graphql_used`, `graphql_limit`, `graphql_reset`, `graphql_own`|`0`, `0`, `0001-01-01T00:00:00Z` and `{}`: the processor makes no GraphQL call.|
+
+Each answer to a grant request writes one `intake grant` line of the kind `answer`, at INFO for a served grant and at WARN for a refusal:
+
+|Field|Value|
+|---|---|
+|`kind`|`answer`.|
+|`instance`|`{"pod": <the pod's name>, "pid": <the process id>}`.|
+|`profile`|The profile entry asked for.|
+|`enrollment`|The pod enrollment's id.|
+|`target`|`{"account": <the account>, "repositories": [<owner>/<name>, ...]}` for a read grant, and `null` for the App's grant.|
+|`correlation`|`{"request": <the processor's own id of the request>, "request_id": <Cipher's request id, or null>, "answer_ids": [<each X-Broker-Answer-Id, in order>]}`.|
+|`lifetime_seconds`|The lifetime asked for, or `null` for none.|
+|`replaces`|`null`: no request names a grant it replaces at this head.|
+|`code`|The request's state, or the refusal's code, or `"unknown"`.|
+|`max_lifetime_seconds`|`null`: no refusal carries it at this head.|
+|`grant_id`|The served grant's id; `null` for a refusal.|
+|`expires_at`|The served grant's end as Cipher's release states it, RFC 3339 with nanoseconds; `null` for a refusal or for a grant with no stated end.|
+|`error`|Present for a refusal.|
+
+Each read of the live grants (`GET /v1/enrollments/self`), at once after each grant is served and at least once a minute while the processor holds one, writes one `intake grant` line of the kind `live`, at INFO:
+
+|Field|Value|
+|---|---|
+|`kind`|`live`.|
+|`instance`|As in the answer line.|
+|`enrollment`|As in the answer line.|
+|`correlation`|`{"answer_id": <the read's X-Broker-Answer-Id>}`.|
+|`targets`|One object for each target: `profile`, absent for a grant this process was not served; `target`, as in the answer line, or `"unknown"` for a grant an earlier process of the same enrollment asked for; and `grants`, each `{"grant_id", "request_id", "expires_at"}`.|
+|`ended_early`|The id of each held grant that the read no longer lists before its stated end, which the processor stops using at once and asks again for.|
+
+Neither line holds a credential: no placeholder, proxy password or value.
+
+|Line|Level|Fields|
+|---|---|---|
+|`intake grant refused; the loops that need it wait, and it is asked again`|ERROR, once for each run of refusals|`entry`, `target`, `error`|
+|`intake grant: the served grant cannot be used; asked again`|WARN|`entry`, `grant_id`, `error`|
+|`intake grant: no live grant; its repositories are uncovered and a new grant is asked for`|WARN|`entry`, `target`, `grant_id`, `reason`|
+|`intake grant: the live grants could not be read; read again at the next read's time`|WARN|`error`|
+|`intake github: the covered repositories could not be read; the read grants stay as they were`|WARN|`error`|
+|`intake github: covered repositories of an account the hook list's installations do not name get no read grant; Dispatch keeps them`|ERROR|`entry`, `account`, `reason`|
+|`intake github: the App's backoff does not read; read as none`|WARN|`key`, `error`|
+|`intake github: the processor's Dispatch credential renewal stopped`|ERROR|`error`|
+
+Each grant that Cipher refused or has not served counts in `envoy_intake_grant_refusals_total{entry}`.
+Each event that leaves a repository without a live read grant counts in `envoy_intake_github_grant_refusals_total{reason}`: `refused` (Cipher refused the request), `ended` (a grant ended with no new one served), `revoked` (a call failed on a grant Cipher ended before its stated end), `ended_early` (a read of the live grants no longer lists a grant before its stated end) or `no_installation` (a covered repository of an account the hook list's installations do not name).
+Dispatch reconciles and answers each repository the processor does not cover.
+
+## The hand-over
+
+Dispatch's three CI loops, the CI reconcile pass, the CI verify loop and the webhook redelivery sweep, pass to the processor through two keys (`internal/intake/handover`).
+A Dispatch replica under `DISPATCH_CI_LOOPS=intake` writes the stopped marker, the key `stopped` of `envoy_webhook_redelivery`, once it holds the three loops' locks and no live process runs them (`cmd/dispatch/README.md`, "The hand-over to intake").
+Until then the processor's reconcile, its verify and read answers and its App-hook sweep wait: every 5 seconds it reads the key `handover.taken` of `envoy_intake_state` and, where that is absent, the marker.
+The first time it reads the marker, it writes `handover.taken`, `{"at": <RFC 3339>}`, which has no age limit, and writes `intake handover: read the stopped marker and wrote the taken-over record; the processor's reconcile, its answers and its sweep start` at INFO, with `record`.
+From then on it starts those loops from the record and never waits for the marker again: not after a restart, a rollout, the marker's expiry or the removal of the Dispatch setting.
+A read that fails writes `intake handover: the hand-over could not be read; the loops wait` at WARN, with `error`.
+The processor reads the two keys only as it starts its loops, so with `handover.taken` deleted (`nats kv del envoy_intake_state handover.taken`) and no marker in `envoy_webhook_redelivery`, its next start waits for the marker again.
+
+Once the record is present, the hand-over's reader reads every change of `envoy_ci_state` and `envoy_webhook_redelivery`, once a second, from its cursor of each, the key `handover.cursor.<bucket>` of `envoy_intake_state`.
+A change that carries neither the processor's mark, `Envoy-Writer: intake-processor`, nor a Dispatch fallback's, `Envoy-Writer: dispatch-fallback`, the marker's own rewrite excepted, is a Dispatch replica that runs a CI loop.
+The foreign changes of one bucket within a minute of one another are one run, which counts once in `envoy_intake_handover_conflicts_total{bucket}`.
+
+|Line|Level|Fields|
+|---|---|---|
+|`intake handover reader: a change no intake processor or Dispatch fallback marked while the taken-over record is present: a Dispatch replica runs a CI loop; stop the replica that runs loops (DISPATCH_CI_LOOPS unset or dispatch)`|ERROR, at the first change of a run|`bucket`, `key`, `operation`, `sequence`, `writer`|
+|`intake handover reader: a further change of the run of unmarked changes counted above`|WARN|`bucket`, `key`, `operation`, `sequence`, `writer`|
+|`intake handover reader: a start more than 72 hours after the reader's last read; changes of that span may be uncounted, since each bucket removes a change past its age`|ERROR, counted in `envoy_intake_handover_blind_starts_total`|`bucket`, `last_read`, `stopped_for`|
+|`intake handover reader: cannot read; no write waits on it, and it catches up from its cursors once it can`|ERROR, at most once a minute|`error`|
+
+## The reconcile and the read answers
+
+Once the hand-over lets it, one process at a time reconciles, under the lease `lease.reconcile` of `envoy_intake_state`, with a one-minute term (`internal/intake/reconcile`).
+A pass, 5 minutes after the one before ends, reads Dispatch's covered-repositories route, `/api/v2/covered-repositories` of `DISPATCH_URL`, page by page to its total, with the Dispatch credential the processor's identity at the broker's exchange trades for.
+It reconciles each listed repository that a live read grant names.
+For each it lists the open pull requests and those closed in the last 7 days, the CI record's expiry, and takes up each of their heads.
+A head whose record carries it on by itself costs no GitHub call, and any other is read whole, its check runs, check suites and commit statuses each to its last page, and written through the fold.
+A head whose read leaves a record that still carries nothing is read again 10 minutes later, the wait doubling up to 6 hours, and one whose read failed 1 minute later, the wait doubling up to 8 minutes.
+The pass's progress through a repository is the key `reconcile.<owner>.<repo>` of `envoy_intake_state`.
+
+A repository is covered once a reconcile of it under its live grant has finished, for as long as that grant stays live and Dispatch's list names it.
+Coverage is held in memory alone, so after a restart nothing is covered until its first reconcile finishes.
+A Dispatch replica under `DISPATCH_CI_LOOPS=intake` asks which repositories the processor covers with a core NATS publish on `envoy.intake.coverage.ask`, whose reply subject is `envoy.intake.coverage.reply.<ENVOY_MACHINE_ID>.<nonce>`.
+The process that holds the reconcile lease answers each ask at once on its reply subject with the coverage answer, one JSON object `{"covered": [...], "ended": [...]}`: each `<owner>/<repository>` it covers as it answers, and each whose coverage it ended in the 2 minutes before, both lists always present.
+A process that does not hold the lease sends no answer, and Dispatch reconciles and answers each repository no answer names covered.
+An answer that cannot be sent writes `intake handover answerer: could not send an answer` at WARN, with `error`.
+
+Once the hand-over lets it and its read grant is served, one process at a time, under the lease `lease.reads`, answers the CI store's verify requests and read requests, `verify.<key>` and `read.<key>` of `envoy_ci_state`, as Dispatch's verify loop answers them, for any head of a repository the processor covers, open, closed or merged, at any age (`internal/intake/reads`).
+It reads the head whole and writes what it read through the fold: a verify answer writes the request's revision as the record's verified revision and deletes the request, and a read answer deletes the request.
+It answers the requests of open heads before those of closed and merged heads, and reads at most 8 heads at once, one of them kept for a closed or merged head.
+A head counts as open where the processor's record of pull requests names its pull request open at the head's commit, or where no row names its pull request at all: a head no source names is taken as open.
+A row that names the pull request closed or merged, or open at another commit, makes the head not open.
+That record is the reconcile's last listing of each repository and each `pull_request` delivery processed since, held in memory alone, so after a restart every head is open until a listing or a delivery names its pull request.
+A verify request held because GitHub still runs a check suite of its head is retired only where that record holds a readable row of its pull request, and a read of the pull request by its number, made at most once each 30 minutes for one request in this process, answers 200 with the same number, a state and a head SHA, closed or open at another commit.
+Its episode then ends with one stop of the record, and the request is deleted only once that stop is recorded or the episode had ended.
+
+The reads send at most 10 GitHub requests a second, the reconcile at most 2 and the sweep at most 1.
+The reconcile's calls stay within a fifth of each installation's hourly limit and the processor's within half of it, and no call starts once GitHub's newest answer shows 80% of the limit used, until its reset.
+A limit that any caller of an installation meets holds every caller of it until the time `backoff.<installation>` of `envoy_intake_state` names, `{"until": <RFC 3339>}`.
+
+Each line below names its head by `repository`, `pr` and `sha`; a request's line adds `request`, the request's revision; a retirement's line adds `episode` and `stream`; a restore's line adds `generation` and `stream`; and a line that carries a pull request's read adds `pull_read_at`, `pull_status`, `pull_number`, `pull_state` and `pull_head_sha`.
+
+|Line|Level|Fields|
+|---|---|---|
+|`intake reconcile: the lease could not be held; the reconcile waits for it`|WARN|`error`|
+|`intake reconcile: the lease not released; another process takes it at its deadline`|WARN|`error`|
+|`intake reconcile: the covered repositories could not be read; the pass reconciles nothing`|WARN|`error`|
+|`intake reconcile: the covered list names no repository GitHub allows`|WARN|`repository`|
+|`intake reconcile: the covered repository exceeds GitHub's owner or name byte limit`|ERROR|`owner`, `name`|
+|`intake reconcile: a repository waits for its installation's budget`|INFO|`repository`, `until`, `reason`|
+|`intake reconcile: a repository was not reconciled`|WARN|`repository`, `error`|
+|`intake reconcile: a repository's progress does not read; the pass starts afresh`|WARN|`key`, `error`|
+|`intake reconcile: a repository's progress not written`|WARN|`key`, `error`|
+|`intake reconcile did not read whether a head's CI record carries it`|WARN|the head's, `error`|
+|`intake reconcile did not read a head`|WARN|the head's, `retry_in`, `error`|
+|`intake reconcile gave up a head: no later read of it mends its failure`|WARN|the head's, `error`|
+|`intake reconcile reads a head again later: its record carries nothing on by itself`|INFO|the head's, `retry_in`|
+|`intake reads: the lease could not be held; the reads wait for it`|WARN|`error`|
+|`intake reads: the lease not released; another process takes it at its deadline`|WARN|`error`|
+|`intake reads did not list the verify requests`, `intake reads did not list the read requests`|WARN|`error`|
+|`intake reads: an installation's backoff not written; another caller of it may call GitHub before it ends`|ERROR|`installation`, `until`, `error`|
+|`intake reads: an installation's backoff does not read; read as none`|WARN|`key`, `error`|
+|`intake reads: a loop's calls not written; the next write carries them`|WARN|`key`, `error`|
+|`intake reads: the other loop's calls not read; they count at its rate since their last read`|WARN|`key`, `error`|
+|`intake reads read no commit status of a head`|WARN|the head's, `error`|
+|`intake reads did not record the check runs of a head`|WARN|`runs`, the head's, `error`|
+|`intake reads did not record a check suite`|WARN|`suite`, the head's, `error`|
+|`intake reads did not record a commit status`|WARN|`context`, the head's, `error`|
+|`intake reads dropped a verdict check: ENVOY_VERDICT_APP_ID is not set`|WARN|`check`, `app_id`, `repository`, `pr`|
+|`intake reads ignored a verdict check another App created`|WARN|`check`, `app_id`, `expected_app_id`, `repository`, `pr`|
+|`intake reads held a verify answer: GitHub still runs a check suite of the head`|INFO|the request's, `suite`|
+|`intake reads did not answer a verify request: <what failed>`, `intake reads did not answer a read request: <what failed>`|WARN|the request's, `failures`, `retry_in`, `error`|
+|`intake reads gave up a verify episode: no later read of the head mends its failure`, `intake reads gave up a read request: no later read of the head mends its failure`|ERROR|the request's, `reason`, `failures`, `error`|
+|`intake reads read a held head from GitHub`|INFO|the request's|
+|`intake reads did not delete a verify request`, `intake reads did not delete a read request`|WARN|the request's, `error`|
+|`intake reads kept a running-suite hold: its pull request's row could not be read`|WARN|the retirement's, `error`|
+|`intake reads kept a running-suite hold: its pull request's read was inconclusive`|WARN|the retirement's, the pull request's read, `error`|
+|`intake reads retired an obsolete verify episode`|INFO|the retirement's, the pull request's read, `stop_revision`|
+|`intake reads did not retire an obsolete verify episode`|WARN|the retirement's, `error`|
+|`intake reads restored a stopped head`|INFO|the restore's, the pull request's read|
+|`intake reads kept a verify stop: its pull request's read was inconclusive`|WARN|the restore's, the pull request's read, `error`|
+|`intake reads did not restore a stopped head`|WARN|the restore's, `error`|
+|`intake processor: the coverage asks are not answered`|ERROR|`error`|
+
 ## Observations
 
 The metrics port serves:
 
 - `GET /metrics` in Prometheus text format.
+
 - `GET /healthz`: 200 while starting, healthy or degraded; its body is `listenerwire.Health`.
+
 - `GET /readyz`: 503 while starting or degraded, 200 when healthy.
 
 A starting health body names NATS and the stores and durables the processor waits for.
 A lost NATS connection degrades readiness with the required gate `nats` failing.
+A hand-over reader that cannot read degrades it with the gate `handover_reader` failing, naming why.
 From the first stop signal, the required `accepting` gate fails.
 The admin port listens on loopback alone, with no Service publishing it.
 See [Admin requests](#admin-requests) for access and the three requests.
@@ -115,21 +375,43 @@ See [Admin requests](#admin-requests) for access and the three requests.
 |`envoy_intake_ci_published_total`|`kind`|
 |`envoy_intake_ci_pending_copies`|none|
 |`envoy_intake_store_differences_total`|`store`, `setting`|
+|`envoy_intake_github_calls_total`|`call` (`reconcile`, `read`, `sweep`, `admin`), `answer` (GitHub's status, or `unknown`)|
+|`envoy_intake_grant_refusals_total`|`entry`|
+|`envoy_intake_github_grant_refusals_total`|`reason` (`refused`, `ended`, `revoked`, `ended_early`, `no_installation`)|
+|`envoy_intake_handover_conflicts_total`|`bucket` (`envoy_ci_state`, `envoy_webhook_redelivery`)|
+|`envoy_intake_handover_blind_starts_total`|none|
 |`envoy_ci_legacy_records_held`|none; the listener's name|
 
+The sections above say what each of `envoy_intake_late_copies_total`, the CI lane's three, the GitHub calls' and grants' three and the hand-over's two counts.
+
 All logs are JSON through `slog`, including dependency logs bridged from the standard logger.
-Each run writes `intake processor started` once its metrics port listens, `intake processor ready` once it runs, and `intake processor stopped` after a successful drain.
-A refused or failed publish writes the listener's words (`github publish refused`, `github publish failed`, `github ci record refused`, `github ci suite record refused`, `slack publish refused`, `slack publish failed`) at ERROR the first time for a delivery and at WARN after.
-A body that does not decode writes `intake delivery malformed`; a full store writes `intake store full` once; a held backlog past a minute writes `held retry late`.
-A refused setting writes `processor settings refused`, a failed start `processor start failed`, and a drain past its limit `processor stop failed`.
+Each run writes `intake processor started` once its metrics port listens, with `metrics_listen`, `intake processor ready` once it runs, and `intake processor stopped` after a successful drain.
+
+|Line|Level|Fields|
+|---|---|---|
+|`github published`|INFO, one for each topic of a GitHub envelope, as the listener writes it|`delivery`, `event`, `action`, `topic`, `key`, `hook`, `result` (`stored` or `duplicate`), `resent`, and for a `merge_group` envelope `head_sha`, `head_ref`, `base_sha`, `base_ref` and `reason`|
+|`github publish`, `github ci record`, `github ci suite record` or `slack publish`, then `refused`, `failed` or `in process`|ERROR the first time a delivery is refused or fails, WARN after and for `in process`|`error`, `delivery`, `route`|
+|`intake delivery malformed`|WARN|`route`, `delivery`, `event`, `subject`, `error`|
+|`intake delivery body absent`|ERROR|`delivery`, `route`, `object`|
+|`intake delivery read failed`|WARN|`route`, `subject`, `error`|
+|`intake pull failed`|WARN|`route`, `durable`, `error`, `retry_in`|
+|`intake hold failed`|WARN|`route`, `delivery`, `reason`, `error`|
+|`intake acknowledgement failed`|WARN|`route`, `delivery`, `error`|
+|`intake object delete failed`|WARN|`route`, `delivery`, `object`, `error`|
+|`intake store full`|ERROR, once for each store in a process|`store`, `error`, and for `envoy_intake_held` `route`, `action` and `unacknowledged_bound`|
+|`intake route stopped: held bucket full`|WARN|`store`, `route`, `unacknowledged_bound`|
+|`intake held try`|INFO|`delivery`, `route`, `reason`, `tries`|
+|`intake held body absent`|ERROR|`delivery`, `route`, `object`|
+|`held retry late`|ERROR, for a held backlog past a minute|`route`, `lag_seconds`, `waiting`|
+|`intake reclaim failed`|WARN|`error`|
+|`intake fault fired after settlement publish before mark`|ERROR|`repository`, `sha`|
+|`processor settings refused`, `processor arguments refused`, `processor listen failed`, `processor start failed`, `processor stopped by itself`, `processor HTTP listener failed`, `processor stop failed`|ERROR|`error`|
+|`processor Cipher enrollment unavailable`|ERROR|`error`|
 
 ## Admin requests
 
-Reach the processor's pod without a GitHub credential of your own:
-
-```sh
-kubectl -n envoy port-forward pod/<processor-pod> 9091:9091
-```
+Reach the processor's pod without a GitHub credential of your own, through a port-forward to the pod: no Service publishes the admin port.
+Each request below starts with the port-forward it needs, to the Deployment `envoy-intake-processor` in namespace `envoy` as `envoy-infra:gcp:Intake` names it, or to `pod/<processor-pod>`.
 
 The default address inside the pod is `127.0.0.1:9091`.
 `ENVOY_INTAKE_ADMIN_LISTEN` accepts only a loopback address.
@@ -138,12 +420,24 @@ The port closes at shutdown before the processor drains.
 - `GET http://127.0.0.1:9091/admin/held` returns every held record as a JSON array.
   Each record has `delivery` (including `Route` and `SenderID`), `reason`, `tries` and `next_try`.
   It uses the processor's complete leader-answered listing, with no consumer, and never lists the reclaim fence.
+
+  ```sh
+  kubectl -n envoy port-forward deploy/envoy-intake-processor 9091:9091 &
+  curl -fsS http://127.0.0.1:9091/admin/held
+  ```
+
 - `GET http://127.0.0.1:9091/admin/hooks/<webhook-id>/deliveries?per_page=100&cursor=<cursor>` requests one page through Cipher under that listed hook's profile entry, using the processor's own pod enrollment.
   Omit `cursor` for the first page.
   The status, body bytes (including `repository_id`) and `Link` header are GitHub's unchanged answer.
   Follow the next link's `cursor` and `per_page` through this same admin route.
   An unlisted webhook id gets 404; an unavailable grant gets 503.
   The processor never follows a redirect or fetches a second page for this request.
+
+  ```sh
+  kubectl -n envoy port-forward deploy/envoy-intake-processor 9091:9091 &
+  curl -fsS -D - 'http://127.0.0.1:9091/admin/hooks/<webhook-id>/deliveries?per_page=100'
+  ```
+
 - `POST http://127.0.0.1:9091/admin/fault`, with JSON `{"repository":"<owner>/<repo>","sha":"<full-head-sha>"}`, arms one planted crash.
   Success is 204; a refused target is 403.
   The repository must be on `ENVOY_INTAKE_FAULT_REPOSITORIES`, and must not be named by a readable `envoy_private_projects` entry.
@@ -153,6 +447,12 @@ The port closes at shutdown before the processor drains.
   No setting arms the fault, and every process starts unarmed.
   The next successful settlement publication of that repository and SHA exits with code 3 before its mark.
   Another repository or SHA neither fires nor disarms it.
+
+  ```sh
+  kubectl -n envoy port-forward deploy/envoy-intake-processor 9091:9091 &
+  curl -fsS -X POST -H 'Content-Type: application/json' \
+    -d '{"repository":"<owner>/<repo>","sha":"<full-head-sha>"}' http://127.0.0.1:9091/admin/fault
+  ```
 
 Cipher enrollment and renewal run independently of receipt processing.
 The enrollment and each renewal present the token `AGENT_SECRETS_POD_TOKEN_FILE` names, read again before each, as the kubelet rewrites it in place.

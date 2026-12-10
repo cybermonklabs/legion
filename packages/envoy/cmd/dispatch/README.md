@@ -673,6 +673,7 @@ The webhook the App delivers to is the Envoy listener's `/webhook/github`.
 A redelivery carries the original `X-GitHub-Delivery`, and the listener publishes GitHub envelopes under a JetStream MsgId of it.
 So redelivering a delivery that did reach the stream adds nothing to the stream.
 `DISPATCH_TEST_REDELIVERY_INTERVAL` replaces the sweep's two minutes for an end-to-end test, and a deployment never sets it.
+A replica under `DISPATCH_CI_LOOPS=intake` runs no sweep: it holds the sweep's lock, `webhook-redelivery`, so a replica of the default setting beside it skips its sweeps, and once no live process runs the loops it writes the stopped marker, after which the intake processor's App-hook sweep keeps the bucket's records (CI reconcile, "The hand-over to intake").
 
 - Every failed delivery is asked for again, whatever status code its failed attempts carry:
   a 5xx, an attempt GitHub could not complete, and a 4xx alike (the listener's 401 for a signature it cannot check, 400 for a body it cannot use, 422 for a publish NATS refused), since what the listener cannot take now it may take later.
@@ -1874,16 +1875,20 @@ Any other value refuses startup, and `intake` needs `ENVOY_MACHINE_ID`, the mach
   It takes their three session advisory locks, `ci-reconcile`, `ci-verify` and `webhook-redelivery`, all three or none in that order, each on the lease pool connection its loop reserves in every configuration (`startupState.reserveLeases`), so it takes no connection more than today (`store.LeasePoolSize` 33, `store.ConnectionsPerProcess` 124).
   Where one is held it gives back those it took and tries again five seconds later, so of two such replicas one holds all three, and it holds them for as long as it runs: a replica of the default setting beside it finds each held and skips its passes.
   Its duty lines carry `ci_loops=intake`.
+
 - It registers `intake` in `server_process_ci_loops` beside its `server_processes` row ("Two builds at once").
   Once it holds the three locks and the registry shows no live process that runs the loops (a row of `dispatch`, or no row at all, which is a build before this one), it writes the key `stopped` of `envoy_webhook_redelivery`, `{"replica": <its registry id>, "at": <RFC 3339>}`, and again every 10 minutes while it holds the locks (`DISPATCH_TEST_CI_LOOPS_MARKER_INTERVAL` in a test), since the bucket's keys expire 72 hours after their last write.
-  The intake processor starts its reconcile, its verify and read answers and its App-hook sweep once it reads the marker, writes `handover.taken` of `envoy_intake_state`, and never waits for the marker again.
+  The intake processor starts its reconcile, its verify and read answers and its App-hook sweep once it reads the marker, writes `handover.taken` of `envoy_intake_state`, and never waits for the marker again (`cmd/intake-processor/README.md`, "The hand-over").
+
 - Under the locks it holds, and taking neither again, it runs the pass on its interval and the verify loop with no lease of their own, for each tracked repository the intake processor does not cover.
   It asks the processor which repositories it covers at least every 15 seconds: a core NATS publish on `envoy.intake.coverage.ask` whose reply subject is `envoy.intake.coverage.reply.<ENVOY_MACHINE_ID>.<nonce>`, a nonce of 128 random bits for each ask, collecting every answer of the ask's window.
   A repository is covered for 2 minutes of the replica's own clock after the newest ask an answer names it covered in, until an answer to a later ask names it ended with no answer of that ask naming it covered; a foreign answer, or one to an ask older than 2 minutes, counts nothing, and no answer is no coverage.
   The pass takes up no head of a covered repository, the verify loop lists no request of one, and each write of a head and each delete of a request asks again just before it is sent and is not sent where the repository has come to be covered (`cireconcile.ErrCovered`).
   Each write and delete it does make is marked `Envoy-Writer: dispatch-fallback`, with the expected-revision header, which the processor's hand-over reader counts as no conflict.
   The pass line then carries `heads_covered`, the heads it left to the processor.
+
 - The pass's repair of missed CI-results runs still runs, under the `ci-reconcile` lock it holds, and with no CI record writer bound it runs alone: it writes Dispatch's spec-check results and nothing of `envoy_ci_state`.
+
 - `/healthz`'s `ci_loops` member names the setting and each loop `off` (`on` under `dispatch` where the loop runs); its `github.webhook_redelivery` entry is `off`.
 
 ## Moving uploaded files to the bucket
@@ -3205,7 +3210,7 @@ A process that finds it held tries again
 — a webhook that never arrived (a push to a component source's branch among them, which the architecture import repairs), a delivery that failed, an expired key, a delivery a process that died still owes:
 
 - The delivery reconcile (`delivery.ReconcileInterval`) and the architecture import (`architecture.SyncInterval`) run every 5 minutes through `duty.RunJittered`, the first pass after a random delay within one interval.
-  The webhook redelivery sweep (Webhook redelivery, above; `redeliver.Interval`) runs every 2 minutes, its first sweep at start.
+  The webhook redelivery sweep (Webhook redelivery, above; `redeliver.Interval`) runs every 2 minutes, its first sweep at start, and not at all on a replica under `DISPATCH_CI_LOOPS=intake`, which holds its lock instead.
   Each waits the interval less up to a tenth of it after every pass (`duty.JitteredWithin`), drawn afresh every time, so no wait is longer than the interval and two processes' passes drift apart rather than ticking in step.
   Each hands its lease a period of 0.9 of its interval (`duty.LeasePeriod`), which every wait is longer than, so a lone process's pass is never refused as a period its own last pass served.
   `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL` replaces the delivery reconcile's 5 minutes for an end-to-end test, and a deployment never sets it.
@@ -3258,6 +3263,7 @@ A process that finds it held tries again
   Its tick records its period in `duty_passes`, so one process serves each period however many run, and `DISPATCH_TEST_CI_RECONCILE_INTERVAL` replaces the 5 minutes for an end-to-end test.
   That interval is the pass's own bound too: a pass that cannot take up every head it set out to take up and read every CI-results run within it ends there, logs its line and leaves the rest for the pass after it, so the lease is free when the next pass is due (CI reconcile, above).
   A test process can replace the pass bound with `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE`, while the loop keeps its interval.
+  A replica under `DISPATCH_CI_LOOPS=intake`, which needs `ENVOY_MACHINE_ID`, holds the pass's lock and the verify loop's for as long as it runs, and under them runs both with no lease of their own, for the tracked repositories the intake processor does not cover (CI reconcile, "The hand-over to intake").
 
 - The GitHub rate reading (`runRateReading`, `cmd/dispatch/ratereading.go`) reads each installation of the App at start, then every 10 minutes (`githubrate.Interval`), and in the last minute before each counter reset of any installation (`githubrate.LastMinute`): the next pass is due at the earliest of the interval and, for each counter reset the reading knows and has not yet tried in its last minute, 45 s before it (`githubrate.BeforeReset`), or at once when that reset is already inside its last minute (`githubrate.Next`).
   So a pass that read an installation outside a counter's last minute and ended inside it is followed at once by a pass that reads that installation there.

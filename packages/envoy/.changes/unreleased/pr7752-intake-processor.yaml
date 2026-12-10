@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  `envoy-intake-processor`, webhook intake's processor, processes each delivery the receiver
+  stored to its end, in an image of its own (`docker/intake-processor.Dockerfile`). It pulls
+  GitHub and Slack deliveries apart, maps each with the listener's mappers and publishes each
+  envelope under the listener's publication id, hosts the CI fold on `envoy_ci_state`, holds a
+  delivery whose envelope NATS refuses for good in `envoy_intake_held`, and reclaims the bodies no
+  delivery names. It publishes the CI lane: one compact observation of each `workflow_job`,
+  `workflow_run` and `check_run` delivery on `notifications.ci.<owner>.<repo>.<kind>` in
+  `ENVOY_CI_EVENTS`, with pending copies while the lane fails and each lost publication counted in
+  `envoy_intake_ci_gaps_total`. Once Dispatch hands its three CI loops over (`DISPATCH_CI_LOOPS`),
+  it runs the CI reconcile of the repositories Dispatch covers, the answers to the CI store's
+  verify and read requests, and the sweep of its App's webhook, each GitHub call through a Cipher
+  grant of the read profile `ENVOY_INTAKE_GITHUB_READ_PROFILE` names or of the hook list's App
+  entry. Its loopback admin port lists the held records, reads a hook's delivery page and arms
+  the fault point. `cmd/intake-hooks` lists the repository and organization hooks that deliver to
+  intake, in the hook list's format.
+custom:
+  Issue: pr7752

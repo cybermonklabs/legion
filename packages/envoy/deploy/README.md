@@ -567,3 +567,40 @@ The first SIGINT or SIGTERM makes readiness 503 immediately, keeps serving for f
 then drains requests and NATS within a total of thirteen seconds.
 A second signal terminates at once; a drain deadline exits nonzero.
 Allow at least eighteen seconds of termination grace in the deployment.
+
+## Webhook intake processor
+
+`envoy-intake-processor` processes each delivery the receiver stored, apart from the session listener and from the receiver.
+`envoy-infra:gcp:Intake` runs it in namespace `envoy`, one replica by default with `Recreate`, under the service account `envoy-intake-processor` (`infra/README.md`, "gcp:Intake").
+Provision its stores before starting it: `ENVOY_INTAKE_DELIVERIES` with its durables `envoy-intake-github` and `envoy-intake-slack`, `envoy_intake_bodies`, `envoy_intake_held`, `ENVOY_INTAKE_CI_PENDING` with its durable `envoy-intake-ci-pending`, `envoy_intake_ci_pending_bodies`, `envoy_intake_state`, `envoy_webhook_redelivery` and `envoy_ci_state`, and the CI lane's stream `ENVOY_CI_EVENTS`.
+The processor checks its stores and durables at start, refuses to start while one is absent, and creates none.
+It needs the processor's NATS grant, under the NATS service kind `intake-processor`, and its identity at Dispatch and at Cipher is the account `system:serviceaccount:envoy:envoy-intake-processor`.
+The [processor's README](../cmd/intake-processor/README.md) lists all twenty-one settings, its metrics, its log lines and its admin requests.
+
+An installation supplies these settings of the processor, each an input of `gcp:Intake`:
+
+| Var | `gcp:Intake` input | Notes |
+| --- | --- | --- |
+| `ENVOY_INTAKE_HOOK_LIST` | `hookList` | Required: the hook list, the key `hooks.json` of the ConfigMap `envoy-intake-processor-hooks` in namespace `envoy`, which the component mounts read-only at `/etc/envoy-intake/hooks.json` (the processor's README, "The hook list"). |
+| `ENVOY_INTAKE_GITHUB_READ_PROFILE` | `githubReadProfile` | Required, with no default since each installation names its own: the Cipher profile entry the processor asks its GitHub read grants of, whose token reads checks, commit statuses, pull requests and metadata alone. |
+| `DISPATCH_URL` | `dispatchUrl` | Required, with no default: Dispatch's base URL, whose covered-repositories route the processor reads. |
+| `ENVOY_MERGE_WINDOW_APP_ID` | `mergeWindowAppId` | Optional: Dispatch's `DISPATCH_APP_ID`, the App that posts the merge window's `merge-window` runs, read as the listener reads it. |
+| `ENVOY_INTAKE_FAULT_REPOSITORIES` | `faultRepositories` | Optional: the repositories the admin port's fault point may be armed for, comma-joined. |
+| `ENVOY_VERDICT_APP_ID`, `ENVOY_GITHUB_MENTION_TRIGGER`, `ENVOY_GITHUB_REPOSITORY_RENAMES`, `ENVOY_CI_VERIFY` | `verdictAppId`, `mentionTrigger`, `repositoryRenames`, `ciVerify` | The listener's CI settings, under the listener's names, with the listener's values. |
+| `AGENT_SECRETS_URL`, `AGENT_SECRETS_POD_TOKEN_FILE`, `AGENT_SECRETS_MACHINE_IDENTITY`, `AGENT_SECRETS_MACHINE_TOKEN_FILE` | `agentSecretsUrl`, `agentSecretsAudience`, `agentSecretsExchangeAudience` | The secrets broker, and two projected tokens: one for the broker's pod audience, which the processor enrolls with, and one for its exchange audience, which the processor trades for its Dispatch credential. |
+
+The hook list names the installation's one App, its webhook id, its installations and the Cipher profile entry that sweeps its webhook.
+`legion-envoy` is one deployment's App profile entry, an example and no default.
+`cmd/intake-hooks` lists the repository and organization hooks that deliver to intake, in the hook list's format ([its README](../cmd/intake-hooks/README.md)).
+
+Dispatch runs its three CI loops, the CI reconcile pass, the CI verify loop and the webhook redelivery sweep, until a replica starts with `DISPATCH_CI_LOOPS=intake` (`cmd/dispatch/README.md`, "The hand-over to intake").
+Such a replica needs `ENVOY_MACHINE_ID`, the machine id its NATS user is granted under, the Envoy listener's beside it, which names the reply subjects of its coverage asks; unset, the replica refuses to start.
+It runs none of the three loops, holds their locks, and once no live process runs them writes the stopped marker, the key `stopped` of `envoy_webhook_redelivery`.
+The processor starts its reconcile, its verify and read answers and its App-hook sweep once it reads the marker, writes the key `handover.taken` of `envoy_intake_state`, and from then on never waits for the marker again.
+Under the locks it holds, the replica still reconciles and answers each repository the processor does not cover.
+
+Metrics and health default to `:9090`, and the admin port to `127.0.0.1:9091`, on the loopback address alone, which an operator reaches through `kubectl -n envoy port-forward deploy/envoy-intake-processor 9091:9091`.
+Health starts at `/healthz` 200 and `/readyz` 503 while NATS, stores and durables are checked, and both answer 200 once the processor runs.
+The first SIGINT or SIGTERM makes readiness 503 at once, and the processor drains its deliveries in hand, its leases and NATS within thirty seconds.
+A second signal terminates at once; a drain deadline exits nonzero.
+Allow at least thirty-five seconds of termination grace in the deployment.
