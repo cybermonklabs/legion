@@ -6,6 +6,7 @@
 // same in every file. It shares that file's harness (`../test/extension-harness`).
 import { describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
+import { inventory, type Registrations } from "@legion/pi-shared/test/inventory";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
 import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
 import type { EnvoyModule } from "../test/envoy-module";
@@ -23,14 +24,6 @@ useExtensionHarness();
 // TMPDIR holds the staging, and the fixture's `afterAll` removes it with everything else a row
 // made there.
 temporaryTmpdir("envoy-inventory");
-
-/** The name each registering call of the host was passed, one entry per call. */
-interface Registrations {
-  readonly tools: string[];
-  readonly commands: string[];
-  readonly renderers: string[];
-  readonly events: string[];
-}
 
 /**
  * `host`, with each registering call recorded in `calls` before it reaches the host. The stand-in
@@ -56,22 +49,6 @@ function recordingHost(host: TestPi, calls: Registrations): TestPi {
       calls.events.push(event);
       host.on(event, handler);
     },
-  };
-}
-
-/** The recorded names sorted, each event with the number of handlers registered for it, and the
- *  staged skill directories sorted. */
-function inventory(calls: Registrations, skills: readonly string[]) {
-  const handlers = new Map<string, number>();
-  for (const event of calls.events) handlers.set(event, (handlers.get(event) ?? 0) + 1);
-  return {
-    tools: calls.tools.toSorted(),
-    commands: calls.commands.toSorted(),
-    renderers: calls.renderers.toSorted(),
-    events: Object.fromEntries(
-      [...handlers.keys()].toSorted().map((event) => [event, handlers.get(event)])
-    ),
-    skills: skills.toSorted(),
   };
 }
 

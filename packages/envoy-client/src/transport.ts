@@ -1,6 +1,7 @@
 import {
   BUS_UNANSWERED_PREFIX,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
+  type ENVELOPE_URGENCIES,
   type Envelope,
   EnvelopeSchema,
   type ExpectsReply,
@@ -678,7 +679,7 @@ export type HumanSourceInput = {
 export type MessageMetadataInput = {
   readonly inReplyTo?: string;
   readonly supersedes?: string;
-  readonly urgency?: "low" | "med" | "high" | "blocking";
+  readonly urgency?: (typeof ENVELOPE_URGENCIES)[number];
   readonly expectsReply?: ExpectsReply;
   readonly expiresAt?: number;
 };

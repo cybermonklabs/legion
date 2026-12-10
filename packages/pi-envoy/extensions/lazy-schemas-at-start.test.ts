@@ -14,7 +14,6 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { SessionAnswer } from "@legion/contracts";
-import { watchLazySchemaUses } from "@legion/contracts/lazy-schema";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import {
@@ -30,7 +29,7 @@ import {
   settle,
   useExtensionHarness,
 } from "../test/extension-harness";
-import { REPORT_MARKER } from "../test/lazy-schemas-at-import";
+import { builtByImporting, usedBy } from "../test/lazy-schema-checks";
 import {
   claimGranted,
   inRow,
@@ -39,7 +38,6 @@ import {
   standInFetch,
   TEST_STREAM_ID,
 } from "../test/listener-stand-in";
-import { runReportingProcess } from "../test/report-process";
 import type { BranchEntry, EventHandler, SessionContext, TestPi } from "../test/stand-in-host";
 
 useExtensionHarness();
@@ -51,13 +49,7 @@ const FOLLOWED = "notifications.dispatch.issue.CORE-1.>";
 
 describe("envoy OMP extension", () => {
   test("importing the entry builds no lazy schema", async () => {
-    const built = await runReportingProcess({
-      script: "lazy-schemas-at-import.ts",
-      args: [join(import.meta.dir, "envoy.ts")],
-      marker: REPORT_MARKER,
-      what: "the import of extensions/envoy.ts",
-      cwd: import.meta.dir,
-    });
+    const built = await builtByImporting(join(import.meta.dir, "envoy.ts"));
     expect(built).toEqual([]);
   });
 
@@ -119,9 +111,7 @@ describe("envoy OMP extension", () => {
         },
       ];
 
-      const stop = watchLazySchemaUses();
-      let used: readonly string[] = [];
-      try {
+      const { used } = await usedBy(async () => {
         // A query of its own gives the row a module of its own, loaded below the harness's mocks
         // of the host (`../test/envoy-module`); no static import can carry one.
         const { default: envoyExtension }: EnvoyModule = await import(
@@ -185,9 +175,7 @@ describe("envoy OMP extension", () => {
         } finally {
           await shutdown();
         }
-      } finally {
-        used = stop();
-      }
+      });
       expect(used).toEqual([]);
     })
   );

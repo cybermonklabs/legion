@@ -2,7 +2,8 @@
 
 `plugin-start-memory.ts` measures how much anonymous memory the two Oh My Pi plugins, pi-envoy and pi-legion, add to an `omp` process at start.
 It starts `omp` under fixed conditions, without the plugins and with them, reads each process's memory at the same moment after its spawn, and compares the medians of five pairs of such starts.
-The work is split into four subcommands, so that each command starts at most two `omp` processes, one after the other, and takes about a minute or less:
+The work is split into four subcommands, so that each command starts at most two `omp` processes, one after the other.
+`prime` and `pair` are short; `pack` installs and builds the commit's tree, and can take several minutes.
 
 ```text
 bun scripts/plugin-start-memory/plugin-start-memory.ts <pack|prime|pair|combine> [options]

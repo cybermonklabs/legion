@@ -7,9 +7,9 @@
  * module once per process, so only a process of its own shows what a plugin's load builds.
  *
  * Run it as `bun --preload <dir>/host-stub.ts lazy-schemas-at-import.ts <entry>`, through
- * `runReportingProcess` (`test/report-process.ts`): the preload
- * (`scripts/role-takeover/host-stub.ts`) supplies the host modules both entries import. It prints
- * `REPORT_MARKER` and the names as one JSON line.
+ * `builtByImporting` (`test/lazy-schema-checks.ts`), which starts it with `runReportingProcess`
+ * (`test/report-process.ts`): the preload (`scripts/role-takeover/host-stub.ts`) supplies the host
+ * modules both entries import. It prints `REPORT_MARKER` and the names as one JSON line.
  */
 import { lazySchemasBuilt } from "@legion/contracts/lazy-schema";
 

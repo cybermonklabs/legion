@@ -2,7 +2,8 @@
 // process at start. Each measured start runs omp in RPC mode from a fresh HOME and a scrubbed
 // environment, with no plugin or with the plugins, and probe.ts last; the probe reads the
 // process's memory 25 s after the spawn. The work is split into subcommands, so that each command
-// starts at most two omp processes, one after the other, and stays short:
+// starts at most two omp processes, one after the other. prime and pair are short; pack installs
+// and builds the commit's tree, and can take several minutes:
 //
 //   pack     packs both plugins from a commit of this repository as the worker image packs them;
 //   prime    starts omp once with both plugins to fill Oh My Pi's parse cache, checks it, keeps it;
@@ -49,7 +50,7 @@ const ENV_NAMES = [
   "ANTHROPIC_API_KEY",
   "PLUGIN_START_MEMORY_SPAWNED_AT",
   "PLUGIN_START_MEMORY_OUT",
-];
+] as const;
 /** A reading taken later than this past READING_AT_MS means omp's load ran past the reading time. */
 const LATE_MS = 1_000;
 /** How long after the spawn a start waits for its reading. */
@@ -164,7 +165,7 @@ interface PairResult {
     parseCache: { dir: string; primed: Primed } | null;
     order: Order;
     argv: Record<string, string[]>;
-    env: string[];
+    env: readonly string[];
     readingAtMs: number;
     lateMs: number;
     time: string;
@@ -412,33 +413,30 @@ function copyCache(from: string, to: string): string[] {
  * the cache cannot be read; none when it holds them all. It reads a copy, since SQLite can refuse
  * a database another process holds open.
  */
-function cacheGaps(dir: string, files: StartFile[]): string[] {
-  const copy = mkdtempSync(join(tmpdir(), "psm-cache-"));
-  scratch.add(copy);
-  let hashes: Set<string>;
-  try {
-    copyCache(dir, copy);
-    const db = new Database(join(copy, PARSE_CACHE_DB));
+async function cacheGaps(dir: string, files: StartFile[]): Promise<string[]> {
+  return withScratch("psm-cache-", async (copy) => {
+    let hashes: Set<string>;
     try {
-      const rows = db.query(`SELECT cache_key FROM ${PARSE_CACHE_TABLE}`).all() as Array<{
-        cache_key: string;
-      }>;
-      // A key is `<version>:<extension>:<hash>`.
-      hashes = new Set(
-        rows.map(({ cache_key }) => cache_key.slice(cache_key.lastIndexOf(":") + 1))
-      );
-    } finally {
-      db.close();
+      copyCache(dir, copy);
+      const db = new Database(join(copy, PARSE_CACHE_DB));
+      try {
+        const rows = db.query(`SELECT cache_key FROM ${PARSE_CACHE_TABLE}`).all() as Array<{
+          cache_key: string;
+        }>;
+        // A key is `<version>:<extension>:<hash>`.
+        hashes = new Set(
+          rows.map(({ cache_key }) => cache_key.slice(cache_key.lastIndexOf(":") + 1))
+        );
+      } finally {
+        db.close();
+      }
+    } catch (error) {
+      return [`${join(dir, PARSE_CACHE_DB)} cannot be read: ${(error as Error).message}`];
     }
-  } catch (error) {
-    return [`${join(dir, PARSE_CACHE_DB)} cannot be read: ${(error as Error).message}`];
-  } finally {
-    rmSync(copy, { recursive: true, force: true });
-    scratch.delete(copy);
-  }
-  return files
-    .filter(({ hash }) => !hashes.has(hash))
-    .map(({ path, hash }) => `${path}: no key ends with :${hash}`);
+    return files
+      .filter(({ hash }) => !hashes.has(hash))
+      .map(({ path, hash }) => `${path}: no key ends with :${hash}`);
+  });
 }
 
 function resolveCommit(rev: string): string {
@@ -554,7 +552,7 @@ async function launch(argv: string[], home: string, readAfterLoad: boolean): Pro
       ANTHROPIC_API_KEY: "x",
       PLUGIN_START_MEMORY_SPAWNED_AT: String(readAfterLoad ? spawnedAt - READING_AT_MS : spawnedAt),
       PLUGIN_START_MEMORY_OUT: out,
-    },
+    } satisfies Record<(typeof ENV_NAMES)[number], string>,
     // omp's RPC mode runs while its stdin is open; nothing is ever written to it.
     stdin: "pipe",
     stdout: Bun.file(join(home, "omp.stdout")),
@@ -572,8 +570,7 @@ async function launch(argv: string[], home: string, readAfterLoad: boolean): Pro
       : `was killed by ${child.signalCode}`;
   if (!ended()) {
     child.kill("SIGTERM");
-    const killAt = Date.now() + TERM_GRACE_MS;
-    while (!ended() && Date.now() < killAt) await Bun.sleep(POLL_MS);
+    await Promise.race([child.exited, Bun.sleep(TERM_GRACE_MS)]);
     if (!ended()) child.kill("SIGKILL");
   }
   await child.exited;
@@ -673,8 +670,7 @@ async function pack(argv: string[]): Promise<void> {
   });
   const packed: Packed = { commit: sha, plugins: pluginVersions(out), time: now() };
   writeFileSync(join(out, PACKED_JSON), `${JSON.stringify(packed, null, 2)}\n`);
-  console.log(`commit: ${sha}`);
-  for (const { dir } of PLUGINS) console.log(`${dir}: ${packed.plugins[dir]} ${join(out, dir)}`);
+  printPlugins({ dir: out, versions: packed.plugins, packedCommit: sha });
   progress(`wrote ${join(out, PACKED_JSON)}`);
 }
 
@@ -700,7 +696,7 @@ async function prime(argv: string[]): Promise<void> {
     mkdirSync(out, { recursive: true });
     return copyCache(cache, out);
   });
-  const gaps = cacheGaps(out, files);
+  const gaps = await cacheGaps(out, files);
   if (gaps.length > 0) {
     for (const name of copied) rmSync(join(out, name), { force: true });
     throw new RunFailure(
@@ -725,7 +721,10 @@ async function prime(argv: string[]): Promise<void> {
  * The parse cache directory `value` names, refused unless prime wrote it and it holds a key for
  * every file in `files`.
  */
-function readParseCache(value: string, files: StartFile[]): { dir: string; primed: Primed } {
+async function readParseCache(
+  value: string,
+  files: StartFile[]
+): Promise<{ dir: string; primed: Primed }> {
   const dir = resolve(value);
   if (!existsSync(join(dir, PARSE_CACHE_DB))) {
     throw new UsageError(`--parse-cache ${dir} holds no ${PARSE_CACHE_DB}; prime writes one`);
@@ -738,7 +737,7 @@ function readParseCache(value: string, files: StartFile[]): { dir: string; prime
       `--parse-cache ${dir}: ${PRIMED_JSON} cannot be read (${(error as Error).message}); prime writes it once it has checked the cache`
     );
   }
-  const gaps = cacheGaps(dir, files);
+  const gaps = await cacheGaps(dir, files);
   if (gaps.length > 0) {
     throw new UsageError(
       `--parse-cache ${dir} lacks files the plugin arm parses at start, so that start would parse them:\n${gaps.join("\n")}`
@@ -769,7 +768,7 @@ async function pair(argv: string[]): Promise<void> {
   const parseCache =
     cacheValue === undefined
       ? null
-      : readParseCache(cacheValue, await startFiles(plugins.dir, PLUGIN_ARMS[pluginArm]));
+      : await readParseCache(cacheValue, await startFiles(plugins.dir, PLUGIN_ARMS[pluginArm]));
   const ompSha256 = await sha256(omp);
   const arms: Arm[] = order === "none-first" ? ["none", pluginArm] : [pluginArm, "none"];
   const argvs: Record<string, string[]> = {};

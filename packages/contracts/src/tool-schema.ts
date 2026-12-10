@@ -69,6 +69,9 @@ interface ZodApi {
   object(shape: Record<string, ZodNode>): ZodObjectNode;
 }
 
+/** The name of each builder `zodSchemaApi` reads off the zod it is handed. */
+export type ZodBuilderName = keyof ZodApi;
+
 /**
  * The host's own literal node for the whole set, or undefined where the host cannot build one.
  *

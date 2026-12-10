@@ -27,4 +27,13 @@ It has no release of its own; its consumers bundle it.
 - Build each Dispatch spec's fields through `zodSchemaApi(hostZod)`, and validate a call with `dispatchToolSchema(spec, zodSchemaApi(hostZod))`:
   the host's Zod can be Oh My Pi's `pi.zod` facade, which differs from zod v4.
 
+- In code a plugin bundles, pass zod's builders by name, as `realZodSchemaApi` does (`packages/envoy-client/src/zod-schema-api.ts`), never the `z` namespace:
+  a namespace that escapes as a value keeps all of zod in the bundle.
+
+- In code a plugin bundles, define a new module-level schema as `/* @__PURE__ */ lazySchema("Name", () => …)` (`src/lazy-schema.ts`) unless a role's start builds it.
+  The start-path tests hold that: `packages/pi-envoy/extensions/lazy-schemas-at-start.test.ts`, and the describe "the lazy schemas a Legion pane's start uses" in `packages/pi-legion/extensions/legion.test.ts`.
+
+- In code a plugin bundles, import a Dispatch helper from the module that defines it, never from `dispatch-execute` (`packages/envoy-client/src/dispatch-execute.ts`):
+  that module carries the CLI's command table.
+
 - Change a Dispatch spec's `example` with its argument shape: the command's help and every refusal of its input print it.

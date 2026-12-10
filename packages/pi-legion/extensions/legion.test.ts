@@ -27,7 +27,7 @@ import {
   slackMentionTopic,
 } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
-import { lazySchemasBuilt, watchLazySchemaUses } from "@legion/contracts/lazy-schema";
+import { lazySchemasBuilt } from "@legion/contracts/lazy-schema";
 import {
   LegionCapabilityReport,
   type LegionCapabilityReportBody,
@@ -74,6 +74,7 @@ import {
 } from "@legion/pi-shared/stall-watchdog";
 import { answersNever } from "@legion/pi-shared/test/daemon-state";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import { inventory, type Registrations } from "@legion/pi-shared/test/inventory";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
@@ -93,8 +94,7 @@ import { logger } from "@oh-my-pi/pi-utils";
 import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
-import { REPORT_MARKER as LAZY_SCHEMAS_AT_IMPORT } from "../../pi-envoy/test/lazy-schemas-at-import";
-import { runReportingProcess } from "../../pi-envoy/test/report-process";
+import { builtByImporting, usedBy } from "../../pi-envoy/test/lazy-schema-checks";
 import pkg from "../package.json";
 import {
   type CapabilityHost,
@@ -1216,6 +1216,13 @@ async function firstTurn(pane: ClaimPane): Promise<void> {
 const daemonRequests = <T extends { readonly path: string }>(requests: readonly T[]) =>
   requests.filter((request) => request.path.startsWith("/legion/"));
 
+/** An assistant reply that says `text` and stopped of its own accord. */
+const saying = (text: string) => ({
+  role: "assistant",
+  content: [{ type: "text", text }],
+  stopReason: "stop",
+});
+
 /** The Envoy client instance a recorded request list registered `sessionID` under: the
  * `client_instance_id` the latest `/v1/interests/subscribe` for that session carried. pi-envoy
  * mints one such id per extension instance and sends it on every registration, and a role claim
@@ -1996,12 +2003,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         content: "envoy:\n  notice: CI finished",
       },
     };
-    /** An assistant reply that says `text` and stopped of its own accord. */
-    const saying = (text: string) => ({
-      role: "assistant",
-      content: [{ type: "text", text }],
-      stopReason: "stop",
-    });
     const settlingOn = (text: string, signal = new AbortController().signal) => ({
       messages: [],
       turn_id: 0,
@@ -10149,13 +10150,12 @@ describe("the Legion plugin's inventory", () => {
   // made there.
   temporaryTmpdir("legion-inventory");
 
-  /** The name each registering call of the host was passed, one entry per call. */
-  interface Registrations {
-    readonly tools: string[];
-    readonly commands: string[];
-    readonly renderers: string[];
-    readonly events: string[];
-  }
+  /** The skill directories the package stages, staged once for both rows. */
+  let skills: readonly string[] = [];
+  // Registered below `temporaryTmpdir`, so it stages into this describe's TMPDIR.
+  beforeAll(() => {
+    skills = readdirSync(stageSkills("@sjawhar/pi-legion"));
+  });
 
   /** `host`, with each registering call recorded in `calls` before it reaches the host. */
   const recordingHost = (host: PiApi, calls: Registrations): PiApi => ({
@@ -10196,22 +10196,6 @@ describe("the Legion plugin's inventory", () => {
     } finally {
       legionExtension = entry;
     }
-  };
-
-  /** The recorded names sorted, each event with the number of handlers registered for it, and
-   *  the staged skill directories sorted. */
-  const inventory = (calls: Registrations, skills: readonly string[]) => {
-    const handlers = new Map<string, number>();
-    for (const event of calls.events) handlers.set(event, (handlers.get(event) ?? 0) + 1);
-    return {
-      tools: calls.tools.toSorted(),
-      commands: calls.commands.toSorted(),
-      renderers: calls.renderers.toSorted(),
-      events: Object.fromEntries(
-        [...handlers.keys()].toSorted().map((event) => [event, handlers.get(event)])
-      ),
-      skills: skills.toSorted(),
-    };
   };
 
   // What this plugin registers and stages today, each name once per registration and each event
@@ -10259,7 +10243,6 @@ describe("the Legion plugin's inventory", () => {
       claimPane({ role: "implementer", sessionId: "ses_inventory_worker" })
     );
     await pane.start();
-    const skills = readdirSync(stageSkills("@sjawhar/pi-legion"));
 
     expect(inventory(calls, skills)).toEqual(LEGION_INVENTORY);
   });
@@ -10268,7 +10251,6 @@ describe("the Legion plugin's inventory", () => {
     const sessionId = "ses_inventory_controller";
     const { pane: controller, calls } = await recordedPane(() => launchedController({ sessionId }));
     await startOperatorController(controller, controller.context(sessionId));
-    const skills = readdirSync(stageSkills("@sjawhar/pi-legion"));
 
     expect(inventory(calls, skills)).toEqual(LEGION_INVENTORY);
   });
@@ -10294,13 +10276,7 @@ describe("the Legion plugin's inventory", () => {
  */
 describe("the lazy schemas a Legion pane's start uses", () => {
   test("importing the entry builds no lazy schema", async () => {
-    const built = await runReportingProcess({
-      script: "lazy-schemas-at-import.ts",
-      args: [path.join(import.meta.dir, "legion.ts")],
-      marker: LAZY_SCHEMAS_AT_IMPORT,
-      what: "the import of extensions/legion.ts",
-      cwd: import.meta.dir,
-    });
+    const built = await builtByImporting(path.join(import.meta.dir, "legion.ts"));
     expect(built).toEqual([]);
   });
 
@@ -10319,12 +10295,6 @@ describe("the lazy schemas a Legion pane's start uses", () => {
   const prompt = (issue: IssueKey) => ({
     role: "user",
     content: [{ type: "text", text: `Work ${issue}.` }],
-  });
-
-  const saying = (text: string) => ({
-    role: "assistant",
-    content: [{ type: "text", text }],
-    stopReason: "stop",
   });
 
   /**
@@ -10423,20 +10393,6 @@ describe("the lazy schemas a Legion pane's start uses", () => {
     const paths = daemonRequests(pane.requests).map((request) => request.path);
     expect(paths).toContain("/legion/v1/claims/register");
     expect(paths).toContain("/legion/v1/claims/turn-outcome");
-  };
-
-  /** What `step` answered, and every lazy schema it used, built or not (`watchLazySchemaUses`). */
-  const usedBy = async <T>(
-    step: () => Promise<T>
-  ): Promise<{ readonly value: T; readonly used: readonly string[] }> => {
-    const stop = watchLazySchemaUses();
-    try {
-      const value = await step();
-      return { value, used: stop() };
-    } catch (error) {
-      stop();
-      throw error;
-    }
   };
 
   test("a phase worker's claim boot and its first turn, to the turn's end, use no lazy schema", async () => {

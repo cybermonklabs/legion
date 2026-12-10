@@ -7,9 +7,10 @@
  * what the two plugins add to the process's memory. `lazySchema` defers that work to the schema's
  * first use, and a schema nothing uses is never built.
  *
- * The value it answers is a Proxy over a plain `{}` whose every trap builds the schema once and
- * forwards to it, so the Proxy stands wherever the schema would. Its `parse` and `safeParse` are
- * the built schema's own closures; composing it (`z.object({ field: Proxy })`, `z.array(Proxy)`,
+ * The value it answers is a Proxy whose target is the schema's own slot (its name, its builder
+ * and, once built, the schema), and whose every trap builds the schema once and forwards to it,
+ * so the Proxy stands wherever the schema would. Its `parse` and `safeParse` are the built
+ * schema's own closures; composing it (`z.object({ field: Proxy })`, `z.array(Proxy)`,
  * `z.optional(Proxy)`) stores the Proxy, and zod reads its internals at the first parse; a method
  * call on it (`.optional()`, `.extend()`, `.shape`) builds it; `instanceof` reads the built
  * schema's traits through it. A union, discriminated or not, reads its first option's internals
@@ -32,6 +33,7 @@
  */
 import { globalRegistry } from "zod";
 
+/** A lazy schema's Proxy target: what it builds, and the schema once built. */
 interface Slot {
   readonly name: string;
   /** Unset once the schema is built, and while its build runs. */
@@ -39,17 +41,13 @@ interface Slot {
   built: object | undefined;
 }
 
-/** Each Proxy's target and what it builds: one handler serves every lazy schema. */
-const slots = new WeakMap<object, Slot>();
-
 /** The name of each lazy schema built so far, in the order the builds ran. */
 const builtNames: string[] = [];
 
 /** What the running `watchLazySchemaUses` records, while one runs. */
 let watching: Set<string> | undefined;
 
-function schemaOf(target: object): object {
-  const slot = slots.get(target) as Slot;
+function schemaOf(slot: Slot): object {
   watching?.add(slot.name);
   if (slot.built !== undefined) return slot.built;
   const build = slot.build;
@@ -77,7 +75,10 @@ function schemaOf(target: object): object {
   return built;
 }
 
-const forwarding: ProxyHandler<object> = {
+// Every trap forwards to the built schema, so nothing reads the slot's own properties through the
+// Proxy; they are configurable, on an extensible target, so no Proxy invariant ties an answer to
+// them.
+const forwarding: ProxyHandler<Slot> = {
   get: (target, key) => Reflect.get(schemaOf(target), key),
   has: (target, key) => Reflect.has(schemaOf(target), key),
   ownKeys: (target) => Reflect.ownKeys(schemaOf(target)),
@@ -100,8 +101,7 @@ const forwarding: ProxyHandler<object> = {
  * `lazySchemasBuilt`.
  */
 export function lazySchema<T extends object>(name: string, build: () => T): T {
-  const target = {};
-  slots.set(target, { name, build, built: undefined });
+  const target: Slot = { name, build, built: undefined };
   return new Proxy(target, forwarding) as T;
 }
 
