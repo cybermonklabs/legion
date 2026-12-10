@@ -1830,6 +1830,11 @@ func main() {
 	// 503 while it retries the open in the background, with a backoff and at once after a reconnect
 	// (legionAgentRegistry). Its reconnect hook runs after the caches' rewatch, and moves its bucket
 	// handle onto a connection the bus dialled to replace a closed one; its drain hook ends the retry.
+	// Each call of the store is bounded on its own clock, the real one (legionagents.Open's
+	// default), as legionAgentReadContext bounds a route's whole read on listenerDeps.clk, also the
+	// real clock in production. A test build that set storeRequestWaitBuild has the store bound each
+	// call, and the bucket's open, by that wait instead (storeRequestWait); every deployed build keeps
+	// ReadTimeout and the 10 s open.
 	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
 		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()))
 

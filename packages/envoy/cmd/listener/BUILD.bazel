@@ -222,6 +222,7 @@ go_test(
         "left_out_cache_test.go",
         "legacy_record_test.go",
         "legacy_subjects_route_test.go",
+        "legion_agents_grant_test.go",
         "legion_agents_test.go",
         "legion_agents_unreadable_test.go",
         "legion_daemon_contract_test.go",

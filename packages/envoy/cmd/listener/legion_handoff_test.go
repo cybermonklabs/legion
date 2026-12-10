@@ -676,8 +676,9 @@ func TestHandOffToLegionHandsARoleOnlyToItsTokensOwnProject(t *testing.T) {
 // listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks held to the give-up
 // (heldToTheGiveUp), and the registry store opens with handoffRegistryOptions: its listings' scan
 // idle bound on such a clock too, and the time left to the shared give-up as the JetStream MaxWait
-// of the bucket's open and of each get and put it makes. The handler runs on the test goroutine,
-// so a hand-off read the server never answers ends at the give-up, where the row fails by name.
+// of the bucket's open and as the bound of each get and put it makes. The handler runs on the test
+// goroutine, so a hand-off read the server never answers ends at the give-up, where the row fails
+// by name.
 func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWithoutTheHandoff(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
@@ -747,8 +748,8 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 // listing's scan idle bound (legionagents.ReadTimeout) on a clock held to the give-up
 // (heldToTheGiveUp), so a scan whose watch never delivers ends at the shared give-up, where the row
 // fails by name, and the time left to the shared give-up (untilGiveUp) as the JetStream MaxWait of
-// the bucket's open (legionagents.WithOpenWait) and of each get and put the store makes
-// (legionagents.WithReadWait), where production's are 10 s and ReadTimeout.
+// the bucket's open (legionagents.WithOpenWait) and as the bound of each get and put the store
+// makes (legionagents.WithReadWait), where production's are 10 s and ReadTimeout.
 func handoffRegistryOptions(t testing.TB) []legionagents.Option {
 	return []legionagents.Option{legionagents.WithScanClock(heldToTheGiveUp(t)), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t))}
 }

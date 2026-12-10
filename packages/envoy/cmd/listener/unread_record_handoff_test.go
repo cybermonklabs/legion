@@ -39,7 +39,7 @@ func sessionDirectGetDenied(deny ...string) string {
 // acknowledges it. The hand-off's read contexts and its window (legionHandoff.clock,
 // listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks held to the give-up too, and the
 // registry store opens with handoffRegistryOptions: its listings' scan idle bound on such a clock,
-// and the time left to the shared give-up as the JetStream MaxWait of each get and put it makes.
+// and the time left to the shared give-up as the bound of each get and put it makes.
 // The client's JetStream requests and its start's hang guard wait to the shared give-up too
 // (answeredRequests, startGuardAtGiveUp). So a call the server never answers ends at the give-up,
 // where the row fails by name.

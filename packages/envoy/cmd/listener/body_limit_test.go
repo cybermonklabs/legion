@@ -52,14 +52,14 @@ type bodyLimitRig struct {
 
 func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	t.Helper()
-	// The routes, consumers and Slack signature and answer clocks share this fake.
+	// The routes, consumers, registry calls and Slack signature and answer clocks share this fake.
 	// The bus option replaces heldClient's held acknowledgement clock with the same fake.
 	// Nothing advances it because the rows assert responses to body sizes, not timing.
 	fake := clocktest.New(time.Unix(1_700_000_000, 0))
 	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(fake))
 	registry, sessions := openRouteTestRegistries(t, client)
 	ctx := testwait.Context(t)
-	legionAgents, err := legionagents.Open(ctx, client.Conn, legionagents.WithReplicas(1))
+	legionAgents, err := legionagents.Open(ctx, client.Conn, legionagents.WithReplicas(1), legionagents.WithClock(fake))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

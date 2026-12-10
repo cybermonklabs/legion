@@ -146,6 +146,7 @@ go_test(
         "kv_unanswered_test.go",
         "kv_value_size_test.go",
         "kv_watch_refusal_test.go",
+        "kv_within_test.go",
         "legacy_subjects_test.go",
         "legion_wake_topic_test.go",
         "listener_names_test.go",

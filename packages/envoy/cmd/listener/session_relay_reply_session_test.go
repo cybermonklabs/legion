@@ -57,7 +57,7 @@ func (s *sessionUser) entry() string {
 	if err != nil {
 		panic(err)
 	}
-	return fmt.Sprintf("{ nkey: %q, permissions: %s }", s.public, grantPermissions(grant))
+	return grantedUser(s.public, grant)
 }
 
 // grantPermissions is grant as the permissions of a user of a server's configuration: its publish

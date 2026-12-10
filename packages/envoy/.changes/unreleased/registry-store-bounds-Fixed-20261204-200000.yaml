@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Each call that the Legion agent registry makes on its bucket (a read of a session or project key,
+  the claim of a session key, the write of its index keys and the write of a project key) now waits
+  at most `legionagents.ReadTimeout` on the store's own clock, through a call that takes a context,
+  in place of nats.go's two-second `MaxWait` on the wall clock. The call answers at that bound even
+  while a NATS reconnect holds the connection. A value too large for the bucket is answered as too
+  large within the same bound. A claim whose read of a deleted session key fails now answers that
+  failure, which the write had taken for another writer's claim before it claimed the key twice
+  more. A batch write still has no bound of its own: each of its calls is bounded. A route's read
+  is bounded on the listener's clock.
+time: 2026-12-04T20:00:00Z
+custom:
+    Issue: registry-store-bounds

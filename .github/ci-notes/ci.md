@@ -2866,14 +2866,14 @@ The remaining runner shapes are:
 
 `envoy-go-alone` runs the rows whose assertion is a bound on how long something takes, on a runner
 nothing else loads, since beside a leg's other packages such a row measures the load as much as the
-product. Each of the twelve unit packages defines a `go_test_part` target with an anchored
+product. Each of the eleven unit packages defines a `go_test_part` target with an anchored
 `-test.run` for its alone rows while the package's own `go_test` skips them, held in step by
 `.github/scripts/go_name_lists.py` (rules 1, 3 and 4); the race packages' alone parts name the xid
 window rows by their prefix and the API's bound by name, the xid rig's part runs its whole
 package, and the legs' `natscallout_test` runs the auth service's restart storm too:
 
 - the unit packages' rows whose bound, measured from the test's own clock, is under twice its
-  slowest reading (forty-three tests in twelve packages, read over paired runs);
+  slowest reading (forty-two tests in eleven packages, read over paired runs);
 - the rows of the plain run the race build cannot make that a load on the runner can fail (every
   xid window test, the xid rig's own tests, the API's 200 ms bound on the issue list, and the auth
   service's restart storm), with the documents package running under Go's cleanup detector.

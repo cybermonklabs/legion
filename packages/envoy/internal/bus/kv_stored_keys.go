@@ -150,15 +150,6 @@ func (kv KeyValue) newestWatched(ctx context.Context, keys string) (map[string]j
 	return watched, nil
 }
 
-// watchedPut is a put the watch of HeldEntries delivered, as the nats.KeyValueEntry HeldEntries
-// answers: the two interfaces differ only in the package of the operation's type, and only a put
-// is answered (heldInListOrder).
-type watchedPut struct {
-	jetstream.KeyValueEntry
-}
-
-func (e watchedPut) Operation() nats.KeyValueOp { return nats.KeyValuePut }
-
 // heldInListOrder is HeldEntries' answer from listed, the keys StoredKeys listed through sequence
 // through, and watched, the last entry the watch delivered for each key it delivered
 // (newestWatched): each listed key that holds a value, in the list's order. A put the watch
@@ -173,7 +164,7 @@ func heldInListOrder(listed []string, through uint64, watched map[string]jetstre
 	for _, key := range listed {
 		if entry, ok := watched[key]; ok {
 			if entry.Operation() == jetstream.KeyValuePut {
-				entries = append(entries, watchedPut{entry})
+				entries = append(entries, jetstreamEntry{entry})
 				continue
 			}
 			if entry.Revision() <= through {
