@@ -51,6 +51,12 @@ import (
 // role, and sends its sender a dead letter or Dispatch an expiry notice (judgeKeptRoleCopy).
 const roleKeepWindow = bus.KeptRoleWindow
 
+// roleKeepWindowBuild sets only a test executable's default kept-copy window, through
+// -ldflags "-X main.roleKeepWindowBuild=<duration>". Production keeps the hour above.
+var roleKeepWindowBuild string
+
+var listenerRoleKeepWindow = listenerBuildDuration("roleKeepWindowBuild", roleKeepWindowBuild, roleKeepWindow)
+
 // maxRoleKeepWindow is the longest window Dispatch may ask for in keep_for. It is the same
 // bound the bus applies when reading a kept copy (bus.KeptRoleWindowMax).
 const maxRoleKeepWindow = bus.KeptRoleWindowMax
@@ -61,7 +67,7 @@ func keptCopyWindow(stored bus.StoredMessage) time.Duration {
 	if stored.Keep.For > 0 {
 		return stored.Keep.For
 	}
-	return roleKeepWindow
+	return listenerRoleKeepWindow
 }
 
 // keptCopyDeadline is when the keep window of the copy stored at stored ends: its store time
