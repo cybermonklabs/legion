@@ -324,8 +324,10 @@ func (s *rawHTMLScan) readLines() {
 
 // blockLine is the line of written that starts at start: where it stops, after its line feed or
 // at the end of written, and where the next line's own content begins, past the prefix the
-// textblock's later lines are written behind. Both readers of a run's lines take that prefix off
-// this way, since the readers read the run without it (readsBackUnder, rawHTMLScan).
+// textblock's later lines are written behind, or past that prefix with its trailing spaces trimmed,
+// which the line a trailing line feed opens is written behind (writeInlineText). Both readers of a
+// run's lines take that prefix off this way, since the readers read the run without it
+// (readsBackUnder, rawHTMLScan).
 func blockLine(written []byte, start int, prefix string) (stop, next int) {
 	end := bytes.IndexByte(written[start:], '\n')
 	if end < 0 {
@@ -335,6 +337,9 @@ func blockLine(written []byte, start int, prefix string) (stop, next int) {
 	next = stop
 	if len(written)-next >= len(prefix) && string(written[next:next+len(prefix)]) == prefix {
 		next += len(prefix)
+	} else if markers := strings.TrimRight(prefix, " "); len(written)-next >= len(markers) &&
+		string(written[next:next+len(markers)]) == markers {
+		next += len(markers)
 	}
 	return stop, next
 }
@@ -788,8 +793,20 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		lineEnd := char == '\n'
 		if lineEnd {
 			r.writeText(value[segmentStart:byteOffset])
-			segmentStart = byteOffset
 			r.endLine(true)
+			r.writeText("\n")
+			segmentStart = byteOffset + width
+			// A line feed in a paragraph's or a heading's text reaches here only where nothing but
+			// whitespace follows it to the textblock's end (asWritten), so the line it opens holds
+			// no text. Written without its containers' prefix, that line is empty, which ends a
+			// quote around it: the next line the quote writes then opens a second quote, or code.
+			// So it is written behind the prefix with its trailing spaces trimmed, as every blank
+			// line between blocks is (blocks, itemBlocks), which is nothing outside a quote and the
+			// quote's markers inside one, as the browser editor's writer writes that line. A table
+			// cell's text is one row and takes no prefix.
+			if !context.tableCell {
+				r.writeSyntax(strings.TrimRight(prefix, " "))
+			}
 			lineStart, textLineStart = byteOffset+width, byteOffset+width
 			position.afterLine = true
 		}

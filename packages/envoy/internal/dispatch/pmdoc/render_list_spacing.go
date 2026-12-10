@@ -247,10 +247,14 @@ func isList(n *Node) bool {
 
 // opensAfterParagraphAlone reports whether block opens on the line after a paragraph without a blank
 // line: a quote, a code block (written fenced), a heading written on one line, a rule, a typed
-// block, a footnote definition, a bullet list, or an ordered list starting at one, whose first
-// item holds something (an empty item interrupts no paragraph, emptyItemGuard). Two blocks answer
-// to opensAfterBlock instead, since what stands before them decides: a table, and a list, which
-// opens after a container whatever its first item is.
+// block, a footnote definition, a bullet list, or an ordered list starting at one, whose first line
+// holds more than list markers (firstLineHoldsMarkersAlone). Both parsers decide once for a line
+// whether it interrupts the paragraph above it, and a marker with nothing after it does not, however
+// many markers stand before it on the line (emptyItemGuard): `- P\n  - - ` reads back as an item
+// holding the text `-`. A list written on an empty item's marker line has more than markers on that
+// line (writesSublistOnMarkerLine), so every marker on it interrupts. Two blocks answer to
+// opensAfterBlock instead, since what stands before them decides: a table, and a list, which opens
+// after a container whatever its first item is.
 func opensAfterParagraphAlone(block *Node) bool {
 	if _, typed := typedBlock(block.Type); typed {
 		return true
@@ -264,7 +268,7 @@ func opensAfterParagraphAlone(block *Node) bool {
 		if block.Type == "ordered_list" && IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1 {
 			return false
 		}
-		return !holdsOnlyAnEmptyParagraph(block.Children[0])
+		return !firstLineHoldsMarkersAlone(block.Children[0])
 	}
 	return false
 }
@@ -276,7 +280,7 @@ func opensAfterParagraphAlone(block *Node) bool {
 // one more line of the paragraph that container ends in. A list opens on the line after a
 // container whatever its first item is, since only a paragraph of the same block takes that line
 // as its own text: a list that interrupts no paragraph - one starting past one, or one whose
-// first item is empty - still opens after a quote or a list.
+// first line holds list markers alone - still opens after a quote or a list.
 func opensAfterBlock(previous, child *Node) bool {
 	if child.Type == "table" {
 		return previous.Type == "paragraph"

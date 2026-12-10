@@ -25,6 +25,14 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
+// Version 7 writes a list item that opens with an empty paragraph before a list it cannot write on
+// its marker's line (writesSublistOnMarkerLine) as its marker alone, the list on the lines after it,
+// since a line of markers alone, as `- - - `, reads as a thematic break; writes a blank line between
+// a list item's paragraph and a list after it whose first line holds list markers alone
+// (firstLineHoldsMarkersAlone), which interrupts no paragraph and would read as its text; and
+// writes the line a text's trailing line feed opens in a quote with the quote's markers
+// (writeInlineText), where an empty line would end the quote.
+//
 // Version 6 writes a paragraph line with its colon escaped where the browser editor's reading
 // would refuse it as a directive after whitespace it trims, such as a no-break space.
 //
@@ -37,7 +45,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 6
+const RendererVersion = 7
 
 type renderer struct {
 	b                bytes.Buffer
@@ -84,6 +92,9 @@ type renderer struct {
 	asteriskRule bool
 	// otherListMarker makes the next list written with its kind's other marker (otherListMarkers).
 	otherListMarker bool
+	// listAfterTable reports that the next list written opens on the line right after a table's
+	// last row (itemBlocks), where its first item's marker, unless `-`, cannot stand alone (list).
+	listAfterTable bool
 	// footnoteLabels is every footnote label the document defines (footnoteLabelSet).
 	footnoteLabels footnoteLabelSet
 	// bareEmptyCode writes an empty code block in a typed block in a list item as its fences alone,
@@ -594,7 +605,8 @@ func (r *renderer) heading(n *Node, prefix string) {
 }
 
 func (r *renderer) list(n *Node, prefix string) {
-	other := r.otherListMarker
+	other, afterTable := r.otherListMarker, r.listAfterTable
+	r.listAfterTable = false
 	start := 1
 	if n.Type == "ordered_list" {
 		start = IntOr(attrsOf[OrderedListAttrs](n.Attrs.Core).Order, 1)
@@ -630,18 +642,35 @@ func (r *renderer) list(n *Node, prefix string) {
 			r.checkboxEnd = r.b.Len()
 		}
 		indent := prefix + strings.Repeat(" ", len(marker))
-		// An empty first paragraph is written as nothing, with the next block on the marker's line:
-		// a blank line after an empty marker line would end the item, and both parsers read an item
-		// that opens with another block as holding an empty paragraph first (`- # h`). A rule there
-		// is written with the other character from the marker's, since `- ---` and `* ***` are
-		// thematic breaks at the list's level: `***`, and `---` after `* `.
+		// An empty first paragraph is written as nothing: a blank line after an empty marker line
+		// would end the item, and both parsers read an item that opens with another block as
+		// holding an empty paragraph first (`- # h`). The next block is written on the marker's
+		// line, a list only where that line then holds more than list markers and can interrupt a
+		// paragraph (writesSublistOnMarkerLine). Before any other list the item writes its marker
+		// alone (bare), and the list on the next line at the item's indent, with no blank line
+		// between them even where the item is spread, since an empty marker line and a blank line
+		// after it end the item. A rule on the marker's line is written with the other character
+		// from the marker's, since `- ---` and `* ***` are thematic breaks at the list's level:
+		// `***`, and `---` after `* `.
+		//
+		// The one exception is the first item of a list on the line right after a table's last
+		// row, marked other than `-`: goldmark reads the table as a paragraph, which an empty item
+		// does not interrupt, so a marker alone there would be the table's row, which Parse refuses
+		// (markBlockRows), while both readers read a lone `-` there as an empty item. That item
+		// writes its list on its marker's line, as `1. - `, which both readers read there as an
+		// item holding the list: a marker with something after it interrupts the table, and the
+		// line holds two markers at most, which are no thematic break.
 		children := item.Children
 		skipped := opensWithUnwrittenParagraph(item)
+		bare := skipped && firstLineHoldsMarkersAlone(item) && !(index == 0 && afterTable && marker != "- ")
 		if skipped {
 			children = children[1:]
 		}
 		r.enterItem(item, indent, readsLoose)
-		r.itemBlocks(children, listSpread(item).Value(), prefix, indent, skipped && marker != "* ")
+		if bare {
+			r.writeSyntax("\n" + indent)
+		}
+		r.itemBlocks(children, listSpread(item).Value(), prefix, indent, skipped && !bare && marker != "* ")
 		r.leave()
 	}
 }
@@ -676,6 +705,42 @@ func opensWithUnwrittenParagraph(item *Node) bool {
 	return len(item.Children) > 1 && opensWithEmptyParagraph(item)
 }
 
+// writesSublistOnMarkerLine reports whether list item item, which opens with an empty paragraph
+// written as nothing (opensWithUnwrittenParagraph), writes the list after it on its marker's line:
+// a bullet list or an ordered list starting at 1, whose first item's first line holds more than list
+// markers (firstLineHoldsMarkersAlone). Both parsers decide once for a line whether it interrupts the
+// paragraph above it, and a marker with nothing after it, or an ordered marker past 1, does not
+// (emptyItemGuard), whatever stands before it on the line: `- P\n  - - ` reads back as an item
+// holding the text `-`, and `- P\n  - 2. B` as one holding `2. B`. A line of markers alone can be a
+// thematic break as well, as `- - - ` is. Any other list after the empty paragraph is written on the
+// line after the item's marker alone, except where that marker would stand alone on the line right
+// after a table (list). The browser editor's writer holds the same rule
+// (packages/proof-editor/src/empty-list-paragraph.ts), but writes every block that is not such a
+// list on a line of its own, where this writer writes it on the marker's line.
+func writesSublistOnMarkerLine(item *Node) bool {
+	if !opensWithUnwrittenParagraph(item) || !isList(item.Children[1]) {
+		return false
+	}
+	list := item.Children[1]
+	if list.Type == "ordered_list" && IntOr(attrsOf[OrderedListAttrs](list.Attrs.Core).Order, 1) != 1 {
+		return false
+	}
+	return !firstLineHoldsMarkersAlone(list.Children[0])
+}
+
+// firstLineHoldsMarkersAlone reports whether the first line list item item writes holds its list
+// markers and nothing after them: it opens with an empty paragraph and holds nothing else, or a list
+// after it that it does not write on its marker's line (writesSublistOnMarkerLine), so its marker
+// stands alone on that line. Every other block after an empty paragraph is written on the marker's
+// line (list). The two functions call each other one list level deeper each time, down the first
+// items alone, so the tree's depth bounds them.
+func firstLineHoldsMarkersAlone(item *Node) bool {
+	if !opensWithEmptyParagraph(item) {
+		return false
+	}
+	return len(item.Children) == 1 || isList(item.Children[1]) && !writesSublistOnMarkerLine(item)
+}
+
 // opensWithEmptyParagraph reports whether list item item's first paragraph is empty, alone or
 // before other blocks: a task item that does is written as a plain item (list), so it counts as
 // no task (CountTasks).
@@ -704,6 +769,7 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 	otherMarkers := otherListMarkers(blocks)
 	for index, child := range blocks {
 		afterParagraph := index > 0 && blocks[index-1].Type == "paragraph"
+		afterTable := false
 		if index > 0 {
 			blanks := 0
 			previous := blocks[index-1]
@@ -740,9 +806,11 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 			if blanks == 0 && afterParagraph && opensWithListThatCannotInterrupt(child) {
 				r.writeSyntax(">\n" + indent)
 			}
+			afterTable = blanks == 0 && previous.Type == "table"
 		}
 		r.asteriskRule = child.Type == "hr" && (afterParagraph && !spread || firstRule && index == 0)
 		r.otherListMarker = otherMarkers[index]
+		r.listAfterTable = afterTable && isList(child)
 		r.block(child, indent)
 	}
 }
