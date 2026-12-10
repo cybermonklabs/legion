@@ -99,12 +99,18 @@ interface OracleResult {
   attempt?: number;
   status?: string;
   execution?: string;
+  // What test-results.jsonl copies of the result: by default its own status and kind. A copied
+  // execution of null leaves the key out, as an older capture's copy may.
+  copiedStatus?: string;
+  copiedExecution?: string | null;
   cases?: ("passed" | "failed" | "skipped" | "interrupted")[];
 }
 
 interface OracleInvocation {
   commit?: string;
-  check_run_id?: number;
+  // null leaves check_run_id out of the manifest entry.
+  check_run_id?: number | null;
+  // A key the manifest does not declare: written only for a row that gives it, and never read.
   run_attempt?: number;
   job?: string;
   unit?: string;
@@ -144,18 +150,26 @@ async function compareOracleInputs(options: {
     const invocation = join(directory, relative);
     mkdirSync(join(invocation, "testlogs"), { recursive: true });
     const label = entry.label ?? oracleTarget;
-    const records = (entry.records ?? [{}]).map((row) => ({
-      id: {
-        label,
-        configuration: { id: row.configuration ?? "opaque" },
-        run: row.run ?? 1,
-        shard: row.shard ?? 1,
-        attempt: row.attempt ?? 1,
-      },
-      status: row.status ?? "PASSED",
-      execution: row.execution ?? "executed",
-      cases: row.cases ?? ["passed"],
-    }));
+    const records = (entry.records ?? [{}]).map((row) => {
+      const status = row.status ?? "PASSED";
+      const execution = row.execution ?? "executed";
+      return {
+        id: {
+          label,
+          configuration: { id: row.configuration ?? "opaque" },
+          run: row.run ?? 1,
+          shard: row.shard ?? 1,
+          attempt: row.attempt ?? 1,
+        },
+        status,
+        execution,
+        copied: {
+          status: row.copiedStatus ?? status,
+          execution: row.copiedExecution === null ? undefined : (row.copiedExecution ?? execution),
+        },
+        cases: row.cases ?? ["passed"],
+      };
+    });
     const summaries = (
       entry.summaryConfigurations ?? [...new Set(records.map((row) => row.id.configuration.id))]
     ).map((configuration) => ({
@@ -223,9 +237,7 @@ async function compareOracleInputs(options: {
     );
     writeFileSync(
       join(invocation, "test-results.jsonl"),
-      records
-        .map(({ id, status, execution }) => JSON.stringify({ id, status, execution }))
-        .join("\n")
+      records.map(({ id, copied }) => JSON.stringify({ id, ...copied })).join("\n")
     );
     writeFileSync(
       join(invocation, "bep.json"),
@@ -236,8 +248,8 @@ async function compareOracleInputs(options: {
       directory: relative,
       job: entry.job ?? "proof",
       unit: entry.unit ?? "test",
-      run_attempt: entry.run_attempt ?? 1,
-      check_run_id: entry.check_run_id ?? 399,
+      run_attempt: entry.run_attempt,
+      check_run_id: entry.check_run_id === null ? undefined : (entry.check_run_id ?? 399),
     };
   });
   const selections = (options.selections ?? []).map((entry, index) => {
@@ -317,6 +329,8 @@ function bothOrders<T>(rows: T[]): T[][] {
   return [rows, [...rows].reverse()];
 }
 
+// The manifest declares no run attempt, so the newer attempt that these rows' run_attempt keys
+// name cannot outrank the newer check run.
 test("newest target report uses check-run ID despite reversed run attempts", async () => {
   const invocations: OracleInvocation[] = [
     { check_run_id: 302, run_attempt: 2 },
@@ -333,6 +347,14 @@ test("newer unrelated invocation retains the requested target's older evidence",
       { check_run_id: 399, label: "//proof:other", records: [{ status: "FAILED" }] },
     ],
     state: "pass",
+  });
+});
+
+test("an invocation with job and unit but no check_run_id is refused", async () => {
+  await compareOracleInputs({
+    invocations: [{ check_run_id: null }],
+    state: "pass",
+    expectedError: "an invocation that gives job and unit needs check_run_id",
   });
 });
 
@@ -553,6 +575,40 @@ test("complete final grid with a missing raw retry establishes no result", async
   await compareOracleInputs({
     invocations: [{ summaryTotal: 2 }],
     state: "no_result",
+  });
+});
+
+// ci-report reads each result's execution kind from BEP alone, and so does the comparator: a
+// copied hint that is stale or missing changes no kind, so an answer that repeats the copy's
+// kinds disagrees, while a copied status unlike BEP's still refuses the capture.
+test("execution kinds come from BEP alone, whatever test-results.jsonl copies", async () => {
+  const records: OracleResult[] = [
+    { shard: 1, execution: "reused-local", copiedExecution: "executed" },
+    { shard: 2, execution: "reused-remote", copiedExecution: null, cases: [] },
+    { shard: 3, copiedExecution: "reused-local", cases: [] },
+  ];
+  const fromBEP = ["executed", "reused-local", "reused-remote"];
+  await compareOracleInputs({
+    invocations: [{ shards: 3, records }],
+    state: "pass",
+    execution: fromBEP,
+  });
+  await compareOracleInputs({
+    invocations: [{ shards: 3, records }],
+    state: "pass",
+    execution: ["executed", "reused-local"],
+    expectedError: `${oracleTarget} execution provenance mismatch`,
+  });
+  await compareOracleInputs({
+    invocations: [
+      {
+        shards: 3,
+        records: records.map((row) => (row.shard === 2 ? { ...row, copiedStatus: "FAILED" } : row)),
+      },
+    ],
+    state: "pass",
+    execution: fromBEP,
+    expectedError: `${oracleTarget} status mismatch: actual "FAILED", expected "PASSED"`,
   });
 });
 

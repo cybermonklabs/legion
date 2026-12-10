@@ -348,10 +348,13 @@ bun test scripts/e2e/lib/ci-target-results-compare.test.ts \
 
 `--actual` is the saved JSON answer of `dispatch api --path '/api/v1/issues/<issue>/results?at=<sha>'`.
 The comparator reads raw result records, BEP identities and summaries, the tested graph and the referenced runner logs/XML directly.
+It takes each result's identity and status from `test-results.jsonl`, and refuses a status unlike BEP's.
+It takes each result's execution kind from BEP alone, as `ci-report` does: `cachedLocally` is `reused-local`, else `executionInfo.cachedRemotely` is `reused-remote`, else `executed`.
+It never reads the execution hint that the capture copies into `test-results.jsonl`, so a stale or missing copy changes no kind.
 It imports no reporter or server outcome builder.
 It checks target, head, verdict, exact case, execution kinds, immediate base, terminal pass and the external-target rule.
 The named test runs this CLI, then flips only the target's raw status in a disposable copy and requires a nonzero status mismatch naming the target and both statuses.
-The highest reporter `check_run_id` wins within each job/unit/declared-configuration group that reports the requested target; `run_attempt` is provenance, not an ordering key.
+The highest reporter `check_run_id` wins within each job/unit/declared-configuration group that reports the requested target; a run attempt is not an ordering key, and the manifest has no field for one.
 A newer invocation with no evidence for that target cannot replace its older evidence.
 Equal-newest report inputs are all retained, so a failing input is not silently discarded.
 Within one newest job/unit/declared-configuration group, any failing invocation fails the group, and any incomplete invocation blocks that group's pass.
@@ -377,7 +380,6 @@ For production captures with more than one invocation or a base chain, put `evid
       "graph": "graphs/<tested-tree>.jsonl",
       "job": "<verified-job>",
       "unit": "<declared-unit>",
-      "run_attempt": 1,
       "check_run_id": 42
     }
   ],
@@ -389,6 +391,8 @@ For production captures with more than one invocation or a base chain, put `evid
 ```
 
 Paths are relative to the manifest, and each invocation has its own raw inputs and declared `configs.json`.
+An invocation that gives `job` and `unit` requires `check_run_id`, the positive check-run ID of the job that reported it, and the comparator refuses an invocation without one rather than read it as 0.
+An invocation that lacks `job` or `unit` is keyed by its directory alone and needs no ID; the default manifest of a single `recorded-run` layout is one such invocation.
 Each selection file is the raw snapshot array, with its commit, base, configuration, universe/tags, reached and not_selected sets.
 Keep those snapshot bytes unchanged.
 The manifest's `check_run_id` is the verified reporting relay's check run, not the snapshot's `producer.check_run_id`, which identifies `changes`.

@@ -787,7 +787,8 @@ describe("dispatchToolSpecs", () => {
     const { observed: _observed, ...bare } = job;
     expect(schema.safeParse({ ...bare, verdict: "pass" }).success).toBe(true);
     // Dispatch reads who ran the check and how from the job's token, from GitHub and from the
-    // files, so an argument of a role's record has no place in the job's.
+    // files, so an argument of a role's record has no place in the job's, and the refusal names
+    // the argument it refuses.
     for (const [field, value] of [
       ["issue", "DSP-1"],
       ["role", "implementer"],
@@ -801,7 +802,11 @@ describe("dispatchToolSpecs", () => {
       ["retract", "res-2"],
       ["reason", "The run read a stale build."],
     ] as const) {
-      expect(schema.safeParse({ ...job, [field]: value }).success, field).toBe(false);
+      const refused = schema
+        .safeParse({ ...job, [field]: value })
+        .error?.issues.map((issue) => issue.message);
+      expect(refused, field).toHaveLength(1);
+      expect(refused?.[0], field).toContain(`also carries ${field}.`);
     }
     const { commit: _commit, verdict: _verdict, ...partial } = job;
     expect(schema.safeParse(partial).success).toBe(false);

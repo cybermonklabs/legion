@@ -19,6 +19,10 @@ export const rawSchema = z.object({
   status: z.string(),
   execution: z.string(),
 });
+// What the comparator reads of a capture's test-results.jsonl: identity and status, which must
+// match BEP's. It never reads the execution hint the capture copies there: BEP alone gives each
+// result's kind, as ci-report's reader takes it, so a stale or missing copy changes no kind.
+const copiedSchema = rawSchema.pick({ id: true, status: true });
 export const summarySchema = z.object({
   label: z.string(),
   configuration: z.string(),
@@ -81,15 +85,26 @@ export const selectionSchema = z.object({
 });
 const manifestSchema = z.object({
   invocations: z.array(
-    z.object({
-      commit: z.string(),
-      directory: z.string(),
-      graph: z.string().optional(),
-      job: z.string().optional(),
-      unit: z.string().optional(),
-      run_attempt: z.number().optional(),
-      check_run_id: z.number().optional(),
-    })
+    z
+      .object({
+        commit: z.string(),
+        directory: z.string(),
+        graph: z.string().optional(),
+        job: z.string().optional(),
+        unit: z.string().optional(),
+        check_run_id: z.number().int().positive().optional(),
+      })
+      // A job/unit group is ordered by its reporter's check run, so a missing ID would tie every
+      // run; only the legacy form, which lacks job or unit, is keyed by its directory instead.
+      .refine(
+        (entry) =>
+          entry.job === undefined || entry.unit === undefined || entry.check_run_id !== undefined,
+        {
+          path: ["check_run_id"],
+          error:
+            "an invocation that gives job and unit needs check_run_id, the check-run ID of the job that reported it",
+        }
+      )
   ),
   selections: z
     .array(z.object({ path: z.string(), check_run_id: z.number().int().positive() }))
@@ -243,7 +258,9 @@ const playwrightSuite: z.ZodType<PlaywrightSuite> = z.lazy(() =>
 
 function readCapturedInvocation(directory: string, graphPath?: string): CapturedInvocation {
   const events = jsonLines(join(directory, "bep.json")).map((row) => eventSchema.parse(row));
-  const raw = jsonLines(join(directory, "test-results.jsonl")).map((row) => rawSchema.parse(row));
+  const raw = jsonLines(join(directory, "test-results.jsonl")).map((row) =>
+    copiedSchema.parse(row)
+  );
   const configs = z
     .array(z.string())
     .parse(JSON.parse(readFileSync(join(directory, "configs.json"), "utf8")));
@@ -287,12 +304,12 @@ function readCapturedInvocation(directory: string, graphPath?: string): Captured
     seen.add(key);
     // A flipped source status is a named evidence mismatch, never an empty/missing fixture.
     equalEvidence(`${id.label} status`, row.status, result.status);
-    const kind = result.cachedLocally
+    // ci-report's rule: cachedLocally, else executionInfo.cachedRemotely, else executed.
+    const execution = result.cachedLocally
       ? "reused-local"
       : result.executionInfo?.cachedRemotely
         ? "reused-remote"
         : "executed";
-    equalEvidence(`${id.label} execution`, row.execution, kind);
     const rule = configured.get(id.label);
     if (!rule) throw new Error(`${id.label}: no tested-graph configuration`);
     const tags = [...rule.tag].sort();
@@ -367,7 +384,7 @@ function readCapturedInvocation(directory: string, graphPath?: string): Captured
     } else if (/\(pass\)|\(fail\)|=== RUN|Running [1-9][0-9]* tests?/.test(log)) {
       throw new Error(`${id.label}: case-bearing log has no structured case record`);
     }
-    return { id, status: row.status, execution: row.execution, tags, cases };
+    return { id, status: row.status, execution, tags, cases };
   });
   equalEvidence("complete result identity set", records.length, results.size);
   return { configuration: configurationSet(configs), records, summaries };
@@ -421,7 +438,8 @@ interface CompareOptions {
   testCase?: string;
 }
 // Keeps each key's rows with the greatest check-run ID, equal-newest rows together. An invocation
-// of the legacy form has no check-run ID and reads as 0; a selection's ID is required and positive.
+// of the legacy form, which lacks job or unit, may leave its ID out, which reads as 0; one with
+// job and unit must give a positive ID, as a selection must.
 function retainNewest<T extends { check_run_id?: number }>(
   groups: Map<string, T[]>,
   key: string,
