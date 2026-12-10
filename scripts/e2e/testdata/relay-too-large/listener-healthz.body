@@ -1,0 +1,1 @@
+{"ci_cache":"not_applicable","google":null,"num_ack_pending":0,"num_pending":0,"oidc":null,"role_claim_repair":{"completed_at":"2026-12-10T03:15:04.968168333Z","age_seconds":21.455,"bound_seconds":120,"put_back":0,"took_out":0},"session_cache_ready":true,"session_cache_size":2,"session_gone_horizon":"1h0m0s","session_max_age":"2h0m0s","session_watch_error":"","status":"healthy"}

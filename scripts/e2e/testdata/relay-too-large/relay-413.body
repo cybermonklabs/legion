@@ -1,0 +1,1 @@
+{"error":"too large to publish whole: a message of 1048417 bytes, which reaches a session in a relay frame of 1048737 bytes with the relay's headers, against the server's max payload of 1048576 bytes"}

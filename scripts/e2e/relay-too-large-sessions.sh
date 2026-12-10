@@ -1,11 +1,27 @@
 #!/usr/bin/env bash
-# relay-too-large-sessions.sh — the capture of every external output that the live check of a
-# message too large to relay reads, from a real Oh My Pi session and a real Claude Code session,
-# kept raw beside the inputs the run sent and the values it read for them by other routes. It
-# judges nothing: exit 0 says the capture is complete, not that either session heard of anything.
+# relay-too-large-sessions.sh — the live check of a message too large to relay (c-real-sessions)
+# against a real Oh My Pi session and a real Claude Code session, the capture of every external
+# output that check reads, and the check of its reader against committed captures of them.
 #
+# Usage:
+#   bash scripts/e2e/relay-too-large-sessions.sh [--evidence <dir>]
+#       [--build-from <full sha> | --plugins-from <full sha>]
 #   bash scripts/e2e/relay-too-large-sessions.sh --capture-fixtures <dir>
 #       [--build-from <full sha> | --plugins-from <full sha>]
+#   bash scripts/e2e/relay-too-large-sessions.sh --check-fixtures <dir>
+#
+# --check-fixtures runs `bun scripts/e2e/lib/relay-too-large-parser.ts --check-fixtures <dir>` and
+# nothing else (scripts/e2e/testdata/relay-too-large holds the committed fixtures): it needs bun
+# alone, no stack, Postgres or model key, and exits with the parser's status.
+#
+# --capture-fixtures keeps every raw output of a fixed batch and judges nothing: exit 0 says the
+# capture is complete, not that either session heard of anything (its manifest's verdict is null).
+#
+# The live proof (no --capture-fixtures or --check-fixtures) runs the same stack and steps into
+# <dir>, --evidence's or a new `mktemp -d "${TMPDIR:-/tmp}/relay-too-large-sessions.XXXXXX"`, but
+# its probes follow c-real-sessions' stop rule (below), and once the harness is stopped it runs
+# `bun scripts/e2e/lib/relay-too-large-parser.ts --judge <dir>`, which writes <dir>/verdict.json;
+# the manifest keeps that verdict, and the run exits with the judge's status.
 #
 # The stack is the one `envoy-session-delivery.sh --serve` starts, run unchanged as a process of
 # its own with SESSION_DELIVERY_EVIDENCE_DIR=<dir>/stack, its stdout and stderr kept whole in
@@ -48,18 +64,26 @@
 #   3  a calibration send (a first line, then 512 letters), read back from the stream: its stored
 #      envelope's bytes less its text's give the envelope's overhead, and its stored headers' bytes
 #      the physical bound; the builder's own size of the same text is kept beside it. From those
-#      alone, before any probe goes, the run lays down its probes: envelopes of M + 1 bytes, then
-#      20 bytes shorter each, the first line the calibration's length, down to the first one whose
-#      envelope and headers are within M, the one probe in the relay band. Every probe is sent
-#      and every answer kept, whatever it says.
+#      alone the run sizes its probes: envelopes of M + 1 bytes, then 20 bytes shorter each, the
+#      first line the calibration's length.
+#      --capture-fixtures lays them all down before the first is sent, down to the first one whose
+#      envelope and headers are within M, the one probe in the relay band, and sends every one and
+#      keeps every answer, whatever it says.
+#      The live proof lays each down as it goes and follows c-real-sessions: it stops at the first
+#      answer that is not 413, and at the first 413 whose body names a relay frame ("which reaches
+#      a session in a relay frame of"), and sends no shorter text after either; a ladder that reaches
+#      the head's relay room with neither stops there, and the judge fails it.
 # then the same wait, on the stream's last sequence on each agent subject, and the same keeping.
 # Finally the harness is stopped with SIGTERM and waited for: its own teardown stops what it started
-# and drops its database. The run reads no answer body, transcript or log line to decide anything:
-# what it reads (the banner, the port files, natsd's log, /healthz, /varz, /v1/sessions, the
-# helper's output, the stream's copies, consumer info, curl's status) is listed in the manifest's
-# `formats`, with the files that hold each one raw.
+# and drops its database. Capture reads no answer body, transcript or log line to decide anything,
+# and the live proof reads only each probe's status and body for its stop rule: what either reads
+# (the banner, the port files, natsd's log, /healthz, /varz, /v1/sessions, the helper's output, the
+# stream's copies, consumer info, curl's status, the probes' bodies) is listed in the manifest's
+# `formats`, with the files that hold each one raw. The live proof's judge reads only formats the
+# committed fixtures hold.
 #
-# Inputs (each required one refuses the run, exit 2, when it is missing):
+# Inputs of the capture and the live proof (each required one refuses the run, exit 2, when it is
+# missing; --check-fixtures reads none of them):
 #   LEGION_TEST_PG_DSN               required: the harness's loopback Postgres with pgvector
 #   SESSION_DELIVERY_MODEL_KEY_FILE  required: a readable, non-empty file holding the sessions'
 #                                    model key; this script never reads it, the harness does
@@ -69,13 +93,17 @@
 #   RELAY_CAPTURE_HOLD_S             the pause after each wait, before the keeping (30)
 # Every other SESSION_DELIVERY_* setting reaches the harness unchanged (its prebuilt binaries
 # among them). It needs go (natscli, the sizes helper and every part the harness builds), git, jq,
-# curl, base64, sha256sum, awk, find and od, and what envoy-session-delivery.sh needs. The checkout
-# must have no change to a tracked file, so its HEAD is the source the manifest names, and must hold
-# the commit --build-from or --plugins-from names (a shallow clone holds only its own head).
+# curl, base64, sha256sum, awk, find, od and sed, bun for the live proof's judge, and what
+# envoy-session-delivery.sh needs. The checkout must have no change to a tracked file, so its HEAD
+# is the source the manifest names, and must hold the commit --build-from or --plugins-from names
+# (a shallow clone holds only its own head).
 #
-# Exit status: 0 the capture is complete; 1 a step failed (`FAIL <step>: …`, also the manifest's
-# `failure`); 2 refused (an input or tool is missing or wrong); 130, 143 on SIGINT, SIGTERM. Manual
-# only, never CI: it needs a model provider.
+# Exit status: --check-fixtures exits with the parser's (0 the fixtures pass, 1 they do not).
+# --capture-fixtures: 0 the capture is complete. The live proof: 0 the judge passed both sessions,
+# 1 it did not (`FAIL <criterion>` lines, and <dir>/verdict.json). Either: 1 a step failed
+# (`FAIL <step>: …`, also the manifest's `failure`); 2 refused (an argument, input or tool is
+# missing or wrong); 130, 143 on SIGINT, SIGTERM. Manual only, never CI: the capture and the live
+# proof need a model provider.
 # shellcheck disable=SC2317,SC2329 # cleanup runs from the EXIT trap
 set -euo pipefail
 
@@ -100,24 +128,46 @@ fail() {
   exit 1
 }
 usage() {
-  sed -n '/^#   bash scripts/,/^#       \[--build-from/p' "$0" | sed 's/^# \{0,3\}//'
+  sed -n '/^# Usage:$/,/^#$/p' "$0" | sed -e '1d' -e '$d' -e 's/^# \{0,3\}//'
 }
 
 # ---- arguments and inputs ---------------------------------------------------------------------
 capture_dir=""
+check_dir=""
+evidence_dir=""
 build_from=""
 plugins_from=""
 driver_argv=("$0" "$@")
 while (($#)); do
   case $1 in
   --capture-fixtures) [ $# -ge 2 ] || refuse "--capture-fixtures needs a directory"; capture_dir=$2; shift 2 ;;
+  --check-fixtures) [ $# -ge 2 ] || refuse "--check-fixtures needs a directory of fixtures"; check_dir=$2; shift 2 ;;
+  --evidence) [ $# -ge 2 ] || refuse "--evidence needs a directory"; evidence_dir=$2; shift 2 ;;
   --build-from) [ $# -ge 2 ] || refuse "--build-from needs a full commit SHA"; build_from=$2; shift 2 ;;
   --plugins-from) [ $# -ge 2 ] || refuse "--plugins-from needs a full commit SHA"; plugins_from=$2; shift 2 ;;
   -h | --help) usage; exit 0 ;;
   *) refuse "unknown argument '$1' (--help lists them)" ;;
   esac
 done
-[ -n "$capture_dir" ] || refuse "--capture-fixtures <dir> is required: it is the one thing this script does"
+# The fixture check reads committed files and starts nothing: no stack, Postgres or model key.
+if [[ -n "$check_dir" ]]; then
+  [[ -z "$capture_dir$evidence_dir$build_from$plugins_from" ]] ||
+    refuse "--check-fixtures runs alone: it reads committed fixtures and starts nothing, so it takes no other argument"
+  [[ -d "$check_dir" ]] || refuse "--check-fixtures takes a directory of fixtures, and '$check_dir' is none"
+  command -v bun >/dev/null 2>&1 || refuse "bun is required and is not on PATH"
+  check_status=0
+  bun "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/relay-too-large-parser.ts" \
+    --check-fixtures "$check_dir" || check_status=$?
+  exit "$check_status"
+fi
+[[ -z "$capture_dir" || -z "$evidence_dir" ]] ||
+  refuse "--capture-fixtures and --evidence each name the run's directory; give one"
+if [[ -n "$capture_dir" ]]; then
+  mode=capture-fixtures
+else
+  mode=live
+fi
+readonly mode
 [[ -z "$build_from" || -z "$plugins_from" ]] ||
   refuse "--build-from and --plugins-from each name the tree the plugins come from; give one"
 [[ -z "$build_from" || "$build_from" =~ ^[0-9a-f]{40}$ ]] ||
@@ -145,7 +195,9 @@ hold_s=${RELAY_CAPTURE_HOLD_S:-30}
 for value in "$serve_s" "$settle_s" "$hold_s"; do
   [[ "$value" =~ ^[1-9][0-9]*$ ]] || refuse "RELAY_CAPTURE_SERVE_S, _SETTLE_S and _HOLD_S take positive integers, not '$value'"
 done
-for tool in go git jq curl base64 sha256sum awk find od sed; do
+tools=(go git jq curl base64 sha256sum awk find od sed)
+[[ "$mode" == capture-fixtures ]] || tools+=(bun)
+for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || refuse "$tool is required and is not on PATH"
 done
 
@@ -184,14 +236,23 @@ else
 fi
 readonly variant role listener_tree plugins_tree
 
-case $capture_dir in /*) ;; *) capture_dir="$PWD/$capture_dir" ;; esac
-if [[ -e "$capture_dir" || -L "$capture_dir" ]]; then
-  [[ -d "$capture_dir" ]] || refuse "$capture_dir is not a directory"
-  [[ -z "$(find "$capture_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
-    refuse "$capture_dir is not empty: each capture writes a directory of its own"
+# The run's directory: --capture-fixtures', --evidence's, or, for a live proof given none, a new one.
+if [[ "$mode" == capture-fixtures ]]; then
+  run_dir=$capture_dir
+elif [[ -n "$evidence_dir" ]]; then
+  run_dir=$evidence_dir
+else
+  run_dir=$(mktemp -d "${TMPDIR:-/tmp}/relay-too-large-sessions.XXXXXX") ||
+    refuse "mktemp could not make the run's directory under ${TMPDIR:-/tmp}"
 fi
-mkdir -p "$capture_dir"
-out=$(cd -- "$capture_dir" && pwd -P)
+case $run_dir in /*) ;; *) run_dir="$PWD/$run_dir" ;; esac
+if [[ -e "$run_dir" || -L "$run_dir" ]]; then
+  [[ -d "$run_dir" ]] || refuse "$run_dir is not a directory"
+  [[ -z "$(find "$run_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+    refuse "$run_dir is not empty: each run writes a directory of its own"
+fi
+mkdir -p "$run_dir"
+out=$(cd -- "$run_dir" && pwd -P)
 readonly out
 mkdir -p "$out/bin" "$out/build" "$out/logs" "$out/discovery/ports" "$out/discovery/sockets" "$out/inputs" \
   "$out/snapshots" "$out/natscli-home/config" "$out/pi" "$out/cc" "$out/stack"
@@ -209,7 +270,7 @@ readonly run
 
 # ---- the manifest -----------------------------------------------------------------------------
 # One JSON document, written as the run goes, so each input is in it before it is sent and a run
-# that fails shows how far it came. Paths in it are relative to the capture directory, except the
+# that fails shows how far it came. Paths in it are relative to the run's directory, except the
 # harness's own (the banner's), which are as the banner prints them.
 manifest="$out/manifest.json"
 # mset PATH VALUE sets the JSON VALUE at PATH, a JSON array of keys; mpath KEY... prints that array.
@@ -223,17 +284,22 @@ sha256_of() {
   sum=$(sha256sum <"$1") || return 1
   printf '%s' "${sum%% *}"
 }
+if [[ "$mode" == capture-fixtures ]]; then
+  mode_note="Capture only: this run judges nothing. Every answer of its fixed batch is kept, and complete: true says the capture finished, not that the check passed."
+else
+  mode_note="Live proof: the probes follow c-real-sessions' stop rule, and once the run is complete, verdict is the judge's (verdict.json, from scripts/e2e/lib/relay-too-large-parser.ts --judge); complete: true says the run reached its end, not that it passed."
+fi
 jq -n --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg out "$out" --arg variant "$variant" --arg role "$role" \
   --arg run "$run" --arg head "$head_sha" --arg build_from "$build_from" --arg plugins_from "$plugins_from" \
-  --arg listener_tree "$listener_tree" --arg plugins_tree "$plugins_tree" \
+  --arg listener_tree "$listener_tree" --arg plugins_tree "$plugins_tree" --arg mode "$mode" --arg note "$mode_note" \
   --argjson max_payload "$max_payload" --argjson inject_bytes "$inject_bytes" --argjson msg_id_limit "$msg_id_limit" \
   --argjson ladder_step "$ladder_step" --argjson calibration_letters "$calibration_letters" \
   --argjson serve_s "$serve_s" --argjson settle_s "$settle_s" --argjson hold_s "$hold_s" \
   '{
     schema: "relay-too-large-capture/1",
-    mode: "capture-fixtures",
+    mode: $mode,
     verdict: null,
-    note: "Capture only: this run judges nothing. Every answer of its fixed batch is kept, and complete: true says the capture finished, not that the check passed.",
+    note: $note,
     complete: false,
     run: {id: $run, started: $started, capture_dir: $out, variant: $variant, expected_role: $role,
       waits: {serve_s: $serve_s, settle_s: $settle_s, hold_s: $hold_s}},
@@ -271,13 +337,24 @@ stop_harness() {
   mset '["harness","exit_status"]' "$status" || true
   note "envoy-session-delivery.sh --serve stopped with status $status"
 }
+# judged: the judge's exit status, once the live proof ran it.
+judged=""
 cleanup() {
   local status=$?
   trap - EXIT
   set +e
   stop_harness
   [[ ! -f "$manifest" ]] || mset '["run","ended"]' "$(jq -nc --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '$t')"
-  if ((status == 0)); then
+  if [[ "$mode" == live ]]; then
+    # A live proof passes on its judge's word alone: a run that ends with status 0 before the
+    # judge passed it, as one a signal ends may, does not.
+    [[ "$status" -ne 0 || "$judged" == 0 ]] || status=1
+    if ((status == 0)); then
+      printf '%s: the judge found every criterion met; its verdict is %s\n' "$me" "$out/verdict.json"
+    else
+      printf '%s: no pass (status %s); what the run holds is in %s\n' "$me" "$status" "$out"
+    fi
+  elif ((status == 0)); then
     printf '%s: capture complete in %s (capture only: no verdict)\n' "$me" "$out"
   else
     printf '%s: capture incomplete (status %s); what it holds is in %s\n' "$me" "$status" "$out"
@@ -814,6 +891,71 @@ settle after-later
 keep after-later
 
 # ---- step 3 -----------------------------------------------------------------------------------
+# The words a relay-room 413's body holds, and a physical 413's does not: the live proof's stop.
+readonly relay_frame_words='which reaches a session in a relay frame of'
+# lay_probe: LABEL's probe probe_index, laid down from the calibration's sizes alone: an envelope of
+# M + 1 bytes less ladder_step for each probe before it, its text the probe line, a newline and
+# letters, written with its request under inputs/ and its record appended to probes. Sets data,
+# and probe_class (band once its envelope and headers are within M).
+lay_probe() {
+  local letters name probe_expected
+  data=$((max_payload + 1 - probe_index * ladder_step))
+  letters=$((data - overhead - ${#probe_line} - 1))
+  ((letters >= 1)) || fail "a probe of $data bytes leaves no room for letters beside an overhead of $overhead"
+  probe_class=physical
+  ((data + header_bytes > max_payload)) || probe_class=band
+  name=$(printf 'probe-%s-%02d' "$label" "$probe_index")
+  {
+    printf '%s\n' "$probe_line"
+    head -c "$letters" /dev/zero | tr '\0' m
+  } >"$out/inputs/$name.txt"
+  jq -jnc --arg s "${sid[$label]}" --rawfile m "$out/inputs/$name.txt" '{target_session: $s, message: $m}' \
+    >"$out/inputs/$name.request.json"
+  probe_texts+=("$out/inputs/$name.txt")
+  if [[ "$role" == head ]]; then
+    if [[ "$probe_class" == physical ]]; then
+      probe_expected=$(jq -nc --argjson size "$((data + header_bytes))" --argjson m "$max_payload" \
+        '{status: 413, names_relay_frame: false, size: $size, max_payload: $m}')
+    else
+      probe_expected=$(jq -nc --argjson data "$data" --argjson frame "$((data + relay_header[$label]))" --argjson m "$max_payload" \
+        '{status: 413, names_relay_frame: true, message: $data, frame: $frame, max_payload: $m}')
+    fi
+  elif [[ "$probe_class" == physical ]]; then
+    probe_expected='{"status": 413, "names_relay_frame": false}'
+  else
+    probe_expected='{"status": 200, "admitted": true, "counts_in": "k"}'
+  fi
+  probes=$(jq -c --argjson index "$probe_index" --arg text "inputs/$name.txt" --arg request "inputs/$name.request.json" \
+    --arg sha "$(sha256_of "$out/inputs/$name.request.json")" --argjson request_bytes "$(wc -c <"$out/inputs/$name.request.json")" \
+    --argjson text_bytes "$(wc -c <"$out/inputs/$name.txt")" --argjson letters "$letters" --argjson data "$data" \
+    --argjson physical "$((data + header_bytes))" --argjson frame "$((data + relay_header[$label]))" --arg class "$probe_class" \
+    --argjson expected "$probe_expected" --arg answer "$label/probe-$(printf '%02d' "$probe_index")" \
+    '. + [{index: $index, text: $text, text_bytes: $text_bytes, letters: $letters, request: $request, request_sha256: $sha,
+      request_bytes: $request_bytes, data_bytes: $data, physical_bytes: $physical, relay_frame_bytes: $frame, class: $class,
+      expected: $expected, answer_prefix: $answer}]' <<<"$probes")
+}
+# probe_builder_sizes: the builder's own envelope size of each laid-down probe text (the sizes
+# helper), beside its data_bytes, in probes.
+probe_builder_sizes() {
+  "$sizes_bin" "${sid[$label]}" "${probe_texts[@]}" >"$out/$label/probe-sizes.json" 2>"$out/$label/probe-sizes.err" ||
+    fail "relay-capture-sizes failed on the probes: $(tr '\n' ' ' <"$out/$label/probe-sizes.err")"
+  probes=$(jq -c --slurpfile sizes "$out/$label/probe-sizes.json" \
+    '[.[] as $p | $p + {builder_envelope_bytes: $sizes[0].messages[$p.index].envelope_bytes}
+      | .builder_agrees = (.builder_envelope_bytes == .data_bytes)]' <<<"$probes")
+}
+# send_probe: LABEL's probe probe_index sent to listener shared, its answer kept raw, in the
+# manifest and in probes; a band probe answered 2xx counts in admitted.
+send_probe() {
+  local name
+  name=$(printf 'probe-%02d' "$probe_index")
+  http_call "$label/$name" "$listener_url/v1/messages/send" "$out/inputs/probe-$label-$(printf '%02d' "$probe_index").request.json"
+  mset "$(jq -nc --arg label "$label" --argjson i "$probe_index" '["clients", $label, "probes", $i, "answer"]')" "$http_record"
+  probes=$(jq -c --argjson i "$probe_index" --argjson answer "$http_record" '.[$i].answer = $answer' <<<"$probes")
+  if [[ "$http_status" == 2?? && "$(jq -r --argjson i "$probe_index" '.[$i].class' <<<"$probes")" == band ]]; then
+    admitted=$((admitted + 1))
+  fi
+  note "$label: probe $probe_index ($(jq -r --argjson i "$probe_index" '.[$i].data_bytes' <<<"$probes") bytes) answered $http_status"
+}
 begin probes
 declare -A k_planned=()
 for label in "${labels[@]}"; do
@@ -867,77 +1009,61 @@ for label in "${labels[@]}"; do
       builder_envelope_bytes: $builder, builder_file: $bf,
       builder_agrees: ($builder == $data)}')"
 
-  # The probes, laid down from those numbers alone before the first is sent: M + 1 bytes of
-  # envelope, then ladder_step fewer each, down to the first whose envelope and headers are within
-  # M, which lies in the relay band; each text is the probe line, a newline and letters.
   probe_texts=()
   probes='[]'
-  index=0
-  data=$((max_payload + 1))
-  while :; do
-    letters=$((data - overhead - ${#probe_line} - 1))
-    ((letters >= 1)) || fail "a probe of $data bytes leaves no room for letters beside an overhead of $overhead"
-    class=physical
-    ((data + header_bytes > max_payload)) || class=band
-    name=$(printf 'probe-%s-%02d' "$label" "$index")
-    {
-      printf '%s\n' "$probe_line"
-      head -c "$letters" /dev/zero | tr '\0' m
-    } >"$out/inputs/$name.txt"
-    jq -jnc --arg s "${sid[$label]}" --rawfile m "$out/inputs/$name.txt" '{target_session: $s, message: $m}' \
-      >"$out/inputs/$name.request.json"
-    probe_texts+=("$out/inputs/$name.txt")
-    if [[ "$role" == head ]]; then
-      if [[ "$class" == physical ]]; then
-        probe_expected=$(jq -nc --argjson size "$((data + header_bytes))" --argjson m "$max_payload" \
-          '{status: 413, names_relay_frame: false, size: $size, max_payload: $m}')
-      else
-        probe_expected=$(jq -nc --argjson data "$data" --argjson frame "$((data + relay_header[$label]))" --argjson m "$max_payload" \
-          '{status: 413, names_relay_frame: true, message: $data, frame: $frame, max_payload: $m}')
+  probe_index=0
+  admitted=0
+  if [[ "$mode" == capture-fixtures ]]; then
+    # The probes, laid down from those numbers alone before the first is sent: M + 1 bytes of
+    # envelope, then ladder_step fewer each, down to the first whose envelope and headers are within
+    # M, which lies in the relay band; each text is the probe line, a newline and letters.
+    while :; do
+      lay_probe
+      [[ "$probe_class" == band ]] && break
+      probe_index=$((probe_index + 1))
+    done
+    ((data > relay_room)) ||
+      fail "the band probe of $data bytes is within the head's relay room of $relay_room bytes: it would reach the session"
+    probe_builder_sizes
+    plan_ends="at the first probe whose data_bytes + calibration header bytes are within max_payload (class band), inclusive"
+    plan_laid="from calibration.sizes before the first probe was sent"
+  else
+    # c-real-sessions' step 3: each probe laid down as above just before it is sent, from M + 1
+    # bytes of envelope down ladder_step at a time, until the first answer that is not 413 or the
+    # first 413 whose body names a relay frame, after which no shorter text is sent. A ladder that
+    # reaches the head's relay room with neither stops there: the judge fails it.
+    stop=""
+    while [[ -z "$stop" ]]; do
+      lay_probe
+      mset "$(mpath clients "$label" probes)" "$probes"
+      send_probe
+      if [[ "$http_status" != 413 ]]; then
+        stop="the first answer that is not 413 ($http_status)"
+      elif grep -qF -- "$relay_frame_words" "$out/$label/$(printf 'probe-%02d' "$probe_index").body"; then
+        stop="the first 413 whose body names a relay frame"
+      elif ((data <= relay_room)); then
+        stop="the head's relay room of $relay_room bytes, with no 413 naming a relay frame"
       fi
-    elif [[ "$class" == physical ]]; then
-      probe_expected='{"status": 413, "names_relay_frame": false}'
-    else
-      probe_expected='{"status": 200, "admitted": true, "counts_in": "k"}'
-    fi
-    probes=$(jq -c --argjson index "$index" --arg text "inputs/$name.txt" --arg request "inputs/$name.request.json" \
-      --arg sha "$(sha256_of "$out/inputs/$name.request.json")" --argjson request_bytes "$(wc -c <"$out/inputs/$name.request.json")" \
-      --argjson text_bytes "$(wc -c <"$out/inputs/$name.txt")" --argjson letters "$letters" --argjson data "$data" \
-      --argjson physical "$((data + header_bytes))" --argjson frame "$((data + relay_header[$label]))" --arg class "$class" \
-      --argjson expected "$probe_expected" --arg answer "$label/probe-$(printf '%02d' "$index")" \
-      '. + [{index: $index, text: $text, text_bytes: $text_bytes, letters: $letters, request: $request, request_sha256: $sha,
-        request_bytes: $request_bytes, data_bytes: $data, physical_bytes: $physical, relay_frame_bytes: $frame, class: $class,
-        expected: $expected, answer_prefix: $answer}]' <<<"$probes")
-    [[ "$class" == band ]] && break
-    data=$((data - ladder_step))
-    index=$((index + 1))
-  done
-  ((data > relay_room)) ||
-    fail "the band probe of $data bytes is within the head's relay room of $relay_room bytes: it would reach the session"
-  "$sizes_bin" "${sid[$label]}" "${probe_texts[@]}" >"$out/$label/probe-sizes.json" 2>"$out/$label/probe-sizes.err" ||
-    fail "relay-capture-sizes failed on the probes: $(tr '\n' ' ' <"$out/$label/probe-sizes.err")"
-  probes=$(jq -c --slurpfile sizes "$out/$label/probe-sizes.json" \
-    '[.[] as $p | $p + {builder_envelope_bytes: $sizes[0].messages[$p.index].envelope_bytes}
-      | .builder_agrees = (.builder_envelope_bytes == .data_bytes)]' <<<"$probes")
+      probe_index=$((probe_index + 1))
+    done
+    probe_builder_sizes
+    plan_ends="c-real-sessions' stop rule: at $stop, inclusive"
+    plan_laid="each from calibration.sizes before it was sent"
+  fi
   k_planned[$label]=$(jq '[.[] | select(.class == "band")] | length' <<<"$probes")
   mset "$(mpath clients "$label" probes)" "$probes"
   mset "$(mpath clients "$label" probe_plan)" "$(jq -nc --argjson step "$ladder_step" --argjson first "$((max_payload + 1))" \
-    --arg bs "$label/probe-sizes.json" \
-    '{first_data_bytes: $first, step: $step, ends: "at the first probe whose data_bytes + calibration header bytes are within max_payload (class band), inclusive",
-      laid_down: "from calibration.sizes before the first probe was sent", builder_sizes: $bs}')"
-  note "$label: ${k_planned[$label]} band probe of $data bytes after $index physical ones (overhead $overhead, headers $header_bytes)"
-
-  admitted=0
-  probe_count=$(jq length <<<"$probes")
-  for ((index = 0; index < probe_count; index++)); do
-    name=$(printf 'probe-%02d' "$index")
-    http_call "$label/$name" "$listener_url/v1/messages/send" "$out/inputs/probe-$label-$(printf '%02d' "$index").request.json"
-    mset "$(jq -nc --arg label "$label" --argjson i "$index" '["clients", $label, "probes", $i, "answer"]')" "$http_record"
-    if [[ "$http_status" == 2?? && "$(jq -r --argjson i "$index" '.[$i].class' <<<"$probes")" == band ]]; then
-      admitted=$((admitted + 1))
-    fi
-    note "$label: probe $index ($(jq -r --argjson i "$index" '.[$i].data_bytes' <<<"$probes") bytes) answered $http_status"
-  done
+    --arg bs "$label/probe-sizes.json" --arg ends "$plan_ends" --arg laid "$plan_laid" \
+    '{first_data_bytes: $first, step: $step, ends: $ends, laid_down: $laid, builder_sizes: $bs}')"
+  if [[ "$mode" == capture-fixtures ]]; then
+    note "$label: ${k_planned[$label]} band probe of $data bytes after $probe_index physical ones (overhead $overhead, headers $header_bytes)"
+    probe_count=$(jq length <<<"$probes")
+    for ((probe_index = 0; probe_index < probe_count; probe_index++)); do
+      send_probe
+    done
+  else
+    note "$label: $probe_index probes, the last of $data bytes, stopped at $stop (overhead $overhead, headers $header_bytes)"
+  fi
   mset "$(mpath clients "$label" k)" "$(jq -nc --argjson planned "${k_planned[$label]}" --argjson admitted "$admitted" \
     '{planned_band_probes: $planned, admitted_band_probes: $admitted,
       provenance: "planned: the probes of class band in the plan; admitted: those whose curl %{http_code} (probe-NN.status) is 2xx"}')"
@@ -975,6 +1101,24 @@ IFS= read -r -d '' formats <<'EOF' || true
   {"format": "listener shared log", "raw": ["snapshots/listener-shared.<phase>.log", "stack/logs/listener-shared.log"], "read_here": ["its line count (wc -l) at each phase"], "independent": "expected.listener_shared_warn, clients.<label>.k"}
 ]
 EOF
+if [[ "$mode" == live ]]; then
+  formats=$(jq -c --arg words "$relay_frame_words" \
+    '. + [{format: "POST /v1/messages/send probe answers, live proof", raw: ["<label>/probe-NN.*"],
+      read_here: ["curl %{http_code}", ("whether the body holds the words: " + $words)],
+      independent: "verdict.json: the judge reads every answer again, against the probe sizes"}]' <<<"$formats")
+fi
 mset '["formats"]' "$(jq -c . <<<"$formats")"
 mset '["complete"]' true
-note "capture complete: every answer of the batch is kept, and nothing was judged"
+if [[ "$mode" == capture-fixtures ]]; then
+  note "capture complete: every answer of the batch is kept, and nothing was judged"
+  exit 0
+fi
+
+# ---- the verdict ------------------------------------------------------------------------------
+# The judge reads what the run kept, writes verdict.json, and its status is the run's.
+begin judge
+judged=0
+bun "$repo_root/scripts/e2e/lib/relay-too-large-parser.ts" --judge "$out" || judged=$?
+[[ -f "$out/verdict.json" ]] || fail "the judge wrote no verdict.json (status $judged)"
+mset '["verdict"]' "$(jq -c . "$out/verdict.json")"
+exit "$judged"

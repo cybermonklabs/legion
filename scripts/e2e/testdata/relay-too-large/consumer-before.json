@@ -1,0 +1,47 @@
+{
+  "stream_name": "ENVOY_NOTIFICATIONS",
+  "name": "s-01a25df2-a669-7140-849c-61f63b159863",
+  "config": {
+    "ack_policy": "explicit",
+    "ack_wait": 60000000000,
+    "deliver_policy": "by_start_sequence",
+    "durable_name": "s-01a25df2-a669-7140-849c-61f63b159863",
+    "name": "s-01a25df2-a669-7140-849c-61f63b159863",
+    "filter_subjects": [
+      "notifications.agent.*.01a25df2-a669-7140-849c-61f63b159863",
+      "notifications.agent.01a25df2-a669-7140-849c-61f63b159863",
+      "notifications.dispatch.issue.LIVE-1",
+      "notifications.dispatch.issue.LIVE-1.\u003e",
+      "notifications.dispatch.issue.LIVE.LIVE-1",
+      "notifications.dispatch.issue.LIVE.LIVE-1.\u003e",
+      "notifications.team.live-delivery-49aa"
+    ],
+    "max_ack_pending": 1024,
+    "max_deliver": -1,
+    "max_waiting": 512,
+    "opt_start_seq": 6,
+    "replay_policy": "instant",
+    "inactive_threshold": 8460000000000,
+    "num_replicas": 0,
+    "metadata": {
+      "_nats.level": "5",
+      "_nats.req.level": "0",
+      "_nats.ver": "2.15.1"
+    },
+    "pause_until": "0001-01-01T00:00:00Z"
+  },
+  "created": "2026-12-10T03:15:14.843033993Z",
+  "delivered": {
+    "consumer_seq": 0,
+    "stream_seq": 5
+  },
+  "ack_floor": {
+    "consumer_seq": 0,
+    "stream_seq": 5
+  },
+  "num_ack_pending": 0,
+  "num_redelivered": 0,
+  "num_waiting": 1,
+  "num_pending": 0,
+  "ts": "2026-12-10T03:15:27.144243447Z"
+}

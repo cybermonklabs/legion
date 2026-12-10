@@ -1,0 +1,20 @@
+== serve
+Dispatch             http://127.0.0.1:37477
+Agents page          http://127.0.0.1:37477/agents
+the browser sends    X-Dispatch-User: live-delivery
+                     on every request, and is that person; nothing else signs it in
+                     (Dispatch runs DISPATCH_IDENTITY=header:X-Dispatch-User with
+                     DISPATCH_IDENTITY_HEADER_TRUSTED=1)
+the page is          /scratch/repo/packages/dispatch/web/dist, built from this checkout
+Oh My Pi session     01a25df2-a669-7140-849c-61f63b159863
+  transcript         /scratch/evidence/relay-fixtures/head/stack/sessions/pi/sessions/2026-12-10T03-15-13-129Z_01a25df2-a669-7140-849c-61f63b159863.jsonl
+Claude Code session  db130933-5669-48ba-a56e-f957a2ed2045
+  CLAUDE_CONFIG_DIR  /scratch/evidence/relay-fixtures/head/stack/sessions/cc/config
+  transcript         /scratch/evidence/relay-fixtures/head/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-head-stack-sessions-cc-cwd/db130933-5669-48ba-a56e-f957a2ed2045.jsonl
+Dispatch issues      LIVE-1 (followed) and LIVE-2 (direct messages)
+both sessions have   Dispatch on, at http://127.0.0.1:37477 with this run's agent token
+Dispatch database    session_delivery_2095_dbae39
+evidence             /scratch/evidence/relay-fixtures/head/stack
+restart Claude Code  kill -USR1 2095
+stop it with         Ctrl-C, or kill 2095: the teardown stops every process and drops the database
+[03:15:24Z] serving; this run publishes nothing and judges nothing until it is stopped
