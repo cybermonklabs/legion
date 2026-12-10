@@ -133,7 +133,7 @@ The driver prints one `K9_CONDITION <name> PASS|FAIL <details>` line for each co
 The candidate's `all` and `upgrade` must pass every condition.
 The base's `all` must fail `introspection-availability`, having counted introspection deadlines and 503 `BROKER_UNAVAILABLE` answers, with `setup`, `fixture-load`, `timeline-complete` and `sidecar-cpu` passed.
 Its sidecars' `nr_throttled` must also grow on every sidecar from minute 2 to the end, as nginx doing a full TLS handshake for each call under its CPU quota is the cause the base reproduces: a base that fails without that throttling does not match, since it did not reproduce the cause.
-A base whose `sidecar-cpu` failed is a harness failure, since a figure not read is no measured zero.
+A base whose `sidecar-cpu` failed is a harness failure: a read that failed, a figure that was missing or a counter that fell gives no measured growth, and none of them is a measured zero.
 A failed build, a test that skipped or matched nothing, a dead component, and a failed setup, load or timeline are harness failures, never a control that bit.
 
 ## The controls
