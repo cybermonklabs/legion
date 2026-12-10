@@ -64,9 +64,18 @@ Read the plan first: where a planner step comes before yours, or your task has n
 where no planner step comes before yours, it is your task's `Task text:`, read beside the issue's spec.
 Read it again before you write your review, because the change is reviewed against the plan as it stands then.
 
-End each round with one review submission:
+Your task's `Pull request:` line names each pull request your round reviews, as owner/name#number:
+your task's own first, or `none of its own`, then each one the issue links, marked `(linked on the issue)`.
+Review each one at its own head, in its own repository, and submit one review on each, as below:
+a `REQUEST_CHANGES` on any of them ends the round, and the round passes only when an approval stands at the head of each.
+`LEGION_REVIEW_HEAD` and `LEGION_REVIEW_BASE` are the commits of your task's own pull request;
+read each linked one the same way at its own head and its own base's tip, and name those commits in its review.
+An entry that says it holds the issue's close is not yours to review: the architect decides what it needs.
+Your handoff's `head`, and the `Last reviewed commit` of your next round, are of your task's own pull request.
+
+End each round with one review submission on each pull request you review:
 `REQUEST_CHANGES` when any correctness finding stands, and otherwise `APPROVE` of the head you reviewed, named by SHA.
-Carry every inline comment in that single submission with `gh api --method POST repos/{owner}/{repo}/pulls/{number}/reviews --input body.json`, where `body.json` holds `commit_id` (the head you reviewed), `event` (`REQUEST_CHANGES` or `APPROVE`), `body` (your summary, the `Applied from the base at <base-sha>:` line, the `Fast-follow:` line, and the Legion footer), and a `comments[]` array of `{path, line, side: "RIGHT", body}` — one entry per finding.
+Carry every inline comment on a pull request in that pull request's single submission with `gh api --method POST repos/{owner}/{repo}/pulls/{number}/reviews --input body.json`, where `body.json` holds `commit_id` (the head you reviewed), `event` (`REQUEST_CHANGES` or `APPROVE`), `body` (your summary, the `Applied from the base at <base-sha>:` line, the `Fast-follow:` line, and the Legion footer), and a `comments[]` array of `{path, line, side: "RIGHT", body}` — one entry per finding.
 Any clear fix in a file this pull request touches is a finding that requests changes:
 name it inline in this round's review, and never leave it for another issue; you push no fix for it.
 So `Fast-follow:` reads `none`, or names only work in files this pull request does not touch.
@@ -171,8 +180,8 @@ A finding of your own still decides the review on its own merits, the checks tha
 Your approval is the review step of the merge-gate order `skill://legion-worker` states in full.
 The task's steps run in the order its `Steps:` line names them.
 In the default steps, tester green precedes your approval, then the architect's acceptance.
-The merger merges the head it reads, with the retro beside it.
-The issue enters `verifying`.
+The merger merges each pull request at the head it reads, with the retro beside it.
+The issue enters `verifying` once the last merges.
 The first fresh read opens the tester's production check where the project opens one.
 The issue closes when every check passes.
 A run that started before this release keeps the retro before the merge.

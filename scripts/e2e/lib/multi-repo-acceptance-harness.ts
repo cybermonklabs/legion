@@ -19,7 +19,7 @@ import type { Server } from "bun";
 // host's own `/proc`, whose live Legion panes would otherwise pollute the scan). Every fake, stub
 // and fixture is isolated per test; the host's real dispatch/gh/kubectl/proc are never reachable.
 
-export const script = join(import.meta.dir, "..", "multi-repo-acceptance.sh");
+const script = join(import.meta.dir, "..", "multi-repo-acceptance.sh");
 
 /** The scratch root every fixture below draws from, and the bearer file under it. */
 export let dir = "";
@@ -92,7 +92,7 @@ export function isolatedPath(bin: string): string {
   return [bin, realDir("jq"), realDir("curl"), realDir("base64"), "/usr/bin", "/bin"].join(":");
 }
 
-export const bashPath = `${realDir("bash")}/bash`;
+const bashPath = `${realDir("bash")}/bash`;
 
 // realKubectl forwards `exec [-i] <pod> -c <container> -- <rest...>` to a real local exec of
 // <rest>, with the caller's stdin: this is what lets the observer's own in-pod prober run
@@ -133,14 +133,12 @@ export async function spawnScript(
   args: string[],
   path: string,
   evidence: string,
-  env: Record<string, string>,
-  cwd?: string
+  env: Record<string, string>
 ) {
   const proc = Bun.spawn([bashPath, script, ...args], {
     env: { PATH: path, MULTIREPO_EVIDENCE_DIR: evidence, ...env },
     stdout: "pipe",
     stderr: "pipe",
-    ...(cwd ? { cwd } : {}),
   });
   const [stdout, stderr] = await Promise.all([
     new Response(proc.stdout).text(),
@@ -153,11 +151,10 @@ export async function spawnScript(
 export async function run(
   args: string[],
   env: Record<string, string> = {},
-  fakes: { gh?: string; kubectl?: string } = {},
-  cwd?: string
+  fakes: { gh?: string; kubectl?: string } = {}
 ) {
   const { bin, evidence } = newFakeDir(fakes);
-  const result = await spawnScript(args, isolatedPath(bin), evidence, env, cwd);
+  const result = await spawnScript(args, isolatedPath(bin), evidence, env);
   return { ...result, evidence };
 }
 
@@ -181,22 +178,22 @@ export const recordCall = (base: string) =>
   `{ env; echo --; } >>'${base}.env'\nprintf '%s\\n' "$*" >>'${base}.args'`;
 
 // The `gh api repos/<T> --jq .full_name` read the prober makes as the role.
-export function fakeRoleGh(bin: string, repo: string, answer: string, record: string): void {
+export function fakeRoleGh(bin: string, repo: string, record: string): void {
   fakeBin(
     bin,
     "gh",
     `
 ${recordCall(record)}
 case "$*" in
-  "api repos/${repo} --jq .full_name") printf '${answer}' ;;
+  "api repos/${repo} --jq .full_name") printf '${repo}' ;;
   *) echo "gh: unexpected call (role): $*" >&2; exit 1 ;;
 esac`
   );
 }
 
 // The credential helper: for `git-credential get` with `path=<repo>` on stdin it prints that
-// repository's own token, or nothing (exit 1) for a repository in `silent`.
-export function fakeRoleLegion(bin: string, silent: string[], record: string): void {
+// repository's own token.
+export function fakeRoleLegion(bin: string, record: string): void {
   fakeBin(
     bin,
     "legion",
@@ -210,9 +207,6 @@ repo=
 while IFS= read -r line; do
   case "$line" in path=*) repo=\${line#path=} ;; esac
 done
-case "$repo" in
-${silent.map((repo) => `  ${repo}) exit 1 ;;`).join("\n")}
-esac
 printf 'username=x-access-token\\npassword=TOKEN-%s\\n' "\${repo//\\//_}"`
   );
 }

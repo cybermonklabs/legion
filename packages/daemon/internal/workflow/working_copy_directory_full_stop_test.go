@@ -34,7 +34,7 @@ func TestAWorkingCopyDirectoryThatHoldsAFullStopAndASpaceIsWrittenWhole(t *testi
 	}
 	composed := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", Title: "root", Phase: phase.Reviewing}
 	left, moved := ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("zeta/tools")
-	at, err := standingText(composed, engine.cfg.WorkspaceDir, todaysWalk(), nil)
+	at, err := standingText(composed, engine.cfg.WorkspaceDir, todaysWalk(), nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

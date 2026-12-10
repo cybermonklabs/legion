@@ -55,7 +55,7 @@ func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 	composed := record.Issue{Key: key, Repo: "acme/widgets", Title: "root", Phase: phase.Reviewing}
 	left, moved := ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("zeta/tools")
 	standing := func(where dir) Standing {
-		at, err := standingText(composed, where, todaysWalk(), nil)
+		at, err := standingText(composed, where, todaysWalk(), nil, "")
 		if err != nil {
 			t.Fatal(err)
 		}

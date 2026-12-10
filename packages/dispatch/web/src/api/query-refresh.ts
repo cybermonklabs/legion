@@ -50,7 +50,11 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  *
  * When a fetch takes longer than the interval, the in-flight rule wins: the next fetch starts when
  * it settles. A refresh is owed from the moment it is asked for, and any fetch that begins later -
- * one this scheduler starts, a mount's, a mutation's - pays it. The live-owned queries
+ * one this scheduler starts, a mount's, a mutation's - pays it, except for a read of an infinite
+ * query's next or previous page (`fetchNextPage`, TanStack's `fetchMore`). That read does not
+ * refresh pages already held. A new comment thread can precede the cursor while the Conversation
+ * walks its pages (`features/conversation/conversation-comments.ts`), so only a fetch from the
+ * first page can read it. The live-owned queries
  * (`meta.live`, `api/live-socket.ts`) are never touched: their subscription keeps them current.
  */
 
@@ -135,7 +139,10 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     }
     const action = change.action;
     if (action.type === "fetch") {
-      state.started.set(hash, Date.now());
+      // A next or previous page's read starts no fetch of the pages the query holds.
+      if (action.meta?.fetchMore === undefined) {
+        state.started.set(hash, Date.now());
+      }
       return;
     }
     if (action.type === "error") {
