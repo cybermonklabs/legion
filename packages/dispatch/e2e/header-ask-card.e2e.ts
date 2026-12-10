@@ -151,7 +151,7 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
-import { replyRowId } from "./inbox-threads";
+import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { issueSidebar, sidebarFold } from "./issue-page";
 import { focusRow, focusThePage, nodeRow, nodeRows, rowAct } from "./issue-page-g";
@@ -5445,6 +5445,10 @@ for (const field of CARD_FIELDS) {
       test.slow();
       const seeds = await seedCardShapes();
       await at(page, width);
+      // The settled ask's thread is unread, and the Dashboard lists only unread threads: the
+      // Inbox, read first, marks it read once it has been on screen for a second, so the read
+      // marks are held and the Dashboard read after it still holds the thread's card.
+      await holdReadMarks(page);
       for (const host of field.hosts ?? CARD_HOSTS) {
         for (const shape of field.shapes) {
           const seed = seeds[shape];

@@ -98,6 +98,12 @@ test("the approval pane keeps the place the reader scrolled to", async ({ browse
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
     await expect(pane.getByRole("region", { name: "Document version 1" })).toBeVisible();
     await expect(pane).toContainText(APPROVAL_FOOT);
+    // The version's text is in the pane before it is shown: its editor stays hidden until the
+    // references and change marks over it are drawn (`VersionView`'s `onReady`), and until then
+    // the column has no height to move down, so the row waits for the last line to be shown.
+    await expect(
+      pane.getByRole("article", { exact: true, name: "Document" }).getByText(APPROVAL_FOOT)
+    ).toBeVisible();
 
     // The reader reads down the document. The pane sends an approval request's column to its
     // start once, when the version's text has been read, so this move comes after that write.

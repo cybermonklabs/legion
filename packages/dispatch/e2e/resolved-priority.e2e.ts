@@ -142,8 +142,11 @@ async function expectPageControl(
     `the priority control of ${key}'s header`
   ).toHaveCount(1);
   await expect(header, `${key}'s priority control`).toContainText(inherited(level, from));
+  // The link is read in the header's state line, which holds the priority control
+  // (`IssueHeader.tsx`): the tree above it links each ancestor too, the parent by its key alone
+  // until its title is read, and the parent is `from` wherever the priority is the parent's.
   await expect(
-    header.getByRole("link", { exact: true, name: from }),
+    header.getByTestId("issue-state").getByRole("link", { exact: true, name: from }),
     `the link to ${from} beside ${key}'s priority`
   ).toHaveAttribute("href", `/issues/${from}`);
 }
@@ -282,8 +285,12 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
     await expect(pageHeader, "the Priority of the child's header").toContainText(
       inherited("P0", tree.root)
     );
+    // Read in the header's properties line, which holds the priority control
+    // (`IssuePropertiesRow.tsx`), for the reason `expectPageControl` reads it in the state line:
+    // the tree above it links the child's parent, which is the root.
+    const stateLine = pageHeader.getByTestId("issue-state-actions");
     await expect(
-      pageHeader.getByRole("link", { exact: true, name: tree.root }),
+      stateLine.getByRole("link", { exact: true, name: tree.root }),
       "the link to the root beside the child's priority"
     ).toHaveAttribute("href", `/issues/${tree.root}`);
   } finally {
