@@ -1771,8 +1771,8 @@ type issuePullRequest struct {
 }
 
 // issueReadParts are the parts of an issue's read beyond its row, its progress and its external
-// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart), but the issue's own
-// backlink count only where its query asks for one (issueReadCountsBacklinks), and GET
+// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart), less the issue's own
+// backlink count where its query asks for none (issueReadCountsBacklinks), and GET
 // /api/v2/issues/{key} its artifacts unless its exclude= names them and each other part only where
 // its include= names it (the route map's J3). Given no part, readIssueParts reads the row alone:
 // one batch of the row's statement and its external links', the two statements PATCH's answer
