@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -227,6 +228,10 @@ func observeStopAll(reason relayCancelReason) {
 func observeGainStart(sessions int) {
 	listenerObservation.record(observationEvent{Kind: observationGainStart, Sessions: &sessions})
 }
+
+// presenceClock is the clock the presence observer's cycles run on: the controlled clock, which a
+// test moves through POST /test/clock to step a cycle.
+func presenceClock() clock.Clock { return observationClock }
 
 // beforeMoveHeard is the session cache's relay-before-move-heard (session.BeforeMoveHeard): a
 // record of a session a hold catches, and every later record of that session, wait unapplied; a

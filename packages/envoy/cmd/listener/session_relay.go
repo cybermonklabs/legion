@@ -373,6 +373,11 @@ type sessionRelays struct {
 	// passed is the stored messages each relay acknowledged without a frame because the frame was
 	// too large to relay (passTooLarge), which each get one WARN (relayPassedSet).
 	passed relayPassedSet
+
+	// gaps is each session's gap mark between a registration's answer and the session's next
+	// frame (gapNotices), which counts each gap notice once; the registrations reach it through
+	// the delivery (sessionDelivery.gaps), and publishFrame tells it of each frame.
+	gaps gapNotices
 }
 
 // relayPassedSet is the stored messages the relays acknowledged without a frame, because the frame
@@ -824,6 +829,8 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	m.stopChange = cfg.sessions.OnChange(m.onChange)
 	delivery.relay = m
 	delivery.outcomes.follow(m)
+	m.gaps.delivery = delivery
+	delivery.gaps = &m.gaps
 	go m.loop()
 	return m, nil
 }
@@ -2139,7 +2146,8 @@ func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
 // The frame is recorded in its relay's identity record before the publish, by the stream's
 // identity streamID and msg's stream sequence, so a prompt reply finds it, and a publish that went
 // out counts one copy sent, and a redelivery where it is one (frameRecordedLocked,
-// framePublished).
+// framePublished), and tells the session's gap mark of the frame, which counts the gap it carries
+// once with the registration answer that told the same gap (gapNotices.frameSent).
 //
 // A frame NATS refuses as past the server's max payload (bus.ErrTooLarge) never went out, so no
 // reply can name it: it is dropped from the frames the relay awaits and marked answered, so the
@@ -2182,6 +2190,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	})
 	switch {
 	case err == nil:
+		m.gaps.frameSent(run.sessionID, gap)
 		m.framePublished(frame)
 	case errors.Is(err, bus.ErrTooLarge):
 		m.framesMu.Lock()

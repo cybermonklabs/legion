@@ -1470,8 +1470,7 @@ func httptestDelete(t *testing.T, mux http.Handler, path string) int {
 
 // Every value of each fixed list of D1's delivery series has a row that makes its event at its
 // source and holds the series to it, the socket bridge's marked answer among them; a value with no
-// row fails, and so does a row of no value. gap and stream_removed are counted by the gap notices
-// and the presence observer, whose rows the parts that build them write.
+// row fails, and so does a row of no value.
 func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 	t.Parallel()
 	type sourceRow struct {
@@ -1517,7 +1516,16 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			met := keptHourRow(t)
 			requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeDeadLetter): 1})
 		}},
-		"outcome/" + outcomeGap: {"the gap notices (D2)", func(t *testing.T) { t.Skip("built by part C (gap notices)") }},
+		"outcome/" + outcomeGap: {"a registration answer that tells its resume point's gap (answerRegistration)", func(t *testing.T) {
+			rig := newOutcomeRig(t)
+			const sessionID = "ses_outcome_source_gap"
+			gone := purgedSession(t, rig, sessionID)
+			answer := rig.subscribe(t, consumerResumeRegistration(sessionID, "epoch-1", rig.streamID(t), gone[0]))
+			if answer.Delivery == nil || answer.Delivery.Gap == nil || !*answer.Delivery.Gap {
+				t.Fatalf("answer %s, want gap true", answer.raw)
+			}
+			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeGap): 1})
+		}},
 
 		"refusal/" + refusalTooLarge:        {"a frame too large to relay (passTooLarge)", tooLargeRow},
 		"refusal/" + withheldNotInProject:   {"the edge relay's verdict on a repository not in the project (acknowledgeWithheld)", edgeRefusalRow(withheldNotInProject)},
@@ -1538,7 +1546,16 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			met := keptHourRow(t)
 			requireCounts(t, met, outcomeCounts{expirySeries(expiryKeptHour): 1, outcomeSeries(outcomeExpired): 1})
 		}},
-		"expiry/" + expiryStreamRemoved: {"the presence observer (D3)", func(t *testing.T) { t.Skip("built by part D (presence observer)") }},
+		"expiry/" + expiryStreamRemoved: {"the presence observer's cycle (presenceObserver.cycle)", func(t *testing.T) {
+			rig, _, frame := sentFrame(t)
+			if err := rig.harness.client.JS().PurgeStream(bus.Stream, natsgo.Context(testwait.Context(t))); err != nil {
+				t.Fatalf("purge the stream of the framed message %d: %v", frame.seq, err)
+			}
+			observer := &presenceObserver{relays: rig.relays, logger: rig.harness.config.logger, present: map[uint64]struct{}{},
+				reads: streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client}}
+			observer.cycle(testwait.Context(t))
+			requireCounts(t, rig.met, outcomeCounts{expirySeries(expiryStreamRemoved): 1, outcomeSeries(outcomeExpired): 1})
+		}},
 		"expiry/" + expirySessionGone: {"a consumer the clean stop deleted (deleteConsumer)", func(t *testing.T) {
 			met := sessionGoneRow(t)
 			requireCounts(t, met, outcomeCounts{expirySeries(expirySessionGone): 2})
@@ -1752,6 +1769,7 @@ func TestEveryNewListenerSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 		{Name: openReceiptsMetric},
 		{Name: awaitingReceiptMetric},
 		{Name: owedOldestMetric},
+		{Name: presenceBacklogMetric},
 	}
 	if err := metricstest.CheckLabels(met, rows...); err != nil {
 		t.Fatal(err)

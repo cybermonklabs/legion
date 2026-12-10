@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -59,3 +60,6 @@ func observeStopAll(relayCancelReason) {}
 
 // observeGainStart records nothing.
 func observeGainStart(int) {}
+
+// presenceClock is the clock the presence observer's cycles run on: the real one.
+func presenceClock() clock.Clock { return clock.Real() }

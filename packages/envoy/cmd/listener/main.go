@@ -2322,6 +2322,14 @@ func main() {
 	// summaryCtx, which the shutdown cancels.
 	startLegacySubjectsLog(summaryCtx, logger, met, legacySubjectsLogInterval)
 
+	// Phase 6b5: Find the owed messages the stream removed before their sessions completed them,
+	// once a presenceInterval (presence_observer.go): each counts expired under stream_removed.
+	// A cycle reads the stream's state once, and where the stream holds a hole the owed
+	// messages' sequences, and changes no delivery and no acknowledgement. The observation build
+	// steps it on its controlled clock (presenceClock). It shares summaryCtx, which the shutdown
+	// cancels.
+	startPresenceObserver(summaryCtx, relays, streamPresenceReads{consumers: delivery.consumers, client: client}, presenceClock(), listenerPresenceInterval, logger)
+
 	// Phase 6c: Keep transient JetStream timeouts observable without restarting
 	// the listener. Terminal watcher/consumer failures are rebuilt immediately;
 	// after three failed recovery intervals, SIGTERM enters the bounded shutdown
