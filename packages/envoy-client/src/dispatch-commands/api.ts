@@ -16,7 +16,7 @@
 // after Dispatch answers that the token it presented is not live (Dispatch authenticated
 // nothing, so nothing ran), and, once the answer's `Retry-After` passes, after a
 // `429 OVERLOADED` or `429 EDIT_QUEUE_FULL` (Dispatch answers both before the request runs) or a
-// GET's `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`. It sends at most
+// GET's `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`. It sends at most
 // three times and never waits past the client's deadline. The command prints a refusal and
 // exits 1. A write that may have taken effect throws `DispatchWriteUnsettledError`.
 //
@@ -41,6 +41,7 @@ import {
   stringArg,
   type ToolArguments,
 } from "./context";
+import { searchNotRun } from "./failures";
 
 /** Why the gate refuses a write here, as the refusal and its ledger line's AskGate mark say it:
  *  AskGate reviews the `dispatch` commands, and no `dispatch api` call. */
@@ -310,12 +311,16 @@ export async function sendApiCall(
   const cuts: ReadCut[] = [];
   const answer =
     method === undefined
-      ? await client.readRoute(path, {
-          answeredAt: (cut) => {
-            cuts.push(new ReadCut(cut));
-          },
-          absent: (pointers) => cuts[0]?.absent(pointers),
-        })
+      ? await client
+          .readRoute(path, {
+            answeredAt: (cut) => {
+              cuts.push(new ReadCut(cut));
+            },
+            absent: (pointers) => cuts[0]?.absent(pointers),
+          })
+          .catch((error: unknown) => {
+            throw searchNotRun(error);
+          })
       : await client.sendRoute(method, path, optionalString(args, "body"));
   const warnings = cuts.map((cut) => cut.line());
   const details = { path, ...defined("method", method) };
