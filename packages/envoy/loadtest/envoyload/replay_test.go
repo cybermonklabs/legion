@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
@@ -336,14 +337,14 @@ func (s *replayTestSink) PublishEachWithin(_ context.Context, _ contracts.Envelo
 	return nil
 }
 
-func (s *replayTestSink) Record(context.Context, contracts.CIObservation) error {
+func (s *replayTestSink) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
 	s.checks.Add(1)
-	return nil
+	return cistore.DecisionNew, nil
 }
 
-func (s *replayTestSink) RecordSuite(context.Context, contracts.CIObservation) error {
+func (s *replayTestSink) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
 	s.checks.Add(1)
-	return nil
+	return cistore.DecisionNew, nil
 }
 
 type replayTestClock struct {
