@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -55,7 +56,7 @@ func newWriteReceiptWorld(t *testing.T) *writeReceiptWorld {
 		}
 		base(w, r)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	world.handler, world.database, _, world.server = newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	created := postAgentMessage(t, world.handler, "s1", map[string]any{"body": "/unknown-command", "delivery": "steer"}, "alice")
 	if created.Code != http.StatusCreated {
@@ -706,7 +707,7 @@ func TestWriteReceiptLookupsRunConcurrentlyWithinABoundAndReconcileInDueOrder(t 
 				case <-t.Context().Done():
 				}
 			}))
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			world := &writeReceiptWorld{}
 			world.handler, world.database, _, world.server = newRegisteredTestServer(t, testServerOptions{
 				envoyURL: listener.URL, clock: clocktest.Held(),
@@ -998,8 +999,8 @@ func TestWriteReceiptNativeConfirmationPreservesThePendingSettleAndRecordsALateS
 				case <-r.Context().Done():
 				}
 			}))
-			t.Cleanup(listener.Close)
-			t.Cleanup(releaseSend)
+			testcleanup.Add(t, listener.Close)
+			testcleanup.Add(t, releaseSend)
 			options := testServerOptions{envoyURL: listener.URL}
 			if outcome != "listener failure" {
 				options.clock = clocktest.Held()

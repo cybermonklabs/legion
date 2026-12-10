@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -81,8 +82,8 @@ func TestWriteReceiptListenerFailureDoesNotBecomeAHostRefusal(t *testing.T) {
 		case <-r.Context().Done():
 		}
 	}))
-	t.Cleanup(listener.Close)
-	t.Cleanup(releaseSend)
+	testcleanup.Add(t, listener.Close)
+	testcleanup.Add(t, releaseSend)
 	world := &writeReceiptWorld{}
 	world.handler, world.database, _, world.server = newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	finished := make(chan *httptest.ResponseRecorder, 1)

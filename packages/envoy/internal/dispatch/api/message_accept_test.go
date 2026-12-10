@@ -717,7 +717,7 @@ func TestAcceptThatWaitedForTheMessageLockPastTheMinuteIsRefusedAsStale(t *testi
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 	created := postAgentMessage(t, handler, "s1", map[string]any{
 		"body": "Where is the dashboard?", "delivery": "aside",
