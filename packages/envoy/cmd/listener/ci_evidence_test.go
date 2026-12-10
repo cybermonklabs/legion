@@ -63,11 +63,11 @@ type ciRouteStart struct {
 // opened behind the webhook gate as main opens them (ciWebhookStore.routes, openWebhooks). The start
 // ends the process only where this step answers an error (main's log.Fatal), so a step that answers
 // none leaves the listener running; a row that wants it running fails at such an error.
-func startCIRoute(t *testing.T, client *bus.Client, env map[string]string) *ciRouteStart {
+func startCIRoute(t *testing.T, client *bus.Client, env map[string]string, options ...bus.ConnectOption) *ciRouteStart {
 	t.Helper()
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test", logs)
-	ci, err := openCIWebhookStore(testwait.Context(t), client, logger, func(name string) string { return env[name] }, 1)
+	ci, err := openCIWebhookStore(testwait.Context(t), client, logger, func(name string) string { return env[name] }, 1, []string{client.Conn.ConnectedUrl()}, append(heldClient(t), options...)...)
 	if err != nil {
 		t.Fatalf("the start ended at the CI store's open, where the listener exits: %v\n%s", err, logs.String())
 	}
@@ -222,7 +222,7 @@ func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {
 			t.Fatalf("connect as the webhook listener's user: %v", err)
 		}
 		t.Cleanup(func() { bustest.Close(t, client) })
-		start := startCIRoute(t, client, nil)
+		start := startCIRoute(t, client, nil, bus.WithEnvironment(testnats.SeedOnly(listenerSeed)))
 		requireRouteClosed(t, healthy, start.webhooks, start.logs, start.ci.refusal(), cistore.ErrEvidenceBucketRefused, "$JS.API.STREAM.INFO.KV_envoy_ci_evidence")
 	})
 
@@ -326,7 +326,7 @@ func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {
 				return "yes"
 			}
 			return ""
-		}, 1)
+		}, 1, []string{client.Conn.ConnectedUrl()})
 		if err == nil || !strings.Contains(err.Error(), `ENVOY_CI_REVISIONS="yes"`) {
 			t.Fatalf("the start with ENVOY_CI_REVISIONS=yes answered %v, want its refusal naming the variable", err)
 		}
@@ -378,5 +378,94 @@ func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {
 			}
 			return "", true
 		})
+	})
+}
+
+// The revision loop reads the bucket's existing values through its leader lookups and watch.
+// Neither reply may disclose the value to a holder of the default reply inboxes.
+func TestTheWebhookEvidenceConnectionUsesItsPrivateReplyPrefix(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	provisionCIEvidence(t, client.Conn)
+	streams, err := jetstream.New(client.Conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := streams.KeyValue(testwait.Context(t), cievidence.EvidenceBucketName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "listener-evidence-payload"
+	if _, err := kv.Put(testwait.Context(t), "isolation", []byte(secret)); err != nil {
+		t.Fatal(err)
+	}
+	observer := testnats.Connect(t, client.Conn.ConnectedUrl())
+	defaultReplies, err := observer.SubscribeSync("_INBOX.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateReplies, err := observer.SubscribeSync("_INBOX_envoy._listener_ci_evidence.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	start := startCIRoute(t, client, nil)
+	if err := start.ci.refusal(); err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := cistore.OpenEvidenceBucket(testwait.Context(t), start.ci.evidence.Conn, start.ci.evidence.JS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := evidence.GetFromLeader(testwait.Context(t), "isolation")
+	if err != nil || string(entry.Value()) != secret {
+		t.Fatalf("the evidence leader read: %v, %v", entry, err)
+	}
+	leaderSeen, watchSeen := false, false
+	payload := func(msg *natsgo.Msg) (leader, watch bool) {
+		var response struct {
+			Message struct {
+				Data []byte `json:"data"`
+			} `json:"message"`
+		}
+		_ = json.Unmarshal(msg.Data, &response)
+		return string(response.Message.Data) == secret, string(msg.Data) == secret
+	}
+	// A watcher sends the raw value; a leader get wraps it as base64 in a JSON message.
+	testwait.Until(t, "the evidence watch to deliver its payload on the private prefix", func() (string, bool) {
+		if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			pending, _, err := defaultReplies.Pending()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pending == 0 {
+				break
+			}
+			msg, err := defaultReplies.NextMsgWithContext(testwait.Context(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if leader, watch := payload(msg); leader || watch {
+				t.Fatalf("_INBOX.> received an evidence payload: %q", msg.Data)
+			}
+		}
+		pending, _, err := privateReplies.Pending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range pending {
+			msg, err := privateReplies.NextMsgWithContext(testwait.Context(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			leader, watch := payload(msg)
+			leaderSeen, watchSeen = leaderSeen || leader, watchSeen || watch
+		}
+		return "waiting for the private evidence leader reply and watch delivery", leaderSeen && watchSeen
 	})
 }

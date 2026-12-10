@@ -214,8 +214,8 @@ func TestOnlyTheWebhookListenerPublishesTheCIRevisions(t *testing.T) {
 // Removing an expected management operation also fails the matrix.
 //
 // The controls check broad API permissions, queue subscriptions and denies. The companion
-// local-server test exercises these direct routes but does not establish complete account/import
-// isolation; its additional revisions-subject import is hypothetical.
+// TestCIRevisionsReaderIsolationIncludesAccountImports in infra/core exercises the direct routes
+// and shared-inbox isolation on a real server built from production's authorization renderer.
 func TestOnlyServicesReadTheCIRevisions(t *testing.T) {
 	routes := revisionsRoutes()
 	byName := map[string]revisionsRoute{}

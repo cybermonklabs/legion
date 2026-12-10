@@ -1515,7 +1515,9 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   It writes through the listener's own CI bucket, `envoy_ci_state`, which every pass binds afresh and none creates:
   the listener stays the one owner of that bucket's TTL and its copies, and a pass that finds no bucket says so and reads GitHub nothing.
   Each writer a pass binds opens the CI evidence bucket, `envoy_ci_evidence`, as well, by name, and never creates or updates it (`cistore.OpenEvidenceBucket`): a lookup of the existing bucket, compared with its row (`cistore.EvidenceBucketConfig`) in every setting that decides how the store behaves, its copies and the byte limit's value aside.
-  With the bucket ready, a read answer writes the head's evidence record and the read requests of the contract (the key `ci.ask.<owner>.<repository>.<head SHA>` of `envoy_ci_state`, `cievidence.AskKey`) are answered; the process binds it once for each NATS connection it holds.
+  With the bucket ready, a read answer writes the head's evidence record and the read requests of the contract (the key `ci.ask.<owner>.<repository>.<head SHA>` of `envoy_ci_state`, `cievidence.AskKey`) are answered; the process binds the evidence bucket once for each connection its dedicated evidence client holds.
+  That client uses `_INBOX_envoy._dispatch_ci_evidence` (`natsgrant.DispatchCIEvidenceInbox`) for evidence leader reads, write acknowledgements and watches, so a holder of `_INBOX.>` receives none of their payloads.
+  It uses the main client's URLs, credential and options otherwise, and closes at shutdown; `envoy_ci_state` stays on the existing connection.
   A bucket that is absent, whose lookup the process's NATS user may not make, or whose settings differ from its row is logged once at WARN for each reason, `dispatch: CI evidence bucket not ready: the CI writer answers no read request of the contract, and the CI reconcile and verify go on`, with the reason, and looked up again at a pass a minute later; meanwhile the writer answers no read request of the contract, and the reconcile and the verify go on as before.
   `/healthz` has no member for the CI writer, so the log is where it is said.
 
@@ -3126,7 +3128,7 @@ A process that finds it held tries again
   It lists no repository's open pull requests, so beside a listener that marks records a pass with no unread head reads nothing of GitHub for heads.
   After the heads it lists the runs of the two CI-results workflows of each repository a project defaults to, created since the listing's watermark, never before 7 days ago, and at a process's first pass and once a day after, those created since 72 days ago, the longest a run can hold a fresh report after a re-run, and reads each completed run whose latest attempt no read is recorded of, at most 100 a pass (CI reconcile, above).
   It needs NATS, whose `envoy_ci_state` bucket it binds and never creates, and the App private key; without either it is off and says so at start.
-  It binds `envoy_ci_evidence` beside it the same way, and answers the read requests of the contract only while that bucket is ready (CI reconcile, above).
+  It binds `envoy_ci_evidence` by name on its dedicated private-prefix connection, and answers the read requests of the contract only while that bucket is ready (CI reconcile, above).
   Configure its verdict App to match the listener, as described in “CI reconcile” above.
   It records only the check suites whose App can hold a head, GitHub Actions' or one naming no App (`contracts.GithubSuiteCanHold`), whatever that App setting holds.
   Its tick records its period in `duty_passes`, so one process serves each period however many run, and `DISPATCH_TEST_CI_RECONCILE_INTERVAL` replaces the 5 minutes for an end-to-end test.

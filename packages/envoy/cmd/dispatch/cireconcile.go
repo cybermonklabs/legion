@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // verdictAppID reads DISPATCH_VERDICT_APP_ID or, when it is blank, the former
@@ -107,7 +108,7 @@ func (r *registeredInstance) get() string {
 // an event missed with a reader of CI-results runs (delivery.NewCIResults) built here on the
 // pass's own App client, which reads each project's default repository under those pairs; the
 // pass lists the runs under the same pairs, which it reads from that reader.
-func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
+func ciReconciler(natsClient, evidenceClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
 	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch, renames refs.Renames) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
@@ -120,7 +121,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	// cistore's writer logs its KV calls through this logger; the pass's own lines go to the
 	// server's default logger, as every other loop's do.
 	logger := logging.New("ci-reconcile")
-	evidence := &ciEvidenceBucket{}
+	evidence := &ciEvidenceBucket{client: evidenceClient}
 	open := func() (cireconcile.Writer, error) {
 		if !natsClient.Connected() {
 			return nil, errors.New("NATS is not connected, so the CI record writer cannot be bound yet")
@@ -132,7 +133,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		// through the connection the client now holds.
 		conn, js := natsClient.Connection(), natsClient.JS()
 		var options []cistore.WriterOption
-		if kv := evidence.bind(conn, js, time.Now()); kv.Opened() {
+		if kv := evidence.bind(time.Now()); kv.Opened() {
 			options = append(options, cistore.WithWriterEvidenceBucket(kv))
 		}
 		writer, err := cistore.OpenWriter(conn, js, logger, requests, options...)
@@ -160,6 +161,12 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 // by an operator, not in a pass, and a lookup a grant refuses is a refusal the server logs.
 const ciEvidenceRetry = time.Minute
 
+// connectCIEvidence opens the writer's dedicated connection with the main client's URLs,
+// credential and options, but private reply inboxes. The caller closes it after stopping its work.
+func connectCIEvidence(urls []string, options ...bus.ConnectOption) (*bus.Client, error) {
+	return bus.Connect(urls, append(options, bus.WithInboxPrefix(natsgrant.DispatchCIEvidenceInbox))...)
+}
+
 // ciEvidenceBucket is the CI evidence bucket as Dispatch's CI writer binds it (ciReconciler):
 // opened by name, never made or updated, and compared with its row (cistore.OpenEvidenceBucket),
 // once for each connection the client holds while it is ready. One that is not ready is looked up
@@ -168,8 +175,9 @@ const ciEvidenceRetry = time.Minute
 // logged at WARN where its reason differs from the last one logged, and the bucket found ready
 // again at INFO, through log, the server's default logger when nil.
 type ciEvidenceBucket struct {
-	log *slog.Logger
-	mu  sync.Mutex
+	client *bus.Client
+	log    *slog.Logger
+	mu     sync.Mutex
 	// conn is the connection kv was opened on, and kv the bucket, unopened while it is not ready.
 	conn *nats.Conn
 	kv   bus.KeyValue
@@ -179,10 +187,15 @@ type ciEvidenceBucket struct {
 	refused string
 }
 
-// bind is the bucket on conn, through js, at now, and an unopened handle where it is not ready.
-func (e *ciEvidenceBucket) bind(conn *nats.Conn, js nats.JetStreamContext, now time.Time) bus.KeyValue {
+// bind is the bucket on the dedicated client's current connection at now, or an unopened handle
+// while that connection or the bucket is not ready. envoy_ci_state stays on the main client.
+func (e *ciEvidenceBucket) bind(now time.Time) bus.KeyValue {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if !e.client.Connected() {
+		return bus.KeyValue{}
+	}
+	conn, js := e.client.Connection(), e.client.JS()
 	if e.kv.Opened() && e.conn == conn {
 		return e.kv
 	}

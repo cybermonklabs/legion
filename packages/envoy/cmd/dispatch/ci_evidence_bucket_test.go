@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"testing"
@@ -50,15 +51,14 @@ func TestDispatchsCIWriterTakesTheEvidenceBucketOnceItIsMade(t *testing.T) {
 	if asked, err := kvask.Ask(ctx, state, cievidence.ReadRequest{Head: head, Reason: "backfill of an old head", AskedAt: time.Unix(1_800_000_000, 0).UTC()}); err != nil || !asked {
 		t.Fatalf("put the contract's read request: %v, %v", asked, err)
 	}
-
 	logs := &logtest.Buffer{}
-	evidence := &ciEvidenceBucket{log: slog.New(slog.NewJSONHandler(logs, nil))}
+	evidence := &ciEvidenceBucket{client: dispatchEvidenceClient(t, natsURL), log: slog.New(slog.NewJSONHandler(logs, nil))}
 	requests := cistore.NewVerifyWatch(logging.New("ci-reconcile-test"))
 	t.Cleanup(func() { requests.End(testwait.Context(t)) })
 	writerAt := func(now time.Time) *cistore.Writer {
 		t.Helper()
 		var options []cistore.WriterOption
-		if kv := evidence.bind(conn, js, now); kv.Opened() {
+		if kv := evidence.bind(now); kv.Opened() {
 			options = append(options, cistore.WithWriterEvidenceBucket(kv))
 		}
 		writer, err := cistore.OpenWriter(conn, js, logging.New("ci-reconcile-test"), requests, options...)
@@ -117,4 +117,111 @@ func TestDispatchsCIWriterTakesTheEvidenceBucketOnceItIsMade(t *testing.T) {
 	if listed := asks(writer); len(listed) != 0 {
 		t.Fatalf("after its answer the writer lists %v, want the answered request gone", listed)
 	}
+}
+
+func TestDispatchsEvidenceConnectionUsesItsPrivateReplyPrefix(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	streams, err := jetstream.New(client.Conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := cistore.EvidenceBucketConfig()
+	config.Replicas, config.MaxBytes = 1, 64<<20
+	kv, err := streams.CreateKeyValue(testwait.Context(t), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "dispatch-evidence-payload"
+	if _, err := kv.Put(testwait.Context(t), "isolation", []byte(secret)); err != nil {
+		t.Fatal(err)
+	}
+	observer := testnats.Connect(t, uri)
+	defaultReplies, err := observer.SubscribeSync("_INBOX.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateReplies, err := observer.SubscribeSync("_INBOX_envoy._dispatch_ci_evidence.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	evidence := &ciEvidenceBucket{client: dispatchEvidenceClient(t, uri)}
+	bound := evidence.bind(time.Now())
+	if !bound.Opened() {
+		t.Fatal("the evidence bucket did not bind")
+	}
+	entry, err := bound.GetFromLeader(testwait.Context(t), "isolation")
+	if err != nil || string(entry.Value()) != secret {
+		t.Fatalf("the evidence leader read: %v, %v", entry, err)
+	}
+	watch, err := bound.WatchHandle().WatchAll(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = watch.Stop(); bus.DrainWatcher(watch) })
+	update := testwait.Receive(t, "the evidence watch's initial value", watch.Updates())
+	if update == nil || string(update.Value()) != secret {
+		t.Fatalf("the evidence watch delivered %v", update)
+	}
+	if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		pending, _, err := defaultReplies.Pending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pending == 0 {
+			break
+		}
+		msg, err := defaultReplies.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response struct {
+			Message struct {
+				Data []byte `json:"data"`
+			} `json:"message"`
+		}
+		_ = json.Unmarshal(msg.Data, &response)
+		if string(msg.Data) == secret || string(response.Message.Data) == secret {
+			t.Fatalf("_INBOX.> received an evidence payload: %q", msg.Data)
+		}
+	}
+	leaderSeen, watchSeen := false, false
+	for {
+		msg, err := privateReplies.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response struct {
+			Message struct {
+				Data []byte `json:"data"`
+			} `json:"message"`
+		}
+		_ = json.Unmarshal(msg.Data, &response)
+		leaderSeen = leaderSeen || string(response.Message.Data) == secret
+		watchSeen = watchSeen || string(msg.Data) == secret
+		if leaderSeen && watchSeen {
+			break
+		}
+	}
+}
+
+func dispatchEvidenceClient(t *testing.T, uri string) *bus.Client {
+	t.Helper()
+	client, err := connectCIEvidence([]string{uri}, bus.WithName(t.Name()+" ci-evidence"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	return client
 }

@@ -5069,9 +5069,8 @@ It publishes to:
   the shared bucket through a rollup header (a write to its own key carrying `Nats-Rollup: all`,
   which the bucket's stream takes and answers by purging every machine's keys), change its
   configuration, its limits included, through `$JS.API.STREAM.UPDATE.KV_envoy_listener`, which
-  the raises need, and read every reply through `_INBOX.>`, another machine's direct-get answer
-  included. So the bucket trusts all listener users of the fleet, as their shared `_INBOX.>`
-  subscription already trusts them with every reply.
+  the raises need, and read replies under `_INBOX.>`, another machine's direct-get answer for this bucket included.
+  So the bucket trusts all listener users of the fleet, as their shared `_INBOX.>` subscription already trusts them with this bucket's replies.
   An edge listener's grant (`EdgePermissions`, below) never holds the bucket;
 - for the bucket `envoy_last_seen` (for every session's last-seen record), the five subjects that
   the calls of a listener that opens the bucket send, and no wider one (`natsgrant.LastSeen`),
@@ -5491,10 +5490,10 @@ delivery exceptions and to reply inboxes. The consumer subjects are not narrowed
 own three,
 so its seed can read, recreate and drain every consumer of the stream, each host's listener
 consumer included, and create a push consumer that delivers the stream's messages to any subject,
-one it may not publish to included. Its `_INBOX.>` subscription receives every reply any client
-on the server gets, key-value reads and watch updates included, such as the listener's
-`envoy_roles` and `envoy_sessions` watchers. A `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with
-`daemon: true` receives this set; its seed belongs to the daemon, not to a host or session. The
+one it may not publish to included.
+Its `_INBOX.>` subscription receives replies under that prefix, including key-value reads and watch updates from the listener's `envoy_roles` and `envoy_sessions` watchers, but not payloads on the private CI evidence prefixes.
+A `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `daemon: true` receives this set; its seed belongs to the daemon, not to a host or session.
+The
 set holds no consumer delete, so it cannot hold the delete a Legion daemon sends at each start
 for the consumer its earlier releases made,
 `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`.
@@ -5541,11 +5540,19 @@ Whatever holds its seed, `envoy-dispatch` or the listener beside it, can still r
 frames and send control to any session; its filtered create on `delivery-events` lets it create
 that durable on any filter, so it can read any retained notification; and, since NATS checks no
 push consumer's deliver subject against a grant, a consumer it creates can deliver any payload onto
-a session's frames. Its `_INBOX.>` subscription, the base grant's, receives every reply any
-client on the server gets, other listeners' durable push deliveries included. The real
+a session's frames.
+Its `_INBOX.>` subscription, the base grant's, receives replies under that prefix, other listeners' durable push deliveries included, but not payloads on the private CI evidence prefixes.
+The real
 `envoy-dispatch` runs under that grant against nats-server 2.10 and 2.15.1 in
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
 publish to a session's frames.
+
+The webhook listener's fold and revision loop use a dedicated evidence connection on `_INBOX_envoy._listener_ci_evidence` (`natsgrant.ListenerCIEvidenceInbox`).
+Dispatch's CI writer uses a dedicated evidence connection on `_INBOX_envoy._dispatch_ci_evidence` (`natsgrant.DispatchCIEvidenceInbox`), while `envoy_ci_state` stays on its existing connection.
+Both prefixes are under `natsgrant.ReplyRoot`, outside `_INBOX.>`, and both connections close at shutdown.
+Their subscriptions belong to the evidence provisioning change: only `WebhookListener` and `WebhookListenerHost` subscribe the first, and only `Dispatch` subscribes the second; no grant at this head adds those entries.
+The listener's and Dispatch's other connections and the daemon still use `_INBOX.`.
+The listener grant's create and update of `ENVOY_NOTIFICATIONS` can still source `ENVOY_CI_REVISIONS` or `KV_envoy_ci_evidence` into a stream a shared user reads; the stream-grant cut closes that route before publishing starts.
 
 Six grants have no static set, since no hub renders a user for them: the auth service alone
 answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe`, `jsread`,

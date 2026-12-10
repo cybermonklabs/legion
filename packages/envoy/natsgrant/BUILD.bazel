@@ -24,7 +24,6 @@ go_test(
     srcs = [
         "ask_grant_test.go",
         "ci_revisions_grant_test.go",
-        "ci_revisions_isolation_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
         "lanes_test.go",

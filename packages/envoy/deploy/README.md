@@ -338,6 +338,11 @@ A process is given a NATS nkey seed only after its NATS server has nkey users (t
 which keeps a `no_auth_user` fallback): a server with no users sends no nonce, and the Go client
 refuses the nkey (`nats: nkeys not supported by the server`) instead of connecting without it.
 
+The GitHub webhook fold and revision loop open `envoy_ci_evidence` on a dedicated NATS connection using `_INBOX_envoy._listener_ci_evidence` (`natsgrant.ListenerCIEvidenceInbox`), not the general client's default `_INBOX.` prefix.
+Evidence leader reads, write acknowledgements and watch deliveries stay on that connection, which closes after the revision loop stops at shutdown.
+Revision publishes also use it; their publish acknowledgements carry no evidence payload.
+The listener's other connections still use `_INBOX.`, except an edge listener's machine-specific prefix.
+
 ## Recreating a listener's durable
 
 Each listener reads the `ENVOY_NOTIFICATIONS` stream through one durable consumer of its machine,

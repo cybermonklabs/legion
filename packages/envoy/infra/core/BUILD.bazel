@@ -27,6 +27,7 @@ go_test(
     srcs = [
         "allowed_hosts_agreement_test.go",
         "bucket_raise_test.go",
+        "ci_revisions_isolation_test.go",
         "consumer_names_test.go",
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
@@ -59,6 +60,7 @@ go_test(
         ":core",  # keep
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
         "//packages/envoy/internal/testnats:all_files",  # keep
+        "//packages/envoy/natsgrant:go_files",  # keep
     ],
     embed = [":core"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -67,6 +69,7 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",

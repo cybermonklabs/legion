@@ -149,6 +149,7 @@ go_library(
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/listenfd",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
         "//packages/envoy/pgdsn",
         "@com_github_google_uuid//:uuid",

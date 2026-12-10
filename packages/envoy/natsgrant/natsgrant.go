@@ -1060,8 +1060,9 @@ func OSSVFindConsumers() Permissions {
 // a prefix for each client: a push or ordered consumer's deliveries and a stream's republish are
 // published inside JetStream's account and reach a client only through a subject that account
 // exports. A request's reply needs no export, since it comes back through the service import's
-// response mapping. The operator's prefix (OperatorInbox) and the measurement job's moved one
-// (MeasureInbox) are under it. The listener, Dispatch and the Legion daemon still use nats.go's
+// response mapping. The operator's prefix (OperatorInbox), the measurement job's moved one
+// (MeasureInbox), and the webhook listener's and Dispatch's dedicated evidence prefixes are under
+// it. The listener's and Dispatch's other connections and the Legion daemon still use nats.go's
 // _INBOX. (Listener, ListenerHost, Host, Dispatch and Daemon subscribe _INBOX.>), and the edge
 // listener its own machine's prefix, _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix), the
 // machine id in the listener's spelling (bus.ListenerSpelling): a dotted id is one token, each dot
@@ -1072,6 +1073,16 @@ func OSSVFindConsumers() Permissions {
 // whole tokens, so no one export reaches every edge machine's prefix. The measurement job's prefix
 // before its move (legacyMeasureInbox) is outside the root too, and goes once no job sets it.
 const ReplyRoot = "_INBOX_envoy"
+
+// ListenerCIEvidenceInbox and DispatchCIEvidenceInbox are the private reply prefixes on which the
+// webhook listener's fold and Dispatch's writer read envoy_ci_evidence, so no holder of _INBOX.>
+// receives an evidence payload. No grant subscribes them in this change. The provisioning change
+// adds the first subscription only to WebhookListener and WebhookListenerHost, and the second only
+// to Dispatch; its exported constants replace these interim declarations at that cutover.
+const (
+	ListenerCIEvidenceInbox = ReplyRoot + "._listener_ci_evidence"
+	DispatchCIEvidenceInbox = ReplyRoot + "._dispatch_ci_evidence"
+)
 
 // MeasureInbox is the measurement job's inbox prefix (nats.js's inboxPrefix) under ReplyRoot.
 const MeasureInbox = ReplyRoot + "._measure"

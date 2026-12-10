@@ -1650,7 +1650,10 @@ func main() {
 	var renames ghrename.Renames
 	if webhookCfg.GitHub != nil {
 		renames = webhookCfg.GitHub.RepositoryRenames
-		ci, err = openCIWebhookStore(starting, client, logger, os.Getenv, cfg.NATSReplicas)
+		ciOptions := append(listenerStreamOptions(cfg), bus.WithName("envoy-listener "+instance+" ci-evidence"))
+		ciOptions = append(ciOptions, publishAckWaitOptions()...)
+		ciOptions = append(ciOptions, start.options()...)
+		ci, err = openCIWebhookStore(starting, client, logger, os.Getenv, cfg.NATSReplicas, cfg.NATSURLs, ciOptions...)
 		if err != nil {
 			log.Fatal(err)
 		}
