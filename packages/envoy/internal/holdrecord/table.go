@@ -90,16 +90,26 @@ type rules struct {
 	// ErrNotAdmitted, and reads a journal that holds a lower entry by rows that lack it; so the
 	// route runs only once the broker that serves the hold routes carries this table.
 	StreamsLower bool
+	// SelectionTTL: the selection-ttl workflow (WorkflowSelectionTTL), whose one command,
+	// CommandSelectionTTLRewrite, writes again with the record TTL each record of
+	// envoy_session_consumers an older build wrote with none. It is final, so its done entry
+	// completes the record and hold release follows; hold abort is its way out after a stop
+	// (WayOut), and the command is Stoppable as every command is (EveryCommandStoppable). A table
+	// without it, the one a command client or a broker built before it carries, holds no row of the
+	// workflow: a client's StartJournal refuses it, and Decide refuses the rewrite's intent
+	// ErrNotAdmitted. So the rewrite runs only once the broker that serves the hold routes carries
+	// this table.
+	SelectionTTL bool
 }
 
 // currentRules are the hold's rules as its design stands: the frozen model's v62 (every fix, with
 // no account move) and the rules added since, WayOut, EveryCommandStoppable, EndIsFinal,
 // BackupCommand, HubAbortAfterStop, AbortAfterOwnStop, ReleasedPrepareAbort,
-// ReleasedNoJournalAbort and StreamsLower.
+// ReleasedNoJournalAbort, StreamsLower and SelectionTTL.
 var currentRules = rules{ProveEpochs: true, AfterCompleteStrict: true, SelRecFinalRepeatable: true, RestoreKeyInTable: true,
 	Serialize: true, StopEntries: true, SetCommand: true, ConvertStoppable: true, WayOut: true, EveryCommandStoppable: true,
 	EndIsFinal: true, BackupCommand: true, HubAbortAfterStop: true, AbortAfterOwnStop: true, ReleasedPrepareAbort: true,
-	ReleasedNoJournalAbort: true, StreamsLower: true}
+	ReleasedNoJournalAbort: true, StreamsLower: true, SelectionTTL: true}
 
 var current = tableFor(currentRules)
 
@@ -198,6 +208,9 @@ func tableFor(r rules) table {
 		WorkflowStreamsUpdate:     update,
 		WorkflowStreamsCensus:     {{name: "streams census", final: true}},
 		WorkflowHubRestore:        hub,
+	}
+	if r.SelectionTTL {
+		rows[WorkflowSelectionTTL] = []entry{{name: CommandSelectionTTLRewrite, final: true, stoppable: stop}}
 	}
 	if r.WayOut { // hold abort, every workflow's way out; hub-restore names it already
 		for w := range rows {

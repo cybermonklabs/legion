@@ -25,6 +25,7 @@ go_library(
         "renderfindings.go",
         "report.go",
         "restart.go",
+        "selectionttl.go",
         "servers.go",
         "servingbroker.go",
         "streams.go",
@@ -33,6 +34,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/writerhold",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/consumernames",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/infra/internal/operatorname",
@@ -144,6 +146,7 @@ go_test(
         "restore_mismatch_test.go",
         "restore_refusals_test.go",
         "restore_released_entry_test.go",
+        "selectionttl_test.go",
         "servers_test.go",
         "servingbroker_test.go",
         "sessionid_test.go",
@@ -169,6 +172,7 @@ go_test(
     # (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/consumernames",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/operatorname",
         "//packages/envoy/infra/streams",

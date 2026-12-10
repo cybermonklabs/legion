@@ -328,11 +328,23 @@ The cutoff goes in this order:
 4. Count with the setting off until 7 full days read zero (above).
 5. Turn `BROKER_NATS_REQUIRE_SELECTION_TTL` on.
 6. Wait at least an hour.
-7. Make the final read; it must pass.
-8. Only then audit the bucket's records.
+7. Make the final read; it must pass. Save its standard output whole.
+8. Only then audit the bucket's records, as the writer hold's operator:
+   `envoy-infra hold selection-ttl-audit`. It exits 0 (`selection-ttl-audit: CLEAN`) when the
+   bucket holds no session's or listener durable's record without a `Nats-TTL`, and the bucket's
+   30-day bound then stands; 1 (`UNTIMED`) naming each such record; 2 when it cannot read. An audit
+   made before step 7's read passed admits no bound.
+9. Where the audit names any, run `envoy-infra hold selection-ttl-rewrite --cutoff-read F
+   --cutoff-switched-at T`, with `F` step 7's saved output and `T` the time step 5's switch was
+   given to that read as `--switched-at`. It writes each such record again with the TTL inside a
+   `selection-ttl` hold of its own; then end that hold with `envoy-infra hold release`.
+10. Audit again with `envoy-infra hold selection-ttl-audit`: the bound stands once it reads CLEAN.
 
-Each read prints one line per finding and last `selection-ttl-cutoff: PASS` (exit 0), `FAIL` (exit
-1) or `UNKNOWN` (exit 2); `packages/envoy/scripts/README.md` says what it needs.
+Each cutoff read prints one line per finding and last `selection-ttl-cutoff: PASS` (exit 0), `FAIL`
+(exit 1) or `UNKNOWN` (exit 2); `packages/envoy/scripts/README.md` says what it needs.
+
+`packages/envoy/infra/docs/nats-hub.md`, "The selection bucket's records without a TTL", gives
+steps 8 to 10 with each command's flags.
 
 ## Test
 

@@ -19,6 +19,9 @@ const (
 	StepBarrier   = "barrier"
 	StepReport    = "report"
 	StepPostcheck = "postcheck"
+	// StepTTLAudit is the selection bucket's TTL audit, which `hold selection-ttl-audit` makes
+	// outside a hold and `hold selection-ttl-rewrite` again inside one.
+	StepTTLAudit = "selection-ttl audit"
 )
 
 // Refusal is a finding that stops the hold: a writer, a fault or a configuration the hold does not

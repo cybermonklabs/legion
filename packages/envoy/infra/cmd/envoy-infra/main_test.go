@@ -119,7 +119,8 @@ func TestVersionStandsAlone(t *testing.T) {
 }
 
 // TestHelpNamesVersion: the usage names --version beside the seed, render, routes, streams (check,
-// and the writer hold's update and census), buckets, hold and store commands' own usage.
+// and the writer hold's update and census), buckets, hold (with the selection bucket's TTL audit
+// and rewrite) and store commands' own usage.
 func TestHelpNamesVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t)); code != 0 {
@@ -134,6 +135,8 @@ func TestHelpNamesVersion(t *testing.T) {
 		"       envoy-infra streams census [--hold ID] --reason R",
 		"usage: envoy-infra buckets create|recreate|restore [--hold ID] --reason R [options]",
 		"usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen",
+		"  selection-ttl-audit  --token-file F --nats URL...",
+		"  selection-ttl-rewrite  [--hold ID] --reason R --cutoff-read F --cutoff-switched-at T",
 		"usage: envoy-infra routes record --namespace <ns> --statefulset <name> --out <file>",
 		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
 		"usage: envoy-infra store backup --servers <urls>",

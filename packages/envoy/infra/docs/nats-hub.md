@@ -2037,6 +2037,58 @@ A pod that is down, a hub pod (`<n>-0` to `<n>-2`, container `nats`), a tailnet 
 `kubernetes.io/container/restart_count` rising. GKE reports them itself, so they hold for a pod
 whose exporter is gone with it.
 
+### The selection bucket's records without a TTL
+
+Every record of `envoy_session_consumers`, a session's or a listener durable's, carries a
+`Nats-TTL` of 30 days in the build that writes one (`consumernames.RecordTTL`), and the bucket's
+30-day bound stands only once no record without one is left: a record an older build wrote never
+leaves, and an older build writes more until the writer cutoff. So the bound comes in this order,
+each step after the one before:
+
+1. The writer cutoff, as `packages/envoy/cmd/cipherd/README.md`, "The writer cutoff of
+   `envoy_session_consumers`", orders it: the TTL build everywhere, the pre-switch read, the static
+   writers' disposition, 7 days of zero counts, `BROKER_NATS_REQUIRE_SELECTION_TTL` on, an hour,
+   and the final read `packages/envoy/scripts/selection-ttl-cutoff.sh final`, which must pass. Save
+   its standard output whole, for example `selection-ttl-cutoff.sh final … --switched-at T >
+   cutoff-final.txt`.
+2. The audit, as the operator, outside any hold, with the operator's token file and the hub's
+   client URLs as `envoy-infra hold` takes them:
+
+   ```sh
+   envoy-infra hold selection-ttl-audit --token-file <operator token file> --nats "$HUB_NATS_URL"
+   ```
+
+   It reads every key of `KV_envoy_session_consumers` under the operator's released grant, which
+   holds the bucket's `STREAM.MSG.GET`; `envoy-infra topology check` cannot make it, since the
+   topology's grant reads no stored message. It exits 0 (`selection-ttl-audit: CLEAN`) when the
+   bucket is absent or holds no session's or durable's record without a `Nats-TTL`, and the bound
+   then stands; 1 (`UNTIMED`), naming each such record by its key and revision; and 2 when it
+   cannot read. An audit made before step 1's final read passed admits no bound, whatever it
+   reads: an older build may write such a record after it.
+3. Where the audit names any, the held rewrite, in a `selection-ttl` hold of its own (it prepares
+   and sets one, so it takes `hold set`'s flags but the serving broker's), given step 1's output
+   and switch time:
+
+   ```sh
+   envoy-infra hold selection-ttl-rewrite --reason "records written before the TTL build" \
+     --cutoff-read cutoff-final.txt --cutoff-switched-at T \
+     --broker-url "$BROKER_URL" --token-file <operator token file> \
+     --verify-keys "$BROKER_NATS_HOLD_SIGNING_KEYS" \
+     --signing-key-secret projects/<project>/secrets/operator-only-envoy-hold-signing \
+     --nats "$HUB_NATS_URL" --probe-token-file <probe token file>
+   envoy-infra hold release --hold ID --reason "the TTL rewrite is done" …
+   ```
+
+   It refuses a cutoff read that is not a passing final read after the switch at `T`, made at
+   least an hour after it, before anything connects. Inside the hold it writes each such record
+   again, as it is, with the TTL, conditional on the revision it read, leaves the sentinel
+   `envoy.bucket` and the barrier `hold.barrier` as they are, and never deletes or makes the bucket
+   again. The broker that serves the hold routes must carry the `selection-ttl` workflow.
+4. The audit again, after the release: the bound stands once it reads CLEAN.
+
+`packages/envoy/infra/writerhold/README.md`, "The selection bucket's TTL audit", says what each
+command reads, prints and records.
+
 ## Recovering the clustered hub
 
 These runbooks recover the clustered hub after the loss of one server, of quorum, of the store or of the region.

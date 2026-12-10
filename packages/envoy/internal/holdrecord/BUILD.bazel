@@ -48,6 +48,7 @@ go_test(
         "model_state_test.go",
         "model_test.go",
         "model_transitions_test.go",
+        "selection_ttl_test.go",
         "streams_lower_test.go",
         "table_test.go",
     ],

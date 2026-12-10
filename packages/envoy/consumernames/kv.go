@@ -204,8 +204,13 @@ func newKVStore(bucket string, request Requester) *KVStore {
 // Bucket is the bucket the store reads.
 func (s *KVStore) Bucket() string { return s.bucket }
 
-// kvOperationHeader marks a KV delete or purge marker (nats.go kv.go).
-const kvOperationHeader = "KV-Operation"
+// kvOperationHeader marks a KV delete or purge marker (nats.go kv.go), whose value is kvDelete or
+// kvPurge.
+const (
+	kvOperationHeader = "KV-Operation"
+	kvDelete          = "DEL"
+	kvPurge           = "PURGE"
+)
 
 // State implements Store: it reads the sentinel.
 func (s *KVStore) State(ctx context.Context) (StoreState, error) {
@@ -337,54 +342,86 @@ func (s *KVStore) bound(ctx context.Context) (context.Context, context.CancelFun
 	return context.WithTimeout(ctx, s.timeout)
 }
 
-// last reads key's last message from the leader of the bucket's stream, and when the stream stored
-// it. Only the server's answer that the stream does not exist (10059) is ErrNoStore: a read no
-// server answered (no responders) tells nothing of the bucket, and is a failed read like a timeout.
-func (s *KVStore) last(ctx context.Context, key string) ([]byte, uint64, time.Time, error) {
+// storedMessage is one message of the bucket's stream as a STREAM.MSG.GET answers it: its subject,
+// its sequence, its header block, its value and when the stream stored it.
+type storedMessage struct {
+	Subject string    `json:"subject"`
+	Seq     uint64    `json:"seq"`
+	Header  []byte    `json:"hdrs"`
+	Data    []byte    `json:"data"`
+	Time    time.Time `json:"time"`
+}
+
+// lastBySubject is the STREAM.MSG.GET of a subject's last message.
+type lastBySubject struct {
+	LastBySubject string `json:"last_by_subj"`
+}
+
+// getMessage sends request, a STREAM.MSG.GET of the bucket's stream, which its leader answers,
+// within the store's bound, and answers the message it names; what names the read in its errors
+// (the key, or the sequence a walk asked for). The server's answer that it holds no such message
+// (10037) is ErrNoRecord. Only its answer that the stream does not exist (10059) is ErrNoStore: a
+// read no server answered (no responders) tells nothing of the bucket, and is a failed read like a
+// timeout.
+func (s *KVStore) getMessage(ctx context.Context, what string, request any) (storedMessage, error) {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
-	body, err := json.Marshal(struct {
-		LastBySubject string `json:"last_by_subj"`
-	}{s.subject(key)})
+	body, err := json.Marshal(request)
 	if err != nil {
-		return nil, 0, time.Time{}, err
+		return storedMessage{}, err
 	}
 	reply, err := s.request.Request(ctx, &nats.Msg{Subject: "$JS.API.STREAM.MSG.GET." + s.stream(), Data: body})
 	if err != nil {
-		return nil, 0, time.Time{}, fmt.Errorf("consumer names: read %s from %s: %w", key, s.stream(), err)
+		return storedMessage{}, fmt.Errorf("consumer names: read %s from %s: %w", what, s.stream(), err)
 	}
 	var response struct {
-		Message *struct {
-			Seq    uint64    `json:"seq"`
-			Header []byte    `json:"hdrs"`
-			Data   []byte    `json:"data"`
-			Time   time.Time `json:"time"`
-		} `json:"message"`
-		Error *jetstream.APIError `json:"error"`
+		Message *storedMessage      `json:"message"`
+		Error   *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return nil, 0, time.Time{}, fmt.Errorf("consumer names: read the answer for %s from %s: %w", key, s.stream(), err)
+		return storedMessage{}, fmt.Errorf("consumer names: read the answer for %s from %s: %w", what, s.stream(), err)
 	}
 	switch {
 	case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
-		return nil, 0, time.Time{}, ErrNoRecord
+		return storedMessage{}, ErrNoRecord
 	case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound:
-		return nil, 0, time.Time{}, fmt.Errorf("%w: %s (%w)", ErrNoStore, s.stream(), response.Error)
+		return storedMessage{}, fmt.Errorf("%w: %s (%w)", ErrNoStore, s.stream(), response.Error)
 	case response.Error != nil:
-		return nil, 0, time.Time{}, fmt.Errorf("consumer names: read %s from %s: %w", key, s.stream(), response.Error)
+		return storedMessage{}, fmt.Errorf("consumer names: read %s from %s: %w", what, s.stream(), response.Error)
 	case response.Message == nil:
-		return nil, 0, time.Time{}, fmt.Errorf("consumer names: the answer for %s from %s holds no message", key, s.stream())
+		return storedMessage{}, fmt.Errorf("consumer names: the answer for %s from %s holds no message", what, s.stream())
 	}
-	if len(response.Message.Header) > 0 {
-		header, err := nats.DecodeHeadersMsg(response.Message.Header)
-		if err != nil {
-			return nil, 0, time.Time{}, fmt.Errorf("consumer names: read %s's header from %s: %w", key, s.stream(), err)
-		}
-		if op := header.Get(kvOperationHeader); op == "DEL" || op == "PURGE" {
-			return nil, 0, time.Time{}, fmt.Errorf("%w: %s's last message in %s is a %s marker", ErrRecordDeleted, key, s.bucket, op)
-		}
+	return *response.Message, nil
+}
+
+// header is msg's NATS header, nil for a message with none; what names the message in the error of
+// a header block that does not decode.
+func (s *KVStore) header(what string, msg storedMessage) (nats.Header, error) {
+	if len(msg.Header) == 0 {
+		return nil, nil
 	}
-	return response.Message.Data, response.Message.Seq, response.Message.Time, nil
+	header, err := nats.DecodeHeadersMsg(msg.Header)
+	if err != nil {
+		return nil, fmt.Errorf("consumer names: read %s's header from %s: %w", what, s.stream(), err)
+	}
+	return header, nil
+}
+
+// last reads key's last message from the leader of the bucket's stream (getMessage), and when the
+// stream stored it. A key whose last message is a delete or purge marker is ErrRecordDeleted.
+func (s *KVStore) last(ctx context.Context, key string) ([]byte, uint64, time.Time, error) {
+	msg, err := s.getMessage(ctx, key, lastBySubject{s.subject(key)})
+	if err != nil {
+		return nil, 0, time.Time{}, err
+	}
+	header, err := s.header(key, msg)
+	if err != nil {
+		return nil, 0, time.Time{}, err
+	}
+	if op := header.Get(kvOperationHeader); op == kvDelete || op == kvPurge {
+		return nil, 0, time.Time{}, fmt.Errorf("%w: %s's last message in %s is a %s marker", ErrRecordDeleted, key, s.bucket, op)
+	}
+	return msg.Data, msg.Seq, msg.Time, nil
 }
 
 // put publishes data on key if the key's last sequence is revision, with a Nats-TTL of ttl
@@ -396,12 +433,25 @@ func (s *KVStore) last(ctx context.Context, key string) ([]byte, uint64, time.Ti
 // per-message TTL refuses a write that carries one (10166, "per-message TTL is disabled"), which
 // is that failed write, naming the server's answer.
 func (s *KVStore) put(ctx context.Context, key string, data []byte, revision uint64, ttl time.Duration) (uint64, error) {
+	return s.putMarked(ctx, key, data, revision, ttl, "")
+}
+
+// putMarked is put of a message that carries marker, a KV delete marker's or purge marker's
+// KV-Operation (DEL or PURGE), when it is not empty: a purge marker with Nats-Rollup sub too, as
+// nats.go's KV purge writes one.
+func (s *KVStore) putMarked(ctx context.Context, key string, data []byte, revision uint64, ttl time.Duration, marker string) (uint64, error) {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
 	msg := &nats.Msg{Subject: s.subject(key), Header: nats.Header{}, Data: data}
 	msg.Header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(revision, 10))
 	if ttl > 0 {
 		msg.Header.Set(jetstream.MsgTTLHeader, ttl.String())
+	}
+	if marker != "" {
+		msg.Header.Set(kvOperationHeader, marker)
+	}
+	if marker == kvPurge {
+		msg.Header.Set(jetstream.MsgRollup, jetstream.MsgRollupSubject)
 	}
 	reply, err := s.request.Request(ctx, msg)
 	if err != nil {

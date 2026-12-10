@@ -64,10 +64,14 @@ record) or `held`.
 | `hold prove --hold ID --restored T=D...` | hub-restore's proof of the disks a restore landed on: a restart of the hub by eviction, with step 4's proof of each restored server. |
 | `hold keygen --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing` | Makes the operator's hold signing key and prints its public half. |
 | `hold broker-check --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H` | The readiness read before a window: the serving broker's read that `hold set`'s preflight makes, through the same function, alone. It takes no `--hold`, writes no hold row, record or journal entry, opens no client of the broker's hold routes and sends the broker no request, and writes no Kubernetes object. |
+| `hold selection-ttl-audit --token-file F --nats URL...` | Reads every key of `KV_envoy_session_consumers` as the operator, outside any hold, and names each session's or listener durable's record that carries no `Nats-TTL`. It writes nothing, takes no `--hold` and opens no route of the broker. See "The selection bucket's TTL audit" below. |
+| `hold selection-ttl-rewrite [--hold ID] --reason R --cutoff-read F --cutoff-switched-at T` | Writes each such record again with the record TTL, inside a `selection-ttl` hold, given the passing final cutoff read. See "The selection bucket's TTL audit" below. |
 
-Every command but `keygen` and `broker-check` takes `--broker-url`, `--token-file` and
-`--verify-keys`. Every command that writes the hold takes `--signing-key-secret`. `set` and `prove`
-also need:
+Every command but `keygen`, `broker-check` and `selection-ttl-audit` takes `--broker-url`,
+`--token-file` and `--verify-keys`. Every command that writes the hold takes
+`--signing-key-secret`. `set`, `prove` and `selection-ttl-rewrite` also need the three below
+(`selection-ttl-rewrite` needs `--probe-token-file` only without `--hold`), and
+`selection-ttl-audit` needs `--token-file` and the first and last of them:
 
 - `--nats URL` (repeat), the hub's client URLs;
 - `--probe-token-file`;
@@ -251,6 +255,7 @@ A hold has one workflow. Its journal admits only that workflow's commands, in or
 | `streams-update` | `streams update` |
 | `streams-census` | `streams census` |
 | `hub-restore` | `hold prove` (repeatable), `streams census`, `hold abort` |
+| `selection-ttl` | `hold selection-ttl-rewrite` |
 
 Every command writes an `intent` entry before its first change, and then `done`, or `stop` with
 what it left. Once `hold release` or `hold abort` is `done`, the hold has ended and no command is
@@ -277,6 +282,73 @@ stores' stream-id writer) are `envoy-infra consumer-names`', which this build do
 every `streams census` ends UNKNOWN (exit 2), naming the reader it lacks, before it sets or takes a
 hold, and a hub-restore abort with daemon stores to reconcile ends UNKNOWN (see "Abort"). Both stay
 UNKNOWN until a build sets those readers.
+
+## The selection bucket's TTL audit
+
+A record of `envoy_session_consumers` written before the build that writes each record with a
+`Nats-TTL` (`consumernames.RecordTTL`, 30 days) carries none and never leaves, so the bucket's
+30-day bound stands only once no session's or listener durable's record without one is left.
+An older build keeps writing such records until the writer cutoff, so an audit made before the
+cutoff admits no bound: the order is the cutoff's (`cmd/cipherd/README.md`, "The writer cutoff of
+`envoy_session_consumers`"), then the audit, then, where it finds any, the rewrite and a further
+audit after the hold's release.
+
+`hold selection-ttl-audit --token-file F --nats URL...` connects as the operator outside any hold,
+under the released grant, whose every phase holds `STREAM.MSG.GET` of
+`KV_envoy_session_consumers` (`natsgrant.Operator`); `topology check` keeps the topology's
+metadata grant (`natsgrant.Topology`), which holds no stored-message get and cannot read a header.
+It reads the stream's info, then every message on the bucket's keys up to that info's last
+sequence (`STREAM.MSG.GET` with `next_by_subj`, each answered by the stream's leader), one per key
+since the bucket keeps one (History 1), and reads each record it finds untimed once more by its
+last message (`last_by_subj`). It classes each key by its name (`consumernames.KindOf`): the
+sentinel `envoy.bucket` and the barrier `hold.barrier`, system keys that carry no TTL by design;
+a session's record, a key holding no `.`; a listener durable's record, a key under `durable.`; and
+any other dotted key, which it names and does not count. A record is kept for good when its last
+message carries no `Nats-TTL`, or one the server reads as no expiry (`never`, or 0), a delete
+marker included. It prints one line per system key, other key and untimed record, each by its key
+and revision and never its value, then a count, then its verdict:
+
+```text
+SENTINEL "envoy.bucket": revision 1, no Nats-TTL (a system key, which carries no Nats-TTL by design)
+BARRIER "hold.barrier": revision 2, no Nats-TTL (a system key, which carries no Nats-TTL by design)
+UNTIMED session record "ses-old": revision 5, no Nats-TTL
+read 2 session records and 1 durable records of KV_envoy_session_consumers through sequence 7: 1 kept for good
+selection-ttl-audit: UNTIMED
+```
+
+It exits 0 (`selection-ttl-audit: CLEAN`) when the bucket keeps no such record or is absent
+(`ABSENT KV_envoy_session_consumers`), 1 (`UNTIMED`) when it keeps any, and 2 (UNKNOWN, on
+stderr) when it cannot read: a connect that fails, a read the server refuses under the
+connection's grant (its permissions violation ends the read at once, naming the subject), or one
+it does not answer.
+
+`hold selection-ttl-rewrite [--hold ID] --reason R --cutoff-read F --cutoff-switched-at T` takes
+the writer cutoff's evidence: `F`, the standard output of `selection-ttl-cutoff.sh final`, saved
+whole, and `T`, the `--switched-at` that read was given (`YYYY-MM-DDTHH:MM:SSZ`). The operator's
+grant reads no hub server's monitoring port, so the command cannot make the cutoff read itself; it
+takes the read's own text and refuses, before anything connects, a file that does not end with
+`selection-ttl-cutoff: PASS`, one holding a `FAIL`, `UNKNOWN` or `STATIC WRITER` line, and one
+whose one `PASS` line is not the final read's after the switch at `T` (a pre-switch read, or a
+read of another switch), began less than an hour after it, or began after now. Its intent records
+the file's SHA-256 (`cutoff_read_sha256`), `T` (`cutoff_switched_at`) and when the read began by
+its own account (`cutoff_read_began`), so the signed journal names the read that admitted it.
+With no `--hold` it first makes the audit outside a hold, and when that finds nothing to rewrite it
+says so and sets no hold; otherwise it runs in the hold `--hold` names, or prepares and sets a
+`selection-ttl` hold of its own. Inside the hold it makes the audit again on the held connection
+and writes each untimed record again, its value and any marker's `KV-Operation` as they were, with
+`Nats-TTL: 720h0m0s`, conditional on the revision the audit read
+(`consumernames.KVStore.RewriteWithTTL`): a record written again since is left as that newer
+write and printed `NEWER`, and one gone since is printed `GONE`, each counted. It leaves the
+sentinel, the barrier and every other key as they are, and never deletes or makes the bucket.
+Each rewrite replaces its key's one message, so the postcheck reads the bucket's `last_seq` up by
+the rewrites and its message count unchanged. It prints `REWRITTEN <kind> <key>: revision <read>,
+now revision <new> with Nats-TTL 720h0m0s` for each, and its done entry records `untimed_read`,
+`rewritten`, `newer`, `gone`, `read_through_seq` and the SHA-256 of the `REWRITTEN` lines
+(`rewritten_sha256`). A rewrite it cannot read or whose answer does not come stops it UNKNOWN, its
+stop naming what it rewrote before, since that write may have landed. The workflow needs a broker
+that carries the `selection-ttl` row of the hold's table (`holdrecord`'s `SelectionTTL`): a broker
+built before it refuses the rewrite's intent. Release the hold with `hold release`, then run the
+audit: the bound stands once it reads CLEAN.
 
 ## Abort
 

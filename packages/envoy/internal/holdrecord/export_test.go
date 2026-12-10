@@ -19,3 +19,23 @@ func UseTheTableBeforeStreamsLower(c *Client) {
 func DecideBeforeStreamsLower(d Done, req Request) error {
 	return tableFor(rulesBeforeStreamsLower()).Decide(d, modelRequest{Request: req})
 }
+
+// rulesBeforeSelectionTTL are the current rules without SelectionTTL: the table a command client
+// or a broker built before the selection-ttl workflow joined it carries.
+func rulesBeforeSelectionTTL() rules {
+	r := currentRules
+	r.SelectionTTL = false
+	return r
+}
+
+// UseTheTableBeforeSelectionTTL makes c's Admit decide by the workflow table before SelectionTTL,
+// as a command client built before that change does.
+func UseTheTableBeforeSelectionTTL(c *Client) {
+	t := tableFor(rulesBeforeSelectionTTL())
+	c.table = &t
+}
+
+// DecideBeforeSelectionTTL is Decide by the workflow table before SelectionTTL.
+func DecideBeforeSelectionTTL(d Done, req Request) error {
+	return tableFor(rulesBeforeSelectionTTL()).Decide(d, modelRequest{Request: req})
+}

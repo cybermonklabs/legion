@@ -158,10 +158,10 @@ var commonArgs = []string{"--broker-url", "https://broker.holdtest", "--token-fi
 func (h *heldStack) run(args ...string) (int, string, string) {
 	h.t.Helper()
 	full := append(append([]string{}, args...), commonArgs...)
-	if args[0] == actionSet || args[0] == actionProve {
+	if args[0] == actionSet || args[0] == actionProve || args[0] == actionSelectionTTLRewrite {
 		full = append(full, "--probe-token-file", "/dev/null")
 	}
-	if args[0] == actionSet || args[0] == actionProve || args[0] == actionAbort {
+	if args[0] == actionSet || args[0] == actionProve || args[0] == actionAbort || args[0] == actionSelectionTTLAudit || args[0] == actionSelectionTTLRewrite {
 		full = append(full, "--nats", h.s.Cluster.URL())
 	}
 	if args[0] == actionSet || args[0] == actionBrokerCheck {

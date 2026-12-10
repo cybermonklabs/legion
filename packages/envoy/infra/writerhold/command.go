@@ -26,18 +26,20 @@ const SigningKeySecret = "operator-only-envoy-hold-signing"
 
 // The words of `envoy-infra hold`.
 const (
-	actionStatus      = "status"
-	actionPrepare     = "prepare"
-	actionSet         = "set"
-	actionAbort       = "abort"
-	actionRelease     = "release"
-	actionRestore     = "restore"
-	actionProve       = "prove"
-	actionKeygen      = "keygen"
-	actionBrokerCheck = "broker-check"
+	actionStatus              = "status"
+	actionPrepare             = "prepare"
+	actionSet                 = "set"
+	actionAbort               = "abort"
+	actionRelease             = "release"
+	actionRestore             = "restore"
+	actionProve               = "prove"
+	actionKeygen              = "keygen"
+	actionBrokerCheck         = "broker-check"
+	actionSelectionTTLAudit   = "selection-ttl-audit"
+	actionSelectionTTLRewrite = "selection-ttl-rewrite"
 )
 
-const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen|broker-check [options]
+const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen|broker-check|selection-ttl-audit|selection-ttl-rewrite [options]
 
   status   --broker-url U --token-file F --verify-keys K [--hold ID]
   prepare  --workflow W --reason R   (and the writer's options below)
@@ -50,10 +52,23 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
   keygen   --signing-key-secret projects/P/secrets/` + SigningKeySecret + `
   broker-check  (the serving broker below): its read alone, which writes nothing and sends the
                 secrets broker no request
+  selection-ttl-audit  --token-file F --nats URL...: every key of KV_envoy_session_consumers,
+                read as the operator outside any hold, which writes nothing and sends the secrets
+                broker no request. It names each session's or listener durable's record kept for
+                good (no Nats-TTL) by its key and revision, never its value: exit 0 when there is
+                none or the bucket is absent, 1 when there is any, 2 when it cannot read. It admits
+                the bucket's 30-day bound only when made after a passing final cutoff read.
+  selection-ttl-rewrite  [--hold ID] --reason R --cutoff-read F --cutoff-switched-at T
+                writes each such record again, as it is, with the record TTL at the revision it
+                read, inside a selection-ttl hold, and leaves the sentinel and the barrier as they
+                are. F is the standard output of the passing final cutoff read
+                (packages/envoy/scripts/selection-ttl-cutoff.sh final), saved whole, and T its
+                --switched-at (YYYY-MM-DDTHH:MM:SSZ); anything else is refused before anything
+                connects. With no --hold, a bucket the audit finds clean sets no hold.
 
-  Every command but keygen and broker-check: --broker-url U (the secrets broker), --token-file F
-  (the operator's ServiceAccount token for the broker's NATS audience), --verify-keys K
-  (BROKER_NATS_HOLD_SIGNING_KEYS).
+  Every command but keygen, broker-check and selection-ttl-audit: --broker-url U (the secrets
+  broker), --token-file F (the operator's ServiceAccount token for the broker's NATS audience),
+  --verify-keys K (BROKER_NATS_HOLD_SIGNING_KEYS).
   Every command that writes the hold: --signing-key-secret projects/P/secrets/` + SigningKeySecret + `.
   Every command that reaches the hub: --nats URL... and --probe-token-file F, and the hub's
   Kubernetes objects through --kube-namespace (envoy), --statefulset (envoy-nats) and --configmap
@@ -79,6 +94,9 @@ type options struct {
 	restored, snapshots      flagerr.StringList
 	daemonDatabases          flagerr.StringList
 	broker                   BrokerSelection
+	// cutoffRead and cutoffSwitchedAt are selection-ttl-rewrite's evidence of the writer cutoff:
+	// the final cutoff read's saved output and its --switched-at (readCutoffRead).
+	cutoffRead, cutoffSwitchedAt string
 }
 
 // KeyStore is the Secret Manager store of the operator's hold signing key: keygen writes its first
@@ -94,7 +112,8 @@ type KeyStore interface {
 // hub-restore's abort runs (the census's own, CensusReaders), and the other readers are the
 // census's alone.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, d Deps) int {
-	actions := []string{actionStatus, actionPrepare, actionSet, actionAbort, actionRelease, actionRestore, actionProve, actionKeygen, actionBrokerCheck}
+	actions := []string{actionStatus, actionPrepare, actionSet, actionAbort, actionRelease, actionRestore, actionProve, actionKeygen, actionBrokerCheck,
+		actionSelectionTTLAudit, actionSelectionTTLRewrite}
 	if len(args) == 0 || !slices.Contains(actions, args[0]) {
 		fmt.Fprint(stderr, usage)
 		if len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help") {
@@ -126,6 +145,8 @@ func parse(args []string, stderr io.Writer) (options, int) {
 	flags.Var(&o.snapshots, "snapshot", "a restored target and its snapshot, <target>=<snapshot>")
 	flags.Var(&o.daemonDatabases, "daemon-database", "for hub-restore's abort: a daemon store's database, <project>=<file> (the file's first line holds its URL, its second the Cloud SQL instance that URL reaches); repeat")
 	o.broker.register(flags)
+	flags.StringVar(&o.cutoffRead, "cutoff-read", "", "selection-ttl-rewrite: the passing final cutoff read's standard output, saved whole")
+	flags.StringVar(&o.cutoffSwitchedAt, "cutoff-switched-at", "", "selection-ttl-rewrite: when BROKER_NATS_REQUIRE_SELECTION_TTL went on, the final cutoff read's --switched-at")
 	if code := flagerr.Parse(flags, args[1:], "hold", usage, stderr); code >= 0 {
 		return o, code
 	}
@@ -150,6 +171,9 @@ func (o options) usageProblem() string {
 			problems = append(problems, p)
 		}
 	}
+	if o.action != actionSelectionTTLRewrite && (o.cutoffRead != "" || o.cutoffSwitchedAt != "") {
+		add("--cutoff-read and --cutoff-switched-at are selection-ttl-rewrite's")
+	}
 	if o.action == actionKeygen {
 		add(need("signing-key-secret", o.KeySecret))
 		return strings.Join(problems, "; ")
@@ -158,6 +182,17 @@ func (o options) usageProblem() string {
 		problems = append(problems, o.broker.problems()...)
 		if o.holdID != "" {
 			add("--hold is not taken: broker-check reads the serving broker outside any hold, and writes nothing")
+		}
+		return strings.Join(problems, "; ")
+	}
+	// The audit reaches the hub alone, as the operator: it opens no route of the secrets broker.
+	if o.action == actionSelectionTTLAudit {
+		add(need("token-file", o.TokenFile))
+		if len(o.NATS) == 0 {
+			add("--nats is required: the hub's client URLs")
+		}
+		if o.holdID != "" {
+			add("--hold is not taken: selection-ttl-audit reads outside any hold, and writes nothing")
 		}
 		return strings.Join(problems, "; ")
 	}
@@ -204,6 +239,16 @@ func (o options) usageProblem() string {
 		}
 		problems = append(problems, o.HubFlags.Problems(o.holdID)...)
 		add(need("probe-token-file", o.ProbeTokenFile))
+	case actionSelectionTTLRewrite:
+		problems = append(problems, o.HubFlags.Problems(o.holdID)...)
+		add(need("cutoff-read", o.cutoffRead))
+		add(need("cutoff-switched-at", o.cutoffSwitchedAt))
+		if _, err := time.Parse(cutoffSwitchedForm, o.cutoffSwitchedAt); o.cutoffSwitchedAt != "" && err != nil {
+			add(fmt.Sprintf("--cutoff-switched-at %q is no time of the form YYYY-MM-DDTHH:MM:SSZ, the form the cutoff read's --switched-at takes", o.cutoffSwitchedAt))
+		}
+		if o.workflow != "" {
+			add("--workflow is not taken: selection-ttl-rewrite runs in a selection-ttl hold")
+		}
 	}
 	slices.Sort(problems)
 	problems = slices.Compact(problems)
@@ -232,6 +277,7 @@ func workflows() []string {
 		string(holdrecord.WorkflowCutover), string(holdrecord.WorkflowRollback), string(holdrecord.WorkflowSelectionRecovery),
 		string(holdrecord.WorkflowBucketsCreate), string(holdrecord.WorkflowBucketsRecreate), string(holdrecord.WorkflowBucketsRestore),
 		string(holdrecord.WorkflowStreamsUpdate), string(holdrecord.WorkflowHubRestore), string(holdrecord.WorkflowStreamsCensus),
+		string(holdrecord.WorkflowSelectionTTL),
 	}
 }
 
@@ -252,6 +298,22 @@ func dispatch(ctx context.Context, o options, stdout, stderr io.Writer, d Deps) 
 		}
 		printBrokerReading(stdout, reading)
 		return nil
+	}
+	// selection-ttl-audit reaches the hub alone, as the operator, outside any hold.
+	if o.action == actionSelectionTTLAudit {
+		op, err := d.Operator(ctx, o.HubFlags)
+		if err != nil {
+			return err
+		}
+		return selectionTTLAudit(ctx, op, stdout)
+	}
+	// selection-ttl-rewrite reads its evidence of the writer cutoff before anything connects.
+	var evidence cutoffRead
+	if o.action == actionSelectionTTLRewrite {
+		var err error
+		if evidence, err = readCutoffRead(o.cutoffRead, o.cutoffSwitchedAt, time.Now()); err != nil {
+			return err
+		}
 	}
 	records, err := d.Records(ctx, o.HubFlags, o.action != actionStatus)
 	if err != nil {
@@ -279,6 +341,8 @@ func dispatch(ctx context.Context, o options, stdout, stderr io.Writer, d Deps) 
 		return set(ctx, records, op, o, d.servingBroker, stdout)
 	case actionProve:
 		return prove(ctx, records, op, o, stdout)
+	case actionSelectionTTLRewrite:
+		return selectionTTLRewrite(ctx, records, op, o, evidence, stdout)
 	}
 	return fmt.Errorf("no action %q", o.action)
 }

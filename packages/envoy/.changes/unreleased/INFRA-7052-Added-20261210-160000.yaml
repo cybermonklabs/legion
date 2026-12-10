@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  `envoy-infra hold selection-ttl-audit` reads every key of `KV_envoy_session_consumers` as the
+  hold's operator, outside any hold, under the operator's released grant (its stored-message get;
+  `topology check`'s grant holds none), and names each session's or listener durable's record whose
+  last message carries no `Nats-TTL`, or one the server reads as no expiry, by its key and revision
+  and never its value. The sentinel `envoy.bucket` and the barrier `hold.barrier` are named as
+  system keys and not counted. It exits 0 when there is none or the bucket is absent, 1 when there
+  is any, and 2 when it cannot read; a clean audit admits the bucket's 30-day bound only when made
+  after a passing final cutoff read (`scripts/selection-ttl-cutoff.sh final`).
+  `envoy-infra hold selection-ttl-rewrite [--hold ID] --reason R --cutoff-read F
+  --cutoff-switched-at T` writes each such record again, its value and any marker as they were,
+  with `Nats-TTL: 720h0m0s`, conditional on the revision it read, inside a hold of the new
+  `selection-ttl` workflow, and leaves the sentinel, the barrier and every other key as they are;
+  a record written again since is left as that write and counted. It takes the final cutoff read's
+  saved output (`F`) and its `--switched-at` (`T`), refuses any other read before anything
+  connects, and records the read's SHA-256 and times in its intent and what it rewrote in its done
+  entry. The broker that serves the hold routes must carry the new workflow before the rewrite
+  runs: a broker built before it refuses the rewrite's intent. `consumernames.KVStore` gains
+  `AuditTTL` and `RewriteWithTTL`.
+time: 2026-12-10T16:00:00Z
+custom:
+    Issue: INFRA-7052

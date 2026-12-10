@@ -2,7 +2,8 @@
 // secret store and checks and verifies the one stored there (package seed); render prints what the
 // AWS components register, for a program that needs it outside Pulumi (package render); buckets
 // creates, recreates, backs up and restores the KV buckets a listener copies (package buckets);
-// hold sets, proves and releases the NATS writer hold on the clustered hub (package writerhold);
+// hold sets, proves and releases the NATS writer hold on the clustered hub, and audits and
+// rewrites the session consumers' selection records that carry no TTL (package writerhold);
 // routes records a clustered hub's pods at its route authorization's env stage and checks its
 // routes once authorization is on (package routes); streams (writerhold.StreamsCommand) checks the
 // JetStream streams Envoy declares beside the NATS auth service with streams check (package
