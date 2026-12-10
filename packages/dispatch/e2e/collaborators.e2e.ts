@@ -380,9 +380,15 @@ test("an inline conversation reply keeps the active picker option visible as its
   browser,
 }) => {
   const { issueKey } = await seedCollaboratorsFixture();
-  await createComment(issueKey, { body: "Earlier conversation line.\n\n".repeat(30) });
+  await createComment(issueKey, { body: "Earlier conversation line." });
   const root = await createComment(issueKey, { body: "The inline picker's thread" });
-  await createComment(issueKey, { body: "Later conversation line.\n\n".repeat(30) });
+  // The Conversation lists its turns newest first, and a closed card shows at most two lines of
+  // its comment, so a comment's length adds no height. Three newer turns stand above this thread
+  // and put its active picker option more than a screen down the page; the earlier turn stands
+  // under it.
+  for (const turn of [1, 2, 3]) {
+    await createComment(issueKey, { body: `Newer turn ${turn}.` });
+  }
   const session = {
     ...listedSession("019b6400-0000-7000-8000-000000000004", "Picker inline"),
     dir: "/workspaces/picker",
@@ -420,8 +426,22 @@ test("an inline conversation reply keeps the active picker option visible as its
       expect((await mentionFieldGeometry(field)).height).toBe(minimum.height);
       expect((await probe.read()).optionLayouts).toBe(0);
 
-      // Native scrolling puts the active row just inside the page's clipping edge. Comments on
-      // both sides of this thread leave room for that scroll in either conversation order.
+      // Native scrolling puts the active row just inside the page's clipping edge. That scroll
+      // must lie between 0 and the page's greatest scroll: the newer turns put the row low
+      // enough for it, and the earlier turn under the thread leaves the page room below the row.
+      const room = await highlightedRow(list).evaluate((row) => {
+        const page = document.documentElement;
+        return {
+          most: page.scrollHeight - page.clientHeight,
+          needed: row.getBoundingClientRect().bottom + window.scrollY - page.clientHeight + 2,
+        };
+      });
+      expect
+        .soft(room.needed, "the active row stands low enough on the page to scroll it to the edge")
+        .toBeGreaterThanOrEqual(0);
+      expect
+        .soft(room.needed, "the page runs far enough below the row to scroll it to the edge")
+        .toBeLessThanOrEqual(room.most);
       await highlightedRow(list).evaluate((row) => {
         row.scrollIntoView({ block: "end" });
         window.scrollBy({
