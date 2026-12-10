@@ -8,8 +8,15 @@
 import type { IssueBriefDetail } from "@legion/contracts";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
+import { isPages } from "../../api/corrected-post";
 import { inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
-import type { InboxRow, Issue, IssueDetails, IssueSummary } from "../../api/types";
+import type {
+  InboxRow,
+  Issue,
+  IssueDetails,
+  IssueSummary,
+  IssueSummaryPage,
+} from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import type { IssueField, IssueFieldPick } from "./issue-field-writes";
 
@@ -18,7 +25,8 @@ export const everyField: readonly IssueField[] = ["assignee", "due_date", "prior
 
 /** The lists of issues a pick shows on beside the issue's detail: each project's
  *  (`["issues", "project", …]`, its board and its table) and each of the Priorities view
- *  (`["issues", "advances", …]`, `/priorities` and `/priorities/<id>`). */
+ *  (`["issues", "advances", …]`, `/priorities` and `/priorities/<id>`), read whole, or as the first
+ *  page of a list read in pages (`listRows`). */
 const issueLists: readonly unknown[] = ["project", "advances"];
 
 /** The key of the Inbox's read, every row of which a pick of its issue shows on. */
@@ -191,11 +199,20 @@ function lookOf(
   return { ...look, waiting: waitingOf(rows) };
 }
 
+/** The rows `data`, what a list of issues (`cacheOf`'s "list") holds, carries: the list itself,
+ *  or, for the first page of a list read in pages (`listingFirstPageQuery`, an infinite read
+ *  whose data is that one page under `pages`), the rows of its pages. None for any other
+ *  value. */
+function listRows(data: unknown): readonly IssueSummary[] {
+  if (isPages<IssueSummaryPage>(data)) return data.pages.flatMap((page) => page.issues ?? []);
+  return Array.isArray(data) ? (data as IssueSummary[]) : [];
+}
+
 /** The row of `issueKey` in the first list of issues the client holds that has one. */
 function listedIssue(client: QueryClient, issueKey: string): IssueSummary | undefined {
   for (const query of client.getQueryCache().getAll()) {
-    if (cacheOf(query.queryKey) !== "list" || !Array.isArray(query.state.data)) continue;
-    const row = (query.state.data as IssueSummary[]).find((each) => each.key === issueKey);
+    if (cacheOf(query.queryKey) !== "list") continue;
+    const row = listRows(query.state.data).find((each) => each.key === issueKey);
     if (row !== undefined) return row;
   }
   return undefined;
@@ -232,14 +249,13 @@ export function answeredLooks(queryKey: QueryKey, data: unknown): Map<string, Lo
     }
     return looks;
   }
-  if (!Array.isArray(data)) return looks;
   if (cache === "list") {
-    for (const row of data as IssueSummary[]) {
+    for (const row of listRows(data)) {
       if (!looks.has(row.key)) looks.set(row.key, { fields: pickedFields(row) });
     }
     return looks;
   }
-  if (cache !== "inbox") return looks;
+  if (cache !== "inbox" || !Array.isArray(data)) return looks;
   const rows = new Map<string, InboxRow[]>();
   for (const row of data as InboxRow[]) {
     if (row.issue_key === null) continue;
@@ -349,16 +365,29 @@ export function shownOn(
       data as IssueDetails
     );
   }
-  if (!Array.isArray(data)) return data;
   if (cache === "list") {
-    return mapRows(data as IssueSummary[], (row) =>
-      showings.reduce(
-        (issue, showing) =>
-          showing.issueKey === issue.key ? withFields(issue, showing.look.fields) : issue,
-        row
-      )
-    );
+    const shown = (rows: readonly IssueSummary[]) =>
+      mapRows(rows, (row) =>
+        showings.reduce(
+          (issue, showing) =>
+            showing.issueKey === issue.key ? withFields(issue, showing.look.fields) : issue,
+          row
+        )
+      );
+    // The first page of a list read in pages is an infinite read: each of its pages' rows are
+    // shown on, and a page, like the pages, is copied only where one of its rows changes.
+    if (isPages<IssueSummaryPage>(data)) {
+      const pages = mapRows(data.pages, (page) => {
+        const rows = page.issues ?? [];
+        const issues = shown(rows);
+        return issues === rows ? page : { ...page, issues: issues as IssueSummary[] };
+      });
+      return pages === data.pages ? data : { ...data, pages };
+    }
+    if (Array.isArray(data)) return shown(data as IssueSummary[]);
+    return data;
   }
+  if (!Array.isArray(data)) return data;
   if (cache === "inbox") {
     // Looked up once for each assignee shown on this cache, not once a row.
     const fallbacks = showings.map((showing) =>

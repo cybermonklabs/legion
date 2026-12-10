@@ -298,6 +298,7 @@ test(
       "heavy-bodies",
       "inbox-dismissed-timing",
       "nested-directive",
+      "priority-page-lab",
     ]);
     for (const name of firstLoadTimingProjectNames) {
       expect(clockProjectNames).not.toContain(name);

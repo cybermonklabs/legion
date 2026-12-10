@@ -23,7 +23,8 @@
  *  again, so the `--ui` past that `--` is the mode and the file is left alone.
  *
  *  Every row is a command a person or CI can type, written as the whole `process.argv` the
- *  Playwright process reads: the executable, the script, the `test` command word and the rest.
+ *  Playwright process reads: the executable, the script, the `test` command word and the rest
+ *  (`playwrightArgv`, `playwright-listing.ts`).
  */
 import { describe, expect, test } from "bun:test";
 
@@ -33,21 +34,9 @@ import {
   firstLoadTimingSpecPattern,
 } from "../configurations";
 import { optionValueClasses } from "../playwright-argv";
+import { playwrightArgv } from "./playwright-listing";
 
 const clockFile = "e2e/heavy-bodies.e2e.ts";
-
-/** `bunx playwright test --config e2e/playwright.config.ts <rest>` as the process that evaluates
- *  the configuration reads it. */
-function playwrightArgv(...rest: readonly string[]): readonly string[] {
-  return [
-    "/usr/local/bin/bun",
-    "node_modules/.bun/playwright@1.64.1/node_modules/playwright/cli.js",
-    "test",
-    "--config",
-    "e2e/playwright.config.ts",
-    ...rest,
-  ];
-}
 
 const refused: readonly { title: string; argv: readonly string[]; answer: string }[] = [
   {
@@ -126,6 +115,14 @@ const refused: readonly { title: string; argv: readonly string[]; answer: string
     // tests found` above `Total: 0 tests in 0 files`.
     title: "a wall-clock file after a `--` that is `--grep`'s value and no separator",
     argv: playwrightArgv("--grep", "--", "e2e/heavy-bodies.e2e.ts"),
+    answer: "e2e/heavy-bodies.e2e.ts",
+  },
+  {
+    // `-x-` is `-x --` to commander, so every token after it is a filter, the `--ui` too, and the
+    // line holds no `--` token for Playwright's drop to count from: it keeps both filters, and no
+    // project the run selects holds the file (`e2e/playwright-argv.ts`).
+    title: "a wall-clock file after the `--` that `-x-` ends in, where a `--ui` is a filter",
+    argv: playwrightArgv("-x-", "--ui", "e2e/heavy-bodies.e2e.ts"),
     answer: "e2e/heavy-bodies.e2e.ts",
   },
 ];
@@ -271,6 +268,16 @@ const allowed: readonly { title: string; argv: readonly string[] }[] = [
     title: "a partial wall-clock name, which this reader does not answer for",
     argv: playwrightArgv("--list", "nested"),
   },
+  {
+    // `-x-ui` is `-x --ui` to commander, a user-interface run (`e2e/playwright-argv.ts`).
+    title: "a wall-clock file in a user-interface run whose `--ui` ends a cluster",
+    argv: playwrightArgv("-x-ui", "e2e/heavy-bodies.e2e.ts"),
+  },
+  {
+    // `-x-output` is `-x --output` to commander, so the path is the output directory.
+    title: "a wall-clock path as the directory of the `--output` that `-x-output` ends in",
+    argv: playwrightArgv("-x-output", "e2e/heavy-bodies.e2e.ts"),
+  },
 ];
 
 describe("the command lines the configuration refuses", () => {
@@ -344,7 +351,7 @@ describe("the pattern the wall-clock projects select their files by", () => {
     expect(clockSpecPattern.test("e2e/heavy-bodies-page.ts")).toBe(false);
     expect(clockSpecPattern.test("e2e/heavy-streamed-turn.e2e.ts")).toBe(false);
   });
-  test("first-load timing is separate from the six CI clock specs and request inventory", () => {
+  test("first-load timing is separate from the seven CI clock specs and request inventory", () => {
     const timing = "e2e/issue-page-first-load.e2e.ts";
     const reads = "e2e/issue-page-first-load-reads.e2e.ts";
     expect(clockSpecPattern.test(timing)).toBe(false);

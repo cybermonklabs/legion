@@ -88,6 +88,17 @@ switch).
 It starts `e2e/fake-model.ts`, the stand-in model, which the server's model groups call through `DISPATCH_TEST_MODEL_URL`, and tests script its answers and read the requests it got with `setModelRules` and `modelRequests` from `e2e/fake-model-helpers.ts`.
 The server sets one group, Rewrite and Define's (deployment `stand-in-rewrite-define`), so a person's Rewrite and Define answer; a caller that sets its own `DISPATCH_REWRITE_DEFINE_MODEL_KIND` gives the server its own `DISPATCH_REWRITE_DEFINE_MODEL_*` group in place of the stand-in's, which works for an `anthropic` group: an `azure` group also needs the keyless Azure sign-in, which `e2e/run-server.sh` removes, so the server refuses it.
 It also starts `e2e/plain-http-proxy.ts` for the plain-HTTP project.
+Beside the fake broker, a one-process run that can reach `e2e/broker-approval.e2e.ts` also
+starts the real secrets broker and its dev OIDC issuer (`e2e/run-broker.sh`), which builds
+them unless `DISPATCH_E2E_BROKER_BIN_DIR` names the directory of their prebuilt binaries. A
+Playwright run whose file filters all miss that spec, or whose every `--project` is a wall-clock,
+first-load timing, bus or stub project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts`
+alone builds no
+broker. The runner decides once, from its own command line, and hands the answer to its workers
+and listeners as `DISPATCH_E2E_REAL_BROKER` (`e2e/harness-real-broker.ts`). A start with no
+`playwright test` command line, such as `e2e/harness-up.ts` or `bun run dispatch:local`, starts
+both unless `DISPATCH_E2E_REAL_BROKER` is `0`. `e2e/visual-run.sh` starts its harness with it at
+`0`, since the `visual` and `visual-phone` projects it runs select `e2e/visual.e2e.ts` alone.
 
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
@@ -1133,7 +1144,7 @@ should be red. `multiprocessProjects` (the paragraph of `multiprocessProjects`) 
 `firstLoadTimingSpecNames` and `firstLoadTimingSpecPattern` (`e2e/configurations.ts`) supply its `testMatch` and the parallel projects' `testIgnore`.
 It sets `default: false`, `workers: 1`, `retries: 0`, `trace: "off"` and no dependencies.
 It records no trace, unlike the global `trace` setting below, because the trace snapshotter runs on the page's main thread inside the act window its rows time.
-It is outside CI and `bun run e2e:clock`, which keeps the six CI clock specs (`clockSpecNames`) in the existing three projects.
+It is outside CI and `bun run e2e:clock`, which keeps the seven CI clock specs (`clockSpecNames`) in the existing three projects.
 Run it explicitly with `bun run e2e -- --project=chromium-first-load-timing e2e/issue-page-first-load.e2e.ts --workers=1`.
 The bare-file refusal prints that command rather than selecting a CI clock project.
 
