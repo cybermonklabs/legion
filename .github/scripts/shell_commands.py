@@ -4,23 +4,36 @@ One Scanner reads the whole script. Quotes, continuations, substitutions, case a
 parameter expansions, arithmetic, arrays (including indexed writes) and here-documents keep their own contexts.
 Substitutions execute even inside otherwise inert assignments or printed arguments.
 Quoted here-document bodies are data. Unquoted bodies execute only their substitutions.
+A comment starts only at an unquoted word start of command or array text, case patterns and
+array literals included; never inside a parameter expansion, arithmetic or a pattern's bracket
+class. Single quotes inside `${...}` pair as Bash 5.2 pairs them, inside double quotes too, so
+an unpaired one leaves the script unterminated, as it leaves Bash's.
 
 Private Word pieces retain literal, parameter, command, process and Actions provenance
 until interpreter and wrapper classification finishes. Literal handed scripts are read
-by this same Scanner. Unknown handed scripts, stored command vectors/runtime values and
-same-run generated script inputs refuse rather than disappear. This is not a shell
-interpreter: it executes no expansion and reads no generated file. Only known literal scalar
-path aliases resolve for file identity. Opaque command heads keep their original full argv.
+by this same Scanner. Unknown handed scripts, stored command vectors/runtime values and a
+same-run generated script that a known shell, source or dot takes as its file operand refuse
+rather than disappear. Direct execution of a generated file and data flow through other
+programs (tee, cp, sed) are outside this reader. This is not a shell interpreter: it executes
+no expansion and reads no generated file. Only known literal scalar path aliases resolve for
+file identity. Opaque command heads keep their original full argv.
 
 Command publishes decoded words, the original source span and a closed role: command
 or wrapper. Transparent wrappers retain their full argv for credential policy, while
 Go readers match only executable records. Handed scripts retain their invocation's
 span. Actions expressions retain runtime provenance even inside shell single quotes.
 
-Unclassified is a ValueError with kind unterminated, stdin, dynamic or unsupported.
-No partial command list escapes a refusal. Nested escaped legacy backticks and unknown
-option arities are unsupported. Unseen stdin scripts and generated/expanded scripts
-are not reported as unclosed syntax. Physical-text policy readers are separate.
+Unclassified is a ValueError with a closed kind, and no partial command list escapes it:
+- unterminated: an unclosed quote, substitution, case or here-document, or a `<<` with no
+  delimiter;
+- stdin: a known shell that reads an unseen script from standard input;
+- dynamic: a handed script, command position or script operand supplied by an expansion, a
+  substitution, an Actions expression, a stored command vector or a same-run generated file;
+- unsupported: a form this bounded reader does not classify: nested escaped legacy
+  backticks, extended case patterns, ANSI-C control or unrepresentable escapes, env's split
+  strings, a wrapper or shell option outside the closed inventories, one with a runtime value
+  or a missing operand, and the `=` spellings of --rcfile and --init-file, which Bash refuses.
+Physical-text policy readers are separate.
 """
 
 from __future__ import annotations
@@ -429,6 +442,15 @@ class Scanner:
                     pending.add(char, at, at + 1)
                 self.at += 1
                 continue
+            # A comment starts at an unquoted word start of command or array text, before a quote,
+            # case-pattern or array branch reads its characters: an apostrophe or parenthesis in it
+            # opens and closes nothing. `${#a[@]}`, `$#`, `$((16#ff))`, `a#b` and a pattern's `[#]`
+            # are no comment.
+            if (char == "#" and not pending.started and context.mode in ("command", "array")
+                    and not (context.cases and context.cases[-1].phase == "pattern" and context.cases[-1].bracket)):
+                stop = self.text.find("\n", at)
+                self.at = len(self.text) if stop < 0 else stop
+                continue
             if char in "'\"":
                 context.quote = char
                 pending.started = True
@@ -489,10 +511,6 @@ class Scanner:
                 else:
                     pending.add(char, at, at + 1)
                 self.at += 1
-                continue
-            if char == "#" and not pending.started:
-                stop = self.text.find("\n", at)
-                self.at = len(self.text) if stop < 0 else stop
                 continue
             if array_open:
                 self.at += 1
@@ -677,8 +695,12 @@ def wrapper_end(name: str, words: list[Word]) -> int:
         word = words[index]
         flag = word.text
         if name == "env" and ASSIGNMENT.match(flag):
+            # Options end at the first assignment: after the assignments, even `--` or a `-` word
+            # is the program.
             index += 1
-            continue
+            while index < len(words) and ASSIGNMENT.match(words[index].text):
+                index += 1
+            break
         if flag == "--":
             index += 1
             break
@@ -743,8 +765,10 @@ def interpreter_operand(name: str, words: list[Word]) -> tuple[InterpreterMode, 
                     raise Unclassified("unsupported", f"`{name} {flag}` has no filename operand")
                 index += 1
                 continue
-            if any(flag.startswith(option + "=") for option in SHELL_VALUES):
-                continue
+            if flag.split("=", 1)[0] in SHELL_VALUES:
+                # Bash refuses `--rcfile=FILE` and `--init-file=FILE` as invalid options: it takes
+                # the file as the next word only.
+                raise Unclassified("unsupported", f"`{name}` option {flag!r} is no Bash option; its file is the next word")
             if flag.startswith("--") or not re.fullmatch(r"[-+][a-zA-Z]+", flag):
                 raise Unclassified("unsupported", f"`{name}` option {flag!r} has unknown arity")
             flags = flag[1:]

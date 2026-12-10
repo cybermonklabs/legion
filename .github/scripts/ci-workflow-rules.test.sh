@@ -13,6 +13,12 @@
 # rules 1 to 11 hold the fixture too, and it passes them. The boundary harnesses are described
 # in .github/ci-notes/README.md.
 #
+# Rule 17's executable-go rows are SemanticCase data read in process, through the real modules:
+# each row gives what the raw parser (shell_commands.commands_of, which raises a typed refusal),
+# go_lines (which raises too) and check_binaries_fill (which annotates, over a miniature workflow
+# with a job of the row's own and the table as its argument) must each return. Every row and
+# reader is judged on its own, and one structured record names each failure.
+#
 # It needs python3 with PyYAML, and jq, which rule 16 runs ci-ok-classes.jq with.
 #
 # Run from anywhere: .github/scripts/ci-workflow-rules.test.sh
@@ -2280,5 +2286,470 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the step and its command" \
   "$(has "$out" "::error file=.github/workflows/dispatch-browser.yaml::job binaries's step \"Build the seed\" runs \`go build -o seed ./cmd/dispatch\`, and no pair of .github/scripts/ci_workflow_rules.py's BINARIES_FILLS names it")"
+
+# Rule 17 reads an unpaired step's run: through go_lines, which reads the whole script with
+# shell_commands and refuses what it cannot classify. Each row below gives what the raw reader,
+# go_lines and the rule must each return, over a miniature workflow of its own.
+echo "case: executable go discovery: each row's raw, go and binary-fill readers"
+inventory_status=0
+inventory_out=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$work/go-inventory" <<'PY'
+# SemanticCase rows: workflow policy
+# Each row gives every reader's own expected result. raw is commands_of, which raises a typed
+# refusal (None asks only that it reads without one; Records gives its exact records). go is
+# go_lines, which raises too: the source lines of each executed go command. policy is rule 17's
+# check_binaries_fill on an unpaired step of a miniature workflow, which annotates: the first go
+# line it names, the refusal kind, or nothing. These scripts are only classified, never executed.
+from dataclasses import dataclass
+
+KINDS = ("unterminated", "stdin", "dynamic", "unsupported")
+
+
+@dataclass(frozen=True)
+class Runs:
+    """The source lines go_lines names, in order; none for a step that executes no go command."""
+    lines: tuple = ()
+
+
+@dataclass(frozen=True)
+class Refuses:
+    kind: str
+
+
+@dataclass(frozen=True)
+class Records:
+    """The exact records commands_of returns, as (role, argv)."""
+    records: tuple
+
+
+@dataclass(frozen=True)
+class SemanticCase:
+    label: str
+    script: str
+    raw: object
+    go: object
+    policy: object
+    style: str = "quoted"
+
+
+def runs(label, script, *lines, raw=None, style="quoted"):
+    return SemanticCase(label, script, raw, Runs(lines), Runs(lines[:1]), style)
+
+
+def inert(label, script, raw=None, style="quoted"):
+    return SemanticCase(label, script, raw, Runs(), Runs(), style)
+
+
+def refuses(label, script, kind, style="quoted"):
+    assert kind in KINDS, kind
+    return SemanticCase(label, script, Refuses(kind), Refuses(kind), Refuses(kind), style)
+
+
+def records(*pairs):
+    return Records(tuple((role, tuple(argv)) for role, argv in pairs))
+
+
+CASES = [
+    # S0: printed listings and resumed arguments run nothing; nested and separated commands run.
+    inert("printed listing", 'echo "go build ./..."'),
+    inert("printf listing", "printf '%s\\n' 'go test ./...'"),
+    inert("resumed arguments", 'echo "$(date)" go build ./...'),
+    inert("resumed inside a word", 'echo "$(date)go" list ./...'),
+    runs("nested substitution", 'echo "$(echo "$(go list ./...)")"', 'echo "$(echo "$(go list ./...)")"'),
+    runs("process substitution", "diff <(go list ./...) /dev/null", "diff <(go list ./...) /dev/null"),
+    runs("after a separator", 'echo "$(date)"; go build ./...', 'echo "$(date)"; go build ./...'),
+    inert("quote across lines", 'echo "first\ngo build ./..."'),
+    runs("command after a quote's close", 'echo "first\nsecond"; go build ./...', 'second"; go build ./...'),
+    runs("continued command", "go test \\\n  ./...", "go test \\\n./..."),
+    runs("quoted here-document then go", "cat <<'EOF'\nit's go build ./...\nEOF\ngo vet ./...", "go vet ./..."),
+    inert("quoted here-document body", "cat <<'EOF'\n$(go build ./...)\nEOF"),
+    runs("unquoted here-document substitution", "cat <<EOF\n$(go build ./...)\nEOF", "$(go build ./...)"),
+    refuses("piped stdin shell", "printf '%s\\n' 'go build ./...' | bash", "stdin"),
+    refuses("here-document stdin shell", "bash <<'EOF'\ngo build ./...\nEOF", "stdin"),
+    # S1: ANSI-C quotes.
+    runs("ANSI-C escaped quote hides no command", "printf $'x\\'y\\n'\ngo build ./...\necho it\\'s", "go build ./..."),
+    runs("ANSI-C escaped executable word", "$'\\x67\\x6f' build ./...", "$'\\x67\\x6f' build ./...",
+         raw=records(("command", ["go", "build", "./..."]))),
+    runs("ANSI-C tab and newline", "printf $'a\\tb\\n'; go build ./...", "printf $'a\\tb\\n'; go build ./..."),
+    runs("single-quoted end-dollar regex", "go test -run '^TestA$' ./...", "go test -run '^TestA$' ./..."),
+    runs("single-quoted apostrophe regex", "go test -run 'it'\"'\"'s$' ./...\necho done",
+         "go test -run 'it'\"'\"'s$' ./..."),
+    refuses("ANSI-C control escape", "printf $'\\cA'; go build ./...", "unsupported"),
+    # S2: case grammar, case inside quoted substitutions and balanced parameter expansions.
+    runs("case arm in a quoted substitution", 'v="$(case $m in a) go build ./... ;; esac)"\necho done',
+         'v="$(case $m in a) go build ./... ;; esac)"', raw=records(("command", ["go", "build", "./..."]),
+                                                                  ("command", ["echo", "done"]))),
+    runs("case arms in a quoted substitution", 'v="$(case $m in a) go build ./... ;; b|c) go vet ./... ;; esac)"',
+         'v="$(case $m in a) go build ./... ;; b|c) go vet ./... ;; esac)"'),
+    inert("case subject and patterns are data", "case go in go|test) echo build ;; *) echo other ;; esac",
+          raw=records(("command", ["echo", "build"]), ("command", ["echo", "other"]))),
+    runs("parameter close paren", 'echo "$(echo ${x%)*}; go build ./...)"', 'echo "$(echo ${x%)*}; go build ./...)"'),
+    runs("parameter substitution", 'echo "${x:-$(go build ./...)}"', 'echo "${x:-$(go build ./...)}"'),
+    refuses("extended case pattern", "case x in @(x|y)) go build ./... ;; esac", "unsupported"),
+    # S3: legacy backticks.
+    refuses("nested escaped legacy backticks", "echo `echo \\`go build ./...\\``", "unsupported"),
+    refuses("quoted nested legacy backticks", 'echo `echo "\\`go build ./...\\`"`', "unsupported"),
+    runs("ordinary backticks", "echo `go build ./...`", "echo `go build ./...`"),
+    inert("escaped literal backticks", "echo \\`go build ./...\\`"),
+    # S5: arithmetic is not a here-document and keeps its nested substitutions.
+    runs("arithmetic expansion shift", "n=$(( 1 << 2 ))\ngo build ./...", "go build ./..."),
+    runs("arithmetic command shift", "(( n = 1 << 2 ))\ngo build ./...", "go build ./..."),
+    runs("quoted arithmetic and length", 'echo "$((1 << 2))" "${#parents[@]}"; go build ./...',
+         'echo "$((1 << 2))" "${#parents[@]}"; go build ./...'),
+    runs("arithmetic with nproc and date", "n=$((1 + $(nproc)))\nd=$(( $(date +%s) - 1 ))\ngo build ./...",
+         "go build ./..."),
+    runs("arithmetic substitution", "n=$((1 + $(go list ./... | wc -l)))", "n=$((1 + $(go list ./... | wc -l)))"),
+    runs("arithmetic for loop", "for ((i=0; i<2; i++)); do go build ./...; done",
+         "for ((i=0; i<2; i++)); do go build ./...; done"),
+    runs("here-document after arithmetic", "((n=1<<2)); cat <<'EOF'\ngo build ./...\nEOF\ngo vet ./...", "go vet ./..."),
+    # S6: version and help queries run no script; a bare -e reads stdin; a file operand is a file.
+    inert("bash version query", "bash --version", raw=records(("wrapper", ["bash", "--version"]))),
+    inert("sh help query", "sh --help", raw=records(("wrapper", ["sh", "--help"]))),
+    inert("zsh version query", "zsh --version", raw=records(("wrapper", ["zsh", "--version"]))),
+    refuses("bare bash -e", "bash -e", "stdin"),
+    inert("bash -e script file", "bash -e x.sh",
+          raw=records(("wrapper", ["bash", "-e", "x.sh"]), ("command", ["x.sh"]))),
+    # S7: arrays are data; their substitutions run; a stored vector at command position refuses.
+    inert("array data", 'args=(go test ./...)\necho "${args[@]}"', raw=records(("command", ["echo", "${args[@]}"]))),
+    inert("array append data", 'args=(go); args+=(test ./...); echo "${args[@]}"'),
+    runs("array element substitution", 'args=("$(go list ./...)")', 'args=("$(go list ./...)")'),
+    runs("array element unquoted substitution", "args=($(go list ./...))", "args=($(go list ./...))"),
+    refuses("array command", 'args=(go test ./...); "${args[@]}"', "dynamic"),
+    refuses("array append command", 'args=(go); args+=(test ./...); "${args[@]}"', "dynamic"),
+    inert("array as release-push arguments",
+          'paths=(one two); "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed "${paths[@]}"'),
+    # S8: delayed and interpreted code.
+    refuses("variable eval", "script='go build ./...'\neval \"$script\"", "dynamic"),
+    refuses("variable bash -c", "script='go build ./...'\nbash -c \"$script\"", "dynamic"),
+    refuses("scalar command", "cmd='go test ./...'; $cmd", "dynamic"),
+    refuses("scalar quoted command", 'cmd="go test ./..."; "$cmd"', "dynamic"),
+    refuses("scalar append command", "cmd=go; cmd+=' test ./...'; $cmd", "dynamic"),
+    refuses("substitution eval", 'eval "$(echo go build ./...)"', "dynamic"),
+    refuses("whole Actions script", "bash -c '${{ inputs.script }}'", "dynamic"),
+    refuses("whole Actions eval", 'eval "${{ inputs.script }}"', "dynamic"),
+    runs("literal dollar -c script", "bash -c 'go build \"$1\"' ignored ./...", "bash -c 'go build \"$1\"' ignored ./..."),
+    runs("literal prefix with an expansion", 'bash -c "go build $pkg"', 'bash -c "go build $pkg"'),
+    runs("Actions argument keeps its source", "go build ${{ inputs.package }}", "go build ${{ inputs.package }}"),
+    runs("Actions argument in a -c script", 'bash -c "go build ${{ inputs.package }}"',
+         'bash -c "go build ${{ inputs.package }}"'),
+    inert("opaque proof program", '"$proof" run ./...'),
+    inert("opaque claude program", '$claude -p "summarize the run"'),
+    runs("opaque program keeps its argv", '"$runner" go test ./...', '"$runner" go test ./...'),
+    # The one-word alias limitation stays outside this reader: a literal one-word program alias is opaque.
+    inert("one-word program alias", 'tool=go; "$tool" build ./...'),
+    inert("literal path program alias", 'tool=/usr/local/go/bin/go; "$tool" build ./...'),
+    # S9: generated scripts and process substitutions as script input.
+    refuses("source process substitution", "source <(echo 'go build ./...')", "dynamic"),
+    refuses("dot process substitution", ". <(echo 'go build ./...')", "dynamic"),
+    refuses("bash process substitution", "bash <(echo 'go build ./...')", "dynamic"),
+    refuses("generated script", "printf '%s\\n' 'go build ./...' > \"$dir/script\"\nbash \"$dir/script\"", "dynamic"),
+    inert("command log never interpreted", "printf '%s\\n' 'go build ./...' > \"$dir/command\""),
+    inert("printed metadata", 'echo "ran go test ./... with status $status"'),
+    # R1: a final esac at the end of the run, in each carrier and YAML style.
+    runs("EOF case keeps its final esac", "case x in x) go build ./... ;; esac", "case x in x) go build ./... ;; esac"),
+    runs("EOF case plain scalar", "case x in x) go build ./... ;; esac", "case x in x) go build ./... ;; esac",
+         style="plain"),
+    runs("EOF case strip block", "case x in x) go build ./... ;; esac", "case x in x) go build ./... ;; esac",
+         style="strip"),
+    runs("EOF case nested", "if true; then\n  case x in x) go build ./... ;; esac\nfi",
+         "case x in x) go build ./... ;; esac"),
+    runs("EOF case bash -c", "bash -c 'case x in x) go build ./... ;; esac'", "bash -c 'case x in x) go build ./... ;; esac'"),
+    runs("EOF case sh -c", "sh -c 'case x in x) go build ./... ;; esac'", "sh -c 'case x in x) go build ./... ;; esac'"),
+    runs("EOF case eval", "eval 'case x in x) go build ./... ;; esac'", "eval 'case x in x) go build ./... ;; esac'"),
+    runs("case arm terminators", "case x in x) go vet ./... ;& y) go build ./... ;;& *) echo z ;; esac",
+         "case x in x) go vet ./... ;& y) go build ./... ;;& *) echo z ;; esac"),
+    inert("EOF case data", "case go in go|test) echo ok ;; esac"),
+    refuses("unclosed case at EOF", "case x in x) go build ./...", "unterminated"),
+    refuses("unclosed case in a substitution", 'echo "$(case x in x) go build ./...)"', "unterminated"),
+    refuses("unclosed case in backticks", "echo `case x in x) go build ./...`", "unterminated"),
+    refuses("open quote", 'echo "unclosed\ngo build ./...', "unterminated"),
+    refuses("open here-document", "cat <<EOF\ngo build ./...", "unterminated"),
+    # R3: each reader has its own semantic oracle.
+    inert("each reader has its own semantic oracle: version query", "go version", raw=records(("command", ["go", "version"]))),
+    runs("go build and go test", "go build ./... && go test ./...", "go build ./... && go test ./..."),
+    inert("printed go test", "echo go test ./..."),
+    # R4: generated-script identity and persistent file effects.
+    refuses("generated script identity survives a literal path alias",
+            "file=script.sh; printf '%s\\n' 'go build ./...' > \"$file\"; bash script.sh", "dynamic"),
+    refuses("generated input alias", "file=script.sh; printf '%s\\n' 'go build ./...' > script.sh; bash \"$file\"", "dynamic"),
+    refuses("generated same spelling", "printf '%s\\n' 'go build ./...' > script.sh; bash script.sh", "dynamic"),
+    refuses("file effects persist while child bindings stay scoped: subshell",
+            "(printf '%s\\n' 'go build ./...' > script.sh); bash script.sh", "dynamic"),
+    refuses("file effects: substitution", "x=$(printf '%s\\n' 'go build ./...' > script.sh); bash script.sh", "dynamic"),
+    refuses("file effects: process substitution", "cat <(printf '%s\\n' 'go build ./...' > script.sh); bash script.sh", "dynamic"),
+    refuses("file effects: unquoted here-document",
+            "cat <<EOF\n$(printf '%s\\n' 'go build ./...' > script.sh)\nEOF\nbash script.sh", "dynamic"),
+    refuses("file effects: literal interpreter", "bash -c \"printf '%s\\\\n' 'go build ./...' > script.sh\"; bash script.sh", "dynamic"),
+    refuses("file effects: subshell output target", "(printf '%s\\n' 'go build ./...') > script.sh; bash script.sh", "dynamic"),
+    inert("child bindings stay scoped", 'tool=go; (tool="go test ./..."); "$tool" build ./...'),
+    # R6: case after supported control prefixes, direct and in a quoted substitution.
+    runs("case grammar follows supported control prefixes: then",
+         "if true; then case x in x) go build ./... ;; esac; fi", "if true; then case x in x) go build ./... ;; esac; fi"),
+    runs("case after else", "if false; then :; else case x in x) go build ./... ;; esac; fi",
+         "if false; then :; else case x in x) go build ./... ;; esac; fi"),
+    runs("case after do", "for v in x; do case x in x) go build ./... ;; esac; done",
+         "for v in x; do case x in x) go build ./... ;; esac; done"),
+    runs("case in a group", "{ case x in x) go build ./... ;; esac; }", "{ case x in x) go build ./... ;; esac; }"),
+    runs("case after then in a quoted substitution", 'echo "$(if true; then case x in x) go build ./... ;; esac; fi)"',
+         'echo "$(if true; then case x in x) go build ./... ;; esac; fi)"'),
+    inert("same-line case data", 'echo "$(if true; then case go in go|test) echo ok ;; esac; fi)"'),
+    runs("esac before a redirection", "case x in x) go build ./... ;; esac>result", "case x in x) go build ./... ;; esac>result"),
+    # R7: interpreter options locate the real -c operand.
+    runs("interpreter options locate the real c operand", "bash -c -- 'go build ./...'", "bash -c -- 'go build ./...'"),
+    runs("-c with an option operand", "bash -c -o pipefail 'go build ./...'", "bash -c -o pipefail 'go build ./...'"),
+    runs("combined -c flags", "bash -ec -o pipefail -- 'go build ./...'", "bash -ec -o pipefail -- 'go build ./...'"),
+    runs("long flags before -c", "bash --noprofile --norc -c 'go build ./...'", "bash --noprofile --norc -c 'go build ./...'"),
+    refuses("missing -c operand", "bash -c --", "unsupported"),
+    refuses("missing -o operand", "bash -c -o", "unsupported"),
+    refuses("ambiguous -o cluster", "bash -oe pipefail -c 'go build ./...'", "unsupported"),
+    refuses("unknown long option", "bash --debugger -c 'go build ./...'", "unsupported"),
+    # R8: stored command values retain provenance.
+    refuses("stored command values retain provenance: runtime scalar", "cmd=$(printf '%s' 'go build ./...'); $cmd", "dynamic"),
+    refuses("runtime declaration", "declare cmd=$(printf %s go); $cmd build ./...", "dynamic"),
+    refuses("for header command", "for cmd in 'go test ./...'; do $cmd; done", "dynamic"),
+    refuses("adjacent parameters", "cmd='go build ./...'; suffix=; $cmd$suffix", "dynamic"),
+    refuses("runtime alias", "cmd=$(printf '%s' 'go build ./...'); alias=$cmd; $alias", "dynamic"),
+    inert("unused runtime value", 'cmd=$(printf %s go); echo "$cmd"'),
+    inert("unused for value", 'for cmd in "go test ./..."; do echo "$cmd"; done'),
+    # I1: comments stay comments in case and array contexts.
+    runs("comments stay comments in case and array contexts: pattern comment",
+         "case $m in\n# (legacy)\na) go build ./... ;;\nesac", "a) go build ./... ;;", raw=records(("command", ["go", "build", "./..."]))),
+    runs("comment between arms", "case b in\na) go vet ./... ;;\n  # (b) is next\nb) go build ./... ;;\nesac",
+         "a) go vet ./... ;;", "b) go build ./... ;;",
+         raw=records(("command", ["go", "vet", "./..."]), ("command", ["go", "build", "./..."]))),
+    runs("trailing arm comment", "case $m in\na) go build ./... ;; # (x)\nb) go vet ./... ;;\nesac",
+         "a) go build ./... ;; # (x)", "b) go vet ./... ;;",
+         raw=records(("command", ["go", "build", "./..."]), ("command", ["go", "vet", "./..."]))),
+    runs("apostrophe comment in case", "case $m in\n  # it's a comment\n  a) go build ./... ;;\nesac", "a) go build ./... ;;",
+         raw=records(("command", ["go", "build", "./..."]))),
+    runs("comment in a quoted substitution case", 'v="$(case $m in\n# (c)\na) go build ./... ;; esac)"',
+         'a) go build ./... ;; esac)"', raw=records(("command", ["go", "build", "./..."]))),
+    inert("commented array literal", 'args=(one # (two) it\'s\ngo build ./...)\necho "${args[@]}"',
+          raw=records(("command", ["echo", "${args[@]}"]))),
+    runs("hash forms that are no comment", 'echo "${#a[@]}" $# ${x#p} $((16#ff)) a#b \\#c "#d"; go build ./...',
+         'echo "${#a[@]}" $# ${x#p} $((16#ff)) a#b \\#c "#d"; go build ./...'),
+    runs("bracket hash pattern", "case '#' in [#]) go build ./... ;; esac", "case '#' in [#]) go build ./... ;; esac",
+         raw=records(("command", ["go", "build", "./..."]))),
+    # I2: parameter operators inside double quotes. Bash 5.2 matches single quotes in ${...} even
+    # inside double quotes: a paired quote is text, an unpaired one is an unclosed quote.
+    runs("parameter operators retain enclosing and local quote contexts: paired",
+         'echo "${x:-\'a\'}"; go build ./...', 'echo "${x:-\'a\'}"; go build ./...'),
+    runs("quoted closing brace", 'echo "${x:-\'}\'}"; go build ./...', 'echo "${x:-\'}\'}"; go build ./...'),
+    runs("nested double quotes keep an apostrophe", 'echo "${x:-"it\'s"}"; go build ./...',
+         'echo "${x:-"it\'s"}"; go build ./...'),
+    runs("escaped apostrophe pattern", 'echo "${x%\\\'s}"; go build ./...', 'echo "${x%\\\'s}"; go build ./...'),
+    runs("substitution inside a parameter operator", 'echo "${x:-$(go list ./...)}"', 'echo "${x:-$(go list ./...)}"'),
+    runs("substring, case and transform operators", 'echo "${x:0:1}" "${x^^}" "${x,}" "${x@Q}"; go build ./...',
+         'echo "${x:0:1}" "${x^^}" "${x,}" "${x@Q}"; go build ./...'),
+]
+CASES += [refuses("unpaired apostrophe in a substring", 'echo "${x:1:\'2}"; go build ./...', "unterminated"),
+          runs("apostrophe after a transform", 'echo "${x@Q}\'"; go build ./...', 'echo "${x@Q}\'"; go build ./...')]
+for operator in (":-", ":=", ":+", ":?", "#", "##", "%", "%%", "/", "//", "^", "^^", ",", ",,"):
+    CASES.append(refuses(f"unpaired apostrophe after {operator}", f'echo "${{x{operator}it\'s}}"; go build ./...',
+                         "unterminated"))
+
+# S4: the closed wrapper and interpreter inventories, with absolute names.
+WRAPPERS = ("", "env -i ", "env -u NAME ", "env --unset=NAME ", "env -uNAME ", "env --ignore-environment -- A=one ",
+            "exec -cl -a name ", "exec env -i ", "/usr/bin/env ", "command -p -- ", "nohup -- ",
+            "sudo -n -u user -g group -- ", "time -p -- ", "timeout -s TERM -k 2 10 ",
+            "timeout --signal=TERM --kill-after=2 10 ", "timeout -sTERM -k2 10 ", "nice ", "nice -n 3 ",
+            "nice --adjustment=3 ")
+WRAPPERS += tuple("/usr/bin/" + wrapper for wrapper in WRAPPERS if wrapper and not wrapper.startswith("/"))
+for index, wrapper in enumerate(WRAPPERS):
+    CASES.append(runs(f"wrapped go {index}", wrapper + "go build ./...", wrapper + "go build ./..."))
+    for shell in ("bash", "/bin/bash", "sh", "/usr/bin/dash"):
+        label = f"wrapped {index} {shell}"
+        CASES += [refuses(label + " piped", "printf '%s\\n' 'go build ./...' | " + wrapper + shell, "stdin"),
+                  refuses(label + " here-document", wrapper + shell + " <<'EOF'\ngo build ./...\nEOF", "stdin"),
+                  refuses(label + " -s", wrapper + shell + " -s -- arg", "stdin"),
+                  runs(label + " -c", wrapper + shell + " -c 'go build ./...'", wrapper + shell + " -c 'go build ./...'"),
+                  refuses(label + " dynamic", wrapper + shell + ' -c "$script"', "dynamic")]
+for flags in ("--rcfile /dev/null", "--init-file file", "-o pipefail", "+o pipefail", "-O extglob", "+O extglob",
+              "-eo pipefail", "--noprofile --norc"):
+    CASES += [refuses(f"bash {flags} stdin", "bash " + flags, "stdin"),
+              runs(f"bash {flags} -c", f"bash {flags} -c 'go build ./...'", f"bash {flags} -c 'go build ./...'"),
+              inert(f"bash {flags} file", f"bash {flags} ordinary.sh")]
+# Bash takes an rc or init file as the next word and refuses the `=` spelling as an invalid option.
+for flags in ("--rcfile=/dev/null", "--init-file=file"):
+    CASES += [refuses(f"bash {flags} stdin", "bash " + flags, "unsupported"),
+              refuses(f"bash {flags} -c", f"bash {flags} -c 'go build ./...'", "unsupported"),
+              refuses(f"bash {flags} file", f"bash {flags} ordinary.sh", "unsupported")]
+CASES += [
+    runs("opaque unlisted wrapper keeps its argv", ".github/scripts/harness-pool.sh start x go test ./...",
+         ".github/scripts/harness-pool.sh start x go test ./..."),
+    runs("xargs keeps its argv", "xargs go build", "xargs go build"),
+    # env's options end at its first assignment, so a `--` after one is the program, kept opaque.
+    runs("env double dash after an assignment", "env A=one -- go build ./...", "env A=one -- go build ./...",
+         raw=records(("wrapper", ["env", "A=one", "--", "go", "build", "./..."]), ("command", ["--", "go", "build", "./..."]))),
+    refuses("env split string", "env -S 'go build ./...'", "unsupported"),
+    refuses("unmodelled time option", "time -v go build ./...", "unsupported"),
+    refuses("unmodelled sudo option", "sudo -k go build ./...", "unsupported"),
+    refuses("wrapper with no program", "nohup", "unsupported"),
+    inert("command -v query", "command -v go"),
+    inert("timeout version query", "timeout --version"),
+]
+# Readers.
+# A raising reader (raw, go) may answer a refusal row with a typed Unclassified; the annotating
+# reader (policy) answers through rule 17's problems, and any exception it raises fails the row,
+# even one of the expected kind. Each row and reader is evaluated on its own.
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+import yaml
+from shell_commands import Unclassified, commands_of
+
+
+@dataclass(frozen=True)
+class Raised:
+    type: str
+    kind: object
+    text: str
+
+
+@dataclass(frozen=True)
+class Annotated:
+    problems: tuple
+
+
+@dataclass(frozen=True)
+class Failure:
+    label: str
+    script: str
+    reader: str
+    expected: object
+    actual: object
+
+
+def render(failure):
+    return json.dumps({"label": failure.label, "script": failure.script, "reader": failure.reader,
+                       "expected": repr(failure.expected), "actual": repr(failure.actual)})
+
+
+def evaluate(cases, readers):
+    """Every (row, reader) result that differs from the row's own expectation for that reader."""
+    failures = []
+    for index, case in enumerate(cases):
+        for name, raises, read in readers:
+            expected = getattr(case, name)
+            try:
+                actual = read(index, case)
+            except Exception as exc:  # noqa: BLE001 - every exception is that row's typed result
+                actual = Raised(type(exc).__name__, getattr(exc, "kind", None), str(exc))
+                if raises and isinstance(exc, Unclassified) and expected == Refuses(exc.kind):
+                    continue
+                failures.append(Failure(case.label, case.script, name, expected, actual))
+                continue
+            if expected is None and isinstance(actual, Records):
+                continue
+            if actual != expected:
+                failures.append(Failure(case.label, case.script, name, expected, actual))
+    return failures
+
+
+def step_of(index):
+    return f"Row {index}"
+
+
+def write_miniature(cases):
+    """ci-caches.yaml's fill job and one reader job per row: both set Go up and run the paired
+    step's text; the row's script is the reader job's one unpaired step."""
+    setup = {"uses": "actions/setup-go@v5", "with": {"go-version-file": "go.mod"}}
+    paired = {"name": "Build", "run": "go build ./cmd/x\n"}
+    Path(".github/workflows").mkdir(parents=True, exist_ok=True)
+    Path(".github/workflows/ci-caches.yaml").write_text(yaml.safe_dump(
+        {"name": "fill", "on": "workflow_dispatch",
+         "jobs": {"fill": {"runs-on": "ubuntu-24.04", "steps": [setup, paired]}}}, sort_keys=False))
+    lines = ["name: reader", "on: workflow_call", "jobs:"]
+    for index, case in enumerate(cases):
+        lines += [f"  row-{index}:", "    runs-on: ubuntu-24.04", "    steps:",
+                  "      - uses: actions/setup-go@v5", "        with:", "          go-version-file: go.mod",
+                  "      - name: Build", "        run: |", "          go build ./cmd/x",
+                  f"      - name: {step_of(index)}"]
+        if case.style == "plain":
+            lines.append(f"        run: {case.script}")
+        elif case.style == "strip":
+            lines.append("        run: |-")
+            lines += ["          " + line for line in case.script.split("\n")]
+        else:
+            lines.append(f"        run: {json.dumps(case.script)}")
+    Path(".github/workflows/reader.yaml").write_text("\n".join(lines) + "\n")
+
+
+TABLE_PAIRS = [("Build", "Build", "go build ./cmd/x\n")]
+POLICY_RUNS = re.compile(r'step "(?P<step>Row \d+)" runs `(?P<line>.*?)`, and no pair', re.S)
+POLICY_REFUSED = re.compile(r'step "(?P<step>Row \d+)" .*?\(\[(?P<kind>[a-z]+)\] ', re.S)
+
+
+def policy_result(index, problems):
+    """The typed result rule 17 annotated for the row's step: a go line it names, a refusal kind,
+    nothing, or the exact problems when they are anything else."""
+    mine = [p for p in problems if f'"{step_of(index)}"' in p.message]
+    if len(mine) == len(problems) == 0:
+        return Runs()
+    if len(mine) == len(problems) == 1 and mine[0].file == ".github/workflows/reader.yaml":
+        if found := POLICY_RUNS.search(mine[0].message):
+            if found["step"] == step_of(index):
+                return Runs((found["line"],))
+        if found := POLICY_REFUSED.search(mine[0].message):
+            if found["step"] == step_of(index):
+                return Refuses(found["kind"])
+    return Annotated(tuple((p.file, p.message) for p in problems))
+root = Path(sys.argv[1])
+root.mkdir(parents=True, exist_ok=True)
+os.chdir(root)
+write_miniature(CASES)
+import ci_workflow_rules as rules  # noqa: E402 - after chdir: REPO is the working directory at import
+
+
+def raw_reader(index, case):
+    return Records(tuple((command.role, tuple(command.words)) for command in commands_of(case.script)))
+
+
+def go_reader(index, case):
+    return Runs(tuple(rules.go_lines(case.script)))
+
+
+def policy_reader(index, case):
+    problems = []
+    rules.check_binaries_fill([("fill", ".github/workflows/reader.yaml", f"row-{index}", ".", TABLE_PAIRS)], problems)
+    return policy_result(index, problems)
+
+
+READERS = (("raw", True, raw_reader), ("go", True, go_reader), ("policy", False, policy_reader))
+
+# Each inventory reader reports its own failure: an injected error fails only its own row and
+# reader, and the next row is still read. Raising and annotation readers have different failure
+# contracts: an annotating reader that raises fails its row even with the expected kind.
+def broken_raw(index, case):
+    if index == 0:
+        raise RuntimeError("injected")
+    return raw_reader(index, case)
+
+
+def raising_policy(index, case):
+    raise Unclassified("stdin", "injected")
+
+
+probe = [refuses("self-test refusal", "bash", "stdin"), runs("self-test runs", "go build ./...", "go build ./...")]
+got = [(f.label, f.reader, f.actual.type, f.actual.kind)
+       for f in evaluate(probe, (("raw", True, broken_raw), ("go", True, go_reader), ("policy", False, raising_policy)))]
+want = [("self-test refusal", "raw", "RuntimeError", None),
+        ("self-test refusal", "policy", "Unclassified", "stdin"),
+        ("self-test runs", "policy", "Unclassified", "stdin")]
+failed = got != want
+if failed:
+    print(f"each inventory reader reports its own failure; raising and annotation readers have different "
+          f"failure contracts: expected {want!r}, actual {got!r}")
+failures = evaluate(CASES, READERS)
+for failure in failures:
+    print(render(failure))
+print(f"read {len(CASES)} rows with {len(READERS)} readers each: {len(failures)} failed")
+sys.exit(int(failed or bool(failures)))
+PY
+) || inventory_status=$?
+check "every row matches the raw reader's, go_lines' and rule 17's own expectations" "$(is "$inventory_status" 0)"
+if [ "$inventory_status" -ne 0 ]; then printf '%s\n' "$inventory_out"; fi
 
 summary "rules 12 to 19 of check-workflow-files.sh"
