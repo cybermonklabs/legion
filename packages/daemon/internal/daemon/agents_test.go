@@ -71,7 +71,14 @@ var (
 
 const secondAgent claim.Agent = "implementer-2"
 
-// The failed review returns to step 1; after approval step 3 runs in the same session.
+// roleTwiceThirdHead is the head step 3 of the role-twice walk pushes, another than steps 1 and
+// 2's stepRecordsHead, so the review of step 2 read work that step 3's implementation supersedes.
+const roleTwiceThirdHead = "7c0ffee1a2b3c4d5e6f708192a3b4c5d6e7f8091"
+
+// The failed review returns to step 1; after approval step 3 runs in the same session. Step 3
+// pushes another head than the one step 2 reviewed (roleTwiceThirdHead), and the task reaches its
+// merge at that head with no second run of step 2: the review of work that a later implementation
+// step supersedes holds no merge (workflow's attesterCovered).
 func (r *ownerStepsRig) walkRoleTwice() []stepRecordRead {
 	t := r.t
 	t.Helper()
@@ -92,9 +99,10 @@ func (r *ownerStepsRig) walkRoleTwice() []stepRecordRead {
 			t.Fatalf("step 3's task = %q, want %q", third, says)
 		}
 	}
-	r.finish(implementer, "implement", implementCompletion, r.lastStepInto())
+	r.github.pushTo(r.number, roleTwiceThirdHead)
+	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: roleTwiceThirdHead}, r.lastStepInto())
 	r.retro()
-	r.merge()
+	r.mergeAt(roleTwiceThirdHead)
 	if launches := launchesOf(r.rt, implementer.token); len(launches) != 1 {
 		t.Fatalf("%s launched %d times, want once across both steps and the return", implementer.token, len(launches))
 	}

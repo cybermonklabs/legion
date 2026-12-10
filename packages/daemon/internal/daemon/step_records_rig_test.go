@@ -735,9 +735,15 @@ func (r *stepRecordsRig) signOff(issue string) phase.Phase {
 // needs one of them waits for it.
 func (r *stepRecordsRig) merge() {
 	r.t.Helper()
+	r.mergeAt(stepRecordsHead)
+}
+
+// mergeAt is merge of the pull request at head, the head its branch stands at.
+func (r *stepRecordsRig) mergeAt(head string) {
+	r.t.Helper()
 	r.awaitLaunch(r.token(claim.RoleMerger))
 	r.github.merged(r.number)
-	r.publishMergeOf(r.number, r.key, stepRecordsHead, "main")
+	r.publishMergeOf(r.number, r.key, head, "main")
 	r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
 }
 
@@ -1996,8 +2002,9 @@ type stepRecordsGitHub struct {
 
 // stepRecordsPull is one pull request of the walk: its number, the branch it is open on, whether
 // GitHub has merged it, whether GitHub closed it without a merge, its repository, liveRepo where
-// empty, the base it merges into, main where empty, and when GitHub last updated it,
-// stepRecordsPullUpdated where the walk names no time.
+// empty, the base it merges into, main where empty, when GitHub last updated it,
+// stepRecordsPullUpdated where the walk names no time, and the head of its branch, stepRecordsHead
+// until the walk pushes another (pushTo).
 type stepRecordsPull struct {
 	number  int
 	branch  string
@@ -2006,6 +2013,15 @@ type stepRecordsPull struct {
 	repo    string
 	base    string
 	updated time.Time
+	head    string
+}
+
+// headSHA is the head of p's branch: the one the walk pushed (pushTo), else stepRecordsHead.
+func (p stepRecordsPull) headSHA() string {
+	if p.head != "" {
+		return p.head
+	}
+	return stepRecordsHead
 }
 
 // stepRecordsPullUpdated is when GitHub last updated a pull request the walk opened with no time
@@ -2047,13 +2063,17 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 		case r.Method == http.MethodGet && isRepository && strings.HasPrefix(rest, "/git/ref/heads/"):
 			branch := strings.TrimPrefix(rest, "/git/ref/heads/")
 			g.mu.Lock()
-			opened := slices.ContainsFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch })
+			at := slices.IndexFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch })
+			head := ""
+			if at >= 0 {
+				head = g.pulls[at].headSHA()
+			}
 			g.mu.Unlock()
-			if !opened {
+			if at < 0 {
 				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": stepRecordsHead, "type": "commit"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": head, "type": "commit"}})
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)
@@ -2111,6 +2131,20 @@ func (g *stepRecordsGitHub) closedUnmerged(number int) {
 		g.t.Fatalf("GitHub closed pull request #%d, which the walk never opened", number)
 	}
 	pull.closed = true
+}
+
+// pushTo is a push of head onto the branch of pull request number: every read from now on answers
+// the branch and the pull request at head, updated now. A number the walk never opened fails the
+// walk's test, as merged does.
+func (g *stepRecordsGitHub) pushTo(number int, head string) {
+	g.t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pull := g.find(number)
+	if pull == nil {
+		g.t.Fatalf("a push onto pull request #%d, which the walk never opened", number)
+	}
+	pull.head, pull.updated = head, time.Now().UTC()
 }
 
 // inRepository says whether pull request number is of repo.
@@ -2182,9 +2216,9 @@ func (g *stepRecordsGitHub) pullRequest(number int) (string, bool) {
 	return pull.answer(), true
 }
 
-// answer is the pull request as GitHub's REST API answers it: open at stepRecordsHead and clean
-// until it merges, closed and merged from then on, and closed and not merged once GitHub closed it
-// without a merge.
+// answer is the pull request as GitHub's REST API answers it: open at the head of its branch
+// (headSHA) and clean until it merges, closed and merged from then on, and closed and not merged
+// once GitHub closed it without a merge.
 func (p stepRecordsPull) answer() string {
 	state, merged, mergeable := "open", false, "clean"
 	switch {
@@ -2201,5 +2235,5 @@ func (p stepRecordsPull) answer() string {
 		base = p.base
 	}
 	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
-		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, repo, base, repo, p.updated.UTC().Format(time.RFC3339))
+		p.number, state, merged, "merge-"+p.headSHA(), mergeable, p.branch, p.headSHA(), repo, base, repo, p.updated.UTC().Format(time.RFC3339))
 }
