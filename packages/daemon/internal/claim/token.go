@@ -102,10 +102,11 @@ func KeyOfProject(project, key string) bool {
 var ErrKeyOfAnotherProject = errors.New("the outbox row is keyed by another project's issue, whose rows only that project's daemon runs")
 
 // RolePattern is the role grammar as a pattern of a whole name, `^[a-z][a-z0-9-]{0,31}$`, the
-// spelling a JSON schema's `pattern` and a check of the database give it. The state's settings
-// carry it in their role catalog (internal/api's RoleCatalog), from which
-// packages/contracts/scripts/gen-go.ts generates the readers' vocabulary that have no daemon to
-// ask: Envoy's legionclaim and the contracts' legion-roles.
+// spelling a JSON schema's `pattern` and a check of the database give it. internal/api's
+// TestRoleCatalogGolden writes it, with the longest name it takes, to the role catalog
+// (packages/contracts/fixtures/daemon-api/role-catalog.json), from which
+// packages/contracts/scripts/gen-go.ts generates the vocabulary of the readers that have no daemon
+// to ask: Envoy's legionclaim and the contracts' legion-roles.
 const RolePattern = `^` + roleGrammar + `$`
 
 // IsRoleName reports whether name is of the role grammar (RolePattern): the grammar IsRole reads,
@@ -145,9 +146,9 @@ var PodNames = []Role{"launcher", "legion-testpg", "panic", "runtime", "testpg",
 var reservedNames = append([]Role{RoleController, RoleSubOwner}, PodNames...)
 
 // ReservedNames is every name of the role grammar that IsRole refuses, in the order reservedNames
-// lists them. The state's settings carry it in their role catalog (internal/api's RoleCatalog),
-// from which the readers that have no daemon to ask take the same refusals. The answer is a fresh
-// slice, so a caller that changes it leaves the next caller's answer whole.
+// lists them. internal/api's TestRoleCatalogGolden writes them to the role catalog, from which the
+// readers that have no daemon to ask take the same refusals. The answer is a fresh slice, so a
+// caller that changes it leaves the next caller's answer whole.
 func ReservedNames() []Role { return slices.Clone(reservedNames) }
 
 // IsRole reports whether a claim of an issue can be on role: a name of the role grammar
@@ -158,8 +159,9 @@ func ReservedNames() []Role { return slices.Clone(reservedNames) }
 // (IsBuiltin) and every other name of the grammar (IsDeploymentRole), `acceptance`, the name of
 // Legion's own step of acceptance, which the architect works, among them. Which of those names a
 // deployment defines is its settings' to say. Envoy's legionclaim.IsIssueRole and the contracts'
-// isIssueRole are generated from the pattern and the names the settings' role catalog carries, so
-// every reader with no daemon to ask refuses the same names.
+// isIssueRole are generated from the pattern and the reserved names of the role catalog
+// (RolePattern), and internal/api's TestTheRoleCatalogReadsARoleAsClaimIsRoleDoes holds this rule
+// to those two, so every reader with no daemon to ask refuses the same names.
 func IsRole(role Role) bool {
 	return IsRoleName(string(role)) && !slices.Contains(reservedNames, role)
 }

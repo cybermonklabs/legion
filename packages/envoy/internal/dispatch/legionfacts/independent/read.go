@@ -616,15 +616,25 @@ type sessionTitle struct {
 	controller bool
 }
 
+// notIssueRoles are the words of a role's shape that name no role of an issue, each as the
+// deployment guide's "Roles the deployment defines" lists it: two of Legion's own names that are
+// neither an issue role nor a role a step names, `controller` (a controller's title names a project
+// and no issue) and `sub-owner`, and the names an issue pod uses for itself in its log and its roles
+// directory, which no role of `roles` may take.
+var notIssueRoles = []string{
+	"controller", "sub-owner",
+	"launcher", "legion-testpg", "panic", "runtime", "testpg", "workload-identity", "session-writer",
+}
+
 // isIssueRole is whether role is a role a session can work an issue as: one of Legion's own, or
 // a role the deployment defines, whose name is "a word of `a-z`, `0-9` and `-` that starts with a
 // letter, at most 32 characters" (the deployment guide's "Roles the deployment defines"). Legion's
 // own names are words of that shape too, the owner's `acceptance` among them, so the shape alone
-// is the rule, but for `controller`: a controller's title names a project and no issue, so that
-// word is no role of an issue. It is written out here, byte by byte, rather than taken from the
-// package that states the grammar for the other readers, so this reading stands on the words.
+// is the rule, but for the words notIssueRoles lists. It is written out here, byte by byte, rather
+// than taken from the package that states the grammar for the other readers, so this reading
+// stands on the words.
 func isIssueRole(role string) bool {
-	if role == "controller" || len(role) == 0 || len(role) > 32 || role[0] < 'a' || role[0] > 'z' {
+	if len(role) == 0 || len(role) > 32 || role[0] < 'a' || role[0] > 'z' || slices.Contains(notIssueRoles, role) {
 		return false
 	}
 	for _, c := range []byte(role[1:]) {

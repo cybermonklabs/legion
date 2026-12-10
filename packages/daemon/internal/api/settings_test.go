@@ -214,10 +214,10 @@ var settingsEmitted = map[string]string{
 	"Hook.Every":                                     "hooks[].every",
 	"Hook.Roles":                                     "hooks[].roles",
 	"Hook.PromptFile":                                "hooks[].prompt_file (the path alone, never the words the file holds)",
-	"Config.Roles":                                   "roles (a list in the file's order, each with its name), and role_catalog.roles after Legion's six",
+	"Config.Roles":                                   "roles (a list in the file's order, each with its name)",
 	"Config.RoleTypes":                               "role_types",
-	"Role.Name":                                      "roles[].name and role_catalog.roles[].name (the mapping key the role is defined under)",
-	"Role.Type":                                      "roles[].type and role_catalog.roles[].type",
+	"Role.Name":                                      "roles[].name (the mapping key the role is defined under)",
+	"Role.Type":                                      "roles[].type",
 	"Role.PromptFile":                                "roles[].prompt_file (the path alone, never the words the file holds)",
 	"Role.Model":                                     "roles[].model (the key `roles.<name>.model` where the model holds a token's run)",
 	"Role.GitHubApp":                                 "roles[].github_app (`review` where the file names none)",
@@ -416,7 +416,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		"pod_update_max_open_rounds", "pod_update_rounds_per_minute", "review_round_cap",
 		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours",
 		"capabilities", "worker_backends", "role_config_files", "repository_renames",
-		"hooks", "roles", "role_types", "role_catalog",
+		"hooks", "roles", "role_types",
 	}
 	top := keysOf(t, encoded)
 	assertKeys(t, "settings", top, wantTop)
@@ -862,56 +862,6 @@ func TestSettingsNameATokenShapedRoleModelByItsKey(t *testing.T) {
 			}
 		}
 	}
-}
-
-// The settings' role catalog lists every role of the deployment: Legion's six in the order of the
-// default steps, each with the phases it works, then each role the file defines, in the file's
-// order, with the type the file gives it and the step it works. A deployment that defines none
-// lists the six alone. A reader with the settings in hand reads which roles this deployment defines
-// from the list; the grammar and the reserved names beside it say only which names can be roles.
-func TestTheSettingsListEveryRoleOfTheDeploymentAfterLegionsSix(t *testing.T) {
-	six := []CatalogRole{
-		{Name: "architect", Builtin: true, Phases: []string{"admitted", "accepting"}},
-		{Name: "planner", Builtin: true, Phases: []string{"planning"}},
-		{Name: "implementer", Builtin: true, Phases: []string{"implementing", "retro"}},
-		{Name: "tester", Builtin: true, Phases: []string{"testing"}},
-		{Name: "reviewer", Builtin: true, Phases: []string{"reviewing"}},
-		{Name: "merger", Builtin: true, Phases: []string{"merging"}},
-	}
-	if got := SettingsOf(minimalSettingsConfig(t)).RoleCatalog.Roles; !reflect.DeepEqual(got, six) {
-		t.Errorf("role_catalog.roles of a deployment that defines no role = %+v, want Legion's six alone %+v", got, six)
-	}
-	settings := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"roles:\n"+
-		"  critic: {type: review, prompt_file: critic.md}\n"+
-		"  checker: {type: testing, prompt_file: checker.md}\n"))
-	want := append(slices.Clone(six),
-		CatalogRole{Name: "critic", Type: "review", Phases: []string{"step"}},
-		CatalogRole{Name: "checker", Type: "testing", Phases: []string{"step"}})
-	if got := settings.RoleCatalog.Roles; !reflect.DeepEqual(got, want) {
-		t.Errorf("role_catalog.roles = %+v, want the six, then critic and checker in the file's order %+v", got, want)
-	}
-	encoded, err := json.Marshal(settings)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	catalog := keysOf(t, keysOf(t, encoded)["role_catalog"])
-	assertKeys(t, "settings.role_catalog", catalog, []string{"pattern", "reserved", "roles", "steps", "phases", "order"})
-	var roles []json.RawMessage
-	if err := json.Unmarshal(catalog["roles"], &roles); err != nil || len(roles) != len(want) {
-		t.Fatalf("settings.role_catalog.roles = %s (%v), want %d roles", catalog["roles"], err, len(want))
-	}
-	assertKeys(t, "settings.role_catalog.roles[0]", keysOf(t, roles[0]), []string{"name", "builtin", "phases"})
-	assertKeys(t, "settings.role_catalog.roles[6]", keysOf(t, roles[6]), []string{"name", "builtin", "type", "phases"})
-}
-
-// The role catalog of a deployment that defines no role of its own is written where
-// packages/contracts/scripts/gen-go.ts reads it, which generates from it the vocabulary of every
-// reader with no daemon to ask: Envoy's legionclaim (IsIssueRole, Roles) and dispatch/legion
-// (the phase facts the metrics' fallback timeline reads), and the contracts' legion-roles. A change
-// of claim's grammar or reserved names, of plan's roles of a step or of phase's table leaves this
-// golden stale, and once it is written again, `bun run check:go` names each generated file stale.
-func TestRoleCatalogGolden(t *testing.T) {
-	golden(t, "role-catalog.json", SettingsOf(minimalSettingsConfig(t)).RoleCatalog)
 }
 
 // The deployment's private-name rule file reaches the settings by its path alone, under

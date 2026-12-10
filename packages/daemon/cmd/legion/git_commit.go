@@ -54,8 +54,10 @@ var sessionIDRule = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 // name of the role grammar but the controller's, the sub-owner's and the names an issue pod uses
 // for itself, claim.PodNames, so a role a deployment defines too) or the controller's role. The jj
 // overlay's line (packages/pi-shared/src/jj-attribution.ts, isTrailerRole) reads the same rule
-// through isIssueRole, which packages/contracts generates from the settings' role catalog
-// (internal/api's RoleCatalog), so both writers of the trailer refuse the same names.
+// through isIssueRole, which packages/contracts generates from the role catalog that internal/api's
+// TestRoleCatalogGolden writes from claim.RolePattern and claim.ReservedNames
+// (packages/contracts/fixtures/daemon-api/role-catalog.json), so both writers of the trailer refuse
+// the same names.
 func gitTrailers(env map[string]string) []gitTrailer {
 	var lines []gitTrailer
 	if id := agentSession(env); id != "" {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 // Scope is which of a project's Legion issues a series counts: the cut every series of the Legion
@@ -62,18 +63,33 @@ func (b bar) spansOf(timeline []PhaseSpan) []Span {
 }
 
 // bars are the seven bars of Legion's six roles and of no role, each with the phases it holds, in
-// the order a fold lists them: the six roles' bars, then the no-role bar. A bar of a role the
-// deployment defines stands between the two where a step of that role was worked (barsOf), and
-// legion-idle-time reads the six roles' bars alone (idleByRole).
-var bars = []bar{
-	{Role: "architect", Phases: []string{phaseDesign, legion.PhaseAccepting}},
-	{Role: "planner", Phases: []string{legion.PhasePlanning}},
-	{Role: "implementer", Phases: []string{legion.PhaseImplementing, legion.PhaseRetro}},
-	{Role: "tester", Phases: []string{legion.PhaseTesting}},
-	{Role: "reviewer", Phases: []string{legion.PhaseReviewing}},
-	{Role: "merger", Phases: mergerPhases},
-	{Role: barNoRole, Phases: []string{legion.PhaseAwaitingPerson, legion.PhaseAwaitingChildren, legion.PhaseVerifying, legion.PhaseHeld}},
-}
+// the order a fold lists them: the six roles' bars, in the order of legionclaim.Roles, then the
+// no-role bar. Each role's bar holds the phases the daemon gives that role (legion.RolePhases, its
+// phase.RoleFor), each as a timeline names it: the architect's `admitted` is `design`, the stretch
+// of it while the issue holds a slot of its own (sampledPhases), and the merger's `merging` is the
+// merger's two phases (mergerPhases). So the architect's bar is `design` and `accepting`, the
+// implementer's `implementing` and `retro`, and the merger's `merging` and `awaiting_merge`. A bar
+// of a role the deployment defines stands between the six and the no-role bar where a step of that
+// role was worked (barsOf), and legion-idle-time reads the six roles' bars alone (idleByRole).
+var bars = func() []bar {
+	all := make([]bar, 0, len(legionclaim.Roles)+1)
+	for _, role := range legionclaim.Roles {
+		works := legion.RolePhases[role]
+		phases := make([]string, 0, len(works)+1)
+		for _, p := range works {
+			switch p {
+			case legion.PhaseAdmitted:
+				phases = append(phases, phaseDesign)
+			case legion.PhaseMerging:
+				phases = append(phases, mergerPhases...)
+			default:
+				phases = append(phases, p)
+			}
+		}
+		all = append(all, bar{Role: role, Phases: phases})
+	}
+	return append(all, bar{Role: barNoRole, Phases: []string{legion.PhaseAwaitingPerson, legion.PhaseAwaitingChildren, legion.PhaseVerifying, legion.PhaseHeld}})
+}()
 
 // barsOf is the bars of metric 2 where roles are the roles the deployment defines that worked a
 // step, in the order a fold lists them: Legion's six (bars), then one for each of roles, by name,

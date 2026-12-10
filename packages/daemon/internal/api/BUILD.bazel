@@ -286,6 +286,7 @@ go_test(
         "rerun_child_one_read_test.go",
         "resume_rule_test.go",
         "rig_plan_test.go",
+        "role_catalog_test.go",
         "round_report_test.go",
         "route_decisions_test.go",
         "server_test.go",

@@ -18,9 +18,12 @@ go_library(
 
 go_test(
     name = "independent_test",
-    srcs = ["independent_test.go"],
+    srcs = [
+        "independent_test.go",
+        "read_test.go",
+    ],
+    embed = [":independent"],
     deps = [
-        ":independent",
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/model",

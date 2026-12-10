@@ -28,13 +28,16 @@ Change the source and regenerate; never edit these by hand.
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
   server embeds), and here `src/block-schema.generated.ts`.
 - `scripts/gen-go.ts` also writes the role vocabulary of every reader with no daemon to ask, from
-  the daemon's own role catalog, `fixtures/daemon-api/role-catalog.json`: in `packages/envoy`,
-  `internal/legionclaim/catalog_generated.go` (Legion's six, the role grammar and `IsIssueRole`)
-  and `internal/dispatch/legion/catalog_generated.go` (the phase facts), and here
-  `src/legion-role-catalog.generated.ts`. The daemon writes the catalog: in `packages/daemon`,
+  the daemon's role catalog, `fixtures/daemon-api/role-catalog.json`: in `packages/envoy`,
+  `internal/legionclaim/catalog_generated.go` (Legion's six, the role grammar, its longest name
+  `MaxRoleBytes` and `IsIssueRole`) and `internal/dispatch/legion/catalog_generated.go` (the phase
+  facts), and here `src/legion-role-catalog.generated.ts`. A test of the daemon writes the catalog
+  from the daemon's own grammar, reserved names, roles of a step and phase table, and no route
+  serves it: in `packages/daemon`,
   `go test -count=1 ./internal/api/ -run '^TestRoleCatalogGolden$' -update`, then `bun run gen:go`
-  here. A change of the daemon's grammar, reserved names, roles of a step or phase table leaves the
-  catalog stale in that test, and then each generated file stale in `bun run check:go`.
+  here. A change of any of those leaves the catalog stale in that test, and then each generated
+  file stale in `bun run check:go`. The roles a deployment defines of its own are no part of the
+  catalog: the state's `settings` carry them under `roles` and `role_types`.
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 - `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`)

@@ -8,14 +8,18 @@ import (
 	"slices"
 )
 
-// Roles are Legion's six roles, in the order of the default steps: the roles the daemon's role
-// catalog marks builtin (claim.Roles). A role the deployment defines in its settings is a role of
-// an issue too (IsIssueRole), and every reader that orders roles puts such a role after the six.
+// Roles are Legion's six roles, in the order of the default steps (claim.Roles). A role the
+// deployment defines in its settings is a role of an issue too (IsIssueRole), and every reader that
+// orders roles puts such a role after the six.
 var Roles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
 
 // RolePattern is the role grammar as a pattern of a whole name (claim.RolePattern): the spelling a
 // JSON schema's `pattern` and a check of the database give it.
 const RolePattern = "^[a-z][a-z0-9-]{0,31}$"
+
+// MaxRoleBytes is the most bytes a name of RolePattern holds, which the daemon's role catalog reads
+// off claim.RolePattern.
+const MaxRoleBytes = 32
 
 // ReservedRoleNames are the names of RolePattern that no role of an issue takes
 // (claim.ReservedNames).

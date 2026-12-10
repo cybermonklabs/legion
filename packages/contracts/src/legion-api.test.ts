@@ -73,7 +73,6 @@ import {
   LegionRegisterResponse,
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
-  LegionRoleCatalog,
   LegionRootCloseRequest,
   LegionSessionActivity,
   LegionSignOffRequest,
@@ -418,10 +417,37 @@ const schemas: Record<string, z.ZodType> = {
   // cause set is the daemon's, word for word" below. A word the enum does not name fails the
   // parse of this fixture, which is what the gate above reports.
   "failure-causes.json": z.strictObject({ causes: z.array(z.enum(LEGION_FAILURE_CAUSES)) }),
-  // Nor this one: the settings' role catalog of a deployment that defines no role of its own,
-  // written by `internal/api`'s TestRoleCatalogGolden, from which `scripts/gen-go.ts` renders the
-  // role vocabulary of every reader with no daemon to ask (`gen-go-role-catalog.ts`).
-  "role-catalog.json": LegionRoleCatalog,
+  // Nor this one: the daemon's role catalog, which no route serves. `internal/api`'s
+  // TestRoleCatalogGolden writes it from the daemon's owners (the role grammar and the most bytes a
+  // name of it holds, the reserved names, Legion's six with their phases, Legion's own roles of a
+  // step and the phase table), and `scripts/gen-go.ts` renders from it the role vocabulary of every
+  // reader with no daemon to ask (`gen-go-role-catalog.ts`).
+  "role-catalog.json": z.strictObject({
+    pattern: z.string().min(1),
+    max_role_bytes: z.number().int().positive(),
+    reserved: z.array(z.string().min(1)),
+    roles: z.array(
+      z.strictObject({
+        name: z.string().min(1),
+        phases: z.array(z.string().min(1)),
+      })
+    ),
+    steps: z.array(
+      z.strictObject({
+        name: z.string().min(1),
+        type: z.string().min(1),
+        runs_as: z.string().min(1),
+      })
+    ),
+    phases: z.array(
+      z.strictObject({
+        name: z.string().min(1),
+        role: z.string().min(1).optional(),
+        handoff: z.string().min(1).optional(),
+      })
+    ),
+    order: z.array(z.string().min(1)),
+  }),
   // Nor this one: the code of a completion refused for its phase entry and the words that
   // refusal tells the worker to act on (`StaleEntryCode` and `StaleEntryInstruction` in
   // `internal/intake/facts.go`), written by `internal/api`'s TestStaleEntryInstructionGolden so

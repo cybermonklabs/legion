@@ -1,13 +1,14 @@
 // Package legionclaim is Legion's role grammar and claim token as Envoy reads them: the six roles
 // of an issue, the grammar a role the deployment defines takes, the names the daemon reserves, and
-// the one split of a claim token in Envoy. Legion's six, the grammar, the reserved names and the
-// one test of a role of an issue (Roles, RolePattern, ReservedRoleNames, IsIssueRole) are generated
-// from the daemon's role catalog (catalog_generated.go, which packages/contracts/scripts/gen-go.ts
-// writes from packages/contracts/fixtures/daemon-api/role-catalog.json), so they are the daemon's
-// own claim.Roles and claim.IsRole. It imports the standard library alone, so each reader of a role
-// or of a token's issue - the secrets broker, Dispatch's role holders and its reading of a
-// session's title, the Legion agent registry - takes it without the dependencies of any of the
-// others.
+// the one split of a claim token in Envoy. Legion's six, the grammar and the most bytes a name of it
+// holds, the reserved names and the one test of a role of an issue (Roles, RolePattern,
+// MaxRoleBytes, ReservedRoleNames, IsIssueRole) are generated from the daemon's role catalog
+// (catalog_generated.go, which packages/contracts/scripts/gen-go.ts writes from
+// packages/contracts/fixtures/daemon-api/role-catalog.json), so they are the daemon's own
+// claim.Roles, claim.RolePattern and claim.IsRole. It imports the standard library alone, so each
+// reader of a role or of a token's issue - the secrets broker, Dispatch's role holders and its
+// reading of a session's title, the Legion agent registry - takes it without the dependencies of
+// any of the others.
 package legionclaim
 
 import (
@@ -31,9 +32,6 @@ func roleRank(role string) int {
 	}
 	return len(Roles)
 }
-
-// MaxRoleBytes is the longest name the role grammar (RolePattern) takes.
-const MaxRoleBytes = 32
 
 // claimTokenPattern is a Legion claim token of an issue, legion-<project>-<issue project,
 // lowercased>-<issue number>-<agent> (the daemon's claim.AgentToken), split by its fields as the

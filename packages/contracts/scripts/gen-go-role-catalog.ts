@@ -1,31 +1,42 @@
 import { resolve } from "node:path";
-import type { z } from "zod";
-import { LegionRoleCatalog } from "../src/legion-api";
 
-// gen-go's role vocabulary: which names are roles of an issue and which phases each role works,
-// for every reader that has no daemon to ask (a decoder of a claim token or a session title, and a
-// reading of an issue's past). The daemon's owners say it, and the daemon writes it: internal/api's
-// TestRoleCatalogGolden writes the settings' role catalog (api.RoleCatalog) of a deployment that
-// defines no role of its own to fixtures/daemon-api/role-catalog.json, run in packages/daemon as
-// `go test -count=1 ./internal/api/ -run '^TestRoleCatalogGolden$' -update`. This module renders
-// that file and nothing else, so no word of the vocabulary is written here.
+// gen-go's role vocabulary: which names are roles of an issue and which phases each of Legion's
+// roles works, for every reader that has no daemon to ask (a decoder of a claim token or a session
+// title, and a reading of an issue's past). The daemon's owners say it, and a test of the daemon
+// writes it: internal/api's TestRoleCatalogGolden writes the static role catalog of one build to
+// fixtures/daemon-api/role-catalog.json, run in packages/daemon as
+// `go test -count=1 ./internal/api/ -run '^TestRoleCatalogGolden$' -update`. No route of the
+// daemon serves the catalog. This module renders that file and nothing else, so no word of the
+// vocabulary is written here. Which roles a deployment defines of its own is no part of it: the
+// state's settings carry them under `roles` and `role_types`.
 
 /** The daemon's golden of its role catalog, which every output here is rendered from. */
 const roleCatalogFile = resolve(import.meta.dir, "../fixtures/daemon-api/role-catalog.json");
 
-type RoleCatalog = z.output<typeof LegionRoleCatalog>;
+/** The role catalog as TestRoleCatalogGolden writes it: the role grammar (`pattern`), the most bytes
+ * a name of it holds, the names of it no role of an issue takes, Legion's six with the phases each
+ * works, Legion's own roles of a step with the phase each runs as, the phase table with each
+ * phase's role and handoff word where it has one, and the line of the default steps. */
+type RoleCatalog = {
+  pattern: string;
+  max_role_bytes: number;
+  reserved: string[];
+  roles: { name: string; phases: string[] }[];
+  steps: { name: string; type: string; runs_as: string }[];
+  phases: { name: string; role?: string; handoff?: string }[];
+  order: string[];
+};
 
-/** The role catalog the daemon wrote, refused where it names a role of a deployment (the golden is
- * of a deployment that defines none, so the vocabulary is Legion's alone) or where its pattern does
- * not read in JavaScript as it reads in Go: every name the catalog lists must match it whole, and
- * none followed by a newline may, so a reader that interpolates a role into a template never takes
- * a line break through it. */
+/** The role catalog the daemon wrote, refused where a value would not render as the daemon reads
+ * it: a longest name that is no positive whole number of bytes, or a pattern that does not read in
+ * JavaScript as it reads in Go. Every name the catalog lists must match the pattern whole, and none
+ * followed by a newline may, so a reader that interpolates a role into a template never takes a
+ * line break through it. */
 export async function readRoleCatalog(): Promise<RoleCatalog> {
-  const catalog = LegionRoleCatalog.parse(await Bun.file(roleCatalogFile).json());
-  const deployment = catalog.roles.filter((role) => !role.builtin).map((role) => role.name);
-  if (deployment.length > 0) {
+  const catalog = (await Bun.file(roleCatalogFile).json()) as RoleCatalog;
+  if (!Number.isSafeInteger(catalog.max_role_bytes) || catalog.max_role_bytes < 1) {
     throw new Error(
-      `${roleCatalogFile} names roles of a deployment (${deployment.join(", ")}): write it again with TestRoleCatalogGolden, whose deployment defines none`
+      `the longest role name, ${JSON.stringify(catalog.max_role_bytes)} bytes, is no positive whole number`
     );
   }
   if (/[/\r\n]/.test(catalog.pattern)) {
@@ -64,8 +75,8 @@ function goMap(entries: readonly (readonly [string, string])[], value: "string" 
   return `map[string]${value}{\n${lines.join("\n")}\n}`;
 }
 
-/** Envoy's role grammar (internal/legionclaim): Legion's six, the role pattern, the names it
- * reserves, and the one test of a role of an issue. */
+/** Envoy's role grammar (internal/legionclaim): Legion's six, the role pattern and the most bytes a
+ * name of it holds, the names it reserves, and the one test of a role of an issue. */
 export function renderLegionClaimCatalog(catalog: RoleCatalog): string {
   return `${goGenerated}
 
@@ -76,14 +87,18 @@ import (
 	"slices"
 )
 
-// Roles are Legion's six roles, in the order of the default steps: the roles the daemon's role
-// catalog marks builtin (claim.Roles). A role the deployment defines in its settings is a role of
-// an issue too (IsIssueRole), and every reader that orders roles puts such a role after the six.
+// Roles are Legion's six roles, in the order of the default steps (claim.Roles). A role the
+// deployment defines in its settings is a role of an issue too (IsIssueRole), and every reader that
+// orders roles puts such a role after the six.
 var Roles = []string${goStrings(catalog.roles.map((role) => role.name))}
 
 // RolePattern is the role grammar as a pattern of a whole name (claim.RolePattern): the spelling a
 // JSON schema's \`pattern\` and a check of the database give it.
 const RolePattern = ${JSON.stringify(catalog.pattern)}
+
+// MaxRoleBytes is the most bytes a name of RolePattern holds, which the daemon's role catalog reads
+// off claim.RolePattern.
+const MaxRoleBytes = ${catalog.max_role_bytes}
 
 // ReservedRoleNames are the names of RolePattern that no role of an issue takes
 // (claim.ReservedNames).
@@ -149,8 +164,7 @@ function tsStrings(head: string, values: readonly string[], tail: string): strin
 export function renderRoleCatalogTypes(catalog: RoleCatalog): string {
   return `// Code generated by scripts/gen-go.ts from fixtures/daemon-api/role-catalog.json. DO NOT EDIT.
 
-/** Legion's six roles, in the order of the default steps: the roles the daemon's role catalog marks
- * builtin (\`claim.Roles\`). */
+/** Legion's six roles, in the order of the default steps (\`claim.Roles\`). */
 ${tsStrings("export const LEGION_ROLES = ", catalog.roles.map((role) => role.name), " as const;")}
 
 /** The role grammar as a pattern of a whole name (\`claim.RolePattern\`). */

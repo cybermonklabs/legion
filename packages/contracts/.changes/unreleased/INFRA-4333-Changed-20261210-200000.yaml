@@ -2,7 +2,7 @@ kind: Changed
 body: |-
     `isIssueRole`, `ISSUE_ROLE_PATTERN` and `LEGION_ROLES` are generated from the daemon's role catalog (`fixtures/daemon-api/role-catalog.json`).
     `roleToken`, `parseRoleToken`, `tokenAgent` and the claim recoveries' role refuse every name the daemon's `claim.IsRole` refuses, the sub-owner's included.
-    `LegionRoleCatalog` is the shape of the settings' `role_catalog`, which no reader types yet; `scripts/gen-go.ts` reads the daemon's golden of it with it.
+    The role catalog is no wire shape: no route of the daemon serves it, and `scripts/gen-go.ts` reads the file the daemon's `TestRoleCatalogGolden` writes from its own role grammar, reserved names, roles of a step and phase table.
 time: 2026-12-10T20:00:00Z
 custom:
     Issue: INFRA-4333
