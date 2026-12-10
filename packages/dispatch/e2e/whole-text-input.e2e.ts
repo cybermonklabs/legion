@@ -60,7 +60,7 @@ const STRONG: Record<Place, string> = {
 const WHOLE: Record<Place, readonly string[]> = {
   item: [
     "- ZedBravo",
-    "- &#x20;ZedBravo",
+    "- &#32;ZedBravo",
     "- Zed Bravo",
     "- Zed\n  MoreBravo",
     "- \n  ZedBravo",
@@ -71,8 +71,8 @@ const WHOLE: Record<Place, readonly string[]> = {
   ],
   outer: [
     "- Zed\n  - Bravo",
-    "- &#x20;Zed\n  - Bravo",
-    "- Zed&#x20;\n  - Bravo",
+    "- &#32;Zed\n  - Bravo",
+    "- Zed&#32;\n  - Bravo",
     "- Zed\n  More\n  - Bravo",
     "-\n  Zed\n  - Bravo",
     "- \\- Zed\n  - Bravo",
@@ -94,28 +94,28 @@ const WHOLE: Record<Place, readonly string[]> = {
 };
 
 /** The Markdown the server saves for each copy after its shape goes in as keys typed one by one:
- *  the line break is Enter, and a typed `- ` or `1. ` at the start of a block's words makes a
- *  list. */
+ *  the line break is Enter, which starts a new item or a new paragraph, and a `- `, `1. ` or `*`
+ *  typed before words stays text. */
 const KEYS: Record<Place, readonly string[]> = {
   item: [
     "- ZedBravo",
-    "- &#x20;ZedBravo",
+    "- &#32;ZedBravo",
     "- Zed Bravo",
     "- Zed\n- MoreBravo",
-    "-\n- ZedBravo",
-    "- - ZedBravo",
-    "- 1. ZedBravo",
+    "- \n- ZedBravo",
+    "- \\- ZedBravo",
+    "- 1\\. ZedBravo",
     STRONG.item,
     "- \\*ZedBravo",
   ],
   outer: [
     "- Zed\n  - Bravo",
-    "- &#x20;Zed\n  - Bravo",
-    "- Zed&#x20;\n  - Bravo",
+    "- &#32;Zed\n  - Bravo",
+    "- Zed&#32;\n  - Bravo",
     "- Zed\n- More\n  - Bravo",
-    "-\n- Zed\n  - Bravo",
-    "- - Zed\n  - Bravo",
-    "- 1. Zed\n  - Bravo",
+    "- \n- Zed\n  - Bravo",
+    "- \\- Zed\n  - Bravo",
+    "- 1\\. Zed\n  - Bravo",
     STRONG.outer,
     "- \\*Zed\n  - Bravo",
   ],
@@ -124,7 +124,7 @@ const KEYS: Record<Place, readonly string[]> = {
     "Alpha  ZedBravo",
     "Alpha Zed Bravo",
     "Alpha Zed\n\nMoreBravo",
-    "Alpha\n\nZedBravo",
+    "Alpha&#32;\n\nZedBravo",
     "Alpha - ZedBravo",
     "Alpha 1. ZedBravo",
     STRONG.paragraph,
@@ -133,13 +133,14 @@ const KEYS: Record<Place, readonly string[]> = {
 };
 
 /** The Markdown the server saves for each copy after its shape is pasted as plain text, which the
- *  editor reads as Markdown. */
+ *  editor reads as Markdown: a blank at either end of the words, a leading line break and a list
+ *  marker go, a line break inside the words is a hard break, and `**Zed**` is bold. */
 const PASTED: Record<Place, readonly string[]> = {
   item: [
     "- ZedBravo",
     "- ZedBravo",
     "- ZedBravo",
-    "- Zed\n  MoreBravo",
+    "- Zed\\\n  MoreBravo",
     "- ZedBravo",
     "- ZedBravo",
     "- ZedBravo",
@@ -150,7 +151,7 @@ const PASTED: Record<Place, readonly string[]> = {
     "- Zed\n  - Bravo",
     "- Zed\n  - Bravo",
     "- Zed\n  - Bravo",
-    "- Zed\n  More\n  - Bravo",
+    "- Zed\\\n  More\n  - Bravo",
     "- Zed\n  - Bravo",
     "- Zed\n  - Bravo",
     "- Zed\n  - Bravo",
@@ -161,7 +162,7 @@ const PASTED: Record<Place, readonly string[]> = {
     "Alpha ZedBravo",
     "Alpha ZedBravo",
     "Alpha ZedBravo",
-    "Alpha Zed\nMoreBravo",
+    "Alpha Zed\\\nMoreBravo",
     "Alpha ZedBravo",
     "Alpha ZedBravo",
     "Alpha ZedBravo",
@@ -171,11 +172,9 @@ const PASTED: Record<Place, readonly string[]> = {
 };
 
 /** The Markdown the server saves for each copy, in the order of the copies: the text after each
- *  `Case <n>.` paragraph, without the blank lines around it and without any span that says who
- *  wrote the words, which keys and an insert attribute at different boundaries. */
+ *  `Case <n>.` paragraph, without the blank lines around it. */
 function copies(markdown: string): string[] {
   return markdown
-    .replace(/<span data-proof="authored"[^>]*>|<\/span>/g, "")
     .split(/^Case \d\.\n/m)
     .slice(1)
     .map((copy) => copy.replace(/^\n+|\n+$/g, ""));
