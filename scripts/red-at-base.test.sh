@@ -1394,7 +1394,7 @@ readonly fixtures=(scripts/e2e/lib/built-from.sh "$stand_in")
 # The files each e2e line of these cases copies into its worktree: the record's two fixtures.
 readonly staged_files="$stand_in scripts/e2e/lib/built-from.sh"
 readonly store="node_modules/.bun/pad@1.0.0/node_modules/pad"
-readonly nats_version=v2.10.7
+readonly nats_version=v2.15.1
 readonly claude_version=2.1.0
 # The umask of each run of the tool here; one case makes it 077.
 prebuilt_umask=022
