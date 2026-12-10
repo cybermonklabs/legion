@@ -492,7 +492,15 @@ API cut fields are never stitched from two scrapes or filled from an earlier res
 - **Incomplete.**
   A required field missing, a duplicate part, a NaN or non-finite value, a non-integer or out-of-range counter or identity sample, a counter decrease or reset, an arithmetic overflow, incoherence, or R + F > A makes the interval incomplete.
   An integer at or above 2^53 cannot be represented exactly: it is incomplete, never rounded into equality; 2^53 − 1 is the largest accepted.
-  An absent required sample is not zero.
+  An absent required sample is not zero, with one exception.
+
+- **The four sparse counters.**
+  `envoy_jetstream_api_attempts_total`, `envoy_jetstream_api_answers_total`, `envoy_jetstream_api_raw_refusals_total` and `envoy_jetstream_operation_outcomes_total` serve each label combination from its first count in the lifetime.
+  In a cut that is otherwise valid, an absent combination of those four reads as 0 within that cut's lifetime, as the traffic change's zero start allows.
+  Every other field stays required in every cut from the lifetime's start: the four lifetime-id parts, the lifetime start, the cut timestamp, `cut_valid` and each family's `unresolved_balance`; one of them absent makes the interval incomplete.
+  The sparse reading never joins two lifetimes and never makes an invalid cut valid.
+  The names and label lists come from the traffic change's code and documents at the merged head.
+  `TestAPICutsKeepTheirLifetimeAndRejectIncompleteEvidence` has a sparse row: a combination absent at the opening cut and present at the closing cut of one lifetime, for which the reader returns the closing count as the difference; a copy of the reader that treats that absence as incomplete fails the row, and a cut without `cut_valid` or a family's `unresolved_balance` stays incomplete.
 
 - **Times.**
   A real cut or start time may be fractional seconds; the reader checks its finite order and its independent host brackets, never that it is a whole second.
