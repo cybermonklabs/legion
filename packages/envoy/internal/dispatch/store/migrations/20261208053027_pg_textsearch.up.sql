@@ -1,7 +1,7 @@
 -- 20261208053027_pg_textsearch.up.sql
 --
 -- Creates the extension pg_textsearch. Search's keyword half will rank by BM25 using its bm25
--- index access method and <@> operator. The indexes ship in a later release.
+-- index access method and <@> operator.
 -- The statement runs in the runner's transaction, as 20261125125703_btree_gin.up.sql creates btree_gin.
 -- `if not exists` leaves an extension that was created before this migration ran as it is, at its version:
 -- an issue pod's legion-testpg creates pg_textsearch in template1, so each database it makes holds
@@ -25,9 +25,4 @@
 -- pg_textsearch is not a trusted extension: the control file of 1.5.1, the version every image of
 -- this repository builds, sets no `trusted`, which defaults to false. So only a superuser can
 -- create it there, or it comes from the template the database was made from.
---
--- The migration holds this one statement and ships in a release before the bm25 index: a pending
--- migration that creates an extension takes the census's size exemptions from every pending
--- migration after it (cmd/dispatch/README.md, "Pre-deploy census"), and the index is built on
--- search_items, which may be above the census's table limit in production.
 create extension if not exists pg_textsearch;
