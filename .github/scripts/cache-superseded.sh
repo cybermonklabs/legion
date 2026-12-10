@@ -40,10 +40,11 @@
 # ref's; SHA (commit, commit-batch and build modes, github.sha); and GH_TOKEN and GH_REPO for gh.
 # None is deleted unless the kept key (KEEP, or `<base>-$SHA` for each base in commit-batch mode)
 # is among REF's entries, so a save that did not land leaves the old entries in place. A cache key
-# is text any build that saves on a ref chose, so no key is split or printed
-# raw: the list stays JSON, jq selects the numeric ids to delete, and each id is checked to be a
-# number before `gh cache delete` gets it, so a key holding a newline cannot add a line of its own,
-# such as `--all`, to that list. Each gh call waits out a
+# is text any build that saves on a ref chose, so no key is split or printed: the list stays JSON,
+# jq selects the ids, one record per line, and in build mode prints nothing of a key beside an
+# id but a validated 40-hex build commit; each id is checked to be a number before
+# `gh cache delete` gets it, so a key holding a newline cannot add a line of its own, such as
+# `--all`, to that list. Each gh call waits out a
 # spent API budget within the job's limit (JOB_TIMEOUT_MINUTES) and fails by name past it
 # (gh-read.sh). A mode it does not know, or one missing its family, exits 2 naming the usage.
 set -euo pipefail
@@ -169,32 +170,18 @@ case "$mode" in
     else
       own=true
     fi
-    # Creation order still guards REF's entries: one created after KEEP's stays. Among those
-    # created before it, the commit each built decides, since two runs at one head can build
-    # two releases.
     keep_commit=${KEEP##*-}
+    # jq's `$` also matches before a final newline, so a key of KEEP's shape ending in one would
+    # split its record: the newline guard stands beside the anchored test for that reason.
     jq -r --arg keep "$KEEP" --arg ref "$REF" --arg prefix "$prefix" --arg shape "$shape" \
-      --argjson own "$own" "$INDEXED"' | select((.key | startswith($prefix))
-        and (.ref != $ref or ($own and .key != $keep)))
-      | [(.id | if type == "number" then tostring else "invalid" end),
-         (if .ref == $ref then "own" else "other" end),
-         (if $at > $kept then "before" else "after" end),
-         (.key | if (contains("\n") | not) and test($shape) then .[-40:] else "none" end)]
-      | join(" ")' <<<"$entries" |
-      while read -r id side order commit; do
-        if ! [[ $id =~ ^[0-9]+$ ]]; then
-          echo "::error::the cache list gave an id that is not a number," \
-            "so nothing more is deleted" >&2
-          exit 1
-        fi
-        if [ "$side" = other ]; then
-          echo "$id"
-          continue
-        fi
-        if [ "$order" = after ]; then
-          continue
-        fi
-        if [ "$commit" = none ] || [ "$commit" = "$keep_commit" ]; then
+      --arg keep_commit "$keep_commit" --argjson own "$own" "$INDEXED"'
+      | select((.key | startswith($prefix)) and (.ref != $ref or ($own and $at > $kept)))
+      | (.id | if type == "number" then tostring else "invalid" end) as $id
+      | if .ref == $ref and $id != "invalid" and (.key | (contains("\n") | not) and test($shape))
+          and .key[-40:] != $keep_commit
+        then "\($id) \(.key[-40:])" else "\($id) -" end' <<<"$entries" |
+      while read -r id commit; do
+        if [ "$commit" = - ]; then
           echo "$id"
           continue
         fi
