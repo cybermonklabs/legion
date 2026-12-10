@@ -1,7 +1,7 @@
 # Plugin start memory
 
 `plugin-start-memory.ts` measures how much anonymous memory the two Oh My Pi plugins, pi-envoy and pi-legion, add to an `omp` process at start.
-It starts `omp` under fixed conditions, without the plugins and with them, reads each process's memory at the same moment after its spawn, and compares the medians of five pairs of such starts.
+It starts `omp` under fixed conditions, without the plugins and with them, reads each process's memory at the same moment after its spawn, and compares the medians of thirteen pairs of such starts.
 The work is split into four subcommands, so that each command starts at most two `omp` processes, one after the other.
 `prime` and `pair` are short; `pack` installs and builds the commit's tree, and can take several minutes.
 
@@ -15,7 +15,7 @@ bun scripts/plugin-start-memory/plugin-start-memory.ts <pack|prime|pair|combine>
 
 - `pair` measures one pair of starts: the no-plugin arm and the plugin arm, in the order given.
 
-- `combine` takes five pairs and prints the readings, each arm's median and the difference the plugins make.
+- `combine` takes thirteen pairs and prints the readings, each arm's median and the difference the plugins make.
 
 It needs Linux (`/proc/self/smaps`), Bun and an executable `omp`.
 `pack` also needs git, tar, bash, jq and access to the dependency registry or a populated Bun cache.
@@ -220,15 +220,14 @@ difference (both - none): <n> MiB
 ### combine
 
 ```text
-combine [--bound-mib <n>] <pair1.json> <pair2.json> <pair3.json> <pair4.json> <pair5.json>
-        [--out <summary.json>]
+combine [--bound-mib <n>] <pair1.json> <pair2.json> … <pair13.json> [--out <summary.json>]
 ```
 
-Takes the files of five pairs, pair 1 first, and refuses them, before it prints anything, unless:
+Takes the files of thirteen pairs, pair 1 first, and refuses them, before it prints anything, unless:
 
-- there are exactly five, and each holds what `pair` writes;
+- there are exactly thirteen, and each holds what `pair` writes;
 
-- their orders are `none-first`, `both-first`, `none-first`, `both-first`, `none-first`, in the order given;
+- their orders alternate in the order given: `none-first` in the odd pairs (1, 3 … 13), `both-first` in the even pairs (2, 4 … 12);
 
 - they agree in their conditions: the same `omp` sha256, the same `name@version` of each plugin, the same packed commit (or none), the same plugin arm, and the same `primed.json` content, or all cold.
 
@@ -256,7 +255,8 @@ bound 40 MiB: pass|fail
 - One row per pair: its number, its order, the no-plugin arm's and the plugin arm's `anonKiB` in MiB, and their difference.
   With `--plugin-arm envoy` or `legion` the plugin arm's name stands where `both` stands here.
 
-- The median of the five no-plugin readings and the median of the five plugin-arm readings: the middle one of each.
+- The median of the thirteen no-plugin readings and the median of the thirteen plugin-arm readings: the middle one of each.
+  Thirteen pairs, rather than five, keep the run-to-run spread of the no-plugin arm (a standard deviation of 13.4 MiB over 25 starts) to about 6 MiB in a median, against about 10 MiB for five.
 
 - The plugin arm's median less the no-plugin arm's, which is what the plugins add to a start, and whether that is within the bound.
 
@@ -287,11 +287,9 @@ bun "$H" pack --commit <head sha> --out "$W/plugins"
 bun "$H" prime --plugins "$W/plugins" --out "$W/cache"
 bun "$H" pair --plugins "$W/plugins" --parse-cache "$W/cache" --order none-first --out "$W/pair1.json"
 bun "$H" pair --plugins "$W/plugins" --parse-cache "$W/cache" --order both-first --out "$W/pair2.json"
-bun "$H" pair --plugins "$W/plugins" --parse-cache "$W/cache" --order none-first --out "$W/pair3.json"
-bun "$H" pair --plugins "$W/plugins" --parse-cache "$W/cache" --order both-first --out "$W/pair4.json"
-bun "$H" pair --plugins "$W/plugins" --parse-cache "$W/cache" --order none-first --out "$W/pair5.json"
-bun "$H" combine "$W/pair1.json" "$W/pair2.json" "$W/pair3.json" "$W/pair4.json" "$W/pair5.json" \
-  --out "$W/summary.json"
+# … one command for each pair up to pair13.json: none-first in the odd pairs, both-first in the even ones
+bun "$H" pair --plugins "$W/plugins" --parse-cache "$W/cache" --order none-first --out "$W/pair13.json"
+bun "$H" combine "$W"/pair{1..13}.json --out "$W/summary.json"
 ```
 
 1. `pack` packs both plugins from the head being measured.
@@ -299,26 +297,26 @@ bun "$H" combine "$W/pair1.json" "$W/pair2.json" "$W/pair3.json" "$W/pair4.json"
 
 2. `prime` is the one priming start, in its own command; it fills the cache for those bundles and checks it.
 
-3. The five `pair` commands run five pairs, one pair per command: the no-plugin arm first in pairs 1, 3 and 5, the plugins first in pairs 2 and 4.
+3. The thirteen `pair` commands run thirteen pairs, one pair per command: the no-plugin arm first in the odd pairs (1, 3 … 13), the plugins first in the even pairs (2, 4 … 12).
    Each takes about a minute: two starts of 25 s each, and the ends.
 
-4. `combine` checks the five files and prints the ten readings, the two medians and the bound line.
+4. `combine` checks the thirteen files and prints the twenty-six readings, the two medians and the bound line.
 
 Keep every sample.
 When a start fails, `pair` reports it and writes no file: run that pair's command once more, and report the failure with the result.
 Never run a set again to get a better median.
 
-The measurement passes when `combine` prints `bound 40 MiB: pass`: the median of the five plugin-arm readings exceeds the median of the five no-plugin readings by at most 40 MiB.
-Record the ten readings (the rows `combine` prints, or `pairs` in `summary.json`), the full sha of the harness commit that ran, and the bundles' commit (`combine`'s `commit:` line).
+The measurement passes when `combine` prints `bound 40 MiB: pass`: the median of the thirteen plugin-arm readings exceeds the median of the thirteen no-plugin readings by at most 40 MiB.
+Record the twenty-six readings (the rows `combine` prints, or `pairs` in `summary.json`), the full sha of the harness commit that ran, and the bundles' commit (`combine`'s `commit:` line).
 
 ### The cold variant
 
-Run the same five `pair` commands without `--parse-cache`, into other files, and skip `prime`.
+Run the same thirteen `pair` commands without `--parse-cache`, into other files, and skip `prime`.
 Each start's HOME is empty, so each start parses every extension it loads; `pair` prints `parse cache: cold`.
 `combine` refuses to mix cold pairs with warm ones.
 
 ### One plugin alone
 
-To attribute the difference to one plugin, give each of the five `pair` commands the same `--plugin-arm envoy` or `--plugin-arm legion`.
+To attribute the difference to one plugin, give each of the thirteen `pair` commands the same `--plugin-arm envoy` or `--plugin-arm legion`.
 The plugin arm then loads that plugin alone, `--order both-first` still means the plugin arm first, and `combine` prints the plugin arm's name where it prints `both`.
-`combine` refuses five files whose plugin arms differ.
+`combine` refuses thirteen files whose plugin arms differ.

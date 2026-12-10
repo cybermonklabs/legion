@@ -8,7 +8,7 @@
 //   pack     packs both plugins from a commit of this repository as the worker image packs them;
 //   prime    starts omp once with both plugins to fill Oh My Pi's parse cache, checks it, keeps it;
 //   pair     measures one pair of starts, the no-plugin arm and the plugin arm, in the given order;
-//   combine  takes five pairs and prints each arm's median and the difference the plugins make.
+//   combine  takes thirteen pairs and prints each arm's median and the difference the plugins make.
 //
 // README.md beside this file gives every option, the protocol these implement, what the output
 // means and the refusals.
@@ -96,14 +96,12 @@ type Arm = "none" | PluginArm;
 
 const ORDERS = ["none-first", "both-first"] as const;
 type Order = (typeof ORDERS)[number];
-/** The orders of the five pairs combine takes, pair 1 first. */
-const PAIR_ORDERS: readonly Order[] = [
-  "none-first",
-  "both-first",
-  "none-first",
-  "both-first",
-  "none-first",
-];
+/** The orders of the thirteen pairs combine takes, pair 1 first: the no-plugin arm first in the odd
+ *  pairs, the plugin arm first in the even ones. Thirteen keep the no-plugin arm's run-to-run spread
+ *  (a standard deviation of 13.4 MiB over 25 starts) to about 6 MiB in each median. */
+const PAIR_ORDERS: readonly Order[] = Array.from({ length: 13 }, (_, i) =>
+  i % 2 === 0 ? "none-first" : "both-first"
+);
 
 const READING_COLUMNS = [
   "arm",
@@ -867,7 +865,7 @@ function readPair(path: string): PairResult {
   return result;
 }
 
-/** The conditions the five pairs must share, by the name a refusal gives each. */
+/** The conditions the thirteen pairs must share, by the name a refusal gives each. */
 function shared(result: PairResult): Record<string, unknown> {
   const { conditions } = result;
   return {
@@ -897,7 +895,7 @@ async function combine(argv: string[]): Promise<void> {
   pairs.forEach((result, i) => {
     if (result.conditions.order !== PAIR_ORDERS[i]) {
       throw new UsageError(
-        `pair ${i + 1}, ${files[i]}, ran ${result.conditions.order}; the five pairs must have run ${PAIR_ORDERS.join(", ")}, in the order given`
+        `pair ${i + 1}, ${files[i]}, ran ${result.conditions.order}; the pairs must have run ${PAIR_ORDERS.join(", ")}, in the order given`
       );
     }
   });
