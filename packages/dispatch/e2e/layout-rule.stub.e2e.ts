@@ -93,12 +93,56 @@ for (const layoutCase of layoutCases) {
       };
       const perRoot = new WeakMap<object, number>();
       const previous = new WeakMap<object, WeakSet<Fiber>>();
+      /** The fields of a TanStack Query cache event this probe reads. */
+      interface QueryEvent {
+        readonly action?: { readonly type?: string };
+        readonly query?: { readonly queryKey?: unknown };
+        readonly type: string;
+      }
+      const clients = new WeakSet<object>();
+      const cacheEvents = new Map<string, number>();
+      let lastEventReport = realNow();
+      let eventReports = 0;
       (window as unknown as { __REACT_DEVTOOLS_GLOBAL_HOOK__: unknown }).__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
         checkDCE: () => undefined,
         inject: () => 1,
         isDisabled: false,
         onCommitFiberRoot: (_id: number, root: { current: Fiber }) => {
           commits += 1;
+          // The first commits name the query client a provider holds: count its cache's events.
+          if (commits < 400) {
+            const stack: Fiber[] = [root.current];
+            let visited = 0;
+            while (stack.length > 0 && visited < 400) {
+              const fiber = stack.pop();
+              if (fiber === undefined) break;
+              visited += 1;
+              const props = (fiber as unknown as { memoizedProps?: { client?: unknown } }).memoizedProps;
+              const client = props?.client as
+                | { getQueryCache?: () => { subscribe: (listener: (event: QueryEvent) => void) => void } }
+                | undefined;
+              if (client?.getQueryCache !== undefined && !clients.has(client)) {
+                clients.add(client);
+                client.getQueryCache().subscribe((event) => {
+                  const key = `${event.type}${event.action?.type === undefined ? "" : `/${event.action.type}`} ${JSON.stringify(event.query?.queryKey).slice(0, 120)}`;
+                  cacheEvents.set(key, (cacheEvents.get(key) ?? 0) + 1);
+                });
+              }
+              if (fiber.child !== null) stack.push(fiber.child);
+              if (fiber.sibling !== null) stack.push(fiber.sibling);
+            }
+          }
+          const sinceEvents = realNow() - lastEventReport;
+          if (sinceEvents > 3000 && eventReports < 14 && cacheEvents.size > 0) {
+            const total = [...cacheEvents.values()].reduce((a, b) => a + b, 0);
+            const top = [...cacheEvents.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
+            console.debug(
+              `DIAG cache events ${total} in ${Math.round(sinceEvents)} ms (${clients.size} clients):\n  ${top.map(([key, n]) => `${n} ${key}`).join("\n  ")}`
+            );
+            cacheEvents.clear();
+            lastEventReport = realNow();
+            eventReports += 1;
+          }
           // A fiber React rendered in this commit is a new object; an untouched subtree keeps the
           // objects of the root's last commit. So each 25th commit of a root records its fibers,
           // and the root's next commit counts the components that are new objects.
