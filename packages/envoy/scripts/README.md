@@ -14,7 +14,7 @@ bazel test //packages/envoy/scripts:dispatch_acceptance_typecheck
 ```
 
 Each test target runs one sibling-relative test file with pinned Bun, random order, a 60-second default row guard and Bun's native JUnit report.
-The inner process deadline is 360 seconds for the agent-acceptance file, 720 seconds for the edge-refusal and edge-refusal-signal files, and 240 seconds for the other five files.
+The inner process deadline is 360 seconds for the agent-acceptance file, 720 seconds for the edge-refusal and edge-refusal-signal files, and 240 seconds for the other six files.
 The tests keep the child bounds and row guards declared in `packages/dispatch/e2e/acceptance/bounds.ts`.
 The receiving workflow installs zsh for the shell-refusal row, and tmux for the agent-acceptance row "a leg that its bound stops", which skips without it.
 The typecheck generates the shared API types before running `bunx tsc --noEmit -p` on the declared program, including the standalone process sources.

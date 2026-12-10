@@ -1,4 +1,4 @@
-/** What `e2e/acceptance/priority-page-production.sh` decides, the probe of the priority page's
+/** What `priority-page-production.sh` decides, the probe of the priority page's
  *  first-rows request in production that the check c-paged-page-production runs: each look that
  *  waits (exit 3), each look that cannot measure (exit 2), and the verdict a look reads from the
  *  probe's access log lines (exit 0 or 1).
@@ -11,15 +11,16 @@
  *  probe id its filter names put in each; `sleep`, which records its argument and returns at once;
  *  and, where a row names one, `date`, the host's clock. The request the probe must send is the
  *  one the fixture beside the script holds (`priority-page-request.json`), which this file reads
- *  as data (`pageRequest`); the web package's `web/src/api/issue-pages.test.ts` holds that fixture
- *  equal to the page's own first-page request. This file imports nothing of the web package. */
+ *  as data (`pageRequest`); the web package's `packages/dispatch/web/src/api/issue-pages.test.ts`
+ *  holds that fixture equal to the page's own first-page request. This file imports nothing of the
+ *  web package. */
 
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { rowGuard, runBounded } from "./bounds";
 import {
   type Announcement,
   accessLogRead,
@@ -27,7 +28,6 @@ import {
   announcementEntry,
   announcementRead,
   curlArguments,
-  dispatchPackage,
   dispatchUrl,
   distinct,
   fleetCompare,
@@ -38,6 +38,7 @@ import {
   healthz,
   logReadRefused,
   logReadRefusedReason,
+  lookDirectory,
   lookEnv,
   mergeSha,
   type Printed,
@@ -74,14 +75,11 @@ const priorities = JSON.stringify({
   ],
 });
 
-/** The script's directory, from the package root. */
-const acceptance = "e2e/acceptance";
-
 /** The page's first-page request as the fixture beside the script holds it, read as data: its rows
  *  per page, its path and query with `{priority}` and `{rows}` where the priority's id and the rows
  *  go, and the headers sent with it, `Name: value` each. */
 const pageRequest = JSON.parse(
-  readFileSync(join(dispatchPackage, acceptance, "priority-page-request.json"), "utf8")
+  readFileSync(join(lookDirectory, "priority-page-request.json"), "utf8")
 ) as { readonly rows: number; readonly path: string; readonly headers: readonly string[] };
 /** The first page's request on `largest-priority`, as the probe must send it. */
 const pagedPath = pageRequest.path
@@ -173,20 +171,20 @@ interface Look extends Printed {
   readonly sleeps: readonly string[];
 }
 
-/** The script to run: the package's own, or, where `production` names a fixture, the script and
+/** The script to run: this directory's own, or, where `production` names a fixture, the script and
  *  `lib.sh` linked into a directory of `dir`'s beside that fixture. */
 function scriptOf(dir: string, production: Production): string {
-  const script = join(acceptance, "priority-page-production.sh");
+  const script = join(lookDirectory, "priority-page-production.sh");
   if (production.fixture === undefined) return script;
   const own = join(dir, "acceptance");
   mkdirSync(own);
   for (const name of ["priority-page-production.sh", "lib.sh"])
-    symlinkSync(join(dispatchPackage, acceptance, name), join(own, name));
+    symlinkSync(join(lookDirectory, name), join(own, name));
   writeFileSync(join(own, "priority-page-request.json"), production.fixture);
   return join(own, "priority-page-production.sh");
 }
 
-/** One look: the script run from the package root with the stand-ins of `production` in its
+/** One look: the script run from this directory with the stand-ins of `production` in its
  *  environment, the required inputs with `inputs` over them (an undefined one taken away), and
  *  `label` as DISPATCH_E2E_CASE. */
 async function look(
@@ -198,7 +196,7 @@ async function look(
   const run = await runBounded({
     argv: ["bash", scriptOf(dir, production)],
     bound: "short",
-    cwd: dispatchPackage,
+    cwd: lookDirectory,
     env: lookEnv(label, standIns(dir, production), { ...required, ...inputs }),
     from: import.meta.url,
   });
@@ -312,7 +310,7 @@ for (const [unset, reason] of [
         said(run)
       ).toEqual({ code: 2, reason: true, reads: 0 });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -362,7 +360,7 @@ for (const [label, inputs, reason] of [
         said(run)
       ).toEqual({ code: 2, reason: true, reads: 0 });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -390,7 +388,7 @@ for (const [label, fixture] of [
         said(run)
       ).toEqual({ code: 2, reason: true, reads: 0 });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -404,7 +402,7 @@ test(
       reads: [],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -419,7 +417,7 @@ test(
     );
     expect(readsOf(run)).toEqual([]);
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -481,7 +479,7 @@ test(
       logReads: [probeRead(probe.id, probe.at)],
     });
   },
-  rowLimit("short", "short")
+  rowGuard("short", "short")
 );
 
 test(
@@ -500,7 +498,7 @@ test(
       said(run)
     ).toEqual({ headers: true, paths: [pagedPath], sent: [true] });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 for (const [label, elapsed, wanted, code] of [
@@ -530,7 +528,7 @@ for (const [label, elapsed, wanted, code] of [
         verdict: [wanted],
       });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -559,7 +557,7 @@ test(
       reads: 21,
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -589,7 +587,7 @@ test(
       anHourOn: true,
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -635,7 +633,7 @@ test(
       said(after)
     ).toEqual({ code: 1, verdict: verdict(before), requests: [] });
   },
-  rowLimit("short", "short")
+  rowGuard("short", "short")
 );
 
 test(
@@ -651,7 +649,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -670,7 +668,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true, reads: [pagedPath], logReads: [announcementRead] });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -687,7 +685,7 @@ test(
       logReads: [announcementRead],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 for (const [label, production, reason] of [
@@ -711,7 +709,7 @@ for (const [label, production, reason] of [
         said(run)
       ).toEqual({ code: 2, reason: true, reads: [] });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -738,7 +736,7 @@ test(
       ),
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -757,7 +755,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -773,7 +771,7 @@ test(
       said(run)
     ).toEqual({ code: 2, sleeps: 20, reason: true });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -786,7 +784,7 @@ test(
       verdict: ["the first rows: p90 900 ms over 150 reads, over 200 ms"],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -798,7 +796,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 test(
@@ -814,7 +812,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true });
   },
-  rowLimit("short")
+  rowGuard("short")
 );
 
 for (const [label, compare, inputs] of [
@@ -839,7 +837,7 @@ for (const [label, compare, inputs] of [
         said(run)
       ).toEqual({ code: 2, reason: true, compares: [fleetCompare], reads: 0 });
     },
-    rowLimit("short")
+    rowGuard("short")
   );
 }
 
@@ -869,5 +867,5 @@ test(
       waits: [],
     });
   },
-  rowLimit("short")
+  rowGuard("short")
 );

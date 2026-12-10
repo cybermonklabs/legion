@@ -176,6 +176,22 @@ bun_script_test(
 )
 
 bun_script_test(
+    name = "dispatch_acceptance_priority_page_production_test",
+    timeout = "long",
+    command = [
+        "bash",
+        "-c",
+        "'exec timeout --signal=KILL 240s bun test --randomize --timeout 60000 ./priority-page-production.test.ts --reporter=junit --reporter-outfile=\"$$XML_OUTPUT_FILE\"'",
+    ],
+    data = _DISPATCH_ACCEPTANCE_PRODUCTION_DATA + [
+        "//packages/dispatch:e2e/acceptance/priority-page-production.sh",
+        "//packages/dispatch:e2e/acceptance/priority-page-production.test.ts",
+        "//packages/dispatch:e2e/acceptance/priority-page-request.json",
+    ],
+    directory = "packages/dispatch/e2e/acceptance",
+)
+
+bun_script_test(
     name = "dispatch_acceptance_lib_test",
     timeout = "long",
     command = [
@@ -239,6 +255,9 @@ bun_script_test(
         "//packages/dispatch:e2e/acceptance/priorities-production.test.ts",
         "//packages/dispatch:e2e/acceptance/priority-list-production.sh",
         "//packages/dispatch:e2e/acceptance/priority-list-production.test.ts",
+        "//packages/dispatch:e2e/acceptance/priority-page-production.sh",
+        "//packages/dispatch:e2e/acceptance/priority-page-production.test.ts",
+        "//packages/dispatch:e2e/acceptance/priority-page-request.json",
     ],
     directory = "packages/dispatch/e2e/acceptance",
 )

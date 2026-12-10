@@ -266,6 +266,80 @@ describe.skipIf(skipWithout("bash", "curl"))("the shell Dispatch request functio
   );
 
   test(
+    "passes each --header to curl as one -H argument, and the stand-in receives it as sent",
+    () =>
+      withDispatch({}, async (url, seen) => {
+        const run = await send(url, [
+          "--no-credential",
+          "--header",
+          "Dispatch-Trees: 1",
+          "--header",
+          "X-Fixture: two words: and a colon",
+        ]);
+        expect(run).toMatchObject({ code: 0, stdout: "200", stderr: "" });
+        expect(seen).toHaveLength(1);
+        expect(seen[0]?.headers.get("dispatch-trees")).toBe("1");
+        expect(seen[0]?.headers.get("x-fixture")).toBe("two words: and a colon");
+        expect(run.argv).toEqual([
+          "-q",
+          "-sS",
+          "-g",
+          "-o",
+          expect.stringMatching(/\/reply body$/),
+          "--max-time",
+          "5",
+          "--noproxy",
+          "*",
+          "-H",
+          "Dispatch-Trees: 1",
+          "-H",
+          "X-Fixture: two words: and a colon",
+          "-w",
+          "%{http_code}",
+          "--",
+          url,
+        ]);
+      }),
+    rowGuard("short")
+  );
+
+  test(
+    "refuses a --header with no colon, and one that names Authorization or Cookie in any case; exits 2 and sends nothing",
+    () =>
+      withDispatch({}, async (url, seen) => {
+        const noColon = "--header takes Name: value, and its value holds no colon";
+        const cases = [
+          { header: "Dispatch-Trees 1", diagnostic: noColon },
+          { header: `Bearer ${bearer}`, diagnostic: noColon },
+          {
+            header: `Authorization: Bearer ${bearer}`,
+            diagnostic: "--header takes no Authorization header",
+          },
+          {
+            header: ` aUtHoRiZaTiOn : Bearer ${bearer}`,
+            diagnostic: "--header takes no aUtHoRiZaTiOn header",
+          },
+          { header: `Cookie: ${cookie}`, diagnostic: "--header takes no Cookie header" },
+          { header: `COOKIE: ${cookie}`, diagnostic: "--header takes no COOKIE header" },
+        ];
+        const results = await Promise.all(
+          cases.map(async ({ header, diagnostic }) => ({
+            run: await send(url, ["--no-credential", "--header", header]),
+            diagnostic,
+          }))
+        );
+        for (const { run, diagnostic } of results) {
+          expect(run).toMatchObject({ code: 2, stdout: "", argv: [], body: "" });
+          expect(run.stderr).toContain(diagnostic);
+          expect(run.stderr).not.toContain(bearer);
+          expect(run.stderr).not.toContain(cookie);
+        }
+        expect(seen).toEqual([]);
+      }),
+    rowGuard({ atOnce: ["short", "short", "short", "short", "short", "short"] })
+  );
+
+  test(
     "a wrong bearer in the header file reaches the stand-in as that wrong bearer, and the caller reads 401",
     () =>
       withDispatch({ authorization: `Bearer ${bearer}` }, async (url, seen) => {
