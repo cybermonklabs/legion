@@ -20,15 +20,14 @@ func ValidateReport(records []Record, summaries []Summary) error {
 	}
 	held := map[ResultID]Record{}
 	for _, record := range records {
+		record.ID.Label = NormalizeLabel(record.ID.Label)
 		if !ValidLabel(record.ID.Label) || record.ID.Configuration.ID == "" || record.ID.Run < 1 || record.ID.Shard < 1 || record.ID.Attempt < 1 {
 			return fmt.Errorf("each result names an absolute target, configuration, and positive run, shard and Bazel attempt")
 		}
 		if record.Status == "" {
 			return fmt.Errorf("target %s has no Bazel status", record.ID.Label)
 		}
-		switch record.Execution {
-		case "executed", "reused-local", "reused-remote":
-		default:
+		if !knownExecution(record.Execution) {
 			return fmt.Errorf("target %s has an unknown execution kind %q", record.ID.Label, record.Execution)
 		}
 		if earlier, ok := held[record.ID]; ok && !reflect.DeepEqual(earlier, record) {
@@ -51,6 +50,7 @@ func ValidateReport(records []Record, summaries []Summary) error {
 	type key struct{ label, configuration string }
 	seen := map[key]Summary{}
 	for _, summary := range summaries {
+		summary.Label = NormalizeLabel(summary.Label)
 		if !ValidLabel(summary.Label) || summary.Configuration == "" || summary.Status == "" || summary.Runs < 0 || summary.Shards < 0 || summary.Total < 0 {
 			return fmt.Errorf("each target summary names a target, configuration and status with nonnegative counts")
 		}
@@ -63,10 +63,14 @@ func ValidateReport(records []Record, summaries []Summary) error {
 	return nil
 }
 
+func knownExecution(execution string) bool {
+	return execution == "executed" || execution == "reused-local" || execution == "reused-remote"
+}
+
 // ValidateSelection requires an explicit, complete universe/reached complement.
 // A caller cannot turn a held-back lane, a failed query or a missing report into
 // a nonselection fact by leaving targets out of the reached set.
-func ValidateSelection(universe []SelectedTarget, reached, notSelected []string) error {
+func ValidateSelection(universe []SelectionTargetInput, reached, notSelected []string) error {
 	if len(universe) > MaxRecords || len(reached) > MaxRecords || len(notSelected) > MaxRecords {
 		return fmt.Errorf("a selection batch holds at most %d targets", MaxRecords)
 	}

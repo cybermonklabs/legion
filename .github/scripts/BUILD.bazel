@@ -1313,3 +1313,15 @@ filegroup(
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
+
+# TestEveryBazelTestInvocationReportsTargets in //packages/envoy/cmd/ci-report runs the selector's inventory helpers.
+# keep
+filegroup(
+    name = "reads_ci_report",
+    srcs = [
+        "ci-ok-classes.jq",  # keep
+        "ci_ok_classes.py",  # keep
+        "ci_router_outputs.py",  # keep
+    ],
+    visibility = ["//packages/envoy/cmd/ci-report:__pkg__"],  # keep
+)

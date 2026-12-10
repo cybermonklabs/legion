@@ -358,3 +358,11 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
     ],
 )
+
+# TestBazelReportHTTPOutcomes in //packages/envoy/cmd/ci-report reads this captured router refusal.
+# keep
+filegroup(
+    name = "reads_ci_report",
+    srcs = ["test/fixtures/ci-target-report/old-main-router-not-found.json"],  # keep
+    visibility = ["//packages/envoy/cmd/ci-report:__pkg__"],  # keep
+)

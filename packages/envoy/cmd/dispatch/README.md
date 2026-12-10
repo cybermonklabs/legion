@@ -2776,8 +2776,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This build reads the typed block `plan_role` from version 13 and creates it from version 17, so it refuses a write that adds `plan_role` to a document not already holding it.
   It reads `check`'s `ci_repo` from version 14 and creates it from version 17, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
   Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16 (The type migrations of the block schema, below).
-  Version 16 reads `check`'s `ci_target`, optional exact-case `ci_test` and optional exact-configuration `ci_config`, creates all three from 17, and moves `plan_role` and `ci_repo` creation to 17 without enabling either unrelated writer.
-  A target selector is mutually exclusive with `ci_check`; it keeps the same CI-owned rules, and `ci_repo` can qualify either selector.
+  Version 16 reads `check`'s `ci_target`, optional exact-case `ci_test` and optional exact-configuration `ci_config`; all three are creatable from 17.
+  An omitted or blank `ci_config` is unbound; naming `ci`, alone or in a set, is refused with the attribute and value.
+  `ci_target` excludes `ci_check`, keeps the CI-owned rules and permits `ci_repo`.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -6503,6 +6504,8 @@ It moves `creatable_since` from 15 to 16 on `plan_role` and on `check`'s `ci_rep
 Its release follows `legion-envoy-v35.69.0` for the same reason as `20261201075933`'s.
 Migration `20261209215000` moves every block type to version 16, preserves ask's `waits_on_person`, adds `check/ci_target`, `check/ci_test` and `check/ci_config` as literal attribute nodes and tuples, and keeps those three attributes, `plan_role` and `ci_repo` uncreatable until 17.
 It uses the same bounded-write and image-only rollback rules.
+It requires `20261209083726_primary_version_issue_lock_order` to be applied first: while `20261203165024` and `20261203165025` are pending, their triggers take the bounded-write admission of `graph_nodes` and `graph_tuples` from every later pending migration, and once they apply, the `graph_tuples` proof refuses a migration after an earlier pending one that creates or replaces a view, function, procedure or trigger, as the migrations through `20261209083726` do ([Pre-deploy census](#pre-deploy-census)).
+So its release follows `legion-envoy-v35.152.0`, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes this migration's census with the migrations through `20261209083726` applied first.
 
 ### Target observations
 
@@ -11304,18 +11307,18 @@ Each item below names a status and code, then its meaning.
 
 - `400 INVALID_CI_CHECK`
 
-  A document write leaves a check block carrying `ci_check` that breaks one of the four rules of a check CI proves (`docs.CICheckRuleIn`), and the message names the block, its `ci_check` and the rule: `check <id> (ci_check "<name>"): <rule>`.
-  The rules, in the order they are read: `a check proved by CI carries no run`; `ci_check takes when of before_merge`; `a check proved by CI names its negative control`;
+  A document write leaves a check block carrying `ci_check` or `ci_target` that breaks a rule of a check CI proves (`docs.CICheckRuleIn`), and the message names the block, its responsible selector and the rule: `check <id> (<attribute> "<value>"): <rule>`.
+  After selector dependency and shape rules, the shared rules are: `a check proved by CI carries no run`; `ci_check takes when of before_merge` or `ci_target takes when of before_merge`, according to the selector; `a check proved by CI names its negative control`;
   and, read in the write's transaction, `this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one`.
   A write that leaves a check block carrying `ci_repo` that breaks one of the two rules of `ci_repo` (`docs`' `ciRepoRule`) is refused the same way, and the message names the block, its `ci_repo` and the rule: `check <id> (ci_repo "<value>"): <rule>`.
-  Those rules, in the order they are read: `ci_repo names the repository whose CI runs ci_check, so a check carrying ci_repo carries ci_check`;
+  Those rules, in the order they are read: `ci_repo requires ci_check or ci_target`;
   and `ci_repo names one GitHub repository as owner/repo`, an owner and a name GitHub allows (`refs.SplitGitHubRepo`), so `acme`, `acme/widgets/extra` and `acme/..` each break it.
-  A block is held to the three rules of `ci_check` that read the block alone, then to the two of `ci_repo`, and last to the recorded result.
-  Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
+  A block is held to the selector and shared CI-owned attribute rules, then to the two of `ci_repo`, and last to the recorded result.
+  Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_target`, `ci_test`, `ci_config`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
   an edit elsewhere in a document never meets another writer's block.
   A blank `ci_check` names no run, and a blank `ci_repo` names no repository.
-  This build creates no `ci_repo`, which block schema version 16 creates, so it holds the rules of `ci_repo` in a document that already holds one.
-  A browser's edit is never refused: settlement removes the `ci_check` and the `ci_repo` of a block whose `ci_check` breaks a rule, and the `ci_repo` alone of a block whose `ci_repo` breaks one, and posts one `block.invalid` naming the block, the rule as `reason` and `block_type: "check"`.
+  This build reads `ci_repo` but creates it only from block schema version 17, so it holds the rules of `ci_repo` in a document that already holds one.
+  A browser's edit is never refused: settlement removes all CI selectors and `ci_repo` from a block whose selector breaks a rule, or `ci_repo` alone when only its repository rule breaks, and posts one `block.invalid` naming the block, the rule as `reason` and `block_type: "check"`.
 
 - `403 DOCUMENT_WRITER_NOT_ARCHITECT`
 

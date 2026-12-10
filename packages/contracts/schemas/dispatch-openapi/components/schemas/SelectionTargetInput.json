@@ -3,9 +3,6 @@
     "label": {
       "type": "string"
     },
-    "selected": {
-      "type": "boolean"
-    },
     "tags": {
       "items": {
         "type": "string"

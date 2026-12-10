@@ -245,6 +245,7 @@ type specGitHub struct {
 	mu               sync.Mutex
 	defaultBranch    string
 	checkRuns        map[int64]specCheckRunAnswer
+	runContexts      map[string]map[string]any
 	files            map[string]map[string]string
 	workflows        map[string]map[string]string
 	parents          map[string][]string
@@ -343,6 +344,16 @@ func (g *specGitHub) serve(t *testing.T) string {
 			return
 		}
 		fmt.Fprintf(w, `{"number":%s,"base":{"ref":%q}}`, r.PathValue("number"), base)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/runs/{id}/attempts/{attempt}", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		answer, found := g.runContexts[r.PathValue("id")+"/"+r.PathValue("attempt")]
+		if !found {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(answer)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/check-runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()

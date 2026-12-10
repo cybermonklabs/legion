@@ -22,8 +22,7 @@ create table ci_target_reports (
     header jsonb not null,
     recorded_at timestamptz not null default now()
 );
-create index ci_target_reports_attempt on ci_target_reports
-    (repository,commit_sha,job,unit,bazel_configuration,run_attempt,check_run_id);
+create index ci_target_reports_head on ci_target_reports(commit_sha);
 create index ci_target_reports_invocation on ci_target_reports
     (repository,run_id,run_attempt,check_run_id,unit,bazel_configuration,invocation);
 create table ci_target_rows (
@@ -45,7 +44,7 @@ create table ci_selection_reports (
     header jsonb not null,
     recorded_at timestamptz not null default now()
 );
-create index ci_selection_reports_head on ci_selection_reports(repository,commit_sha);
+create index ci_selection_reports_head on ci_selection_reports(commit_sha,bazel_configuration);
 create table ci_selection_rows (
     report_id uuid not null references ci_selection_reports(id),
     target text not null,

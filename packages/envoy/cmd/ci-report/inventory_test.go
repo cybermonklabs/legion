@@ -18,7 +18,6 @@ type inventoryStep struct {
 	Uses string            `yaml:"uses"`
 	Run  string            `yaml:"run"`
 	With map[string]string `yaml:"with"`
-	Env  map[string]string `yaml:"env"`
 }
 
 type inventoryWorkflow struct {
@@ -28,6 +27,32 @@ type inventoryWorkflow struct {
 		Steps []inventoryStep `yaml:"steps"`
 	} `yaml:"jobs"`
 }
+
+type inventoryAction struct {
+	Runs struct {
+		Steps []inventoryStep `yaml:"steps"`
+	} `yaml:"runs"`
+}
+
+func readInventoryYAML(t *testing.T, root, path string, into any) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(data, into); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+}
+
+//ci:reads bazel/bazel-select.sh TestEveryBazelTestInvocationReportsTargets runs the selector's execution inventory
+//ci:reads bazel/bazel_patterns.py TestEveryBazelTestInvocationReportsTargets runs the selector's workflow parser
+//ci:reads .github/scripts/ci_router_outputs.py TestEveryBazelTestInvocationReportsTargets imports the selector's workflow expression evaluator
+//ci:reads .github/scripts/ci_ok_classes.py TestEveryBazelTestInvocationReportsTargets imports the evaluator's CI class reader
+//ci:reads .github/scripts/ci-ok-classes.jq TestEveryBazelTestInvocationReportsTargets declares the class reader's data
+//ci:reads .github/workflows/** TestEveryBazelTestInvocationReportsTargets reads every workflow's invocations and entry events
+//ci:reads .github/actions/bazel-test/action.yml TestEveryBazelTestInvocationReportsTargets reads the shared target-report adapter
+//ci:reads .github/actions/dispatch-results/action.yml TestEveryBazelTestInvocationReportsTargets executes the report planner's event admission
 
 func (workflow inventoryWorkflow) events() []string {
 	switch workflow.On.Kind {
@@ -75,22 +100,8 @@ func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 	if err := json.Unmarshal(output, &units); err != nil {
 		t.Fatal(err)
 	}
-	readYAML := func(path string, into any) {
-		t.Helper()
-		data, err := os.ReadFile(filepath.Join(root, path))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := yaml.Unmarshal(data, into); err != nil {
-			t.Fatalf("%s: %v", path, err)
-		}
-	}
-	var adapter struct {
-		Runs struct {
-			Steps []inventoryStep `yaml:"steps"`
-		} `yaml:"runs"`
-	}
-	readYAML(".github/actions/bazel-test/action.yml", &adapter)
+	var adapter inventoryAction
+	readInventoryYAML(t, root, ".github/actions/bazel-test/action.yml", &adapter)
 	commonReports := false
 	for _, step := range adapter.Runs.Steps {
 		if step.Uses == "./.github/actions/dispatch-results" && step.With["unit"] == "${{ inputs.unit }}" &&
@@ -109,8 +120,42 @@ func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 		}
 		path := ".github/workflows/" + entry.Name()
 		var workflow inventoryWorkflow
-		readYAML(path, &workflow)
+		readInventoryYAML(t, root, path, &workflow)
 		workflows[path] = workflow
+	}
+	var action inventoryAction
+	readInventoryYAML(t, root, ".github/actions/dispatch-results/action.yml", &action)
+	var plan string
+	for _, step := range action.Runs.Steps {
+		if step.ID == "plan" {
+			plan = step.Run
+		}
+	}
+	if plan == "" {
+		t.Fatal("the report action has no planner")
+	}
+	checked := map[string]bool{}
+	assertProducer := func(entry, event string, admitted bool) {
+		t.Helper()
+		key := entry + ":" + event
+		if checked[key] {
+			return
+		}
+		checked[key] = true
+		workflow := "cybermonklabs/legion/" + entry + "@refs/heads/main"
+		command := exec.Command("bash", "-c", plan)
+		command.Dir = root
+		command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(),
+			"REPORT=", "OUTCOMES=", "BAZEL_RESULTS=not-readable", "BAZEL_SELECTION=", "UNIT=checks", "CONFIG=",
+			"GITHUB_REPOSITORY=cybermonklabs/legion", "GITHUB_EVENT_NAME=" + event, "GITHUB_WORKFLOW_REF=" + workflow}
+		output, err := command.CombinedOutput()
+		if admitted {
+			if err == nil || !strings.Contains(string(output), "::error") || strings.Contains(string(output), "::notice") {
+				t.Errorf("%s should reach report validation, not be silently unsent: %v %s", key, err, output)
+			}
+		} else if err != nil || !strings.Contains(string(output), "event="+event) || !strings.Contains(string(output), "workflow="+workflow) {
+			t.Errorf("%s should send nothing and name its entry/event: %v %s", key, err, output)
+		}
 	}
 	// Keep entry/event distinctions: a reusable browser/docs invocation is reported
 	// through CI, but its own scheduled/push/manual entry remains explicitly unsent.
@@ -147,6 +192,7 @@ func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 				}
 				sent := entry == ".github/workflows/ci.yaml" && (event == "pull_request" || event == "merge_group" || event == "schedule") ||
 					entry == ".github/workflows/large-pr-lanes.yaml" && event == "pull_request_review"
+				assertProducer(entry, event, sent)
 				disposition := "not-sent"
 				if sent {
 					disposition = "reported"
@@ -177,6 +223,12 @@ func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 	rawTest := regexp.MustCompile(`(?:^|[[:space:];|&])(?:bazel|bazelisk)[[:space:]]+test(?:[[:space:]]|$)`)
 	for path, workflow := range workflows {
 		for job, body := range workflow.Jobs {
+			for index, step := range body.Steps {
+				tests := step.With["command"] == "" || step.With["command"] == "test"
+				if step.Uses == "./.github/actions/bazel-test" && tests && step.With["list-only"] != "true" && strings.TrimSpace(step.With["dispatch-results"]) == "" {
+					t.Errorf("%s:%s step %d (%s/%s) passes no dispatch-results configuration", path, job, index+1, step.With["job"], step.With["unit"])
+				}
+			}
 			for _, step := range body.Steps {
 				if rawTest.MatchString(step.Run) {
 					t.Errorf("%s:%s has an unreported direct Bazel test invocation (step %q)", path, job, step.ID)
@@ -208,24 +260,15 @@ func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 	t.Logf("inventory retained %d common execution shapes and %d direct invocations", invocations, direct)
 }
 
+//ci:reads .github/actions/dispatch-results/action.yml TestUnadmittedTargetProducersSendNothingAndNameTheirIdentity executes the report planner
 func TestUnadmittedTargetProducersSendNothingAndNameTheirIdentity(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.Abs("../../../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(root, ".github/actions/dispatch-results/action.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var action struct {
-		Runs struct {
-			Steps []inventoryStep `yaml:"steps"`
-		} `yaml:"runs"`
-	}
-	if err := yaml.Unmarshal(data, &action); err != nil {
-		t.Fatal(err)
-	}
+	var action inventoryAction
+	readInventoryYAML(t, root, ".github/actions/dispatch-results/action.yml", &action)
 	plan := ""
 	for _, step := range action.Runs.Steps {
 		if step.ID == "plan" {

@@ -16,31 +16,22 @@
       "items": {
         "type": "string"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     },
     "reached": {
       "items": {
         "type": "string"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     },
     "tested_tree": {
       "type": "string"
     },
     "universe": {
       "items": {
-        "$ref": "#/components/schemas/SelectedTarget"
+        "$ref": "#/components/schemas/SelectionTargetInput"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     }
   },
   "required": [

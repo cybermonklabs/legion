@@ -1,0 +1,20 @@
+Local Go runner capture, made 2026-12-10. This is not hosted CI or a Bazel capture.
+Source: ../capture-go/cases_test.go (captured without edits).
+Toolchain: go version go1.27.3 linux/amd64
+
+Commands, from the repository root unless noted:
+go -C packages/envoy test -c -o <scratch>/cases.test ./cmd/ci-report/testdata/capture-go
+(cd packages/envoy/cmd/ci-report/testdata/capture-go && <scratch>/cases.test -test.v=test2json)
+The fixture exits 1 deliberately; stdout is testlogs/capture-go/test.log, retained byte-for-byte, and stderr is empty.
+UNIT=capture-go LEG=one RUNNER_TEMP=<scratch> GITHUB_WORKSPACE=<checkout> bash .github/scripts/bazel-target-capture.sh <invocation> --config=ci
+The shared capture exits 0. It runs go tool test2json -t -p github.com/sjawhar/envoy/cmd/ci-report/testdata/capture-go, removes conversion-time Time, and sets package Elapsed from the supplied BEP duration.
+BEP identity, duration (5 ms), configuration checksum and FAILED summary are deliberate semantic metadata, not measurements from Bazel. configs.json is derived from the supplied --config=ci, not captured runner output. The public BEP projects only its test.log URI to file:///capture/testlogs/capture-go/test.log.
+The direct-Go smoke test replays these exact log bytes through bazel-test-direct.sh, the shared capture and ci-report when CI_REPORT_BIN names its prebuilt binary.
+
+SHA-256:
+ac0893be3047c95f6dc05cd2993cd7ae25fb4c1a16e85d05814de36aff0bdc29 testlogs/capture-go/test.log
+37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570 configs.json
+8064167132698ea13d7c282777c9854b47c3730b19a4e70dd70f524f65f47331 test-results.jsonl
+dab986df838651127218981787ea1d49f44d0944fa62d6adc28216f736cc04e5 go-cases.jsonl
+b9d7435cfd6edabddc36057da90c4d7d39c514f20523715e2055249c0356d055 cases/bazel-capture-go-one-packages-envoy-cmd-ci-report-testdata-capture-go-capture_go_test-1-1-1.jsonl
+1127d182bd0548581bb908c23910acf33ec594e1d6e1b138b574c7e85386a421 bep.json

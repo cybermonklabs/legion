@@ -10,6 +10,13 @@ body: |-
   stores nothing of it.
   When an older server's router refuses a report POST with 404 NOT_FOUND, the reporter names
   its actual project route and status and continues as not_reported, never as stored.
+
+  Apply `legion-envoy-v35.152.0`, the first release that holds migration
+  `20261209083726_primary_version_issue_lock_order`, before this release. While the question-map
+  trigger migrations `20261203165024` and `20261203165025`, or a later function or trigger change
+  through `20261209083726`, is pending, the pre-deploy census refuses this release's type
+  migration `20261209215000_graph_supertags_check_ci_target` where `graph_nodes` or
+  `graph_tuples` is above 1 GiB.
 time: 2026-12-10T02:10:31Z
 custom:
   Issue: INFRA-8642

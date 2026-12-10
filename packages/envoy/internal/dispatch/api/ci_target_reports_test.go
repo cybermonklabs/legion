@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 )
 
@@ -25,16 +26,58 @@ func targetReportBody(commit string) map[string]any {
 
 func TestTargetReportAuthenticationAndAttribution(t *testing.T) {
 	t.Parallel()
+	t.Run("anonymous target and selection reports require authentication", func(t *testing.T) {
+		rig := newActionsResultsRig(t)
+		for _, report := range []struct {
+			path string
+			body map[string]any
+		}{
+			{"ci-targets", completeTargetReportBody(actionsPullHead)},
+			{"ci-selections", selectionBody(actionsPullHead, actionsMergeCommit, actionsScheduleCommit, "")},
+		} {
+			response := rig.serve(brokerRequest(t, http.MethodPost, "/api/v1/projects/"+actionsProject+"/"+report.path, report.body, "", ""))
+			if code, _ := refusalOf(t, response); response.Code != http.StatusUnauthorized || code != "NO_IDENTITY" {
+				t.Errorf("%s anonymous report: %d %s", report.path, response.Code, response.Body.String())
+			}
+		}
+	})
+	t.Run("broker review reports retain the called job identity", func(t *testing.T) {
+		rig := newActionsResultsRig(t)
+		reviewTestedOn(actionsReviewMainCommit, "behind")(rig.github)
+		rig.github.runContexts = map[string]map[string]any{"7/1": {
+			"id": 7, "run_attempt": 1, "event": "pull_request_review", "path": actionsReviewWorkflowPath, "head_sha": actionsReviewHead,
+		}}
+		token := rig.token(func(answer *ciphertoken.Introspection) {
+			answer.Projects = []string{actionsProject}
+			answer.CI = &ciphertoken.CIRun{
+				Repository: actionsRepository, WorkflowRef: actionsRepository + "/" + actionsReviewCalledPath + "@refs/heads/main",
+				Ref: "refs/pull/7753/merge", SHA: actionsReviewMerge, JobWorkflowSHA: actionsReviewMerge,
+				EventName: "pull_request_review", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted",
+				CheckRunID: fmt.Sprint(actionsReviewCheckRun),
+			}
+		})
+		response := rig.serve(rig.caller.presenting(t, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-targets", token, completeTargetReportBody(actionsReviewHead)))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("broker review report: %d %s", response.Code, response.Body.String())
+		}
+		var job, headerJob string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select job,header->>'job' from ci_target_reports`).Scan(&job, &headerJob); err != nil {
+			t.Fatal(err)
+		}
+		if job != "probe / probe" || headerJob != job {
+			t.Fatalf("broker report retained the entry caller as job identity: job=%q header=%q", job, headerJob)
+		}
+	})
 	for _, row := range []struct {
-		name, base, commit, tree, event, job string
-		changes                              []func(map[string]any)
-		want                                 int
-		setup                                func(*actionsResultsRig)
+		name, base, commit, tree, event, job, code string
+		changes                                    []func(map[string]any)
+		want                                       int
+		setup                                      func(*actionsResultsRig)
 	}{
 		{name: "A1 pull request binds the verified head", changes: []func(map[string]any){workflowRefs(actionsCIWorkflowPath)}, commit: actionsPullHead, tree: actionsMergeCommit, event: "pull_request", job: "go-checks", want: http.StatusCreated},
-		{name: "A1 caller cannot choose another head", changes: []func(map[string]any){workflowRefs(actionsCIWorkflowPath)}, commit: actionsOtherCommit, want: http.StatusForbidden},
+		{name: "A1 caller cannot choose another head", changes: []func(map[string]any){workflowRefs(actionsCIWorkflowPath)}, commit: actionsOtherCommit, want: http.StatusForbidden, code: "COMMIT_NOT_THE_CHECK_RUNS"},
 		{name: "A2 merge group keeps its own tree", changes: []func(map[string]any){queueRun}, commit: actionsQueueCommit, tree: actionsQueueCommit, event: "merge_group", job: "go-checks", want: http.StatusCreated},
-		{name: "A2 merge group cannot report a member head", changes: []func(map[string]any){queueRun}, commit: actionsPullHead, want: http.StatusForbidden},
+		{name: "A2 merge group cannot report a member head", changes: []func(map[string]any){queueRun}, commit: actionsPullHead, want: http.StatusForbidden, code: "COMMIT_NOT_THE_CHECK_RUNS"},
 		{name: "A3 and A4 scheduled whole-unit run stores its actual targets and infers no selection", changes: []func(map[string]any){scheduledRun}, commit: actionsScheduleCommit, tree: actionsScheduleCommit, event: "schedule", job: "go-checks", want: http.StatusCreated},
 		{name: "A5 review entry retains called job identity", base: actionsProbeReviewClaims, commit: actionsReviewHead, tree: actionsReviewMerge, event: "pull_request_review", job: "probe / probe", want: http.StatusCreated},
 		{name: "A6 admitted reusable invocation", changes: []func(map[string]any){workflowRefs(actionsCalledWorkflowPath), func(claims map[string]any) { claims["check_run_id"] = fmt.Sprint(actionsCalledCheckRun) }}, commit: actionsPullHead, tree: actionsMergeCommit, event: "pull_request", job: "envoy-go / envoy-go", want: http.StatusCreated},
@@ -43,8 +86,10 @@ func TestTargetReportAuthenticationAndAttribution(t *testing.T) {
 			rig.github.workflows[actionsMergeCommit][".github/workflows/docs-site.yaml"] = "jobs:\n  build:\n    name: build-share\n    runs-on: ubuntu-latest\n    steps:\n      - run: bazel test //docs/site:build\n"
 			rig.github.checkRuns[actionsOwnCheckRun] = specCheckRunAnswer{name: "docs / build-share", headSHA: actionsPullHead}
 		}},
-		{name: "A8 wrong repository", changes: []func(map[string]any){func(claims map[string]any) { claims["repository"] = "example/other" }, workflowRefs(actionsCIWorkflowPath)}, commit: actionsPullHead, want: http.StatusForbidden},
-		{name: "A8 unverified check run", changes: []func(map[string]any){workflowRefs(actionsCIWorkflowPath), func(claims map[string]any) { claims["check_run_id"] = "999" }}, commit: actionsPullHead, want: http.StatusForbidden},
+		{name: "A8 wrong repository", changes: []func(map[string]any){func(claims map[string]any) { claims["repository"] = "example/other" }, workflowRefs(actionsCIWorkflowPath)}, commit: actionsPullHead, want: http.StatusForbidden, code: "REPOSITORY_NOT_THE_PROJECTS"},
+		{name: "A8 unverified check run", changes: []func(map[string]any){workflowRefs(actionsCIWorkflowPath), func(claims map[string]any) { claims["check_run_id"] = "999" }}, commit: actionsPullHead, want: http.StatusForbidden, code: "CHECK_RUN_NOT_SHOWN"},
+		{name: "ambiguous job keeps its mapping refusal", changes: []func(map[string]any){workflowRefs(actionsTwoJobsPath), func(claims map[string]any) { claims["check_run_id"] = fmt.Sprint(actionsTwoJobsCheckRun) }}, commit: actionsPullHead, want: http.StatusConflict, code: "CHECK_RUN_TWO_JOBS"},
+		{name: "shared job name keeps its mapping refusal", changes: []func(map[string]any){workflowRefs(actionsSharedPath), func(claims map[string]any) { claims["check_run_id"] = fmt.Sprint(actionsSharedCheckRun) }}, commit: actionsPullHead, want: http.StatusConflict, code: "CHECK_RUN_JOB_NAME_SHARED"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newActionsResultsRig(t)
@@ -61,10 +106,12 @@ func TestTargetReportAuthenticationAndAttribution(t *testing.T) {
 			if response.Code != row.want {
 				t.Fatalf("target report status=%d body=%s, want %d", response.Code, response.Body.String(), row.want)
 			}
-			var count int
-			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from ci_target_reports`).Scan(&count); err != nil {
-				t.Fatal(err)
+			if row.code != "" {
+				if code, _ := refusalOf(t, response); code != row.code {
+					t.Fatalf("refusal code=%q, want %q: %s", code, row.code, response.Body.String())
+				}
 			}
+			count := countRows(t, rig.database, "select count(*) from ci_target_reports")
 			if row.want != http.StatusCreated {
 				if count != 0 {
 					t.Fatalf("refused identity left %d target headers", count)
@@ -87,10 +134,7 @@ func TestTargetReportAuthenticationAndAttribution(t *testing.T) {
 				header.TestedTree != row.tree || header.EventName != row.event || header.Job != row.job || header.JobName == "" || header.RunID == 0 || header.RunAttempt != 1 || header.CheckRunID == 0 {
 				t.Fatalf("verified identity lost: %s, want commit=%s tree=%s event=%s job=%s", encoded, row.commit, row.tree, row.event, row.job)
 			}
-			var selections int
-			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from ci_selection_reports`).Scan(&selections); err != nil {
-				t.Fatal(err)
-			}
+			selections := countRows(t, rig.database, "select count(*) from ci_selection_reports")
 			if selections != 0 {
 				t.Fatalf("actual reports inferred %d nonselection snapshots", selections)
 			}

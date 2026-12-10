@@ -50,3 +50,25 @@ func TestNamedCaseFailureDominatesOtherShardsWithoutAPass(t *testing.T) {
 		})
 	}
 }
+
+func TestCanonicalLabelsShareImmutableIdentities(t *testing.T) {
+	t.Parallel()
+	for _, contradictory := range []bool{false, true} {
+		t.Run(map[bool]string{false: "identical", true: "contradictory"}[contradictory], func(t *testing.T) {
+			report := passing("head", "executed")
+			record, summary := report.Records[0], report.Summaries[0]
+			record.ID.Label, summary.Label = "@@"+target, "@@"+target
+			if contradictory {
+				record.Status, summary.Status = "FAILED", "FAILED"
+			}
+			for _, err := range []error{
+				ValidateReport(append(report.Records, record), report.Summaries),
+				ValidateReport(report.Records, append(report.Summaries, summary)),
+			} {
+				if (err != nil) != contradictory {
+					t.Errorf("canonical duplicate validation = %v, contradictory=%t", err, contradictory)
+				}
+			}
+		})
+	}
+}

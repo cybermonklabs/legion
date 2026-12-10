@@ -17,15 +17,52 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
 func TestBazelReporterMatchesCapturedRecords(t *testing.T) {
 	t.Parallel()
-	configurations, err := os.ReadFile("testdata/recorded-run/envoy-client/configs.json")
-	if err != nil || string(configurations) != "[]\n" {
-		t.Fatalf("captured unit's declared flags give the plain set: %q, %v", configurations, err)
+	configurationData, err := os.ReadFile("testdata/recorded-run/envoy-client/configs.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var configurations []string
+	if err := json.Unmarshal(configurationData, &configurations); err != nil || configurations == nil {
+		t.Fatalf("captured declared flags are not a complete array: %q, %v", configurationData, err)
+	}
+	bep, err := os.ReadFile("testdata/recorded-run/envoy-client/bep.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(bep))
+	started, declared := 0, []string{}
+	for {
+		var event struct {
+			Started *struct{ OptionsDescription string } `json:"started"`
+		}
+		err := decoder.Decode(&event)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event.Started == nil {
+			continue
+		}
+		started++
+		for _, option := range strings.Fields(event.Started.OptionsDescription) {
+			if configuration, found := strings.CutPrefix(option, "--config="); found && configuration != "ci" {
+				declared = append(declared, configuration)
+			}
+		}
+	}
+	slices.Sort(declared)
+	declared = slices.Compact(declared)
+	if started != 1 || !slices.Equal(configurations, declared) {
+		t.Fatalf("configs.json=%v disagrees with %d captured starts' --config flags minus ci: %v", configurations, started, declared)
 	}
 	batches, err := readBazelResults("testdata/recorded-run/envoy-client", "envoy-client", "fec63b02f49734b0fcf9d820b8faf4bacf0c2cd3")
 	if err != nil {
@@ -96,8 +133,126 @@ func TestGoCasesKeepTheirOwnNestedTerminalEvents(t *testing.T) {
 	if _, err := goCases(append(slices.Clone(data), []byte(`{"Action":`)...)); err == nil {
 		t.Fatal("partial Go event stream became successful empty data")
 	}
+	t.Run("Go metadata does not discard terminal cases", func(t *testing.T) {
+		cases, err := goCases([]byte("{\"Action\":\"attr\",\"Test\":\"TestA\",\"Key\":\"owner\",\"Value\":\"checks\"}\n{\"Action\":\"artifacts\",\"Test\":\"TestA\"}\n{\"Action\":\"pass\",\"Test\":\"TestA\"}\n"))
+		if err != nil || !slices.Equal(cases, []citarget.Case{{Name: "TestA", Status: "pass"}}) {
+			t.Fatalf("metadata-bearing test2json stream gave %+v, %v", cases, err)
+		}
+	})
 }
 
+func TestCaseBearingLogsNeedStructuredReports(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(directory, "testlogs", "checks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(directory, "testlogs", "checks", "test.log"), "Running 12 tests using 4 workers\n")
+	var event bazelEvent
+	event.Result.Outputs = append(event.Result.Outputs, struct {
+		Name string `json:"name"`
+		URI  string `json:"uri"`
+	}{Name: "test.log", URI: "file:///captured/testlogs/checks/test.log"})
+	reader := bazelCases{directory: directory}
+	defer reader.close()
+	if cases, err := reader.read("sh_test rule", event); err == nil || !strings.Contains(err.Error(), "case-bearing runner") {
+		t.Fatalf("Playwright log without its report gave %+v, %v", cases, err)
+	}
+}
+
+func TestGoResultAssociationsKeepIdentityAndErrors(t *testing.T) {
+	t.Parallel()
+	t.Run("captured runner through the shared converter", func(t *testing.T) {
+		const fixture = "testdata/capture-go-pipeline"
+		batches, err := readBazelResults(fixture, "capture-go", otherSHA)
+		if err != nil || len(batches) != 1 || len(batches[0].Records) != 1 {
+			t.Fatalf("captured conversion pipeline gave %+v, %v", batches, err)
+		}
+		record := batches[0].Records[0]
+		if record.Status != "FAILED" || record.Execution != "executed" || record.ID.Label != "//packages/envoy/cmd/ci-report/testdata/capture-go:capture_go_test" {
+			t.Fatalf("captured result identity changed: %+v", record)
+		}
+		for _, want := range []citarget.Case{{Name: "TestNested", Status: "fail"}, {Name: "TestNested/passes", Status: "pass"}, {Name: "TestNested/skips", Status: "skip"}, {Name: "TestNested/fails", Status: "fail"}, {Name: "TestAnother", Status: "pass"}} {
+			if !slices.Contains(record.Cases, want) {
+				t.Errorf("captured converter result omits %+v: %+v", want, record.Cases)
+			}
+		}
+		directory := t.TempDir()
+		if err := os.CopyFS(directory, os.DirFS(fixture)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(directory, "go-cases.jsonl")); err != nil {
+			t.Fatal(err)
+		}
+		if batches, err := readBazelResults(directory, "capture-go", otherSHA); err == nil || batches != nil {
+			t.Fatalf("missing captured association became a report: %+v, %v", batches, err)
+		}
+	})
+	captured, err := os.ReadFile("testdata/capture-go/events.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := citarget.ResultID{Label: "//example:go_test", Configuration: citarget.ConfigurationID{ID: "cfg"}, Run: 1, Shard: 1, Attempt: 1}
+	second := first
+	second.Run = 2
+	association := func(id citarget.ResultID, events string) string {
+		encoded, err := json.Marshal(map[string]any{"id": id, "events": events})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded) + "\n"
+	}
+	for _, row := range []struct {
+		name, associations, want string
+	}{
+		{"out of order and first duplicate wins", association(second, "two.jsonl") + association(first, "one.jsonl") + association(first, "../wrong.jsonl"), ""},
+		{"missing identity", association(second, "two.jsonl"), "no case stream"},
+		{"malformed association", "{", "EOF"},
+		{"unsafe events path", association(first, "../one.jsonl"), "local file"},
+		{"missing events file", association(first, "absent.jsonl"), "no such file"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			directory := t.TempDir()
+			if err := os.Mkdir(filepath.Join(directory, "cases"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(directory, "configs.json"), "[]")
+			writeFile(t, filepath.Join(directory, "go-cases.jsonl"), row.associations)
+			writeFile(t, filepath.Join(directory, "cases", "one.jsonl"), string(captured))
+			writeFile(t, filepath.Join(directory, "cases", "two.jsonl"), "{\"Action\":\"pass\",\"Test\":\"TestSecond\"}\n")
+			var bep, records bytes.Buffer
+			fmt.Fprintln(&bep, `{"id":{"targetConfigured":{"label":"//example:go_test"}},"configured":{"targetKind":"go_test rule"}}`)
+			for _, id := range []citarget.ResultID{first, second} {
+				var event bazelEvent
+				event.ID.Result, event.Result.Status = &id, "PASSED"
+				if err := json.NewEncoder(&bep).Encode(event); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.NewEncoder(&records).Encode(citarget.Record{ID: id, Status: "PASSED", Execution: "executed"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeFile(t, filepath.Join(directory, "bep.json"), bep.String())
+			writeFile(t, filepath.Join(directory, "test-results.jsonl"), records.String())
+			batches, err := readBazelResults(directory, "checks", otherSHA)
+			if row.want != "" {
+				if err == nil || !strings.Contains(err.Error(), row.want) || batches != nil {
+					t.Fatalf("invalid association gave %+v, %v; want %q", batches, err, row.want)
+				}
+				return
+			}
+			if err != nil || len(batches) != 1 || len(batches[0].Records) != 2 {
+				t.Fatalf("Go associations gave %+v, %v", batches, err)
+			}
+			if !slices.Contains(batches[0].Records[0].Cases, citarget.Case{Name: "TestNested/fails", Status: "fail"}) ||
+				!slices.Equal(batches[0].Records[1].Cases, []citarget.Case{{Name: "TestSecond", Status: "pass"}}) {
+				t.Fatalf("Go case streams lost their own result identity: %+v", batches[0].Records)
+			}
+		})
+	}
+}
+
+//ci:reads tools/bazelci/testdata/playwright-projects/report.json TestPlaywrightCasesKeepProjectsRetriesAndSkips reads the captured two-project runner report
 func TestPlaywrightCasesKeepProjectsRetriesAndSkips(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join("../../../..", "tools/bazelci/testdata/playwright-projects/report.json")
@@ -198,9 +353,9 @@ func TestBazelSelectionReportsEachDeclaredConfiguration(t *testing.T) {
 		}
 	}
 	stub := newStub(t)
-	command := "env CI_REPORT_STUB_DIR=" + stub.dir + " CI_REPORT_STUB_MODE=store " + stub.path
+	command := "env " + strings.Join(stub.env("store"), " ") + " " + stub.path
 	var stdout, stderr bytes.Buffer
-	if code := runBazelReports("", path, "", otherSHA, "ACME", command, &stdout, &stderr); code != 0 {
+	if code := runBazelReports(bazelReport{selection: path, commit: otherSHA, project: "ACME", command: command}, &stdout, &stderr); code != 0 {
 		t.Fatalf("selection reporter exited %d: %s", code, stderr.String())
 	}
 	calls := stub.calls(t)
@@ -210,7 +365,7 @@ func TestBazelSelectionReportsEachDeclaredConfiguration(t *testing.T) {
 	}
 	for index, call := range calls {
 		if !slices.Equal(call.args, []string{"result", "--project", "ACME", "--bazel-selection-file", "-"}) {
-			t.Fatalf("snapshot %d bypassed the existing transport: %v", index, call.args)
+			t.Fatalf("snapshot %d bypassed the dispatch transport: %v", index, call.args)
 		}
 		var sent map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(call.stdin), &sent); err != nil {
@@ -270,7 +425,7 @@ func TestBazelSelectionRefusesIncompleteOrRepeatedSnapshots(t *testing.T) {
 				t.Fatalf("invalid selection gave %+v, %v; want refusal containing %q", inputs, err, row.want)
 			}
 			var stdout, stderr bytes.Buffer
-			code := runBazelReports("", path, "", otherSHA, "ACME", "must-not-execute", &stdout, &stderr)
+			code := runBazelReports(bazelReport{selection: path, commit: otherSHA, project: "ACME", command: "must-not-execute"}, &stdout, &stderr)
 			if code != 2 || stdout.Len() != 0 {
 				t.Fatalf("invalid selection attempted reporting: exit %d stdout=%s stderr=%s", code, &stdout, &stderr)
 			}
@@ -279,6 +434,9 @@ func TestBazelSelectionRefusesIncompleteOrRepeatedSnapshots(t *testing.T) {
 }
 
 //ci:reads packages/envoy-client/test/fixtures/ci-target-report/old-main-router-not-found.json TestBazelReportHTTPOutcomes reads the captured old-main router answer through the real dispatch CLI
+//ci:reads packages/envoy-client/src/** TestBazelReportHTTPOutcomes executes the dispatch CLI's command modules
+//ci:reads packages/contracts/src/** TestBazelReportHTTPOutcomes executes the dispatch CLI's shared contracts
+//ci:reads packages/cipher-client/src/** TestBazelReportHTTPOutcomes executes the dispatch CLI's credential transport
 //ci:reads packages/envoy-client/bin/dispatch.ts TestBazelReportHTTPOutcomes runs this checkout's real dispatch command as ci-report's child
 
 func TestBazelReportHTTPOutcomes(t *testing.T) {
@@ -417,6 +575,53 @@ func TestBazelReportHTTPOutcomes(t *testing.T) {
 					t.Error("report outcome leaked its job credential")
 				}
 			})
+		}
+	}
+}
+
+func TestTargetBatchesKeepAtomicTargetsAndBounds(t *testing.T) {
+	t.Parallel()
+	record := func(label string, size int) citarget.Record {
+		return citarget.Record{ID: citarget.ResultID{Label: label}, Cases: []citarget.Case{{Name: strings.Repeat("x", size), Status: "pass"}}}
+	}
+	input := citarget.TargetReportInput{Commit: otherSHA, Unit: "checks", Invocation: "one",
+		Records:   []citarget.Record{record("//example:b", contracts.JSONRequestMaxBytes/2), record("//example:a", contracts.JSONRequestMaxBytes/2)},
+		Summaries: []citarget.Summary{{Label: "//example:b"}, {Label: "//example:a"}}}
+	batches, err := targetBatches(input)
+	if err != nil || len(batches) != 2 {
+		t.Fatalf("two atomic targets gave %d batches, %v", len(batches), err)
+	}
+	for index, label := range []string{"//example:a", "//example:b"} {
+		batch := batches[index]
+		if len(batch.Records) != 1 || len(batch.Summaries) != 1 || batch.Records[0].ID.Label != label || batch.Summaries[0].Label != label {
+			t.Fatalf("batch %d split or reordered target %q: %+v", index, label, batch)
+		}
+		got, err := json.Marshal(batch)
+		want, wantErr := json.Marshal(citarget.TargetReportInput{Commit: otherSHA, Unit: "checks", Invocation: "one",
+			Records: []citarget.Record{record(label, contracts.JSONRequestMaxBytes/2)}, Summaries: []citarget.Summary{{Label: label}}})
+		if err != nil || wantErr != nil || !bytes.Equal(got, want) || len(got) > contracts.JSONRequestMaxBytes {
+			t.Fatalf("batch %d changed wire bytes or exceeded the bound: %v, %v, size %d", index, err, wantErr, len(got))
+		}
+	}
+	batches[0].Records[0].ID.Label, batches[0].Summaries[0].Label = "changed", "changed"
+	if batches[1].Records[0].ID.Label != "//example:b" || batches[1].Summaries[0].Label != "//example:b" {
+		t.Fatal("separate batches share a backing array")
+	}
+	for _, preceding := range []bool{false, true} {
+		oversized := input
+		oversized.Summaries = nil
+		oversized.Records = []citarget.Record{record("//example:z", contracts.JSONRequestMaxBytes)}
+		if preceding {
+			oversized.Records = append([]citarget.Record{record("//example:a", 0)}, oversized.Records...)
+		}
+		batches, err := targetBatches(oversized)
+		if err == nil || len(batches) != 0 {
+			t.Fatalf("oversized atomic target (preceding target %t) gave %+v, %v; want no batches and a refusal", preceding, batches, err)
+		}
+		for _, value := range []string{"//example:z", fmt.Sprint(contracts.JSONRequestMaxBytes), fmt.Sprint(citarget.MaxRecords)} {
+			if !strings.Contains(err.Error(), value) {
+				t.Errorf("oversized atomic target (preceding target %t) refusal %q omits %q", preceding, err, value)
+			}
 		}
 	}
 }

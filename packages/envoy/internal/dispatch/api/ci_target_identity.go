@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -18,22 +19,18 @@ import (
 func (s *server) ciBrokerReportIdentity(r *http.Request, commit string, run oauthwire.Run) (citarget.Header, error) {
 	ctx := r.Context()
 	workflow := run.Workflow
-	if run.EventName != "pull_request" && run.EventName != "pull_request_review" && run.EventName != "merge_group" && run.EventName != "schedule" {
+	if !slices.Contains(actionsResultEvents, run.EventName) {
 		return citarget.Header{}, errorf(apicode.RunEventRefused, "this verified run event reports no target observations")
 	}
-	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.deps.Store.Pool, s.deps.Renames, r.PathValue("key"), run.Repository)
-	if err != nil {
+	if err := s.requireDefaultRepository(ctx, r.PathValue("key"), run.Repository); err != nil {
 		return citarget.Header{}, err
 	}
-	if !isDefault {
-		return citarget.Header{}, errorf(apicode.RepositoryNotTheProjects, "the verified run's repository is not this project's default repository")
-	}
 	reader := specresults.NewRepository(s.deps.GitHub, run.Repository)
-	context, err := s.specReads.WorkflowRunContext(ctx, reader, run.ID, run.Attempt)
+	runContext, err := s.specReads.WorkflowRunContext(ctx, reader, run.ID, run.Attempt)
 	if err != nil {
 		return citarget.Header{}, githubReadRefusal(err, "the verified workflow run attempt", "which establishes its entry workflow and event", apicode.WorkflowNotShown, apicode.WorkflowUnreadable)
 	}
-	if context.Event != run.EventName || !ciTargetProducer(context.Path, workflow, context.Event) {
+	if runContext.Event != run.EventName || !ciTargetProducer(runContext.Path, runContext.Event) {
 		return citarget.Header{}, errorf(apicode.WorkflowNotCI, "this verified run entered through an unadmitted workflow/event pair; no target report was stored")
 	}
 	checkRun, err := s.specReads.CheckRun(ctx, reader, run.CheckRun)
@@ -43,7 +40,7 @@ func (s *server) ciBrokerReportIdentity(r *http.Request, commit string, run oaut
 	if commit != checkRun.HeadSHA {
 		return citarget.Header{}, errorf(apicode.CommitNotTheCheckRuns, "the report commit is not the verified check run's head")
 	}
-	if context.HeadSHA != checkRun.HeadSHA {
+	if runContext.HeadSHA != checkRun.HeadSHA {
 		return citarget.Header{}, errorf(apicode.CheckRunNotTheRuns, "the check-run head is not the head of the verified workflow run attempt")
 	}
 	if run.EventName == "pull_request" || run.EventName == "pull_request_review" {
@@ -72,9 +69,18 @@ func (s *server) ciBrokerReportIdentity(r *http.Request, commit string, run oaut
 	if err != nil {
 		return citarget.Header{}, githubReadRefusal(err, "the verified job workflow", "which maps this check run", apicode.WorkflowNotShown, apicode.WorkflowUnreadable)
 	}
-	job, err := checkrunjob.JobOf(checkRun.Name, jobs)
+	var job string
+	if run.EventName == "pull_request_review" {
+		calling, readErr := s.specReads.CallerAt(ctx, reader, run.SHA, runContext.Path)
+		if readErr != nil {
+			return citarget.Header{}, githubReadRefusal(readErr, "the entry workflow", "which maps the verified calling job", apicode.WorkflowNotShown, apicode.WorkflowUnreadable)
+		}
+		job, err = checkrunjob.JobOfCalled(checkRun.Name, calling, jobs)
+	} else {
+		job, err = checkrunjob.JobOf(checkRun.Name, jobs)
+	}
 	if err != nil {
-		return citarget.Header{}, errorf(apicode.CheckRunNoJob, "%v", err)
+		return citarget.Header{}, errorf(checkRunJobErrorCode(err), "%v", err)
 	}
 	return citarget.Header{Repository: strings.ToLower(run.Repository), Commit: checkRun.HeadSHA, TestedTree: run.SHA, Job: job, JobName: checkRun.Name, JobURL: checkRun.HTMLURL, RunID: run.ID, RunAttempt: run.Attempt, CheckRunID: run.CheckRun, EventName: run.EventName, Ref: run.Ref, JobWorkflow: workflow}, nil
 }
@@ -109,12 +115,9 @@ func (s *server) verifyCISelectionBase(ctx context.Context, header citarget.Head
 		if !contained {
 			return errorf(apicode.TestedBaseNotDefault, "the tested merge's first parent is not in default-branch history")
 		}
-	case "merge_group", "workflow_dispatch":
-		if header.EventName == "workflow_dispatch" && header.Ref == "refs/heads/"+branch {
-			return errorf(apicode.RunEventRefused, "a full dispatch of the default branch makes no nonselection claim")
-		}
+	case "merge_group":
 		if !resultCommitSHA.MatchString(comparisonHead) {
-			return errorf(apicode.ResultInput, "a merge-group or branch-dispatch selection records its fetched comparison_head")
+			return errorf(apicode.ResultInput, "a merge-group selection records its fetched comparison_head")
 		}
 		contained, err := s.specReads.OnBranch(ctx, reader, branch, comparisonHead)
 		if err != nil {

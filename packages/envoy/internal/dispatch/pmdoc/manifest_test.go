@@ -703,8 +703,8 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 // Advancing the readable version is not permission to enable an unrelated
 // writer, so those two remain creatable only at the following version.
 // It edits beside a staged element already stored in a document but refuses
-// to introduce one into a document that holds none. The reader-first route
-// proof uses the same manifest rule.
+// to introduce one into a document that holds none. The API test
+// TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass uses the same manifest rule.
 func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T) {
 	t.Parallel()
 	version := SchemaVersion()

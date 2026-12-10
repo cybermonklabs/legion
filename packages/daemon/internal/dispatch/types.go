@@ -472,10 +472,6 @@ type CheckBlock struct {
 	When            string       `json:"when"`
 	CICheck         string       `json:"ci_check,omitempty"`
 	CITarget        string       `json:"ci_target,omitempty"`
-	CITest          string       `json:"ci_test,omitempty"`
-	CIConfig        string       `json:"ci_config,omitempty"`
-	CIRepo          string       `json:"ci_repo,omitempty"`
-	CI              *CheckCI     `json:"ci,omitempty"`
 	Subject         string       `json:"subject,omitempty"`
 	Program         string       `json:"program,omitempty"`
 	ComparedWith    []CheckBasis `json:"compared_with"`
@@ -487,30 +483,6 @@ type CheckBlock struct {
 // never turn a CI-owned check into a check a role may run or record manually.
 func (check CheckBlock) CIOwned() bool {
 	return strings.TrimSpace(check.CICheck) != "" || strings.TrimSpace(check.CITarget) != ""
-}
-
-// CheckCI mirrors Dispatch's derived read, including the actual reporting job.
-// A target label is not a job name, and this metadata overrides no stored state.
-type CheckCI struct {
-	Run           string   `json:"run"`
-	State         string   `json:"state"`
-	Case          string   `json:"case"`
-	Detail        string   `json:"detail"`
-	Line          string   `json:"line"`
-	Commit        string   `json:"commit,omitempty"`
-	Repo          string   `json:"repo,omitempty"`
-	Result        string   `json:"result,omitempty"`
-	Target        string   `json:"target,omitempty"`
-	Test          string   `json:"test,omitempty"`
-	Execution     []string `json:"execution,omitempty"`
-	SelectionBase string   `json:"selection_base,omitempty"`
-	SourceCommit  string   `json:"source_commit,omitempty"`
-	JobName       string   `json:"job_name,omitempty"`
-	JobURL        string   `json:"job_url,omitempty"`
-	RunID         int64    `json:"run_id,omitempty"`
-	RunAttempt    int64    `json:"run_attempt,omitempty"`
-	CheckRunID    int64    `json:"check_run_id,omitempty"`
-	Reports       []string `json:"reports,omitempty"`
 }
 
 // CheckBasis is one commit or branch a check's results are compared with. Kind is CheckBasisNamed

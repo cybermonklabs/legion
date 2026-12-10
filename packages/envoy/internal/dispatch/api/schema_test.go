@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -62,25 +63,36 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		names[index] = typ.Name
 	}
 	want := []string{"callout", "ask", "requirement", "plan_task", "check", "decision", "reading", "plan_role"}
-	if served.Version != 15 || !slices.Equal(names, want) {
-		t.Fatalf("schema = version %d, types %v; want version 15 and %v", served.Version, names, want)
+	if !slices.Equal(names, want) {
+		t.Fatalf("schema types = %v, want %v", names, want)
 	}
 	if ciCheck, declared := served.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
 	}
-	// check's ci_repo is read from version 14 and created from version 16: this build, at version
-	// 15, writes no ci_repo, so it reads a check that names its repository and refuses a write that
-	// adds one to a document that holds none, as a build of version 14 does.
-	if ciRepo, declared := served.Types[4].Attributes.Lookup("ci_repo"); !declared || ciRepo.Kind != pmdoc.BlockAttributeString || ciRepo.Since != 14 || ciRepo.CreatableSince != 16 {
-		t.Fatalf("check attribute ci_repo = %+v (declared %v), want a string read from version 14 and created from 16", ciRepo, declared)
+	// Reader-first elements remain readable without enabling their writers.
+	for _, name := range []string{"ci_repo", "ci_target", "ci_test", "ci_config"} {
+		attribute, declared := served.Types[4].Attributes.Lookup(name)
+		if !declared || attribute.Kind != pmdoc.BlockAttributeString || attribute.Since > served.Version || attribute.CreatableSince <= served.Version {
+			t.Fatalf("check attribute %s = %+v (declared %v), want readable but not creatable in schema %d", name, attribute, declared, served.Version)
+		}
+	}
+	const staged = ":::check{#target ci_target=\"//example:checks_test\" ci_test=\"TestA/sub\" ci_config=\"race\"}\nTarget evidence.\n:::\n"
+	stored, err := pmdoc.Parse(staged)
+	if err != nil {
+		t.Fatalf("read stored target selectors: %v", err)
+	}
+	if _, err := pmdoc.ParseForWrite(staged, nil); !errors.Is(err, pmdoc.ErrSchema) {
+		t.Fatalf("new document introduced reader-only selectors: %v", err)
+	}
+	if _, err := pmdoc.ParseForWrite(staged+"\nAn edit beside the check.\n", stored); err != nil {
+		t.Fatalf("edit beside stored selectors: %v", err)
 	}
 	if parents := served.Types[6].Parents; !slices.Equal(parents, []string{"decision", "ask"}) {
 		t.Fatalf("reading parents = %v, want decision and ask", parents)
 	}
 	// decision and reading, every attribute of decision and ask's shaped are read from version 12
 	// and created from version 15: a build of version 12, 13 or 14 reads a store this build wrote and
-	// refuses to create them (readers_first_test.go), and this build, at version 15, the slice that
-	// gives them nodes, creates them.
+	// refuses to create them (readers_first_test.go). This build creates them.
 	for _, typ := range served.Types[5:7] {
 		if typ.Since != 12 || typ.CreatableSince != 15 {
 			t.Fatalf("typed block %s = since %d, creatable_since %d; want it read from version 12 and created from version 15", typ.Name, typ.Since, typ.CreatableSince)
@@ -97,12 +109,10 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if steps, declared := served.Types[3].Attributes.Lookup("steps"); !declared || steps.Kind != pmdoc.BlockAttributeString || steps.Since != 5 || steps.CreatableSince != 5 {
 		t.Fatalf("plan_task attribute steps = %+v (declared %v), want a string read and created from version 5", steps, declared)
 	}
-	// plan_role is read from version 13 and created from version 16: this build, at version 15,
-	// writes no plan_role, so it reads the block and refuses to create it, as a build of version 13
-	// or 14 does.
+	// plan_role remains readable but uncreatable in this release.
 	role := served.Types[7]
-	if role.Content != "block+" || role.Since != 13 || role.CreatableSince != 16 {
-		t.Fatalf("plan_role = content %q since %d creatable_since %d, want block+ read from version 13 and created from 16", role.Content, role.Since, role.CreatableSince)
+	if role.Content != "block+" || role.Since > served.Version || role.CreatableSince <= served.Version {
+		t.Fatalf("plan_role = content %q since %d creatable_since %d, want block+ readable but not creatable in schema %d", role.Content, role.Since, role.CreatableSince, served.Version)
 	}
 	for _, name := range []string{"type", "model"} {
 		if attribute, declared := role.Attributes.Lookup(name); !declared || attribute.Kind != pmdoc.BlockAttributeString {

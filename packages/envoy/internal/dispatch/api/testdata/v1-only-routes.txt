@@ -221,6 +221,8 @@ GET /api/v1/projects/{key}/artifacts/{slug}/summary
 GET /api/v1/projects/{key}/artifacts/{slug}/text
 POST /api/v1/projects/{key}/artifacts/{slug}/versions
 GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}
+POST /api/v1/projects/{key}/ci-selections # append-only CI selection observations (post-freeze, awaiting /api/v2)
+POST /api/v1/projects/{key}/ci-targets # append-only CI target observations (post-freeze, awaiting /api/v2)
 PUT /api/v1/projects/{key}/default-assignee
 PUT /api/v1/projects/{key}/default-repository # #4457, each project has an optional default repository, and Dispatch writes no repository mapping
 PUT /api/v1/projects/{key}/gated-steps
@@ -229,8 +231,6 @@ DELETE /api/v1/projects/{key}/proven-sessions # #4725, a project's proven-sessio
 PUT /api/v1/projects/{key}/proven-sessions # #4725, a project's proven-sessions setting, which PATCH /api/v2/projects/{key} writes
 GET /api/v1/projects/{key}/related
 POST /api/v1/projects/{key}/related
-POST /api/v1/projects/{key}/ci-selections # append-only CI selection observations (post-freeze, awaiting /api/v2)
-POST /api/v1/projects/{key}/ci-targets # append-only CI target observations (post-freeze, awaiting /api/v2)
 GET /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
 POST /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
 GET /api/v1/projects/{key}/spec-sources # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)

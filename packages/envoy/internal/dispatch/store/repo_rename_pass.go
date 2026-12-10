@@ -46,6 +46,9 @@ import (
 // row, and the table's trigger (pull_request_texts_keys) sets cited_issues from the row's body
 // again at each insert and update, so a write of that column would not hold. A texts row's repo
 // follows its head row's new name through its foreign key (on update cascade).
+// The append-only target and selection reports keep ci_target_reports.repository
+// and ci_selection_reports.repository unchanged too; their readers canonicalize
+// both columns through refs.Renames.
 //
 // A line whose table has a key with the repository in it can meet a collision: the new name gives
 // a row the key of another row. Two keys are equal when their repository is equal in lower case.

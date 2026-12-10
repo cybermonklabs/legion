@@ -329,6 +329,16 @@ func groupOutcome(reports []Report, label, test string, external bool) Answer {
 	}
 	var chosen *Answer
 	var evidence, kinds []string
+	rank := func(state string) int {
+		switch state {
+		case "fail":
+			return 2
+		case "no_result":
+			return 1
+		default:
+			return 0
+		}
+	}
 	for _, invocation := range byInvocation {
 		answer := invocationOutcome(invocation, label, test, external)
 		evidence = append(evidence, answer.Evidence...)
@@ -337,20 +347,10 @@ func groupOutcome(reports []Report, label, test string, external bool) Answer {
 				kinds = append(kinds, kind)
 			}
 		}
-		rank := func(state string) int {
-			switch state {
-			case "fail":
-				return 2
-			case "no_result":
-				return 1
-			default:
-				return 0
-			}
-		}
 		if chosen == nil || rank(answer.State) > rank(chosen.State) ||
 			rank(answer.State) == rank(chosen.State) && answerOrder(answer, *chosen) > 0 {
-			copy := answer
-			chosen = &copy
+			candidate := answer
+			chosen = &candidate
 		}
 	}
 	chosen.Evidence = evidence
@@ -363,13 +363,13 @@ func groupOutcome(reports []Report, label, test string, external bool) Answer {
 
 // invocationOutcome folds raw retries only within their configured run/shard.
 func invocationOutcome(reports []Report, label, test string, external bool) Answer {
-	newest := reports[0].Header
+	representative := reports[0].Header
 	for _, report := range reports {
-		if report.ID > newest.ID {
-			newest = report.Header
+		if report.ID > representative.ID {
+			representative = report.Header
 		}
 	}
-	answer := answerFrom(newest, label, test)
+	answer := answerFrom(representative, label, test)
 	answer.Detail = "target " + label + " has incomplete Bazel records"
 	type gridKey struct {
 		configuration string
@@ -383,9 +383,9 @@ func invocationOutcome(reports []Report, label, test string, external bool) Answ
 	raw := map[ResultID]Record{}
 	summaries := map[string]Summary{}
 	var failure *Answer
-	keepFailure := func(header Header, status string) {
+	keepFailure := func(header Header, detail string) {
 		candidate := answerFrom(header, label, test)
-		candidate.State, candidate.Detail = "fail", "target "+label+" concluded "+status
+		candidate.State, candidate.Detail = "fail", detail
 		if failure == nil || answerOrder(candidate, *failure) > 0 {
 			failure = &candidate
 		}
@@ -401,7 +401,7 @@ func invocationOutcome(reports []Report, label, test string, external bool) Answ
 				return answer
 			}
 			if failed(summary.Status) {
-				keepFailure(report.Header, summary.Status)
+				keepFailure(report.Header, "target "+label+" concluded "+summary.Status)
 			}
 			summaries[summary.Configuration] = summary
 		}
@@ -424,22 +424,11 @@ func invocationOutcome(reports []Report, label, test string, external bool) Answ
 	}
 	for _, final := range effective {
 		if failed(final.record.Status) {
-			keepFailure(final.source, final.record.Status)
+			keepFailure(final.source, "target "+label+" concluded "+final.record.Status)
 		}
 		if test != "" {
-			matches, status := 0, ""
-			for _, result := range final.record.Cases {
-				if result.Name == test {
-					matches++
-					status = result.Status
-				}
-			}
-			if matches == 1 && status == "fail" {
-				candidate := answerFrom(final.source, label, test)
-				candidate.State, candidate.Detail = "fail", fmt.Sprintf("target %s case %q failed", label, test)
-				if failure == nil || answerOrder(candidate, *failure) > 0 {
-					failure = &candidate
-				}
+			if status, unique := uniqueCase(final.record.Cases, test); unique && status == "fail" {
+				keepFailure(final.source, fmt.Sprintf("target %s case %q failed", label, test))
 			}
 		}
 	}
@@ -486,7 +475,7 @@ func invocationOutcome(reports []Report, label, test string, external bool) Answ
 		if !slices.Contains(answer.Execution, record.Execution) {
 			answer.Execution = append(answer.Execution, record.Execution)
 		}
-		if record.Execution != "executed" && record.Execution != "reused-local" && record.Execution != "reused-remote" {
+		if !knownExecution(record.Execution) {
 			return answer
 		}
 		if external && record.Execution != "executed" {
@@ -494,14 +483,7 @@ func invocationOutcome(reports []Report, label, test string, external bool) Answ
 			return answer
 		}
 		if test != "" {
-			matches, status := 0, ""
-			for _, result := range record.Cases {
-				if result.Name == test {
-					matches++
-					status = result.Status
-				}
-			}
-			if matches != 1 || status != "pass" {
+			if status, unique := uniqueCase(record.Cases, test); !unique || status != "pass" {
 				answer.Detail = fmt.Sprintf("target %s has no unique terminal pass of case %q", label, test)
 				return answer
 			}
@@ -511,6 +493,18 @@ func invocationOutcome(reports []Report, label, test string, external bool) Answ
 	answer.State = "pass"
 	answer.Detail = "target " + label + " passed from " + strings.Join(answer.Execution, ", ")
 	return answer
+}
+
+// uniqueCase reports a status only when the selector names exactly one case.
+func uniqueCase(cases []Case, test string) (status string, unique bool) {
+	matches := 0
+	for _, result := range cases {
+		if result.Name == test {
+			matches++
+			status = result.Status
+		}
+	}
+	return status, matches == 1
 }
 
 func answerFrom(header Header, label, test string) Answer {

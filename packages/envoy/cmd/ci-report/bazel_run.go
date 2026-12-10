@@ -8,7 +8,12 @@ import (
 	"strings"
 )
 
-func runBazelReports(directory, selection, unit, commit, project, command string, stdout, stderr io.Writer) int {
+type bazelReport struct {
+	directory, selection, unit, commit, project, command string
+}
+
+func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
+	directory, selection, unit, commit, project, command := report.directory, report.selection, report.unit, report.commit, report.project, report.command
 	if directory != "" && strings.TrimSpace(unit) == "" {
 		say(stderr, "--unit is required with --bazel-results")
 		return 2
@@ -34,8 +39,11 @@ func runBazelReports(directory, selection, unit, commit, project, command string
 		say(stderr, "--dispatch-cli names no command")
 		return 2
 	}
-	var payloads [][]byte
-	var configurations []string
+	type bazelPayload struct {
+		bytes []byte
+		check string
+	}
+	var payloads []bazelPayload
 	flag := "--bazel-targets-file"
 	if directory != "" {
 		batches, err := readBazelResults(directory, unit, commit)
@@ -49,7 +57,7 @@ func runBazelReports(directory, selection, unit, commit, project, command string
 				say(stderr, "%v", err)
 				return 2
 			}
-			payloads = append(payloads, payload)
+			payloads = append(payloads, bazelPayload{bytes: payload, check: fmt.Sprintf("Bazel report %d", len(payloads)+1)})
 		}
 	} else {
 		flag = "--bazel-selection-file"
@@ -64,14 +72,14 @@ func runBazelReports(directory, selection, unit, commit, project, command string
 				say(stderr, "%v", err)
 				return 2
 			}
-			payloads = append(payloads, payload)
-			configurations = append(configurations, input.Configuration)
+			payloads = append(payloads, bazelPayload{bytes: payload, check: fmt.Sprintf("Bazel selection configuration %q", input.Configuration)})
 		}
 	}
 	calls := caller{cli: cli, project: project, commit: commit, env: callEnv(os.Environ()), bound: callBound, waitDelay: callWaitDelay}
+	token := os.Getenv(resultsToken)
 	failed, written, skipped := 0, 0, 0
-	for index, payload := range payloads {
-		reply := calls.invoke([]string{flag, "-"}, string(payload))
+	for _, payload := range payloads {
+		reply := calls.invoke([]string{flag, "-"}, string(payload.bytes))
 		outcome := "reported"
 		switch {
 		case reply.skipped:
@@ -84,11 +92,7 @@ func runBazelReports(directory, selection, unit, commit, project, command string
 			failed++
 			outcome = "failed"
 		}
-		check := fmt.Sprintf("Bazel report %d", index+1)
-		if selection != "" {
-			check = fmt.Sprintf("Bazel selection configuration %q", configurations[index])
-		}
-		line := checkLine{Check: check, Test: unit, Outcome: outcome, Exit: &reply.code, ResultID: reply.id, Why: withoutToken(reply.why, os.Getenv(resultsToken))}
+		line := checkLine{Check: payload.check, Test: unit, Outcome: outcome, Exit: &reply.code, ResultID: reply.id, Why: withoutToken(reply.why, token)}
 		if err := writeLine(stdout, line); err != nil {
 			say(stderr, "write reporting outcome: %v", err)
 			return 1

@@ -320,8 +320,9 @@ func (e *Engine) lookChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // lookChecksOf is each check a look runs (D5), from read, the issue's newest read of its checks:
-// each check block of its answer whose `when` is after_merge or default_branch and that names no
-// ci_check. unread is "" for an answer that decodes, whether it lists such a check or none, and
+// each check block of its answer whose `when` is after_merge or default_branch and that is not
+// CI-owned (CIOwned: neither ci_check nor ci_target). unread is "" for an answer that decodes,
+// whether it lists such a check or none, and
 // otherwise its cause (noReadCause, readFailedCause or undecodedReadCause). The store holds no read
 // with neither an answer nor a failure (record.Postgres.PutCheckRead), so an empty answer does not
 // decode.

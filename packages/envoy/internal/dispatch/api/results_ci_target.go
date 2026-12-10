@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -16,8 +17,10 @@ import (
 // ciTargetAnswer reads the bounded chain in one database statement and uses the
 // canonical target/case outcome calculation. It makes no GitHub job read. The
 // outer CI reader has already selected the same repository/head as comparison.
-func (s *server) ciTargetAnswer(ctx context.Context, check model.CheckBlock, head delivery.NewestHead, label, test string, words lineWords) (*model.CheckCI, *model.CheckResult, error) {
-	configuration := citarget.ConfigurationKey(check.CIConfig)
+func (s *server) ciTargetAnswer(ctx context.Context, check model.CheckBlock, head delivery.NewestHead, words lineWords) (*model.CheckCI, *model.CheckResult, error) {
+	attributes := docs.CheckAttributesOfBlock(check)
+	label, test := attributes.CITarget, attributes.CITest
+	configuration := citarget.ConfigurationKey(attributes.CIConfig)
 	reports, selections, times, err := s.ciTargetEvidence(ctx, head.Repo, head.HeadSHA, label, configuration)
 	if err != nil {
 		return nil, nil, err
@@ -28,20 +31,33 @@ func (s *server) ciTargetAnswer(ctx context.Context, check model.CheckBlock, hea
 	if test != "" {
 		source += fmt.Sprintf(" case %q", test)
 	}
+	lineSource := ciTargetOfLine(source, words)
 	if configuration != "" {
 		source += "; configuration " + configuration
+		public := words.cut(words.keepThrough(configuration, len(configuration)))
+		if public == "" {
+			public = "the set the check names"
+		}
+		lineSource += "; configuration " + public
 	}
 	if answer.Base != "" {
 		source += "; selection base " + answer.Base
+		lineSource += "; selection base " + answer.Base
 	}
 	if answer.SourceCommit != "" && answer.SourceCommit != head.HeadSHA {
 		source += "; terminal source " + answer.SourceCommit
+		lineSource += "; terminal source " + answer.SourceCommit
 	}
 	if len(answer.Execution) > 0 {
-		source += "; " + strings.Join(answer.Execution, ", ")
+		execution := strings.Join(answer.Execution, ", ")
+		source += "; " + execution
+		lineSource += "; " + execution
 	}
-	ci.Line = fmt.Sprintf("- Check %s (%s): %s at %s, from %s. %s", check.BlockID, check.When, answer.State, head.HeadSHA, source, answer.Detail)
-	if answer.State != "pass" && answer.State != "fail" {
+	ci.Line = fmt.Sprintf("- Check %s (%s): %s at %s, from %s.", check.BlockID, check.When, answer.State, head.HeadSHA, lineSource)
+	if detail := words.cut(words.keepThrough(answer.Detail, checkResultReadingRunes)); detail != "" {
+		ci.Line += " " + detail
+	}
+	if answer.State != model.CIStatePass && answer.State != model.CIStateFail {
 		return ci, nil, nil
 	}
 	// Prefix compatibility is intentional. The report and check identity disambiguate
@@ -52,6 +68,18 @@ func (s *server) ciTargetAnswer(ctx context.Context, check model.CheckBlock, hea
 	return ci, result, nil
 }
 
+// ciTargetOfLine applies the same all-or-nothing name rule as ciRunOfLine.
+// A partial label or case is not the identity the check's author selected.
+func ciTargetOfLine(source string, words lineWords) string {
+	fields := strings.Fields(source)
+	for _, word := range fields {
+		if words.drops(word) {
+			return "the Bazel target the check names"
+		}
+	}
+	return strings.Join(fields, " ")
+}
+
 // ciTargetEvidence bounds database work at the same number of links the pure
 // outcome helper accepts. Each head has at most one unambiguous nonselection
 // base; cycles therefore cannot multiply paths. The terminal head at exactly
@@ -59,16 +87,17 @@ func (s *server) ciTargetAnswer(ctx context.Context, check model.CheckBlock, hea
 func (s *server) ciTargetEvidence(ctx context.Context, repository, commit, label, configuration string) ([]citarget.Report, []citarget.Selection, map[string]time.Time, error) {
 	canonical := refs.CanonicalRepoSQL(s.deps.Renames, "h.repository")
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-with recursive links as materialized (
-    select h.commit_sha,min(h.base_sha) as base_sha
-    from ci_selection_reports h join ci_selection_rows r on r.report_id=h.id
-    where lower(`+canonical+`) = lower($1) and r.target=$3 and ($5='' or h.bazel_configuration=$5)
-    group by h.commit_sha
-    having count(distinct h.base_sha)=1 and not bool_or(r.selected)
-), walk(commit_sha,depth) as (
+with recursive walk(commit_sha,depth) as (
     select $2::text,0
     union all
-    select links.base_sha,walk.depth+1 from walk join links using(commit_sha) where walk.depth<$4
+    select link.base_sha,walk.depth+1 from walk
+    cross join lateral (
+        select min(h.base_sha) as base_sha
+        from ci_selection_reports h join ci_selection_rows r on r.report_id=h.id
+        where h.commit_sha=walk.commit_sha and lower(`+canonical+`)=lower($1)
+            and r.target=$3 and ($5='' or h.bazel_configuration=$5)
+        having count(distinct h.base_sha)=1 and not bool_or(r.selected)
+    ) link where walk.depth<$4
 ), heads as (select distinct commit_sha from walk)
 select 'report',h.header || jsonb_build_object('id',h.id::text,'records',r.records,'summaries',r.summaries),h.recorded_at
 from ci_target_reports h join ci_target_rows r on r.report_id=h.id

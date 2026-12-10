@@ -162,14 +162,14 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			} else {
 				names[name] = struct{}{}
 			}
-			proved = append(proved, provedCI{check: &checks[index], name: name, repo: attributes.CIRepo, scope: s.ciRepoScopeOf(attributes.CIRepo), target: attributes.CITarget, test: attributes.CITest})
+			proved = append(proved, provedCI{check: &checks[index], name: name, repo: attributes.CIRepo, scope: s.ciRepoScopeOf(attributes.CIRepo), target: attributes.CITarget})
 		}
 	}
 	if len(proved) == 0 {
 		return nil, nil
 	}
-	// Every case below writes a line, and every line names the run, so the rule its words are kept
-	// by is read before any of them; an issue holding no check CI proves still reads nothing.
+	// Every case writes a pull-request line containing author or report text, so read
+	// its public-word rule first; an issue holding no check CI proves reads nothing.
 	words, err := s.readLineWords(ctx, s.deps.Store.Pool)
 	if err != nil {
 		return nil, err
@@ -217,7 +217,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		for _, head := range set.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 			if p.target != "" {
-				answer, result, err := s.ciTargetAnswer(ctx, *p.check, head, p.target, p.test, words)
+				answer, result, err := s.ciTargetAnswer(ctx, *p.check, head, words)
 				if err != nil {
 					return nil, err
 				}
@@ -515,7 +515,6 @@ type provedCI struct {
 	repo   string
 	scope  string
 	target string
-	test   string
 }
 
 // ciRepoScope is the scope of the repository whose heads alone a check is read at and compared
@@ -753,9 +752,9 @@ func ciUnconcluded(check model.CheckBlock, name string, head *delivery.NewestHea
 	if head != nil {
 		ci.Commit, ci.Repo = head.HeadSHA, head.Repo
 	}
-	if target := docs.CheckAttributesOfBlock(check).CITarget; target != "" {
-		ci.Target, ci.Test = target, docs.CheckAttributesOfBlock(check).CITest
-		ci.Line = fmt.Sprintf("- Check %s (%s): Bazel target %s has no result (%s). %s", check.BlockID, check.When, target, ciCase, detail)
+	if attributes := docs.CheckAttributesOfBlock(check); attributes.CITarget != "" {
+		ci.Target, ci.Test = attributes.CITarget, attributes.CITest
+		ci.Line = fmt.Sprintf("- Check %s (%s): %s has no result (%s)", check.BlockID, check.When, ciTargetOfLine("Bazel target "+attributes.CITarget, words), ciCase)
 	}
 	return ci
 }

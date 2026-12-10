@@ -564,7 +564,7 @@ func TestEveryDocumentWriteRefusesABrokenTargetCheck(t *testing.T) {
 		{"manual run", kept + ` run="bazel test //example:checks_test"`, "ci_target", "//example:checks_test", map[string]any{"ci_target": "//example:checks_test", "run": "bazel test //example:checks_test", "negative_control": "Fail the target."}},
 		{"after merge", kept + ` when="after_merge"`, "ci_target", "//example:checks_test", map[string]any{"ci_target": "//example:checks_test", "when": "after_merge", "negative_control": "Fail the target."}},
 		{"no negative control", target, "ci_target", "//example:checks_test", map[string]any{"ci_target": "//example:checks_test"}},
-		{"common configuration alone", kept + ` ci_config="ci"`, "ci_target", "//example:checks_test", map[string]any{"ci_target": "//example:checks_test", "ci_config": "ci", "negative_control": "Fail the target."}},
+		{"common configuration alone", kept + ` ci_config="ci"`, "ci_config", "ci", map[string]any{"ci_target": "//example:checks_test", "ci_config": "ci", "negative_control": "Fail the target."}},
 		{"configured manual run", kept + ` ci_config="race" run="bazel test"`, "ci_target", "//example:checks_test", map[string]any{"ci_target": "//example:checks_test", "ci_config": "race", "run": "bazel test", "negative_control": "Fail the target."}},
 		{"configured after merge", kept + ` ci_config="race" when="after_merge"`, "ci_target", "//example:checks_test", map[string]any{"ci_target": "//example:checks_test", "ci_config": "race", "when": "after_merge", "negative_control": "Fail the target."}},
 		{"configured no negative control", target + ` ci_config="race"`, "ci_target", "//example:checks_test", map[string]any{"ci_target": "//example:checks_test", "ci_config": "race"}},

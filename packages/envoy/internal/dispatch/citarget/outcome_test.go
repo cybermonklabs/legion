@@ -28,7 +28,7 @@ func TestTargetOutcomes(t *testing.T) {
 		{name: "D3 remote reuse", reports: []Report{passing("head", "reused-remote")}, state: "pass"},
 		{name: "D4 explicit base", reports: []Report{passing("base", "executed")}, selections: []Selection{nonselection("head", "base")}, state: "pass"},
 		{name: "D5 absent base", selections: []Selection{nonselection("head", "base")}, state: "no_result", reason: "no report"},
-		{name: "D6 selected without report", reports: []Report{passing("base", "executed")}, state: "no_result", reason: "nonselection"},
+		{name: "D6 selected without report", reports: []Report{passing("base", "executed")}, selections: []Selection{{Repository: "example/repository", Commit: "head", Base: "base", Targets: []SelectedTarget{{Label: target, Selected: true}}}}, state: "no_result", reason: "selected target has no report"},
 		{name: "D9 absent exact case", reports: []Report{passing("head", "executed")}, test: "TestAbsent", state: "no_result", reason: "TestAbsent"},
 		{name: "D12 nested case", reports: []Report{passing("head", "executed")}, test: "TestA/sub", state: "pass"},
 		{name: "D14 recursive base", reports: []Report{passing("ancestor", "executed")}, selections: []Selection{nonselection("head", "base"), nonselection("base", "ancestor")}, state: "pass"},

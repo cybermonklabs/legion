@@ -532,6 +532,7 @@ filegroup(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/cmd/ci-report:__pkg__",  # keep
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )

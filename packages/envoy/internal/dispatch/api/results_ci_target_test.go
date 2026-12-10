@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func TestBazelTargetResultsAtHead(t *testing.T) {
@@ -24,6 +25,19 @@ func TestBazelTargetResultsAtHead(t *testing.T) {
 	targetAttemptRows(t)
 	targetBaseRows(t)
 	targetStatusRows(t)
+	t.Run("target no-result lines keep private references out", func(t *testing.T) {
+		check := model.CheckBlock{BlockID: "target", When: "before_merge", CITarget: "//example:checks_test"}
+		detail := "LEGION-42 has no result at owner/repo#37"
+		ci := ciUnconcluded(check, check.CITarget, nil, model.CIStateNoResult, ciCaseNoHead, detail, lineWordsFor([]string{"LEGION"}, text.Origins{}))
+		if ci.Detail != detail {
+			t.Fatalf("the private diagnostic changed: %+v", ci)
+		}
+		for _, private := range []string{"LEGION-42", "owner/repo#37"} {
+			if strings.Contains(ci.Line, private) {
+				t.Errorf("public line exposes %q: %s", private, ci.Line)
+			}
+		}
+	})
 	t.Run("D16 valid selectors round-trip and every manual-result route refuses them", targetSelectorRoundTrip)
 	t.Run("D11 legacy job-only results and manual refusal", func(t *testing.T) {
 		handler, database, fake := resultsGitHubCheckRuns(t)
@@ -58,6 +72,7 @@ func TestBazelTargetResultsAtHead(t *testing.T) {
 		{name: "D7 target failed beside passing case", status: "FAILED", execution: "executed", test: "TestChecks/nested", want: "fail"},
 		{name: "D8 skipped target", status: "SKIPPED", execution: "executed", want: "no_result"},
 		{name: "D9 missing named case", status: "PASSED", execution: "executed", test: "TestAbsent", want: "no_result"},
+		{name: "D9 private exact case", status: "PASSED", execution: "executed", test: "TestAbsent LEGION-42 owner/repo#37", want: "no_result"},
 		{name: "D10 external local reuse", status: "PASSED", execution: "reused-local", external: true, want: "no_result"},
 		{name: "D10 external remote reuse", status: "PASSED", execution: "reused-remote", external: true, want: "no_result"},
 		{name: "D10 external base execution", status: "PASSED", execution: "executed", external: true, base: true, want: "pass"},
@@ -120,6 +135,11 @@ func TestBazelTargetResultsAtHead(t *testing.T) {
 			check := answer.Checks[0]
 			if check.CI.State != row.want || check.CI.Commit != actionsPullHead {
 				t.Fatalf("head result=%+v, want %s at %s", check.CI, row.want, actionsPullHead)
+			}
+			for _, private := range []string{"LEGION-42", "owner/repo#37"} {
+				if strings.Contains(check.CI.Line, private) {
+					t.Errorf("public line exposes %q: %s", private, check.CI.Line)
+				}
 			}
 			if !strings.Contains(check.CI.Line, actionsPullHead) {
 				t.Fatalf("copyable line omits its head: %s", check.CI.Line)

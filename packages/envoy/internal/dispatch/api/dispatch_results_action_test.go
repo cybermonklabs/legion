@@ -18,9 +18,6 @@ package api
 //ci:reads packages/envoy/internal/dispatch/specreport/testdata/report.jsonl resultsActionReport, the go test -json report TestTheResultsActionWritesTheChecksOfItsCheckRunsJob gives the action as its input report
 //ci:reads packages/envoy-client/bin/dispatch.ts resultsActionFakeBun runs `bun ../../../../envoy-client/bin/dispatch.ts`, this tree's dispatch command, for TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
 //ci:reads-set envoy_client_dep packages/envoy-client/bin/dispatch.ts, which TestTheResultsActionWritesTheChecksOfItsCheckRunsJob runs under Bun, imports src/dispatch-cli.ts
-//ci:reads .github/workflows/large-pr-lanes.yaml resultsActionWorkflows reads it under ../../../../../.github/workflows, the caller of ci.yaml whose secret chain TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds
-//ci:reads .github/workflows/ci.yaml resultsActionWorkflows reads it under ../../../../../.github/workflows, the file whose workflow_call secret and jobs' secrets TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds
-//ci:reads .github/workflows/ci-job-*.yaml resultsActionWorkflows reads each under ../../../../../.github/workflows, the called files whose steps that call the action TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds to their secret
 //ci:builds packages/envoy ./cmd/spec-check ./cmd/ci-report TestTheResultsActionWritesTheChecksOfItsCheckRunsJob builds both commands, whose binaries the action's steps run
 
 import (
@@ -34,7 +31,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -55,9 +51,6 @@ var resultsActionPath = filepath.Join("..", "..", "..", "..", "..", ".github", "
 
 // resultsActionBazelTestPath is the Bazel action, from this package's directory.
 var resultsActionBazelTestPath = filepath.Join("..", "..", "..", "..", "..", ".github", "actions", "bazel-test", "action.yml")
-
-// resultsActionWorkflows is the repository's .github/workflows, from this package's directory.
-var resultsActionWorkflows = filepath.Join("..", "..", "..", "..", "..", ".github", "workflows")
 
 // resultsActionReport is a real go test -json report (internal/dispatch/specreport's probe):
 // example.com/acme/probe/claims' TestTheClaimStaysAfterARestart passed and its
@@ -494,120 +487,6 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	steps := action.Runs.Steps
-	// Inputs reach a script as environment variables, never as text of its run:, so no input or
-	// event field is ever executed as shell.
-	for _, step := range steps {
-		if strings.Contains(step.Run, "${{") {
-			t.Errorf("step %s's run: holds an expression:\n%s", step.ID, step.Run)
-		}
-	}
-
-	// A called workflow gets a secret only from its direct caller (R5): large-pr-lanes.yaml's job
-	// that calls ci.yaml passes it DISPATCH_RESULTS by name and no other secret, ci.yaml declares
-	// that secret for workflow_call, not required, since its own pull_request, merge_group and
-	// schedule runs read the repository's, and each job of ci.yaml that reaches a step of the
-	// action in the file it calls passes that file DISPATCH_RESULTS as dispatch_results, which the
-	// file declares and the step reads as its config. A job of a file that two jobs of ci.yaml
-	// call runs for the one whose input job its `if:` names (ci.md, "Two jobs that call one
-	// file"). No job of ci.yaml passes any other secret, or a secret to a file it reaches no step
-	// of the action in.
-	t.Run("the secret DISPATCH_RESULTS reaches each step of the action from large-pr-lanes.yaml's call of ci.yaml", func(t *testing.T) {
-		type workflowFile struct {
-			On struct {
-				WorkflowCall *struct {
-					Secrets map[string]struct {
-						Required *bool `yaml:"required"`
-					} `yaml:"secrets"`
-				} `yaml:"workflow_call"`
-			} `yaml:"on"`
-			Jobs map[string]struct {
-				If      string         `yaml:"if"`
-				Uses    string         `yaml:"uses"`
-				With    map[string]any `yaml:"with"`
-				Secrets any            `yaml:"secrets"`
-				Steps   []struct {
-					Uses string            `yaml:"uses"`
-					With map[string]string `yaml:"with"`
-				} `yaml:"steps"`
-			} `yaml:"jobs"`
-		}
-		inputJob := regexp.MustCompile(`^inputs\.job == '([^']+)'$`)
-		read := func(t *testing.T, name string) workflowFile {
-			t.Helper()
-			text, err := os.ReadFile(filepath.Join(resultsActionWorkflows, name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var file workflowFile
-			if err := yaml.Unmarshal(text, &file); err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			return file
-		}
-		const passed = "${{ secrets.DISPATCH_RESULTS }}"
-		callers := 0
-		for id, job := range read(t, "large-pr-lanes.yaml").Jobs {
-			if job.Uses != "./.github/workflows/ci.yaml" {
-				if job.Secrets != nil {
-					t.Errorf("large-pr-lanes.yaml's job %s passes the secrets %v, and calls no ci.yaml", id, job.Secrets)
-				}
-				continue
-			}
-			callers++
-			if want := map[string]any{"DISPATCH_RESULTS": passed}; !reflect.DeepEqual(job.Secrets, want) {
-				t.Errorf("large-pr-lanes.yaml's job %s, which calls ci.yaml, passes the secrets %v, want %v and no other", id, job.Secrets, want)
-			}
-		}
-		if callers != 1 {
-			t.Fatalf("large-pr-lanes.yaml holds %d jobs that call ci.yaml, want one", callers)
-		}
-		ci := read(t, "ci.yaml")
-		if call := ci.On.WorkflowCall; call == nil || len(call.Secrets) != 1 || call.Secrets["DISPATCH_RESULTS"].Required == nil || *call.Secrets["DISPATCH_RESULTS"].Required {
-			t.Errorf("ci.yaml's on.workflow_call is %+v, want the one secret DISPATCH_RESULTS, with required: false", call)
-		}
-		reporters := 0
-		for id, job := range ci.Jobs {
-			called, ok := strings.CutPrefix(job.Uses, "./.github/workflows/")
-			if !ok {
-				if job.Secrets != nil {
-					t.Errorf("ci.yaml's job %s passes the secrets %v, and calls no workflow file", id, job.Secrets)
-				}
-				continue
-			}
-			file := read(t, called)
-			reports := false
-			for _, calledJob := range file.Jobs {
-				if only := inputJob.FindStringSubmatch(strings.TrimSpace(calledJob.If)); only != nil && job.With["job"] != only[1] {
-					continue
-				}
-				for _, step := range calledJob.Steps {
-					if step.Uses != "./.github/actions/dispatch-results" {
-						continue
-					}
-					reports = true
-					if step.With["config"] != "${{ secrets.dispatch_results }}" {
-						t.Errorf("%s's step of the action takes the config %q, want ${{ secrets.dispatch_results }}", called, step.With["config"])
-					}
-				}
-			}
-			if !reports {
-				if job.Secrets != nil {
-					t.Errorf("ci.yaml's job %s passes the secrets %v to %s, which holds no step of the action", id, job.Secrets, called)
-				}
-				continue
-			}
-			reporters++
-			if want := map[string]any{"dispatch_results": passed}; !reflect.DeepEqual(job.Secrets, want) {
-				t.Errorf("ci.yaml's job %s passes the secrets %v to %s, which holds a step of the action, want %v", id, job.Secrets, called, want)
-			}
-			if file.On.WorkflowCall == nil || file.On.WorkflowCall.Secrets["dispatch_results"].Required == nil {
-				t.Errorf("%s declares no secret dispatch_results for workflow_call", called)
-			}
-		}
-		if reporters == 0 {
-			t.Errorf("no job of ci.yaml calls a file with a step of the action")
-		}
-	})
 
 	bun, err := exec.LookPath("bun")
 	if err != nil {

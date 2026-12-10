@@ -3,8 +3,13 @@
 -- their creation stays staged by moving 16 to 17. Existing documents remain
 -- readable and editable without admitting creation of any staged element.
 --
--- Apply the releases containing 20261129073743 and 20261202010918 first: their
--- create-sequence statements remove the census's bounded-write exemptions.
+-- Apply legion-envoy-v35.152.0, the first release that holds
+-- 20261209083726_primary_version_issue_lock_order, before this release. While
+-- pending, the create-sequence statements of 20261129073743 and 20261202010918,
+-- the question-map triggers of 20261203165024 and 20261203165025, and the
+-- function and trigger changes after them through 20261209083726 each take the
+-- census's bounded-write admission of graph_nodes or graph_tuples from this
+-- migration.
 -- Every update below is one primary-key write to a complete literal value.
 -- Only migrations write these type nodes. The ask value includes the
 -- waits_on_person fact left by 20261203111020. Tuples append the changed facts

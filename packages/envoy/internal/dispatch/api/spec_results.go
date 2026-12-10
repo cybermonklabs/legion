@@ -337,15 +337,7 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 		job, err = checkrunjob.JobOf(checkRun.Name, jobs)
 	}
 	if err != nil {
-		code := apicode.CheckRunNoJob
-		var twoJobs *checkrunjob.TwoJobsError
-		var shared *checkrunjob.SharedJobNameError
-		switch {
-		case errors.As(err, &shared):
-			code = apicode.CheckRunJobNameShared
-		case errors.As(err, &twoJobs):
-			code = apicode.CheckRunTwoJobs
-		}
+		code := checkRunJobErrorCode(err)
 		writeError(w, r, code, fmt.Sprintf(
 			"the check run %d of this token's job is named %q, which names no job of %s at %s: %v",
 			run.CheckRun, checkRun.Name, workflow, run.JobWorkflowSHA, err))
@@ -584,4 +576,18 @@ func (s *server) readSpecCheckResults(ctx context.Context, project, commit, chec
 		return specCheckResults{}, err
 	}
 	return specCheckResults{Results: results, RunReads: reads}, tx.Commit(ctx)
+}
+
+// checkRunJobErrorCode keeps ambiguous job names distinct from a missing job.
+func checkRunJobErrorCode(err error) apicode.Code {
+	var twoJobs *checkrunjob.TwoJobsError
+	var shared *checkrunjob.SharedJobNameError
+	switch {
+	case errors.As(err, &shared):
+		return apicode.CheckRunJobNameShared
+	case errors.As(err, &twoJobs):
+		return apicode.CheckRunTwoJobs
+	default:
+		return apicode.CheckRunNoJob
+	}
 }
