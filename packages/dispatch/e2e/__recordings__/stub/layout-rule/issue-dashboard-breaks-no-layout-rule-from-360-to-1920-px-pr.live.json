@@ -4,8 +4,8 @@
       "frames": [
         {
           "type": "snapshot",
-          "seq": "167",
-          "changed_at": "2026-12-06T18:59:28.898856Z",
+          "seq": "170",
+          "changed_at": "2026-12-10T11:32:10.90489Z",
           "body": {
             "issue": "CORE-1",
             "project": "CORE",
