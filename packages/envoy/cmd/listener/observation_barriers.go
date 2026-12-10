@@ -88,10 +88,11 @@ var observationBarrierNames = []string{
 }
 
 // processBarrier reports whether barrier is one of the listener's process barriers, which
-// ENVOY_OBSERVATION_HOLD may hold from the start.
+// ENVOY_OBSERVATION_HOLD may hold from the start: the start's own, and census-before-fetch, so a
+// test stores what the census's first fetch takes before that fetch is made.
 func processBarrier(barrier string) bool {
 	switch barrier {
-	case barrierListenerBeforeBind, barrierListenerBeforeHealthCheck, barrierListenerBeforeOwnershipDrain:
+	case barrierListenerBeforeBind, barrierListenerBeforeHealthCheck, barrierListenerBeforeOwnershipDrain, barrierCensusBeforeFetch:
 		return true
 	}
 	return false
