@@ -624,12 +624,20 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         {foldsSidebar ? (
           <SidebarFold onOpenChange={setSidebarOpen} open={sidebarOpen} slot={setSidebar} />
         ) : marginSidebarComing || marginSidebar !== null ? null : (
+          // On a phone (under 761 px) the aside is first in the document but drawn after the
+          // column (`order-last`). Left to itself, the browser's scroll anchoring picks it as the
+          // anchor node whenever part of it is in the window, so content growing in the column
+          // above it (an answer form opening, a turn arriving) scrolls the page down by that
+          // growth and moves what the reader is looking at. Excluding it makes the browser anchor
+          // inside the column instead; `app.tsx` excludes the Navigation sidebar for the same
+          // reason. From 80rem the aside stands beside or above the column, where the column's
+          // growth does not move it, so that branch keeps the default.
           <aside
             aria-label="Issue properties"
             className={
               desktopLayout
                 ? `border-b pb-4 @min-[60rem]:order-last @min-[60rem]:w-[22rem] @min-[60rem]:shrink-0 @min-[60rem]:border-b-0 @min-[60rem]:border-l @min-[60rem]:pb-0 @min-[60rem]:pl-6 ${borderDefault}`
-                : `order-last border-t pt-4 ${borderDefault}`
+                : `order-last border-t pt-4 [overflow-anchor:none] ${borderDefault}`
             }
             data-issue-sidebar-slot=""
             ref={setSidebar}
