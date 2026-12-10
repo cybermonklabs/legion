@@ -319,10 +319,12 @@ Its bound files, and the search, are read at that pin alone (`.github/scripts/da
 So a caller passes as `--repo` a git repository that holds each pin's commit, or, for an invocation whose runs are all of one pin, that pin's own tree.
 An invocation that reads runs of two pins with a plain tree gets no reading from the table: the T1 whole-trial command, which reads `b78cebbc` and `181946b2` with one `--repo`, needs a git repository holding both commits.
 An entry whose bound hash differs at the run's pin gives nothing, and every case it does not name stays a gap.
-The entries are the T1 pins' alone, `b78cebbc` before and `181946b2` after: the `fixtureenv` binary; the fakes `statementOutcomeAdmin` and `heldDropAdmin`, each tied by its `writes` diagnostic; and `storetest`'s server by `DISPATCH_TEST_DATABASE_URL`, for the drop spans of `storetest.invalidTemplate` and `storetest.dropThenForce` in `internal/dispatch/api`'s test binary.
+The entries are the T1 pins' alone, `b78cebbc` before and `181946b2` after: the `fixtureenv` binary; the fakes `statementOutcomeAdmin` and `heldDropAdmin`, each tied by its `writes` diagnostic; and `storetest`'s server by `DISPATCH_TEST_DATABASE_URL`, for the spans of `storetest.serverTemplate`, `storetest.makeTemplate`, `storetest.clone`, `storetest.invalidTemplate` and `storetest.dropThenForce` in `internal/dispatch/api`'s test binary.
 The daemon's `testdb.go` is another blob at each of those pins, while every body the fake entries bind in it is the same at both.
-So are `storetest.go`, `server_template.go` and envoy's `testdb.go`, while every body the `storetest` entry binds in them is the same at both.
+So are `storetest.go`, `server_template.go` and envoy's `testdb.go`.
+Every body the `storetest` entry binds in them is the same at both pins but `createTestDatabase`, `makeTemplate` and `templateConn.makeBuild`, whose create spans name `strategy=wal_log` on the after side, and the entry binds each pin's own hash of those three.
 At both pins the search finds the same four setters, each in a `_test.go` file of another package: `os.Clearenv` twice in the daemon's `launcher`, a `Setenv` in `tools/models/internal/runner`, and a child's environment in `storetest`'s own tests.
+`api.test` links `storetest`, but a `_test.go` file is compiled only into its own package's test binary, so `api.test` links none of these four files.
 No entry names the head of #7215, which holds neither fake.
 
 Other binaries' logical requests use finite L–U bounds on each server and union window.
