@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "bot.go",
         "cause.go",
+        "cause_projection.go",
         "departure_evidence.go",
         "group.go",
         "intervals.go",
@@ -50,6 +51,7 @@ go_test(
         "bot_window_test.go",
         "cancelled_reentry_test.go",
         "cause_cancelled_test.go",
+        "cause_projection_test.go",
         "cause_retry_staging_test.go",
         "cause_retry_test.go",
         "cause_test.go",

@@ -1,0 +1,28 @@
+package mergebot
+
+import "slices"
+
+// runCauseOf fills only cause-derived fields. Each caller owns run identity,
+// group identity and its appropriate clock; neither input is mutated.
+func runCauseOf(record RunCause, cause Cause) RunCause {
+	verdict, named := cause.Verdict()
+	record.Verdict = string(verdict)
+	record.Named = named
+	record.Tests = nil
+	record.Cancelled = cause.Cancelled
+	if cause.Unknown != "" {
+		record.Verdict = "unknown"
+		record.Named = nil
+	}
+	for _, target := range cause.Targets {
+		record.Tests = append(record.Tests, target.Label)
+		if record.Verdict == string(CauseSplits) {
+			record.Named = append(record.Named, target.Members...)
+		}
+	}
+	slices.Sort(record.Named)
+	record.Named = slices.Compact(record.Named)
+	slices.Sort(record.Tests)
+	record.Tests = slices.Compact(record.Tests)
+	return record
+}
