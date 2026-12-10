@@ -1643,7 +1643,7 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 //
 // A request whose referenced_by_count is none (issueReadCountsBacklinks) reads no backlink count
 // of the issue's own: the dispatch command reads the issue on almost every call and shows no such
-// count, and on the issues the most documents cite the count was most of the read's database time.
+// count, and on an issue many documents cite the count is most of the read's database time.
 //
 // Each batch's results are closed before anything else reads: a batch holds its connection until
 // then, and a second connection taken while it is held is the nesting store.ErrNestedAcquire exists
@@ -1685,8 +1685,8 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 }
 
 // issueReadCountsBacklinks reads the values of GET /api/v1/issues/{key}'s referenced_by_count
-// (issueReadQuery): no value answers that the read counts the issue's backlinks, as every read of
-// the route always has, and `none` that it counts none. Any other value, an empty one or the key
+// (issueReadQuery): no value answers that the read counts the issue's backlinks, and `none` that
+// it counts none. Any other value, an empty one or the key
 // given twice is refused 400 INVALID_QUERY rather than read as either, so a caller that misspells
 // it learns it.
 func issueReadCountsBacklinks(values []string) (bool, error) {
@@ -1771,7 +1771,8 @@ type issuePullRequest struct {
 }
 
 // issueReadParts are the parts of an issue's read beyond its row, its progress and its external
-// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart), and GET
+// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart), but the issue's own
+// backlink count only where its query asks for one (issueReadCountsBacklinks), and GET
 // /api/v2/issues/{key} its artifacts unless its exclude= names them and each other part only where
 // its include= names it (the route map's J3). Given no part, readIssueParts reads the row alone:
 // one batch of the row's statement and its external links', the two statements PATCH's answer
