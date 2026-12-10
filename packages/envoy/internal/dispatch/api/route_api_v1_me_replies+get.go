@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -22,5 +23,5 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/me/threads"),
 	OAuthScopes: routeScopeSet{model.ScopePerson},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: model.MyRepliesResponse{}, Params: myRepliesQuery{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: displaymodel.MyRepliesResponse{}, Params: myRepliesQuery{}},
 })

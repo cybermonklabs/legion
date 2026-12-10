@@ -29,8 +29,10 @@
 //
 // Each directory holds one file per path and component, with fixed metadata in a separate file.
 // The command also writes the ignored aggregates dispatch-openapi.json and dispatch-openapi-v2.json.
-// Every root bun install assembles these aggregates from the committed entries before generating
-// TypeScript.
+// packages/contracts/scripts/gen-api.ts assembles these aggregates from the committed entries
+// before generating TypeScript. A developer's root bun install with lifecycle scripts enabled runs
+// it as the root postinstall, and bun run gen:api in packages/contracts runs it explicitly; CI's
+// workspace installs pass --ignore-scripts, so they run no postinstall.
 //
 // The --check flag writes nothing. It compares the committed entries with a new render.
 // It exits with status 1 for a changed, missing or extra entry and names that entry.
@@ -276,6 +278,14 @@
 //
 // The dashboard passes web_build, the entry chunk named by its index.html.
 //
+// A signed-in caller (optionalActor's browser sign-in: a session cookie, an Identity-Aware Proxy
+// assertion or a trusted identity header) must send a nonempty web_build. An absent or empty value
+// is refused before the upgrade with 400 WEB_BUILD_REQUIRED (apicode.WebBuildRequired), after the
+// authentication refusals (401 NO_IDENTITY, 401 UNAUTHORIZED). A token caller (the shared agent
+// bearer, a personal dsp_ token, a broker-issued DPoP session token or a Kubernetes service token)
+// needs no web_build and is served without one. Every nonempty value, dev and a build id that is no
+// entry chunk included, passes that check.
+//
 // The server tests retirement only for a valid entry chunk within pageBuildMaxBytes. The fleet
 // must have one live build with a different entry chunk.
 // That build’s dashboard_builds.first_started_at must be more than buildRetiredAfter ago.
@@ -301,9 +311,10 @@
 // Completing the upgrade lets the browser see the close code. A rejected upgrade only exposes 1006
 // to the page.
 //
-// The server also keeps serving the live build, missing or invalid build names, and names over
-// pageBuildMaxBytes. It keeps serving during the retirement interval, while multiple builds are
-// live, or if the retirement read fails.
+// The server keeps serving every other admitted socket: one naming the live build, a nonempty name
+// that is no entry chunk or is over pageBuildMaxBytes, and a token caller naming no build. It keeps
+// serving every socket during the retirement interval, while multiple builds are live, or if the
+// retirement read fails.
 //
 // On 4002 the dashboard stops reconnecting and offers Reload. Existing and new delivery or agent
 // views fail with BUILD_RETIRED.
