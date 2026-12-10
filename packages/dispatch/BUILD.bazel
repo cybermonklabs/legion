@@ -56,7 +56,7 @@ _WEB_DATA = _LANE_DATA + glob([
     "//.github/scripts:reads_dispatch_harness",
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
-    "//packages/dispatch:e2e/acceptance/priority-page-request.json",
+    "//packages/envoy/scripts:dispatch-acceptance/priority-page-request.json",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
@@ -127,7 +127,7 @@ bun_test(
     data = [
         source
         for source in _LANE_DATA
-        if not ("packages/dispatch/" + source).startswith("packages/dispatch/e2e/acceptance/")
+        if not ("packages/dispatch/" + source).startswith("packages/envoy/scripts/dispatch-acceptance/")
     ] + glob([
         "web/**/*.test.ts",
         "web/**/*.test.tsx",

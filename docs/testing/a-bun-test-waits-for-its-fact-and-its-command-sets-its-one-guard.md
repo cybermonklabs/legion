@@ -15,7 +15,7 @@
 - A command sets one guard, its `--timeout`.
   A row or a hook sets no timeout of its own, neither a third argument to `test` or `beforeAll` nor a `setDefaultTimeout`, because the shared wait reads the command's guard and not a row's.
   The exceptions are a row of `packages/dispatch/e2e/__tests__` that states its limit through `bounded-subprocess.ts`'s `rowLimit`;
-  a Dispatch acceptance test row that uses `rowGuard` from `packages/dispatch/e2e/acceptance/bounds.ts`;
+  a Dispatch acceptance test row that uses `rowGuard` from `packages/envoy/scripts/dispatch-acceptance/bounds.ts`;
   a row that needs more than the command's guard by design, such as one that starts a cold role pane (5-6 s, more than Bun's 5000 ms default), which calls `@legion/test-fixtures/deadline`'s `useRowGuard(ms)` for the shared wait's deadline and passes the same value as `test`'s third argument, which Bun honours as the row's kill under `bun test`, `--parallel` and `bun run test` alike, so the two agree in every mode (the guard is forgotten at the next mark, so it belongs to that one row);
   and if that row's own cleanup runs past the command's guard in raw awaits (no shared wait), its `afterEach` passes the same value as its own hook timeout, which Bun arms a clock of its own for;
   and a hook or a row whose work is one measured download or one measured process run with no shared wait in it.
