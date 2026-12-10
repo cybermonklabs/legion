@@ -630,10 +630,10 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 // Until forms each of them with the date window's end at $15, updated_to (searchWindow), and the
 // acting credential at $16.
 var (
-	searchQuery             = searchQOpener(9) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam)
-	searchQuerySeveral      = searchQOpener(9) + searchQueryBody(searchKeywordLegsSeveralSQL, searchFusedSQL, "", searchSeenParam)
-	searchQueryUntil        = searchQOpenerIn(9, searchUntil) + searchQueryBody(searchKeywordLegsUntilSQL, searchFusedSQL, "", searchSeenParamUntil)
-	searchQuerySeveralUntil = searchQOpenerIn(9, searchUntil) + searchQueryBody(searchKeywordLegsSeveralUntilSQL, searchFusedSQL, "", searchSeenParamUntil)
+	searchQuery             = searchQOpener(9, false) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam)
+	searchQuerySeveral      = searchQOpener(9, false) + searchQueryBody(searchKeywordLegsSeveralSQL, searchFusedSQL, "", searchSeenParam)
+	searchQueryUntil        = searchQOpenerIn(9, searchUntil, false) + searchQueryBody(searchKeywordLegsUntilSQL, searchFusedSQL, "", searchSeenParamUntil)
+	searchQuerySeveralUntil = searchQOpenerIn(9, searchUntil, false) + searchQueryBody(searchKeywordLegsSeveralUntilSQL, searchFusedSQL, "", searchSeenParamUntil)
 )
 
 // searchSeenParam and searchMeaningSeenParam are where each of search's own two queries binds
@@ -668,26 +668,33 @@ const (
 // fallback's rows by the words it dropped. The words the query excludes are ANDed onto that OR
 // ($base+1), since ORing the words back in without them would return the rows a -word left out;
 // a query that excludes nothing binds the empty string and takes the shorter form.
-func searchQOpener(base int) string {
-	return searchQOpenerIn(base, searchSince)
+//
+// Meaning statements inline q so a custom plan can fold inactive filters before
+// costing the vector walks. Keyword statements keep their one materialized parse.
+func searchQOpener(base int, inline bool) string {
+	return searchQOpenerIn(base, searchSince, inline)
 }
 
 // searchQOpenerIn is searchQOpener for window: under searchUntil it binds a seventh value, the
 // date window's end, as updated_to.
-func searchQOpenerIn(base int, window searchWindow) string {
+func searchQOpenerIn(base int, window searchWindow, inline bool) string {
 	until := ""
 	if window == searchUntil {
 		until = fmt.Sprintf(",\n         $%d::timestamptz as updated_to", base+6)
 	}
+	materialization := ""
+	if inline {
+		materialization = "not materialized "
+	}
 	return fmt.Sprintf(`
-with q as (select
+with q as %[8]s(select
          case when $%[1]d = '' then websearch_to_tsquery('english', $1)
               when $%[2]d = '' then websearch_to_tsquery('english', $%[1]d)
               else websearch_to_tsquery('english', $%[1]d) && websearch_to_tsquery('english', $%[2]d)
          end as tsq,
          $4::text as term, $%[3]d::text[] as own_keys,
          $%[4]d::text as status_filter, $%[5]d::text as author_filter, $%[6]d::timestamptz as updated_since%[7]s),
-`, base, base+1, base+2, base+3, base+4, base+5, until)
+`, base, base+1, base+2, base+3, base+4, base+5, until, materialization)
 }
 
 // searchKindsCTE is the kinds CTE both bodies open with: the arms whose rows the query ranks,
@@ -896,21 +903,21 @@ func (k searchKinds) statements() *searchStatements {
 		several := buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchSince, k)
 		oneUntil := buildSearchKeywordLegs(searchKeywordRank, searchOneProject, searchUntil, k)
 		severalUntil := buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchUntil, k)
-		pair.keyword = searchQOpener(9) + searchQueryBody(one, searchFusedSQL, exclude, searchSeenParam)
-		pair.keywordSeveral = searchQOpener(9) + searchQueryBody(several, searchFusedSQL, exclude, searchSeenParam)
-		pair.keywordUntil = searchQOpenerIn(9, searchUntil) +
+		pair.keyword = searchQOpener(9, false) + searchQueryBody(one, searchFusedSQL, exclude, searchSeenParam)
+		pair.keywordSeveral = searchQOpener(9, false) + searchQueryBody(several, searchFusedSQL, exclude, searchSeenParam)
+		pair.keywordUntil = searchQOpenerIn(9, searchUntil, false) +
 			searchQueryBody(oneUntil, searchFusedSQL, exclude, searchSeenParamUntil)
-		pair.keywordSeveralUntil = searchQOpenerIn(9, searchUntil) +
+		pair.keywordSeveralUntil = searchQOpenerIn(9, searchUntil, false) +
 			searchQueryBody(severalUntil, searchFusedSQL, exclude, searchSeenParamUntil)
 		if !readsMeaning { // No meaning text for this set (searchMeaningUnindexedKinds).
 			return
 		}
 		meaning := func(legs string, scope meaningProjectScope) string {
-			return searchQOpener(12) +
+			return searchQOpener(12, true) +
 				buildSearchMeaningBody(legs, searchFusedSQL, exclude, searchMeaningSeenParam, scope, searchSince, k)
 		}
 		meaningUntil := func(legs string, scope meaningProjectScope) string {
-			return searchQOpenerIn(12, searchUntil) +
+			return searchQOpenerIn(12, searchUntil, true) +
 				buildSearchMeaningBody(legs, searchFusedSQL, exclude, searchMeaningSeenParamUntil, scope, searchUntil, k)
 		}
 		pair.meaningEvery = meaning(one, meaningEveryProject)
@@ -1017,12 +1024,16 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 //     arms keep the shared index's approximate reach. Relaxed rather than
 //     strict: every arm re-ranks its rows by r (distinct on, then ranked), so nothing downstream
 //     reads the index's order.
+//   - plan_cache_mode: custom plans keep the bound project and filters visible to
+//     costing after a pooled statement is cached. A generic plan can replace an
+//     ordered HNSW walk with a project scan and sort from its sixth execution.
 //
 // Both meaning queries run in a transaction beginMeaningScan opens, and set them there.
 var searchMeaningScan = []string{
 	searchClientConnectionCheck,
 	`set local hnsw.ef_search = 400`,
 	`set local hnsw.iterative_scan = relaxed_order`,
+	`set local plan_cache_mode = force_custom_plan`,
 }
 
 // searchKeywordScan is what the keyword statement's transaction sets before it runs
@@ -1328,16 +1339,16 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // Until forms, the joined shapes a search naming the date window's end runs
 // (meaningStatementFor), take $18 updated_to (searchWindow) and the acting credential at $19.
 var (
-	searchQueryMeaning       = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningEveryProject)
-	searchQueryMeaningScoped = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningOneProject)
-	searchQueryMeaningJoined = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningOneProjectJoined)
+	searchQueryMeaning       = searchQOpener(12, true) + searchQueryMeaningBody(searchKeywordLegsSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningEveryProject)
+	searchQueryMeaningScoped = searchQOpener(12, true) + searchQueryMeaningBody(searchKeywordLegsSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningOneProject)
+	searchQueryMeaningJoined = searchQOpener(12, true) + searchQueryMeaningBody(searchKeywordLegsSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningOneProjectJoined)
 
-	searchQueryMeaningSeveral       = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSeveralSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningSeveralProjects)
-	searchQueryMeaningSeveralJoined = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSeveralSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningSeveralProjectsJoined)
+	searchQueryMeaningSeveral       = searchQOpener(12, true) + searchQueryMeaningBody(searchKeywordLegsSeveralSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningSeveralProjects)
+	searchQueryMeaningSeveralJoined = searchQOpener(12, true) + searchQueryMeaningBody(searchKeywordLegsSeveralSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningSeveralProjectsJoined)
 
-	searchQueryMeaningJoinedUntil = searchQOpenerIn(12, searchUntil) +
+	searchQueryMeaningJoinedUntil = searchQOpenerIn(12, searchUntil, true) +
 		buildSearchMeaningBody(searchKeywordLegsUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningOneProjectJoined, searchUntil, 0)
-	searchQueryMeaningSeveralJoinedUntil = searchQOpenerIn(12, searchUntil) +
+	searchQueryMeaningSeveralJoinedUntil = searchQOpenerIn(12, searchUntil, true) +
 		buildSearchMeaningBody(searchKeywordLegsSeveralUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningSeveralProjectsJoined, searchUntil, 0)
 )
 
@@ -1432,6 +1443,10 @@ func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 
 // buildSearchMeaningBody emits the selected meaning arms. keywordLegs must use the same
 // project scope, date window and kinds so the fused result observes the same filters.
+// Window-owner joins inside the candidate limit probe a primary key through a lateral LIMIT 1.
+// Inlining q can otherwise make the planner compare every owner with every window, repeatedly
+// parsing the UUID in the join filter. The key is unique, so this changes no rows;
+// owner filters still run before the candidate limit.
 func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := searchMeaningIssueArm(scope, window, seen)
 	document := `meaning_document_candidates as (
@@ -1439,7 +1454,7 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
          coalesce(i.updated_at, ds.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join artifacts a on a.id = ` + windowOwnerUUID + `
+    join lateral (select * from artifacts a where a.id = ` + windowOwnerUUID + ` limit 1) a on true
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
     join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
@@ -1457,7 +1472,7 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join asks k on k.id = `+windowItemUUID+`
+    join lateral (select * from asks k where k.id = `+windowItemUUID+` limit 1) k on true
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
@@ -1469,7 +1484,7 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
   select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join messages m on m.id = `+windowItemUUID+`
+    join lateral (select * from messages m where m.id = `+windowItemUUID+` limit 1) m on true
     join issues i on i.key = m.issue_key, q
    where e.kind = 'message_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
      and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
@@ -1810,7 +1825,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
          coalesce(i.updated_at, c.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join comments c on c.id = ` + windowItemUUID + `
+    join lateral (select * from comments c where c.id = ` + windowItemUUID + ` limit 1) c on true
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
