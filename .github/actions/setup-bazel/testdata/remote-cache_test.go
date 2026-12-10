@@ -272,6 +272,52 @@ func TestDecideReadsOnlyARunTheTrustAdmits(t *testing.T) {
 	}
 }
 
+func TestDecideTwoLevelStagingRefAndNarrowedPatternControl(t *testing.T) {
+	t.Run("admitted", func(t *testing.T) {
+		env := baseEnv(t)
+		env["GITHUB_EVENT_NAME"] = "push"
+		env["GITHUB_REF"] = "refs/heads/automation/merge-bot/019b0610-c000-7000-8000-000000000001/2"
+		out, code := command(t, env, nil, "decide")
+		decision := read(t, env["GITHUB_OUTPUT"])
+		if code != 0 || decision != "read=true\n" {
+			t.Fatalf("exit %d, decision %q, want %q; output: %s", code, decision, "read=true\n", out)
+		}
+		t.Logf("decision %q", decision)
+	})
+
+	t.Run("narrowed_pattern_control", func(t *testing.T) {
+		raw, err := os.ReadFile(os.Getenv("REMOTE_CACHE_SCRIPT"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pattern = "'ref:refs/heads/automation/merge-bot/*'"
+		if strings.Count(string(raw), pattern) != 1 {
+			t.Fatal("the script must hold exactly one staging trust pattern to narrow")
+		}
+		narrowed := filepath.Join(t.TempDir(), "remote-cache.sh")
+		body := strings.Replace(string(raw), pattern, "'ref:refs/heads/automation/merge-bot/x'", 1)
+		if err := os.WriteFile(narrowed, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("REMOTE_CACHE_SCRIPT", narrowed)
+		binary, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Run the same positive assertion in a child: its expected failure must come from
+		// read=false, not an unreadable script, missing configuration or another test.
+		cmd := exec.CommandContext(t.Context(), binary,
+			"-test.run=^TestDecideTwoLevelStagingRefAndNarrowedPatternControl$/^admitted$", "-test.v")
+		out, err := cmd.CombinedOutput()
+		exit, ok := err.(*exec.ExitError)
+		if !ok || exit.ExitCode() != 1 ||
+			!strings.Contains(string(out), `decision "read=false\n", want "read=true\n"`) {
+			t.Fatalf("narrowed trust did not fail the positive decision assertion: %v\n%s", err, out)
+		}
+		t.Logf("expected failing control:\n%s", out)
+	})
+}
+
 func TestStartReachesS3OverHTTPSWithNoProxy(t *testing.T) {
 	for _, c := range []struct{ event, ref, prefix string }{
 		{"pull_request", "refs/pull/7/merge", ""},
