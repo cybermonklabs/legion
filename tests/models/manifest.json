@@ -43,6 +43,42 @@
       "inputs": []
     },
     {
+      "id": "ci-fold",
+      "kind": "quint",
+      "protocol": "This model covers Envoy's CI evidence fold of one head: how its record orders check-run observations and read answers by their source, across expiry, reruns and crashes, and how its revisions and each pull request's settlements leave it.",
+      "owner": "INFRA-8376",
+      "dir": "tests/models/ci-fold",
+      "code": ["packages/envoy/internal/cistore"],
+      "quint": { "main": "ci_fold.qnt", "module": "ci_fold", "tests": ["ci_fold.qnt"] },
+      "properties": [
+        { "name": "neverBackward", "kind": "hold" },
+        { "name": "expiredAndMadeAgain", "kind": "witness" },
+        { "name": "readAnswered", "kind": "witness" },
+        { "name": "crashBetweenPublishAndMark", "kind": "witness" },
+        { "name": "rerunOnOneSHA", "kind": "witness" },
+        { "name": "oneSHAOnTwoPullRequests", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "lower-id-replaces-completed",
+          "patch": "tests/models/ci-fold/faults/lower-id-replaces-completed.patch",
+          "violates": "neverBackward"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 20 },
+          "exhaustive": { "workers": 4, "heap": "4G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "8G" }
+        }
+      },
+      "inputs": []
+    },
+    {
       "id": "airlock",
       "kind": "lean",
       "protocol": "The Cipher airlock model covers when the broker proxy forwards a secret and how it rewrites the request.",
