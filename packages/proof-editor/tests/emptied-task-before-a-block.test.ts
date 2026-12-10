@@ -21,13 +21,16 @@ function outline(node: ProseMirrorNode): Outline {
 }
 
 /** Deletes `word` from the first text that holds it, as a person's Backspace over it does. */
-function deleteWord(view: {
-  state: {
-    doc: ProseMirrorNode;
-    tr: { delete(from: number, to: number): unknown };
-  };
-  dispatch(tr: unknown): void;
-}, word: string): void {
+function deleteWord(
+  view: {
+    state: {
+      doc: ProseMirrorNode;
+      tr: { delete(from: number, to: number): unknown };
+    };
+    dispatch(tr: unknown): void;
+  },
+  word: string
+): void {
   let at = -1;
   view.state.doc.descendants((node, pos) => {
     if (at < 0 && node.isText && node.text?.includes(word)) at = pos + node.text.indexOf(word);
@@ -94,8 +97,18 @@ test("an emptied task keeps the paragraph it holds inside the list", async () =>
         engine.serializeMarkdown(engine.schema.nodeFromJSON(view.state.doc.toJSON())),
       ];
       expect(writings.map((saved) => outline(engine.parseMarkdown(saved)))).toEqual([
-        { type: "doc", children: [{ type: "bullet_list", children: [{ type: "list_item", children: ["paragraph:y"] }] }] },
-        { type: "doc", children: [{ type: "bullet_list", children: [{ type: "list_item", children: ["paragraph:y"] }] }] },
+        {
+          type: "doc",
+          children: [
+            { type: "bullet_list", children: [{ type: "list_item", children: ["paragraph:y"] }] },
+          ],
+        },
+        {
+          type: "doc",
+          children: [
+            { type: "bullet_list", children: [{ type: "list_item", children: ["paragraph:y"] }] },
+          ],
+        },
       ]);
     },
     { proofMarks: false }
