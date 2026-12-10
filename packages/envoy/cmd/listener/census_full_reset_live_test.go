@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -34,7 +33,7 @@ func TestLosingBothCensusObjectsStartsANewVisibleBaseline(t *testing.T) {
 	holder, _ := censusHolderOf(t, wire, a, b)
 
 	// The earlier count: Q, one of its messages removed unread.
-	fetch, _ := holder.heldAt(t, listenertest.BarrierCensusBeforeFetch)
+	fetch, _ := holder.Control.HeldAt(t, listenertest.BarrierCensusBeforeFetch)
 	q := wire.storedN(t, 300)
 	wire.deleted(t, q[20])
 	holder.Control.Release(t, fetch.ID)
@@ -45,9 +44,9 @@ func TestLosingBothCensusObjectsStartsANewVisibleBaseline(t *testing.T) {
 	})
 	wire.caughtUp(t)
 	earlier := wire.frontierRecord(t)
-	a.awaitUncounted(t, 1)
-	b.awaitUncounted(t, 1)
-	earlierA, earlierB := a.scrape(t), b.scrape(t)
+	a.AwaitSample(t, censusstate.UncountedSeries, 1)
+	b.AwaitSample(t, censusstate.UncountedSeries, 1)
+	earlierA, earlierB := a.Metrics(t), b.Metrics(t)
 	t.Logf("the earlier count's record: %+v at revision %d", *earlier.Record, earlier.Revision)
 	t.Logf("the earlier count's reads:\n%s\n%s", censusSeriesOf(earlierA), censusSeriesOf(earlierB))
 	if got := censusResets(t, a, b); got != 0 {
@@ -57,8 +56,8 @@ func TestLosingBothCensusObjectsStartsANewVisibleBaseline(t *testing.T) {
 	// B1: both objects erased, a prefix removed, the removed message of Q among it, so the 258
 	// messages of Q the earlier count counted last stay, and S stored with one of its messages
 	// removed, all while no listener runs.
-	a.stopped(t)
-	b.stopped(t)
+	a.Stopped(t)
+	b.Stopped(t)
 	wire.erased(t)
 	wire.purged(t, jetstream.WithPurgeSequence(q[42]))
 	s := wire.storedN(t, 7)
@@ -90,7 +89,7 @@ func TestLosingBothCensusObjectsStartsANewVisibleBaseline(t *testing.T) {
 	for _, listener := range []*censusListener{a, b} {
 		listener.awaitServedBaseline(t, *record.Record)
 	}
-	newA, newB := a.scrape(t), b.scrape(t)
+	newA, newB := a.Metrics(t), b.Metrics(t)
 	t.Logf("the new count's reads:\n%s\n%s", censusSeriesOf(newA), censusSeriesOf(newB))
 	if got := censusUncountedOf(t, a, b); got != 1 {
 		t.Fatalf("the largest uncounted total the listeners serve is %d, want 1: the hole of S, and none of the removed prefix", got)
@@ -104,9 +103,9 @@ func TestLosingBothCensusObjectsStartsANewVisibleBaseline(t *testing.T) {
 	requireNewBaselineLine(t, a, b)
 
 	// B2: both objects erased again, the stream's first sequence unchanged.
-	noted, _ := a.sample(t, censusstate.BaselineTimestampSeries)
-	a.stopped(t)
-	b.stopped(t)
+	noted, _ := a.Sample(t, censusstate.BaselineTimestampSeries)
+	a.Stopped(t)
+	b.Stopped(t)
 	t1 := time.Now()
 	wire.erased(t)
 	a = startCensusListener(t, uri, "census-reset-a")
@@ -133,13 +132,6 @@ func TestLosingBothCensusObjectsStartsANewVisibleBaseline(t *testing.T) {
 	}
 }
 
-// stopped stops the listener with SIGTERM and waits for its exit.
-func (l *censusListener) stopped(t *testing.T) {
-	t.Helper()
-	l.Signal(t, syscall.SIGTERM)
-	testwait.Receive(t, "the listener "+l.machineID+" to exit at its SIGTERM", l.Exited)
-}
-
 // erased deletes both census objects: the record's bucket and the census durable.
 func (w *censusWire) erased(t *testing.T) {
 	t.Helper()
@@ -156,8 +148,8 @@ func (l *censusListener) awaitServedBaseline(t *testing.T, record censusstate.Fr
 	t.Helper()
 	at := float64(record.BaselineWrittenAt.UnixNano()) / 1e9
 	testwait.Until(t, fmt.Sprintf("the listener %s to serve the baseline sequence %d written at %v", l.machineID, record.BaselineSequence, at), func() (string, bool) {
-		sequence, served := l.sample(t, censusstate.BaselineSequenceSeries)
-		written, servedAt := l.sample(t, censusstate.BaselineTimestampSeries)
+		sequence, served := l.Sample(t, censusstate.BaselineSequenceSeries)
+		written, servedAt := l.Sample(t, censusstate.BaselineTimestampSeries)
 		return fmt.Sprintf("%v at %v (served: %t, %t)", sequence, written, served, servedAt),
 			served && servedAt && sequence == float64(record.BaselineSequence) && math.Abs(written-at) < 1e-6
 	})
