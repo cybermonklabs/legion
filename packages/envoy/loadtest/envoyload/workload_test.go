@@ -50,6 +50,9 @@ type workloadTestRig struct {
 	// deregistrations they took of each session; mu guards both.
 	subscribes   []workloadTestSubscribe
 	unsubscribes map[string]int
+	// subscribeDelay, set before the run starts, is how long a stub takes to answer each
+	// registration, so a step's preparation takes a measurable time.
+	subscribeDelay time.Duration
 }
 
 // workloadTestSubscribe is a registration a stub listener took: its session, and when.
@@ -83,7 +86,9 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			r.mu.Lock()
 			r.registrations[body.SessionID] = body
 			r.subscribes = append(r.subscribes, workloadTestSubscribe{session: body.SessionID, at: time.Now()})
+			delay := r.subscribeDelay
 			r.mu.Unlock()
+			time.Sleep(delay)
 			if _, err := r.kv.Put(body.SessionID, workloadRaw(body)); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
@@ -1102,18 +1107,22 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 		// subscribes and unsubscribes are each session's registrations and deregistrations over
 		// the run.
 		subscribes, unsubscribes map[string]int
+		// steps is each step's record of how it came by its sessions: carried, started, dropped.
+		steps [2][3]int
 	}{
 		{
 			name:         "adds",
 			second:       []int{0, 1, 2, 3},
 			subscribes:   map[string]int{"load-session-00000000": 1, "load-session-00000001": 1, "load-session-00000002": 1, "load-session-00000003": 1},
 			unsubscribes: map[string]int{},
+			steps:        [2][3]int{{0, 3, 0}, {3, 1, 0}},
 		},
 		{
 			name:         "drops",
 			second:       []int{0, 1},
 			subscribes:   map[string]int{"load-session-00000000": 1, "load-session-00000001": 1, "load-session-00000002": 1},
 			unsubscribes: map[string]int{"load-session-00000002": 1},
+			steps:        [2][3]int{{0, 3, 0}, {2, 0, 1}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1153,7 +1162,69 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 			if got := run.rig.sessionUnsubscribes(); !maps.Equal(got, tc.unsubscribes) {
 				t.Errorf("the sessions deregistered %v times, want %v: only a session a step drops deregisters, and the run's end deregisters none", got, tc.unsubscribes)
 			}
+			var phases []struct {
+				StartedAt time.Time `json:"started_at"`
+				Sessions  struct {
+					Carried        int        `json:"carried"`
+					Started        int        `json:"started"`
+					Dropped        int        `json:"dropped"`
+					DropsStartedAt *time.Time `json:"drops_started_at"`
+					DropsEndedAt   *time.Time `json:"drops_ended_at"`
+				} `json:"sessions"`
+				Offered struct {
+					SessionStartsAndEndsPerMin struct {
+						Ends float64 `json:"ends"`
+					} `json:"session_starts_and_ends_per_min"`
+				} `json:"offered"`
+			}
+			if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 2 {
+				t.Fatalf("the record's phases do not read as two steps: %v (%s)", err, end.LoadSections.Phases)
+			}
+			for i, p := range phases {
+				if got := [3]int{p.Sessions.Carried, p.Sessions.Started, p.Sessions.Dropped}; got != tc.steps[i] {
+					t.Errorf("step %d came by its sessions as carried, started, dropped %v, want %v", i, got, tc.steps[i])
+				}
+				dropping := p.Sessions.Dropped > 0
+				if (p.Sessions.DropsStartedAt != nil) != dropping || (p.Sessions.DropsEndedAt != nil) != dropping {
+					t.Errorf("step %d records drop times %v and %v for %d drops", i, p.Sessions.DropsStartedAt, p.Sessions.DropsEndedAt, p.Sessions.Dropped)
+				}
+				if dropping && p.Sessions.DropsEndedAt.After(p.StartedAt) {
+					t.Errorf("step %d's drops ended at %v, after its window started at %v", i, *p.Sessions.DropsEndedAt, p.StartedAt)
+				}
+				if p.Offered.SessionStartsAndEndsPerMin.Ends != 0 {
+					t.Errorf("step %d's window counts %v session ends a minute; a drop's deregistration is no end of the window", i, p.Offered.SessionStartsAndEndsPerMin.Ends)
+				}
+			}
 		})
+	}
+}
+
+// TestAStepThatDropsAHeldRoleIsRefused runs two steps whose second drops the role the first bound:
+// the harness releases no role, since its role claims name no process, so the run refuses the step
+// rather than measure it with the role still held.
+func TestAStepThatDropsAHeldRoleIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	phase := &run.effective.Phases[0]
+	phase.Profiles = []ResolvedProfile{phase.Profiles[0], phase.Profiles[0]}
+	schedules := 0
+	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+		sessions := []ProfileSession{{ID: 0, Topics: 1, AnswerPolicy: "done", RegistrationInterval: time.Hour}, {ID: 1, Topics: 1, AnswerPolicy: "done", RegistrationInterval: time.Hour}}
+		var roles []ProfileRole
+		if schedules++; schedules == 1 {
+			roles = []ProfileRole{{ID: 0, Session: 0}}
+		}
+		return Schedule{Seed: seed, Duration: time.Second, Sessions: sessions, Roles: roles}, nil
+	}
+	end := run.run(ctx, t, "load-drop-held-role")
+	if end.Status == StatusComplete {
+		t.Fatal("a run whose second step drops a held role ended complete")
+	}
+	refused := slices.ContainsFunc(end.Failures, func(f FailureRecord) bool { return strings.Contains(f.Detail, "drops role load-role-0") })
+	if !refused {
+		t.Errorf("the run's failures %+v do not name the dropped role load-role-0", end.Failures)
 	}
 }
 
@@ -1195,5 +1266,57 @@ func TestASessionsOwnRegistrationNeverDoublesTheScheduledOnes(t *testing.T) {
 	}
 	if within != 1+3 {
 		t.Errorf("the session registered %d times from its start to its schedule's end (at %v), want its start's and the schedule's 3", within, times)
+	}
+}
+
+// TestThePhaseWindowIsItsSchedulesWindow runs a phase whose sessions take 200 ms each to register,
+// and requires its record's window to be its schedule's: it starts once every initial session has
+// registered, and lasts the schedule's duration, so neither the preparation nor the settle dilutes
+// the offered load measured over it.
+func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	run.rig.subscribeDelay = 200 * time.Millisecond
+	end := run.run(ctx, t, "load-phase-window")
+	if end.Status != StatusComplete {
+		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
+	}
+	var phases []struct {
+		PreparedAt time.Time `json:"prepared_at"`
+		StartedAt  time.Time `json:"started_at"`
+		RampEndAt  time.Time `json:"ramp_end_at"`
+		EndedAt    time.Time `json:"ended_at"`
+	}
+	if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
+		t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
+	}
+	phase := phases[0]
+	var firstArrival, lastArrival time.Time
+	for _, session := range []string{"load-session-00000000", "load-session-00000001", "load-session-00000002"} {
+		times := run.rig.subscribeTimes(session)
+		if len(times) == 0 {
+			t.Fatalf("%s never registered", session)
+		}
+		if firstArrival.IsZero() || times[0].Before(firstArrival) {
+			firstArrival = times[0]
+		}
+		if times[0].After(lastArrival) {
+			lastArrival = times[0]
+		}
+	}
+	if phase.PreparedAt.After(firstArrival) {
+		t.Errorf("prepared_at %v is after the first registration at %v", phase.PreparedAt, firstArrival)
+	}
+	if !phase.StartedAt.After(lastArrival.Add(200 * time.Millisecond)) {
+		t.Errorf("started_at %v is before the last initial registration's answer (taken at %v, answered 200 ms later)", phase.StartedAt, lastArrival)
+	}
+	if !phase.RampEndAt.Equal(phase.StartedAt) {
+		t.Errorf("ramp_end_at %v differs from started_at %v with no ramp", phase.RampEndAt, phase.StartedAt)
+	}
+	// The test schedule lasts one second; the settle and the step's reads come after its end.
+	if window := phase.EndedAt.Sub(phase.StartedAt); window < time.Second || window > 1500*time.Millisecond {
+		t.Errorf("the window lasts %v, want the schedule's 1s", window)
 	}
 }

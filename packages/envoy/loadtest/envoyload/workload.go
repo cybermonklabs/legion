@@ -1326,6 +1326,22 @@ type workloadSessions struct {
 	specs         map[string]SessionSpec
 	roles         map[string]string
 	registrations int
+	// step is how the current step came by its sessions, and preparing is whether its schedule's
+	// clock has yet to start: the starts before it are the step's own, the starts after it churn.
+	step      stepSessions
+	preparing bool
+}
+
+// stepSessions is how a step came by its sessions, the phase record's "sessions": how many it
+// carried from the step before, started and dropped before its schedule's clock started, and when
+// the deregistrations of its drops began and ended. A step's drops end before its window, so no
+// window counts one among its session ends.
+type stepSessions struct {
+	Carried        int        `json:"carried"`
+	Started        int        `json:"started"`
+	Dropped        int        `json:"dropped"`
+	DropsStartedAt *time.Time `json:"drops_started_at"`
+	DropsEndedAt   *time.Time `json:"drops_ended_at"`
 }
 
 // keepAliveInterval is how long a session whose schedule registers it every interval goes with no
@@ -1389,6 +1405,9 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	}
 	s.mu.Lock()
 	s.specs[spec.ID] = spec
+	if s.preparing {
+		s.step.Started++
+	}
 	s.mu.Unlock()
 	s.work.tracker.RecordSessionStart(time.Now().UTC())
 	s.work.ledger.PutSession(SessionRecord{SessionID: spec.ID, Topics: spec.Topics, State: SessionLive, ValidRow: true})
@@ -1420,6 +1439,7 @@ func (s *workloadSessions) carrySession(ctx context.Context, current, spec Sessi
 	spec.Topics = current.Topics
 	s.mu.Lock()
 	s.specs[spec.ID] = spec
+	s.step.Carried++
 	s.mu.Unlock()
 	s.work.ledger.PutSession(SessionRecord{SessionID: spec.ID, Topics: spec.Topics, State: SessionLive, ValidRow: true})
 	return nil
@@ -1477,6 +1497,11 @@ func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule 
 			dropped = append(dropped, id)
 		}
 	}
+	s.step, s.preparing = stepSessions{Dropped: len(dropped)}, true
+	if len(dropped) > 0 {
+		at := time.Now().UTC()
+		s.step.DropsStartedAt = &at
+	}
 	s.mu.Unlock()
 	errs := make([]error, len(dropped), len(dropped)+1)
 	next := make(chan int)
@@ -1496,6 +1521,12 @@ func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule 
 	}
 	close(next)
 	workers.Wait()
+	if len(dropped) > 0 {
+		at := time.Now().UTC()
+		s.mu.Lock()
+		s.step.DropsEndedAt = &at
+		s.mu.Unlock()
+	}
 	if err := errors.Join(append(errs, ctx.Err())...); err != nil {
 		return err
 	}
@@ -2150,8 +2181,13 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if err := sessions.beginStep(ctx, fmt.Sprintf("phase %s step %d", phase.Name, index), schedule); err != nil {
 		return err
 	}
-	started := time.Now().UTC()
-	rampEnd := started.Add(phase.Ramp)
+	// The step prepares first: its sessions start and its roles bind. Its window is its schedule's
+	// (README "ramp" and "duration"): it starts when the schedule's clock starts, its steady window
+	// at the ramp's end, and it ends with the schedule, before the settle, so neither the
+	// preparation nor the settle dilutes the offered load it measures.
+	prepared := time.Now().UTC()
+	started, rampEnd, ended := prepared, prepared.Add(phase.Ramp), time.Time{}
+	scheduleStarted := make(chan struct{})
 	firstSeq := w.tracker.LastObservedSeq()
 	beforeKV, err := w.kvSequences(ctx)
 	if err != nil {
@@ -2204,7 +2240,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 	}
 	defer func() {
-		ended := time.Now().UTC()
+		if ended.IsZero() {
+			ended = time.Now().UTC()
+		}
 		sessions.recordRegistrations()
 		byKind := RegisteredEventMakers()
 		eventNames := []string{}
@@ -2277,7 +2315,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			replayRatePerS = replayRate
 		}
 		sessions.mu.Lock()
-		live, held := len(sessions.specs), len(sessions.roles)
+		live, held, cameBy := len(sessions.specs), len(sessions.roles), sessions.step
 		sessions.mu.Unlock()
 		if ended.After(rampEnd) {
 			w.tracker.RecordGaugeSample(ended.Add(-time.Nanosecond), live, held)
@@ -2285,14 +2323,22 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		w.phases = append(w.phases, map[string]any{
 			"name": phase.Name, "profile": map[string]any{"version": profile.Version, "provisional": profile.Provisional,
 				"scale": profile.Scale, "steps": profileSteps, "axes": profileAxes, "seed": schedule.Seed},
-			"started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
-			"offered": w.tracker.MeasureSteadyWindow(rampEnd, ended), "counts": counts,
+			"prepared_at": prepared, "started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
+			"sessions": cameBy,
+			"offered":  w.tracker.MeasureSteadyWindow(rampEnd, ended), "counts": counts,
 			"answers": w.answerSummary(rampEnd, ended), "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
 			"events": eventNames, "fault": fault,
 		})
 	}()
 	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: workloadSessionConcurrency}
+	options.ScheduleStarted = func(at time.Time) {
+		started, rampEnd = at, at.Add(phase.Ramp)
+		sessions.mu.Lock()
+		sessions.preparing = false
+		sessions.mu.Unlock()
+		close(scheduleStarted)
+	}
 	firstClient := func() (*listenerclient.Client, error) {
 		for _, replica := range eventContext.liveReplicas() {
 			if client := w.clients[replica.InstanceID]; client != nil {
@@ -2486,6 +2532,14 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		replayed = make(chan replayDone, 1)
 		go func() {
+			// The replay starts at the ramp's end of the schedule's clock, as the profile's own
+			// operations do.
+			select {
+			case <-scheduleStarted:
+			case <-replayCtx.Done():
+				replayed <- replayDone{err: replayCtx.Err()}
+				return
+			}
 			if err := workloadSleep(replayCtx, phase.Ramp); err != nil {
 				replayed <- replayDone{err: err}
 				return
@@ -2495,6 +2549,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}()
 	}
 	records, err = RunScheduleOnSessions(scheduleCtx, schedule, sessions, events, options)
+	ended = time.Now().UTC()
 	if replayed != nil {
 		if err != nil {
 			stopReplay()

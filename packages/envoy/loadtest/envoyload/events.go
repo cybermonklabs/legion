@@ -845,6 +845,10 @@ type ScheduleRunOptions struct {
 	// StartConcurrency bounds parallel initial session starts and role binds
 	// when greater than 1. Zero or 1 runs them sequentially.
 	StartConcurrency int
+	// ScheduleStarted, where set, is called with the time the schedule's clock starts: once every
+	// initial session has started and every role is bound. Each operation runs at that time plus
+	// its offset, so a phase's steady window is measured from it.
+	ScheduleStarted func(time.Time)
 }
 
 // RunScheduleOnSessions merges all schedule operations and events stably by
@@ -1062,6 +1066,9 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 		return 0
 	})
 	start := e.now()
+	if opts.ScheduleStarted != nil {
+		opts.ScheduleStarted(start.UTC())
+	}
 	for _, action := range actions {
 		if action.at < 0 || action.at >= sched.Duration {
 			return records, errors.New("schedule: operation outside duration")

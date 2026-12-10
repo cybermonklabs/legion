@@ -329,8 +329,8 @@ Each entry of `builds` is one program under test.
 | `steps` | none | The stepped schedule: the multiples of the one-times profile, one step each. R4's runs use `[1, 2, 4, 6, 8, 10]`. |
 | `step_duration` | required with `steps` | Each step's duration after its ramp. |
 | `axes` | `{}` | A multiplier for each axis, by the axis's name; each other axis stays at its value. |
-| `ramp` | `0s` | The time from the phase's start to its steady window. |
-| `duration` | required without `steps` | The steady window's length: offered load is measured from the ramp's end to the phase's end. |
+| `ramp` | `0s` | The time from the start of the phase's schedule to its steady window. A step first starts its sessions and binds its roles (`prepared_at` in the record), and its schedule's clock starts once they all have (`started_at`). |
+| `duration` | required without `steps` | The steady window's length: offered load is measured from the ramp's end (`ramp_end_at`) to the end of the schedule (`ended_at`), before the settle. |
 | `replay_rate_per_s` | none | Replays the run's corpus at this rate in place of the profile's webhook axis for the phase. |
 | `events` | `[]` | Events of the catalogue, each `{event: <name>, at: <time from the phase's start>, <parameters>}`. An event the catalogues lack is refused. |
 | `fault` | none | One planted fault of the catalogue, `{fault: <name>, <parameters>}`. A fault with no maker is refused. |
@@ -441,7 +441,9 @@ A gap notice counts once as the client reads it: an answer's gap and the next fr
 `sessions_listener.go` is the one implementation, on `loadtest/listenerclient`: each simulated session has its own NATS connection and its assigned listener, and answers each word at the shares the run's seed draws.
 
 Sessions carry across the steps and phases of a run.
-A step starts the sessions its schedule adds and deregisters the ones it drops, before its window begins.
+A step starts the sessions its schedule adds and deregisters the ones it drops, and every drop's deregistration ends before its window begins, so no window counts one among its session ends.
+Each phase's record gives how its step came by its sessions under `sessions`: `carried` from the step before, `started` before its schedule's clock, `dropped`, and `drops_started_at` and `drops_ended_at`.
+The same seed gives the same carried population, since each step's sessions are its schedule's and its listener assignment depends on no population.
 A step that drops a held role, or a session that holds one, is refused: the harness makes no role release.
 The run's end closes every session's connection without a deregistration, since the cluster ends with the Job.
 Each session's own registration is a keep-alive, sent only after 1.5 of its schedule's intervals with no registration, so the schedule's registrations alone make `registrations_per_s`.
@@ -615,7 +617,7 @@ Each axis holds `value` and exactly one of `source` and `assumed`.
 
 ### The axes and their measures
 
-The run measures each axis from the harness's own record over a phase's steady window, from the ramp's end to the phase's end, never from a program's metric, and writes it under `phases[].offered` of `results.json` by the axis's name.
+The run measures each axis from the harness's own record over a phase's steady window, from the ramp's end to the end of its schedule, never from a program's metric, and writes it under `phases[].offered` of `results.json` by the axis's name.
 
 | Axis | Value in the profile | Measure in the record |
 | --- | --- | --- |
