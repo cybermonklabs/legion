@@ -1,12 +1,12 @@
 kind: Fixed
 body: |-
-  Each Dispatch writing box now keeps its own undo history, so one Ctrl+Z (Cmd+Z on a Mac) takes
-  back the whole run of typed words in Chromium, Firefox and WebKit alike, as a plain textarea
-  does, whatever the page updates while the box is typed in. In Chromium, such an update made one
-  Ctrl+Z take back a single character. Every edit the page makes in a box stays one undo step of
-  its own: a picked reference, a slash command or delivery mode picked in an agent's live
-  composer, an attachment's reference and a Quote reply. Two boxes that show one ask's unsent
-  answer or reply keep one history between them.
+  Each Dispatch writing box keeps its own undo history, so one Ctrl+Z (Cmd+Z on a Mac) takes back
+  a run of typed words in Chromium, Firefox and WebKit, even when the page changes between keys.
+  A pause over 500 ms or a move of the caret ends the run. Picks, slash commands, delivery-mode
+  picks, attachment references, Quote replies, pastes and cuts each take one undo step. Moving
+  text within a box also takes one step. Undo restores the text and selection before the edit,
+  including a backward selection. Two boxes that show one ask's unsent answer or reply share
+  one history.
 time: 2026-12-09T16:30:48Z
 custom:
   Issue: LINUX-3326
