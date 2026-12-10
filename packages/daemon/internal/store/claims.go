@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -255,7 +256,7 @@ func (s *Store) PutClaimStep(ctx context.Context, token claim.Token, step superv
 // ClaimStep is the step record of one claim: what the daemon last saw that claim's agent do, as
 // the store holds it (PutClaimStep). It is the read behind every operator answer about one claim
 // (internal/api's operatorAnswer), where reading every claim to serve one would be the whole
-// table; the listing of them all reads them with their claims (Claims).
+// table; the listing of them all reads them with their claims (claimSelect, scanClaim).
 //
 // A token no claim holds answers the zero record, which says the daemon has seen nothing of that
 // agent — the same answer a claim that has neither begun a turn nor made a call gives, and the
@@ -415,8 +416,7 @@ type storedClaim struct {
 // past this read. With the state events on (state), a claim the store holds no row of is read for
 // whether the write lists c's issue first (storedClaim.unlisted): whether the issue has a record of
 // state's project, and, only for an issue that has none, whether any claim of c's project names it.
-// That second read is rare, since almost every claim write is of a claim the store already holds,
-// and the claims table has no index on the issue.
+// That second read is rare, since almost every claim write is of a claim the store already holds.
 func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *statePublication) (storedClaim, error) {
 	var stored storedClaim
 	var storedState, by, session *string
@@ -642,14 +642,26 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
 		case when $11 = any($78::text[]) then now() end)
-		on conflict (token) do update set project = excluded.project, tree = excluded.tree,
-		issue = excluded.issue, role = excluded.role, generation = excluded.generation, tree_epoch = excluded.tree_epoch,
-		session = excluded.session, session_file = excluded.session_file,
+		on conflict (token) do update set
+		-- The five columns an index of claims reads keep their stored datum where the write sends
+		-- the same value: PostgreSQL makes an update HOT only where each indexed column's stored
+		-- and new datum are equal byte for byte, and a long session, issue or tree is stored out
+		-- of line, so the same text sent again differs from the stored toast pointer and would
+		-- make every whole-row write of that claim non-HOT (TestALongSessionsWholeRowWriteStaysHOT).
+		-- A changed value, such as a tree the claim is moved to, is written.
+		project = case when claims.project = excluded.project then claims.project else excluded.project end,
+		tree = case when claims.tree = excluded.tree then claims.tree else excluded.tree end,
+		issue = case when claims.issue = excluded.issue then claims.issue else excluded.issue end,
+		role = excluded.role, generation = excluded.generation, tree_epoch = excluded.tree_epoch,
+		session = case when claims.session = excluded.session then claims.session else excluded.session end,
+		session_file = excluded.session_file,
 		locator = excluded.locator, state = excluded.state, failure = excluded.failure,
 		pod_end = excluded.pod_end,
 		launch_failures = excluded.launch_failures, deaths = excluded.deaths,
 		prompt_failures = excluded.prompt_failures,
-		prompt_retires = excluded.prompt_retires, boot_token_hash = excluded.boot_token_hash,
+		prompt_retires = excluded.prompt_retires,
+		boot_token_hash = case when claims.boot_token_hash is not distinct from excluded.boot_token_hash
+			then claims.boot_token_hash else excluded.boot_token_hash end,
 		capability_hash = excluded.capability_hash, uncertain_streak = excluded.uncertain_streak,
 		last_start_row = excluded.last_start_row,
 		-- The number outbox_write_mark_seq hands this write, taken on the transition into
@@ -830,23 +842,230 @@ func unfitInt4(columns []int4Column) (int4Column, bool) {
 	return int4Column{}, false
 }
 
-// Claims reads every claim with its pending delivery, in token order. A stored locator that does
-// not validate refuses the whole read, naming the claim: a daemon that loaded it would believe in
-// a process it has no way to act on.
-func (s *Store) Claims(ctx context.Context) ([]supervise.Claim, error) {
-	return ReadOnly(ctx, s.pool, "read claims", func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
-		return readClaims(ctx, tx, "")
+// ClaimsPageLimit is the most claims one operator page holds (ClaimsPage).
+const ClaimsPageLimit = 1000
+
+// EveryClaimOfProject reads every claim of project with its pending delivery, in token order, in
+// one statement through claims_project: EveryClaimOfProjectTx through a read-only transaction of
+// its own. A stored locator that does not validate refuses the whole read, naming the claim: a
+// daemon that loaded it would believe in a process it has no way to act on.
+//
+// Only the three answers that hold every claim the daemon records may call it: the boot (the
+// supervisor's machines and the stranded report), the operator's list asked with no parameter, and
+// the whole state and its view observed (EveryClaimOfProjectTx). Every other caller reads the
+// claims its answer names: one claim, one issue's or a set of issues' claims, one tree's live
+// claims or the project's live claims.
+func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
+	return ReadOnly(ctx, s.pool, "read the claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return s.EveryClaimOfProjectTx(ctx, tx, project)
 	})
 }
 
-// ClaimsTx is Claims through tx's snapshot. State reports use it with their durable issue and
-// outbox reads, so a claim's state and the queued start that might wake it cannot come from two
-// moments.
-func (s *Store) ClaimsTx(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
-	return readClaims(ctx, tx, "")
+// EveryClaimOfProjectTx is EveryClaimOfProject through tx's snapshot. The whole state and the
+// stranded report read it with their durable issue and outbox reads, so a claim's state and the
+// queued start that might wake it cannot come from two moments.
+func (s *Store) EveryClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
+	return readClaims(ctx, tx, " where c.project = $1", project)
 }
 
-// ClaimTx is the claim of token through tx, as Claims reads every claim: with its pending
+// LiveClaims reads every claim of project that is not retired, with its pending delivery, in token
+// order, through claims_live: what the minute sweeps and the pod update request act on. It is
+// LiveClaimsTx through a read-only transaction of its own, so it plans with random_page_cost at
+// liveReadPageCost, scoped to the read (liveRead), since under PostgreSQL's default the planner
+// reads the whole table instead once most of the project's claims are retired.
+func (s *Store) LiveClaims(ctx context.Context, project string) ([]supervise.Claim, error) {
+	return ReadOnly(ctx, s.pool, "read the live claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return s.LiveClaimsTx(ctx, tx, project)
+	})
+}
+
+// LiveClaimsTx is LiveClaims through tx's snapshot, planned as LiveClaims plans, in a savepoint
+// of tx that it rolls back and releases. tx keeps its own random_page_cost and savepoint nesting.
+func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
+	return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
+		return readClaims(ctx, tx, " where c.project = $1 and not c.retired", project)
+	})
+}
+
+// TreeLiveClaims reads every claim of tree in project that is not retired, in token order, through
+// claims_live: the claims an operator's close of the tree stops.
+func (s *Store) TreeLiveClaims(ctx context.Context, project, tree string) ([]supervise.Claim, error) {
+	return s.readClaimsOnly(ctx, "read the live claims of tree "+tree,
+		" where c.project = $1 and c.tree = $2 and not c.retired", project, tree)
+}
+
+// IssueClaims reads every claim of issue in project, in any state, in token order, through
+// claims_issue: IssueClaimsTx through a read-only transaction of its own. A claim of the issue
+// keeps the tree it was made in, so a child carried into a tree of its own still has its claims of
+// the tree it left here.
+func (s *Store) IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error) {
+	return ReadOnly(ctx, s.pool, "read the claims of issue "+issue, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return s.IssueClaimsTx(ctx, tx, project, issue)
+	})
+}
+
+// IssueClaimsTx is IssueClaims through tx's snapshot.
+func (s *Store) IssueClaimsTx(ctx context.Context, tx pgx.Tx, project, issue string) ([]supervise.Claim, error) {
+	return readClaims(ctx, tx, " where c.issue = $1 and c.project = $2", issue, project)
+}
+
+// IssuesClaims reads every claim of the named issues in project, in any state, in token order,
+// through claims_issue: IssuesClaimsTx through a read-only transaction of its own. No issue named
+// reads no claim and opens no transaction.
+func (s *Store) IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	return ReadOnly(ctx, s.pool, "read the claims of issues "+strings.Join(issues, ","), func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return s.IssuesClaimsTx(ctx, tx, project, issues)
+	})
+}
+
+// IssuesClaimsTx is IssuesClaims through tx's snapshot. No issue named reads no claim and sends no
+// statement.
+func (s *Store) IssuesClaimsTx(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]supervise.Claim, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	return readClaims(ctx, tx, " where c.issue = any($1) and c.project = $2", issues, project)
+}
+
+// RecordClaimsTx reads, through tx's snapshot, the claims one issue's record is built from: every
+// live claim of project (claims_live) and every claim of the named issues (claims_issue), the
+// record's own issue and its tree's members, each claim once, in the order readClaims gives, so
+// the first claim of a role is the one the whole state shows. The live arm holds each live claim
+// of the named issues, so the issues' arm reads their retired claims alone. It plans as LiveClaims
+// does, with random_page_cost at liveReadPageCost in a savepoint of tx that it rolls back and
+// releases (liveRead), so its live arm reads claims_live and tx keeps its own value.
+func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]supervise.Claim, error) {
+	if issues == nil {
+		issues = []string{}
+	}
+	return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
+		return queryClaims(ctx, tx, "("+claimSelect+" where c.project = $1 and not c.retired) union all ("+
+			claimSelect+" where c.issue = any($2) and c.project = $1 and c.retired) order by token", project, issues)
+	})
+}
+
+// ClaimOfProject is the claim of token with its pending delivery, read as ReadClaim reads it, and
+// false with no error where no claim of project holds token: the operator's request for one
+// token, which answers no claim of another project, as the list of every claim of the project
+// does. It is ClaimOfProjectTx through a read-only transaction of its own.
+func (s *Store) ClaimOfProject(ctx context.Context, project string, token claim.Token) (supervise.Claim, bool, error) {
+	type found struct {
+		claim supervise.Claim
+		ok    bool
+	}
+	read, err := ReadOnly(ctx, s.pool, "read claim "+string(token), func(ctx context.Context, tx pgx.Tx) (found, error) {
+		c, ok, err := s.ClaimOfProjectTx(ctx, tx, project, token)
+		return found{claim: c, ok: ok}, err
+	})
+	return read.claim, read.ok, err
+}
+
+// ClaimOfProjectTx is ClaimOfProject through tx's snapshot: the record route's read of the
+// controller's claim, which places a caller in the controller's pod.
+func (s *Store) ClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project string, token claim.Token) (supervise.Claim, bool, error) {
+	return firstClaim(readClaims(ctx, tx, " where c.token = $1 and c.project = $2", string(token), project))
+}
+
+// firstClaim is the first of claims and true, or the zero claim and false where a read answered
+// none or failed.
+func firstClaim(claims []supervise.Claim, err error) (supervise.Claim, bool, error) {
+	if err != nil || len(claims) == 0 {
+		return supervise.Claim{}, false, err
+	}
+	return claims[0], true, nil
+}
+
+// GrantClaim is the first claim, in token order, of issue in project that stands in tree and holds
+// session, and false with no error where none does: the claim a grant's session proves itself
+// against (internal/api's claimForGrant). It reads the whole row, so a refused locator on the
+// claim it matches still fails the read. session is compared as the store keeps it
+// (supervise.Claim.HoldsSession), which the store's codec gives it; a tree or an issue the store's
+// text rule would change (a NUL, or bytes UTF-8 cannot read) is no key a stored claim can hold,
+// and answers no claim with no statement sent, since the codec would send it as another key.
+func (s *Store) GrantClaim(ctx context.Context, project, issue, tree, session string) (supervise.Claim, bool, error) {
+	if storetext.Changes(issue) || storetext.Changes(tree) || session == "" {
+		return supervise.Claim{}, false, nil
+	}
+	return firstClaim(s.readClaimsOnly(ctx, "read the claim of a session on "+issue,
+		" where c.issue = $1 and c.project = $2 and c.tree = $3 and md5(c.session) = md5($4) and c.session = $4 and c.session <> ''",
+		issue, project, tree, session))
+}
+
+// ClaimsPage is one page of the claims of project, in byte order of their tokens (the order of
+// Go's <, and of claims_project's "C" collation): at most limit claims whose token sorts after
+// after, the first page with the empty token, and whether more follow. limit runs from 1 to
+// ClaimsPageLimit; any other is refused. It reads limit+1 rows through claims_project, so the
+// answer says whether another page follows without a second statement.
+func (s *Store) ClaimsPage(ctx context.Context, project string, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	if limit < 1 || limit > ClaimsPageLimit {
+		return nil, false, fmt.Errorf("a page of claims holds 1 to %d claims, not %d", ClaimsPageLimit, limit)
+	}
+	claims, err := ReadOnly(ctx, s.pool, "read a page of the claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return queryClaims(ctx, tx, claimSelect+` where c.project = $1 and c.token > $2 collate "C" order by c.project, c.token collate "C" limit $3`,
+			project, string(after), limit+1)
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if len(claims) > limit {
+		return claims[:limit], true, nil
+	}
+	return claims, false, nil
+}
+
+// readClaimsOnly is readClaims in a read-only transaction of its own, named what.
+func (s *Store) readClaimsOnly(ctx context.Context, what, filter string, args ...any) ([]supervise.Claim, error) {
+	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return readClaims(ctx, tx, filter, args...)
+	})
+}
+
+// liveReadPageCost is the random_page_cost the reads of the project's live claims plan with
+// (LiveClaims, LiveClaimsTx, RecordClaimsTx), a solid-state disk's value, where PostgreSQL's
+// default is 4. On a seed of 141,000 claims of one project, 25,200 of them live, PostgreSQL 18
+// planned each of those reads under its default as a parallel sequential scan of claims, 17,998
+// shared blocks a call, and not through claims_live, because its cost model supposes the live rows
+// spread over every page of the table. With this value the read of the live claims and their
+// deliveries is an index scan of claims_live merged with one scan of pending_task_deliveries:
+// 3,272 blocks a call on that seed, and 17,781 on a seed of the same counts whose live claims lie
+// on every page of the table, where the plan PostgreSQL makes alone reads 18,032. liveRead takes
+// it with set local in a savepoint of the read's transaction, claims_live_read, which it rolls
+// back to once the rows are read and then releases, so no other statement plans with it.
+const liveReadPageCost = "1.1"
+
+// liveRead answers read on tx with random_page_cost at liveReadPageCost inside claims_live_read.
+// It rolls back to that savepoint, undoing the setting and recovering a transaction a failed read
+// aborted, then releases it, so tx keeps its own random_page_cost and savepoint nesting.
+// read's claims and error are answered as read gives them. A savepoint that cannot be opened or
+// set fails the read, and so does one that cannot be rolled back or released after a read that
+// succeeded, since its setting or the savepoint may still stand.
+func liveRead(ctx context.Context, tx pgx.Tx, read func() ([]supervise.Claim, error)) ([]supervise.Claim, error) {
+	if _, err := tx.Exec(ctx, "savepoint claims_live_read"); err != nil {
+		return nil, fmt.Errorf("read claims: open the savepoint of random_page_cost: %w", err)
+	}
+	var claims []supervise.Claim
+	_, err := tx.Exec(ctx, "set local random_page_cost = "+liveReadPageCost)
+	if err != nil {
+		err = fmt.Errorf("read claims: set random_page_cost: %w", err)
+	} else {
+		claims, err = read()
+	}
+	if _, undone := tx.Exec(ctx, "rollback to savepoint claims_live_read"); undone != nil {
+		if err != nil {
+			return claims, err
+		}
+		return nil, fmt.Errorf("read claims: roll back the savepoint of random_page_cost: %w", undone)
+	}
+	if _, released := tx.Exec(ctx, "release savepoint claims_live_read"); released != nil && err == nil {
+		return nil, fmt.Errorf("read claims: release the savepoint of random_page_cost: %w", released)
+	}
+	return claims, err
+}
+
+// ClaimTx is the claim of token through tx, as the boot reads every claim: with its pending
 // delivery, the entry it last served and its update round, which is what a rule of the claim's
 // own reads where a narrower read of it carries less, such as the entry it serves
 // (supervise.Claim.ServingEntry) after the released-claim read (ReleasedClaimsOf). A token no
@@ -862,10 +1081,18 @@ func ClaimTx(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim
 	return claims[0], nil
 }
 
-// readClaims reads the claims filter selects — a where clause over claims c, binding args, and ""
-// for every claim — with their pending deliveries, in token order.
+// readClaims reads the claims filter selects — a where clause over claims c that names what it
+// reads, binding args — with their pending deliveries, in token order. Every filter names a key
+// an index of claims holds (TestEveryStatementThatReadsClaimsIsInTheInventory): no read of claims
+// reads every row of the table.
 func readClaims(ctx context.Context, tx pgx.Tx, filter string, args ...any) ([]supervise.Claim, error) {
-	rows, err := tx.Query(ctx, claimSelect+filter+" order by c.token", args...)
+	return queryClaims(ctx, tx, claimSelect+filter+" order by c.token", args...)
+}
+
+// queryClaims runs query, a statement whose every row is claimSelect's, and scans its claims in the
+// order it gives.
+func queryClaims(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]supervise.Claim, error) {
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read claims: %w", err)
 	}
@@ -1009,9 +1236,10 @@ func (s *Store) IssueRunsElsewhere(ctx context.Context, project, issue, tree str
 	return running, nil
 }
 
-// HasLegacySandboxClaims is a raw JSON census used before Claims unmarshals locators. A legacy
-// per-claim Sandbox locator lacks podUid/container/generation, so the normal strict locator
-// decoder would refuse first without naming the layout migration that is needed.
+// HasLegacySandboxClaims is a raw JSON census used before the daemon start's read of every claim
+// (EveryClaimOfProject, scanClaim) decodes locators. A legacy per-claim Sandbox locator lacks
+// podUid/container/generation, so the normal strict locator decoder would refuse first without
+// naming the layout migration that is needed.
 func (s *Store) HasLegacySandboxClaims(ctx context.Context, project string) (bool, error) {
 	var legacy bool
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -1040,10 +1268,10 @@ func (s *Store) ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervis
 	return s.claimWhere(ctx, "c.boot_token_hash = $1", hash)
 }
 
-// ReadClaim is the claim of token with its pending delivery, read as Claims reads each claim at a
-// daemon start (claimSelect, scanClaim), and false with no error where no row holds token: the
-// read a machine makes after a claim write the store refused, to build itself again over the row
-// the store holds (supervise.Store.ReadClaim).
+// ReadClaim is the claim of token with its pending delivery, read as EveryClaimOfProject reads each
+// claim at a daemon start (claimSelect, scanClaim), and false with no error where no row holds
+// token: the read a machine makes after a claim write the store refused, to build itself again
+// over the row the store holds (supervise.Store.ReadClaim).
 func (s *Store) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
 	c, found, err := s.claimWhere(ctx, "c.token = $1", string(token))
 	if err != nil {
@@ -1053,8 +1281,8 @@ func (s *Store) ReadClaim(ctx context.Context, token claim.Token) (supervise.Cla
 }
 
 // claimWhere is the one claim, with its pending delivery, that the condition where holds for with
-// arg as its $1, read in a read-only transaction as Claims reads each claim (claimSelect,
-// scanClaim), and false with no error where no row does.
+// arg as its $1, read in a read-only transaction as EveryClaimOfProject reads each claim
+// (claimSelect, scanClaim), and false with no error where no row does.
 func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervise.Claim, bool, error) {
 	var c supervise.Claim
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -1575,7 +1803,7 @@ func roundRepositoryColumns(c supervise.Claim) (repository, round string) {
 // of the claim leaves both standing through the end of the round they were written with and the
 // open of the next, and this release recorded no repository for that next round's pod. A
 // name written with round that is no repository is an error rather than no repository, as a
-// locator that does not validate is (Claims): the daemon writes only a name it parsed, so such a
+// locator that does not validate is (scanClaim): the daemon writes only a name it parsed, so such a
 // value is a row somebody edited, and read as none it would send the roles of a gone pod to the
 // issue branch at origin, which is not where their work is.
 func roundRepositoryOf(repository, written, round string) (ghrepo.Repository, error) {

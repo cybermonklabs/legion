@@ -165,7 +165,7 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 		counted, err := pmdoc.CountTasksMarkdown(markdown)
 		if err != nil {
 			slog.Warn("dispatch: the issue read at a cut cannot read the spec's version at the cut; counting no task",
-				"issue", key, "error", err)
+				"issue", key, "error", docs.LoggedError(err))
 			counted = pmdoc.TaskProgress{}
 		}
 		tasks[key] = nil
@@ -186,7 +186,7 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 //     answer carries display trees (trees), for an ask whose wording at the cut no record gives:
 //     a restore changed it with no event, at a time no record gives (reason E,
 //     asof.AsksWordingUnknownStatement);
-//   - waiting_on_person where the records at the cut give no person: no one handed the ask on,
+//   - waiting_on_person where the records at the cut give no person: the ask named no recipient,
 //     its issue held nobody, and its project's default assignee is unknown at the cut, which the
 //     projects shadow gives as null (reason D); the read then gives no person;
 //   - approval.documents of an approval request whose state at the cut names no document, written

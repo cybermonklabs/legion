@@ -382,6 +382,40 @@ type fakeStore struct {
 	agents    map[string]map[claim.Agent]claim.Role
 	planErr   error
 	planReads int
+	// read is each claims read the runtime made, in order, as `<read>(<arguments>)`: what a test
+	// holds a caller to beside its answer (claimsReads).
+	read []string
+}
+
+// claimsReads is every claims read the runtime made of the store since the last call, and
+// forgets them.
+func (s *fakeStore) claimsReads() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	read := s.read
+	s.read = nil
+	return read
+}
+
+// issueClaimsOf is the claims of project's issues in claims, in their order.
+func issueClaimsOf(claims []supervise.Claim, project string, issues ...string) []supervise.Claim {
+	var of []supervise.Claim
+	for _, c := range claims {
+		if c.Project == project && slices.Contains(issues, c.Issue) {
+			of = append(of, c)
+		}
+	}
+	return of
+}
+
+// claimOfToken is token's claim in claims, and false where none holds it.
+func claimOfToken(claims []supervise.Claim, token claim.Token) (supervise.Claim, bool) {
+	for _, c := range claims {
+		if c.Token == token {
+			return c, true
+		}
+	}
+	return supervise.Claim{}, false
 }
 
 // runningClaim is a claim of an issue that runs a process (token:state), in tree.
@@ -430,10 +464,27 @@ func (s *fakeStore) ClaimUnretired(_ context.Context, token claim.Token) (bool, 
 	defer s.mu.Unlock()
 	return s.unretired[token], nil
 }
-func (s *fakeStore) Claims(context.Context) ([]supervise.Claim, error) {
+
+func (s *fakeStore) IssueClaims(_ context.Context, project, issue string) ([]supervise.Claim, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.claims), nil
+	s.read = append(s.read, fmt.Sprintf("IssueClaims(%s, %s)", project, issue))
+	return issueClaimsOf(s.claims, project, issue), nil
+}
+
+func (s *fakeStore) IssuesClaims(_ context.Context, project string, issues []string) ([]supervise.Claim, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = append(s.read, fmt.Sprintf("IssuesClaims(%s, %s)", project, strings.Join(issues, ",")))
+	return issueClaimsOf(s.claims, project, issues...), nil
+}
+
+func (s *fakeStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = append(s.read, fmt.Sprintf("ReadClaim(%s)", token))
+	c, found := claimOfToken(s.claims, token)
+	return c, found, nil
 }
 func (s *fakeStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
 	s.mu.Lock()
@@ -1529,18 +1580,24 @@ func (g *rig) createPod(s *sandbox) {
 	}
 	// A new pod's role launchers are new processes, bound to its exact UID. The runtime waits
 	// for their first state instead of treating the previous pod's connection as current.
-	g.commandsMu.Lock()
-	var reconnect []claim.Token
-	for token := range g.wanted {
-		if SandboxName(token) == s.Name {
-			reconnect = append(reconnect, token)
-		}
-	}
-	g.commandsMu.Unlock()
+	reconnect := g.wantedRolesOf(s.Name)
 	_ = g.kube.Tracker().Add(pod)
 	for _, token := range reconnect {
 		g.connect(token)
 	}
+}
+
+// wantedRolesOf returns a snapshot of the launcher tokens the rig wants in the named pod.
+func (g *rig) wantedRolesOf(name string) []claim.Token {
+	g.commandsMu.Lock()
+	defer g.commandsMu.Unlock()
+	var reconnect []claim.Token
+	for token := range g.wanted {
+		if SandboxName(token) == name {
+			reconnect = append(reconnect, token)
+		}
+	}
+	return reconnect
 }
 
 // runningStatus is a Running issue pod's status: workspace-init done and its one container running.
@@ -1726,9 +1783,15 @@ func nextGeneration(spec runtime.SpawnSpec, generation uint64) runtime.SpawnSpec
 // recreatePod has the controller stand-in make the Sandbox name's pod again outside any launch, as
 // Agent Sandbox does after an eviction or a node loss: the pod with uid bound goes, and the
 // controller creates one from the template the Sandbox stores, under the same name, a new uid and
-// the same owner. It returns the new pod's uid once the pod store holds it.
+// the same owner. The stand-in then connects again, on its own goroutine, the fake launcher of each
+// role the rig wants in that pod (createPod). recreatePod snapshots those roles with wantedRolesOf
+// before it deletes the pod. It returns the new pod's uid once the pod store holds that pod and
+// launchers.state reports a ready, open session of that uid for every snapshotted role.
+// A reconnect that came after the return would close the session the caller had made for that
+// role since (redial), because the newest accept replaces the one before it.
 func (g *rig) recreatePod(name, bound string) string {
 	g.t.Helper()
+	reconnect := g.wantedRolesOf(name)
 	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
 		g.t.Fatal(err)
 	}
@@ -1739,6 +1802,14 @@ func (g *rig) recreatePod(name, bound string) string {
 			return false
 		}
 		recreated = string(pod.UID)
+		return true
+	})
+	g.eventually(fmt.Sprintf("a ready, open launcher session from the recreated pod %s for each of %v", recreated, reconnect), func() bool {
+		for _, token := range reconnect {
+			if _, ready := g.r.launchers.state(token, recreated); !ready {
+				return false
+			}
+		}
 		return true
 	})
 	return recreated

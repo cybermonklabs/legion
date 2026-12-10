@@ -1,0 +1,54 @@
+package docs
+
+import (
+	"strings"
+	"testing"
+	"unsafe"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestDocumentReadCacheCountsRetainedBlockAttributes(t *testing.T) {
+	t.Parallel()
+	spare := make([]model.BlockAttributeValue, 1, 128)
+	spare[0] = model.BlockAttributeValue{Name: "run", Value: "echo ok", Kind: "string"}
+	encoded := []model.BlockAttributeValue{{Name: "run", Value: strings.Repeat("x", 8192), Kind: "string"}}
+	for _, tc := range []struct {
+		name       string
+		attributes []model.BlockAttributeValue
+		heldBytes  int64
+	}{
+		{
+			name:       "spare attribute capacity",
+			attributes: spare,
+			heldBytes:  int64(cap(spare)) * int64(unsafe.Sizeof(model.BlockAttributeValue{})),
+		},
+		{
+			name:       "encoded attribute value",
+			attributes: encoded,
+			heldBytes:  int64(len(encoded[0].Value)),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := &documentRead{
+				artifactID: "large",
+				blocks:     []model.ArtifactBlock{{Attributes: tc.attributes}},
+			}
+			read.weight = read.measure()
+			// The attributes alone fill the entry's eighth of the budget. The entry's
+			// other retained storage therefore makes it too heavy to cache.
+			cache := newDocumentReads(8 * tc.heldBytes)
+			cache.put(read)
+			if cache.get(read.artifactID, read.stamp) != nil {
+				t.Fatalf("cached an entry whose attributes alone hold its %d-byte share", tc.heldBytes)
+			}
+
+			small := &documentRead{artifactID: "small"}
+			small.weight = small.measure()
+			cache.put(small)
+			if cache.get(small.artifactID, small.stamp) != small {
+				t.Fatal("the same budget refused a small document read")
+			}
+		})
+	}
+}

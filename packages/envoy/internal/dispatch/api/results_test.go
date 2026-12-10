@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -366,6 +367,37 @@ func TestThePullRequestLineCarriesTheReading(t *testing.T) {
 				t.Fatalf("the line carries the check's own words: %q", line)
 			}
 		})
+	}
+}
+
+func TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded(t *testing.T) {
+	t.Parallel()
+	handler, db, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "RESROLE", "Result role", "A spec\n")
+	owner := "/api/v1/issues/" + issue.Key
+	uploadDocument(t, handler, owner, "verification.md", twoChecks)
+	const role, session = "qa2", "ses-qa2"
+	holdRole(t, handler, issue.Key, role, session)
+	body := resultBody("k1", "pass", headCommit, map[string]any{
+		"role": role, "actor": map[string]any{"kind": "session", "id": session},
+	})
+	recorded := bearerRequest(t, handler, http.MethodPost, owner+"/results", body)
+	if recorded.Code != http.StatusCreated {
+		t.Fatalf("record a result naming %s: status=%d body=%s", role, recorded.Code, recorded.Body.String())
+	}
+	id := decodeBody[recordedResult](t, recorded).Result.ID
+	var storedRole string
+	if err := db.Pool.QueryRow(t.Context(), `select role from check_results where id = $1`, id).Scan(&storedRole); err != nil {
+		t.Fatalf("read the stored result role: %v", err)
+	}
+	if storedRole != role {
+		t.Fatalf("stored role = %q, want %q", storedRole, role)
+	}
+
+	body["role"] = "Qa"
+	refused := bearerRequest(t, handler, http.MethodPost, owner+"/results", body)
+	if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "RESULT_INPUT" {
+		t.Fatalf("record a result naming Qa: status=%d body=%s, want 400 RESULT_INPUT", refused.Code, refused.Body.String())
 	}
 }
 
@@ -2411,7 +2443,7 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main"}}]`, issueKey+" work", headCommit)
 	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,
@@ -2476,7 +2508,7 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 		fmt.Fprint(w, `[]`)
 	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,
@@ -2534,7 +2566,7 @@ func TestAResultOfAnIssueRecordedUnderARepositorysOldNameStandsAtItsHead(t *test
 		fmt.Fprint(w, `[]`)
 	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	database, renames := renamedRepositoryStore(t, "RENM", "oldco/gadgets", "acme/gadgets")
 	handler, _, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
@@ -2647,7 +2679,7 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 			"head":{"ref":"legion/child","sha":%q},"base":{"ref":"main"}}]`, childKey+" work", headCommit)
 	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,

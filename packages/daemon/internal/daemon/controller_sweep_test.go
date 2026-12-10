@@ -36,7 +36,12 @@ func (liveTrees) IssueSandboxHome(context.Context, string, string) (string, erro
 func (s liveTrees) ClaimUnretired(_ context.Context, token claim.Token) (bool, error) {
 	return token != "" && token == s.unretired, nil
 }
-func (liveTrees) Claims(context.Context) ([]supervise.Claim, error) { return nil, nil }
+func (liveTrees) IssueClaims(context.Context, string, string) ([]supervise.Claim, error) {
+	return nil, nil
+}
+func (liveTrees) IssuesClaims(context.Context, string, []string) ([]supervise.Claim, error) {
+	return nil, nil
+}
 func (liveTrees) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }

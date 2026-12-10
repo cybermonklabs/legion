@@ -5,7 +5,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"reflect"
 	"slices"
 	"strconv"
@@ -24,9 +23,11 @@ import (
 
 const (
 	// statePodUID is the pod populatedState's LEGION-208 workers run in, and statePodAddr its
-	// address, from which that pod's plugin asks for the state.
-	statePodUID  = "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11"
-	statePodAddr = "10.1.24.6"
+	// address, from which that pod's plugin asks for the state. statePodIssue is the issue whose
+	// claims can name that pod, the key its workspace-init provisions.
+	statePodUID   = "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11"
+	statePodAddr  = "10.1.24.6"
+	statePodIssue = "LEGION-208"
 )
 
 // contract45ClaimView is every key the claim view of contract 45's strict reader knows
@@ -47,12 +48,7 @@ func stateOptions(state State, claims []supervise.Claim) Options {
 	return Options{
 		Steps: config.DesignGateRootIssues.Steps(),
 		State: fakeSource{state: state, claims: claims}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
-		CallerPod: func(addr netip.Addr) (string, bool) {
-			if addr == netip.MustParseAddr(statePodAddr) {
-				return statePodUID, true
-			}
-			return "", false
-		},
+		CallerPod: fixturePodOf,
 	}
 }
 
@@ -1405,18 +1401,19 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // fixAttemptsContract is served `fixAttempts` of 0 on each pull request and `max_fix_attempts` of
 // 3 in the settings block (withFixAttempts, withMaxFixAttempts); a caller below
 // stateMachineContract is served the issue without the seven keys that contract added
-// (withoutStateMachineFields); and a caller below causeTimesContract is served each claim view
-// without `lastDeathAt` and `lastStartFailureAt` (withoutCauseTimes), and a caller below
+// (withoutStateMachineFields); a caller below causeTimesContract is served each claim view
+// without `lastDeathAt` and `lastStartFailureAt` (withoutCauseTimes); a caller below
 // p0BoundContract the admission without `p0Holders` and `p0Bound` (withoutP0Start) and each issue
-// without `resolvedPriority` and `priorityFrom` (withoutResolvedPriority): every row of those
-// tables but the ones served this daemon's own body is below both. Those are four rows of
-// TestTheStateRouteServesAPodItsPluginContractsClaimViews's table (a pod at shapedAnswersContract,
-// a pod at the project release entry's number, a pod whose claims record no contract and a caller
-// in no pod) and three of memory_test.go's, whose one pod at this contract stands where this
-// file's table has the first two. A caller below the production-checks entry is served no
-// `productionChecks` on an issue and none in its close wait (withoutProductionChecks). Every
-// other key of the settings block is served as this contract writes it, since no reader types it
-// (answers.go's typedSettings). One
+// without `resolvedPriority` and `priorityFrom` (withoutResolvedPriority); and a caller below
+// pullRequestsContract each issue without `pullRequests` (withoutPullRequests): every row of those
+// tables but the ones served this daemon's own body is below both causeTimesContract and
+// p0BoundContract. Those are four rows of TestTheStateRouteServesAPodItsPluginContractsClaimViews's
+// table (a pod at shapedAnswersContract, a pod at the project release entry's number, a pod whose
+// claims record no contract and a caller in no pod) and three of memory_test.go's, whose one pod
+// at this contract stands where this file's table has the first two. A caller below the
+// production-checks entry is served no `productionChecks` on an issue and none in its close wait
+// (withoutProductionChecks). Every other key of the settings block is served as this contract
+// writes it, since no reader types it (answers.go's typedSettings). One
 // contract decides the stand-ins, because the two sides of a caller's shaping part only below
 // ServingFloor, which is below fixAttemptsContract as every number this is called with is.
 // Below deliveryRankContract the caller sees no admission.rank and sees the root's board place as rootRank.
@@ -1465,6 +1462,9 @@ func servedShape(want map[string]any, contract int) {
 			if contract < stateMachineContract {
 				delete(pull, "mergeState")
 			}
+		}
+		if contract < entryNumber(pullRequestsContract) {
+			delete(issue, "pullRequests")
 		}
 		if check, carries := issue["check"].(map[string]any); carries && contract < checkRoleContract {
 			delete(check, "role")
