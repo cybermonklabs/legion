@@ -89,7 +89,7 @@ func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T
 		sizesBefore tableSizes
 	)
 
-	if !t.Run("the fixture stands in production's figures", func(t *testing.T) {
+	if !t.Run("the fixture's live bytes and sizes on disk before the sweep are read", func(t *testing.T) {
 		fixture := storetest.OpenFilled(t, sizeTemplate)
 		before = keywordBytes(t, fixture)
 		sizesBefore = keywordTableSizes(t, fixture)
