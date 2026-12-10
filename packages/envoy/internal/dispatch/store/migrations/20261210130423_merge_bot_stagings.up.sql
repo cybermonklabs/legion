@@ -1,5 +1,4 @@
--- census: 20261209125306_merge_bot_stagings.census.sql
--- replaces: 20261209125306_merge_bot_stagings.up.sql sha256:921830fd1cf6d77b5634dbf1075d0c726d85ab37d539c8ea18a4440e70d4b6cd
+-- census: 20261210130423_merge_bot_stagings.census.sql
 -- Persist each staging's members, build, retry context and terminal verdict so a
 -- replacement process resumes the same group. The partial unique index permits
 -- only one in-flight staging per repository.
