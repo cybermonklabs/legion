@@ -654,8 +654,8 @@ func (s *server) canonicalCaller(r *http.Request) (model.Actor, workgraph.Actor,
 func (s *server) canonicalResolution(ctx context.Context, r *http.Request, q queryer, built canonicalBuild, caller model.Actor, actor workgraph.Actor) (canonicalResolution, error) {
 	resolved := canonicalResolution{Built: built, Actor: actor}
 	// A claim the build returned that names some but not all of its parts is refused before any
-	// record is read: the 400 then depends on the request alone, so it never shows whether a work
-	// the caller cannot see exists.
+	// named work's records are read: the 400 then depends on the request alone, so it never shows
+	// whether a work the caller cannot see exists.
 	for _, claim := range built.Claims {
 		if _, err := claim.named(); err != nil {
 			return resolved, err

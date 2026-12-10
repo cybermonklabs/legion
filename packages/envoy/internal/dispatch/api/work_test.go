@@ -1080,8 +1080,12 @@ func TestABindingIntoAnotherSourcesIssueIsRefused(t *testing.T) {
 // workflow unbound (commitOriginalWorkflow), and OTHER becomes private. A session whose token names
 // no project, and who sees neither work, sends a handover that names manager_claim alone to the
 // bound work, to the unbound work and to an ID that names no work, and a management acquire that
-// names holder_claim alone to the bound work and to that ID. Each is refused 400 WORK_INPUT,
-// nothing changes and no operation is stored.
+// names holder_claim alone to the bound work and to that ID. A selection's build returns each
+// binding's manager claim and each reservation's holder claim, so the session also sends POST
+// /api/v2/work-selections: a selection whose one binding binds the bound work's original and
+// names manager_claim alone, and a selection whose one management acquire names holder_claim
+// alone, of the bound work and of that ID. Each is refused 400 WORK_INPUT, nothing changes and no
+// operation is stored.
 func TestAnIncompleteClaimIsRefusedAlikeWhetherOrNotAHiddenWorkExists(t *testing.T) {
 	t.Parallel()
 	rig := newCanonicalRig(t, true)
@@ -1124,6 +1128,19 @@ func TestAnIncompleteClaimIsRefusedAlikeWhetherOrNotAHiddenWorkExists(t *testing
 		ExpectedManagementRevision: 1, ManagerClaim: rig.destinationClaim}
 	acquire := canonicalReservationInput{OperationID: "incomplete-holder-claim", PreparedState: json.RawMessage(`{"reference":"management-source-state"}`),
 		Kind: "management", Action: "acquire", HolderClaim: rig.managerClaim}
+	bindBound := rig.selection("incomplete-binding-claim")
+	bindBound.SelectedVersions, bindBound.AgreedVerification, bindBound.Reservations = []workgraph.CanonicalSourceVersion{}, nil, nil
+	bindBound.ExpectedManagementRevisions = map[string]int64{bound.workID(): 1}
+	bindBound.Bindings = []canonicalBindingInput{{Source: bound, ViewIssue: rig.view, SourceWriter: writer.Session, ManagerClaim: rig.managerClaim}}
+	// reserving is one selection whose one management acquire, of id, names holder_claim alone.
+	reserving := func(id string) canonicalSelectionInput {
+		selection := rig.selection("incomplete-reservation-claim")
+		selection.SelectedVersions, selection.AgreedVerification, selection.Bindings = []workgraph.CanonicalSourceVersion{}, nil, nil
+		selection.ExpectedManagementRevisions = map[string]int64{id: 1}
+		selection.Reservations = []canonicalReservationChange{{WorkID: id, Kind: "management", Action: "acquire", HolderClaim: rig.managerClaim}}
+		return selection
+	}
+	reserveBound, reserveAbsent := reserving(bound.workID()), reserving(absent)
 	before := rig.structuralState(t)
 	for index, refused := range []struct {
 		target, path string
@@ -1134,6 +1151,9 @@ func TestAnIncompleteClaimIsRefusedAlikeWhetherOrNotAHiddenWorkExists(t *testing
 		{"a handover of an ID that names no work", "/api/v2/work/" + absent + "/transitions", handover},
 		{"a management acquire of a bound work of private OTHER", "/api/v2/work/" + bound.workID() + "/reservations", acquire},
 		{"a management acquire of an ID that names no work", "/api/v2/work/" + absent + "/reservations", acquire},
+		{"a selection binding a work of private OTHER", "/api/v2/work-selections", bindBound},
+		{"a selection reserving a bound work of private OTHER", "/api/v2/work-selections", reserveBound},
+		{"a selection reserving an ID that names no work", "/api/v2/work-selections", reserveAbsent},
 	} {
 		response := rig.send(t, "unscoped-manager", http.MethodPost, refused.path, refused.body, fmt.Sprintf("incomplete-claim-%d", index))
 		if response.Code != http.StatusBadRequest {
@@ -1145,7 +1165,7 @@ func TestAnIncompleteClaimIsRefusedAlikeWhetherOrNotAHiddenWorkExists(t *testing
 	}
 	var stored int
 	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from canonical_work_operations where operation_id = any($1::text[])`,
-		[]string{handover.OperationID, acquire.OperationID}).Scan(&stored); err != nil || stored != 0 {
+		[]string{handover.OperationID, acquire.OperationID, bindBound.OperationID, reserveBound.OperationID}).Scan(&stored); err != nil || stored != 0 {
 		t.Fatalf("the refused incomplete claims stored %d operations (%v), want none", stored, err)
 	}
 }
