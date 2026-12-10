@@ -47,6 +47,12 @@ func (c *Client) post(ctx context.Context, path string, request, response any) e
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		reason, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		if path == "/v1/staging" && res.StatusCode == http.StatusConflict {
+			var refusal stagingRefusal
+			if json.Unmarshal(reason, &refusal) == nil && refusal.Code == staleStackCode && refusal.Number > 0 {
+				return &StaleStackError{Number: refusal.Number}
+			}
+		}
 		return fmt.Errorf("the conflict worker answered %s %s: %s", req.URL.Path, res.Status, strings.TrimSpace(string(reason)))
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, maxResponseBytes)).Decode(response); err != nil {

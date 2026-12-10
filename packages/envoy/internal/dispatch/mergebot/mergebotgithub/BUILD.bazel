@@ -29,6 +29,7 @@ go_test(
         "attempts_test.go",
         "audit_reads_test.go",
         "completed_attempts_test.go",
+        "flaky_record_lazy_test.go",
         "flaky_record_test.go",
         "job_conclusions_test.go",
         "land_writes_test.go",
