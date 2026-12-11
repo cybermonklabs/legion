@@ -123,7 +123,7 @@ func TestAnOpenedHitIsStoredOnlyForTheCallersOwnSearchAtItsRank(t *testing.T) {
 	createSixIssuesNaming(t, handler, "OPENED", "Lanternwick")
 	search, hits := searchPage(t, handler, "/api/v1/search?q=lanternwick&limit=3", 3)
 	later, laterHits := searchPage(t, handler, "/api/v1/search?q=lanternwick&offset=3&limit=3", 1)
-	served.detached.wait()
+	served.detached.Wait()
 
 	opened := openHit(t, handler, "/api/v1", search, "alice", uuid.NewString(), openedHitOf(hits[1], 2))
 	if opened.Code != http.StatusCreated {
@@ -192,7 +192,7 @@ func TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry(t *testing.T) {
 	requireOpenedHits(t, database, "the hit opened while the record waits", search)
 
 	release()
-	served.detached.wait()
+	served.detached.Wait()
 	oneSearchRecord(t, database, "id = $1::uuid", search)
 
 	retry := uuid.NewString()

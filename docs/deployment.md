@@ -94,7 +94,7 @@ The accounts are the accounts of each secret's `github-owners` tag the daemon wo
       "accounts": ["example-org", "example-user"],
       "permissions": {
         "actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write",
-        "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read"
+        "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read", "workflows": "write"
       },
       "value": "installations"
     }
@@ -208,7 +208,10 @@ repository its own installation holds, which the account chose when it installed
 daemon asks GitHub to narrow none of them to a repository. The bundle's root also holds one file
 of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both
 wrappers route a repository a rename moved by and read from there and from nowhere else
-(`ghconfig.PairsFile`). `legion gh` runs the real gh with the token from
+(`ghconfig.PairsFile`). A pod's bundle holds one more, `prepush-repositories.txt`, the
+deployment's `prepush_repositories` list, read-only to every role ([Anatomy of a Sandbox
+pod](kubernetes.md#anatomy-of-a-sandbox-pod)); a pane's bundle holds none, since no pre-push hook
+runs in a pane. `legion gh` runs the real gh with the token from
 the one directory every repository the command targets is routed to: its
 owner's, or for a repository a configured rename moved, the directory of the owner it moved to,
 each repository routed on its own and an owner the command names alone routed to its own
@@ -1404,6 +1407,14 @@ provider_keys:
   `runtime.kubernetes.pod.env` are each refused for setting it.
   The loader refuses a name that is no `owner/name`, and a repository the list names twice,
   compared without case and through `repository_renames`.
+- **`prepush_repositories`**, a top-level list of repository URLs, names the repositories a push
+  from a Kubernetes pod runs the push step for, and a pane reads nothing of it: no pre-push hook
+  runs in a pane, and a pane's gh bundle holds no `prepush-repositories.txt`. A file that names no
+  key trusts no repository, as `prepush_repositories: []` does, so no push runs the step until a
+  repository is listed. The loader refuses an entry that is no repository URL, or that holds a
+  credential, under either runtime, naming the key and the entry's index and never the entry
+  (`docs/kubernetes.md`, "Anatomy of a Sandbox pod", says what a URL is, which credential it
+  refuses and how a push's URL matches one).
 - **`take_over: kubernetes`** lets this daemon take over the claims a daemon running the project
   under `runtime: kubernetes` recorded on the same store ([Moving a project onto
   tmux](#moving-a-project-onto-tmux)). `kubernetes` is the only accepted value. Without the key, a
