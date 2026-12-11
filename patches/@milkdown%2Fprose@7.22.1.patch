@@ -27,8 +27,10 @@ lost the delimiters around `More` and made it bold. `run` answers false at once 
 than one character that holds a line break (`\r` or `\n`), so the text stays as it came; a single
 `"\n"`, which the plugin's own Enter handler passes, takes the path it took before. The
 `compositionend` handler runs no rule when the composition's text (`event.data`) holds a line
-break. `packages/proof-editor/src/whole-text-input.ts` puts such a text in itself, and offers it
-to every `handleTextInput` but the rules'.
+break, or when it is empty, since a cancelled composition committed no syntax. Otherwise a rule
+could consume literal delimiters already in the document after the cancellation restores them.
+`packages/proof-editor/src/whole-text-input.ts` puts multiline text in itself, and offers it to
+every `handleTextInput` but the rules'.
 
 Third, a rule applies to a text that arrives in one piece only where its match covers all of that
 text, as prosemirror-inputrules' own `run` requires (`match[0].length < text.length` skips a rule);
@@ -98,7 +100,7 @@ index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..bd22351109b30240282401636c346f53
 -        compositionend: (view) => {
 +        compositionend: (view, event) => {
 +          const composed = event.data || "";
-+          if (/[\r\n]/.test(composed)) return false;
++          if (!composed || /[\r\n]/.test(composed)) return false;
            setTimeout(() => {
              const { $cursor } = view.state.selection;
 -            if ($cursor) run(view, $cursor.pos, $cursor.pos, "", rules, plugin);

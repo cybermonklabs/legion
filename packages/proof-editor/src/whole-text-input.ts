@@ -1,20 +1,28 @@
 import { customInputRulesKey } from "@milkdown/kit/prose";
-import { splitBlock } from "@milkdown/kit/prose/commands";
-import { Mark, type Node } from "@milkdown/kit/prose/model";
+import { baseKeymap, chainCommands } from "@milkdown/kit/prose/commands";
+import { closeHistory, undoNoScroll } from "@milkdown/kit/prose/history";
+import { type Fragment, Mark, type Node, Slice } from "@milkdown/kit/prose/model";
 import { splitListItem } from "@milkdown/kit/prose/schema-list";
 import {
   AllSelection,
   EditorState,
   Plugin,
   PluginKey,
-  type Selection,
+  Selection,
   TextSelection,
   type Transaction,
 } from "@milkdown/kit/prose/state";
 import { cellAround } from "@milkdown/kit/prose/tables";
-import { Mapping, ReplaceStep, type Step } from "@milkdown/kit/prose/transform";
+import {
+  AddMarkStep,
+  Mapping,
+  RemoveMarkStep,
+  ReplaceStep,
+  type Step,
+} from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { markAsTyped } from "./authored-tracker";
 import { diffSpans } from "./editor/schema/block-ids-plugin";
 import { lineFeedText } from "./line-feeds";
 import { docViewOf, isTheDocumentsOwn } from "./progressive-build";
@@ -36,20 +44,38 @@ import { docViewOf, isTheDocumentsOwn } from "./progressive-build";
  * holds a line break (the patch of `@milkdown/prose`, `docs/upstream.md`); when none takes it, it
  * dispatches one transaction that puts the text in, and it prevents the browser's edit. Over a
  * selection that runs across text blocks, or over the whole document, that transaction deletes the
- * selection first and puts the text in where the deletion leaves the caret.
+ * selection first and puts the text in where the deletion leaves the caret. Each character it puts
+ * in carries the authorship mark a typed character carries (`markAsTyped`), and a hard break none:
+ * `./authored-tracker.ts` marks a keystroke's text only where that text stands as it was typed, in
+ * one text block, and a line break that does what Enter does splits the text across blocks.
  *
  * A Chromium input method's composition cannot be prevented: the browser edits the page while it
  * composes, and ProseMirror reads each edit back. A composition whose text holds a line break
  * splits the block there, and those reads can double the words or lose the block after them. So
  * the plugin records every step from the first change after `compositionstart`, and once
  * ProseMirror has read the commit it takes back the editor's own steps and puts the committed
- * text in, joined to the composition's undo event. A collaborator's change that came in meanwhile stays: the steps taken
- * back are mapped over it, as prosemirror-history maps an undo over remote changes. Where a step
- * taken back no longer applies, the plugin leaves the document as it stands. Chromium can lose
- * such a composition when ProseMirror draws its blocks again. It then commits the text as a plain
- * `insertText` with no `compositionend`, which the plugin takes as the commit; or, while the
- * composition still grows, it starts the composition again with no `compositionend` for the one
- * it lost, and the plugin's recording goes on through it.
+ * text in as it puts an inserted text in, authorship mark included, joined to the composition's
+ * undo event. A collaborator's change that came in meanwhile stays: the steps taken back are
+ * mapped over it, as prosemirror-history maps an undo over remote changes, and what the
+ * collaborator put in inside the range a step taken back changes goes back in, so that every
+ * character they put in stays, under its marks. Their words before the composition's, and those
+ * after all of its words, stay where they are. Their words among the composition's own have no
+ * place in the committed text, so they stand where the composition stood, and the committed text
+ * goes in after them.
+ * A composition that held a line break at one of its updates and ends with no text, as when the
+ * person cancels it, is taken back the same way, and no text goes in: what the composition replaced
+ * comes back, with what a collaborator put in meanwhile, and nothing else changes. The cancel
+ * leaves nothing for Undo to take back, so the next Undo takes back the edit before it.
+ * Where a step taken back no longer applies, the plugin leaves the document as it stands.
+ * Chromium can lose such a composition when ProseMirror draws its blocks again. It then commits
+ * the text as a plain `insertText` with no `compositionend`, which the plugin takes as the commit;
+ * or, while the composition still grows, it starts the composition again with no `compositionend`
+ * for the one it lost, and the plugin's recording goes on through it. A cancel of a composition it
+ * lost sends no event at all, and the Escape the person then presses reaches the editor as a key
+ * the browser marks as no part of a composition (`isComposing` false) while ProseMirror still
+ * composes: the plugin takes that Escape as the cancel, and no other handler and nothing else on
+ * the page gets it. An Escape the browser marks as part of a composition, one it still holds, stays
+ * the browser's.
  */
 
 /** A line break as a text holds it: CR LF, CR or LF. Each is one line break. */
@@ -58,17 +84,21 @@ const LINE_BREAK = /\r\n|\r|\n/;
 /**
  * Enter at `pos`, a position in a text block of `tr`'s document, as the editor's own Enter there
  * makes it: in a block whose parent is a list item, `splitListItem`, which `./list-tab.ts` runs for
- * Enter there; elsewhere `splitBlock`, the base keymap's Enter in a text block, which splits a
- * heading into two headings and starts a paragraph after a block's end. Appends its steps to `tr`
- * and answers the caret after it, or null where it declines.
+ * Enter there, and where it declines, as on an empty last item, the keymap's Enter after it; elsewhere
+ * that Enter, the base keymap's (`baseKeymap.Enter`, which Milkdown installs unchanged). The base
+ * Enter lifts an empty block out of its list item or quote (`liftEmptyBlock`) and otherwise splits
+ * the block, so a heading split in its middle stays two headings and a block's end starts a
+ * paragraph. Appends its steps to `tr` and answers the caret after it, or null where it declines.
  */
 function enterAt(tr: Transaction, pos: number): number | null {
   const state = EditorState.create({ doc: tr.doc, selection: TextSelection.create(tr.doc, pos) });
   const $pos = state.selection.$from;
   const itemType = state.schema.nodes.list_item;
   const inItem = itemType !== undefined && $pos.depth > 0 && $pos.node(-1).type === itemType;
+  const enter = inItem
+    ? chainCommands(splitListItem(itemType), baseKeymap.Enter)
+    : baseKeymap.Enter;
   let made: Transaction | null = null;
-  const enter = inItem ? splitListItem(itemType) : splitBlock;
   if (!enter(state, (entered) => (made = entered)) || made === null) return null;
   const { steps, selection } = made as Transaction;
   for (const step of steps) tr.step(step);
@@ -86,8 +116,11 @@ function enterAt(tr: Transaction, pos: number): number | null {
  *   (`./editor/schema/leaf-marks.ts`). Where nothing of the block follows it, Enter, since
  *   CommonMark reads a hard break at the end of a paragraph as no break. Where the block holds no
  *   hard break, a space.
+ * A space stands for a character the person put in, so it takes `marks` and the authorship mark a
+ * typed character carries in `state`'s editor (`markAsTyped`), as the text's words do.
  */
 function putLineBreak(
+  state: EditorState,
   tr: Transaction,
   pos: number,
   wordsFollow: boolean,
@@ -98,6 +131,7 @@ function putLineBreak(
   const { hardbreak } = tr.doc.type.schema.nodes;
   const space = (): number => {
     tr.insert(pos, tr.doc.type.schema.text(" ", marks));
+    markAsTyped(state, tr, pos, pos + 1);
     return pos + 1;
   };
   if (cellAround($pos) !== null) return space();
@@ -116,9 +150,13 @@ function putLineBreak(
  * the caret after it. In a code block each line break of `text` (CR LF, CR or LF) is a line feed of
  * the code text; elsewhere each is what `putLineBreak` makes of it where it lands. Its words take
  * the marks an insert there gives a text: `storedMarks`, else the marks at `from`, or those across
- * the range.
+ * the range. Each of its characters also carries the authorship mark a typed character carries in
+ * `state`'s editor, the editor `tr` starts from (`markAsTyped`): `./authored-tracker.ts` marks a
+ * keystroke's text only where it stands in one text block as it was typed, and a line break that
+ * becomes a space, or does what Enter does, leaves it standing otherwise.
  */
 function putWholeText(
+  state: EditorState,
   tr: Transaction,
   from: number,
   to: number,
@@ -134,15 +172,18 @@ function putWholeText(
   if ($from.parent.type.spec.code) {
     const code = lines.join("\n");
     tr.insertText(code, from, to);
+    markAsTyped(state, tr, from, from + code.length);
     return tr.setSelection(TextSelection.create(tr.doc, from + code.length));
   }
   const [first, ...rest] = lines;
   tr.replaceWith(from, to, first ? schema.text(first, marks) : []);
+  if (first) markAsTyped(state, tr, from, from + first.length);
   let caret = from + first.length;
   rest.forEach((line, index) => {
-    caret = putLineBreak(tr, caret, rest.slice(index).some(Boolean), marks);
+    caret = putLineBreak(state, tr, caret, rest.slice(index).some(Boolean), marks);
     if (!line) return;
     tr.insert(caret, schema.text(line, marks));
+    markAsTyped(state, tr, caret, caret + line.length);
     caret += line.length;
   });
   return tr.setSelection(TextSelection.create(tr.doc, caret));
@@ -160,12 +201,13 @@ function canPutOver(selection: Selection): boolean {
 }
 
 /**
- * Puts `text` in place of `from`-`to` of `tr`'s document, as `putWholeText` does. A range that runs
- * across text blocks, or the whole document (`all`), is deleted first, as the browser's own edit
- * deletes a selection, and the text goes in where the deletion leaves the caret: the blocks the
- * range ran across become one, which holds the text.
+ * Puts `text` in place of `from`-`to` of `tr`'s document, as `putWholeText` does in `state`'s
+ * editor. A range that runs across text blocks, or the whole document (`all`), is deleted first, as
+ * the browser's own edit deletes a selection, and the text goes in where the deletion leaves the
+ * caret: the blocks the range ran across become one, which holds the text.
  */
 function putOver(
+  state: EditorState,
   tr: Transaction,
   from: number,
   to: number,
@@ -174,11 +216,11 @@ function putOver(
   storedMarks: readonly Mark[] | null
 ): Transaction {
   if (!all && tr.doc.resolve(from).sameParent(tr.doc.resolve(to)))
-    return putWholeText(tr, from, to, text, storedMarks);
+    return putWholeText(state, tr, from, to, text, storedMarks);
   tr.setSelection(all ? new AllSelection(tr.doc) : TextSelection.create(tr.doc, from, to));
   tr.deleteSelection();
   const at = tr.selection.from;
-  return putWholeText(tr, at, at, text, storedMarks);
+  return putWholeText(state, tr, at, at, text, storedMarks);
 }
 
 /** A step applied during a composition. */
@@ -187,6 +229,10 @@ interface RecordedStep {
   /** The document the editor's own step applied to, which it is inverted against; null for a
    *  collaborator's change, which stays, and which the steps taken back are mapped over. */
   readonly doc: Node | null;
+  /** Whether prosemirror-history keeps an undo step for the editor's own step: neither its
+   *  transaction nor the one that transaction was appended to carries `addToHistory: false`, as
+   *  prosemirror-history reads them. False for a collaborator's change. */
+  readonly undoable: boolean;
 }
 
 /** Every step applied from the first change after a composition's `compositionstart` on. */
@@ -219,51 +265,623 @@ function diffStep(before: Node, after: Node): ReplaceStep | null {
 }
 
 /**
+ * One step that turns `before`, the document as it stands, into `after`, the document with the
+ * editor's own steps of `steps` taken back: it puts what `after` holds in place of the least range
+ * that holds the range that differs (`diffSpans`) and, with a position to spare on each side, the
+ * range each of those steps that prosemirror-history keeps put in, mapped over the steps after it
+ * (`mapping`, whose first maps are the recorded steps'). The step deletes both ends of the undo
+ * step of each of them that lies inside the document, so prosemirror-history, mapping those undo
+ * steps over it, drops them, and the Undo that then takes the composition's undo event off the
+ * history (`repair`) changes nothing for them. Null where the two documents are equal.
+ */
+function revertStep(
+  before: Node,
+  after: Node,
+  steps: readonly RecordedStep[],
+  mapping: Mapping
+): ReplaceStep | null {
+  const {
+    before: [changed],
+    after: [made],
+  } = diffSpans(before, after);
+  if (!changed || !made) return null;
+  let from = changed.from;
+  let to = changed.to;
+  steps.forEach(({ step, undoable }, index) => {
+    if (!undoable) return;
+    const later = mapping.slice(index + 1, steps.length);
+    step.getMap().forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+      from = Math.min(from, later.map(newStart, 1) - 1);
+      to = Math.max(to, later.map(newEnd, -1) + 1);
+    });
+  });
+  from = Math.max(0, from);
+  to = Math.min(before.content.size, to);
+  return new ReplaceStep(from, to, after.slice(from, to - changed.to + made.to));
+}
+
+/**
+ * A position of a document as `diffTokens` compares it: a character under its marks, a leaf, the
+ * start of any other node, or the end of one.
+ */
+type Token =
+  | { readonly code: number; readonly marks: readonly Mark[] }
+  | { readonly leaf: Node }
+  | { readonly start: Node }
+  | { readonly end: Node };
+
+/**
+ * Whether two tokens are the same: characters by their code, and by their marks where `marks` says
+ * so, leaves by their type and attributes, and those marks, and the start and the end of a node by
+ * its type alone, since a change of its attributes moves no position. The editor marks the text a
+ * person types as theirs, so under `marks` a character one person wrote is never the same as one
+ * another wrote.
+ */
+function sameToken(one: Token, other: Token, marks: boolean): boolean {
+  if ("code" in one)
+    return (
+      "code" in other && one.code === other.code && (!marks || Mark.sameSet(one.marks, other.marks))
+    );
+  if ("leaf" in one) {
+    if (!("leaf" in other)) return false;
+    const { leaf } = other;
+    return one.leaf.hasMarkup(leaf.type, leaf.attrs, marks ? leaf.marks : one.leaf.marks);
+  }
+  if ("start" in one) return "start" in other && one.start.type === other.start.type;
+  return "end" in other && one.end.type === other.end.type;
+}
+
+/** Appends to `into` the token of each position of `fragment` from `from` to `to`, in order. */
+function tokensOf(fragment: Fragment, from: number, to: number, into: Token[]): Token[] {
+  fragment.forEach((child, offset) => {
+    const end = offset + child.nodeSize;
+    const start = Math.max(offset, from);
+    const stop = Math.min(end, to);
+    if (start >= stop) return;
+    if (child.isText) {
+      const text = child.text ?? "";
+      for (let at = start; at < stop; at += 1)
+        into.push({ code: text.charCodeAt(at - offset), marks: child.marks });
+    } else if (child.isLeaf) {
+      into.push({ leaf: child });
+    } else {
+      if (start === offset) into.push({ start: child });
+      const inside = offset + 1;
+      tokensOf(
+        child.content,
+        Math.max(start, inside) - inside,
+        Math.min(stop, end - 1) - inside,
+        into
+      );
+      if (stop === end) into.push({ end: child });
+    }
+  });
+  return into;
+}
+
+/** A change `diffTokens` finds: tokens `fromA`-`toA` of the old ones, in place of which it puts
+ *  tokens `fromB`-`toB` of the new ones. */
+interface Edit {
+  readonly fromA: number;
+  readonly toA: number;
+  readonly fromB: number;
+  readonly toB: number;
+}
+
+/** Appends `edit` to `into`, joined to the last change there where the two touch. */
+function addEdit(into: Edit[], edit: Edit): void {
+  const last = into.at(-1);
+  if (last !== undefined && last.toA === edit.fromA && last.toB === edit.fromB)
+    into[into.length - 1] = { fromA: last.fromA, toA: edit.toA, fromB: last.fromB, toB: edit.toB };
+  else into.push(edit);
+}
+
+/**
+ * Where tokens `fromShort`-`toShort` of `short` are tokens `fromLong`-`toLong` of `long` with some
+ * taken out, appends to `into` the runs of `long` they leave out, as changes that put those runs in
+ * (`deleted` false: `short` is the old tokens) or take them out (`deleted` true: `long` is the old
+ * tokens), and answers true; otherwise appends nothing and answers false. Each token of `short` is
+ * matched to the first token of `long` after the one before that is the same (`sameToken` under
+ * `marks`), so the runs are as few tokens as the two differ by.
+ */
+function within(
+  short: readonly Token[],
+  fromShort: number,
+  toShort: number,
+  long: readonly Token[],
+  fromLong: number,
+  toLong: number,
+  deleted: boolean,
+  marks: boolean,
+  into: Edit[]
+): boolean {
+  const runs: Edit[] = [];
+  const run = (from: number, to: number, at: number): Edit =>
+    deleted
+      ? { fromA: from, toA: to, fromB: at, toB: at }
+      : { fromA: at, toA: at, fromB: from, toB: to };
+  let next = fromShort;
+  let left = -1;
+  for (let at = fromLong; at < toLong; at += 1) {
+    if (next < toShort && sameToken(short[next], long[at], marks)) {
+      if (left >= 0) runs.push(run(left, at, next));
+      left = -1;
+      next += 1;
+    } else if (left < 0) left = at;
+  }
+  if (next < toShort) return false;
+  if (left >= 0) runs.push(run(left, toLong, next));
+  for (const edit of runs) addEdit(into, edit);
+  return true;
+}
+
+/**
+ * Where the shortest edit script that turns tokens `fromA`-`toA` of `a` into `fromB`-`toB` of `b`
+ * (`sameToken` under `marks`) passes: the end of the forward half of its middle snake, found as
+ * Myers' linear-space bisection finds it, from both ends at once. Null where the two share no
+ * token.
+ */
+function bisect(
+  a: readonly Token[],
+  fromA: number,
+  toA: number,
+  b: readonly Token[],
+  fromB: number,
+  toB: number,
+  marks: boolean
+): { x: number; y: number } | null {
+  const n = toA - fromA;
+  const m = toB - fromB;
+  const most = Math.ceil((n + m) / 2);
+  const forward = new Int32Array(2 * most + 2).fill(-1);
+  const backward = new Int32Array(2 * most + 2).fill(-1);
+  forward[most + 1] = 0;
+  backward[most + 1] = 0;
+  const delta = n - m;
+  const odd = delta % 2 !== 0;
+  let forwardStart = 0;
+  let forwardEnd = 0;
+  let backwardStart = 0;
+  let backwardEnd = 0;
+  for (let d = 0; d < most; d += 1) {
+    for (let k = -d + forwardStart; k <= d - forwardEnd; k += 2) {
+      const at = most + k;
+      let x =
+        k === -d || (k !== d && forward[at - 1] < forward[at + 1])
+          ? forward[at + 1]
+          : forward[at - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && sameToken(a[fromA + x], b[fromB + y], marks)) {
+        x += 1;
+        y += 1;
+      }
+      forward[at] = x;
+      if (x > n) forwardEnd += 2;
+      else if (y > m) forwardStart += 2;
+      else if (odd) {
+        const other = most + delta - k;
+        if (
+          other >= 0 &&
+          other < forward.length &&
+          backward[other] !== -1 &&
+          x >= n - backward[other]
+        )
+          return { x: fromA + x, y: fromB + y };
+      }
+    }
+    for (let k = -d + backwardStart; k <= d - backwardEnd; k += 2) {
+      const at = most + k;
+      let x =
+        k === -d || (k !== d && backward[at - 1] < backward[at + 1])
+          ? backward[at + 1]
+          : backward[at - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && sameToken(a[toA - x - 1], b[toB - y - 1], marks)) {
+        x += 1;
+        y += 1;
+      }
+      backward[at] = x;
+      if (x > n) backwardEnd += 2;
+      else if (y > m) backwardStart += 2;
+      else if (!odd) {
+        const other = most + delta - k;
+        if (other >= 0 && other < forward.length && forward[other] !== -1) {
+          const forwardX = forward[other];
+          if (forwardX >= n - x)
+            return { x: fromA + forwardX, y: fromB + forwardX - (other - most) };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Appends to `into` the changes that turn tokens `fromA`-`toA` of `a` into `fromB`-`toB` of `b`
+ * (`sameToken` under `marks`), in order: those of a shortest edit script, so that no token the two
+ * share in it counts as changed, however close two changes lie and however far apart. A change
+ * that puts tokens in alone, or takes them out alone, takes one pass (`within`); any other, Myers'
+ * bisection, which recurses on either side of where the script passes.
+ */
+function diffTokens(
+  a: readonly Token[],
+  fromA: number,
+  toA: number,
+  b: readonly Token[],
+  fromB: number,
+  toB: number,
+  marks: boolean,
+  into: Edit[]
+): void {
+  let startA = fromA;
+  let startB = fromB;
+  let endA = toA;
+  let endB = toB;
+  while (startA < endA && startB < endB && sameToken(a[startA], b[startB], marks)) {
+    startA += 1;
+    startB += 1;
+  }
+  while (startA < endA && startB < endB && sameToken(a[endA - 1], b[endB - 1], marks)) {
+    endA -= 1;
+    endB -= 1;
+  }
+  if (startA === endA && startB === endB) return;
+  if (startA === endA || startB === endB) {
+    addEdit(into, { fromA: startA, toA: endA, fromB: startB, toB: endB });
+    return;
+  }
+  if (within(a, startA, endA, b, startB, endB, false, marks, into)) return;
+  if (within(b, startB, endB, a, startA, endA, true, marks, into)) return;
+  const split = bisect(a, startA, endA, b, startB, endB, marks);
+  if (split === null) {
+    addEdit(into, { fromA: startA, toA: endA, fromB: startB, toB: endB });
+    return;
+  }
+  diffTokens(a, startA, split.x, b, startB, split.y, marks, into);
+  diffTokens(a, split.x, endA, b, split.y, endB, marks, into);
+}
+
+/**
+ * The changes a collaborator's change made in turning `before` into `after`, as steps that apply
+ * one after another, each over a range it changed. One change of y-prosemirror can carry two edits
+ * of theirs, and the least range that differs (`diffSpans`) then holds what lay between them
+ * unchanged, the composition's words among it, so the tokens of that range are diffed
+ * (`diffTokens`) into the places that changed, with none of the tokens the two share among them.
+ * The diff tells characters apart by their marks first, so that their characters are not taken for
+ * the same characters of the composition's beside them, and then each change it finds is diffed
+ * again by the characters alone, so that marks they put on characters, which move nothing, are no
+ * change; where nothing but marks or attributes changed, a change that moves nothing is recorded.
+ * The steps are read for their maps alone; none is applied.
+ */
+function theirChanges(before: Node, after: Node): ReplaceStep[] {
+  const {
+    before: [changed],
+    after: [made],
+  } = diffSpans(before, after);
+  if (!changed || !made) return [];
+  const was = tokensOf(before.content, changed.from, changed.to, []);
+  const is = tokensOf(after.content, made.from, made.to, []);
+  const marked: Edit[] = [];
+  diffTokens(was, 0, was.length, is, 0, is.length, true, marked);
+  const edits: Edit[] = [];
+  for (const edit of marked) {
+    if (edit.fromA === edit.toA || edit.fromB === edit.toB) addEdit(edits, edit);
+    else diffTokens(was, edit.fromA, edit.toA, is, edit.fromB, edit.toB, false, edits);
+  }
+  if (edits.length === 0) return [new ReplaceStep(changed.from, changed.from, Slice.empty)];
+  return edits.map((edit) => {
+    const at = made.from + edit.fromB;
+    return new ReplaceStep(at, at + edit.toA - edit.fromA, after.slice(at, made.from + edit.toB));
+  });
+}
+
+/**
  * The steps `tr` applied. y-prosemirror applies a collaborator's change as one step that replaces
  * the whole document, over which every position is deleted, so such a change is recorded as the
- * one step over the least range it changed (`diffStep`), or as none where it changed nothing.
+ * steps over the ranges it changed (`theirChanges`), or as none where it changed nothing.
  */
 function recordedSteps(tr: Transaction): RecordedStep[] {
-  if (!isTheDocumentsOwn(tr)) return tr.steps.map((step, index) => ({ doc: tr.docs[index], step }));
-  const step = diffStep(tr.before, tr.doc);
-  return step === null ? [] : [{ doc: null, step }];
+  if (isTheDocumentsOwn(tr))
+    return theirChanges(tr.before, tr.doc).map((step) => ({ doc: null, step, undoable: false }));
+  const appendedTo: Transaction | undefined = tr.getMeta("appendedTransaction");
+  const undoable =
+    tr.getMeta("addToHistory") !== false && appendedTo?.getMeta("addToHistory") !== false;
+  return tr.steps.map((step, index) => ({ doc: tr.docs[index], step, undoable }));
+}
+
+/** A range of a document, from `from` to `to`. */
+interface Span {
+  readonly from: number;
+  readonly to: number;
+}
+
+/**
+ * Where the content a collaborator put in stands, in the document `mapping` maps to through its
+ * maps before `end`, all of them unless given. For each map of `theirs`, the indices of their maps
+ * in `mapping`, after the map at `index`, the range it put in is mapped over each map after it, its
+ * start after what another step puts in at it and its end before, so that a span holds their
+ * content alone. Content of theirs that one of the editor's own steps took out, and that the step
+ * taking that step back put in again, maps back onto itself through the mirror of that step.
+ * Answers the spans in order, with those that touch joined.
+ */
+function theirSpans(
+  mapping: Mapping,
+  theirs: readonly number[],
+  index: number,
+  end = mapping.maps.length
+): Span[] {
+  const spans: Span[] = [];
+  for (const at of theirs) {
+    if (at <= index || at >= end) continue;
+    const after = mapping.slice(at + 1, end);
+    mapping.maps[at].forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+      const from = after.map(newStart, 1);
+      const to = after.map(newEnd, -1);
+      if (from < to) spans.push({ from, to });
+    });
+  }
+  spans.sort((one, other) => one.from - other.from);
+  const joined: Span[] = [];
+  for (const span of spans) {
+    const last = joined.at(-1);
+    if (last !== undefined && span.from <= last.to)
+      joined[joined.length - 1] = { from: last.from, to: Math.max(last.to, span.to) };
+    else joined.push(span);
+  }
+  return joined;
+}
+
+/**
+ * Applies to `tr` `inverse`, which takes back the editor's own step at `index` of the recording and
+ * is mapped onto `tr`'s document, so that what a collaborator put in stays, under its marks, and
+ * appends to `mapping` the map of each step it applies. A mark step marks or unmarks each part of
+ * its range outside their spans. A replace applies whole, so that it mirrors the step it takes
+ * back, and `ReplaceStep.map` maps the ends of its range alone, so it takes out their content
+ * inside that range too: that content then goes back in where the range starts, in order, or at
+ * the end of the text block before, where the range starts between blocks, and the maps of what
+ * goes back in join `theirs`. A part of theirs that is the start or the end of a block alone, as a
+ * change of a block's type gives, holds none of their words and would split a block where it went
+ * back in, so it does not go back in. Any other step applies as it is. Answers false where a step
+ * does not apply, or where their content cannot go back in.
+ */
+function takeBack(
+  tr: Transaction,
+  mapping: Mapping,
+  index: number,
+  inverse: Step,
+  theirs: number[]
+): boolean {
+  const spans = theirs.length > 0 ? theirSpans(mapping, theirs, index) : [];
+  if (inverse instanceof AddMarkStep || inverse instanceof RemoveMarkStep) {
+    let start = inverse.from;
+    for (const span of [...spans, { from: inverse.to, to: inverse.to }]) {
+      const end = Math.min(span.from, inverse.to);
+      if (start < end) {
+        const part =
+          inverse instanceof AddMarkStep
+            ? new AddMarkStep(start, end, inverse.mark)
+            : new RemoveMarkStep(start, end, inverse.mark);
+        if (tr.maybeStep(part).failed) return false;
+        mapping.appendMap(part.getMap());
+      }
+      start = Math.max(start, span.to);
+      if (start >= inverse.to) break;
+    }
+    return true;
+  }
+  const kept: Slice[] = [];
+  if (inverse instanceof ReplaceStep) {
+    for (const span of spans) {
+      const from = Math.max(span.from, inverse.from);
+      const to = Math.min(span.to, inverse.to);
+      const slice = from < to ? tr.doc.slice(from, to) : Slice.empty;
+      const words = slice.content.textBetween(0, slice.content.size, "", "\uFFFC");
+      if (slice.openStart === slice.openEnd ? slice.size > 0 : words !== "") kept.push(slice);
+    }
+  }
+  if (tr.maybeStep(inverse).failed) return false;
+  mapping.appendMap(inverse.getMap(), index);
+  if (!(inverse instanceof ReplaceStep)) return true;
+  let at = inverse.from;
+  for (const slice of kept) {
+    const $at = tr.doc.resolve(at);
+    if (!$at.parent.inlineContent && slice.openStart === 0 && slice.content.firstChild?.isInline)
+      at = (Selection.findFrom($at, -1, true) ?? Selection.findFrom($at, 1, true))?.from ?? at;
+    const count = tr.steps.length;
+    tr.replace(at, at, slice);
+    if (tr.steps.length === count) return false;
+    for (let made = count; made < tr.steps.length; made += 1) {
+      const map = tr.steps[made].getMap();
+      mapping.appendMap(map);
+      theirs.push(mapping.maps.length - 1);
+      at = map.map(at, 1);
+    }
+  }
+  return true;
+}
+
+/**
+ * Where the text of a composition that began at `caret`, a caret of the document from before it,
+ * goes in `doc`, the document with the editor's own steps taken back (`mapping`, whose first maps
+ * are the recorded steps'). The caret mapped over every step lands after what a collaborator put
+ * in at it or among the composition's own words. Their words that stood after all of the
+ * composition's own when it was committed, with none of its words after them, came in after it, so
+ * the text goes in before those of them it would follow.
+ */
+function composedAt(
+  doc: Node,
+  steps: readonly RecordedStep[],
+  mapping: Mapping,
+  theirs: readonly number[],
+  caret: number
+): number {
+  const recorded = steps.length;
+  const own: Span[] = [];
+  steps.forEach(({ step, undoable }, index) => {
+    if (!undoable) return;
+    const later = mapping.slice(index + 1, recorded);
+    step.getMap().forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+      const from = later.map(newStart, 1);
+      const to = later.map(newEnd, -1);
+      if (from < to) own.push({ from, to });
+    });
+  });
+  const after = theirSpans(mapping, theirs, -1, recorded).filter(
+    ({ to }) => !own.some((span) => span.from <= to && to < span.to)
+  );
+  const reverted = mapping.slice(recorded);
+  let at = mapping.map(caret);
+  for (let index = after.length - 1; index >= 0; index -= 1) {
+    const from = reverted.map(after[index].from, 1);
+    const to = reverted.map(after[index].to, -1);
+    if (to === at && from < to && doc.resolve(from).parent.isTextblock) at = from;
+  }
+  return at;
+}
+
+/**
+ * Moves each part of `spans` that lies inside `from`-`to` of `tr`'s document to `from`, in order,
+ * and answers the range left after them, which `putOver` deletes; null where a part cannot move.
+ * What a collaborator put in among the composition's own words goes back in where the step taking
+ * back the composition's first read starts, which can lie inside the selection it replaced.
+ */
+function moveOut(tr: Transaction, from: number, to: number, spans: readonly Span[]): Span | null {
+  const inside: Span[] = [];
+  for (const span of spans) {
+    const start = Math.max(span.from, from);
+    const end = Math.min(span.to, to);
+    if (start < end) inside.push({ from: start, to: end });
+  }
+  const slices = inside.map((span) => tr.doc.slice(span.from, span.to));
+  const first = tr.steps.length;
+  for (let index = inside.length - 1; index >= 0; index -= 1) {
+    const count = tr.steps.length;
+    tr.delete(inside[index].from, inside[index].to);
+    if (tr.steps.length === count) return null;
+  }
+  let at = tr.mapping.slice(first).map(from, -1);
+  for (const slice of slices) {
+    const count = tr.steps.length;
+    tr.replace(at, at, slice);
+    if (tr.steps.length === count) return null;
+    at = tr.mapping.slice(count).map(at, 1);
+  }
+  return { from: at, to: Math.max(at, tr.mapping.slice(first).map(to, -1)) };
+}
+
+/** Where `repair` puts a composition's text: in place of `from`-`to`, or of the whole document
+ *  where `all`, under `marks` where they are given, as `putOver` takes them. */
+interface Place {
+  all: boolean;
+  from: number;
+  marks: readonly Mark[] | null;
+  to: number;
+}
+
+/**
+ * Where the text of the composition `recording` records goes in `tr`'s document, which has the
+ * editor's own steps taken back (`mapping`, whose first maps are the recorded steps', and
+ * `theirMaps`, the indices of a collaborator's among them): in place of the selection from before
+ * the composition, mapped the same way. Where a collaborator's change came in, a caret's text goes
+ * in at `composedAt`, under the marks the caret had before the composition, which their words
+ * beside it do not change, and the text over a selection goes in after their words that came in
+ * inside it, which `moveOut` moves there in `tr`. Over the whole document it goes over what lies
+ * from its first text position to its last, since `putOver` over the whole document would delete
+ * their words. Null where `putOver` takes no such selection, or where their words cannot move.
+ */
+function placeOf(
+  tr: Transaction,
+  recording: Recording,
+  mapping: Mapping,
+  theirMaps: readonly number[]
+): Place | null {
+  const { before, steps } = recording;
+  const theirs = theirMaps.length > 0;
+  const { selection } = before;
+  if (!canPutOver(selection)) return null;
+  let all = selection instanceof AllSelection;
+  let from: number;
+  let to: number;
+  let marks = before.storedMarks;
+  if (theirs && selection.empty) {
+    from = composedAt(tr.doc, steps, mapping, theirMaps, selection.from);
+    to = from;
+    marks ??= before.doc.resolve(selection.from).marks();
+  } else {
+    let { from: start, to: end } = selection;
+    if (theirs && all) {
+      const first = Selection.findFrom(before.doc.resolve(0), 1, true);
+      const last = Selection.findFrom(before.doc.resolve(before.doc.content.size), -1, true);
+      if (first && last) {
+        all = false;
+        start = first.from;
+        end = last.to;
+      }
+    }
+    from = mapping.map(start);
+    to = Math.max(from, mapping.map(end, -1));
+    if (theirs && !all) {
+      const left = moveOut(tr, from, to, theirSpans(mapping, theirMaps, -1));
+      if (left === null) return null;
+      ({ from, to } = left);
+    }
+  }
+  const $from = tr.doc.resolve(from);
+  if (!all && $from.sameParent(tr.doc.resolve(to)) && !$from.parent.isTextblock) return null;
+  return { all, from, marks, to };
 }
 
 /**
  * Takes back the editor's own steps of `recording`, newest first, each inverted and mapped over
- * every step after it, and puts `text` in place of the selection from before the composition,
- * mapped the same way (`putOver`). The text joins the composition's undo event through its
- * `"composition"` meta. Does nothing where a step taken back maps to nothing or no longer applies,
- * where `putOver` takes no such selection, or where, with no collaborator's change among the
- * steps, taking them back does not give the document from before the composition.
+ * every step after it, keeping what a collaborator's change after it put in (`takeBack`), and
+ * puts `text` in where `placeOf` says (`putOver`). The text joins the composition's undo event
+ * through its `"composition"` meta. An empty `text`, the text of a cancelled composition, goes
+ * nowhere: nothing is put in, so nothing of the selection the composition began over is deleted,
+ * and that selection, mapped the same way, comes back with what the composition replaced. Does
+ * nothing where a step taken back maps to nothing or no longer applies, where `placeOf` finds no
+ * place for a text, or where, with no collaborator's change among the steps, taking them back does
+ * not give the document from before the composition.
  *
  * Where no collaborator's change came in, one transaction takes the steps back and puts the text
- * in, and Undo takes back the composition and the repair together. Where one did, the steps go
- * back in a transaction of their own that stays out of the undo history (`addToHistory: false`),
- * and the text goes in after it: prosemirror-history maps the composition's own steps over the
- * collaborator's change, which y-prosemirror applies over the whole document, and drops them, so
- * Undo then takes back the text alone, which gives back the document from before the composition
- * with the collaborator's change kept.
+ * in, and Undo takes back the composition and the repair together. After a cancelled composition
+ * that undo event holds the composition's reads and the steps that took them back, and changes
+ * nothing, so an Undo would be spent on it: it is taken off the history with prosemirror-history's
+ * own Undo, kept out of y-prosemirror's undo (`addToHistory: false`), and the next Undo takes back
+ * the edit before the composition. An undo event that changes something stays, as where the
+ * composition's reads joined the event of an edit just before it, whose Undo takes back that edit.
+ * Where a collaborator's change came in, the document with the steps taken back goes in first,
+ * as one step (`revertStep`) in a transaction of its own that stays out of the undo history
+ * (`addToHistory: false`). prosemirror-history maps each of the composition's own undo steps over
+ * the collaborator's change, which y-prosemirror applies over the whole document, or over that
+ * step, and drops it, but one that reaches the start or the end of the document has neither of its
+ * ends deleted and stays. So the composition's undo event is then taken off the history with
+ * prosemirror-history's own Undo, kept out of y-prosemirror's undo (`addToHistory: false`), and
+ * what that Undo changed goes back in a transaction out of the history. The text goes in after it,
+ * as an undo event of its own, so Undo takes back the text alone, which gives back the document
+ * from before the composition with the collaborator's change kept. A cancelled composition's
+ * repair ends before that, and leaves no undo event of its own.
  */
 function repair(view: EditorView, recording: Recording, text: string): void {
   const { before, meta, steps } = recording;
+  const theirMaps: number[] = [];
+  steps.forEach(({ doc }, index) => {
+    if (doc === null) theirMaps.push(index);
+  });
+  const theirs = theirMaps.length > 0;
   const mapping = new Mapping(steps.map(({ step }) => step.getMap()));
   const tr = view.state.tr;
   for (let index = steps.length - 1; index >= 0; index -= 1) {
     const { doc, step } = steps[index];
     if (doc === null) continue;
     const inverse = step.invert(doc).map(mapping.slice(index + 1));
-    if (inverse === null || tr.maybeStep(inverse).failed) return;
-    mapping.appendMap(inverse.getMap(), index);
+    if (inverse === null || !takeBack(tr, mapping, index, inverse, theirMaps)) return;
   }
-  const theirs = steps.some(({ doc }) => doc === null);
   if (!theirs && !tr.doc.eq(before.doc)) return;
-  if (!canPutOver(before.selection)) return;
-  const all = before.selection instanceof AllSelection;
-  let from = mapping.map(before.selection.from);
-  let to = Math.max(from, mapping.map(before.selection.to, -1));
-  const $from = tr.doc.resolve(from);
-  if (!all && $from.sameParent(tr.doc.resolve(to)) && !$from.parent.isTextblock) return;
+  let place: Place | null = null;
+  if (text) {
+    place = placeOf(tr, recording, mapping, theirMaps);
+    if (place === null) return;
+  }
   // Chromium's edits of such a composition can take out of the page a text node ProseMirror still
   // takes as drawn, so a repair written into it would show nowhere and the browser's own text
   // would stay in sight. ProseMirror draws again what lies in the range the composition changed.
@@ -275,18 +893,47 @@ function repair(view: EditorView, recording: Recording, text: string): void {
   if (theirs) {
     const unreverted = view.state.doc;
     const reverted = tr.doc;
-    view.dispatch(tr.setMeta("addToHistory", false));
-    // A plugin may refuse the transaction, which leaves the document as it stands, or append one
-    // that changes the document, over which the selection is mapped.
-    if (view.state.doc === unreverted) return;
+    const revert = revertStep(unreverted, reverted, steps, mapping);
+    if (revert !== null) {
+      const back = view.state.tr;
+      if (back.maybeStep(revert).failed) return;
+      view.dispatch(back.setMeta("addToHistory", false));
+      // A plugin may refuse the transaction, which leaves the document as it stands, or append one
+      // that changes the document, over which the selection is mapped.
+      if (view.state.doc === unreverted) return;
+    }
+    const settled = view.state.doc;
+    const popped = (undo: Transaction) => view.dispatch(undo.setMeta("addToHistory", false));
+    if (steps.some(({ undoable }) => undoable) && undoNoScroll(view.state, popped)) {
+      const undone = diffStep(view.state.doc, settled);
+      const again = view.state.tr;
+      if (undone !== null && !again.maybeStep(undone).failed)
+        view.dispatch(again.setMeta("addToHistory", false));
+    }
+    if (place === null) return;
     const moved = diffStep(reverted, view.state.doc)?.getMap();
     if (moved) {
-      from = moved.map(from);
-      to = Math.max(from, moved.map(to, -1));
+      place.from = moved.map(place.from);
+      place.to = Math.max(place.from, moved.map(place.to, -1));
     }
-    insert = view.state.tr;
+    insert = closeHistory(view.state.tr);
   }
-  putOver(insert, from, to, all, text, before.storedMarks);
+  if (place === null) {
+    // A cancelled composition with no collaborator's change: `tr` holds the document from before
+    // it, and gets the selection it began with back, in the composition's undo event.
+    view.dispatch(
+      insert.setSelection(before.selection.map(insert.doc, mapping)).setMeta("composition", meta)
+    );
+    const cancelled = view.state;
+    undoNoScroll(cancelled, (undo) => {
+      if (!undo.doc.eq(cancelled.doc)) return;
+      // The undo puts back the caret its event began with; the caret stays where the cancel put it.
+      undo.setSelection(cancelled.selection.getBookmark().resolve(undo.doc));
+      view.dispatch(undo.setMeta("addToHistory", false));
+    });
+    return;
+  }
+  putOver(view.state, insert, place.from, place.to, place.all, text, place.marks);
   // ProseMirror's own transaction flag, as the insert of the `beforeinput` path below sets it: the
   // editor keeps the caret in sight on the text the reader has just composed, as a typed key does.
   view.dispatch(insert.setMeta("composition", meta).scrollIntoView());
@@ -299,10 +946,15 @@ export const wholeTextInputPlugin = $prose(() => {
   // The composition this plugin ends itself, while the `compositionend` it sends ProseMirror for
   // it is dispatched: this plugin's own handler leaves that event alone.
   let endedHere: object | null = null;
+  // The token of the composition whose text held a line break at one of its updates, until that
+  // composition ends: its end with no text, as when the person cancels it, is repaired as a
+  // commit of no text. A later composition has a token of its own, so it never ends as this one.
+  let heldLineBreak: object | null = null;
   /** Ends the recording of the composition `ending` a task later and repairs it with `text`, the
-   *  text it committed. ProseMirror reads a commit's last edit after its `compositionend`, in a
-   *  microtask (`editHandlers.compositionend`), with the composition's meta: the recording goes on
-   *  until then, so that read is in it. */
+   *  text it committed, empty for a composition that held a line break and was cancelled.
+   *  ProseMirror reads a commit's last edit after its `compositionend`, in a microtask
+   *  (`editHandlers.compositionend`), with the composition's meta: the recording goes on until
+   *  then, so that read is in it. */
   const commit = (view: EditorView, ending: object, text: string): void => {
     setTimeout(() => {
       if (composition === ending) composition = null;
@@ -310,6 +962,21 @@ export const wholeTextInputPlugin = $prose(() => {
       const recording = wholeTextInputKey.getState(view.state);
       if (recording?.composition === ending) repair(view, recording, text);
     });
+  };
+  /** Ends the composition `ending`, which the browser lost and sends no `compositionend` for, as
+   *  at its end with `data`: repairs it (`commit`), and sends ProseMirror the `compositionend` the
+   *  browser did not, which this plugin's own handler leaves alone, so that ProseMirror composes
+   *  no more. */
+  const endLost = (view: EditorView, ending: object, data: string): void => {
+    commit(view, ending, data);
+    const { ownerDocument } = view.dom;
+    const Ended = ownerDocument.defaultView?.CompositionEvent ?? CompositionEvent;
+    endedHere = ending;
+    try {
+      view.dom.dispatchEvent(new Ended("compositionend", { data }));
+    } finally {
+      endedHere = null;
+    }
   };
   return new Plugin<Recording | null>({
     key: wholeTextInputKey,
@@ -352,15 +1019,7 @@ export const wholeTextInputPlugin = $prose(() => {
             if (ending === null || wholeTextInputKey.getState(view.state)?.composition !== ending)
               return false;
             event.preventDefault();
-            commit(view, ending, data);
-            const { ownerDocument } = view.dom;
-            const Ended = ownerDocument.defaultView?.CompositionEvent ?? CompositionEvent;
-            endedHere = ending;
-            try {
-              view.dom.dispatchEvent(new Ended("compositionend", { data }));
-            } finally {
-              endedHere = null;
-            }
+            endLost(view, ending, data);
             return true;
           }
           const { selection } = view.state;
@@ -368,7 +1027,8 @@ export const wholeTextInputPlugin = $prose(() => {
           const { from, to } = selection;
           const all = selection instanceof AllSelection;
           const { text } = lineFeedText(data);
-          const insert = () => putOver(view.state.tr, from, to, all, text, view.state.storedMarks);
+          const insert = () =>
+            putOver(view.state, view.state.tr, from, to, all, text, view.state.storedMarks);
           const inputRules = customInputRulesKey.get(view.state)?.props.handleTextInput;
           const handled = view.someProp("handleTextInput", (handle) =>
             handle === inputRules ? undefined : handle(view, from, to, text, insert)
@@ -384,20 +1044,60 @@ export const wholeTextInputPlugin = $prose(() => {
           // Chromium starts a composition again, with no `compositionend` for the one it lost, once
           // ProseMirror draws again the blocks a growing composition split: ProseMirror still
           // composes, and the new composition goes on with the same words. The recording goes on
-          // too, so that the repair takes back every read of those words.
-          if (composition === null || !view.composing) composition = {};
+          // too, under the same token, so that the repair takes back every read of those words,
+          // and a line break the lost composition held still makes an end with no text a cancel.
+          if (composition === null || !view.composing) {
+            composition = {};
+            heldLineBreak = null;
+          }
+          return false;
+        },
+        compositionupdate(_view, event) {
+          // An update carries the whole text the composition holds at that point.
+          if (composition !== null && LINE_BREAK.test(event.data)) heldLineBreak = composition;
           return false;
         },
         compositionend(view, event) {
           const ending = composition;
+          const held = ending !== null && heldLineBreak === ending;
+          heldLineBreak = null;
           if (ending !== null && ending === endedHere) return false;
           const { data } = event;
-          if (ending === null || !data || !LINE_BREAK.test(data)) {
+          // A text that holds a line break is a commit to repair, and so is no text at all where
+          // the composition held a line break earlier: the person cancelled it, and the repair
+          // takes back what the browser left of it.
+          if (ending === null || !(data ? LINE_BREAK.test(data) : held)) {
             composition = null;
             return false;
           }
           commit(view, ending, data);
           return false;
+        },
+        keydown(view, event) {
+          // Once the browser has lost a composition whose text holds a line break, as Chromium
+          // can when ProseMirror draws the split blocks again, the input method's cancel sends no
+          // update, input or `compositionend`: ProseMirror stays composing, and the composition's
+          // reads stay in the document. The browser marks the Escape the person presses then as
+          // no part of a composition (`isComposing` false), where ProseMirror still composes: that
+          // Escape is the cancel of such a composition this plugin records, and the plugin repairs
+          // it as an end with no text and sends ProseMirror the `compositionend` the browser did
+          // not. It prevents the key, and keeps it from every other handler and from the page,
+          // which would take it as a key of its own. An Escape the browser marks as part of a
+          // composition belongs to a composition the browser still holds, which ends it itself.
+          const ending = composition;
+          if (
+            event.key !== "Escape" ||
+            event.isComposing ||
+            !view.composing ||
+            ending === null ||
+            heldLineBreak !== ending ||
+            wholeTextInputKey.getState(view.state)?.composition !== ending
+          )
+            return false;
+          event.preventDefault();
+          event.stopPropagation();
+          endLost(view, ending, "");
+          return true;
         },
       },
     },
