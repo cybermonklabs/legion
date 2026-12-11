@@ -893,7 +893,7 @@ A restore takes the newest entry whose key starts with its prefix, first in the 
 Every entry counts against the repository's cache limit all the same, and GitHub evicts the least recently used entries past it, main's among them.
 So the fill on a push to main is the one save of the Bazel caches, and every other run restores and saves nothing.
 
-Until this rule a pull request of this repository saved its own disk entry after each job, under its merge commit, and a job `bazel-disk-superseded` of ci.yaml deleted its older ones.
+Until this rule a pull request of this repository saved its own disk entry after each job, under its merge commit, and a job of ci.yaml named bazel-disk-superseded deleted its older ones.
 The legs of one job share one key, so all but the first leg's save failed with "Unable to reserve cache" after archiving about 2 GB each (21 to 23 s a `daemon-go` job), and the entries that did land filled the cache: in the 24 hours read, about 40% of `daemon-go`'s pull-request jobs found no disk entry, and main's fills were the entries those saves evicted (inferred from the entries' ages and sizes, since GitHub keeps no eviction history).
 Now each such job restores main's entry and no pull request evicts it, and the post-job save and the job that deleted its old entries are gone.
 
