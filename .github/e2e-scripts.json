@@ -581,6 +581,10 @@
       "needs": "the worker image and the Job repository-cache-burst-job.sh creates: it is that measurement's probe, not a proof of its own, and the harness writes it and the double's sources into the Job's command because a Job holds no checkout to read them from; it runs the image's own cache and provision against that double in three containers of one pod and judges nothing a runner could give it, bar its self-test, which runs on any Linux host with bash 4 or later, GNU coreutils, jq and awk"
     },
     {
+      "script": "structural-witness-job.sh",
+      "needs": "a kubeconfig (--kubeconfig) whose identity may create, read and delete Jobs in the namespace (--namespace); kubectl, jq, git that reaches GitHub, gcloud with read access to the results bucket, and bun with this checkout's node_modules for compare-controls.ts; the script run unchanged from a commit of this repository that holds it; the image by digest (--image), holding bash, git, curl, jq, tar, bun, go, PostgreSQL 18's binaries in /usr/lib/postgresql/18/bin and Chromium's libraries, whose pods reach GitHub, the npm registry, Go's module proxy, Playwright's browser download and the metadata server of a Google identity that may write the results prefix (--results); and the deployment's compute class, labels and annotations (--node-selector, --label, --annotation); it starts 18 gVisor Jobs by default, each up to three hours, and nothing of its own"
+    },
+    {
       "script": "role-holders-real-sessions.sh",
       "needs": "a host with the memory for 59 Oh My Pi processes at once (mode \"\" starts that many real panes): the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL with pgvector whose role creates Dispatch's database (LEGION_TEST_PG_DSN), go, git, jj, awk, tar, python3 and bun with this repository's node_modules; it installs the nats-server it needs with go install and builds Dispatch itself, and each pane's model is an HTTP stand-in of the driver's own, so it needs no model route, no tmux and no container"
     },

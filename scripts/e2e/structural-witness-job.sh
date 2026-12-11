@@ -1,0 +1,1205 @@
+#!/usr/bin/env bash
+# The Job driver of the structural witness checks: c-structural, whose Jobs run it before a merge,
+# and c-production, which runs it again after the merge at the commit production serves. It builds
+# a commit of this repository in Kubernetes Jobs, each with an isolated database (the browser
+# harness's own PostgreSQL, started from the image's binaries), and runs there every case and
+# variant of the concurrent-edit witness in witness mode (packages/dispatch/e2e/README.md, "The
+# concurrent-edit witness"): both witness files, on one Dispatch process and on two, in every order
+# and topology they hold, at the commit and at its merge base, the merge base being the negative
+# control. It then compares the two sides' controls with that README's compare-controls.ts and
+# judges the run from what each Job uploaded.
+#
+# Each side and process count is split into shards by Playwright's own `--fully-parallel --shard
+# <i>/<n>`, one Job a shard, and each Job runs the commands of the README's "Merge-base controls and
+# ordinary edits", with `--reporter=list,json` so the run can be counted:
+#
+#   - first the observer and store-gate controls alone (`--grep 'witness control:(observer|
+#     store-gate)'`) on its topology; a Job whose control fails collects nothing, as the README
+#     says;
+#   - then its shard of the witness file's rows, with `--workers=1 --max-failures=0`, so a row that
+#     fails stops no other one.
+#
+# The head side runs the README's head commands on the commit's own build. The base side builds the
+# merge base's server and dashboard with packages/envoy/scripts/build-dispatch-build.sh --commit
+# <base> from the commit's checkout, and runs the commit's harness against them with
+# DISPATCH_E2E_WITNESS_MERGE_BASE=1, DISPATCH_E2E_SERVER_BIN and DISPATCH_E2E_SERVER_WEB_DIST, as the
+# README's merge-base commands do, so each row asserts what main does. Each Job also lists every row
+# of its file with Playwright's `--list`, so the run shows that its shards together ran each one.
+# After both sides of a process count have run, this driver runs `bun
+# packages/dispatch/e2e/witness/compare-controls.ts <head records> <merge-base records>` from its
+# own checkout over the records the Jobs uploaded.
+#
+# Every result depends on this file's bytes, so it runs only from a commit that holds it: it refuses
+# to run, a dry run too, when the file that runs is not committed at its checkout's HEAD, or when
+# its `git hash-object` differs from its blob at HEAD, and summary.json records the repository (the
+# checkout's origin, as <owner>/<name>), the path, the commit, the blob and the hash of the file that
+# ran. A Job holds no checkout of this file: the script each Job runs is the heredoc IN_JOB_SCRIPT
+# below, which this driver writes into the Job's command, and the Job clones the commit from that
+# same repository on GitHub. The driver records the sha256 of the text it wrote, each Job records
+# the sha256 of the text it ran and the commits it cloned and built, and a Job whose record differs
+# fails the run.
+#
+# Inputs. Every value private to a deployment is an input and never a literal here: this
+# repository is public, and its deployment's namespace, bucket, kubeconfig, compute class, labels,
+# annotations and image are in that deployment's own declaration.
+#
+#   --commit <40 hex>               required: the commit to build and run, whose harness both sides
+#                                   run.
+#   --base <40 hex>                 the merge base, the negative control: an ancestor of the commit.
+#                                   The default is `git merge-base` of the commit and the
+#                                   repository's default branch, read from a fetch of their history
+#                                   without trees. A commit already in that branch's history, as a
+#                                   serving commit after a merge is, is its own merge base, so it is
+#                                   refused without --base, naming why: c-production names the merge
+#                                   base of the pull request it checks.
+#   --image <ref>@sha256:<64 hex>   required: the image every Job runs, by digest, never by tag.
+#   --namespace <namespace>         required: the namespace the Jobs run in.
+#   --kubeconfig <path>             required: the kubeconfig of the API server that admits the Jobs,
+#                                   a MultiKueue manager or a cluster. Every kubectl call of this
+#                                   driver uses it and nothing else.
+#   --results gs://<bucket>/<prefix>
+#                                   required: where each Job uploads its results, as
+#                                   <prefix>/<run>/<side>-<processes>-<shard>/results.tgz, with its
+#                                   pod's own Google identity.
+#   --node-selector <key=value>[,…] required: the compute class the Jobs' pods select.
+#   --out <directory>               required: where the results are downloaded and summary.json is
+#                                   written; absent or empty, and outside this checkout, whose jj
+#                                   working copy would take the files into a commit.
+#   --label <key=value>             repeatable: a label on each Job and on its pod template, as the
+#                                   namespace's admission requires.
+#   --annotation <key=value>        repeatable: an annotation on both, the same way.
+#   --managed-by <controller>       spec.managedBy of each Job, as a MultiKueue manager's admission
+#                                   requires (kueue.x-k8s.io/multikueue); unset by default.
+#   --runtime-class <name>          the pods' runtimeClassName (default gvisor).
+#   --cpu <quantity>                the container's CPU request (default 4).
+#   --cpu-limit <quantity>          its CPU limit (default 8).
+#   --memory <quantity>             its memory, request and limit (default 12Gi).
+#   --deadline <seconds>            activeDeadlineSeconds of each Job and of its pod template
+#                                   (default 10800, at most 43200).
+#   --queue-wait <seconds>          how long a Job may wait in the queue before it starts (default
+#                                   10800, at most 43200); one that has not started by then is a Job
+#                                   that started no pod.
+#   --shards-one <n>                the Jobs of each side's one-process file (default 3).
+#   --shards-two <n>                the Jobs of each side's two-process file (default 6).
+#   --sides <side>[,<side>]         head, base or both (default head,base).
+#   --grep <regex>                  narrows the rows of a smoke run; the controls run whole.
+#                                   summary.json records it and says that such a run is no check run.
+#   --dry-run                       render every manifest, validate each with a server-side dry
+#                                   run, create nothing, and exit.
+#
+# Fixed here: one container of the image, /bin/bash running the in-Job script; no service account
+# token; uid, gid and fsGroup 1000, no privilege escalation, every capability dropped and the
+# RuntimeDefault seccomp profile; an 18Gi emptyDir at /work, inside 20Gi of ephemeral storage;
+# backoffLimit 0 with podReplacementPolicy Failed, since a whole new attempt would run the same rows
+# again and could turn a failure into a pass; ttlSecondsAfterFinished 86400; and a checkpoint of the
+# results every 300 seconds while the rows run.
+#
+# What --out holds once the run ends: manifests/<part>.json, each Job's manifest as created;
+# jobs/<part>/, its results.tgz and what it holds (statuses, the log of each step, rows.json from
+# `--list`, controls-report.json and collect-report.json from Playwright's JSON reporter, the witness
+# records under results/, the script it ran and the commits it cloned) beside verdict.json, this
+# driver's reading of them; compare/<processes>.txt, compare-controls.ts's output; and summary.json:
+# the commit, the base, this driver's and the in-Job script's provenance, the image, every Job's
+# name and results object, each shard's counts and failing titles, the controls' verdicts, each
+# comparison's output and exit status, the grep, and the start and end times.
+#
+# Needs: a kubeconfig (--kubeconfig) whose identity may create, read and delete Jobs in the
+# namespace (--namespace); kubectl, jq, git that reaches GitHub, gcloud with read access to the
+# results bucket, and bun with this checkout's node_modules for compare-controls.ts; the script run
+# unchanged from a commit of this repository that holds it; the image by digest (--image), holding
+# bash, git, curl, jq, tar, bun, go, PostgreSQL 18's binaries in /usr/lib/postgresql/18/bin and
+# Chromium's libraries, whose pods reach GitHub, the npm registry, Go's module proxy, Playwright's
+# browser download and the metadata server of a Google identity that may write the results prefix
+# (--results); and the deployment's compute class, labels and annotations (--node-selector, --label,
+# --annotation); it starts 18 gVisor Jobs by default, each up to three hours, and nothing of its own.
+#
+# Exit statuses:
+#
+#   0  every row and control passed in every Job, every shard's record is the commit and script this
+#      driver named, the shards together ran every row each file lists, and compare-controls.ts
+#      exited 0 for each process count. summary.json says whether the run is a check run: one with
+#      --grep, or with one side alone, is not.
+#   1  the Jobs ran and a row, a control or a comparison failed, or a Job's record names another
+#      commit or script than this driver's.
+#   2  the harness could not run: a usage error, a missing input, this file not committed at HEAD,
+#      a manifest the namespace refused, a Job that started no pod, a Job that stopped before its
+#      controls or its rows, missing results, or shards that together did not run every row.
+#      Nothing is proved either way.
+#   3  a Job reached no verdict inside its deadline. Nothing is proved either way.
+#
+# A run with more than one of these exits 1 where anything failed, else 2 where anything could not
+# run, else 3; summary.json gives each Job's own verdict and reasons. Read the verdict from the Jobs'
+# own statuses and Playwright reports, never from a Job's phase: a Job is Failed whenever its script
+# exits nonzero, as it does on a failed row as well as on a broken build, and Complete says only
+# that its container exited 0.
+#
+# This script is synchronous, runs for as long as its slowest Job (hours with the defaults), and its
+# clean-up, which deletes every Job of the run, is a trap, so a role that runs it from its own bash
+# tool runs it detached, the way docs/kubernetes.md, "Running a workload in the cluster from a
+# role", sets out: the tool kills a call that runs past its timeout faster than any trap runs. Run
+# it with --dry-run first:
+#
+#   log=$(mktemp "${TMPDIR:-/tmp}/structural-witness.XXXXXX")
+#   flock "$log" setsid -f bash scripts/e2e/structural-witness-job.sh \
+#     --commit <sha> --image <ref>@sha256:<digest> --namespace <namespace> \
+#     --kubeconfig <path> --results gs://<bucket>/<prefix> --node-selector <key=value> \
+#     --label <key=value> … --annotation <key=value> … --out <directory> \
+#     > "$log" 2>&1 < /dev/null
+#   flock "$log" cat "$log"     # waits for the run to end, then prints everything it printed
+set -euo pipefail
+
+poll=30                   # how often the wait reads the Jobs' conditions
+margin=900                # past a Job's deadline, for its last status to reach the manager
+job_ttl=86400             # after it finishes; docs/kubernetes.md allows 86400
+work_volume=18Gi          # the emptyDir at /work: both checkouts, both builds, caches, records
+ephemeral_storage=20Gi    # the container's disk, which holds that volume
+prefix=structural-witness-
+run_label_key=structural-witness-run
+part_label_key=structural-witness-part
+
+commit=""
+base=""
+image=""
+namespace=""
+kubeconfig=""
+results=""
+node_selector=""
+out=""
+labels=()
+annotations=()
+managed_by=""
+runtime_class=gvisor
+cpu=4
+cpu_limit=8
+memory=12Gi
+deadline=10800
+queue_wait=10800
+shards_one=3
+shards_two=6
+sides=head,base
+grep_rows=""
+grep_given=0
+dry_run=0
+
+usage() {
+  cat << 'USAGE'
+usage: scripts/e2e/structural-witness-job.sh --commit <40 hex> [--base <40 hex>]
+         --image <ref>@sha256:<64 hex> --namespace <namespace> --kubeconfig <path>
+         --results gs://<bucket>/<prefix> --node-selector <key=value>[,<key=value>…]
+         --out <directory>
+         [--label <key=value>]… [--annotation <key=value>]… [--managed-by <controller>]
+         [--runtime-class <name>] [--cpu <quantity>] [--cpu-limit <quantity>]
+         [--memory <quantity>] [--deadline <seconds>] [--queue-wait <seconds>]
+         [--shards-one <n>] [--shards-two <n>] [--sides head,base] [--grep <regex>] [--dry-run]
+
+  --commit         the commit to build and run; both sides run its witness harness.
+  --base           its merge base; the default is git merge-base of the commit and the default
+                   branch, refused when that is the commit itself.
+  --image          the image every Job runs, by digest.
+  --namespace      the namespace the Jobs run in.
+  --kubeconfig     the kubeconfig every kubectl call of this driver uses.
+  --results        gs://<bucket>/<prefix>, where each Job uploads its results.
+  --node-selector  the compute class the pods select.
+  --out            where the results and summary.json go: absent or empty, outside this checkout.
+  --label          a label on each Job and on its pod template; repeatable.
+  --annotation     an annotation on each Job and on its pod template; repeatable.
+  --managed-by     spec.managedBy of each Job, as a MultiKueue manager requires.
+  --runtime-class  the pods' runtimeClassName (default gvisor).
+  --cpu            the container's CPU request (default 4).
+  --cpu-limit      its CPU limit (default 8).
+  --memory         its memory, request and limit (default 12Gi).
+  --deadline       activeDeadlineSeconds of each Job and its pod, at most 43200 (default 10800).
+  --queue-wait     how long a Job may wait to start, at most 43200 (default 10800).
+  --shards-one     Jobs for each side's one-process file (default 3).
+  --shards-two     Jobs for each side's two-process file (default 6).
+  --sides          head, base or head,base (default head,base).
+  --grep           narrows the rows of a smoke run, which is no check run.
+  --dry-run        render every manifest, validate each with a server-side dry run, create
+                   nothing, and exit.
+
+The values of --image, --namespace, --kubeconfig, --results, --node-selector and of the labels and
+annotations are the deployment's own; this public repository carries none of them.
+
+exit statuses: 0 every row, control and comparison passed; 1 the Jobs ran and one failed; 2 the
+harness could not run and nothing is proved; 3 a Job reached no verdict inside its deadline.
+USAGE
+}
+
+refuse() {
+  echo "structural-witness-job: $*" >&2
+  echo >&2
+  usage >&2
+  exit 2
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) dry_run=1; shift; continue ;;
+    -h | --help) usage; exit 0 ;;
+    --*=*) option=${1%%=*}; value=${1#*=}; shift ;;
+    --*) [ $# -ge 2 ] || refuse "$1 takes a value"; option=$1; value=$2; shift 2 ;;
+    *) refuse "unknown argument $1" ;;
+  esac
+  case "$option" in
+    --commit) commit=$value ;;
+    --base) base=$value ;;
+    --image) image=$value ;;
+    --namespace) namespace=$value ;;
+    --kubeconfig) kubeconfig=$value ;;
+    --results) results=$value ;;
+    --node-selector) node_selector=$value ;;
+    --out) out=$value ;;
+    --label) labels+=("$value") ;;
+    --annotation) annotations+=("$value") ;;
+    --managed-by) managed_by=$value ;;
+    --runtime-class) runtime_class=$value ;;
+    --cpu) cpu=$value ;;
+    --cpu-limit) cpu_limit=$value ;;
+    --memory) memory=$value ;;
+    --deadline) deadline=$value ;;
+    --queue-wait) queue_wait=$value ;;
+    --shards-one) shards_one=$value ;;
+    --shards-two) shards_two=$value ;;
+    --sides) sides=$value ;;
+    --grep) grep_rows=$value; grep_given=1 ;;
+    *) refuse "unknown option $option" ;;
+  esac
+done
+
+# ---------------------------------------------------------------------------------------------
+# The inputs, each checked before anything is read or created, so a mistyped one is a refusal here
+# and not a Job that the scheduler never places or that builds for an hour and then fails.
+# ---------------------------------------------------------------------------------------------
+sha_shape='^[0-9a-f]{40}$'
+[ -n "$commit" ] || refuse "no --commit: name the commit to build and run, as 40 lowercase hex digits"
+[[ $commit =~ $sha_shape ]] || refuse "--commit $commit is not 40 lowercase hex digits"
+if [ -n "$base" ]; then
+  [[ $base =~ $sha_shape ]] || refuse "--base $base is not 40 lowercase hex digits"
+  [ "$base" != "$commit" ] || refuse "--base equals --commit: a commit compared with itself is no negative control"
+fi
+# A digest and nothing else: a tag is mutable, and a run on an image nobody can name again proves
+# nothing (docs/kubernetes.md, "Pin by digest").
+digest_shape='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
+[ -n "$image" ] || refuse "no --image: name the image the Jobs run, by digest"
+[[ $image =~ $digest_shape ]] || refuse "the image $image is not a digest reference <ref>@sha256:<64 hex>"
+kubernetes_name='^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+[ -n "$namespace" ] || refuse "no --namespace: name the namespace the Jobs run in"
+[[ $namespace =~ $kubernetes_name ]] || refuse "the namespace $namespace is no Kubernetes name"
+[ -n "$kubeconfig" ] || refuse "no --kubeconfig: name the kubeconfig of the API server that admits the Jobs"
+if [ ! -f "$kubeconfig" ] || [ ! -r "$kubeconfig" ]; then
+  refuse "the kubeconfig $kubeconfig is no readable file"
+fi
+[ -n "$results" ] || refuse "no --results: name gs://<bucket>/<prefix>, where the Jobs upload their results"
+results=${results%/}
+[[ $results =~ ^gs://([a-z0-9][-a-z0-9_.]{1,220}[a-z0-9])/(.+)$ ]] ||
+  refuse "--results $results is not gs://<bucket>/<prefix>"
+bucket=${BASH_REMATCH[1]}
+results_prefix=${BASH_REMATCH[2]}
+[[ $results_prefix =~ ^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$ ]] ||
+  refuse "the prefix $results_prefix of --results holds a character other than letters, digits, -, _, . and /"
+case "/$results_prefix/" in
+  */./* | */../*) refuse "the prefix $results_prefix of --results holds a . or .. segment" ;;
+esac
+[ -n "$node_selector" ] || refuse "no --node-selector: the namespace's admission requires the deployment's compute class"
+[ -n "$out" ] || refuse "no --out: name the directory the results are downloaded to"
+[[ $runtime_class =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] || refuse "--runtime-class $runtime_class is no Kubernetes name"
+if [ -n "$managed_by" ]; then
+  if ! [[ $managed_by =~ ^[A-Za-z0-9]([-A-Za-z0-9_./]*[A-Za-z0-9])?$ ]] || [ "${#managed_by}" -gt 63 ]; then
+    refuse "--managed-by $managed_by is no controller name of at most 63 characters"
+  fi
+fi
+cpu_shape='^([0-9]+(\.[0-9]+)?|[0-9]+m)$'
+[[ $cpu =~ $cpu_shape ]] || refuse "--cpu $cpu is no CPU quantity"
+[[ $cpu_limit =~ $cpu_shape ]] || refuse "--cpu-limit $cpu_limit is no CPU quantity"
+[[ $memory =~ ^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$ ]] || refuse "--memory $memory is no quantity"
+[[ $deadline =~ ^[1-9][0-9]*$ ]] || refuse "--deadline $deadline is no whole number of seconds"
+[ "$deadline" -le 43200 ] || refuse "--deadline $deadline is over 43200, the longest docs/kubernetes.md allows a workload"
+[[ $queue_wait =~ ^[1-9][0-9]*$ ]] || refuse "--queue-wait $queue_wait is no whole number of seconds"
+[ "$queue_wait" -le 43200 ] || refuse "--queue-wait $queue_wait is over 43200"
+for shards in "$shards_one" "$shards_two"; do
+  if ! [[ $shards =~ ^[1-9][0-9]*$ ]] || [ "$shards" -gt 64 ]; then
+    refuse "a shard count, $shards, is no whole number from 1 to 64"
+  fi
+done
+run_head=0
+run_base=0
+IFS=, read -r -a side_list <<< "$sides"
+for side in "${side_list[@]}"; do
+  case "$side" in
+    head) run_head=1 ;;
+    base) run_base=1 ;;
+    *) refuse "--sides names $side; a side is head or base" ;;
+  esac
+done
+[ $((run_head + run_base)) -gt 0 ] || refuse "--sides names no side"
+if [ "$grep_given" -eq 1 ]; then
+  [ -n "$grep_rows" ] || refuse "--grep is empty; leave it out to run every row"
+  [[ ! $grep_rows =~ [[:cntrl:]] ]] || refuse "--grep holds a control character"
+fi
+
+# map_add <JSON object> <key> <value>: the object with one more member.
+map_add() { jq -c --arg k "$2" --arg v "$3" '. + {($k): $v}' <<< "$1"; }
+
+command -v jq > /dev/null 2>&1 || refuse "no jq on PATH: the manifests, the verdict and summary.json are written with it"
+
+# The compute class, as the nodeSelector map. Each pair is checked rather than pasted.
+qualified='^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$'
+label_value='^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$'
+selector_json='{}'
+IFS=, read -r -a selector_pairs <<< "$node_selector"
+for pair in "${selector_pairs[@]}"; do
+  [[ $pair == *=* ]] || refuse "the node selector entry $pair is no key=value pair"
+  [[ ${pair%%=*} =~ $qualified ]] || refuse "the node selector key ${pair%%=*} is no label key"
+  [[ ${pair#*=} =~ $label_value ]] || refuse "the node selector value ${pair#*=} is no label value"
+  selector_json=$(map_add "$selector_json" "${pair%%=*}" "${pair#*=}")
+done
+[ "$selector_json" != '{}' ] || refuse "the node selector named no pair"
+
+# The labels and annotations, each on the Job and on its pod template. A key given twice is refused:
+# which of the two the manifest kept would be a guess.
+labels_json='{}'
+annotations_json='{}'
+declare -A seen=()
+for pair in "${labels[@]}"; do
+  [[ $pair == *=* ]] || refuse "the label $pair is no key=value pair"
+  key=${pair%%=*}
+  [[ $key =~ $qualified ]] || refuse "the label key $key is no label key"
+  if [ "$key" = "$run_label_key" ] || [ "$key" = "$part_label_key" ]; then
+    refuse "the label $key is this driver's own"
+  fi
+  if ! [[ ${pair#*=} =~ $label_value ]] || [ "${#pair}" -gt $((${#key} + 64)) ]; then
+    refuse "the label value of $key is no label value: at most 63 letters, digits, -, _ and ."
+  fi
+  [ -z "${seen["label:$key"]:-}" ] || refuse "the label $key is given twice"
+  seen["label:$key"]=1
+  labels_json=$(map_add "$labels_json" "$key" "${pair#*=}")
+done
+for pair in "${annotations[@]}"; do
+  [[ $pair == *=* ]] || refuse "the annotation $pair is no key=value pair"
+  key=${pair%%=*}
+  [[ $key =~ $qualified ]] || refuse "the annotation key $key is no annotation key"
+  [ -z "${seen["annotation:$key"]:-}" ] || refuse "the annotation $key is given twice"
+  seen["annotation:$key"]=1
+  annotations_json=$(map_add "$annotations_json" "$key" "${pair#*=}")
+done
+
+for tool in kubectl git gcloud bun tar sha256sum setsid; do
+  command -v "$tool" > /dev/null 2>&1 || refuse "no $tool on PATH"
+done
+
+# ---------------------------------------------------------------------------------------------
+# Provenance. The file that runs must be the blob that its checkout's HEAD holds, byte for byte.
+# ---------------------------------------------------------------------------------------------
+self=$(readlink -f -- "${BASH_SOURCE[0]}")
+repo_root=$(git -C "$(dirname -- "$self")" rev-parse --show-toplevel 2> /dev/null) ||
+  refuse "$self is in no git checkout, so no commit holds the bytes that run"
+driver_path=$(realpath --relative-to="$repo_root" -- "$self")
+driver_commit=$(git -C "$repo_root" rev-parse --verify --quiet HEAD) || refuse "the checkout $repo_root has no HEAD commit"
+driver_blob=$(git -C "$repo_root" rev-parse --verify --quiet "$driver_commit:$driver_path") ||
+  refuse "$driver_path is not committed at HEAD ($driver_commit): a run of a driver that no commit holds proves nothing; commit it and run it from that checkout"
+driver_hash=$(git -C "$repo_root" hash-object -- "$self")
+[ "$driver_hash" = "$driver_blob" ] ||
+  refuse "the file that runs, $self, hashes to $driver_hash, not to its blob $driver_blob at HEAD ($driver_commit): run it unchanged from the commit that holds it"
+origin=$(git -C "$repo_root" remote get-url origin 2> /dev/null) ||
+  refuse "the checkout $repo_root has no remote origin, so the repository the Jobs clone is unknown"
+repository=${origin%/}
+repository=${repository%.git}
+[[ $repository =~ ^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]] ||
+  refuse "the checkout's origin $origin is no GitHub repository, which the Jobs clone the commit from"
+repository=${BASH_REMATCH[2]}
+repository_url=https://github.com/$repository.git
+
+out=$(realpath -m -- "$out")
+case "$out/" in
+  "$repo_root"/*) refuse "--out $out is inside the checkout $repo_root, whose jj working copy would take the results into a commit" ;;
+esac
+if [ -e "$out" ]; then
+  [ -d "$out" ] || refuse "--out $out is not a directory"
+  [ -z "$(ls -A -- "$out")" ] || refuse "--out $out is not empty; name a directory of this run's own"
+fi
+
+compare_script=packages/dispatch/e2e/witness/compare-controls.ts
+[ -f "$repo_root/$compare_script" ] || refuse "this checkout has no $compare_script, which compares the two sides' controls"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/structural-witness-job.XXXXXX")
+# Outside the checkout on purpose, as --out is.
+run_id=""
+created_any=0
+
+# shellcheck disable=SC2317,SC2329 # the EXIT trap below is what runs it
+cleanup() {
+  status=$?
+  trap - EXIT INT TERM HUP
+  trap '' INT TERM HUP                        # this shell ignores any further stop
+  set +e
+  # Each kubectl runs under `setsid -w`, in a session of its own, out of this group: kubectl dies of
+  # a SIGTERM it inherited ignored, and its waits catch SIGINT and SIGHUP too.
+  if [ "$created_any" -eq 1 ]; then
+    echo "== cleanup: deleting the Jobs of run $run_id ($run_label_key=$run_id)"
+    setsid -w kubectl --kubeconfig "$kubeconfig" -n "$namespace" delete jobs -l "$run_label_key=$run_id" \
+      --ignore-not-found --timeout=300s ||
+      {
+        echo "cleanup: the delete failed; list and delete them with kubectl -n <namespace> delete jobs -l $run_label_key=$run_id"
+        [ "$status" -ne 0 ] || status=2
+      }
+    setsid -w kubectl --kubeconfig "$kubeconfig" -n "$namespace" get jobs -l "$run_label_key=$run_id"
+  fi
+  rm -rf -- "$work"
+  echo "structural-witness-job: exit $status"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# compare-controls.ts with no arguments loads every module it imports and then prints its usage
+# and exits 2, so a checkout that cannot run it (no `bun install`) is refused before any Job starts.
+compare_rc=0
+(cd "$repo_root" && bun "$compare_script") > "$work/compare-usage" 2>&1 || compare_rc=$?
+if [ "$compare_rc" -ne 2 ] || ! grep -q '^usage: bun e2e/witness/compare-controls.ts' "$work/compare-usage"; then
+  cat "$work/compare-usage" >&2
+  refuse "bun $compare_script does not load in $repo_root (exit $compare_rc); run bun install there first"
+fi
+
+# ---------------------------------------------------------------------------------------------
+# The in-Job script. Each Job's command writes this text to /work/job.sh and runs it; the text is
+# this file's own bytes, so the blob above pins it too.
+# ---------------------------------------------------------------------------------------------
+IFS= read -r -d '' job_script << 'IN_JOB_SCRIPT' || true
+# shellcheck shell=bash disable=SC2317 # the EXIT trap runs finish, and step runs the functions it names
+# The script each Job of scripts/e2e/structural-witness-job.sh runs, written into the Job's command
+# by that driver, whose header says what the run proves. It clones the commit, builds it and, on the
+# base side, the merge base's server and dashboard, lists the rows of its witness file, runs the
+# observer and store-gate controls, then its shard of the rows, and uploads its statuses, logs,
+# Playwright reports and witness records to the results object the driver names, after every step.
+set -uo pipefail
+: "${SWJ_REPOSITORY_URL:?}" "${SWJ_COMMIT:?}" "${SWJ_BASE:?}" "${SWJ_SIDE:?}" "${SWJ_PROCESSES:?}"
+: "${SWJ_SHARD:?}" "${SWJ_SHARDS:?}" "${SWJ_GREP?}" "${SWJ_BUCKET:?}" "${SWJ_OBJECT:?}"
+W=/work
+OUT=$W/out
+SRC=$W/src
+BASE_SRC=$W/base-src
+BASE_BUILD=$W/base-build
+mkdir -p "$OUT" "$W/home" "$W/tmp" "$W/cache"
+# Every home, cache and temporary file on the Job's own volume.
+export HOME="$W/home" TMPDIR="$W/tmp" XDG_CACHE_HOME="$W/cache"
+export XDG_CONFIG_HOME="$W/home/.config" XDG_STATE_HOME="$W/home/.local/state" XDG_DATA_HOME="$W/home/.local/share"
+export GOCACHE="$W/go-build" GOMODCACHE="$W/go-mod" BUN_INSTALL_CACHE_DIR="$W/bun-cache" CLOUDSDK_CONFIG="$W/gcloud"
+export GOMAXPROCS=6 GOGC=60 GOFLAGS=-p=6
+export PLAYWRIGHT_BROWSERS_PATH="$W/ms-playwright" DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
+# Each row's database is the harness's own, started from DISPATCH_E2E_PG_BIN, never one the image
+# names; and CI would give each row a retry, which turns a failed row into a flaky pass.
+unset DATABASE_URL DISPATCH_TEST_DATABASE_URL CI
+
+token() {
+  curl -fsS -H 'Metadata-Flavor: Google' \
+    http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token |
+    jq -er .access_token
+}
+upload() { # upload <file>: the file as the results object, with the pod's own Google identity
+  local tok name
+  tok=$(token) || return 1
+  name=$(printf '%s' "$SWJ_OBJECT" | jq -sRr @uri)
+  curl -fsS -X POST -H @/dev/fd/3 -H 'Content-Type: application/octet-stream' --data-binary @"$1" \
+    "https://storage.googleapis.com/upload/storage/v1/b/$SWJ_BUCKET/o?uploadType=media&name=$name" \
+    3< <(printf 'Authorization: Bearer %s\n' "$tok") > /dev/null
+}
+# tar exits 1 when a file grew while it read it, as a running step's log does; the archive is
+# still whole, and that log is taken whole by a later checkpoint.
+checkpoint() {
+  local rc=0
+  tar -C "$OUT" --warning=no-file-changed -czf "$W/results.tgz" . || rc=$?
+  [ "$rc" -le 1 ] && upload "$W/results.tgz"
+}
+finish() {
+  local rc=$?
+  trap - EXIT
+  printf '%s\n' "$rc" > "$OUT/exit-status"
+  date -u +%FT%TZ > "$OUT/ended-at"
+  checkpoint || { echo 'the results upload failed' >&2; rc=97; }
+  echo "JOB-END rc=$rc"
+  exit "$rc"
+}
+trap finish EXIT
+# bash is the container's first process, which ignores a signal it sets no trap for.
+trap 'exit 143' TERM
+date -u +%FT%TZ > "$OUT/started-at"
+cp "$W/job.sh" "$OUT/job.sh"
+sha256sum "$W/job.sh" | cut -d ' ' -f 1 > "$OUT/job-script.sha256"
+printf '%s\n' "commit=$SWJ_COMMIT" "base=$SWJ_BASE" "side=$SWJ_SIDE" "processes=$SWJ_PROCESSES" \
+  "shard=$SWJ_SHARD/$SWJ_SHARDS" "grep=$SWJ_GREP" > "$OUT/job.env"
+
+step() { # step <name> <command...>: its own log, its status in statuses, then a checkpoint
+  local name=$1 rc=0
+  shift
+  "$@" > "$OUT/$name.log" 2>&1 || rc=$?
+  printf '%s=%s\n' "$name" "$rc" | tee -a "$OUT/statuses"
+  [ "$rc" -eq 0 ] || tail -n 40 "$OUT/$name.log"
+  checkpoint || echo "the checkpoint after $name failed" >&2
+  return "$rc"
+}
+clone_at() { # clone_at <dir> <commit> <record>: that commit alone, its blobs read at checkout
+  git init -q "$1" &&
+    git -C "$1" remote add origin "$SWJ_REPOSITORY_URL" &&
+    git -C "$1" fetch -q --filter=blob:none --depth 1 origin "$2" &&
+    git -C "$1" -c advice.detachedHead=false checkout -q FETCH_HEAD &&
+    git -C "$1" rev-parse HEAD > "$OUT/$3" &&
+    [ "$(cat "$OUT/$3")" = "$2" ]
+}
+# What build-dispatch-build.sh reads from the checkout it runs in: the commit's history, to find
+# the merge base an ancestor of it and the release floor's tag an ancestor of the merge base,
+# fetched without trees; and every file of the merge base, which `git archive` reads, from a
+# checkout of the merge base of its own lent to the first as an alternate object store.
+base_history() {
+  git -C "$SRC" fetch -q --filter=tree:0 --unshallow origin "$SWJ_COMMIT" &&
+    git -C "$SRC" fetch -q --filter=tree:0 origin '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'
+}
+base_objects() {
+  clone_at "$BASE_SRC" "$SWJ_BASE" base-cloned-commit &&
+    printf '%s\n' "$BASE_SRC/.git/objects" >> "$SRC/.git/objects/info/alternates"
+}
+base_build() {
+  (cd "$SRC" && packages/envoy/scripts/build-dispatch-build.sh --commit "$SWJ_BASE" --out "$BASE_BUILD") &&
+    cp "$BASE_BUILD/COMMIT" "$OUT/base-build-commit"
+}
+keep_results() { # keep_results <label> <output directory, from packages/dispatch>: its records
+  mkdir -p "$OUT/results/$1"
+  [ -d "$SRC/packages/dispatch/$2" ] || return 0
+  (cd "$SRC/packages/dispatch" &&
+    find "$2" -name '*.json' -not -path '*/attachments/*' -exec cp --parents -t "$OUT/results/$1" {} +) || true
+}
+
+step checkout clone_at "$SRC" "$SWJ_COMMIT" cloned-commit || exit 2
+cd "$SRC" || exit 2
+step install bun install --frozen-lockfile || exit 2
+cd "$SRC/packages/dispatch" || exit 2
+step build-contracts bun run build:contracts || exit 2
+step build-web env DISPATCH_BUILD="$SWJ_COMMIT" bun run build:web || exit 2
+if [ "$SWJ_SIDE" = base ]; then
+  step base-history base_history || exit 2
+  step base-objects base_objects || exit 2
+  step base-build base_build || exit 2
+fi
+step browsers bunx playwright install chromium || exit 2
+step playwright-version bunx playwright --version || exit 2
+
+# The README's environment for each side and process count.
+count=one
+spec=e2e/concurrent-witness.e2e.ts
+side_env=(DISPATCH_E2E_WITNESS=1)
+if [ "$SWJ_PROCESSES" = 2 ]; then
+  count=two
+  spec=e2e/concurrent-witness.multiprocess.e2e.ts
+  side_env+=(DISPATCH_E2E_PROCESSES=2)
+fi
+if [ "$SWJ_SIDE" = base ]; then
+  side_env+=(DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_SERVER_BIN="$BASE_BUILD/envoy-dispatch"
+    DISPATCH_E2E_SERVER_WEB_DIST="$BASE_BUILD/web" DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$SWJ_BASE")
+else
+  side_env+=(DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$SWJ_COMMIT")
+fi
+side_env+=(DISPATCH_E2E_WITNESS_HARNESS_COMMIT="$SWJ_COMMIT")
+grep_args=()
+[ -z "$SWJ_GREP" ] || grep_args=(--grep "$SWJ_GREP")
+
+# Every row of the file under this environment, unsharded, which the driver sums the shards against.
+step rows env "${side_env[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/rows.json" bunx playwright test \
+  --config e2e/playwright.config.ts --project=chromium --list --reporter=json "$spec" "${grep_args[@]}"
+
+# The observer and store-gate controls first; no witness is collected when either fails.
+step controls env "${side_env[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/controls-report.json" bunx playwright test \
+  --config=e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list,json \
+  --output="e2e/test-results/witness-controls/$count" "$spec" --grep 'witness control:(observer|store-gate)'
+controls=$?
+keep_results controls "e2e/test-results/witness-controls/$count"
+if [ "$controls" -ne 0 ]; then
+  echo 'a control failed, so no witness is collected'
+  exit 1
+fi
+
+# This Job's shard of the rows, in the background so its records are uploaded as they come.
+collected="e2e/test-results/witness-$SWJ_SIDE/$count"
+(
+  env "${side_env[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/collect-report.json" bunx playwright test \
+    --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list,json \
+    --fully-parallel --shard "$SWJ_SHARD/$SWJ_SHARDS" --output="$collected" "$spec" "${grep_args[@]}" \
+    > "$OUT/collect.log" 2>&1
+  echo "$?" > "$OUT/collect.rc"
+) &
+runner=$!
+kept=$SECONDS
+while kill -0 "$runner" 2> /dev/null; do
+  sleep 10 &
+  wait "$!"
+  if [ $((SECONDS - kept)) -ge 300 ]; then
+    keep_results collect "$collected"
+    checkpoint || echo 'a checkpoint failed' >&2
+    kept=$SECONDS
+  fi
+done
+wait "$runner"
+collect=$(cat "$OUT/collect.rc" 2> /dev/null || echo missing)
+printf 'collect=%s\n' "$collect" | tee -a "$OUT/statuses"
+keep_results collect "$collected"
+[ "$collect" = 0 ] || exit 1
+exit 0
+IN_JOB_SCRIPT
+
+# The Job's command: the launcher writes the text it is handed to /work/job.sh and runs that file,
+# which hashes itself into its results.
+# shellcheck disable=SC2016 # $1 is the launcher's argument, expanded in the Job
+launcher='set -eu
+mkdir -p /work
+printf "%s" "$1" > /work/job.sh
+exec /bin/bash /work/job.sh'
+printf '%s' "$job_script" > "$work/job.sh"
+bash -n "$work/job.sh" || refuse "the in-Job script IN_JOB_SCRIPT is not valid bash"
+job_script_sha256=$(sha256sum "$work/job.sh" | cut -d ' ' -f 1)
+
+# ---------------------------------------------------------------------------------------------
+# The merge base, from the history of the commit and of the default branch, fetched without trees.
+# ---------------------------------------------------------------------------------------------
+history=$work/history
+git init -q "$history"
+git -C "$history" remote add origin "$repository_url"
+default_ref=$(git -C "$history" ls-remote --symref origin HEAD | awk '$1 == "ref:" { print $2; exit }') ||
+  refuse "git ls-remote --symref $repository_url HEAD failed, so the default branch is unknown"
+[[ $default_ref == refs/heads/* ]] || refuse "$repository_url names no default branch (ls-remote --symref HEAD gave [$default_ref])"
+git -C "$history" fetch -q --filter=tree:0 origin "$commit" "+$default_ref:refs/remotes/origin/default" ||
+  refuse "the fetch of $commit and $default_ref from $repository_url failed: is $commit a commit of $repository?"
+if [ -n "$base" ]; then
+  base_from="--base"
+  git -C "$history" merge-base --is-ancestor "$base" "$commit" 2> /dev/null ||
+    refuse "--base $base is no ancestor of $commit in $repository; build-dispatch-build.sh builds only an ancestor of the checkout it runs from"
+else
+  base_from="git merge-base $commit $default_ref"
+  base=$(git -C "$history" merge-base "$commit" refs/remotes/origin/default) ||
+    refuse "$commit and $default_ref have no merge base"
+  [ "$base" != "$commit" ] ||
+    refuse "the merge base of $commit and $default_ref is $commit itself: the commit is already in the default branch's history, as a serving commit after a merge is, so it has no merge base to compare with; name the merge base of its pull request with --base"
+fi
+
+run_id=$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+parts=()
+declare -A part_shards=()
+for side in head base; do
+  if [ "$side" = head ] && [ "$run_head" -eq 0 ]; then continue; fi
+  if [ "$side" = base ] && [ "$run_base" -eq 0 ]; then continue; fi
+  for processes in 1 2; do
+    shards=$shards_one
+    [ "$processes" = 1 ] || shards=$shards_two
+    for ((shard = 1; shard <= shards; shard++)); do
+      parts+=("$side-$processes-$shard")
+      part_shards["$side-$processes-$shard"]=$shards
+    done
+  done
+done
+
+# render_manifest <part> <file>: the Job of one shard, as JSON. Every field is one of the rules of
+# docs/kubernetes.md, "Running a workload in the cluster from a role", or one the namespace's
+# admission requires.
+render_manifest() {
+  local part=$1 side processes shard
+  IFS=- read -r side processes shard <<< "$part"
+  jq -n \
+    --arg generate_name "$prefix$part-" --arg namespace "$namespace" \
+    --argjson labels "$labels_json" --argjson annotations "$annotations_json" \
+    --arg run_key "$run_label_key" --arg run "$run_id" --arg part_key "$part_label_key" --arg part "$part" \
+    --arg managed_by "$managed_by" --argjson deadline "$deadline" --argjson ttl "$job_ttl" \
+    --arg runtime_class "$runtime_class" --argjson node_selector "$selector_json" --arg image "$image" \
+    --arg cpu "$cpu" --arg cpu_limit "$cpu_limit" --arg memory "$memory" \
+    --arg storage "$ephemeral_storage" --arg volume "$work_volume" \
+    --arg launcher "$launcher" --arg script "$job_script" \
+    --arg repository_url "$repository_url" --arg commit "$commit" --arg base "$base" \
+    --arg side "$side" --arg processes "$processes" --arg shard "$shard" --arg shards "${part_shards[$part]}" \
+    --arg grep "$grep_rows" --arg bucket "$bucket" --arg object "$results_prefix/$run_id/$part/results.tgz" \
+    '($labels + {($run_key): $run, ($part_key): $part}) as $all_labels
+    | {
+        apiVersion: "batch/v1",
+        kind: "Job",
+        metadata: {generateName: $generate_name, namespace: $namespace, labels: $all_labels, annotations: $annotations},
+        spec: ({
+          backoffLimit: 0,
+          podReplacementPolicy: "Failed",
+          ttlSecondsAfterFinished: $ttl,
+          activeDeadlineSeconds: $deadline,
+          template: {
+            metadata: {labels: $all_labels, annotations: $annotations},
+            spec: {
+              restartPolicy: "Never",
+              automountServiceAccountToken: false,
+              runtimeClassName: $runtime_class,
+              activeDeadlineSeconds: $deadline,
+              terminationGracePeriodSeconds: 30,
+              nodeSelector: $node_selector,
+              securityContext: {
+                runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, runAsNonRoot: true,
+                seccompProfile: {type: "RuntimeDefault"}
+              },
+              volumes: [{name: "work", emptyDir: {sizeLimit: $volume}}],
+              containers: [{
+                name: "check",
+                image: $image,
+                env: [
+                  {name: "SWJ_REPOSITORY_URL", value: $repository_url},
+                  {name: "SWJ_COMMIT", value: $commit},
+                  {name: "SWJ_BASE", value: $base},
+                  {name: "SWJ_SIDE", value: $side},
+                  {name: "SWJ_PROCESSES", value: $processes},
+                  {name: "SWJ_SHARD", value: $shard},
+                  {name: "SWJ_SHARDS", value: $shards},
+                  {name: "SWJ_GREP", value: $grep},
+                  {name: "SWJ_BUCKET", value: $bucket},
+                  {name: "SWJ_OBJECT", value: $object}
+                ],
+                securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}},
+                volumeMounts: [{name: "work", mountPath: "/work"}],
+                command: ["/bin/bash", "-c", $launcher],
+                args: ["structural-witness-job", $script],
+                resources: {
+                  requests: {cpu: $cpu, memory: $memory, "ephemeral-storage": $storage},
+                  limits: {cpu: $cpu_limit, memory: $memory, "ephemeral-storage": $storage}
+                }
+              }]
+            }
+          }
+        } + (if $managed_by == "" then {} else {managedBy: $managed_by} end))
+      }' > "$2"
+}
+
+kc() { kubectl --kubeconfig "$kubeconfig" -n "$namespace" "$@"; }
+
+check_run=true
+not_check_run=()
+if [ "$grep_given" -eq 1 ]; then
+  check_run=false
+  not_check_run+=("--grep $grep_rows narrowed the rows: a smoke run")
+fi
+if [ $((run_head + run_base)) -ne 2 ]; then
+  check_run=false
+  not_check_run+=("only the $sides side ran, so no control was compared with the other side")
+fi
+
+echo "== structural-witness-job"
+echo "driver:        $repository $driver_path at $driver_commit (blob $driver_blob, the file that runs hashes to $driver_hash)"
+echo "in-Job script: sha256 $job_script_sha256 (the heredoc IN_JOB_SCRIPT of the driver)"
+echo "commit:        $commit"
+echo "base:          $base ($base_from)"
+echo "image:         $image"
+echo "namespace:     $namespace"
+echo "results:       gs://$bucket/$results_prefix/$run_id/<part>/results.tgz"
+echo "resources:     $cpu CPU requested, $cpu_limit CPU limit, $memory memory, deadline $deadline s, queue wait $queue_wait s"
+echo "jobs:          ${#parts[@]}: ${parts[*]}"
+echo "grep:          ${grep_rows:-none}"
+echo "check run:     $check_run${not_check_run[*]:+ (${not_check_run[*]})}"
+
+manifests=$work/manifests
+mkdir -p "$manifests"
+for part in "${parts[@]}"; do
+  render_manifest "$part" "$manifests/$part.json"
+done
+
+if [ "$dry_run" -eq 1 ]; then
+  echo
+  echo "== the manifest of ${parts[0]}, rendered and not created; the others differ in SWJ_SIDE, SWJ_PROCESSES, SWJ_SHARD, SWJ_SHARDS, SWJ_OBJECT and the part label"
+  cat "$manifests/${parts[0]}.json"
+  echo
+  # A server dry run runs the namespace's own admission and creates nothing.
+  for part in "${parts[@]}"; do
+    echo "== kubectl -n $namespace create --dry-run=server -f <the manifest of $part>"
+    kc create --dry-run=server -o name -f "$manifests/$part.json" || {
+      echo "structural-witness-job: the namespace's admission refused the manifest of $part" >&2
+      exit 2
+    }
+  done
+  echo "every manifest was admitted by a server dry run; nothing was created"
+  exit 0
+fi
+
+started_at=$(date -u +%FT%TZ)
+mkdir -p "$out/manifests" "$out/jobs" "$out/compare"
+cp "$manifests"/*.json "$out/manifests/"
+
+# ---------------------------------------------------------------------------------------------
+# The Jobs.
+# ---------------------------------------------------------------------------------------------
+declare -A job_name=() created_at=() started=() outcome=()
+echo
+echo "== creating ${#parts[@]} Jobs ($run_label_key=$run_id)"
+for part in "${parts[@]}"; do
+  created_any=1
+  name=$(kc create -o jsonpath='{.metadata.name}' -f "$manifests/$part.json") || {
+    echo "structural-witness-job: the create of $part was refused" >&2
+    exit 2
+  }
+  job_name[$part]=$name
+  created_at[$part]=$(date +%s)
+  echo "  $part: $name"
+done
+
+# Each Job's conditions as the API server behind --kubeconfig reports them. A Job queued by Kueue
+# has not started; one that has started gets its deadline, from its start, plus the margin.
+echo
+echo "== waiting for every Job to end (each starts within $queue_wait s and ends within $deadline s and $margin s more)"
+pending=${#parts[@]}
+noted=$(date +%s)
+while [ "$pending" -gt 0 ]; do
+  declare -A job_rows=()
+  listing_read=0
+  if listing=$(kc get jobs -l "$run_label_key=$run_id" -o json 2> "$work/get.err" |
+    jq -r '.items[] | [.metadata.name, (.status.startTime // ""),
+      ((.status.active // 0) + (.status.succeeded // 0) + (.status.failed // 0) | tostring),
+      ([.status.conditions[]? | select(.status == "True") | "\(.type):\(.reason // "")"] | join(" "))] | join("|")'); then
+    listing_read=1
+    while IFS='|' read -r name start count conditions; do
+      [ -n "$name" ] || continue
+      job_rows[$name]="$start|$count|$conditions"
+    done <<< "$listing"
+  else
+    echo "  [$(date -u +%FT%TZ)] the Jobs could not be read: $(head -c 300 "$work/get.err")"
+  fi
+  now=$(date +%s)
+  for part in "${parts[@]}"; do
+    [ -z "${outcome[$part]:-}" ] || continue
+    name=${job_name[$part]}
+    if [ -n "${job_rows[$name]+set}" ]; then
+      IFS='|' read -r start count conditions <<< "${job_rows[$name]}"
+      case " $conditions " in
+        *" Complete:"*) outcome[$part]=Complete ;;
+        *" Failed:"*)
+          reason=${conditions#*Failed:}
+          outcome[$part]="Failed:${reason%% *}"
+          ;;
+      esac
+      if [ -z "${started[$part]:-}" ]; then
+        if [ -n "$start" ]; then
+          started[$part]=$(date -d "$start" +%s 2> /dev/null || echo "$now")
+        elif [ "$count" -gt 0 ] || [ -n "${outcome[$part]:-}" ]; then
+          started[$part]=$now
+        fi
+        [ -z "${started[$part]:-}" ] || echo "  [$(date -u +%FT%TZ)] $part ($name) started"
+      fi
+    elif [ "$listing_read" -eq 1 ]; then
+      outcome[$part]=gone
+    fi
+    if [ -z "${outcome[$part]:-}" ]; then
+      if [ -n "${started[$part]:-}" ]; then
+        since=${started[$part]}
+        [ "$now" -lt $((since + deadline + margin)) ] || outcome[$part]=no-verdict
+      else
+        since=${created_at[$part]}
+        [ "$now" -lt $((since + queue_wait)) ] || outcome[$part]=no-start
+      fi
+    fi
+    if [ -n "${outcome[$part]:-}" ]; then
+      pending=$((pending - 1))
+      echo "  [$(date -u +%FT%TZ)] $part ($name): ${outcome[$part]}"
+    fi
+  done
+  unset job_rows
+  if [ $((now - noted)) -ge 600 ] && [ "$pending" -gt 0 ]; then
+    echo "  [$(date -u +%FT%TZ)] $pending Job(s) still running or queued"
+    noted=$now
+  fi
+  [ "$pending" -eq 0 ] || sleep "$poll"
+done
+
+# ---------------------------------------------------------------------------------------------
+# The results, each Job's own upload.
+# ---------------------------------------------------------------------------------------------
+echo
+echo "== downloading the results to $out/jobs"
+for part in "${parts[@]}"; do
+  dir=$out/jobs/$part
+  mkdir -p "$dir"
+  object="gs://$bucket/$results_prefix/$run_id/$part/results.tgz"
+  if gcloud storage cp "$object" "$dir/results.tgz" > "$dir/download.log" 2>&1; then
+    tar -xzf "$dir/results.tgz" -C "$dir" || echo "  $part: the results could not be unpacked"
+    echo "  $part: $object"
+  else
+    rm -f -- "$dir/results.tgz"
+    echo "  $part: no results at $object"
+  fi
+done
+
+# report_of <file>: a Playwright JSON report's counts, errors and failing titles, or null.
+# shellcheck disable=SC2016 # $path and $specs are jq's own variables
+report_filter='def specs($path):
+    ((.specs // [])[] | {title: (($path + [.title]) | map(select(. != "")) | join(" › ")), statuses: [.tests[]?.status]}),
+    ((.suites // [])[] | specs($path + [.title]));
+  [(.suites // [])[] | specs([.title])] as $specs
+  | {expected: (.stats.expected // 0), unexpected: (.stats.unexpected // 0),
+     skipped: (.stats.skipped // 0), flaky: (.stats.flaky // 0),
+     errors: [(.errors // [])[] | (.message // tostring) | .[0:2000]],
+     unexpected_titles: [$specs[] | select(.statuses | index("unexpected")) | .title],
+     flaky_titles: [$specs[] | select(.statuses | index("flaky")) | .title]}'
+report_of() {
+  if [ -s "$1" ]; then jq -c "$report_filter" "$1" 2> /dev/null || echo null; else echo null; fi
+}
+# rows_of <file>: the count of rows a `--list` report holds, or null.
+rows_of() {
+  if [ -s "$1" ]; then
+    jq '[.. | objects | select(has("specs")) | .specs[]? | .tests[]?] | length' "$1" 2> /dev/null || echo null
+  else
+    echo null
+  fi
+}
+# status_of <dir> <step>: the status the Job recorded for one step, or nothing.
+status_of() { if [ -f "$1/statuses" ]; then sed -n "s/^$2=//p" "$1/statuses" | tail -n 1; fi; }
+read_file() { if [ -f "$1" ]; then tr -d '\n' < "$1"; fi; }
+ran_of() { jq -r 'if . == null then 0 else .expected + .unexpected + .skipped + .flaky end' <<< "$1"; }
+clean_of() { jq -r 'if . != null and .unexpected == 0 and .flaky == 0 and (.errors | length) == 0 then 1 else 0 end' <<< "$1"; }
+
+any_fail=0
+any_cannot=0
+any_late=0
+declare -A collected_part=() listed_part=() ran_part=()
+
+# judge_part <part>: verdict.json of one Job, from its own results.
+judge_part() {
+  local part=$1 dir=$out/jobs/$1 side processes shard state late=0 cannot=0 fail=0 reasons=()
+  local cloned base_cloned base_built ran_sha controls collect controls_report collect_report rows ran verdict
+  IFS=- read -r side processes shard <<< "$part"
+  state=${outcome[$part]}
+  case "$state" in
+    no-start) cannot=1; reasons+=("the Job did not start inside --queue-wait ($queue_wait s)") ;;
+    gone) cannot=1; reasons+=("the Job was gone from the namespace before it ended") ;;
+  esac
+  controls_report=$(report_of "$dir/controls-report.json")
+  collect_report=$(report_of "$dir/collect-report.json")
+  rows=$(rows_of "$dir/rows.json")
+  cloned=$(read_file "$dir/cloned-commit")
+  base_cloned=$(read_file "$dir/base-cloned-commit")
+  base_built=$(read_file "$dir/base-build-commit")
+  ran_sha=$(read_file "$dir/job-script.sha256")
+  controls=$(status_of "$dir" controls)
+  collect=$(status_of "$dir" collect)
+  if [ ! -f "$dir/statuses" ]; then
+    case "$state" in
+      no-verdict | Failed:DeadlineExceeded) late=1; reasons+=("no verdict inside the deadline, and no record of any step") ;;
+      *) cannot=1; reasons+=("no results: the Job left no record of its steps") ;;
+    esac
+  else
+    if [ -n "$ran_sha" ] && [ "$ran_sha" != "$job_script_sha256" ]; then
+      fail=1
+      reasons+=("the Job ran a script of sha256 $ran_sha, not the $job_script_sha256 this driver wrote")
+    elif [ -z "$ran_sha" ]; then
+      cannot=1
+      reasons+=("the Job recorded no sha256 of the script it ran")
+    fi
+    if [ "$(status_of "$dir" checkout)" = 0 ] && [ "$cloned" != "$commit" ]; then
+      fail=1
+      reasons+=("the Job cloned [$cloned], not $commit")
+    fi
+    if [ "$side" = base ]; then
+      if [ "$(status_of "$dir" base-objects)" = 0 ] && [ "$base_cloned" != "$base" ]; then
+        fail=1
+        reasons+=("the Job cloned the merge base [$base_cloned], not $base")
+      fi
+      if [ "$(status_of "$dir" base-build)" = 0 ] && [ "$base_built" != "$base" ]; then
+        fail=1
+        reasons+=("the Job built the merge base [$base_built], not $base")
+      fi
+    fi
+    if [ -z "$controls" ]; then
+      local stopped
+      stopped=$(awk -F= '$2 != "0" { print $1 "=" $2; exit }' "$dir/statuses")
+      case "$state" in
+        no-verdict | Failed:DeadlineExceeded) late=1; reasons+=("no verdict inside the deadline: the Job stopped before its controls${stopped:+, at $stopped}") ;;
+        *) cannot=1; reasons+=("the Job stopped before its controls${stopped:+, at $stopped}") ;;
+      esac
+    elif [ "$controls" != 0 ] || [ "$(clean_of "$controls_report")" != 1 ]; then
+      if [ "$controls" != 0 ] || [ "$controls_report" != null ]; then
+        fail=1
+        reasons+=("a control failed (controls=$controls), so the Job collected no witness")
+      else
+        cannot=1
+        reasons+=("the controls passed but wrote no report")
+      fi
+    elif [ -z "$collect" ]; then
+      case "$state" in
+        no-verdict | Failed:DeadlineExceeded) late=1; reasons+=("no verdict inside the deadline: the rows had not finished") ;;
+        *) cannot=1; reasons+=("the Job stopped while its rows ran") ;;
+      esac
+    elif [ "$collect_report" = null ]; then
+      cannot=1
+      reasons+=("the rows wrote no Playwright report (collect=$collect)")
+    else
+      collected_part[$part]=1
+      ran=$(ran_of "$collect_report")
+      ran_part[$part]=$ran
+      if [ "$collect" != 0 ] || [ "$(clean_of "$collect_report")" != 1 ]; then
+        fail=1
+        reasons+=("a row failed (collect=$collect); unexpected_titles and flaky_titles name each")
+      fi
+    fi
+  fi
+  [ "$rows" = null ] || listed_part[$part]=$rows
+  if [ "$fail" -eq 1 ]; then verdict=fail
+  elif [ "$cannot" -eq 1 ]; then verdict="could not run"
+  elif [ "$late" -eq 1 ]; then verdict="no verdict"
+  else verdict=pass
+  fi
+  [ "$fail" -eq 0 ] || any_fail=1
+  [ "$cannot" -eq 0 ] || any_cannot=1
+  [ "$late" -eq 0 ] || any_late=1
+  echo "  $part (${job_name[$part]}): $verdict${reasons[*]:+: ${reasons[*]}}"
+  jq -n \
+    --arg part "$part" --arg side "$side" --argjson processes "$processes" --argjson shard "$shard" \
+    --argjson shards "${part_shards[$part]}" --arg job "${job_name[$part]}" \
+    --arg results "gs://$bucket/$results_prefix/$run_id/$part/results.tgz" --arg state "$state" \
+    --arg cloned "$cloned" --arg base_cloned "$base_cloned" --arg base_built "$base_built" \
+    --arg ran_sha "$ran_sha" --arg expected_sha "$job_script_sha256" \
+    --rawfile statuses <(cat "$dir/statuses" 2> /dev/null || true) \
+    --argjson rows "$rows" --argjson controls "$controls_report" --argjson collect "$collect_report" \
+    --arg verdict "$verdict" --args \
+    '{part: $part, side: $side, processes: $processes, shard: $shard, shards: $shards, job: $job,
+      results: $results, job_ended: $state,
+      cloned_commit: (if $cloned == "" then null else $cloned end),
+      base_cloned_commit: (if $base_cloned == "" then null else $base_cloned end),
+      base_build_commit: (if $base_built == "" then null else $base_built end),
+      script_sha256_ran: (if $ran_sha == "" then null else $ran_sha end),
+      script_matches: ($ran_sha == $expected_sha),
+      statuses: ($statuses | split("\n") | map(select(test("^[^=]+=")) | capture("^(?<k>[^=]+)=(?<v>.*)$") | {(.k): .v}) | add // {}),
+      rows_listed: $rows, controls: $controls, collect: $collect,
+      verdict: $verdict, reasons: $ARGS.positional}' "${reasons[@]}" > "$dir/verdict.json"
+}
+
+echo
+echo "== each Job's verdict"
+for part in "${parts[@]}"; do
+  judge_part "$part"
+done
+
+# The shards of each side and process count must together run every row the file lists.
+echo
+echo "== the rows of each side and process count"
+coverage=()
+for side in head base; do
+  for processes in 1 2; do
+    group=()
+    for part in "${parts[@]}"; do
+      [[ $part == "$side-$processes-"* ]] && group+=("$part")
+    done
+    [ "${#group[@]}" -gt 0 ] || continue
+    listed_values=()
+    ran_sum=0
+    complete=1
+    for part in "${group[@]}"; do
+      if [ -n "${listed_part[$part]:-}" ]; then listed_values+=("${listed_part[$part]}"); else complete=0; fi
+      if [ -n "${collected_part[$part]:-}" ]; then
+        ran=${ran_part[$part]}
+        ran_sum=$((ran_sum + ran))
+      else
+        complete=0
+      fi
+    done
+    listed=null
+    if [ "${#listed_values[@]}" -gt 0 ]; then
+      listed=${listed_values[0]}
+      for value in "${listed_values[@]}"; do
+        [ "$value" = "$listed" ] || complete=0
+      done
+    fi
+    # Every shard listed the same rows, every shard's report is read, the file lists at least one
+    # row, and the shards' rows add up to the rows it lists.
+    exhaustive=false
+    if [ "$complete" -eq 1 ] && [ "$listed" -gt 0 ] && [ "$ran_sum" -eq "$listed" ]; then
+      exhaustive=true
+    else
+      any_cannot=1
+    fi
+    echo "  $side, $processes process(es): listed $listed (${listed_values[*]:-unread}), ran $ran_sum in ${#group[@]} shards, exhaustive $exhaustive"
+    coverage+=("$(jq -cn --arg side "$side" --argjson processes "$processes" --argjson listed "$listed" \
+      --argjson ran "$ran_sum" --argjson shards "${#group[@]}" --argjson exhaustive "$exhaustive" \
+      --argjson each "$(printf '%s\n' "${listed_values[@]}" | jq -sc 'map(select(. != null))')" \
+      '{side: $side, processes: $processes, rows_listed: $listed, rows_listed_by_each_shard: $each,
+        rows_ran: $ran, shards: $shards, exhaustive: $exhaustive}')")
+  done
+done
+
+# compare-controls.ts over each process count's head and merge-base records, the collection runs'
+# alone (the README compares witness-head/<n> with witness-base/<n>, never the controls' runs).
+comparisons=()
+if [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
+  echo
+  echo "== compare-controls.ts, from $repo_root"
+  for processes in 1 2; do
+    ready=1
+    for side in head base; do
+      mkdir -p "$out/compare/$side-$processes"
+      for part in "${parts[@]}"; do
+        [[ $part == "$side-$processes-"* ]] || continue
+        if [ -n "${collected_part[$part]:-}" ] && [ -d "$out/jobs/$part/results/collect" ]; then
+          ln -s "$out/jobs/$part/results/collect" "$out/compare/$side-$processes/$part"
+        else
+          ready=0
+        fi
+      done
+    done
+    if [ "$ready" -eq 0 ]; then
+      any_cannot=1
+      echo "  $processes process(es): not run, since a shard of either side left no collected records"
+      comparisons+=("$(jq -cn --argjson processes "$processes" \
+        '{processes: $processes, exit: null, output: null, reason: "a shard of either side left no collected records"}')")
+      continue
+    fi
+    compare_exit=0
+    (cd "$repo_root" && bun "$compare_script" "$out/compare/head-$processes" "$out/compare/base-$processes") \
+      > "$out/compare/$processes.txt" 2>&1 || compare_exit=$?
+    [ "$compare_exit" -eq 0 ] || any_fail=1
+    echo "  $processes process(es): exit $compare_exit, $(grep -vc ': same$' "$out/compare/$processes.txt" || true) line(s) not same; $out/compare/$processes.txt"
+    comparisons+=("$(jq -cn --argjson processes "$processes" --argjson exit "$compare_exit" \
+      --arg head "$out/compare/head-$processes" --arg base "$out/compare/base-$processes" \
+      --rawfile output "$out/compare/$processes.txt" \
+      '{processes: $processes, head: $head, base: $base, exit: $exit, output: $output}')")
+  done
+fi
+
+if [ "$any_fail" -eq 1 ]; then verdict=fail; status=1
+elif [ "$any_cannot" -eq 1 ]; then verdict="could not run"; status=2
+elif [ "$any_late" -eq 1 ]; then verdict="no verdict"; status=3
+else verdict=pass; status=0
+fi
+ended_at=$(date -u +%FT%TZ)
+
+jq -n \
+  --arg repository "$repository" --arg driver_path "$driver_path" --arg driver_commit "$driver_commit" \
+  --arg driver_blob "$driver_blob" --arg driver_hash "$driver_hash" --arg script_sha "$job_script_sha256" \
+  --arg commit "$commit" --arg base "$base" --arg base_from "$base_from" --arg image "$image" \
+  --arg run "$run_id" --arg results "gs://$bucket/$results_prefix/$run_id" --arg sides "$sides" \
+  --argjson shards_one "$shards_one" --argjson shards_two "$shards_two" \
+  --arg grep "$grep_rows" --argjson grep_given "$grep_given" --argjson check_run "$check_run" \
+  --argjson not_check_run "$(printf '%s\n' "${not_check_run[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')" \
+  --arg started_at "$started_at" --arg ended_at "$ended_at" \
+  --slurpfile jobs <(for part in "${parts[@]}"; do cat "$out/jobs/$part/verdict.json"; done) \
+  --argjson coverage "$(printf '%s\n' "${coverage[@]}" | jq -sc '.')" \
+  --argjson comparisons "$(if [ "${#comparisons[@]}" -gt 0 ]; then printf '%s\n' "${comparisons[@]}" | jq -sc '.'; else echo '[]'; fi)" \
+  --arg verdict "$verdict" --argjson exit "$status" \
+  '{check_run: $check_run, not_a_check_run_because: $not_check_run,
+    verdict: $verdict, exit: $exit,
+    commit: $commit, base: $base, base_from: $base_from,
+    driver: {repository: $repository, path: $driver_path, commit: $driver_commit, blob: $driver_blob,
+             hash_of_the_file_that_ran: $driver_hash},
+    in_job_script: {repository: $repository, path: $driver_path, commit: $driver_commit,
+                    within: "the heredoc IN_JOB_SCRIPT", sha256_written: $script_sha},
+    image: $image, run: $run, results: $results, sides: ($sides | split(",")),
+    shards: {one_process: $shards_one, two_processes: $shards_two},
+    grep: (if $grep_given == 1 then $grep else null end),
+    started_at: $started_at, ended_at: $ended_at,
+    jobs: $jobs,
+    controls: [$jobs[] | {part, job, controls: (if .controls == null then null
+      elif .statuses.controls == "0" and .controls.unexpected == 0 and .controls.flaky == 0 and (.controls.errors | length) == 0 then "pass"
+      else "fail" end)}],
+    rows: $coverage, comparisons: $comparisons}' > "$out/summary.json"
+
+echo
+echo "======== the verdict"
+echo "summary: $out/summary.json"
+if [ "$check_run" = true ]; then
+  echo "$verdict (a check run)"
+else
+  echo "$verdict (no check run: ${not_check_run[*]})"
+fi
+exit "$status"

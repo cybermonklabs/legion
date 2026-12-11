@@ -1,0 +1,42 @@
+# structural-witness-job.sh
+
+- `structural-witness-job.sh`
+
+  the Job driver of the structural witness checks, `c-structural`, whose Jobs run it before a merge, and `c-production`, which runs it again after the merge at the commit production serves:
+  it builds a commit of this repository in Kubernetes Jobs, each with an isolated database, the browser harness's own PostgreSQL, and runs there every case and variant of the concurrent-edit witness in witness mode (`packages/dispatch/e2e/README.md`, "The concurrent-edit witness"):
+  both witness files, on one Dispatch process and on two, in every order and topology they hold, at the commit and at its merge base, which is the negative control.
+
+  - The Jobs.
+    Each side and process count is split into shards by Playwright's own `--fully-parallel --shard <i>/<n>`, one Job a shard (`--shards-one`, 3 by default, and `--shards-two`, 6 by default), so a full run is 18 Jobs.
+    Each Job runs the commands of that README's "Merge-base controls and ordinary edits" with `--reporter=list,json`: first the observer and store-gate controls alone on its topology, collecting nothing when either fails, then its shard of the rows with `--workers=1 --max-failures=0`.
+    The head side runs the README's head commands on the commit's own build.
+    The base side builds the merge base's server and dashboard with `packages/envoy/scripts/build-dispatch-build.sh --commit <base>` from the commit's checkout, and runs the commit's harness against them with `DISPATCH_E2E_WITNESS_MERGE_BASE=1`, `DISPATCH_E2E_SERVER_BIN` and `DISPATCH_E2E_SERVER_WEB_DIST`, as the README's merge-base commands do.
+    For that build the Job fetches the commit's history and the release tags without trees, and lends its checkout a checkout of the merge base as an alternate object store, since `build-dispatch-build.sh` reads both from the checkout it runs in.
+    Each Job also lists every row of its file with Playwright's `--list`.
+    It uploads its statuses, the log of each step, both Playwright reports and every witness record to `<prefix>/<run>/<side>-<processes>-<shard>/results.tgz` under `--results`, with its pod's own Google identity, after each step and every 300 seconds while the rows run.
+
+  - Provenance.
+    The driver refuses to run, a dry run too, when the file that runs is not committed at its checkout's HEAD, or when its `git hash-object` differs from its blob at HEAD.
+    `summary.json` records the repository (the checkout's origin, as `<owner>/<name>`), the path, the commit, the blob and the hash of the file that ran, so `c-production` names the merged driver it ran.
+    A Job holds no checkout of the driver: the script each Job runs is the heredoc `IN_JOB_SCRIPT` in the driver, which writes it into the Job's command, and the Job clones the commit from the same repository.
+    The driver records the sha256 of the text it wrote, each Job records the sha256 of the text it ran and the commits it cloned and built, and a Job whose record differs fails the run.
+
+  - The verdict.
+    The driver reads each Job's conditions through `--kubeconfig` alone until the Job is Complete or Failed, past its deadline and 900 seconds more, or past `--queue-wait` without starting, then downloads every results object into `--out` with `gcloud storage`.
+    It reads each Job's own statuses and Playwright reports, never the Job's phase: a Job is Failed whenever its script exits nonzero, on a failed row as on a broken build.
+    It checks that the shards of each side and process count together ran every row their file lists.
+    Then, for each process count, it runs `bun packages/dispatch/e2e/witness/compare-controls.ts` from its own checkout over the head's and the merge base's collected records, as the README says.
+    `summary.json` in `--out` holds the commit, the base, the provenance of the driver and of the in-Job script, the image, every Job's name and results object, each shard's counts and failing titles, the controls' verdicts, each comparison's output and exit status, the grep, and the start and end times.
+    A run with `--grep`, or with one side alone (`--sides`), says that it is no check run.
+    Exit statuses: 0 every row, control and comparison passed; 1 the Jobs ran and a row, a control or a comparison failed, or a Job's record names another commit or script; 2 the harness could not run (a missing input, the driver not committed at HEAD, a refused manifest, a Job that started no pod or stopped before its rows, missing results, or shards that together missed a row); 3 a Job reached no verdict inside its deadline.
+    Where more than one holds, 1 wins over 2, and 2 over 3.
+
+  - Inputs and running.
+    Needs a kubeconfig (`--kubeconfig`) whose identity may create, read and delete Jobs in the namespace (`--namespace`); `kubectl`, `jq`, `git` that reaches GitHub, `gcloud` with read access to the results bucket, and `bun` with this checkout's `node_modules` for `compare-controls.ts`; the script run unchanged from a commit of this repository that holds it; the image by digest (`--image`), holding bash, git, curl, jq, tar, bun, go, PostgreSQL 18's binaries in `/usr/lib/postgresql/18/bin` and Chromium's libraries, whose pods reach GitHub, the npm registry, Go's module proxy, Playwright's browser download and the metadata server of a Google identity that may write the results prefix (`--results`); and the deployment's compute class, labels and annotations (`--node-selector`, `--label`, `--annotation`), whose values are in that deployment's own declaration and in no file of this repository.
+    A MultiKueue manager's admission also wants `--managed-by kueue.x-k8s.io/multikueue`.
+    `--base` defaults to the merge base of the commit and the default branch, read from a fetch of their history without trees; a commit already in that history, as a serving commit after a merge is, is refused without `--base`, so `c-production` names the merge base of the pull request it checks.
+    `--dry-run` renders every manifest, validates each with a server-side dry run, creates nothing, and exits.
+    A smoke run narrows the rows with `--grep` and runs one shard a file (`--shards-one 1 --shards-two 1`), so that no shard is empty.
+    Run it detached, as `docs/kubernetes.md`, "Running a workload in the cluster from a role", and the driver's header set out (`flock "$log" setsid -f bash …`): it runs as long as its slowest Job, and its clean-up, which deletes every Job of the run, is a trap that a tool killing a long call does not let run.
+
+  Legion pod only
