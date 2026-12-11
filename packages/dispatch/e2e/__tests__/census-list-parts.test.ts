@@ -3466,6 +3466,34 @@ for (const [name, declaration, refused] of [
     rowLimit("short")
   );
 
+for (const [name, barrel] of [
+  [
+    "status words through a barrel's direct re-export fail",
+    'export {statusLabel as words} from "../project/board-model";',
+  ],
+  [
+    "status words through a barrel's local export of an import fail",
+    'import {statusLabel as words} from "../project/board-model"; export {words};',
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      built.files["features/consumer/words.ts"] = barrel;
+      built.files["features/consumer/Consumer.tsx"] +=
+        'import {words as label} from "./words"; export const Head = () => <span>{label("todo")}</span>;\n';
+      const result = await census(treeOf(built));
+      expect(result.code, result.output).toBe(1);
+      expect(result.hits, result.output).toEqual([
+        expect.stringMatching(
+          /^hit features\/consumer\/Consumer\.tsx:\d+: outside-the-set status: status words drawn in <span>$/
+        ),
+      ]);
+    },
+    rowLimit("short")
+  );
+
 for (const [name, change, expected] of [
   [
     "duplicate-definition",
