@@ -777,7 +777,6 @@ job_steps_test(
         "//.github/scripts:go-tagged-tests.sh",
         "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
-        "//.github/scripts:postgres-service-address.sh",
         "//:go_work",
         "//:native_go_legs",
         "//packages/envoy:go.mod",

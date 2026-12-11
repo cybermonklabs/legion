@@ -2015,9 +2015,9 @@ docs/testing/a-writer-a-test-holds.md	no
 docs/testing/bun-tests.md	no
 docs/testing/containers-a-test-starts.md	no
 docs/testing/gos-package-deadline.md	no
+docs/testing/profiling-go-tests-on-demand.md	no
 docs/testing/running-tests-with-bazel.md	no
 docs/testing/the-act-rule-of-a-dispatch-unit-test.md	no
-docs/testing/the-cpu-time-of-each-test-binary.md	no
 docs/testing/the-fixtures-a-test-takes-rather-than-copies.md	no
 docs/testing/the-sandbox-rigs-fake-refuses-a-failed-patch-test-as-the-api-server-does.md	no
 docs/testing/the-server-legion_test_pg_dsn-names.md	no
