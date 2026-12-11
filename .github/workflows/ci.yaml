@@ -93,11 +93,6 @@ jobs:
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40 # 36 min of step limits: 10 + 5 × 3 + 2 + 9 × 1.
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-      pull-requests: write
     outputs:
       # Native policy stays unconditional outside the selector's dispatch/skip masks.
       lint: ${{ steps.select.outputs.lint || 'true' }}
@@ -314,23 +309,6 @@ jobs:
         env:
           STEPS: ${{ toJSON(steps) }}
         run: bazel/bazel-select.sh log
-      - name: Emit the transient live-control marker after selection
-        if: ${{ github.event_name == 'pull_request' && github.repository == 'cybermonklabs/legion' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.number == '8956' && github.event.pull_request.head.ref == 'legion/INFRA-8778' && !steps.same-head.outputs.same_head_run }}
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MARKER_PR: ${{ github.event.pull_request.number }}
-          MARKER_HEAD: ${{ github.event.pull_request.head.sha }}
-          MARKER_RUN: ${{ github.run_id }}
-          MARKER_ATTEMPT: ${{ github.run_attempt }}
-          MARKER_WORKFLOW: ci.yaml
-          MARKER_NONCE: 'i8778-s1-20261211T212212'
-          MARKER_STAGE: 's1'
-        run: |
-          body="live-control-marker id=${MARKER_NONCE}-${MARKER_STAGE} pr=${MARKER_PR} run=${MARKER_RUN} attempt=${MARKER_ATTEMPT} head=${MARKER_HEAD} workflow=${MARKER_WORKFLOW}"
-          (( ${#body} < 2048 ))
-          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$MARKER_PR/comments" -f body="$body" > /dev/null
 
   # why: .github/ci-notes/ci.md#the-jobs-that-run-on-every-change
   lint:
@@ -1040,8 +1018,25 @@ jobs:
     permissions:
       contents: read
       actions: write
-      pull-requests: read
+      pull-requests: write
     steps:
+      - name: Emit the transient live-control marker at this job's start
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.repository == 'cybermonklabs/legion' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.number == '8956' && github.event.pull_request.head.ref == 'legion/INFRA-8778' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MARKER_PR: ${{ github.event.pull_request.number }}
+          MARKER_HEAD: ${{ github.event.pull_request.head.sha }}
+          MARKER_RUN: ${{ github.run_id }}
+          MARKER_ATTEMPT: ${{ github.run_attempt }}
+          MARKER_WORKFLOW: ci.yaml
+          MARKER_NONCE: 'i8778-s1b-20261211T2148'
+          MARKER_STAGE: 's1b'
+        run: |
+          body="live-control-marker id=${MARKER_NONCE}-${MARKER_STAGE} pr=${MARKER_PR} run=${MARKER_RUN} attempt=${MARKER_ATTEMPT} head=${MARKER_HEAD} workflow=${MARKER_WORKFLOW}"
+          (( ${#body} < 2048 ))
+          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$MARKER_PR/comments" -f body="$body" > /dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
