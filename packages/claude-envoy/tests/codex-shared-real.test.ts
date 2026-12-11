@@ -21,6 +21,7 @@ import {
 } from "@legion/envoy-client/test/envoy-stack"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { timeLeft, until as waitUntil } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
 import { connect, type NatsConnection, StringCodec } from "nats"
@@ -586,12 +587,13 @@ async function daemon(home: Home) {
   }
 }
 
+// Live plugin processes append to `launchLog` and `deleteLog` while tests poll them;
+// read only newline-terminated lines so an in-flight write waits for the next poll.
 function launchRows() {
   if (!existsSync(launchLog)) return []
-  return readFileSync(launchLog, "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line) as ServerStart)
+  return completeLines(readFileSync(launchLog, "utf8")).map(
+    (line) => JSON.parse(line) as ServerStart,
+  )
 }
 
 function launches(standby = false) {
@@ -608,10 +610,9 @@ interface SessionDelete {
 
 function deleteRows() {
   if (!existsSync(deleteLog)) return []
-  return readFileSync(deleteLog, "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line) as SessionDelete)
+  return completeLines(readFileSync(deleteLog, "utf8")).map(
+    (line) => JSON.parse(line) as SessionDelete,
+  )
 }
 
 async function mcpLaunch(home: Home, before: number, what: string) {
@@ -1445,12 +1446,11 @@ ${bundle}`,
   )
 }
 
+// Live hook processes append to `hookLog` while tests poll it; read only
+// newline-terminated lines so an in-flight write waits for the next poll.
 function hookCalls(): { event: string; at: number }[] {
   if (!existsSync(hookLog)) return []
-  return readFileSync(hookLog, "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line))
+  return completeLines(readFileSync(hookLog, "utf8")).map((line) => JSON.parse(line))
 }
 
 /** Why a run counts for no result: a run that passed every check did not drive the path it exists
