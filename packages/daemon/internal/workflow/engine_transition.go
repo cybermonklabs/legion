@@ -246,6 +246,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if err != nil {
 		return err
 	}
+	report, err := startReport(issue, handoff, pr)
+	if err != nil {
+		return err
+	}
 	// The notice that hands the architect its acceptance names each open pull request of the
 	// issue's set (acceptancePart); the release of a held parent enters no acceptance.
 	notice := noticeFor(trigger, issue, from, row.To, handoff, reason, ended)
@@ -260,7 +264,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		notice.Reason = strings.TrimSpace(notice.Reason + pulls)
 	}
 	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting,
-		start: record.WaitedStart{StartReport: startReport(issue, handoff, pr),
+		start: record.WaitedStart{StartReport: report,
 			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
 		notice: notice}); err != nil {
 		return err

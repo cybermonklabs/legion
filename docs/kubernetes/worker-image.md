@@ -16,6 +16,10 @@ It carries:
   merger composes headless plus its residue; root architect, controller, and sub-architect prompts remain single-file).
   The daemon snapshots its own into its state directory before a pane can read them and inlines that snapshot into each pod it runs, and `legion probe-image`, given no `--role-references`, resolves the task agents and skills named by the prompts the image's own `legion` embeds (`packages/daemon/cmd/legion/probe_image.go`);
 
+- `legion-carry` (`tools/moves`), built statically from the same commit's tools module at `/opt/legion/bin/legion-carry`, on every worker's `PATH`.
+  It carries a branch's edits across structural moves, as `tools/moves/README.md` describes.
+  A runtime-stage build check carries edits across a file split and a rename with that binary, and fails the build on a wrong exit status, merge parent or carried tree.
+
 - `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` packed from that commit's `packages/pi-envoy` and `packages/pi-legion` (the exact `bun pm pack` steps `release.yaml`'s `pi_envoy_build` and `pi_legion_build` jobs run), unpacked at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, the two roots a pod names as Oh My Pi's explicit extensions
   — a role relaunched onto a newer plugin contract in a kept pod loads the generation directory's copies instead, installed from npm at `$XDG_STATE_HOME/legion-plugins/g<generation>/node_modules/@sjawhar/{pi-envoy,pi-legion}` ([Contract discipline](contract-discipline.md#contract-discipline))
   — the Envoy plugin first, with extension discovery on.
@@ -91,6 +95,22 @@ It carries:
   Such a push copies bytes already on the pod's disk, and a later push of them to a host through the git wrapper meets the hook again.
   A cleared push runs the destination repository's own hooks, and a hook there that pushes onward runs the real git with no wrapper and no leak guard, since git puts its own exec path (`/usr/lib/git-core`) first on a hook's `PATH`.
   Every other push gets the leak guard;
+
+- the push step that hook runs once the leak guard clears a push that is not local, for a destination on the deployment's trusted list (`prepush-repositories.txt`, [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)), which is empty, so that no push runs the step, until the deployment lists a repository:
+  `/opt/legion/githooks/prepush-check`, root's, beside the hook in the same root-owned directory (`packages/daemon/docker/githooks/prepush-check`), and its work, `/opt/legion/githooks/prepush-work`, root's beside it (`packages/daemon/docker/githooks/prepush-work`).
+  `legion leak-check pre-push` reads the list after the leak guard has cleared the push, and for a URL the list does not hold it starts nothing, prints nothing and reads nothing more (`prepushStepOf`, `packages/daemon/cmd/legion/leak_check.go`).
+  For a listed destination it execs the script in its own place, so the hook's exit status is the script's, with its own environment, git's update lines on standard input, byte for byte as git handed them to the hook, and three arguments: the remote's name, the URL, and the remote-tracking ref of the destination's default branch.
+  That ref is `refs/remotes/<remote>/HEAD` when git names a remote, for a push to a URL that ref of the first remote, in `git remote` order, whose URL names the same listed repository, and empty for none (`Guard.DefaultBranchRef`, `packages/daemon/internal/leakguard/push.go`).
+  Its reads, `git remote` and `git remote get-url`, share one bound of 5 seconds; a `git remote` that fails, or a read the bound stops, prints one `prepush:` line, `prepush: the default branch's remote-tracking ref was not read within 5 s` for the bound, and leaves the ref empty, and a remote whose `git remote get-url` fails is passed over with nothing printed.
+  A list that cannot be read trusts no repository, with one `prepush:` line that says so.
+  A script that cannot start, since its standard input cannot be kept for it or the exec fails, prints `prepush: the push step could not start (<what failed>), not checked` and lets the push go on with exit 0.
+  The script reads each pushed commit's own `bazel/prepush.sh` out of that commit and runs it as `bazel/prepush.sh <commit> <ref>` once on each pushed commit, all of them under one bound of 240 seconds, and prints `prepush: started at <epoch seconds>, bound 240 s` and then one line for each commit: pass, FAIL, or why it was not checked or is incomplete.
+  A commit whose tree holds no `bazel/prepush.sh` is incomplete, `prepush <commit>: incomplete, the commit holds no bazel/prepush.sh`, and the push goes on.
+  The verdict is that script's exit status: 0 a pass, 1 a FAIL, 3 incomplete, and any other status incomplete; the script's header states the rest of what it gives `bazel/prepush.sh` and reads back from it.
+  Once the work has ended, on every path, the script kills the work's session and reads each commit's native failure records before it removes anything, and a nonempty record makes the commit a FAIL whatever its script's exit status, so a check that failed before a kill still refuses the push.
+  With no ref, or one the repository lacks, it prints `prepush: no remote-tracking ref of the destination's default branch here, not checked`.
+  It exits 0 when no commit is a FAIL, so an incomplete run, a missing remote-tracking ref and the bound let the push go on; 1 for a FAIL, with a line below the checks' own output that names each failing commit; and 128 plus the signal for a SIGINT, SIGTERM or SIGHUP that stopped it; git stops the push on any status but 0.
+  It runs its work, `prepush-work` by its path, in a session of its own under `setsid -w timeout -k 10 215`, reads that session's id with `ps`, and once the work has ended sends every process left in that session SIGTERM with `pkill -s`, waits up to 3 seconds while `pgrep -s` finds one, and sends each one left SIGKILL, so a process that started a session of its own, as Bazel's process-wrapper does for each action, is ended by its parent on that SIGTERM; the image installs `procps` (`pgrep`, `pkill`, `ps`) and `util-linux` (`setsid`) for it (`worker.Dockerfile`);
 
 - the rules engine that hook and those wrappers run:
   `legion leak-check` is the shell door to `packages/daemon/internal/leakguard`, and the engine the rules run through, gitleaks, is linked into the `legion` binary as a library, so no pod can meet an absent engine.
@@ -177,6 +197,7 @@ It carries:
   A push can also print one `legion leak-check:` line on standard error if the guard could not read a fork's parent, and one if it could not remove a scratch repository.
   Neither line refuses the push or counts as one of the three answers.
   `legion leak-check pre-push` exits 0 with nothing printed for a push that can only write to a local path, which it clears before the guard runs.
+  For a push the guard cleared to a destination on the trusted list, its status is then the push step's, the status of the script it execs in its own place (the push step, above).
   `scripts/e2e/leak-guard-image-job.sh` drives all of this on a published digest, such a push included, as one Job of this section's own shape ([Running a workload in the cluster from a role](running-a-workload-in-the-cluster-from-a-role.md#running-a-workload-in-the-cluster-from-a-role));
 
 - `mise` at `/usr/local/bin/mise`, the binary the Dockerfile's `tools` stage checks against `ARG MISE_SHA256` (the build itself resolves no pin with it):
@@ -238,7 +259,7 @@ It carries:
 - a generic toolchain for the repositories the workers work, specific to none of them:
   `uv` and `uvx`; `node`, `npm`, `npx` and `corepack` from Node 24 LTS, with `pnpm`, `pnpx`, `yarn` and `yarnpkg` linked to corepack's shims (the links `corepack enable` would write, which uid 1000 cannot);
   the Go toolchain at `go.work`'s version — `go` and `gofmt`, the tree at `/opt/go` (its `GOROOT`, which `go` finds by resolving the `/usr/local/bin/go` symlink;
-  the image sets no `GOROOT`), with the warm module cache of the two modules `go.work` binds, which the second paragraph after this list places;
+  the image sets no `GOROOT`), with the warm module cache of the daemon, Envoy and tools modules `go.work` binds, which the second paragraph after this list places;
   the AWS CLI v2's `aws`;
   the Google Cloud SDK 594.0.0's `gcloud` and `bq`, the SDK at `/opt/google-cloud-sdk` with `gsutil` left inside it and off `PATH`;
   azure-cli 2.93.0's `az`, a virtual environment at `/opt/azure-cli` on a CPython 3.13 that uv installs beside it, so the tree runs in any image that copies it whole;
@@ -322,7 +343,7 @@ Two cases get Go's own default, cgo on: a scrubbed environment that also switche
 With `gcc` present both work: the switched toolchain's builds succeed, linked dynamically, and the reader's cgo processing runs.
 A deployment still pinning an older image digest has no `gcc` and needs zig as `CC` (`docs/solutions/testing/the-race-detector-runs-in-a-worker-pod-with-zig-as-the-c-compiler-and-a-library-callback-from-an-earlier-test-writes-your-log-sink-INFRA-182.md`).
 
-The image also carries the Go module cache of the two modules `go.work` binds, so a role's first Go build in this repository reads no package registry.
+The image also carries the Go module cache of the daemon, Envoy and tools modules `go.work` binds, so a role's first Go build in this repository reads no package registry.
 The build fills it in the Dockerfile's `go-modules` stage, which copies `go.work`, `go.work.sum` and each module's `go.mod` and `go.sum`, runs `go mod download` and copies no source, so a commit never rebuilds it.
 The runtime stage copies the download cache alone
 — the module zips, `.mod` and `.info` files and their hashes, 380 MiB over 419 module zips
@@ -337,7 +358,7 @@ Such a file would name the versions of this image and no other, and a file proxy
 Without those files the file proxy answers a version query with a 404, and the query falls through to `proxy.golang.org`, while the `.info`, `.mod` and `.zip` of a pinned version still come from the cache.
 `go.env` is the place for it rather than the final stage's `ENV`, for the reason the cgo paragraph above gives in reverse:
 a variable the image's `ENV` sets is one `runtime.kubernetes.pod.env` may not set, while a `go.env` default leaves `GOPROXY` to an operator, a role, or one command, each of which outranks it through the process environment.
-The `go-modules` stage's `go mod download` needs only the checksums in `go.work.sum` and the two modules' `go.sum` files.
+The `go-modules` stage's `go mod download` needs only the checksums in `go.work.sum` and the three modules' `go.sum` files.
 The test job's `.github/scripts/check-go-work-sum.sh` checks that those files stay complete, so the download makes no checksum database request and creates no `sumdb` directory.
 On a branch the check has not run on, a missing checksum can make Go fetch tiles and lookups that vary by hour, so the stage still deletes `sumdb` to ship the same cache bytes for the same module files.
 A pod's go reads the cache only through the file proxy, which has never served the checksum database (a go asks for it at `<proxy>/sumdb/<name>/supported`); a go whose own `GOMODCACHE` is the image's fetches from `sum.golang.org` the checksums it lacks, as it does for any module the cache does not hold.

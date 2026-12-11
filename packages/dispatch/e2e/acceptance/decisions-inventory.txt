@@ -80,6 +80,7 @@ docs/kubernetes/the-memory-guard-in-the-controllers-pod.md	no
 docs/kubernetes/the-pod-local-metadata-endpoint.md	no
 docs/kubernetes/the-repository-cache.md	no
 docs/kubernetes/the-tools-a-roles-own-work-needs.md	no
+docs/kubernetes/the-ways-back-a-rollback-runs.md	no
 docs/kubernetes/trust-model-the-provisioning-token.md	no
 docs/kubernetes/upgrading-a-deployment-with-running-trees.md	no
 docs/kubernetes/what-cloudsql-iam-puts-in-a-pod.md	no

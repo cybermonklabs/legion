@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -54,6 +55,11 @@ func (s *heldState) ObservedState(ctx context.Context, _ pgx.Tx) (api.State, []s
 	}
 	<-ctx.Done()
 	return api.State{}, nil, ctx.Err()
+}
+
+// Claim answers no claim: the state this source answers holds none.
+func (*heldState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
 }
 
 // stateTargets is the state route's two answers, the whole state and the observed view, which

@@ -1,5 +1,5 @@
-# A copy of the claim list docs/kubernetes.md gives under "#### The Dispatch identity the broker
-# can issue", one claim name per line, in the guide's own order and nothing else of the bullets.
+# A copy of the claim list docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md gives under
+# "# The Dispatch identity the broker can issue", one claim name per line, in the guide's own order.
 #
 # The guide answers for the code, in two halves. This package's claims_doc_test.go holds
 # the claims an exchanged token carries to this file; packages/envoy/internal/textcheck's

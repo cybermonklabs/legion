@@ -150,7 +150,11 @@ func kindNames(kinds []OutboxKind) []string {
 // claims only an id a list gave it, because a lease taken on another project's row is what would
 // take it from its own daemon.
 func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string, kinds []OutboxKind, now time.Time) ([]OutboxRow, error) {
-	rows, err := tx.Query(ctx, string(dueRowsSQL), outboxDueArgs(now, project, issue, kindNames(kinds))...)
+	statement, args := dueRowsSQL, outboxDueArgs(now, project, kindNames(kinds))
+	if issue != "" {
+		statement, args = dueRowsOfIssueSQL, append(args, issue)
+	}
+	rows, err := tx.Query(ctx, string(statement), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list due outbox rows: %w", err)
 	}

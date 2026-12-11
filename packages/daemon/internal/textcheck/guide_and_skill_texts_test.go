@@ -104,6 +104,7 @@ func TestTheOperatorTextsSayWhereARoleWritesWhatTheImageCarriesAndWhereARoleRela
 // on their canonical page; phrases removed from the guide must be absent from every page.
 func kubernetesGuideProse(t *testing.T) map[string]string {
 	t.Helper()
+	const kubernetesIndex = "docs/kubernetes.md"
 	pages := map[string]string{kubernetesIndex: onOneLine(shippedText(t, kubernetesIndex), true)}
 	err := fs.WalkDir(os.DirFS("../../../.."), "docs/kubernetes", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {

@@ -575,6 +575,13 @@ func (s *source) placingClaims(ctx context.Context, tx pgx.Tx, caller *runtime.C
 	return nil, nil
 }
 
+// Claim is the stored claim of token in this project, in any state, read in tx, and false where
+// the project holds none (api.StateSource): the claim one issue's record request names, read in
+// the record's own snapshot (store.Store.ClaimOfProjectTx).
+func (s *source) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
+	return s.store.ClaimOfProjectTx(ctx, tx, s.projectToken, token)
+}
+
 // ObservedState is the part of the project's state that the observed view reads, through tx, and
 // the project's claims it read through tx to build it (api.StateSource): the daemon block and the
 // settings State serves, and the admission block and the issues projection.Observe builds, all

@@ -324,6 +324,10 @@ type Store interface {
 	// and regardless of its set, for workflow.endsSlotBinding's number-only approval lookup.
 	PullRequestRepositoriesOfNumber(ctx context.Context, tx pgx.Tx, issue string, number int) ([]string, error)
 	OpenPullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error)
+	// PullRequestRowsOnBranch is each pull request of repo recorded on branch, whatever its state
+	// and its issue, open ones first, then the newest merge first, then in number order, repo
+	// compared without case, as rows alone.
+	PullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error)
 	// ClearedPullRequestClock is the clock (updated_at) of the newest lifecycle event pull request
 	// number of repo had applied when a new generation's clear deleted its row (ClearGeneration),
 	// repo compared without case as PullRequestByNumber compares it, and the zero time when no clear

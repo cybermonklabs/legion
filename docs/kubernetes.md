@@ -8,12 +8,10 @@ A blank line separates list items.
 Add a new item next to the item it belongs with, never at the end of a list unless it belongs there, so two pull requests that add items or change different sentences do not conflict.
 `bun scripts/semantic-line-breaks.ts docs/kubernetes.md docs/kubernetes/*.md` checks the layout, and `--write` fixes it.
 
-Migration entries and moved `Rolling back …` sections are in [Rollback files](rollbacks/README.md).
-Each migration above the phase entry has an entry in its own file, named `<14 digits>_<words>`.
-Migration pages can link to a shared procedure and carry supplemental rollback instructions; a moved `Rolling back …` or `Rolling out and rolling back …` section that is not part of a migration page belongs under [`docs/rollbacks/sections/`](rollbacks/sections/).
+Each migration carries its rollback SQL in its own header ([The ways back a rollback runs](kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs)).
+Moved `Rolling back …` sections and supplemental instructions are in [Rollback files](rollbacks/README.md).
 Historical guide headings preserve existing anchors and link to moved procedures.
-Other inline rollback prose and general guide references remain in the guide.
-[`docs/rollbacks/README.md`](rollbacks/README.md) says where a new migration entry or `Rolling back …` section goes.
+[`docs/rollbacks/README.md`](rollbacks/README.md) says where instructions that no migration header holds belong.
 
 The Go coordinator (`packages/daemon`, LEGION-208) runs each process as an Agent Sandbox.
 The TypeScript daemon no longer runs on Kubernetes:
@@ -123,6 +121,10 @@ Moved to [`docs/kubernetes/counting-each-issues-merge-history.md`](kubernetes/co
 ### Daemon migration identifiers and release order
 
 Moved to [`docs/kubernetes/daemon-migration-identifiers-and-release-order.md`](kubernetes/daemon-migration-identifiers-and-release-order.md#daemon-migration-identifiers-and-release-order).
+
+### The ways back a rollback runs
+
+Moved to [`docs/kubernetes/the-ways-back-a-rollback-runs.md`](kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs).
 
 ### One daemon of a project on a database
 

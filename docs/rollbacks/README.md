@@ -1,30 +1,29 @@
 # Rollback files
 
-The way back of store migration `20261111225552_phase_entry` is in [`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md`](../kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses).
-Each migration recorded above it has an entry in its own file in this directory.
-A migration page may link to a procedure here, in another rollback file, or in the Kubernetes guide.
-It may also carry supplemental rollback instructions outside a `Rolling back …` section.
-A moved `Rolling back …` or `Rolling out and rolling back …` section that is not part of a migration page belongs under [`sections/`](sections/).
-Sorted by name, the migration files are in version order.
+Each store migration carries its own way back, the last paragraph of its file's header, and [The ways back a rollback runs](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says how an operator prints and runs the ways back a rollback needs.
+A file here holds only instructions that no migration file holds: a step that is not SQL, such as one to take before the rollback or a key to take out of `legion.yaml`, or instructions to run a non-migration SQL procedure from its executable artifact in `packages/daemon/internal/store`.
+It copies no way back and lists no migration.
 
-A migration name is `<14 digits>_<words>`, such as `20261202010000_example`, and a file is named for it as the guide writes the name, the migration's file name without `.up.sql`: `docs/rollbacks/<migration>.md`.
+Historical headings in the Kubernetes guide link to the moved procedures here.
+A procedure with no migration page of its own stays under `docs/rollbacks/sections/`.
+Several migration pages can link to one procedure.
 
-A migration entry opens with its full migration name.
-Its first line says what the migration adds or changes.
-The entry may run on for more lines, up to the first blank line, including what the phase entry's block does to it.
+## What a new migration adds
 
-A `Rolling back …` or `Rolling out and rolling back …` section may follow an entry in any migration page or stand on a page under `sections/`.
-Distinct sections can share one page when their headings have different anchors.
-Different migration pages may link to one shared procedure.
-Migrations from one commit do not require a shared procedure, heading, or migration page: controller publication and controller-publication recovery are distinct procedures.
-An anchor is the heading in lower case, each space a hyphen, and every character but a letter, a digit, a hyphen and an underscore dropped.
+A change that adds a store migration adds these files; it edits no shared list of migrations or tests:
 
-Every full migration name the entry carries is that of a migration recorded above the phase entry.
-A rollback section or supplemental rollback instruction may name any migration, the phase entry and the migrations below it among them.
-A name inside an HTML comment counts for nothing.
+- its `.up.sql` in `packages/daemon/internal/store/migrations`, named `<version>_<slug>.up.sql`, whose version is the UTC moment its author created it, `date -u +%Y%m%d%H%M%S`;
 
-Historical guide headings link to moved procedures; other inline rollback prose and general guide references remain in the guide.
+- in that file's header, as the header's last paragraph, its way back: the SQL an operator runs at a rollback, each line behind `--` and one space, its last line ending with `;`, or, where it needs none, a paragraph that says the migration "carries no way back", and why (`TestEachMigrationCarriesItsWayBackOrSaysItCarriesNone` in `internal/store/migrations` refuses a header that does neither);
 
-A migration that adds an outbox kind inserts one row into `outbox_kinds`, `insert into outbox_kinds (kind) values ('<kind>') on conflict do nothing`, and rewrites no list of kinds.
+- its own tests;
 
-The tests in `packages/daemon/internal/textcheck` read the guide's phase entry and these files together.
+- a changelog fragment, as `CONTRIBUTING.md` says;
+
+- a file here, `docs/rollbacks/<migration>.md`, with `<migration>` the migration's file name without `.up.sql`, only where its release asks of a rollback a step that no migration file holds.
+
+From the repository root, run `bazel run //:gazelle` and include any `BUILD.bazel` changes it writes, as `AGENTS.md` requires.
+The migration SQL and store test sources use Gazelle-preserved globs, so a new migration and its tests need no shared list edit.
+If the change adds a Go package, also run `bash bazel/tree-aggregates.sh` and include the aggregate changes it writes.
+
+A new outbox kind takes its constant of `record.OutboxKind` in `packages/daemon/internal/record/outbox.go`, beside its lane and its decode there, and no migration: the store holds no list of the kinds.

@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// The claim list under "The Dispatch identity the broker can issue" in docs/kubernetes.md is what a
+// The claim list in docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md is what a
 // resource server writes its authorization against: it reads "An issued token carries these claims
 // and no others", and then trusts both halves of that sentence. A claim this package issues and the
 // list omits is a permission nobody downstream knows to check; a claim the list carries and the
@@ -114,7 +114,7 @@ func TestTheDocumentedClaimsAreTheClaimsAnExchangedTokenCarries(t *testing.T) {
 		t.Fatalf("%s's claim list and the claims the exchange decides on disagree:\n"+
 			"  documented: %s\n"+
 			"  issued:     %s\n"+
-			"that list is docs/kubernetes.md's, which is what a resource server writes its "+
+			"that list is docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md's, which is what a resource server writes its "+
 			"authorization against",
 			claimsExtractFile, strings.Join(documented, ", "), strings.Join(issued, ", "))
 	}
@@ -354,7 +354,7 @@ func extractedClaims(t *testing.T) []string {
 	// An empty extract is this check failing open: the file is still there, the parse matched
 	// nothing, and every issued claim would then be reported against a list nobody is reading.
 	if len(claims) == 0 {
-		t.Fatalf("%s names no claim at all: the copy of docs/kubernetes.md's list is gone from it, "+
+		t.Fatalf("%s names no claim at all: the copy of docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md's list is gone from it, "+
 			"and nothing is being held to that list", claimsExtractFile)
 	}
 	return claims

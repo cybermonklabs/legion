@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The reclaim paragraph of docs/kubernetes.md is an operator's whole remedy for an issue volume
+// The reclaim paragraph of docs/kubernetes/configuration.md is an operator's whole remedy for an issue volume
 // near full, and its claim is an accounting one: every directory this layout puts on the volume is
 // on its delete list or in one of its exemptions. A path the renderer creates and neither list
 // carries is the failure this guards — the operator deletes the five paths, the volume is still
