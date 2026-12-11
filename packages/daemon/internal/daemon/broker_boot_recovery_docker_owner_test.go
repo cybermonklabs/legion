@@ -565,7 +565,7 @@ func TestBootDockerOwnerChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	const prefix = "k9-boot"
-	sampler := []string{"--cpus", "0.25", "--memory", "64m", "busybox:fake", "sleep", "infinity"}
+	sampler := []string{"--cpus", "0.1", "--memory", "64m", "busybox:fake", "sleep", "infinity"}
 	switch scenario {
 	case "held":
 		_, err := owner.createContainer(bootDockerName(prefix, "sampler-0"), sampler...)
