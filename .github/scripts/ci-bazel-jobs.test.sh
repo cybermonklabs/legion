@@ -7,9 +7,9 @@
 #   every-job-has-a-class      Each job of ci.yaml is in one class of ci-ok's, as
 #                              ci_ok_classes.py reads them off its if: (CI_OK_EXEMPT, run on
 #                              every change, or selected by an output of changes).
-#                              A graph-backed selected job has a unit: BAZEL_UNIT and
-#                              BAZEL_TARGETS in its inline job or a sub-job of its called workflow,
-#                              as `bazel/bazel-select.sh units` reads them.
+#                              A graph-backed selected job has a configured population in
+#                              .github/ci/configurations.json (read through
+#                              bazel_patterns.configured_units).
 #                              A policy-only native fallback needs no execution unit.
 #                              (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
 #                              Each config a
@@ -75,8 +75,8 @@
 #                              its -test.run; each test of the plugin-pack file is in the
 #                              plugin-pack part; and each test only a plain build runs (a
 #                              `//go:build !race` file's, or one whose body reads raceEnabled) of a
-#                              package a race unit runs is run by a plain unit, the units read
-#                              through `bazel/bazel-select.sh units`.
+#                              package a race unit runs is run by a plain unit, the populations read
+#                              from .github/ci/configurations.json.
 #
 # A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl. The fixtures under
 # bazel/testdata/f1/ are bazel-diff's answer for one scratch change each: go-sum.txt
@@ -228,11 +228,11 @@ def ci_native():
 
 @cache
 def _ci_units_raw():
-    """({job: {unit: {legs, patterns, runs}}}, error), as bazel/bazel-select.sh's units verb reads them."""
+    """The catalog's inventory projection, or its read failure."""
     try:
-        return bazel_patterns.read_units(), None
-    except bazel_patterns.UnitsFailed as error:
-        return {}, f"bazel/bazel-select.sh units fails: {error.reason}"
+        return bazel_patterns.configured_units("."), None
+    except bazel_patterns.ConfigurationsFailed as error:
+        return {}, str(error)
 
 def ci_units():
     units, error = _ci_units_raw()
@@ -378,10 +378,11 @@ def without_comments(text):
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
-def code_text(path):
+def code_text(path, dockerfile=None):
     """The lines of a script that are code: a comment line says what a file is for, not what it
     reads. Python is read as its string constants, less each docstring, and the module file of
-    each import that is a file beside it (bun_test_run.py imports bun_test_record)."""
+    each import that is a file beside it (bun_test_run.py imports bun_test_record).
+    A literal image caller reads only its own BUILT_IMAGES entry in ci_images.py."""
     text = Path(path).read_text(errors="replace")
     if path.endswith(".py"):
         import ast
@@ -390,6 +391,20 @@ def code_text(path):
             tree = ast.parse(text)
         except SyntaxError:
             return text
+        if path == ".github/scripts/ci_images.py" and dockerfile is not None:
+            for node in tree.body:
+                if (
+                    isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "BUILT_IMAGES" for target in node.targets)
+                    and isinstance(node.value, ast.Dict)
+                ):
+                    entries = [
+                        (key, value)
+                        for key, value in zip(node.value.keys, node.value.values)
+                        if not isinstance(key, ast.Constant) or key.value == dockerfile
+                    ]
+                    node.value.keys = [key for key, _ in entries]
+                    node.value.values = [value for _, value in entries]
         docstrings = set()
         imported = []
         for node in ast.walk(tree):
@@ -489,13 +504,21 @@ def step_files(name):
 
     jobs, _, _ = ci_context()
     tracked_files = tracked()
+    caller = jobs[name]
+    dockerfile = (caller.get("with") or {}).get("dockerfile")
+    if (
+        caller.get("uses") != "./.github/workflows/ci-image-build.yaml"
+        or not isinstance(dockerfile, str)
+        or "${{" in dockerfile
+    ):
+        dockerfile = None
 
     def add_action(directory, reason):
         for path in sorted(tracked_files):
             if path.startswith(directory + "/"):
                 add(path, reason)
 
-    for step in job_steps(jobs[name]):
+    for step in job_steps(caller):
         uses = step.get("uses")
         if isinstance(uses, str) and uses.startswith("./"):
             add_action(uses[2:].rstrip("/"), f"its steps use {uses}")
@@ -511,7 +534,7 @@ def step_files(name):
                 add(path, f"a step's with: names it ({uses or 'run'})")
     while queue:
         path = queue.pop()
-        for named in named_paths(code_text(path), os.path.dirname(path)):
+        for named in named_paths(code_text(path, dockerfile), os.path.dirname(path)):
             add(named, f"{path} names it")
         if path.endswith(("action.yml", "action.yaml")):
             for step in (load(path).get("runs") or {}).get("steps") or []:
@@ -539,7 +562,7 @@ def every_job_has_a_class():
     for name in modelled:
         units = units_by_job.get(name) or {}
         if missing_execution_unit(name, units, native):
-            problems.append(f"{name}: the output {ci_classes['selected_by'][name]} of changes selects it, and no BAZEL_UNIT of {where_units(name)} names it")
+            problems.append(f"{name}: the output {ci_classes['selected_by'][name]} of changes selects it, and no configuration in .github/ci/configurations.json names {name}")
             continue
         if not units:
             continue
@@ -778,7 +801,7 @@ def every_test_target_in_a_unit():
     units = ci_units()
     expressions = [f"tests({expression(entry['patterns'])})" for job in units.values() for entry in job.values()]
     if not expressions:
-        problems.append("bazel/bazel-select.sh units names no unit")
+        problems.append(".github/ci/configurations.json names no configured population")
         return
     unheld, error = query(f"tests(//...) except ({' + '.join(expressions)})")
     if unheld is None:

@@ -60,7 +60,7 @@
 #   * GATES are an ALLOWLIST: unknown means refused, never ungated. A gate resolves to outputs
 #     of ci.yaml's changes job's Bazel answer tested `== 'true'` and joined by `||`, to event
 #     terms, or to terms that cannot narrow by path, or it is refused. That answer is a step
-#     that runs bazel/bazel-select.sh (selector_step). The `changes` output such a test names
+#     that runs the native configured planner (planner_step). The `changes` output such a test names
 #     is read WHOLE, never searched for a `steps.<id>.outputs.<name>` inside it: a reference a
 #     term this check has not read decides reaches the job narrower than its answer, and
 #     crediting the job with the answer's whole coverage would assert a build the gate does not
@@ -165,11 +165,10 @@
 # triggers whose event is still admitted - for a calling job, the CALLER's triggers, since a
 # called workflow sees its caller's event. Any other use of github.event_name is refused.
 # A top-level `&&` conjunct `needs.<job>.outputs.pull_request == 'true'` is an event term too: that
-# output is the changes job's statement that the run selects as a pull request, which only a
-# `pull_request` event and a `workflow_dispatch` naming as-pull-request-labels make
-# (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request), so of the events coverage is
-# owed on it admits `pull_request` alone. It is read so only where that output is exactly the
-# `pull_request` output of a step that runs `bazel/bazel-select.sh event-fields`; any other is refused.
+# output is the changes job's literal pull-request event expression, which only a `pull_request`
+# event makes true, so of the events coverage is owed on it admits `pull_request` alone. It is
+# read so only where that output is exactly the literal native event expression; any unrelated
+# output is refused.
 # `!github.event.pull_request.draft` as a top-level `&&` conjunct of neutral terms skips only a
 # draft's run; it is path-neutral while every `pull_request` and `pull_request_target` trigger
 # that runs its holder - its own workflow's and each `workflow_call` caller's - lists
@@ -255,9 +254,8 @@ from workflow_paths import (
 )
 
 WORKFLOWS = Path(".github/workflows")
-# The script the changes job selects its jobs with: a step that runs it is the
-# job's answer for the jobs it gates (selector_step).
-SELECTOR_SCRIPT = "bazel/bazel-select.sh"
+# The existing native configured planner is the upstream graph-admission producer.
+PLANNER_TARGET = "//tools/bazelci/cmd/bazel-shards"
 # What a test target's data hold that is no input of an image build: every test target holds the
 # Bazel pins (bazel/sh/defs.bzl), and the image target is a test of the build, not its context.
 PINS = "//:bazel_pins"
@@ -397,12 +395,8 @@ RESULT_TERM = re.compile(r"needs\.([\w-]+)\.result\s*(==|!=)\s*'([A-Za-z_]+)'", 
 EVENT_TERM = re.compile(r"github\.event_name\s*(==|!=)\s*'([\w-]+)'", re.I)
 # The event term that reads the changes job's pull_request output (the header's paragraph on event
 # terms): true on a run that selects as a pull request. Read so only where the output is
-# EVENT_OUTPUT's.
+# the literal native event expression.
 PULL_REQUEST_TERM = re.compile(r"needs\.([\w-]+)\.outputs\.pull_request\s*==\s*'true'", re.I)
-# The verb of SELECTOR_SCRIPT that reads the event rather than the change, and the one shape of the
-# changes job's pull_request output PULL_REQUEST_TERM is read through.
-EVENT_VERB = "event-fields"
-EVENT_OUTPUT = re.compile(r"\$\{\{\s*steps\.([\w-]+)\.outputs\.pull_request\s*\}\}")
 # A CALL MODE (the GATES paragraph above): `inputs.<name> == ''`, exactly the empty literal, so
 # `== ''''` (GitHub's escaped quote, the one-quote string) is not one. Neutral only for the input
 # names call_inputs admits for the job's own workflow, the `modes` gate_outputs is handed.
@@ -579,12 +573,11 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 
 # THE ONE DATA HATCH FOR A GATE. Every gate this check reads as a shape answers one question:
 # which CHANGES reach the build. A gate that answers another question is refused, because a
-# build a trigger does not cover is a commit no pin can name — and that refusal is right for
-# every gate but one kind, the kind that reads the published image itself and skips the build
-# only where the image a pin names was already built from the inputs the trigger covers. Such
-# a gate cannot hide a changed input: the input is what it reads. This check cannot tell that
-# kind from any other by its shape, so it is admitted as data, one entry per gate, like
-# NOT_A_BUILD_STEPS above.
+# build a trigger does not cover is a commit no pin can name. Under the general rule, an
+# admitted gate reads the published image itself and skips the build only where the image a
+# pin names was already built from the inputs the trigger covers. Such a gate cannot hide a
+# changed input: the input is what it reads. This check cannot tell that kind from any other
+# by its shape, so it is admitted as data, one entry per gate, like NOT_A_BUILD_STEPS above.
 #
 # An entry is (workflow file, job id, the term's exact text, the argument for it). The term is
 # matched whole, with runs of whitespace collapsed, against one top-level `&&` conjunct of the
@@ -593,10 +586,25 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 # entry and is read by a person. Every other conjunct beside it is read by the rules above, so
 # the filter gate of a job that has one stays readable and stays checked.
 #
-# AN ENTRY'S ARGUMENT MUST PROVE THREE THINGS, in its own words, for a later reader:
-# what the term reads, that the thing the trigger exists to guarantee is already true wherever
-# the term is false, and which other gate catches the case where it is not. An entry that
-# excuses no gate fails this check rather than rotting into an exemption nobody reviews again.
+# EXCEPT FOR THE ONE NAMED EXCEPTION BELOW, AN ENTRY'S ARGUMENT MUST PROVE THREE THINGS, in its
+# own words, for a later reader: what the term reads, that the thing the trigger exists to
+# guarantee is already true wherever the term is false, and which other gate catches the case
+# where it is not. An entry that excuses no gate fails this check rather than rotting into an
+# exemption nobody reviews again.
+#
+# THE SOLE EXCEPTION is .github/workflows/worker-image.yaml's build entry. Its term is a
+# tag-ownership rule, not a provenance proof. Its argument must prove instead that:
+#   * a release build keeps an image only after verifying main's attestation for the built
+#     commit under the consumers' policy and the image's version label against the release;
+#   * a non-release run keeps the image the commit's sha- tag names without that proof and
+#     attests nothing it did not build;
+#   * merge groups and calls with publish=false skip the kept step, leaving the term true,
+#     and still build and probe the tree that lands or the daily full run's commit;
+#   * release naming and deployment pinning still require attestation verification:
+#     .github/workflows/release.yaml's worker_image_release before it tags or names a digest,
+#     and the hand-pin verification in docs/kubernetes.md, "Pin by digest, never by tag".
+# No other entry may claim this exception; a second exception requires a reviewed edit of
+# this header.
 PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
     # (workflow file, job id, the gate term's exact text, the argument for it)
     (
@@ -611,8 +619,10 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         ".github/scripts/ci_images.py's recipe_sha256 — and the term is false only where the "
         "two are equal, that is, only where the package already serves, under the digest every "
         "consumer pins, an image built from this very recipe. The callers in "
-        ".github/workflows/ci.yaml run the complete native job on every change, with no path "
-        "filter or reached-target gate, so every change to a recipe input reaches this comparison. "
+        ".github/workflows/ci.yaml are Bazel-gated: each image target holds its Dockerfile, "
+        "and its caller's _steps target holds its complete context, this workflow, "
+        ".github/ci-images.yaml and .github/scripts/ci_images.py, so every change to a recipe "
+        "input reaches this comparison. "
         "The caller supplies the Dockerfile, context and job name; the shared workflow holds "
         "the build step, its labels, outputs, platforms, provenance, build arguments and the "
         "pins of the action and BuildKit image. The recipe hash includes that workflow and "
@@ -625,6 +635,38 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "platform is missing or carries any other sha256 than the tree's recipe. A head "
         "whose recipe moved while its build was skipped is refused rather than merging quietly. "
         "Any failure of the prepare job's registry read leaves the term true and the build runs.",
+    ),
+    (
+        ".github/workflows/worker-image.yaml",
+        "build",
+        "steps.kept.outputs.digest == ''",
+        "the term reads the digest the build job's kept step writes, which "
+        ".github/scripts/worker-image-keep-tag.sh writes only where the registry already holds "
+        "the tag this build would push, $IMAGE:sha-<12 hex of BUILT_SHA> (the meta step's "
+        "tags). A non-release run keeps that digest without reading attestations or labels, and "
+        "attests nothing. Only a release build verifies the consumers' terms: signed by this "
+        "workflow at refs/heads/main, for source ref refs/heads/main and source digest BUILT_SHA, "
+        "on a GitHub-hosted runner, with org.opencontainers.image.version equal to the release's "
+        "version; otherwise only that release build may move an existing tag. "
+        "The kept step skips on merge_group and when publish is false, so the term is true "
+        "for both ci.yaml calls: its worker-image job builds and probes the reached merge "
+        "group or daily full run's commit whatever the registry holds. Where the term "
+        "is false, a non-release run deliberately reuses the commit's existing tag, not a proof "
+        "of its provenance, and adds no attestation claiming it built that image. This keeps a "
+        "dispatch from replacing a release's image in the interval between its push and its "
+        "attestation. A release keeps only an image main attested for this commit with the "
+        "release's version label, and worker_image_release verifies the digest again before "
+        "naming it. Deployment hand-pins still require the attestation verification in "
+        "docs/kubernetes.md, \"Pin by digest, never by tag\". "
+        "The attestation's signer, source ref and source digest come from the signing "
+        "run's OIDC token, which no edit of the workflow can change. A changed input still "
+        "builds and probes in its merge group; a non-release run keeps an existing tag without "
+        "turning it into main's attested build. The script fails the job, so no digest is handed "
+        "on, on a failed tag read whose last line is not buildx's exact not-found line for that "
+        "tag, on a digest that is not sha256:<64 hex>, and, on a release build, on an attestations "
+        "read GitHub answers with neither 200 nor 404, on a verify that fails with any last line "
+        "but gh's three for attestations none of which passes the terms, or on a failed labels "
+        "read, so a read it cannot make never reads as an image to keep.",
     ),
 ]
 gate_excusals: list[str] = []
@@ -1191,7 +1233,7 @@ def gating_filters(
             problems.append(
                 f"::error::{describe} builds or calls an image, and its if: tests "
                 f"needs.{term.group(1)}.outputs.pull_request, which is not the pull_request output "
-                f"of a step that runs {SELECTOR_SCRIPT} {EVENT_VERB}, so this check cannot read it as "
+                "of the literal pull-request event expression, so this check cannot read it as "
                 f"the run's event; hand the job that output, or test github.event_name"
             )
             return [], set(PATH_EVENTS)
@@ -1221,7 +1263,7 @@ def gating_filters(
             problems.append(
                 f"::error::{describe} builds or calls an image and is gated on "
                 f"needs.{needed}.outputs.{output}, which is not the changes job's Bazel answer (the "
-                f"output of a step that runs {SELECTOR_SCRIPT}) in a shape this check can read, nor a "
+                f"output of a step that runs {PLANNER_TARGET} plan) in a shape this check can read, nor a "
                 f"dispatch-only policy over the scope step DISPATCH_SCOPE_RUN pins; hand the job that "
                 f"answer, or drop the gate"
             )
@@ -1288,7 +1330,7 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
     expression = str((upstream.get("outputs") or {}).get(output, "")).strip()
     if not (expression.startswith("${{") and expression.endswith("}}")):
         return None
-    filter_ids = {str(s.get("id")) for s in selector_steps(upstream)}
+    filter_ids = {str(s.get("id")) for s in planner_steps(upstream)}
 
     disjuncts = [unwrap(part) for part in split_top(unwrap(expression), "||")]
     holders = [index for index, part in enumerate(disjuncts) if filter_reference(part, filter_ids)]
@@ -1347,7 +1389,7 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
     expression = str((upstream.get("outputs") or {}).get(output, "")).strip()
     if not (expression.startswith("${{") and expression.endswith("}}")):
         return False
-    filter_ids = {str(s.get("id")) for s in selector_steps(upstream)}
+    filter_ids = {str(s.get("id")) for s in planner_steps(upstream)}
     if filter_reference(expression, filter_ids):
         return False
     disjuncts = [unwrap(part) for part in split_top(unwrap(expression), "||")]
@@ -1392,29 +1434,21 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
     return True
 
 
-def selector_step(step) -> bool:
-    """True for a step of ci.yaml's changes job that is its Bazel answer for the jobs it gates: one
-    that runs SELECTOR_SCRIPT, but for its EVENT_VERB, which reads the event and answers nothing of
-    the change."""
+def planner_step(step) -> bool:
+    """A configured-plan invocation supplies the graph-admission outputs."""
     run = str(step.get("run", "")) if isinstance(step, dict) else ""
-    return SELECTOR_SCRIPT in run and f"{SELECTOR_SCRIPT} {EVENT_VERB}" not in run
+    return PLANNER_TARGET in run and re.search(r"\bplan(?:\s|$)", run) is not None
 
 
 def pull_request_output(document: dict, needed: str) -> bool:
-    """True when job <needed>'s pull_request output is EVENT_OUTPUT's shape, naming a step of that
-    job that runs SELECTOR_SCRIPT's EVENT_VERB: the one output PULL_REQUEST_TERM is read through."""
+    """Recognize the native event expression; no removed event-fields producer is needed."""
     upstream = (document.get("jobs") or {}).get(needed) or {}
-    found = EVENT_OUTPUT.fullmatch(str((upstream.get("outputs") or {}).get("pull_request", "")).strip())
-    return bool(found) and any(
-        isinstance(step, dict) and str(step.get("id")) == found.group(1)
-        and f"{SELECTOR_SCRIPT} {EVENT_VERB}" in str(step.get("run", ""))
-        for step in upstream.get("steps") or []
-    )
+    expression = re.sub(r"\s+", "", str((upstream.get("outputs") or {}).get("pull_request", "")))
+    return expression == "${{github.event_name=='pull_request'&&'true'||''}}"
 
 
-def selector_steps(job: dict) -> list[dict]:
-    """The steps of a job whose outputs a gate may read: its Bazel answer (selector_step)."""
-    return [s for s in job.get("steps") or [] if selector_step(s)]
+def planner_steps(job: dict) -> list[dict]:
+    return [step for step in job.get("steps") or [] if planner_step(step)]
 
 
 documents = {
@@ -2066,18 +2100,22 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
         (
             'short="${BUILT_SHA::12}"',
             'version_label="sha-$short"',
+            'release_version=""',
             'if [ "$GITHUB_REF" = "refs/heads/main" ] && [ -n "$LEGION_VERSION" ]; then',
             'version_label="$LEGION_VERSION"',
+            'release_version="$LEGION_VERSION"',
             'fi',
             '{',
             'echo "built_sha=$BUILT_SHA"',
             'echo "version_label=$version_label"',
+            'echo "release_version=$release_version"',
             'echo "tags=${IMAGE}:sha-${short}"',
             '} >> "$GITHUB_OUTPUT"',
         ),
         "computes the image's tags and labels from the built commit and the caller's "
-        "legion_version input, and writes them to $GITHUB_OUTPUT for the push: it reads the "
-        "event context and no file at all",
+        "legion_version input, and whether this run is a release build, and writes them to "
+        "$GITHUB_OUTPUT for the kept step and the push: it reads the event context and no file "
+        "at all",
     ),
     (
         ".github/workflows/worker-image.yaml", "build", "record",
@@ -2099,8 +2137,9 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
             'echo "Pin \\`runtime.kubernetes.image\\` to the digest reference above; the daemon refuses a tag."',
             '} >> "$GITHUB_STEP_SUMMARY"',
         ),
-        "publishes what the push produced — the digest the build step output, as this job's "
-        "outputs and as the run's summary: it reads earlier steps' outputs and no file at all",
+        "publishes the digest the build step pushed, or the one the kept step read under the "
+        "commit's tag where the build skipped, as this job's outputs and as the run's summary: "
+        "it reads earlier steps' outputs and no file at all",
     ),
     (
         ".github/workflows/worker-image.yaml", "build", "contract_order",

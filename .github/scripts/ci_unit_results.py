@@ -21,7 +21,7 @@ import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bazel"))
-from bazel_patterns import Graph  # noqa: E402
+from bazel_patterns import ConfigurationsFailed, read_configured_plan  # noqa: E402
 
 
 GCP = "//packages/envoy/infra/gcp:gcp_test"
@@ -127,7 +127,7 @@ class Refused(Exception):
 
 
 # Every fault a judgement turns into a refusal, naming the fault, rather than a traceback.
-FAULTS = (Refused, OSError, ValueError, KeyError, TypeError, AttributeError, ET.ParseError)
+FAULTS = (Refused, ConfigurationsFailed, OSError, ValueError, KeyError, TypeError, AttributeError, ET.ParseError)
 
 
 def artifact_prefix(unit):
@@ -163,33 +163,33 @@ def labels(values, source):
     return set(values)
 
 
-def selected_plan(unit, changes, reached):
-    """Read each planned leg's body, never derive the legs from completed artifacts. Each leg is
-    (True, its target patterns) for a whole leg, else (False, its set of target labels)."""
-    if changes.get("result") != "success":
-        raise Refused("changes did not succeed, so its selected-leg plan is unavailable")
-    outputs = changes.get("outputs", {})
-    if outputs.get("selector_failed") == "true":
-        raise Refused("the selector reported selector_failed=true")
-    units = json.loads(outputs["bazel_units"])
+def selected_plan(unit, path, head, run_id, attempt):
+    """Read the immutable requested groups, never infer selection from completed artifacts."""
+    document = read_configured_plan(path, head, run_id, attempt)
     job, name = unit.split("/", 1)
-    legs = units.get(job, {}).get(name)
-    if legs is None:
-        return {}, "absent", [f"{unit} was not selected"]
-    if not isinstance(legs, list) or not legs or any(type(n) is not int or n < 1 for n in legs):
-        raise Refused(f"{unit}: the planned leg list must be nonempty positive integers")
-    if len(set(legs)) != len(legs):
-        raise Refused(f"{unit}: the plan repeats a leg")
+    entries = [entry for entry in document["entries"]
+               if (entry["caller"], entry["unit"]) == (job, name)]
+    if not entries:
+        raise Refused(f"{unit}: configured group is missing from the successful plan")
     plan = {}
-    for leg in sorted(legs):
-        path = Path(reached) / job / f"{name}.{leg}.txt"
-        body = lines(path)
-        if not body:
-            raise Refused(f"{path}: the planned selected leg has an empty target list")
-        if body == ["whole"]:
-            raise Refused(f"{path}: whole has no target patterns")
-        plan[leg] = (True, body[1:]) if body[0] == "whole" else (False, labels(body, path))
-    return plan, "planned", []
+    for entry in entries:
+        if not entry["selected"]:
+            continue
+        if entry["leg"] in plan:
+            raise Refused(f"{unit}: configured plan repeats a requested leg")
+        if len(entry["groups"]) != 1:
+            raise Refused(f"{unit}: dedicated unit proof requires one configured invocation per leg")
+        requested = set()
+        for group in entry["groups"]:
+            if group["execution"] != "bazel" or group["command"] != "test":
+                raise Refused(f"{unit}: unit proof requires native Bazel test evidence")
+            requested.update(labels(group["labels"], group["labels_file"]))
+        if not requested:
+            raise Refused(f"{unit}: selected group has no requested targets")
+        plan[entry["leg"]] = {"labels": requested, "entry": entry["entry"],
+                             "configuration": entry["groups"][0]["configuration"]}
+    return ((plan, "planned", [], document["profile"]) if plan
+            else ({}, "absent", [f"{unit} was not selected"], document["profile"]))
 
 
 def read_bep(path):
@@ -273,18 +273,19 @@ def xml_cases(folder, result):
     return cases
 
 
-def evaluate_leg(folder, whole, planned):
-    """Judge one planned leg's artifact. A non-whole leg's targets.txt must equal its planned
-    labels; a whole leg's targets.txt is its targets, not compared with its patterns. Either way the
-    targets must match the leg's own terminal BEP evidence. Return the leg's provenance rows, its
-    BEP events and each target's test results."""
+def evaluate_leg(folder, planned, head, run_id, attempt):
+    """Require the requested labels and their own run/head/configuration-bound native evidence."""
+    identity = read_json(Path(folder) / "invocation.json")
+    expected = {"head": head, "run_id": run_id, "run_attempt": attempt,
+                "entry": planned["entry"], "configuration": planned["configuration"]}
+    if identity != expected:
+        raise Refused(f"{folder}: native evidence belongs to another run, head or configuration")
     targets = labels(lines(Path(folder) / "targets.txt"), f"{folder}/targets.txt")
-    if not whole and targets != planned:
-        raise Refused(f"{folder}: targets.txt differs from the selector's planned targets")
-    bep = Path(folder) / "bep.json"
-    if not targets and (not whole or bep.exists()):
+    if targets != planned["labels"]:
+        raise Refused(f"{folder}: targets.txt differs from the configured requested targets")
+    if not targets:
         raise Refused(f"{folder}: a selected leg has no targets")
-    events = read_bep(bep) if targets else []
+    events = read_bep(Path(folder) / "bep.json")
     summaries, results = {}, {}
     for event in events:
         identity = event["id"]
@@ -314,20 +315,9 @@ def evaluate_leg(folder, whole, planned):
 
 
 def component_missing(plan):
-    """The component targets that the plan does not select."""
-    required = set(COMPONENT_CASES)
-    covered = set()
-    for leg, (whole, planned) in plan.items():
-        if whole:
-            # Reuse the existing pattern reader. This checks coverage only. It
-            # neither chooses targets nor creates another split of the unit.
-            membership = Graph(required).evaluate(planned)
-            if membership is None:
-                raise Refused(f"planned leg {leg}: required-target membership is not readable")
-            covered.update(membership)
-        else:
-            covered.update(planned & required)
-    return required - covered
+    """The required assertion-bearing targets missing from requested configured groups."""
+    covered = set().union(*(entry["labels"] for entry in plan.values())) if plan else set()
+    return set(COMPONENT_CASES) - covered
 
 
 def component_assertions(legs):
@@ -353,17 +343,16 @@ def component_assertions(legs):
     return assertions
 
 
-def verdict(name, unit, changes, reached, component, evidence, producer):
-    """Judge one selector unit: read its plan, which for the component proof must select both
-    component targets, else the result is absent. Given evidence, judge every planned leg's
-    artifact, after its producing job's result, and then the component proof's listed cases. With
-    no evidence this is plan mode: the plan alone is read."""
+def verdict(name, unit, plan_path, component, evidence, producer, head, run_id, attempt):
+    """Judge requested configured groups, their native evidence and required assertions."""
     result = new_result(name, unit)
     try:
-        plan, state, reasons = selected_plan(unit, read_json(changes) if changes else {}, reached)
+        plan, state, reasons, profile = selected_plan(unit, plan_path, head, run_id, attempt)
         if component and state == "planned":
             missing = component_missing(plan)
             if missing:
+                if profile != "pull-request":
+                    raise Refused("full required population omits component assertion targets: " + ", ".join(sorted(missing)))
                 state, reasons = "absent", ["not selected for complete component coverage: " + ", ".join(sorted(missing))]
         result.update(planned_legs=list(plan), state=state, reasons=reasons)
         if state == "absent" or evidence is None:
@@ -371,11 +360,11 @@ def verdict(name, unit, changes, reached, component, evidence, producer):
         if producer != "success":
             raise Refused(f"{unit}'s producing job ended {producer or 'missing'}, not success")
         legs, seen = [], set()
-        for leg, (whole, planned) in plan.items():
+        for leg, planned in plan.items():
             folder = Path(evidence) / f"{artifact_prefix(unit)}-{leg}"
             if not folder.is_dir():
                 raise Refused(f"planned leg {leg} has no {folder.name} artifact")
-            rows, events, results = evaluate_leg(folder, whole, planned)
+            rows, events, results = evaluate_leg(folder, planned, head, run_id, attempt)
             if seen & set(results):
                 raise Refused("selected target membership overlaps between legs")
             seen.update(results)
@@ -473,9 +462,11 @@ def main():
     for sub in (plan, evaluate):
         identity = sub.add_mutually_exclusive_group(required=True)
         identity.add_argument("--proof", choices=[COMPONENT])
-        identity.add_argument("--unit", help="an existing selector unit, caller/unit without [legs]")
-        sub.add_argument("--changes", type=Path)
-        sub.add_argument("--reached", type=Path, default=Path("bazel-reached"))
+        identity.add_argument("--unit", help="a source caller/unit")
+        sub.add_argument("--plan", type=Path, required=True)
+        sub.add_argument("--head", default=os.environ.get("GITHUB_SHA", ""))
+        sub.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
+        sub.add_argument("--run-attempt", default=os.environ.get("GITHUB_RUN_ATTEMPT", ""))
         sub.add_argument("--github-output", type=Path)
     plan.set_defaults(evidence=None, result="")
     evaluate.add_argument("--evidence", type=Path, default=Path("evidence"))
@@ -498,7 +489,8 @@ def main():
             if unit.count("/") != 1 or "[" in unit or any(not p for p in unit.split("/")):
                 parser.error("--unit must be caller/unit without [legs]")
             name = f"{unit.split('/', 1)[0]} / unit {unit}"
-        result = verdict(name, unit, args.changes, args.reached, bool(args.proof), args.evidence, args.result)
+        result = verdict(name, unit, args.plan, bool(args.proof), args.evidence, args.result,
+                         args.head, args.run_id, args.run_attempt)
         outputs = [f"state={result['state']}"]
         if args.mode == "plan":
             # The download steps of .github/actions/ci-unit-result/action.yml read these.

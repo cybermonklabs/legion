@@ -8,9 +8,30 @@ bazel test --config=race //packages/envoy/internal/bus:bus_test    # under the r
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //.github/scripts:check_workflow_files_test             # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
-bazel/affected.sh origin/main HEAD                                 # test targets bazel-diff reaches from base to head (hashes both commits, stores nothing between runs)
+python3 bazel/bazel_patterns.py inventory                           # CI's configured populations and unchanged executor/cache shapes
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
 ```
+
+CI's target membership and invocation flags live in `.github/ci/configurations.json`.
+`bazel-shards plan` expands those patterns, preserves each source executor's contiguous share, and writes an immutable `configured-plan.json` with digest-bound label files.
+Pull requests apply graph reach and the measured `.github/ci/pull-request-held-back.json` policy.
+Merge groups, schedules and ordinary dispatch trains request the full eligible population; a train stays a `workflow_dispatch` event.
+To inspect a local committed-head plan with an explicit comparison base:
+
+```sh
+work=$(mktemp -d)
+bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
+  --configurations .github/ci/configurations.json --workflow .github/workflows/ci.yaml \
+  --cold-seconds .github/ci/cold-seconds.tsv --registry-mode head --base origin/main \
+  --out "$work/configured-plan.json"
+bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- list \
+  --plan "$work/configured-plan.json" --source contracts/contracts
+```
+
+`list` prints the plan digest; execution requires that same digest.
+A missing, malformed, wrong-head, wrong-run or missing-group manifest is an error, not an empty selection.
+Only a complete valid manifest can establish that an entry was not selected.
+Native work keeps its existing commands and services; its graph declaration is not proof of a completed execution port.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
 `ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every non-draft run and fails on drift.

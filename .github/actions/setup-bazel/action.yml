@@ -31,7 +31,7 @@ inputs:
     default: ""
   bazel-diff:
     description: >-
-      'true' to install bazel-diff on PATH as well, for bazel/affected.sh.
+      'true' to install bazel-diff on PATH as well, for tools/bazelci/cmd/bazel-shards.
     required: false
     default: "false"
   export-go-env:

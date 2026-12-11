@@ -5,12 +5,12 @@ name: CI job lint
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The lint job's independent checks run through .github/scripts/harness-pool.sh: each of their
 # steps queues its command and returns, the commands run beside each other, no more at once than
@@ -78,6 +78,7 @@ env:
 
 jobs:
   lint:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04-arm
     # Above the sum of what its steps take: every step but the quality report took 10.3 min at
     # most on green pull-request runs; the Gazelle diff and the test inventory below took 1.8 min
@@ -87,13 +88,8 @@ jobs:
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # Step-gate unit: ci.yaml's first job answers the go_notices output from these three targets
-      # (bazel/bazel-select.sh). lint runs on every change and runs those three steps below.
-      BAZEL_UNIT: lint/go-notices
-      BAZEL_TARGETS: >-
-        //.github/ci/jobs:lint_go_notices_steps
-        //.github/ci/jobs:lint_release_paths_steps
-        //.github/ci/jobs:lint_boundary_steps
+      # The catalog supplies the graph inputs of the native release-notice checks.
+      CONFIGURED_GROUP: lint/go-notices
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -153,10 +149,8 @@ jobs:
       # checkout lacks it, and ShellCheck's own script fetches nothing, so after this step none of
       # the three fetches a commit, and no pooled command of this job fetches with a depth. It
       # writes no output: each of the three still reads its own base, and none takes it from here.
-      # Its condition is the union of the three steps' conditions: a pull request, a merge group,
-      # and a dispatch that selects as a pull request, whose base is the commit the changes job
-      # found (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request). The checkout
-      # keeps no credentials, so the fetch is anonymous.
+      # Its condition admits a pull request and a merge group.
+      # The checkout keeps no credentials, so the fetch is anonymous.
       - name: Fetch the base commits the daemon API contract check, ShellCheck and the quality report read
         if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
         env:
@@ -189,19 +183,18 @@ jobs:
       # the pool runs it, and actionlint's ShellCheck reads it as code
       # (.github/ci-notes/ci.md#the-harness-pool says why).
       # Only on a pull request and a merge group, the two events that have a base to compare
-      # with, and on a dispatch that selects as a pull request, whose base the changes job found
-      # (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request): this job also runs on
-      # the bypass check's dispatched run at main's tip, where the change has already merged. The
-      # condition reads the event and the changes job's pull_request output, never its selection.
+      # with: this job also runs on the bypass check's dispatched run at main's tip, where the
+      # change has already merged. The condition reads the event and the changes job's
+      # pull_request output, never its selection.
       # The fetch step above brings the base each half compares with, one commit deep and without
       # blobs, and the contract check reads a base file's blob, where a rule needs it, through
       # git's lazy fetch of that partial clone, which passes no depth. On a merge group each half
       # reads the commit lint's base step found and fetched, main's commit under the group
       # (DAEMON_API_CONTRACT_BASE for the contract check, BASE for ShellCheck), so the group checks
-      # every entry ahead of it, not its own alone; on such a dispatch each reads the changes job's
-      # base. So neither half fetches a commit itself. Where the base step found none, it failed
-      # and so did the job: the contract check, which runs only while JOB_STATUS is success, does
-      # not run, and ShellCheck refuses with an ::error rather than fetch with a depth in the pool.
+      # every entry ahead of it, not its own alone. Neither half fetches a commit itself.
+      # Where the base step found none, it failed and so did the job: the contract check,
+      # which runs only while JOB_STATUS is success, does not run, and ShellCheck refuses
+      # with an ::error rather than fetch with a depth in the pool.
       # The checkout keeps no credentials, so every fetch is anonymous, and the step needs no token.
       # One pooled command runs the daemon API contract check, only while JOB_STATUS is success
       # (every step before this one passed), then ShellCheck, whatever the contract check did; the

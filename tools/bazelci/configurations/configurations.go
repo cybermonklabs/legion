@@ -1,0 +1,305 @@
+// Package configurations reads CI's configured target populations and their native executors.
+// Patterns are interpreted by Bazel; executor references identify existing workflow jobs.
+package configurations
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// File is the single target-membership catalog, .github/ci/configurations.json.
+type File struct {
+	About          string          `json:"about,omitempty"`
+	Configurations []Configuration `json:"configurations"`
+}
+
+// Configuration describes an invocation before its sorted labels are divided into dedicated legs.
+// Native configurations describe graph admission only; their existing workflow runs the command.
+type Configuration struct {
+	Name         string       `json:"name"`
+	Architecture string       `json:"architecture"`
+	Command      string       `json:"command"`
+	StartupFlags []string     `json:"startup_flags,omitempty"`
+	Flags        []string     `json:"flags"`
+	Tag          string       `json:"tag,omitempty"`
+	RunUnder     string       `json:"run_under,omitempty"`
+	Execution    string       `json:"execution"`
+	Profile      string       `json:"profile,omitempty"`
+	Executor     Executor     `json:"executor"`
+	PatternSets  []PatternSet `json:"pattern_sets"`
+}
+
+// Executor names a literal source job and its concrete matrix coordinates in leg order.
+// The deadline is checked against that job, not a synthetic consolidated shard job.
+type Executor struct {
+	Workflow        string           `json:"workflow"`
+	Job             string           `json:"job"`
+	Matrix          []map[string]any `json:"matrix"`
+	DeadlineMinutes int              `json:"deadline_minutes"`
+	Runner          string           `json:"runner"`
+}
+
+// PatternSet is ordered: a leading minus subtracts only within this set.
+type PatternSet struct {
+	From      string   `json:"from"`
+	Patterns  []string `json:"patterns"`
+	TargetTag string   `json:"target_tag,omitempty"`
+}
+
+var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+var sourcePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+$`)
+
+// Read refuses missing, malformed and unexecutable catalogs. workflowPath locates the checkout;
+// every configuration's own executor supplies the job and deadline to resolve.
+func Read(path, workflowPath string) (*File, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var file File
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&file); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return nil, fmt.Errorf("%s: trailing JSON", path)
+	}
+	if len(file.Configurations) == 0 {
+		return nil, fmt.Errorf("%s: no configurations", path)
+	}
+	root := filepath.Dir(filepath.Dir(filepath.Dir(workflowPath)))
+	workflows := map[string]map[string]yaml.Node{}
+	names := map[string]bool{}
+	for i := range file.Configurations {
+		c := &file.Configurations[i]
+		if err := c.validate(); err != nil {
+			return nil, fmt.Errorf("%s: configuration %q: %w", path, c.Name, err)
+		}
+		if names[c.Name] {
+			return nil, fmt.Errorf("%s: duplicate configuration %q", path, c.Name)
+		}
+		names[c.Name] = true
+		jobs, ok := workflows[c.Executor.Workflow]
+		if !ok {
+			raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(c.Executor.Workflow)))
+			if err != nil {
+				return nil, err
+			}
+			var workflow struct {
+				Jobs map[string]yaml.Node `yaml:"jobs"`
+			}
+			if err := yaml.Unmarshal(raw, &workflow); err != nil {
+				return nil, err
+			}
+			jobs = workflow.Jobs
+			workflows[c.Executor.Workflow] = jobs
+		}
+		job, ok := jobs[c.Executor.Job]
+		if !ok {
+			return nil, fmt.Errorf("%s: executor job %s is missing", c.Name, c.Executor.Job)
+		}
+		if err := c.Executor.resolve(&job); err != nil {
+			return nil, fmt.Errorf("%s: %w", c.Name, err)
+		}
+	}
+	return &file, nil
+}
+
+func (c Configuration) validate() error {
+	if !namePattern.MatchString(c.Name) {
+		return fmt.Errorf("invalid name")
+	}
+	if c.Architecture != "x86-64" && c.Architecture != "arm64" {
+		return fmt.Errorf("invalid architecture %q", c.Architecture)
+	}
+	if c.Command != "test" && c.Command != "build" {
+		return fmt.Errorf("invalid command %q", c.Command)
+	}
+	if c.Execution != "bazel" && c.Execution != "native" {
+		return fmt.Errorf("execution must be bazel or native")
+	}
+	if !slices.Contains([]string{"", "pull-request", "full"}, c.Profile) {
+		return fmt.Errorf("invalid profile %q", c.Profile)
+	}
+	if c.Tag != "" && (!slices.Contains([]string{"memory", "multiprocess", "serverchange", "natslive", "twobuild"}, c.Tag) || c.Command != "test") {
+		return fmt.Errorf("invalid tagged test mode %q", c.Tag)
+	}
+	for _, flag := range append(slices.Clone(c.StartupFlags), c.Flags...) {
+		if strings.Contains(flag, "${{") || strings.ContainsAny(flag, "\r\n") {
+			return fmt.Errorf("nonliteral flag %q", flag)
+		}
+		if c.Tag != "" && strings.HasPrefix(flag, "--test_filter") {
+			return fmt.Errorf("tagged filter must be computed, not declared")
+		}
+	}
+	if strings.Contains(c.RunUnder, "${{") {
+		return fmt.Errorf("nonliteral run_under")
+	}
+	if len(c.PatternSets) == 0 {
+		return fmt.Errorf("no pattern sets")
+	}
+	for _, set := range c.PatternSets {
+		if !sourcePattern.MatchString(set.From) {
+			return fmt.Errorf("invalid pattern source %q", set.From)
+		}
+		if len(set.Patterns) == 0 || strings.HasPrefix(set.Patterns[0], "-") {
+			return fmt.Errorf("%s: no positive initial pattern", set.From)
+		}
+		if set.TargetTag != "" && !namePattern.MatchString(set.TargetTag) {
+			return fmt.Errorf("invalid exact target tag %q", set.TargetTag)
+		}
+		for _, p := range set.Patterns {
+			if !strings.HasPrefix(strings.TrimPrefix(p, "-"), "//") || strings.ContainsAny(p, " \t\r\n") {
+				return fmt.Errorf("invalid pattern %q", p)
+			}
+		}
+	}
+	e := c.Executor
+	if !strings.HasPrefix(e.Workflow, ".github/workflows/") || filepath.Clean(e.Workflow) != e.Workflow || e.Job == "" || e.DeadlineMinutes < 1 || len(e.Matrix) == 0 {
+		return fmt.Errorf("incomplete executor reference")
+	}
+	return nil
+}
+
+func (e Executor) resolve(node *yaml.Node) error {
+	var job struct {
+		Timeout  yaml.Node `yaml:"timeout-minutes"`
+		Runner   string    `yaml:"runs-on"`
+		Strategy struct {
+			Matrix yaml.Node `yaml:"matrix"`
+		} `yaml:"strategy"`
+	}
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("executor job must be a mapping")
+	}
+	if err := node.Decode(&job); err != nil {
+		return err
+	}
+	minutes := 360 // GitHub's default for jobs that omit timeout-minutes.
+	if job.Timeout.Kind != 0 {
+		n, err := strconv.Atoi(job.Timeout.Value)
+		if err != nil || job.Timeout.Tag != "!!int" || n < 1 {
+			return fmt.Errorf("executor deadline must be literal positive minutes")
+		}
+		minutes = n
+	}
+	if e.DeadlineMinutes != minutes {
+		return fmt.Errorf("executor deadline is %d minutes, workflow declares %d", e.DeadlineMinutes, minutes)
+	}
+	var matrix map[string]any
+	if job.Strategy.Matrix.Kind != 0 {
+		if err := job.Strategy.Matrix.Decode(&matrix); err != nil {
+			return err
+		}
+	}
+	seen := map[string]bool{}
+	for _, coordinates := range e.Matrix {
+		key, _ := json.Marshal(coordinates)
+		if seen[string(key)] {
+			return fmt.Errorf("duplicate executor coordinates %s", key)
+		}
+		seen[string(key)] = true
+		for axis, value := range coordinates {
+			declared := matrix[axis]
+			if expression, ok := declared.(string); ok && strings.Contains(expression, "${{") &&
+				(strings.Contains(expression, ".outputs.bazel_units") || strings.Contains(expression, ".outputs.pull_request_legs")) {
+				// Stage A retains the executor's admission matrix. Literal source coordinates
+				// remain catalog-owned; the checked placement reader validates its projection.
+				continue
+			}
+			values, ok := declared.([]any)
+			if !ok {
+				return fmt.Errorf("executor axis %s is missing or nonliteral", axis)
+			}
+			found := false
+			for _, candidate := range values {
+				found = found || fmt.Sprint(candidate) == fmt.Sprint(value)
+			}
+			if !found {
+				return fmt.Errorf("executor coordinate %s=%v is absent", axis, value)
+			}
+		}
+		runner := job.Runner
+		for axis, value := range coordinates {
+			runner = strings.ReplaceAll(runner, "${{ matrix."+axis+" }}", fmt.Sprint(value))
+		}
+		if runner != e.Runner {
+			return fmt.Errorf("executor runner %q does not resolve to %q", job.Runner, e.Runner)
+		}
+	}
+	return nil
+}
+
+// Patterns flattens sets only for consumers that read directories (such as tagged Go filters).
+// Use Expression for target membership so one set's subtraction cannot remove another's targets.
+func (c Configuration) Patterns() []string {
+	var out []string
+	for _, set := range c.PatternSets {
+		out = append(out, set.Patterns...)
+	}
+	return out
+}
+
+// NamedLabels identifies explicit positive labels; wildcards do not opt manual targets in.
+func (c Configuration) NamedLabels() map[string]bool {
+	named := map[string]bool{}
+	for _, set := range c.PatternSets {
+		for _, p := range set.Patterns {
+			if strings.HasPrefix(p, "-") || strings.Contains(p, "...") {
+				continue
+			}
+			pkg, target, ok := strings.Cut(p, ":")
+			if !ok {
+				target = pkg[strings.LastIndex(pkg, "/")+1:]
+			}
+			if !slices.Contains([]string{"all", "*", "all-targets", ""}, target) {
+				named[pkg+":"+target] = true
+			}
+		}
+	}
+	return named
+}
+
+// Expression joins independently ordered sets, optionally restricting exact target tags.
+func (c Configuration) Expression() string {
+	sets := make([]string, len(c.PatternSets))
+	for i, set := range c.PatternSets {
+		sets[i] = setExpression(set.Patterns)
+		if set.TargetTag != "" {
+			sets[i] = `attr(tags, "[\[ ]` + set.TargetTag + `[,\]]", ` + sets[i] + `)`
+		}
+	}
+	union := strings.Join(sets, " + ")
+	if c.Command == "test" {
+		return "tests(" + union + ")"
+	}
+	return union
+}
+
+func setExpression(patterns []string) string {
+	text := ""
+	for _, p := range patterns {
+		op := "+"
+		if strings.HasPrefix(p, "-") {
+			op, p = "-", p[1:]
+		}
+		quoted, _ := json.Marshal(p)
+		if text == "" {
+			text = string(quoted)
+		} else {
+			text = "(" + text + " " + op + " " + string(quoted) + ")"
+		}
+	}
+	return text
+}

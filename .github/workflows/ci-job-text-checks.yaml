@@ -6,12 +6,12 @@ name: CI job text-checks
 # presence in `bazel_units`, and the caller's fail-open term, a `changes` whose result is not
 # success, which runs the unit whole
 # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # What runs here is the tests whose subject is text: a guide's wording against the code it
 # pins, a file copied from one tree to another, the imports a package may have, the Dispatch
@@ -91,22 +91,7 @@ jobs:
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: text-checks/text-checks
-      BAZEL_TARGETS: >-
-        //packages/envoy/internal/textcheck:textcheck_test
-        //packages/envoy/internal/textcheck:textcheck_go_list_test
-        //packages/envoy/internal/textcheck:textcheck_packages_walk_test
-        //packages/envoy/infra/internal/textcheck:textcheck_test
-        //packages/daemon/internal/textcheck:textcheck_test
-        //packages/daemon/internal/textcheck:textcheck_go_list_test
-        //packages/daemon/internal/textcheck:textcheck_claims_walk_test
-        //packages/daemon/internal/textcheck:textcheck_repository_walk_test
-        //tools/...
-        //packages/envoy/internal/dispatch/api:api_source_guards_test
-        //packages/envoy/internal/dispatch/api:api_repository_walk_test
-        //packages/daemon/internal/supervise:supervise_table_pins_test
-        //packages/daemon/internal/api:api_census_test
-        //.github/ci/jobs:text-checks_steps
+      CONFIGURED_GROUP: text-checks/text-checks
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -173,7 +158,6 @@ jobs:
           job: text-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: text-checks
-          flags: --test_timeout=900
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
