@@ -2212,12 +2212,9 @@ for (const undo of ["local", "shared"] as const) {
     );
   });
 
-  // An input method's next composition after a click is the first act after a dropped composition
-  // the click left: its first key is the input method's, which the browser marks with key code
-  // 229. Its compositionstart commits the dropped composition's last update first, and the new
-  // composition goes in at the clicked caret. The row fails where the new composition takes the
-  // dropped one's recording, which leaves its reads `Alpha Zed` and `MoreBravo` as they stand.
-  test(`under ${undo} Undo, a composition started after a click inside Charlie commits a dropped composition first, and both compositions' text stays once`, async () => {
+  // The next native composition must keep its anchor in the paragraph Chromium drew. Its start
+  // redraws nothing; its end repairs the dropped composition and then writes its own text.
+  test(`under ${undo} Undo, a composition started after a click inside Charlie defers the dropped repair until its end, and both compositions' text stays once`, async () => {
     await withMarksEditor(
       TWO_PARAGRAPHS,
       async ({ view }) => {
@@ -2226,10 +2223,9 @@ for (const undo of ["local", "shared"] as const) {
         growAt(view, view.state.selection.from, ["Zed", "Zed\nMore"]);
         pressOnThePage(view);
         placeCaret(view, before(view.state.doc, "Charlie") + 3);
+        const reads = view.state.doc;
         composeOnThePage(view, "compositionstart");
-        expect(blocks(view.state.doc), "the dropped composition is committed first").toEqual(
-          withCharlie("Alpha Zed⏎MoreBravo")
-        );
+        expect(view.state.doc.eq(reads), "the new start redraws nothing").toBe(true);
         const at = before(view.state.doc, "Charlie") + 3;
         expect(view.state.selection.head, "the caret stays where the click put it").toBe(at);
         composeOnThePage(view, "compositionupdate", "Two");
@@ -2299,17 +2295,14 @@ for (const undo of ["local", "shared"] as const) {
     );
   });
 
-  // Chromium starts a growing composition again after its line break, and a real Chromium run
-  // read it as `Alpha Zed`, `MoreZed` and `MoresBravo`. A click in Bravo stops ProseMirror's
-  // composing, and the input method's next composition commits the dropped one first, at its
-  // compositionstart. The new composition goes where the click put the caret, `Bra|vo`. The
-  // control clicks right after the composed text, where Qu then goes. The row fails where the
-  // commit leaves the caret after the committed text, which puts Qu before Bravo whatever the click.
+  // A new native composition in Bravo keeps its anchor in the doubled reads until its end.
+  // The repair then puts its text at the clicked place in the settled document, not at the end
+  // of the older composition. The control clicks immediately after the composed text.
   for (const [where, clicked, done] of [
     ["inside Bravo", "Bra".length, "Alpha Zed⏎MoresBraQuvo"],
     ["right after the composed text", 0, "Alpha Zed⏎MoresQuBravo"],
   ] as const) {
-    test(`under ${undo} Undo, a new composition after a click ${where} goes in at the clicked caret, after the composition Chromium started again is committed first, and each text stands once`, async () => {
+    test(`under ${undo} Undo, a new composition after a click ${where} goes in at the clicked caret, with the older repair deferred until its end, and each text stands once`, async () => {
       await withMarksEditor(
         TWO_PARAGRAPHS,
         async ({ view }) => {
@@ -2326,10 +2319,9 @@ for (const undo of ["local", "shared"] as const) {
           ]);
           pressOnThePage(view);
           placeCaret(view, before(view.state.doc, "Bravo") + clicked);
+          const reads = view.state.doc;
           composeOnThePage(view, "compositionstart");
-          expect(blocks(view.state.doc), "the dropped composition is committed first").toEqual(
-            withCharlie("Alpha Zed⏎MoresBravo")
-          );
+          expect(view.state.doc.eq(reads), "the new start redraws nothing").toBe(true);
           const at = before(view.state.doc, "Bravo") + clicked;
           expect(view.state.selection.head, "the caret stays where the click put it").toBe(at);
           growAt(view, at, ["Q", "Qu"]);
@@ -2391,6 +2383,8 @@ for (const undo of ["local", "shared"] as const) {
         composeOnThePage(view, "compositionstart");
         composeOnThePage(view, "compositionupdate", "Zed\nMore");
         readOver(view, caret, caret + "Bravo".length, "Zed\nMore");
+        // A native read also leaves the page's caret after the text that replaced the selection.
+        placeCaret(view, before(view.state.doc, "More") + "More".length);
         keyOnThePage(view, "x", 88);
         expect(view.composing).toBe(false);
         typeOnThePage(view, "x");
@@ -4754,6 +4748,358 @@ for (const undo of ["local", "shared"] as const) {
           );
         },
         { undo }
+      );
+    });
+  }
+}
+
+// Both ends of a selection survive the repair independently, including a backwards selection
+// and ends inside the composed text. Typing and Backspace replace that selection, not its caret.
+for (const undo of ["local", "shared"] as const) {
+  for (const shape of ["across", "backwards", "inside"] as const) {
+    for (const key of ["x", "Backspace"] as const) {
+      test(`under ${undo} Undo, a selection ${shape} a dropped composition is replaced once by ${key}`, async () => {
+        await withMarksEditor(
+          insideAParagraph.seed,
+          async ({ view }) => {
+            placeCaret(view, before(view.state.doc, "Bravo"));
+            composeOnThePage(view, "compositionstart");
+            growAt(view, view.state.selection.from, ["Zed", "Zed\nMore"]);
+            pressOnThePage(view);
+            const { doc } = view.state;
+            const from = shape === "inside" ? before(doc, "Zed") + 1 : before(doc, "Alpha") + 2;
+            const to = shape === "inside" ? before(doc, "More") + 2 : before(doc, "Bravo") + 3;
+            view.dispatch(
+              view.state.tr.setSelection(
+                TextSelection.create(
+                  doc,
+                  shape === "backwards" ? to : from,
+                  shape === "backwards" ? from : to
+                )
+              )
+            );
+            const event = keyOnThePage(view, key, key === "x" ? 88 : 8);
+            if (key === "x") typeOnThePage(view, "x");
+            else if (!event.defaultPrevented) view.dispatch(view.state.tr.deleteSelection());
+            await endOfTask();
+            expect(blocks(view.state.doc)).toEqual([
+              [
+                "paragraph",
+                shape === "inside"
+                  ? `Alpha Z${key === "x" ? "x" : ""}reBravo`
+                  : `Al${key === "x" ? "x" : ""}vo`,
+              ],
+            ]);
+          },
+          { undo }
+        );
+      });
+    }
+  }
+
+  for (const act of ["cut", "paste"] as const) {
+    for (const browser of ["held", "dropped"] as const) {
+      test(`under ${undo} Undo in two editors, a ${act} over More of a ${browser} composition stays deleted by the repair and keeps its own Undo`, async () => {
+        await withTwoEditors(
+          insideAParagraph.seed,
+          async ({ alice, bob, sync }) => {
+            placeCaret(alice, before(alice.state.doc, "Bravo"));
+            composeOnThePage(alice, "compositionstart");
+            growAt(alice, alice.state.selection.from, ["Zed", "Zed\nMore"]);
+            pressOnThePage(alice);
+            const more = before(alice.state.doc, "More");
+            alice.dispatch(
+              alice.state.tr.setSelection(TextSelection.create(alice.state.doc, more, more + 4))
+            );
+            clipboardOnThePage(alice, act, act === "paste" ? "Kilo" : "");
+            const kept = act === "paste" ? "Kilo" : "";
+            expect(blocks(alice.state.doc), "the act commits nothing").toEqual([
+              ["paragraph", "Alpha Zed"],
+              ["paragraph", `${kept}Bravo`],
+            ]);
+            if (browser === "held") {
+              composeOnThePage(alice, "compositionend", "Zed\nMore");
+              await endOfTask();
+            }
+            keyOnThePage(alice, "x", 88);
+            separateUndoStep(alice);
+            typeOnThePage(alice, "x");
+            await endOfTask();
+            sync();
+            const both = (words: string) => {
+              for (const view of [alice, bob])
+                expect(blocks(view.state.doc)).toEqual([["paragraph", words]]);
+              expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+            };
+            both(`Alpha Zed⏎${kept}xBravo`);
+            pressKey(alice, "Mod-z");
+            sync();
+            both(`Alpha Zed⏎${kept}Bravo`);
+            pressKey(alice, "Mod-z");
+            sync();
+            both("Alpha Zed⏎MoreBravo");
+            pressKey(alice, "Mod-z");
+            sync();
+            both("Alpha Bravo");
+          },
+          { awareness: true, undo }
+        );
+      });
+    }
+  }
+
+  test(`under ${undo} Undo, an undoable block id stamp does not move a clicked caret into the composed range`, async () => {
+    await withMarksEditor(
+      insideAParagraph.seed,
+      async ({ view }) => {
+        placeCaret(view, before(view.state.doc, "Bravo"));
+        composeOnThePage(view, "compositionstart");
+        growAt(view, view.state.selection.from, ["Zed", "Zed\nMore"]);
+        const at = before(view.state.doc, "More") - 1;
+        const node = view.state.doc.nodeAt(at);
+        expect(node).not.toBeNull();
+        view.dispatch(
+          view.state.tr.setNodeMarkup(at, undefined, { ...node?.attrs, blockId: "stamped" })
+        );
+        pressOnThePage(view);
+        placeCaret(view, before(view.state.doc, "Bravo") + 3);
+        keyOnThePage(view, "x", 88);
+        typeOnThePage(view, "x");
+        await endOfTask();
+        expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha Zed⏎MoreBraxvo"]]);
+      },
+      { undo }
+    );
+  });
+
+  test(`under ${undo} Undo, a blur commit requests no scroll after focus has left the editor`, async () => {
+    await withMarksEditor(
+      TWO_PARAGRAPHS,
+      async ({ view }) => {
+        placeCaret(view, before(view.state.doc, "Bravo"));
+        composeOnThePage(view, "compositionstart");
+        growAt(view, view.state.selection.from, ["Zed", "Zed\nMore"]);
+        pressOnThePage(view);
+        placeCaret(view, before(view.state.doc, "Charlie") + 3);
+        const dispatch = view.dispatch;
+        const scrolls: boolean[] = [];
+        view.dispatch = (tr) => {
+          scrolls.push(tr.scrolledIntoView);
+          dispatch(tr);
+        };
+        blurOnThePage(view);
+        await endOfTask();
+        expect(blocks(view.state.doc)).toEqual(withCharlie("Alpha Zed⏎MoreBravo"));
+        expect(scrolls.length).toBeGreaterThan(0);
+        expect(scrolls.every((scroll) => !scroll)).toBe(true);
+      },
+      { undo }
+    );
+  });
+
+  for (const inputType of ["insertFromPaste", "insertFromDrop", "deleteByCut", "deleteByDrag"]) {
+    test(`under ${undo} Undo, browser ${inputType} beforeinput commits nothing while Chromium still holds the composition`, async () => {
+      await withMarksEditor(
+        insideAParagraph.seed,
+        async (editor) => {
+          const { view } = editor;
+          placeCaret(view, before(view.state.doc, "Bravo"));
+          composeOnThePage(view, "compositionstart");
+          growAt(view, view.state.selection.from, ["Zed", "Zed\nMore"]);
+          const reads = view.state.doc;
+          view.dom.dispatchEvent(
+            new window.InputEvent("beforeinput", {
+              bubbles: true,
+              cancelable: true,
+              inputType,
+              isComposing: false,
+            })
+          );
+          expect(view.composing, "the browser still owns the composition").toBe(true);
+          expect(view.state.doc.eq(reads), "the browser edit commits nothing").toBe(true);
+          composeOnThePage(view, "compositionend", "Zed\nMore");
+          await endOfTask();
+          undoesTo(
+            editor,
+            undo,
+            [["paragraph", "Alpha Zed⏎MoreBravo"]],
+            [[["paragraph", "Alpha Bravo"]]]
+          );
+        },
+        { undo }
+      );
+    });
+  }
+}
+
+// Replaying a host block keeps each collaborator span in its paragraph, including a span that
+// inserts a paragraph boundary. Undo removes the composed text before the host's block.
+for (const undo of ["local", "shared"] as const) {
+  for (const peer of ["two spans", "a block boundary"] as const) {
+    test(`under ${undo} Undo in two editors, replaying a callout keeps Bob's ${peer} where he put them`, async () => {
+      await withTwoEditors(
+        insideAParagraph.seed,
+        async ({ alice, aliceHandle, bob, sync }) => {
+          const caret = before(alice.state.doc, "Bravo");
+          placeCaret(alice, caret);
+          composeOnThePage(alice, "compositionstart");
+          growAt(alice, caret, ["Zed", "Zed\nMore"]);
+          asTheHost(() => {
+            expect(aliceHandle.insertTypedBlock("callout")).toBe(true);
+            const at = insideTheCallout(alice.state.doc);
+            const { paragraph } = alice.state.schema.nodes;
+            const texts = peer === "two spans" ? ["First", "Second"] : ["LeftRight"];
+            alice.dispatch(
+              alice.state.tr.replaceWith(
+                at - 1,
+                at + 1,
+                texts.map((text) => paragraph.create(null, alice.state.schema.text(text)))
+              )
+            );
+          });
+          startedAgain(alice, "Zed\nMores", before(alice.state.doc, "Bravo"));
+          sync();
+          if (peer === "two spans") {
+            typeKeys(bob, before(bob.state.doc, "First") + 2, "Q");
+            typeKeys(bob, before(bob.state.doc, "Second") + 3, "R");
+          } else {
+            const at = before(bob.state.doc, "LeftRight") + 4;
+            bob.dispatch(bob.state.tr.split(at));
+            typeKeys(bob, before(bob.state.doc, "Right"), "Q");
+          }
+          sync();
+          composeOnThePage(alice, "compositionend", "Zed\nMores");
+          await endOfTask();
+          sync();
+          const alpha = ["paragraph", "Alpha "];
+          const callout = ["callout", peer === "two spans" ? "FiQrst|SecRond" : "Left|QRight"];
+          const done = [alpha, callout, ["paragraph", "Zed⏎MoresBravo"]];
+          for (const view of [alice, bob]) {
+            expect(outline(view.state.doc)).toEqual(done);
+            expect(view.state.doc.textContent.match(/Q/g)).toHaveLength(1);
+            if (peer === "two spans")
+              expect(view.state.doc.textContent.match(/R/g)).toHaveLength(1);
+          }
+          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+          if (undo === "shared") {
+            pressKey(alice, "Mod-z");
+            sync();
+            for (const view of [alice, bob])
+              expect(outline(view.state.doc)).toEqual([alpha, callout, ["paragraph", "Bravo"]]);
+            pressKey(alice, "Mod-z");
+            sync();
+            for (const view of [alice, bob]) {
+              expect(view.state.doc.textContent).toBe(
+                peer === "two spans" ? "Alpha QRBravo" : "Alpha QBravo"
+              );
+              expect(
+                view.state.doc.content.content.some((node) => node.type.name === "callout")
+              ).toBe(false);
+            }
+            expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+          }
+        },
+        { awareness: true, blockSchema: serverBlockSchema, undo }
+      );
+    });
+  }
+}
+
+for (const undo of ["local", "shared"] as const) {
+  for (const ended of ["commit", "key", "blur", "cancel", "Escape"] as const) {
+    test(`under ${undo} Undo in two editors, a native composition after a click defers the dropped repair until its ${ended}, keeping its place and a newer Undo step`, async () => {
+      await withTwoEditors(
+        TWO_PARAGRAPHS,
+        async ({ alice, bob, sync }) => {
+          placeCaret(alice, before(alice.state.doc, "Bravo"));
+          composeOnThePage(alice, "compositionstart");
+          growAt(alice, alice.state.selection.from, ["Zed", "Zed\nMore"]);
+          sync();
+          typeKeys(bob, before(bob.state.doc, "Charlie") + 7, "Peer");
+          sync();
+          pressOnThePage(alice);
+          const at = before(alice.state.doc, "Bravo") + 3;
+          placeCaret(alice, at);
+          const reads = alice.state.doc;
+          composeOnThePage(alice, "compositionstart");
+          expect(alice.state.doc.eq(reads), "no redraw at the new native start").toBe(true);
+          growAt(alice, at, ["Q", "Qu", "Qui"]);
+          expect(blocks(alice.state.doc)).toEqual([
+            ["paragraph", "Alpha Zed"],
+            ["paragraph", "MoreBraQuivo"],
+            ["paragraph", "CharliePeer"],
+          ]);
+          if (ended === "key") keyOnThePage(alice, "ArrowLeft", 37);
+          else if (ended === "blur") {
+            pressOnThePage(alice);
+            blurOnThePage(alice);
+          } else if (ended === "Escape") pressEscape(alice);
+          else composeOnThePage(alice, "compositionend", ended === "cancel" ? "" : "Qui");
+          await endOfTask();
+          sync();
+          const cancelled = ended === "cancel" || ended === "Escape";
+          const peer = ["paragraph", "CharliePeer"];
+          const old = [["paragraph", "Alpha Zed⏎MoreBravo"], peer];
+          const seed = [["paragraph", "Alpha Bravo"], peer];
+          const done = cancelled ? old : [["paragraph", "Alpha Zed⏎MoreBraQuivo"], peer];
+          for (const view of [alice, bob]) expect(blocks(view.state.doc)).toEqual(done);
+          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+          pressKey(alice, "Mod-z");
+          sync();
+          for (const view of [alice, bob])
+            expect(blocks(view.state.doc)).toEqual(cancelled ? seed : old);
+          if (!cancelled) {
+            pressKey(alice, "Mod-z");
+            sync();
+            for (const view of [alice, bob]) expect(blocks(view.state.doc)).toEqual(seed);
+          }
+          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+        },
+        { awareness: true, undo }
+      );
+    });
+  }
+}
+
+for (const undo of ["local", "shared"] as const) {
+  for (const inputType of ["insertFromPaste", "insertFromDrop", "deleteByCut", "deleteByDrag"]) {
+    test(`under ${undo} Undo in two editors, browser ${inputType} after a press keeps its native edit outside the composition`, async () => {
+      await withTwoEditors(
+        TWO_PARAGRAPHS,
+        async ({ alice, bob, sync }) => {
+          placeCaret(alice, before(alice.state.doc, "Bravo"));
+          composeOnThePage(alice, "compositionstart");
+          growAt(alice, alice.state.selection.from, ["Zed", "Zed\nMore"]);
+          pressOnThePage(alice);
+          const at = before(alice.state.doc, "Charlie") + 3;
+          const inserts = inputType.startsWith("insert");
+          alice.dispatch(
+            alice.state.tr.setSelection(
+              TextSelection.create(alice.state.doc, at, inserts ? at : at + 2)
+            )
+          );
+          const reads = alice.state.doc;
+          alice.dom.dispatchEvent(
+            new window.InputEvent("beforeinput", {
+              bubbles: true,
+              cancelable: true,
+              inputType,
+              isComposing: false,
+            })
+          );
+          expect(alice.state.doc.eq(reads), "the browser input commits nothing").toBe(true);
+          // The native edit as ProseMirror reads it after beforeinput.
+          if (inserts) typeText(alice, "Kilo");
+          else alice.dispatch(alice.state.tr.deleteSelection());
+          composeOnThePage(alice, "compositionend", "Zed\nMore");
+          await endOfTask();
+          sync();
+          const peer = ["paragraph", inserts ? "ChaKilorlie" : "Chaie"];
+          const done = [["paragraph", "Alpha Zed⏎MoreBravo"], peer];
+          for (const view of [alice, bob]) expect(blocks(view.state.doc)).toEqual(done);
+          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+        },
+        { awareness: true, undo }
       );
     });
   }
