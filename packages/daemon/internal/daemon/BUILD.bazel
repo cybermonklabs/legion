@@ -319,6 +319,7 @@ go_test(
         "commit_outcome_rename_owner_test.go",
         "commit_outcome_test.go",
         "comparison_rows_test.go",
+        "completion_record_snapshot_test.go",
         "confirmation_tell_failure_test.go",
         "conflict_after_review_live_test.go",
         "conflict_live_test.go",
