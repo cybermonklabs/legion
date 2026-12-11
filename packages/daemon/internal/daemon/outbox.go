@@ -7235,9 +7235,19 @@ func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation ui
 // the issue's refusals (record.Store.ClearBranchRefusals), the branch made or found standing
 // ("Reference already exists"): GitHub then holds the branch under the issue's name. A row of a
 // generation the issue has left, or of a tree that lingers, finishes without acting: the starts it
-// held back act on neither. The row of a next change carries where its branch starts
+// held back act on neither. So does a row of a generation that is no next change
+// (record.OnNextChange) while the record holds the issue's own merge (recordedOwnMerge,
+// record.IssueMerged): the merged pull request's branch is no branch any role pushes to, and
+// GitHub may have deleted it at the merge. Made again at the default branch, it would make the
+// implementer's completion refuse the merged head, since the plugin takes the merged head as the
+// round's commit only while the branch is on origin at no commit
+// (`packages/pi-shared/src/handoff-record.ts`, findHandoffReport). That row calls GitHub for
+// nothing and writes nothing, so a refusal of the branch's write stands, as for any branch nobody
+// wrote. A pull request merged into another issue's branch is no merge of the issue, and its row
+// creates the branch as any other does. The row of a next change carries where its branch starts
 // (record.IssueBranch.From), and moves the branch there instead (startBranchAtBase), where only a
-// move or create GitHub took clears the refusals.
+// move or create GitHub took clears the refusals. A next change is new work on the branch after
+// the merge, so its row makes or moves the branch whatever merge the record holds.
 func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload record.IssueBranch) error {
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
@@ -7256,6 +7266,17 @@ func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload 
 		r.log.Info("outbox issue branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key, "tree", issue.Tree)
 		return nil
 	}
+	if !record.OnNextChange(issue) {
+		merged, err := r.recordedOwnMerge(ctx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if merged != nil {
+			r.log.Info("outbox issue branch of a run whose own pull request merged; finished without acting", "row", row.ID, "issue", issue.Key,
+				"generation", payload.Generation, "pullRequest", merged.Number, "head", merged.HeadSHA)
+			return nil
+		}
+	}
 	if payload.From != nil {
 		return r.startBranchAtBase(ctx, row, issue, *payload.From)
 	}
@@ -7263,6 +7284,24 @@ func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload 
 		return fmt.Errorf("create the branch of %s, which its roles' starts wait for: %w", issue.Key, err)
 	}
 	return r.branchWritten(ctx, issue.Key)
+}
+
+// recordedOwnMerge is the issue key's own pull request (record.Store.PullRequestRow) where it
+// records the issue's own merge (record.IssueMerged), nil where it does not, read in a transaction
+// of its own just before the branch row acts.
+func (r *outbox) recordedOwnMerge(ctx context.Context, key string) (*record.PullRequest, error) {
+	var pr *record.PullRequest
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		pr, err = r.records.PullRequestRow(ctx, tx, key)
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("read the pull request of %s before its branch is made: %w", key, err)
+	}
+	if !record.IssueMerged(pr) {
+		return nil, nil
+	}
+	return pr, nil
 }
 
 // branchWritten clears every refusal of issue's branch the record holds, in a transaction of its
