@@ -1,11 +1,11 @@
 kind: Changed
 body: |-
     A new issue under a parent of its own project takes the board rank right after the
-    lowest-ranked issue already under that parent in the project, or right below the parent when
-    none is, so the board, which is the delivery order, keeps a tree's work together and its
-    children in the order they were made. Before, it went after the project's last issue. A child
-    under another project's parent, and an issue with no parent, still go after their project's
-    last issue.
+    lowest-ranked open descendant in that project, or right below the parent when none is open.
+    Done descendants do not anchor placement, but open issues under them still do.
+    Creation leaves every existing rank unchanged, including manual board moves.
+    Before, a new child went after the project's last issue. A child under another project's
+    parent, and an issue with no parent, still go after their project's last issue.
 time: 2026-11-29T04:25:33Z
 custom:
     Issue: pr6194

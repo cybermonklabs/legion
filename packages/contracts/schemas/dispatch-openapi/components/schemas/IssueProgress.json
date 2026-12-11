@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "children": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ProgressCount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tasks": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ProgressCount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "tasks",
+    "children"
+  ],
+  "type": "object"
+}

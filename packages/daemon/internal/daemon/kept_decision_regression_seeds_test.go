@@ -45,13 +45,12 @@ import (
 // TestEachKeptFaultSeedReachesTheStateOfItsFault: seekToldAgainAfterAFailedWrite, whose failed
 // write is the told mark of a catch-up telling (toldKept), the one telling write whose failure
 // leaves the row untold and unclaimed for a ready's drop, so the fresh catch-up names the decision
-// again. 427 and 701 run as plain seeds without a seek: INFRA-4131 removed both receipt-timeout
-// re-hold copies (427's state: a drop beside a delivering original and an unclaimed, untold copy)
-// and the re-hold budget (701's state: a catch-up whose re-holds were spent), so a receipt timeout
-// now keeps its own row and claims on the capped backoff (noticeAnswered) and neither state can be
-// reached in the model. Each seek steers the catch-ups of every tree the run drives, the root's
-// and those of the trees its members leave it for.
-var keptLongRegressionSeeds = []int64{11, 41, 48, 69, 73, 96, 125, 262, 311, 363, 365, 366, 367, 388, 414, 427, 432, 459, 475, 479, 701}
+// again. 427, 701 and 713 run as plain seeds without a seek: receipt timeouts keep their original
+// rows and claims rather than making re-held copies (427's state: a drop beside a delivering
+// original and an unclaimed, untold copy), and no re-hold budget spends them (701 and 713's state).
+// Neither state can be reached in the model now. Each seek steers the catch-ups of every tree the
+// run drives, the root's and those of the trees its members leave it for.
+var keptLongRegressionSeeds = []int64{11, 41, 48, 69, 73, 96, 125, 262, 311, 363, 365, 366, 367, 388, 414, 427, 432, 459, 475, 479, 701, 713}
 
 // keptShortRegressionSeeds are the seeds whose runs at the default length found faults earlier in
 // this work — a decision told twice, one told to an architect owed nothing, one left kept at
@@ -123,10 +122,10 @@ func keptFaultSeek(seed int64) func(*keptRun) {
 	return nil
 }
 
-// Each seed of keptFaultSeeds (seed 41 of keptLongRegressionSeeds; 427 and 701's receipt-timeout
-// re-hold states were removed by INFRA-4131) is kept for a named fault of the kept-decision
-// machinery; a seed that passes without ever reaching that state no longer guards it. This test
-// runs each at 300 steps and fails any whose marker does not fire.
+// Each seed of keptFaultSeeds (seed 41 of keptLongRegressionSeeds; 427, 701 and 713's receipt-timeout
+// re-hold states no longer exist) is kept for a named fault of the kept-decision machinery; a seed
+// that passes without ever reaching that state no longer guards it. This test runs each at 300
+// steps and fails any whose marker does not fire.
 func TestEachKeptFaultSeedReachesTheStateOfItsFault(t *testing.T) {
 	t.Parallel()
 	for _, tc := range keptFaultSeeds {

@@ -1,4 +1,9 @@
+import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+
+import { EDITOR_SELECTOR } from "../doc/editor-attributes";
+import type { MarkPlacement } from "./useMarginItems";
 
 /** The room between two cards one region of the margin stacks, in pixels. */
 const CARD_GAP = 8;
@@ -25,7 +30,8 @@ function regionOrigin(region: HTMLElement): number {
 export interface CardStack {
   /** The ref of each card's box, by its key, which the stack reads the card's height from. */
   readonly cardRef: (key: string) => (element: HTMLDivElement | null) => void;
-  /** How tall the region stands: the bottom of its lowest card. */
+  /** How tall the region stands: the bottom of its lowest card plus the gap below it
+   *  (`CARD_GAP`). */
   readonly height: number;
   /** The ref of the region the cards are stacked in, whose origin each card is placed from. */
   readonly region: RefObject<HTMLElement | null>;
@@ -35,68 +41,179 @@ export interface CardStack {
   readonly topOf: (key: string) => number;
 }
 
+/** A drawn anchor's offset inside its editor, independent of the editor and margin origins. */
+interface MeasuredAnchor {
+  element: Element;
+  editor: HTMLElement;
+  offset: number;
+  pos: number;
+  top: number;
+}
+
 /**
- * The cards of one region of the margin - the anchored comments (`ThreadList.tsx`), the
- * decisions beside the blocks they shaped (`DecisionCard.tsx`) - stacked down it in their order:
- * each at the height it wants beside the document (`wantedTop`, read against the region's own
- * origin, `regionOrigin`), below the card before it where the two would overlap, and below the
- * card before it for one that wants no height yet. The tops and the region's height are read in
- * one pass, again whenever a card resizes, so the region follows a card the moment it changes.
- * Read at render instead, the height held a card's height from the render before: a reply
- * composer's picker that opened and closed inside a card left the region its open height, until
- * an unrelated render - the hover a pointer makes on its way to Send - read it again and the
- * margin's scroll clamped under the press. A pass that reads the same tops hands back the map
- * the stack already holds, so it draws no card again. A pass reads nothing while the region is
- * not drawn, which it is not while it holds no card. `keyOf` and `wantedTop` must keep one
- * identity while what they answer stays the same (`useCallback`), or every render reads again.
+ * One region's cards, in the order the caller passes them (`cards`): the stack does not sort
+ * them into document order. Each card sits at its wanted top, moved down only to leave 8 px
+ * (`CARD_GAP`) below the preceding card. A card with no placement yet stacks below the card
+ * before it, and one whose anchor is not drawn wants its report's own `top`.
+ *
+ * A card is placed by the element `elementOf` gives it, or, where folds hide that element, by
+ * the element's outermost ancestor-or-self that a fold hides (`foldAnchor`), so that no box read
+ * lays out what a fold hides. A placement pass runs after every commit, and while the region is
+ * drawn it reads the region's current origin. An anchor drawn inside a document editor, the
+ * element that places its card, is read again only when that element, its editor or its reported
+ * `pos`/`top` changes; a fold that closes or opens over a strict ancestor of the card's element
+ * changes the element that places it, and one that closes or opens over the element itself moves
+ * its reported `top`, so its box is read again in either case. Otherwise the pass keeps its
+ * offset inside the editor and adds the editor's current top, so moving the editor or the region
+ * still moves the card. The offset is kept so that a remote character reads at most one block
+ * box for each card (R3).
+ *
+ * Existing cards keep their last drawn heights during a placement pass: Markdown layout effects
+ * can replace portal text before a nested commit restores it, so that pass can see intermediate
+ * heights. `cardRef` keeps one ref for each key: a new ref on each render would detach the box,
+ * drop its kept height and seed that height again from such an intermediate layout. The
+ * lifetime ResizeObserver's own callback reads only the card boxes and restacks the cards from
+ * the wanted tops of the last placement pass. It commits changed tops synchronously, before
+ * that frame is painted, since an ordinary React update there can leave the old tops on screen
+ * with the new heights. That commit runs a placement pass, as every commit does.
  */
 export function useCardStack<Card>(
   cards: readonly Card[],
   keyOf: (card: Card) => string,
-  wantedTop: (card: Card, origin: number) => number | undefined
+  placementOf: (card: Card) => MarkPlacement | undefined,
+  elementOf: (card: Card) => HTMLElement | null
 ): CardStack {
   const region = useRef<HTMLElement | null>(null);
   const boxes = useRef(new Map<string, HTMLDivElement>());
+  const heights = useRef(new Map<string, number>());
+  const wanted = useRef(new Map<string, number | undefined>());
+  const anchors = useRef(new Map<string, MeasuredAnchor>());
+  const observer = useRef<ResizeObserver | null>(null);
+  const refs = useRef(new Map<string, (element: HTMLDivElement | null) => void>());
   const [tops, setTops] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [height, setHeight] = useState(0);
-  const measure = useCallback(() => {
-    if (region.current === null) return;
-    const origin = regionOrigin(region.current);
+  const stack = useCallback(() => {
     const next = new Map<string, number>();
     let bottom = 0;
-    for (const card of cards) {
-      const key = keyOf(card);
-      const top = Math.max(wantedTop(card, origin) ?? bottom, bottom);
+    for (const [key, want] of wanted.current) {
+      const top = Math.max(want ?? bottom, bottom);
       next.set(key, top);
-      bottom = top + (boxes.current.get(key)?.offsetHeight ?? 0) + CARD_GAP;
+      bottom = top + (heights.current.get(key) ?? 0) + CARD_GAP;
     }
-    setTops((current) =>
-      current.size === next.size && [...next].every(([key, top]) => current.get(key) === top)
-        ? current
-        : next
-    );
-    setHeight(bottom);
-  }, [cards, keyOf, wantedTop]);
-  useLayoutEffect(() => {
-    measure();
-  }, [measure]);
-  useLayoutEffect(() => {
-    const observer = new ResizeObserver(measure);
-    for (const box of boxes.current.values()) {
-      observer.observe(box);
-    }
-    return () => observer.disconnect();
-  }, [measure]);
-  const cardRef = useCallback(
-    (key: string) => (element: HTMLDivElement | null) => {
-      if (element === null) {
-        boxes.current.delete(key);
-      } else {
-        boxes.current.set(key, element);
+    setTops((current) => {
+      if (current.size !== next.size) return next;
+      for (const [key, top] of next) {
+        if (current.get(key) !== top) return next;
       }
-    },
-    []
-  );
+      return current;
+    });
+    setHeight(bottom);
+  }, []);
+  useLayoutEffect(() => {
+    const next = new Map<string, number | undefined>();
+    const nextAnchors = new Map<string, MeasuredAnchor>();
+    let changed = false;
+    if (region.current !== null) {
+      const origin = regionOrigin(region.current);
+      const editorTops = new Map<HTMLElement, number>();
+      const keys = wanted.current.keys();
+      changed = wanted.current.size !== cards.length;
+      for (const card of cards) {
+        const key = keyOf(card);
+        const placement = placementOf(card);
+        let want: number | undefined;
+        if (placement !== undefined) {
+          const drawn = elementOf(card);
+          if (drawn === null) {
+            want = placement.top;
+          } else {
+            const element = foldAnchor(drawn);
+            const editor = element.closest<HTMLElement>(EDITOR_SELECTOR);
+            if (editor === null) {
+              want = element.getBoundingClientRect().top - origin;
+            } else {
+              let editorTop = editorTops.get(editor);
+              if (editorTop === undefined) {
+                editorTop = editor.getBoundingClientRect().top;
+                editorTops.set(editor, editorTop);
+              }
+              let anchor = anchors.current.get(key);
+              if (
+                anchor === undefined ||
+                anchor.element !== element ||
+                anchor.editor !== editor ||
+                anchor.pos !== placement.pos ||
+                anchor.top !== placement.top
+              ) {
+                anchor = {
+                  element,
+                  editor,
+                  offset: element.getBoundingClientRect().top - editorTop,
+                  pos: placement.pos,
+                  top: placement.top,
+                };
+              }
+              nextAnchors.set(key, anchor);
+              want = anchor.offset + editorTop - origin;
+            }
+          }
+        }
+        next.set(key, want);
+        if (keys.next().value !== key || wanted.current.get(key) !== want) changed = true;
+        const box = boxes.current.get(key);
+        if (box !== undefined && !heights.current.has(key)) {
+          heights.current.set(key, box.getBoundingClientRect().height);
+          changed = true;
+        }
+      }
+    }
+    wanted.current = next;
+    anchors.current = nextAnchors;
+    if (changed) stack();
+    for (const key of refs.current.keys()) {
+      if (!wanted.current.has(key)) refs.current.delete(key);
+    }
+  });
+  useLayoutEffect(() => {
+    const sizes = new ResizeObserver(() => {
+      let changed = false;
+      for (const [key, box] of boxes.current) {
+        const drawn = box.getBoundingClientRect().height;
+        if (heights.current.get(key) !== drawn) {
+          heights.current.set(key, drawn);
+          changed = true;
+        }
+      }
+      if (changed) flushSync(stack);
+    });
+    observer.current = sizes;
+    for (const box of boxes.current.values()) sizes.observe(box);
+    return () => {
+      observer.current = null;
+      sizes.disconnect();
+    };
+  }, [stack]);
+  const cardRef = useCallback((key: string) => {
+    let ref = refs.current.get(key);
+    if (ref === undefined) {
+      let held: HTMLDivElement | null = null;
+      ref = (element: HTMLDivElement | null) => {
+        if (held === element) return;
+        if (held !== null) {
+          observer.current?.unobserve(held);
+          boxes.current.delete(key);
+          heights.current.delete(key);
+        }
+        held = element;
+        if (element !== null) {
+          boxes.current.set(key, element);
+          observer.current?.observe(element);
+        }
+      };
+      refs.current.set(key, ref);
+    }
+    return ref;
+  }, []);
   const topOf = useCallback((key: string) => tops.get(key) ?? 0, [tops]);
   return { cardRef, height, region, topOf };
 }

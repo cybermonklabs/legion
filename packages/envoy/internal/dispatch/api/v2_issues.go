@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,7 +52,7 @@ var (
 )
 
 // The refusals of the members an issue's create and its patch both read (createIssueFrom,
-// patchIssueAs), and of the filters the lists of issues read (answerIssueListV2),
+// answerIssueWrite), and of the filters the lists of issues read (answerIssueListV2),
 // and of an owner/repo#n reference of another shape (externalRef), which POST
 // /api/v2/issues (external) and GET /api/v2/issues (ref=) read.
 var (
@@ -287,7 +288,7 @@ type issueReadV2 struct {
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
 	// GET /api/v1/issues/{key} answers it (issueDetail).
-	ComponentsReasonTree model.DisplayTree `json:"components_reason_tree,omitempty"`
+	ComponentsReasonTree displaymodel.DisplayTree `json:"components_reason_tree,omitempty"`
 }
 
 // issueReachV2 is what the Envoy listener says of an issue (include=reach): where its route reaches
@@ -394,10 +395,10 @@ type issueDecisionsV2Query struct {
 }
 
 // issueDecisionsV2 is GET /api/v2/issues/{key}/decisions's answer: the envelope of decisions, the
-// decisions document's address beside it, and the spec's open questions with
-// include=open_questions.
+// address of the issue's decisions document beside it while one an earlier release stored still
+// stands, and the spec's open questions with include=open_questions.
 type issueDecisionsV2 struct {
-	page[model.Decision]
+	page[displaymodel.Decision]
 	Document      *string  `json:"document"`
 	OpenQuestions *[]askV2 `json:"open_questions,omitempty"`
 }
@@ -427,8 +428,8 @@ type issueReferencesV2Query struct {
 // sent Dispatch-Trees: 1, read where it stands as /api/v1's row reads it (referenceLinkReads).
 type referenceRowV2 struct {
 	model.ReferenceLink
-	Artifact *artifactV2       `json:"artifact"`
-	NameTree model.DisplayTree `json:"name_tree,omitempty"`
+	Artifact *artifactV2              `json:"artifact"`
+	NameTree displaymodel.DisplayTree `json:"name_tree,omitempty"`
 }
 
 // referenceRowsV2Statement reads the documents whose id is in $1 as rows, each with its newest
@@ -541,13 +542,13 @@ type issueChecksV2Query struct {
 	At string `query:"at"`
 }
 
-// checkV2 is one check as GET /api/v2/issues/{key}/checks answers it: model.CheckBlock, its
+// checkV2 is one check as GET /api/v2/issues/{key}/checks answers it: displaymodel.CheckBlock, its
 // compared_nothing naming which of the kinds of nothing stopped a check that compared with
 // nothing because there was nothing to compare with (R10 of dispatch://INFRA-4071/spec), where
 // /api/v1 names one reason for both. It is a type of its own, so no /api/v1 shape's tags change
 // (R3).
 type checkV2 struct {
-	model.CheckBlock
+	displaymodel.CheckBlock
 	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed"`
 }
 
@@ -803,17 +804,17 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.completeAsksV2(ctx, r, rows, false, false); err != nil {
+	if err := s.completeAsksV2(ctx, r, s.requestReader(r), rows, false, false); err != nil {
 		return nil, err
 	}
 	return rows, nil
 }
 
 // patchIssueV2 answers PATCH /api/v2/issues/{key}: the write PATCH /api/v1/issues/{key} makes
-// (patchIssueAs), with the design gates PUT /api/v1/issues/{key}/design-gates wrote stored in the
-// same transaction where the body names them; a body setting a status option or dry_run to true
-// makes the status change POST /api/v1/issues/{key}/status-change makes (changeIssueStatusFrom)
-// instead.
+// (answerIssueWrite), with the design gates PUT /api/v1/issues/{key}/design-gates wrote stored in
+// the same transaction where the body names them; a body setting a status option or dry_run to
+// true makes the status change POST /api/v1/issues/{key}/status-change makes
+// (changeIssueStatusFrom) instead.
 func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -837,7 +838,7 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 		}
 		gates = valid
 	}
-	s.patchIssueAs(w, r, body.updateIssueInput, gates)
+	s.answerIssueWrite(w, r, issueWriteCall{fields: body.updateIssueInput, gates: gates})
 }
 
 // releaseIssueClaimV2 answers DELETE /api/v2/issues/{key}/claim: the release DELETE
@@ -924,8 +925,11 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueDecisionsV2 answers GET /api/v2/issues/{key}/decisions: one page of the decisions GET
-// /api/v1/issues/{key}/decisions reads (issueDecisionsOf), and with include=open_questions the
-// spec's open asks as ask rows.
+// /api/v1/issues/{key}/decisions answers in its decisions member, read from the store
+// (decisionEntries), its document member beside them (standingDecisionsDocument), and with
+// include=open_questions the spec's open asks as ask rows. The page is of displaymodel.Decision, which
+// the /api/v1 read keeps for one release (compat-objects): that read's removal of it leaves this
+// route its reader.
 func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -941,7 +945,12 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	document, decisions, err := s.issueDecisionsOf(r.Context(), s.requestReader(r), key, spec, specFound, reader)
+	_, decisions, err := s.decisionEntries(r.Context(), s.requestReader(r), key, reader)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	document, err := s.standingDecisionsDocument(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -962,10 +971,10 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // putDecisionStateV2 answers PUT /api/v2/issues/{key}/decisions/{block_id}/state: the keep POST
-// /api/v1/artifacts/{id}/blocks/{block_id}/keep records (writeDecisionKeep), of the decision the
-// block opens in the issue's decisions document, once the no-op rule of dispatch://INFRA-4071/spec
-// R8 has found the body is a change: a keep of the same text_sha256 by the person who kept it
-// answers the keep as it stands and writes nothing (putChangesNothing).
+// /api/v1/artifacts/{id}/blocks/{block_id}/keep records (writeDecisionKeep), of the decision at
+// that block of one of the issue's documents (issueDecisionOf), once the no-op rule of
+// dispatch://INFRA-4071/spec R8 has found the body is a change: a keep of the same text_sha256 by
+// the person who kept it answers the keep as it stands and writes nothing (putChangesNothing).
 func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -980,16 +989,7 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
 		return
 	}
-	document, found, err := s.issueDecisionsDocument(r.Context(), key)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !found {
-		writeError(w, r, apicode.BlockNotFound, fmt.Sprintf("issue %s has no decisions document holding a decision %q", key, blockID))
-		return
-	}
-	decision, err := s.keptDecision(r.Context(), actor, document, blockID)
+	document, decision, onNode, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1008,7 +1008,7 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	keep, err := s.writeDecisionKeep(r.Context(), actor, document, blockID, decision)
+	keep, err := s.writeDecisionKeep(r.Context(), actor, document, decision, onNode)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1108,7 +1108,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 // issue that resolves to one and holds no pull request. Which it is the reader that compared the
 // check already holds (comparisonReader.repositoryOf, read once per issue), so the parting reads
 // nothing more.
-func comparedNothingV2(ctx context.Context, reader *comparisonReader, check model.CheckBlock) string {
+func comparedNothingV2(ctx context.Context, reader *comparisonReader, check displaymodel.CheckBlock) string {
 	if check.ComparedNothing != model.ReasonNoPullRequestOrBranch {
 		return check.ComparedNothing
 	}

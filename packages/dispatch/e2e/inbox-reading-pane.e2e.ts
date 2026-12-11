@@ -14,16 +14,20 @@ import {
   requestApproval,
   resolveAsk,
   reviewArtifact,
+  snoozeAsk,
+  unsnoozeAsk,
   withOpenedAsk,
 } from "./api";
-import { documentEditor } from "./editor";
+import { documentEditor, holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import { handTo } from "./hand-on";
 import {
   askControls,
   headControls,
   inboxList,
   inboxPane,
+  inboxRow,
   readingView,
   selectedRow,
   selectRow,
@@ -53,6 +57,7 @@ import {
   session,
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
+import { onBody } from "./keyboard-issue";
 import { answerTo, pendingWrites, watchWrites } from "./keyed-writes";
 import {
   expectReadWhileHeld,
@@ -64,7 +69,7 @@ import {
 } from "./pick-writes";
 import { isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
-import { expect, type Locator, type Page, test } from "./test";
+import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -76,7 +81,7 @@ import { asUser } from "./users";
  * shapes of card, its keys and its address, and the widths that take it away - is in
  * `inbox-reading-pane.stub.e2e.ts`; the seed both files read is in `inbox-reading-pane.ts`.
  */
-
+// SLOW(>=2s): six Inbox rows seeded, the column read at two widths, then an answer read back.
 test("the Inbox shows a decision block in the reading pane and answers it in two taps", async ({
   browser,
 }) => {
@@ -145,7 +150,7 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
     await alice.close();
   }
 });
-
+// SLOW(>=2s): six Inbox rows seeded, a version's changes read and approved, then another opened.
 test("the reading pane approves a version and marks what changed since the last approval", async ({
   browser,
 }) => {
@@ -233,6 +238,23 @@ function paneHoldsText(page: Page, text: string): Promise<boolean> {
   }, text);
 }
 
+async function openQuestionInColumns(context: BrowserContext, askId: string) {
+  const page = await context.newPage();
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(inboxAt(askId));
+  const card = inboxPane(page).getByTestId(`ask-${askId}`);
+  const row = inboxList(page).locator(`[data-inbox-row="${askId}"]`);
+  return { card, page, row };
+}
+
+function omitsAsk(body: unknown, askId: string): boolean {
+  return Array.isArray(body) && !body.some((ask: { id: string }) => ask.id === askId);
+}
+
+function retractQuestion(askId: string, reason = "No longer needed.") {
+  return resolveAsk(askId, { kind: "retracted", reason }, session);
+}
+// SLOW(>=2s): seed the Inbox, withdraw its selected question live, and read the next pane.
 test("a question the server withdraws leaves the list at once and the next row is selected", async ({
   browser,
 }) => {
@@ -248,11 +270,7 @@ test("a question the server withdraws leaves the list at once and the next row i
 
     // The server takes the selected question away. The reader has typed nothing into it: the
     // Inbox selected its row for them when the page opened.
-    await resolveAsk(
-      seed.decisionAskId,
-      { kind: "retracted", reason: "A newer question supersedes this one." },
-      session
-    );
+    await retractQuestion(seed.decisionAskId, "A newer question supersedes this one.");
 
     // It leaves at once, with no reload and no second look: a withdrawn question with a live
     // answer form invites an answer the server refuses. The next visible row in list order is
@@ -269,12 +287,17 @@ test("a question the server withdraws leaves the list at once and the next row i
   }
 });
 
-test("a withdrawn question the reader was answering keeps its text in the column, closed", async ({
+// The same withdrawal with the reader's focus in the selected question's answer box, nothing typed
+// there, and no press or key of theirs live when it lands. The column drawn next shows another
+// question, so the loss is no act of the reader's: the focus stays on the page's body and nothing
+// scrolls, as `components/focus-place.ts` answers every such loss, and the Inbox's keys answer from
+// there. The row the selection moves to is the list's last, so the key is `k`.
+// SLOW(>=2s): seed the Inbox, receive a withdrawal through its live feed, then step from the body.
+test("a question the server withdraws under the focus in its answer box with no press of the reader's leaves the focus on the body, scrolls nothing, and k then selects the row above", async ({
   browser,
 }) => {
   const seed = await seedInbox();
   const alice = await asUser(browser, "alice");
-  const typed = "Only on a cold start, and only back to the last lease.";
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
@@ -282,14 +305,91 @@ test("a withdrawn question the reader was answering keeps its text in the column
     await page.goto(inboxAt(seed.anchoredAskId));
     const card = pane.getByTestId(`ask-${seed.anchoredAskId}`);
     await expect(card).toContainText(ANCHORED_QUESTION);
+    // Focused by the page's own call, not by a press: no press of the reader's is armed.
+    const answer = card.locator("[data-ask-answer]");
+    await answer.focus();
+    await expect(answer).toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
 
-    // The reader is writing an answer to this question when the server takes it away.
-    await card.locator("[data-ask-answer]").fill(typed);
     await resolveAsk(
       seed.anchoredAskId,
       { kind: "retracted", reason: "Answered on another issue." },
       session
     );
+    await expect(inboxList(page).locator(`[data-inbox-row="${seed.anchoredAskId}"]`)).toHaveCount(
+      0
+    );
+    await expect(pane.getByTestId(`ask-${seed.anchoredAskId}`)).toHaveCount(0);
+    const next = await selectedRow(page).getAttribute("data-inbox-row");
+    expect(next, "the Inbox selected the next row").not.toBeNull();
+    await expectStillOnBody(page, offsets, before, "the column was drawn for the next question");
+
+    await page.keyboard.press("k");
+    await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", next ?? "");
+  } finally {
+    await alice.close();
+  }
+});
+
+// The same withdrawal below 1280 px, where the reading view stands in the list's place: the view
+// gives way to the list, which says the item left, and the focus stays on the page's body with
+// nothing scrolled (`components/focus-place.ts`'s doc has the rule). `@webkit` for the focus
+// fixup that takes the answer box away with no `focusout`, which the `webkit` project lists.
+// SLOW(>=2s): seed the Inbox, open a question in the reading view, then receive its withdrawal.
+test("below 1280 px a question the server withdraws under the focus in its reading view, with no press of the reader's, leaves the focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 800, width: 1024 });
+    await page.goto(inboxAt(seed.anchoredAskId));
+    const view = readingView(page);
+    await expect(view).toHaveAttribute("data-inbox-reading-row", seed.anchoredAskId);
+    const card = inboxPane(page).getByTestId(`ask-${seed.anchoredAskId}`);
+    await expect(card).toContainText(ANCHORED_QUESTION);
+    // Focused by the page's own call, not by a press: no press of the reader's is armed.
+    const answer = card.locator("[data-ask-answer]");
+    await answer.focus();
+    await expect(answer).toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await resolveAsk(
+      seed.anchoredAskId,
+      { kind: "retracted", reason: "Answered on another issue." },
+      session
+    );
+    await expect(view).toHaveCount(0);
+    await expect(inboxList(page)).toBeVisible();
+    await expect(page.getByText("This item left your Inbox.")).toBeVisible();
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "the list came back after the open question left on its own"
+    );
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seed an anchored question, retain its draft through withdrawal, then step away.
+test("a withdrawn question the reader was answering keeps its text in the column, closed", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  const typed = "Only on a cold start, and only back to the last lease.";
+  try {
+    const { card, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
+    await expect(card).toContainText(ANCHORED_QUESTION);
+
+    // The reader is writing an answer to this question when the server takes it away.
+    await card.locator("[data-ask-answer]").fill(typed);
+    await retractQuestion(seed.anchoredAskId, "Answered on another issue.");
 
     // The one exception to the rule above: the column keeps the question, shows its closed state
     // in place of the answer form, and keeps what the reader typed where they can copy it.
@@ -302,17 +402,73 @@ test("a withdrawn question the reader was answering keeps its text in the column
     // one: the question is gone from the Inbox and its row with it.
     await page.keyboard.press("j");
     await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", seed.anchoredAskId);
-    await expect(pane.getByTestId(`ask-${seed.anchoredAskId}`)).toHaveCount(0);
-    await expect(inboxList(page).locator(`[data-inbox-row="${seed.anchoredAskId}"]`)).toHaveCount(
-      0
-    );
+    await expect(card).toHaveCount(0);
+    await expect(row).toHaveCount(0);
   } finally {
     await alice.close();
   }
 });
+// SLOW(>=2s): seed an anchored question, await its withdrawn Inbox read, then release row focus.
+test("j releases a withdrawn Inbox row that still has keyboard focus", async ({ browser }) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const { card, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
+    await card.locator("[data-ask-answer]").fill("Keep the last lease.");
+    await row.focus();
+    await expect(row).toBeFocused();
 
-// @pr: An ask answered and refused: the server's No keeps the question in the column with a Retry, rather than losing the answer.
-test("an options-only answer the server refuses keeps its question in the column, with a Retry @pr", async ({
+    const inboxAfterRetraction = page.waitForResponse(async (response) => {
+      if (!inboxRead(new URL(response.url())) || !response.ok()) return false;
+      return omitsAsk(await response.json(), seed.anchoredAskId);
+    });
+    await retractQuestion(seed.anchoredAskId);
+    await inboxAfterRetraction;
+    await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
+    await expect(row).toBeFocused();
+
+    await page.keyboard.press("j");
+    await expect(row).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+// SLOW(>=2s): hold the withdrawn Inbox response across a step, then deliver and remove its row.
+test("j releases a withdrawn Inbox row whose removal arrives after the step", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  const inboxHeld = Promise.withResolvers<void>();
+  const releaseInbox = Promise.withResolvers<void>();
+  try {
+    const { card, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
+    await card.locator("[data-ask-answer]").fill("Keep the last lease.");
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.anchoredAskId);
+
+    await page.route(inboxRead, async (route) => {
+      const response = await route.fetch();
+      if (response.ok() && omitsAsk(await response.json(), seed.anchoredAskId)) {
+        inboxHeld.resolve();
+        await releaseInbox.promise;
+      }
+      await route.fulfill({ response });
+    });
+    await retractQuestion(seed.anchoredAskId);
+    await inboxHeld.promise;
+    await row.focus();
+    await page.keyboard.press("j");
+    await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", seed.anchoredAskId);
+
+    releaseInbox.resolve();
+    await expect(row).toHaveCount(0);
+  } finally {
+    releaseInbox.resolve();
+    await alice.close();
+  }
+});
+// SLOW(>=2s): six Inbox rows seeded, an answer refused by a route, and the Inbox read back.
+test("an options-only answer the server refuses keeps its question in the column, with a Retry", async ({
   browser,
 }) => {
   const seed = await seedInbox();
@@ -363,7 +519,7 @@ test("an options-only answer the server refuses keeps its question in the column
     await alice.close();
   }
 });
-
+// SLOW(>=2s): six Inbox rows seeded and the decision block's live document drawn before Enter.
 test("Enter puts the focus in the selected decision block's answer field", async ({ browser }) => {
   const seed = await seedInbox();
   const alice = await asUser(browser, "alice");
@@ -487,6 +643,7 @@ test("a priority pick from the column head that Dispatch refuses after the reade
     const picker = listTrigger(head, `Priority of ${issue.key}`);
     await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
     await pickFromList(picker, "P1");
+    await page.mouse.move(0, 0);
     await expect.poll(() => firstPatch).toMatchObject({ priority: 1 });
 
     // The pick leaves the focus on the list's trigger, where a typed `j` searches the list. The
@@ -553,6 +710,7 @@ test("a priority pick from the column head that Dispatch refuses before the read
     const head = await headControls(page);
     const refusal = answerTo(page, "PATCH", path);
     await pickFromList(listTrigger(head, `Priority of ${issue.key}`), "P1");
+    await page.mouse.move(0, 0);
     expect((await refusal).status()).toBe(422);
     await expect(head.getByText(`Could not update the priority of ${issue.key}.`)).toBeVisible();
 
@@ -736,6 +894,7 @@ test("Open page opens the document of the question, at its section, for each kin
 
     // 4. `o` follows a thread row's Open page, so on item 8 it opens the same address.
     await selectRow(page, thread.row);
+    await page.mouse.move(0, 0);
     await expect(openPage).toHaveAttribute("href", `${thread.path}${thread.fragment}`);
     await page.locator("body").focus();
     await page.keyboard.press("o");
@@ -810,18 +969,85 @@ test("on a phone the reading view answers a decision block, steps and approves a
       )
       .toBe("changes_requested");
 
-    // A question's card in the view hands it on, as the card in its row did.
+    // A question's card in the view hands it on, as the card in its row did: Hand this question
+    // to… in its split button's menu, and the person in the picker it opens.
     await selectRow(page, seed.plainAskId);
-    await handTo(
-      pane
-        .locator(`[data-ask-hand-on="${seed.plainAskId}"]`)
-        .getByRole("button", { name: "Hand this question to" }),
-      "bob"
-    );
+    await handTo(pane.getByTestId(`ask-${seed.plainAskId}`), "bob");
     await expect
       .poll(async () => (await getAsk(seed.plainAskId, { login: "alice" })).ask.waiting_on_person)
       .toBe("bob");
     await assertPageFits(page);
+  } finally {
+    await alice.close();
+  }
+});
+
+// Below 1280 px a key's pick of an option opens the row's reading view and presses the option
+// once the view has drawn it, and a decision block's options are drawn only once its document is
+// read: the view draws a skeleton until then. A focus on the page's body as the block draws says
+// only that a control went, not who took it. Here the document's read is held while the reader
+// moves to Un-snooze in the view's head, and the reader's other session ends the snooze in
+// Dispatch: the page reads the Inbox again through its live feed and Un-snooze goes, so the focus
+// falls to the body, where the block drawing leaves it, with no option pressed and nothing
+// scrolled. A view that took any focus on the body as the block drew for the pick's own loss
+// would press the option. The body and the option are read again two frames later, so a
+// late press fails the row too.
+// SLOW(>=2s): six questions seeded, then a decision block's document held open across a snooze
+// ended in another session, which the page reads through its live feed.
+test("an option key's pick whose decision block draws after a live update took away the control the reader moved to presses nothing and leaves the focus on the body", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const documentId = (await getIssue(seed.decisionIssueKey)).primary_artifact_id;
+  // The question waits in the reader's Later, so the head of its view offers Un-snooze.
+  await snoozeAsk(seed.decisionAskId, new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString());
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 800, width: 1024 });
+    await page.goto(INBOX);
+    await expect(inboxList(page)).toBeVisible();
+    await page.getByRole("button", { name: /^Later \(1\)/ }).click();
+    const row = inboxRow(page, seed.decisionAskId);
+    await expect(row).toBeVisible();
+    // The block's document is held, as a slow server would hold it, and its text is waited for,
+    // so the view reads nothing more in while the reader moves.
+    const documentRead = await holdFirstRequest(
+      page,
+      new RegExp(`/api/v1/artifacts/${documentId}(\\?|$)`),
+      { method: "GET" }
+    );
+    const textRead = page.waitForResponse((response) =>
+      new RegExp(`/api/v1/artifacts/${documentId}/text(\\?|$)`).test(response.url())
+    );
+    await row.focus();
+    await page.keyboard.press("1");
+    const view = readingView(page);
+    await expect(view).toHaveAttribute("data-inbox-reading-row", seed.decisionAskId);
+    const held = await documentRead.held;
+    await textRead;
+    const block = inboxPane(page).locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
+    await expect(block, "the block drew before its document was read").toHaveCount(0);
+
+    // While the document is out the reader moves to Un-snooze, and their other session ends the
+    // snooze in Dispatch.
+    const unsnooze = view.getByRole("button", { name: /^Un-snooze / });
+    await unsnooze.focus();
+    await expect(unsnooze).toBeFocused();
+    await unsnoozeAsk(seed.decisionAskId);
+    await expect(unsnooze).toHaveCount(0);
+    await expect
+      .poll(() => onBody(page), "Un-snooze went and the focus did not fall to the page's body")
+      .toBe(true);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await held.continue();
+    await expect(block).toContainText(DECISION_QUESTION);
+    const option = block.getByRole("radio", { exact: true, name: "Ledger first" });
+    await expect(option).toBeAttached();
+    await expectStillOnBody(page, offsets, before, "the block drew");
+    await expect(option, "the pick pressed the option once the block drew").not.toBeChecked();
   } finally {
     await alice.close();
   }

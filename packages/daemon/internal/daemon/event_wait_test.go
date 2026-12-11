@@ -641,8 +641,9 @@ func eventWaitBranch(t *testing.T) {
 // reservedTreeRig is a root whose tree's cleanup its close reserved while it lingered at
 // generation 1, then re-admitted at generation 2 by a person's todo, applied through the Dispatch
 // mirror, the workflow engine and admission (apply): the re-admission's promotion waits for the
-// cleanup, so the tree's next epoch is not open. confirm confirms the cleanup, and promote applies
-// a fact on which admission promotes again (Admission.Apply's release of a consumer position).
+// cleanup, so the tree's next epoch is not open. apply also answers admission's delivery-rank reads
+// through the shared fact helper. confirm confirms the cleanup, and promote applies a fact on which
+// admission promotes again (Admission.Apply's release of a consumer position).
 type reservedTreeRig struct {
 	h       *eventWaitHarness
 	root    record.Issue
@@ -674,9 +675,7 @@ func reserveTree(t *testing.T, before func(h *eventWaitHarness, root record.Issu
 	r := &reservedTreeRig{h: h, root: root, epoch: lifecycle.Epoch}
 	r.apply = func(id string, fact intake.Fact) {
 		t.Helper()
-		if result, err := intake.ApplyFact(h.ctx, h.pool, "test", id, fact, handlers...); err != nil || result.Refusal != nil {
-			t.Fatalf("apply %s = %#v, %v", id, result, err)
-		}
+		applyFact(t, h.pool, "test", id, fact, handlers...)
 	}
 	r.confirm = func() {
 		t.Helper()

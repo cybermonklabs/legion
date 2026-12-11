@@ -5,7 +5,11 @@
 # leaves it doing its work, and a list refused at every attempt still fails the step. Merge-group
 # run 45467602844 went red whole for one HTTP 500 of that list, in job 138706588845. For
 # merge-group-removed.yaml, which runs it with REMOVED_REF when the queue deletes a group's branch:
-# which runs of that branch it force-cancels, and what a refused read or cancel does.
+# which runs of that branch it force-cancels, and what a refused read or cancel does. For both
+# acts: that a run a webhook cancel force-cancelled first ends the act with no error, and, in the
+# `workflow:` rows, that the step each workflow runs makes the act's force-cancel, so that a
+# change that removes the act's step from its workflow, or makes the step's `run:` stop calling
+# the act, fails a row. Those rows do not evaluate the `if:` of a job or of a step.
 #
 # Each case runs the real scripts with a stand-in `gh` first on PATH. It answers the routes the
 # act calls - `runs`, the merge-group run list; `compare`, the comparison of a run's head with
@@ -78,7 +82,13 @@ count=\$((\$(cat "$work/\$route.count" 2> /dev/null || echo 0) + 1))
 echo "\$count" > "$work/\$route.count"
 refuse=\$(cat "$work/\$route.refuse" 2> /dev/null || echo 0)
 if [ "\$refuse" = always ] || [ "\$count" -le "\$refuse" ]; then
-  cat "$work/\$route.words" >&2
+  if [ -e "$work/\$route.capture" ]; then
+    capture=\$(cat "$work/\$route.capture")
+    if [ "\${GH_DEBUG:-}" = api ]; then cat "\$capture" >&2
+    else tail -n 1 "\$capture" >&2; fi
+  else
+    cat "$work/\$route.words" >&2
+  fi
   exit 1
 fi
 filter='' include='' escapes='' previous=''
@@ -161,13 +171,19 @@ chmod +x "$work/bin/set-refs" "$work/bin/sleep" "$work/bin/git"
 # fresh: a case's stand-in GitHub, with no refusal, no answer and no call behind it, and a bare
 # repository with no branch.
 fresh() {
-  rm -f "$work"/*.count "$work"/*.refuse "$work"/*.words "$work"/*.body "$work/calls" \
+  rm -f "$work"/*.count "$work"/*.refuse "$work"/*.words "$work"/*.body "$work"/*.capture \
     "$work/posts" "$work/out" "$work/pause.refs" "$work/budget" "$work/budget-limit"
+  : > "$work/calls"
   rm -rf "$work/cache"
   git -C "$bare" for-each-ref --format='delete %(refname)' refs/heads | git -C "$bare" update-ref --stdin
 }
 # refuses <route> <how many|always> <gh's words>: how that route is refused.
 refuses() { printf '%s\n' "$2" > "$work/$1.refuse"; printf '%s\n' "$3" > "$work/$1.words"; }
+# Route-pairing variant: unchanged captured SDK response, then a per-route queued success answer.
+refuses_capture() {
+  printf '%s\n' "$2" > "$work/$1.refuse"
+  printf '%s\n' "$script_dir/testdata/gh-read/$3.stderr" > "$work/$1.capture"
+}
 # answers <route> <body>: what that route says when it is not refused.
 answers() { printf '%s\n' "$2" > "$work/$1.body"; }
 calls() { grep -c -- "$1" "$work/calls" || true; }
@@ -230,6 +246,54 @@ run_started
 check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$status")" failed)"
 check "gh-read.sh made its three attempts" "$(is "$(reads runs)" 3)"
 check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
+
+for capture in run-list-runs-404 run-list-runs-403; do
+  echo "case: started list permanent refusal never cancels ($capture)"
+  fresh
+  answers runs "$merge_group_runs"
+  refuses_capture runs 1 "$capture"
+  run_started
+  check "bare assignment exposes permanent status 77" "$(is "$status" 77)"
+  check "one list, zero cancels and probes" "$(is "$(reads runs)|$(calls force-cancel)|$(calls rate_limit)" '1|0|0')"
+done
+
+# A webhook cancel: a deployment can run a service that receives GitHub's merge_group webhook and
+# force-cancels these runs before either act does, and both acts run whether or not one does.
+# GitHub ends a run whose force-cancel it accepted (202) after the call, so the run can still list
+# as unfinished when an act reads the list, and the act then force-cancels it again: GitHub
+# answers that call 202, or 409 once the run has completed. The stand-in answers a force-cancel it
+# does not refuse as `gh api --silent` does a 202, with no output and exit 0, and refuses one with
+# gh's words for GitHub's 409 answer,
+# {"message": "Cannot cancel a workflow run that is completed.", "status": "409"}. A run the
+# webhook cancel ended lists as `completed` and nothing more: neither act asks gh for a run's
+# conclusion.
+cancel_409='gh: Cannot cancel a workflow run that is completed. (HTTP 409)'
+
+echo "case: started act: a run the webhook cancel already accepted is cancelled again with no error"
+fresh
+answers runs "$merge_group_runs"
+run_started
+check "answered 202: the act ends green" "$(is "$status" 0)"
+check "answered 202: it makes one write, the force-cancel of the replaced group the decision gives" \
+  "$(is "$(calls "runs/$replaced_run/force-cancel")/$(calls 'method POST')" 1/1)"
+check "answered 202: it warns of nothing" "$(is "$(contains "$out" '^::warning::')" false)"
+fresh
+answers runs "$merge_group_runs"
+refuses cancel always "$cancel_409"
+run_started
+check "answered 409: the act ends green" "$(is "$status" 0)"
+check "answered 409: it made one write, the force-cancel of the replaced group the decision gives" \
+  "$(is "$(calls "runs/$replaced_run/force-cancel")/$(calls 'method POST')" 1/1)"
+check "answered 409: it warns, naming the run" \
+  "$(contains "$out" "^::warning::force-cancel of run $replaced_run failed")"
+
+echo "case: started act: a run the webhook cancel ended is not cancelled again"
+fresh
+answers runs "$(jq -c --argjson replaced "$replaced_run" \
+  'map(if .databaseId == $replaced then .status = "completed" else . end)' <<<"$merge_group_runs")"
+run_started
+check "the act ends green" "$(is "$status" 0)"
+check "it makes no force-cancel call" "$(is "$(calls force-cancel)" 0)"
 
 # The removal act: merge-group-removed.yaml runs it with the deleted branch in REMOVED_REF. The
 # branch is pull request 5400's group on main; its runs' heads and main's two tips are commits of
@@ -346,6 +410,16 @@ check "it says UNKNOWN: read refused, naming the list and the branch" \
   "$(contains "$out" "^::error::UNKNOWN: read refused: the list of ci.yaml merge-group runs of $removed_ref")"
 check "it reads no refs and cancels nothing" "$(is "$(calls 'git ls-remote')/$(calls force-cancel)" 0/0)"
 
+echo "case: removal list permanent refusal ends UNKNOWN"
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+refuses_capture runs 1 run-list-runs-404
+run_removed
+check "UNKNOWN with status 1 after one list and before refs or cancels" \
+  "$(is "$status|$(reads runs)|$(calls 'git ls-remote')|$(calls force-cancel)|$(calls rate_limit)" '1|1|0|0|0')"
+check "names the refused list" "$(contains "$out" '^::error::UNKNOWN: read refused: the list')"
+
 echo "case: removed: REMOVED_REF not a queue branch"
 fresh
 run_removed REMOVED_REF=feature/not-a-queue-branch
@@ -406,6 +480,75 @@ check "the act ends green" "$(is "$status" 0)"
 check "it says what it would cancel" "$(is "$(lines 'would cancel 45500000100')" 1)"
 check "it logs no cancel line" "$(is "$(lines 'cancel 45500000100')" 0)"
 check "no POST reaches GitHub" "$(is "$(calls force-cancel)" 0)"
+
+# The webhook cancel's rows for the removal act, as the started act's above.
+echo "case: removal act: a run the webhook cancel already accepted is cancelled again with no error"
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+run_removed
+check "answered 202: the act ends green" "$(is "$status" 0)"
+check "answered 202: it makes one write, the force-cancel of the run the decision gives" \
+  "$(is "$(calls "runs/45500000100/force-cancel")/$(calls 'method POST')" 1/1)"
+check "answered 202: it logs cancelled 45500000100" "$(is "$(lines 'cancelled 45500000100')" 1)"
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+refuses cancel always "$cancel_409"
+run_removed
+check "answered 409: the act ends green" "$(is "$status" 0)"
+check "answered 409: it made one write, the force-cancel of the run the decision gives" \
+  "$(is "$(calls "runs/45500000100/force-cancel")/$(calls 'method POST')" 1/1)"
+check "answered 409: it warns, naming the run" \
+  "$(contains "$out" '^::warning::force-cancel of run 45500000100 was answered 409')"
+check "answered 409: it logs no cancelled line" "$(is "$(lines 'cancelled 45500000100')" 0)"
+
+echo "case: removal act: a run the webhook cancel ended is not cancelled again"
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" completed)"
+run_removed
+check "the act ends green" "$(is "$status" 0)"
+check "it makes no force-cancel call" "$(is "$(calls force-cancel)" 0)"
+
+# The workflow rows: each runs the one step of a workflow file whose `run:` calls
+# cancel-started-act.sh as GitHub's runner runs it, with no call from the service, so that a
+# change that removes an act's step from its workflow, or makes the step's `run:` stop calling
+# the act, fails its row. A row does not evaluate the `if:` of the step or of its job, so a
+# condition that skips the step fails no row. CI_YAML and MERGE_GROUP_REMOVED_YAML name another
+# copy of each file, for the check that a copy whose step runs `true` in place of the act fails.
+ci_yaml=${CI_YAML:-$repo_root/.github/workflows/ci.yaml}
+removed_yaml=${MERGE_GROUP_REMOVED_YAML:-$repo_root/.github/workflows/merge-group-removed.yaml}
+
+# shellcheck source=.github/scripts/cancel-started-act-workflow-test-lib.sh
+source "$script_dir/cancel-started-act-workflow-test-lib.sh"
+
+echo "case: workflow: the step that ci.yaml runs on a merge group force-cancels the replaced group, with no call from the service"
+# The runner's own variables as the newer group's merge-group run has them. They give the step's
+# `${{ github.ref_name }}` and `${{ github.run_id }}` their values, and the step's run: also sees
+# GITHUB_REF_NAME, GITHUB_RUN_ID and GITHUB_EVENT_NAME, as a runner sets them.
+fresh
+answers runs "$merge_group_runs"
+run_step "$ci_yaml" merge_group GITHUB_EVENT_NAME=merge_group GITHUB_REF_NAME="$queue_branch" \
+  GITHUB_RUN_ID="$asking_run" GITHUB_REPOSITORY=o/r GITHUB_SERVER_URL="file://$server"
+check "the step ends green" "$(is "$status" 0)"
+check "it makes one write, the force-cancel of the older group of the same pull request" \
+  "$(is "$(calls "runs/$replaced_run/force-cancel")/$(calls 'method POST')" 1/1)"
+
+echo "case: workflow: the step that merge-group-removed.yaml runs force-cancels the removed group's run, with no call from the service"
+# A delete run's GITHUB_REF_NAME is the default branch, whose last commit it checks out; the
+# stand-in's reads show the deleted branch gone.
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+run_step "$removed_yaml" delete GITHUB_EVENT_NAME=delete GITHUB_REF_NAME=main GITHUB_RUN_ID=46000000100 \
+  GITHUB_REPOSITORY=o/r GITHUB_SERVER_URL="file://$server" github.event.ref="$removed_ref"
+check "the step ends green" "$(is "$status" 0)"
+check "it makes one write, the force-cancel of the removed group's run" \
+  "$(is "$(calls "runs/45500000100/force-cancel")/$(calls 'method POST')" 1/1)"
 
 # The report: `cancel-started-act.sh report <since>` over the stand-in's two run lists, the bare
 # repository's refs and the canceller's job logs. Its times are relative to now, as GitHub's are
@@ -517,6 +660,24 @@ run_report "$since"
 check "it is UNKNOWN" "$(is "$status" 3)"
 check "it names read 3 and GitHub's 404" \
   "$(contains "$out" '^UNKNOWN: read 3 (.*) refused: HTTP 404: workflow merge-group-removed.yaml not found on the default branch')"
+
+echo "case: report read 3 permanent refusal ends UNKNOWN without re-observation"
+one_cancel
+refuses_capture cancellers 1 run-list-lookup-404
+run_report "$since"
+check "UNKNOWN with status 3, one read 3, no budget probe" "$(is "$status|$(reads cancellers)|$(calls rate_limit)" '3|1|0')"
+check "keeps gh's own last diagnostic" \
+  "$(contains "$out" '^UNKNOWN: read 3 (.*) refused: HTTP 404: workflow ci.yaml not found on the default branch ')"
+
+echo "case: report read 4 log permanent refusal ends UNKNOWN after one redirect"
+one_cancel
+refuses_capture logs 1 logs-empty302-404
+run_report "$since"
+check "UNKNOWN with status 3 after one redirected log command and no probe" \
+  "$(is "$status|$(reads logs)|$(calls rate_limit)" '3|1|0')"
+check "the failed log is not stored as successful" \
+  "$(is "$(find "$work/cache" -name '*.log' | wc -l | tr -d ' ')" 0)"
+check "keeps gh's last log diagnostic" "$(contains "$out" '^UNKNOWN: read 4 (.*) refused: gh: Not Found (HTTP 404)$')"
 
 echo "case: report: read 4 refused"
 one_cancel
@@ -836,4 +997,4 @@ check "it exits 2" "$(is "$status" 2)"
 check "it counts it as other" "$(contains "$out" '^non-queue deletions: 0 skipped, 1 other$')"
 check "it names the run and its state" "$(contains "$out" '^  run 46000000500 not concluded (queued): feature/c-branch$')"
 
-summary "cancel-started-act.sh: the started act's read of the run list, the removal act and the report"
+summary "cancel-started-act.sh: the started act, the removal act, the workflow steps that run them, and the report"

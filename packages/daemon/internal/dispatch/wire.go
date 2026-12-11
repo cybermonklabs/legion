@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -61,12 +62,13 @@ type issueResponse struct {
 	Labels                 []string        `json:"labels"`
 	PrimaryArtifactID      string          `json:"primary_artifact_id"`
 	VerificationArtifactID string          `json:"verification_artifact_id"`
-	DecisionsArtifactID    string          `json:"decisions_artifact_id"`
 	LastSeq                int64           `json:"last_seq"`
 	ResolvedRepo           *string         `json:"resolved_repo"`
 	BlockedBy              []string        `json:"blocked_by"`
 	Claim                  *claimResponse  `json:"claim"`
-	ExternalLinks          []IssueLink     `json:"external_links"`
+	// ExternalLinks is nil where the answer carries no `external_links`, or a null, and a slice,
+	// empty for an issue with none, where it carries a list (Issue.LinksKnown).
+	ExternalLinks []IssueLink `json:"external_links"`
 }
 
 // issue is the response as Issue: the issue as Dispatch's row read of one issue answers it
@@ -86,13 +88,13 @@ func (r issueResponse) issue() Issue {
 		HandedOver:             CarriesLegionLabel(r.Labels),
 		PrimaryArtifactID:      r.PrimaryArtifactID,
 		VerificationArtifactID: r.VerificationArtifactID,
-		DecisionsArtifactID:    r.DecisionsArtifactID,
 		LastSeq:                r.LastSeq,
 		ResolvedRepo:           deref(r.ResolvedRepo),
 		BlockedBy:              r.BlockedBy,
 		Claim:                  r.Claim.claim(),
 		ClaimUnread:            r.Claim.unread(),
 		Links:                  r.ExternalLinks,
+		LinksKnown:             r.ExternalLinks != nil,
 	}
 }
 
@@ -167,14 +169,18 @@ type issueArtifactResponse struct {
 	} `json:"versions"`
 }
 
-// reviewResponse is one review of a document's review list as Dispatch answers it, its kind, the
-// request it answered and its content digests left undecoded.
+// reviewResponse is one review of a document's review list as Dispatch answers it, the request it
+// answered and its content digests left undecoded. Kind and CarriesVersion are each the raw value
+// of their key, nil where the review holds no such key, so an absent key reads apart from a
+// present null (DecodeReviewKind, DecodeCarriesVersion).
 type reviewResponse struct {
-	Version   int       `json:"version"`
-	State     string    `json:"state"`
-	Actor     actor     `json:"actor"`
-	Reason    *string   `json:"reason"`
-	CreatedAt time.Time `json:"created_at"`
+	Version        int             `json:"version"`
+	State          string          `json:"state"`
+	Kind           json.RawMessage `json:"kind"`
+	CarriesVersion json.RawMessage `json:"carries_version"`
+	Actor          actor           `json:"actor"`
+	Reason         *string         `json:"reason"`
+	CreatedAt      time.Time       `json:"created_at"`
 }
 
 // versionBlocksResponse is a document version as GET …/versions/{n}?blocks=true answers it: its
@@ -218,6 +224,44 @@ type approvalResponse struct {
 	// apart from false.
 	CurrentSHA256 *string `json:"current_sha256"`
 	DigestOwed    *bool   `json:"digest_owed"`
+	// Kind and CarriesVersion are the latest review's, each the raw value of its key, nil where
+	// the approval holds no such key: Dispatch leaves kind out while no review stands.
+	Kind           json.RawMessage `json:"kind"`
+	CarriesVersion json.RawMessage `json:"carries_version"`
+}
+
+// DecodeReviewKind is a review's `kind` as Dispatch's record holds it, raw the value of the key:
+// nil where the record holds no `kind` key, a pointer to the string it holds, and a pointer to the
+// empty string for a present null or a value that is no string, which no rule reads as a
+// person's. The reads of a review (the reviews list, the approval read and the payload of a review
+// event) take it alike.
+func DecodeReviewKind(raw json.RawMessage) *string {
+	if raw == nil {
+		return nil
+	}
+	var kind string
+	if json.Unmarshal(raw, &kind) != nil {
+		kind = ""
+	}
+	return &kind
+}
+
+// DecodeCarriesVersion is a review's `carries_version` as Dispatch's record holds it, raw the value
+// of the key: known is whether the record holds the key at all, and version is nil for a present
+// null, a review that is no carry, and the version of the person's approval the review is
+// Dispatch's carry of for a version of 1 or more. Any other value is an error: no Dispatch writes
+// one, and a read that took it as no carry could let a carry's approval queue a parked root.
+func DecodeCarriesVersion(raw json.RawMessage) (version *int, known bool, err error) {
+	if raw == nil {
+		return nil, false, nil
+	}
+	if err = json.Unmarshal(raw, &version); err != nil {
+		return nil, true, fmt.Errorf("carries_version %s is no version: %w", raw, err)
+	}
+	if version != nil && *version < 1 {
+		return nil, true, fmt.Errorf("carries_version %d is no version: a version is 1 or more", *version)
+	}
+	return version, true, nil
 }
 
 // askReadResponse is one ask as GET /api/v1/asks/{id} answers it, its thread left undecoded: the
@@ -270,6 +314,16 @@ type daemonWrite struct {
 	Actor                     actor    `json:"actor"`
 }
 
+// markedStatusWrite is the body of the marked status write (HTTPClient.SetStatusMarked). Each
+// member is sent whatever its value, since the route requires status, expected_sequence and
+// write_id: daemonWrite leaves out a zero expected_sequence.
+type markedStatusWrite struct {
+	Status           string `json:"status"`
+	ExpectedSequence int64  `json:"expected_sequence"`
+	WriteID          string `json:"write_id"`
+	Actor            actor  `json:"actor"`
+}
+
 // artifactUpload is the body of a document upload: its name, its markdown, the daemon's actor and,
 // where the upload replaces a version it read, the token of that version, all fields Dispatch's
 // JSON upload reads.
@@ -317,6 +371,14 @@ type stepRatingWrite struct {
 type stepExperimentWrite struct {
 	StepWrite
 	StepExperiment
+	Actor actor `json:"actor"`
+}
+
+// stepCommitsWrite is the body of a run's commits write: the run's identity, its commits and the
+// daemon's actor.
+type stepCommitsWrite struct {
+	StepWrite
+	StepCommits
 	Actor actor `json:"actor"`
 }
 

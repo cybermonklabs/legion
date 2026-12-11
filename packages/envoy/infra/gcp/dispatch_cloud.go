@@ -99,8 +99,10 @@ type dispatchDatabase struct {
 	// signing is the signing-key set, one generated key per generation of
 	// signingKeyGenerations and in that order: the first signs every new cookie, every one
 	// verifies.
-	signing       []*random.RandomPassword
-	agentToken    *random.RandomPassword
+	signing []*random.RandomPassword
+	// agentToken is the shared agent token, DISPATCH_AGENT_TOKEN, and "" with sharedAgentToken
+	// false.
+	agentToken    pulumi.StringOutput
 	listenerToken *random.RandomPassword
 	principal     pulumi.StringOutput
 	// poolRoot is the path every principal of the cluster's Workload Identity pool starts with,
@@ -445,9 +447,13 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 		}
 		signing = append(signing, key)
 	}
-	agentToken, err := random.NewRandomPassword(ctx, s.hostname+"-agent-token", &random.RandomPasswordArgs{Length: pulumi.Int(48), Special: pulumi.Bool(false)}, child)
-	if err != nil {
-		return nil, err
+	agentToken := pulumi.String("").ToStringOutput()
+	if s.sharedAgentToken {
+		token, err := random.NewRandomPassword(ctx, s.hostname+"-agent-token", &random.RandomPasswordArgs{Length: pulumi.Int(48), Special: pulumi.Bool(false)}, child)
+		if err != nil {
+			return nil, err
+		}
+		agentToken = token.Result
 	}
 	// The listener binds 0.0.0.0 in a pod of its own, where its API refuses to start without a
 	// bearer, and its credential is its own, never a key of the Secret holding the database URL

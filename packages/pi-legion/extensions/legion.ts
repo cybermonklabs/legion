@@ -64,6 +64,7 @@ import {
 } from "@legion/pi-shared/stall-watchdog";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
+import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
@@ -128,9 +129,9 @@ export function setLegionStallProcessesForTests(
   stallProcessHost = host ?? createStallProcesses;
 }
 
-// The host the claim session's capability report measures through: Oh My Pi's own modules and
-// the pane's `dispatch` and `gh`. A test substitutes a fake, since the production host reaches
-// modules that exist only inside Oh My Pi's bundle and runs the pane's commands.
+// The host the claim session's capability report measures through: `ompCapabilityHost`. A test
+// substitutes a fake, since the production host reaches modules that exist only inside Oh My Pi's
+// bundle and runs the pane's commands.
 let capabilityHost: () => CapabilityHost = ompCapabilityHost;
 export function setLegionCapabilityHostForTests(host: () => CapabilityHost): void {
   capabilityHost = host;
@@ -862,8 +863,10 @@ export default function legionExtension(pi: PiApi): void {
   // after it off the branch. before_agent_start runs after that recovery, so it puts the notice
   // back into the run's messages when the branch no longer holds this process's copy, a notice an
   // earlier recreation saved not counting, and the run saves it on the branch. An Envoy card,
-  // sent with triggerTurn, starts its turn with neither the recovery nor before_agent_start, so
-  // its branch keeps the saved copy.
+  // sent with triggerTurn, starts its turn with no recovery: the host runs before_agent_start for
+  // it with `reason: "wake"` and an empty prompt, and ignores the message a handler returns
+  // (`#prepareTriggeredTurn`, `agent-session.ts:15670-15689` at the pinned tag). Its branch keeps
+  // the saved copy, so this handler finds it there and returns nothing.
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
     if (recreatedNotice === undefined) return undefined;
@@ -999,9 +1002,9 @@ export default function legionExtension(pi: PiApi): void {
   //   `session_stop` below, it sets its mark in this map, which names its run, so that the run's
   //   `agent_end` sends nothing. Where that pass hands the host the phase reminder as its
   //   continuation and the host then runs no turn on it (it takes no continuation, or takes it
-  //   and the hidden turn starts no run, `:7310-7327`), the run's terminal `agent_end` still finds
-  //   the mark, and the phase reminder's own `agent_end` handler, below, arms the next reminder
-  //   and reports its wake (`continuationDropped`).
+  //   and the hidden turn starts no run, `agent-session.ts:9022-9041`), the run's terminal
+  //   `agent_end` still finds the mark, and the phase reminder's own `agent_end` handler, below,
+  //   arms the next reminder and reports its wake (`continuationDropped`).
   // - A turn the host closes with no pass, whose pass was aborted, or whose pass the runner stopped
   //   waiting for, is reported at its `agent_end`, below (`endClosedTurn`). The pinned host runs
   //   the pass at terminal ends (`STOP_CONTINUATION` in `agent-session.ts`), including a reply
@@ -1185,10 +1188,13 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   // A successful `ready_for_update`: the worker has pushed what it wants kept and waits for the
-  // process its claim runs in to be replaced. The reminder must not continue the turn it answered
-  // in — the work that continuation did would go with the pod, and the daemon would see no turn
-  // end.
+  // process its claim runs in to be replaced. Nothing may continue the turn it answered in — the
+  // work that continuation did would go with the pod, and the daemon would see no turn end. The
+  // phase reminder holds back through its `update-answered` input, in a session it reminds; the
+  // mark, made for every session that answered, is what keeps pi-envoy's turn-end stale-ask check
+  // from continuing that turn (`@legion/pi-shared/update-answered`).
   const onUpdateAnswered = (context: SessionContext): void => {
+    markUpdateAnswered(context.sessionManager.getSessionId());
     if (remindedSession(context)) phaseReminder.apply({ kind: "update-answered" });
   };
 
@@ -1225,14 +1231,14 @@ export default function legionExtension(pi: PiApi): void {
         // The pane's own environment: its workspace and issue; PATH's jj, the one its shell runs;
         // and the Dispatch pi-envoy's session reads (Oh My Pi's rule, in the same process), which
         // the pane's `dispatch handoff-write` wrote the record to.
-        handoffReport: (phase, role) =>
+        handoffReport: (phase, role, pullRequest) =>
           paneHandoffReport(
             sessionConfigFile("omp", process.env),
             process.env,
             process.cwd(),
             currentSessionID(),
             PI_LEGION_USER_AGENT
-          )(phase, role),
+          )(phase, role, pullRequest),
         branchHead: () => findPushedBranchHead({ env: process.env }),
         // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
         dispatch: async () => {

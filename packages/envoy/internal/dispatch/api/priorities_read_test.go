@@ -1,5 +1,5 @@
 // priorities_read_test.go reads the whole body of GET /api/v1/priorities (priority_queries.go)
-// against the database store/storetest's Open clones from this package's migrated template,
+// against the database store/storetest's Open clones from the server's migrated template,
 // through the handler the neighbouring tests drive (newTestHandlerWithStore, dispatchRequest).
 //
 // The body is three readings at once: every live priority in rank order with the work that
@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -386,9 +387,9 @@ func TestPrioritiesRead(t *testing.T) {
 }
 
 // readPriorities reads GET /api/v1/priorities with the query the caller names.
-func readPriorities(t *testing.T, handler http.Handler, query string) model.Priorities {
+func readPriorities(t *testing.T, handler http.Handler, query string) displaymodel.Priorities {
 	t.Helper()
-	return decodeBody[model.Priorities](t, readPrioritiesResponse(t, handler, query))
+	return decodeBody[displaymodel.Priorities](t, readPrioritiesResponse(t, handler, query))
 }
 
 // readPrioritiesBytes reads GET /api/v1/priorities with the query the caller names and answers
@@ -414,7 +415,7 @@ func readPrioritiesResponse(t *testing.T, handler http.Handler, query string) *h
 }
 
 // priorityIDsOf is the ids a body draws, in the order it draws them.
-func priorityIDsOf(body model.Priorities) []string {
+func priorityIDsOf(body displaymodel.Priorities) []string {
 	ids := make([]string, 0, len(body.Priorities))
 	for _, row := range body.Priorities {
 		ids = append(ids, row.ID)
@@ -423,7 +424,7 @@ func priorityIDsOf(body model.Priorities) []string {
 }
 
 // priorityRow is one priority of a body, by its id.
-func priorityRow(t *testing.T, body model.Priorities, id string) model.PriorityRow {
+func priorityRow(t *testing.T, body displaymodel.Priorities, id string) displaymodel.PriorityRow {
 	t.Helper()
 	for _, row := range body.Priorities {
 		if row.ID == id {
@@ -431,11 +432,11 @@ func priorityRow(t *testing.T, body model.Priorities, id string) model.PriorityR
 		}
 	}
 	t.Fatalf("the body draws no priority %q: %v", id, priorityIDsOf(body))
-	return model.PriorityRow{}
+	return displaymodel.PriorityRow{}
 }
 
 // backlogRow is one row of the second fault, priority work in backlog or icebox, by its key.
-func backlogRow(t *testing.T, body model.Priorities, key string) model.PriorityIssue {
+func backlogRow(t *testing.T, body displaymodel.Priorities, key string) model.PriorityIssue {
 	t.Helper()
 	for _, issue := range body.PriorityWorkParked.Issues {
 		if issue.Key == key {
@@ -457,7 +458,7 @@ func faultKeys(issues []model.PriorityIssue) []string {
 
 // assertStatusCounts holds one priority's work to the counts it carries: every status of the
 // lifecycle is answered, those the caller named at their count and every other at 0.
-func assertStatusCounts(t *testing.T, row model.PriorityRow, want map[string]int) {
+func assertStatusCounts(t *testing.T, row displaymodel.PriorityRow, want map[string]int) {
 	t.Helper()
 	if len(row.Work.ByStatus) != len(model.IssueStatuses) {
 		t.Fatalf("%s counts %d statuses, want every status of the lifecycle: %v",
@@ -472,7 +473,7 @@ func assertStatusCounts(t *testing.T, row model.PriorityRow, want map[string]int
 
 // assertNewestEvent holds a priority's newest event to the moment its members' events were aged
 // to, within the minute the aging and the read are apart.
-func assertNewestEvent(t *testing.T, row model.PriorityRow, want time.Time) {
+func assertNewestEvent(t *testing.T, row displaymodel.PriorityRow, want time.Time) {
 	t.Helper()
 	if row.Work.NewestEventAt == nil {
 		t.Fatalf("%s carries no newest event, want one at %v", row.ID, want)

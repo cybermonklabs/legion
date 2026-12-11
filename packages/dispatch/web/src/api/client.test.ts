@@ -68,6 +68,38 @@ test("a no-route answer is sent again, and the next answer resolves the request"
   expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
 });
 
+// An older process answers an `/api/v2` path it has no route for `404 NO_ROUTE` rather than
+// `404 NOT_FOUND` (`writeNoRoute`): the same no-route answer, sent again the same way. The
+// comment editor's body read is such a route, which a release before it does not serve.
+test("an /api/v2 route answered 404 NO_ROUTE is sent again, and the next answer resolves the request", async () => {
+  const stub = scriptedFetch([
+    () =>
+      Response.json(
+        {
+          code: "NO_ROUTE",
+          error: "no route for GET /api/v2/comments/c-1/body",
+          hint: "GET /api/v2 lists every route",
+        },
+        { status: 404 }
+      ),
+    () =>
+      Response.json(
+        { blocks: [], body: "Alpha", id: "c-1", indexed: false },
+        { headers: { ETag: '"3"' } }
+      ),
+  ]);
+  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+
+  expect(await api.getCommentBody("c-1")).toEqual({
+    answer: { blocks: [], body: "Alpha", id: "c-1", indexed: false },
+    etag: '"3"',
+  });
+  expect(stub.requests.map((request) => request.path)).toEqual([
+    "/api/v2/comments/c-1/body",
+    "/api/v2/comments/c-1/body",
+  ]);
+});
+
 test("four no-route answers throw the message that a release is in progress", async () => {
   const stub = scriptedFetch(Array.from({ length: 4 }, () => () => noRoute("GET", "/auth/whoami")));
   const wait = recordedSleep();
@@ -140,6 +172,26 @@ test("a 404 NOT_FOUND for a resource the server does not know is not sent again"
   });
   expect(stub.requests).toHaveLength(1);
   expect(wait.waits).toEqual([]);
+});
+
+// This server and the release before it answer a page of the issue list, a request that names
+// `limit`, with the page object. A bare list there is a wrong answer, so the read rejects it, as a
+// thread page's read does, rather than reading it as a page that holds every issue.
+test("a page of the issue list answered with a bare list rejects, and is not read as every issue", async () => {
+  const page = { issues: [], limit: 200, offset: 0, total: 0 };
+  const stub = scriptedFetch([() => Response.json([]), () => Response.json(page)]);
+  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+  const query = { advances: ["ship-it"], limit: 200, offset: 0 };
+
+  const error = await api.listIssuePage(query).catch((thrown: unknown) => thrown);
+  expect(error).toBeInstanceOf(ApiError);
+  expect(error).toMatchObject({
+    code: "NOT_FOUND",
+    message: NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+    status: 404,
+  });
+  expect(await api.listIssuePage(query)).toEqual(page);
+  expect(stub.requests).toHaveLength(2);
 });
 
 test("a request aborted during a no-route wait rejects at once with the abort and is not sent again", async () => {

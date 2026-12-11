@@ -12,11 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
 // schemaNames overrides the schema name a Go type is declared under. It exists so a Go type whose
@@ -25,15 +27,13 @@ import (
 // openapi-typescript renders it as, which is the name every TypeScript consumer imports it by.
 // A schema named anything else would rename an export for no reason.
 //
-// Every row was measured against packages/contracts/src/dispatch-api.ts: the Go type's property
-// set equals the property set of the interface it is named for, that interface's `extends` chain
-// flattened, so the name it takes means what its consumers already import. A row naming a Go type
-// the document does not reflect fails the emit, so the table cannot rot.
+// The contracts package generates its TypeScript types from the OpenAPI schemas
+// (packages/contracts/scripts/gen-api.ts). The emitter fails if no schema uses a listed Go type.
 var schemaNames = map[reflect.Type]string{
 	// GET /api/v1/issues/{key}/summary's answer, against model.IssueSummary, the row GET
 	// /api/v1/issues and GET /api/v2/issues list. The list row holds the name, since the dashboard
-	// reads its issues through it; this is the reference card, which its TypeScript consumers
-	// already import as IssueReferenceSummary (packages/contracts/src/dispatch-api.ts).
+	// reads its issues through it. The contracts package generates IssueReferenceSummary
+	// from issueSummary (packages/contracts/scripts/gen-api.ts).
 	reflect.TypeOf(issueSummary{}): "IssueReferenceSummary",
 	// The owner of a GET /api/v1/asks/open row, against model.OpenAskOwner, which three /api/v1
 	// routes answer (GET /api/v1/me/answers, /me/replies and /agents/{session_id}/answers), as
@@ -41,6 +41,10 @@ var schemaNames = map[reflect.Type]string{
 	// what the TypeScript OpenAskOwner says. This one carries the issue's assignee besides, so the
 	// two are not one schema.
 	reflect.TypeOf(openAskOwner{}): "OpenAskItemOwner",
+	// Both API versions keep their published answer type names. The v1 row embeds
+	// the frozen item and adds context, while v2 reflects only that item.
+	reflect.TypeOf(displaymodel.MyAnswerItem{}):       "MyAnswerRow",
+	reflect.TypeOf(page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
 
 	// This package's own shapes, whose Go names say what the handler called them and whose
 	// TypeScript names say what a client reads.
@@ -59,6 +63,10 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(replyRead{}):                "MessageReplyResult",
 	reflect.TypeOf(checkResultInput{}):         "RecordCheckResultInput",
 	reflect.TypeOf(relatedRequest{}):           "RelatedCheckInput",
+	// A person's definition is the route's whole answer, so it takes the plain name; the meaning of
+	// each selection the component answers is a part of it, named apart from it.
+	reflect.TypeOf(definitionRead{}):      "Definition",
+	reflect.TypeOf(reviewer.Definition{}): "DefinitionMeaning",
 
 	// The shaped reads: the body a route answers a caller who sent `Dispatch-Trees: 1`, which
 	// is the stored row with the display tree of every text it shows beside that text. Their Go
@@ -69,19 +77,19 @@ var schemaNames = map[reflect.Type]string{
 	// packages/contracts/.changes/unreleased/pr3125-Added-20261116-081717.yaml; the ones after
 	// them are names main already exports. Declared under their Go names, every one of these
 	// shapes would reach a client under two exported names at once.
-	reflect.TypeOf(shapedAsk{}):               "AskWithTrees",
-	reflect.TypeOf(askOptionRead{}):           "AskOptionWithTrees",
-	reflect.TypeOf(model.AskAnswerWithTree{}): "AskAnswerWithTrees",
-	reflect.TypeOf(askResolutionRead{}):       "AskResolutionWithTrees",
-	reflect.TypeOf(askEditRead{}):             "AskEditWithTrees",
-	reflect.TypeOf(askEditPreviousRead{}):     "AskEditPreviousWithTrees",
-	reflect.TypeOf(shapedComment{}):           "CommentWithTrees",
-	reflect.TypeOf(shapedMessage{}):           "MessageWithTrees",
-	reflect.TypeOf(replyBlockRead{}):          "ReplyBlockWithTrees",
-	reflect.TypeOf(artifactRead{}):            "ArtifactWithTrees",
-	reflect.TypeOf(artifactApprovalRead{}):    "ArtifactApprovalWithTrees",
-	reflect.TypeOf(graphExcerptRead{}):        "GraphExcerptWithTrees",
-	reflect.TypeOf(graphEdgeRead{}):           "GraphEdgeWithTrees",
+	reflect.TypeOf(shapedAsk{}):                      "AskWithTrees",
+	reflect.TypeOf(askOptionRead{}):                  "AskOptionWithTrees",
+	reflect.TypeOf(displaymodel.AskAnswerWithTree{}): "AskAnswerWithTrees",
+	reflect.TypeOf(askResolutionRead{}):              "AskResolutionWithTrees",
+	reflect.TypeOf(askEditRead{}):                    "AskEditWithTrees",
+	reflect.TypeOf(askEditPreviousRead{}):            "AskEditPreviousWithTrees",
+	reflect.TypeOf(shapedComment{}):                  "CommentWithTrees",
+	reflect.TypeOf(shapedMessage{}):                  "MessageWithTrees",
+	reflect.TypeOf(replyBlockRead{}):                 "ReplyBlockWithTrees",
+	reflect.TypeOf(artifactRead{}):                   "ArtifactWithTrees",
+	reflect.TypeOf(artifactApprovalRead{}):           "ArtifactApprovalWithTrees",
+	reflect.TypeOf(graphExcerptRead{}):               "GraphExcerptWithTrees",
+	reflect.TypeOf(graphEdgeRead{}):                  "GraphEdgeWithTrees",
 	// The ones whose published name is the model's own rather than a `WithTrees` of it: the
 	// shaping is the whole body each route answers, so a client that reads an architecture tree,
 	// a node's references, an issue's references or a handoff with its body reads one of these
@@ -94,6 +102,13 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(handoffRead{}):          "Handoff",
 	reflect.TypeOf(issueReferencesRead{}):  "IssueReferences",
 	reflect.TypeOf(referenceLinkRead{}):    "ReferenceLink",
+	// The proposed node's excerpt keeps the plain name rather than the edge's
+	// GraphExcerptWithTrees: GraphExcerpt is the schema ProposedNode.excerpt was published under
+	// before it carried a tree, so a client of the older document still finds that schema with
+	// every field it read, and the tree is one added optional field. The name is free because
+	// model.GraphExcerpt is reached as no schema of its own: each shape of the route table that
+	// carries it embeds it, which flattens it (graphExcerptRead).
+	reflect.TypeOf(proposedExcerptRead{}): "GraphExcerpt",
 
 	// The members of the collaborators answer, whose Go names say which handler built them and
 	// whose names here are the ones main's TypeScript exported and a consumer imports
@@ -179,16 +194,23 @@ type rawField struct {
 }
 
 // rawFieldSchemas describes fields that hold raw JSON so a handler can distinguish
-// absence, null, and a value, or decide whether to parse the field.
+// absence, null, and a value, or decide whether to parse the field: the pre-mortem conversion's
+// prevented_by is read entry by entry.
 //
-// A field that always refuses absence, such as answerAskInput's expected_edited_at, uses
-// `required:"true"`, the tag jsonschema-go reads.
+// A field that always refuses absence, such as answerAskInput's expected_edited_at and
+// premortemConvertInput's prevented_by, uses `required:"true"`, the tag jsonschema-go reads.
 // An entry whose key names no field that a struct of any emitted object declares fails the emit.
 //
 // A row is keyed by the struct that declares the field, and serves every object that embeds that
 // struct (openAPIObjectFields): patchIssueV2Input reads updateIssueInput's rows, and
 // answerAskStateInput reads answerAskInput's.
 var rawFieldSchemas = map[rawFieldKeyOf]rawField{
+	// acceptDeliveryInput reads the pair for the request log only. An invalid pair is ignored.
+	{reflect.TypeOf(acceptDeliveryInput{}), "envoy_stored_at"}: rawField{Fragment: openAPITimestamp},
+	{reflect.TypeOf(acceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: map[string]any{
+		"type": "number", "minimum": 0, "maximum": maxPluginReceiptToAcceptMS,
+		"description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
+	}},
 	// parseAnswerPrecondition (ask_transitions.go): absent is no precondition, null the
 	// precondition that the value is unset, a string the value it must hold.
 	{reflect.TypeOf(answerAskInput{}), "expected_answer_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
@@ -244,6 +266,10 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
 			"key is the Idempotency-Key header and never a body member",
 	}},
+	// decodePremortemEntries (premortem_convert.go) reads prevented_by entry by entry, so an entry
+	// of the wrong shape or type is refused naming its position rather than failing the whole body
+	// as INVALID_JSON; the bytes are the list of entries, and an absent list is refused.
+	{reflect.TypeOf(premortemConvertInput{}), "prevented_by"}: rawField{GoType: []PremortemEntry{}},
 	// expectedValues (priorities.go): absent or null is no precondition on the attribute, a string
 	// the value the edit began from, and a list the values the write may go over.
 	{reflect.TypeOf(patchPriorityExpected{}), "title"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},

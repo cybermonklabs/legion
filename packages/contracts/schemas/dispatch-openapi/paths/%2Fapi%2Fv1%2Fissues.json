@@ -1,0 +1,277 @@
+{
+  "get": {
+    "description": "List issues; filters project, status (repeatable: the issues standing in any of those statuses; a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue: alone it answers none, and beside another status it adds nothing), parent, label, priority (repeatable: 0-3, or none; a value matches the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none lists the issues that resolve none), advances (repeatable: a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited; several are a union), own (true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing; without an advances value it filters nothing; advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v1/priorities), open, updated_since, closed_since and closed_before (RFC3339; the issues closed at or after closed_since and before closed_before, so an open issue matches neither), route_status (open issues only); ?pinned=true needs the person scope, since the pins are one person's. A malformed updated_since, closed_since or closed_before is 400 INVALID_UPDATED_SINCE, INVALID_CLOSED_SINCE or INVALID_CLOSED_BEFORE, and a closed_before at or before closed_since 400 INVALID_CLOSED_WINDOW. Each issue carries closed_at, when it was closed or null while it is open, and progress: {tasks, children}, its spec's task-list items and its direct children as {done, total}, each null when it has none. Each issue carries priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included, as GET /api/v1/issues/{key} answers them. ?moved=true adds moved_at and moved_by to each issue standing in backlog or icebox: when it was moved there and who moved it, read from its newest issue.updated event that set one of the two statuses, as the second fault of GET /api/v1/priorities reads them; an issue standing elsewhere, or whose events do not reach back to the move, carries neither, and a listing without moved=true carries neither on any issue. Pages with limit (1-250) and offset (0 or more; alone it pages 50): a paged answer is {issues, total, limit, offset}, total counting every issue the filters match; without either it is every matching issue as an array. A page of one priority's issues and nothing else (one advances id, and no key but open, limit, offset and after) also carries next_after, the cursor of its last row, when more rows follow, but only once the server sends that page's own statement, which it does once it has read the fills of priority_members' membership, fields and order done. Until then such a page carries no next_after even where more rows follow, so a caller that gets none pages on by total, limit and offset; the last page carries none either way. after=\u003cnext_after\u003e reads the page after that row, in place of an offset, so a row that enters or leaves the list before the cursor shifts no row of the pages after it: a page read by after answers offset 0, and its issues are the limit rows after the cursor's row, not the rows at [offset, offset+limit). after on any other listing, beside an offset other than 0, on such a page before the server sends its own statement, or that is no cursor such a page answered is 400 INVALID_QUERY. No other page carries next_after, and a release before this one ignores after and answers the first page. cursor is 400 INVALID_QUERY. If status is absent or every status value is blank, the filter accepts issues of every status. A repeated, blank, non-integer, or out-of-range limit or offset returns 400 INVALID_QUERY and names the parameter. Any cursor also returns 400 INVALID_QUERY and names cursor. Results sort by status, rank, creation time, then key. If a match or its order changes between offset pages, a reader can see a row twice or miss it. Read the unpaged array to get every match in one response. All filters are optional. updated_since is an inclusive RFC3339 time. It matches changes to the issue and later issue events. Repeat priority to match any listed value. Each value must be 0, 1, 2, 3, or none. Any other value returns 400 INVALID_PRIORITY. route_status accepts live, holder_unresponsive, no_holder, or unknown. Other nonempty values return 400 INVALID_ROUTE_STATUS. This filter keeps open issues in the given route state, regardless of priority. If matching issues have routes, a live, holder_unresponsive, or no_holder filter requires a listener list. A refilling list returns 503 ENVOY_REFILLING with Retry-After. No listener answer returns 503 ENVOY_UNAVAILABLE. Repeat advances for a union of matches. A live priority ID matches issues that advance it on their own or through any ancestor, including parents in another project. An unknown or non-live priority ID matches nothing. none matches issues with no live priority relation. any matches the rest. A blank advances value returns 400 INVALID_ADVANCES. GET /api/v1/priorities reports two shortened fault lists. Use advances=none with statuses in_progress, testing, needs_review, and retro for the full first list. Use advances=any and own=true with backlog and icebox for the full second list. An issue has no moved_at or moved_by outside backlog or icebox, or if no recorded event shows the move. Without moved=true, the listing does not read events for moved_at or moved_by. A summary includes key, title, status, priority, resolved_priority, priority_from, parent, assignee, route, route_status, route_holder, route_status_reason, updated_at, closed_at, last_seq, and open_asks. closed_at is null while the issue is open. The issue list, pinned list, and issue read resolve route_status from the shared copy of the listener's GET /v1/sessions. The database stores it in route_roster. A successful answer serves for up to 5 seconds. Concurrent reads on one process share a fetch. The listener has 2 seconds to answer. A failed fetch serves unknown for 5 seconds before another fetch, unless the caller requests a filter that needs a listener answer. The status is live when a live session receives the route. route_holder names the session for live or holder_unresponsive. route_status is holder_unresponsive when the session that receives the route missed its heartbeats. It is no_holder when the route has no listed holder. It is unknown if the listener gave no list, and null if the issue has no route. route_status_reason is refilling when the listener cannot yet provide its list. It is unreachable when the listener is not configured, times out, or otherwise fails. The reason is null unless route_status is unknown. A refilling list never means no_holder. The issue list and pinned list, the single-issue read, create and PATCH responses, and issue.created, issue.updated, and issue.closed events all carry priority, resolved_priority, and priority_from. priority is the issue's own priority, from 0 to 3, or null. resolved_priority is its own priority or the nearest ancestor's priority, across projects, within 32 parent links. priority_from identifies that ancestor or is null for an own or unset priority. Both resolved fields are always present. If no priority exists within the parent-link limit, resolved_priority is null and the read succeeds. The issue list uses refs.IssuePriorityTerms on the shared walk created by refs.IssueChainTerm. An absent resolved_priority tells the Legion daemon that Dispatch does not resolve priorities. Consumers use resolved_priority to show, filter, sort, and count by priority. These include issue filtering, Inbox rows and Mark all read, open ask sorting, the Legion board, the architecture tree, and delivery views. At a cut the route lists the issues that existed then, each as it stood, under the same filters and order as now, paged by limit and offset alone: after is 400 INVALID_QUERY at a cut, from as_of or from a token, and no page at a cut carries next_after. At a cut, from as_of or from a token, route_status and pinned are 400 AS_OF_NOT_SERVED whatever their value, because the route roster and a person's pins keep no history. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /*/route_status, /*/route_holder, /*/route_status_reason, /*/components/ids, /*/components/unknown, /issues/*/route_status, /issues/*/route_holder, /issues/*/route_status_reason, /issues/*/components/ids, /issues/*/components/unknown. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+    "operationId": "getApiV1Issues",
+    "parameters": [
+      {
+        "name": "pinned",
+        "in": "query",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      {
+        "name": "project",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "status",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "parent",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "label",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "updated_since",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "closed_since",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "closed_before",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "priority",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "advances",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "own",
+        "in": "query",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      {
+        "name": "moved",
+        "in": "query",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      {
+        "name": "route_status",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "open",
+        "in": "query",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      {
+        "name": "offset",
+        "in": "query",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      {
+        "name": "after",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "as_of",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "oneOf": [
+                {
+                  "items": {
+                    "$ref": "#/components/schemas/IssueSummary"
+                  },
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/components/schemas/IssueSummaryPage"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any"
+  },
+  "post": {
+    "description": "Create an issue (native, or from a GitHub owner/repo#n ref); assignee defaults to the creating person, the personal token's owner, the parent's assignee when the parent is of the issue's own project, or the project's default assignee. due_date sets an optional calendar day (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null; a day in the past is taken; any other value is 400 DUE_DATE_INPUT). Every create names its project, a create from a ref included: external with no project, or an empty one, is 400 INVALID_ISSUE. A title over 1000 characters is 400 CAP_EXCEEDED. unassigned true leaves the assignee null. Combining it with a signed-in person's assignee is 400 INVALID_ISSUE and creates nothing. A null assignee is allowed; an unknown person is 400 ASSIGNEE_NOT_ALLOWED. Omitting unassigned or setting it to false preserves the default-assignee rule. A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential. A create that names priority 0 without either authority is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, and writes nothing. A person at a browser holds p0, a personal token holds it only where its maker gave it, a Dispatch sign-in's token only where its person ticked it, and a create that names a priority of 1 to 3 needs no scope; a priority that an issue above the new issue has is none of its own. A new issue with no priority of its own takes its parent's resolved_priority: the parent's own priority if set, or the nearest priority above it in any project otherwise. A new child of a parent in its own project takes the rank immediately after the parent's lowest-ranked open descendant in that project. Open means any status except done. The walk continues through done descendants, so an open issue under one can still determine placement. With no open descendant the child goes immediately after the parent. Creation leaves existing ranks and manual board moves unchanged (newIssueRank). With no parent, or a parent in another project, the issue goes after its project's last issue. A new issue with no priority under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered for the new issue's project uses its own broker credential. The controller's credential must prove the registered session. The parent's architect must be a session in one of the parent's own architect rows of issue_role_session_holders (PUT /api/v2/issues/{key}/role-holder-session-set), in whatever project the parent is. If that project requires proven sessions, the architect's credential must prove that session. An architect further above, a holder of another role of the parent and the parent's claim holder do not qualify as the parent's architect. Without the p0 scope or either exception, Dispatch returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 before the near-copy check and writes nothing. A parent that does not exist, or one of a private project that the credential does not name, gets the normal parent refusal. A create with no priority needs no p0 scope if it has no parent or its parent does not resolve to P0. A create from a ref that Dispatch already imported answers that issue and sets no priority. advances is the priorities the new issue advances, a list of priority ids: more than 20 of them, counted before duplicates are removed, an id no priority carries, and one whose priority is gone are each 400 ADVANCES_INPUT, and the create writes nothing; a create carries no advances_revision and is never refused for one, since the new issue holds no relation yet. With DISPATCH_PARENT_STATUS_RULE on, a parent that the new issue would leave out of line with its children (a done parent) is 409 PARENT_STATUS_CONFLICT {code, error, issues: [{key, title, status, relation}]}, issues naming each issue that holds the rule. When Legion runs the new issue, because it or an issue of its own project above it carries the label legion, a create under a parent by a session that is no person and no architect of the parent or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT. A create under a parent of another project is judged as a root of the new issue's own project, which this check does not judge. After the write commits, a related-item check searches the project by meaning and by its rarest words and waits at most 5 seconds; the response's advice.suggestions says whether it found related items (outcome found, none or not_made with the reason in missing), how it searched (search, search_note), the three items most like the new issue, one per owner, with each ask item's answer state, words to search with by hand (search_query), and under force the near copies forced past (title_matches), or the likely duplicate an unforced create was told (likely_duplicate). Create an issue and its primary document. If spec is missing or blank, version 1 of the primary document is empty. repo sets the issue’s own repository, independent of the project’s default. A repo value that is not owner/name returns 400 INVALID_ISSUE. POST /api/v2/issues uses the same due_date rules. An invalid due_date returns 400 DUE_DATE_INPUT without creating an issue. parent can name an issue in another project. A missing parent returns 400 PARENT_INPUT. A chain more than 32 links deep returns 409 PARENT_INPUT. The check counts links across projects. A project-scoped credential gets the same 400 PARENT_INPUT for a parent in a private project it does not name as for a missing parent. A parent in another project does not pass down its repository, components, architecture owner, legion label or assignee. Those inheritance rules stop at the project boundary. In the absence of an explicit or inherited repository, resolved_repo uses the issue’s project default. Without an explicit assignee or a caller acting for a person, a cross-project child uses its own project’s default assignee. Dispatch measures the trimmed title in UTF-16 units before the duplicate check. A possible duplicate of an open issue in the project returns 409 POSSIBLE_DUPLICATE with candidates. The check excludes ancestors and does not refuse a forced create. Dispatch returns the refusal only after it confirms the near_copy_checks row. If it cannot confirm the row, the check does not refuse the create and advice.suggestions.near_copy_check reports the candidate. A GitHub import skips the duplicate check. A missing project on an import returns project is required when external is set and writes nothing. A forced create records the candidates it bypassed in forced.past on issue.created. An ask block must contain one or more paragraphs, optionally followed by one bullet list. An invalid ask block returns 400 INVALID_ASK_BLOCK. Markdown above 65,536 weighted elements returns 413 CAP_EXCEEDED with the line where it exceeds the limit. The stored Markdown must fit within 1 MiB and 65,536 weighted elements. If it does not, the route returns 413 CAP_EXCEEDED. A check block that does not satisfy its ci_check or ci_repo rules returns 400 INVALID_CI_CHECK. With the parent status rule on, creation under a parent and closing that parent both lock the parent row. The operation that reaches the row second is refused. No server setting selects the project for an import.",
+    "operationId": "postApiV1Issues",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/CreateIssueInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Issue"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Issue"
+                },
+                {
+                  "properties": {
+                    "advice": {
+                      "$ref": "#/components/schemas/WriteAdvice"
+                    }
+                  },
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/IssueDuplicateError"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ParentStatusConflictBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-write-scope": "project-in-body"
+  }
+}

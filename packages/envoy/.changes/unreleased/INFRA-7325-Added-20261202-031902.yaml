@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+  Every HTML page Dispatch serves carries a report-only Content-Security-Policy, whose
+  `script-src` names the hash of each inline script of the page served and whose `report-uri`
+  alone names `/api/csp-reports`, beside `Strict-Transport-Security`,
+  `X-Content-Type-Options: nosniff` and an enforced frame protection, and every dashboard file
+  carries `nosniff`. Every page but an issue's conversation page carries
+  `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`; the
+  conversation page carries `frame-ancestors` with the origins
+  `DISPATCH_CONVERSATION_FRAME_ORIGINS` names, and no frame protection while that setting is
+  unset. `POST /api/csp-reports` takes the browser's reports of that policy with no credential,
+  at most 10 reports a second for the process with a burst of 100, logs each one's directive,
+  format, blocked origin and page path, and counts it in
+  `envoy_dispatch_csp_reports_total{directive, format}`; each refused request counts in
+  `envoy_dispatch_csp_reports_refused_total{reason}`. Dispatch refuses to start on a
+  `DISPATCH_CONVERSATION_FRAME_ORIGINS` entry that is not an `https` origin or that is on the host
+  of one of its own addresses, and `gcp:Dispatch`'s input `conversationFrameOrigins` renders the
+  setting. A file version stored under a JavaScript type is answered as
+  `text/plain; charset=utf-8`, so no answer of this release runs an upload as a script on
+  Dispatch's origin, and on `/api/v2` a version read's `ETag` holds the type it answers, so a tag a
+  browser kept from before this release is answered `200`, not `304`. A browser that stored a
+  version address's answer under a JavaScript type before this release may keep using it without
+  a request for up to a year (`Cache-Control: private, max-age=31536000, immutable`); at the
+  download address (`private, no-cache`) it asks again and is answered the text type.
+time: 2026-12-02T03:19:02Z
+custom:
+    Issue: INFRA-7325

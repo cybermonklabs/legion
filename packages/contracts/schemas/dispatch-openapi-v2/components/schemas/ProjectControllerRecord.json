@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "revision": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "session": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "written_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "session",
+    "written_at",
+    "revision"
+  ],
+  "type": "object"
+}

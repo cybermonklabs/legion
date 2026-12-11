@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/dispatch-version-blocks/* servedVersion reads each answer a real Dispatch served, for the route's tests
-
 import (
 	"context"
 	"encoding/json"
@@ -371,6 +369,40 @@ func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 	}
 }
 
+// A version of plan.md that Dispatch serves as a stored file's bytes, as it serves each version a
+// document keeps from the file it was before a Markdown upload made it the plan, is refused 409
+// PLAN_VERSION_STORED_FILE, and nothing is recorded. The real client (dispatch.HTTPClient) reads
+// the answer, a file saved as JSON that spells a plan with no blocks under Content-Disposition:
+// attachment, as dispatch.ErrStoredFile. The refusal names the version and asks for a version
+// written as Markdown: a read of the same version again answers the same bytes, so it never asks
+// for the same call again. The control is a planAt that answers ErrStoredFile as a failed read:
+// the answer is then 502 DISPATCH_FAILED, "retry register_plan".
+func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
+	h, facts, statuses := planHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	dispatchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/artifacts/"+planDoc+"/versions/1" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Disposition", `attachment; filename="plan-v1.md"; filename*=UTF-8''plan-v1.md`)
+		_, _ = w.Write([]byte(`{"markdown":"","number":1,"version":{"number":1},"blocks":[]}`))
+	}))
+	defer dispatchServer.Close()
+	read, err := dispatch.New(dispatchServer.URL, dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport)).PlanDocument(t.Context(), planDoc, 1)
+	if !errors.Is(err, dispatch.ErrStoredFile) {
+		t.Fatalf("the real client read the stored file as %+v, %v; want dispatch.ErrStoredFile", read, err)
+	}
+	statuses.planErr = err
+	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusConflict, "PLAN_VERSION_STORED_FILE",
+		"Dispatch serves version 1 of "+planDoc+" as a stored file's bytes, not as Markdown, so Legion cannot read a plan from it. "+
+			"Nothing was recorded; give register_plan a version of the plan written as Markdown")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("the stored file recorded %#v, want nothing", got)
+	}
+}
+
 // register_plan reads each task block's `parent` against the document it registers (plan.ParentOf,
 // which plan.FromBlocks calls), as a reference to one of its blocks names it (dispatch.DocumentRef):
 // `dispatch://<KEY>/spec` for the issue's primary document, and `dispatch://<KEY>/artifact/<slug>`
@@ -534,15 +566,16 @@ func TestRegisterPlanRefusesACycleOfNeedsNamingIt(t *testing.T) {
 // reason lists at most plan.MostReasons task ids. Three versions below are one `plan_task` block
 // whose one attribute holds 1 MiB of words, the most a Dispatch document holds as its server
 // writes it, each word a cause of its own: 262,144 `needs` words that name no task, 209,712 roles
-// nobody defines, and 116,508 steps `tester:k`, each with a key and with no implementer before
-// it. Each answer is within perKind bytes for each kind it holds, and counts the rest of each kind
-// past the bound, in its sentence too. Three more quote or list long values, each within
-// perLongKind for each kind, a bound computed from those constants: a ring of 40,000 tasks, whose
-// reasons list the plan's tasks and the cycle through them; a task whose id is 900 KB; and a task
-// whose one need is a word of 1 MiB, each of the last two quoted with its mark. The faults are an
-// answer with a reason for each cause and one that quotes or lists a value whole; the controls
-// take out plan's bound of the reasons, under which the three versions are answered in 34, 44 and
-// 66 MB and the ring in 9.6 MB, and quoted's cut with listed's and chainOf's, under which the
+// nobody defines, and 80,659 steps `acceptance:k`, each with a key acceptance does not take (it
+// takes the key owner alone) and with no implementer before it. Each answer is within perKind
+// bytes for each kind it holds, and counts the rest of each kind past the bound, in its sentence
+// too. Three more quote or list long values, each within perLongKind for each kind, a bound
+// computed from those constants: a ring of 40,000 tasks, whose reasons list the plan's tasks and
+// the cycle through them; a task whose id is 900 KB; and a task whose one need is a word of 1 MiB,
+// each of the last two quoted with its mark. The faults are an answer with a reason for each cause
+// and one that quotes or lists a value whole; the controls take out plan's bound of the reasons,
+// under which the first two versions are answered in 34 and 44 MB and the third in tens of MB,
+// and the ring in 9.6 MB, and quoted's cut with listed's and chainOf's, under which the
 // ring, the long id and the long need are answered whole. It holds the counts and the size, and no
 // sentence.
 func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
@@ -576,8 +609,10 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 	for i := range (mib - len("implementer ")) / len("abcd ") {
 		roles = append(roles, string(letters[i/(37*37*37)])+digits(i, rest, 3))
 	}
-	steps := mib / len("tester:k ")
-	keyed := strings.TrimSuffix(strings.Repeat("tester:k ", steps), " ")
+	// A step of another role may name any key, and acceptance takes the key owner alone, so each
+	// step acceptance:k is refused for its key.
+	steps := mib / len("acceptance:k ")
+	keyed := strings.TrimSuffix(strings.Repeat("acceptance:k ", steps), " ")
 	// The ring: t00000 to t39999, each needing the next and the last the first.
 	const ringSize = 40_000
 	ring := make([]dispatch.DocumentBlock, ringSize)
@@ -598,9 +633,9 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 			perKind, plan.MostReasons + 1, []int{len(words) - plan.MostReasons}, ""},
 		{"209,712 roles nobody defines", []dispatch.DocumentBlock{taskBlock("a", strings.Join(roles, " "))},
 			perKind, plan.MostReasons + 1, []int{len(roles) - 1 - plan.MostReasons}, ""},
-		// Four kinds: a key at each step, the role tester at two steps, no implementer, and no
-		// implementer before each step.
-		{"116,508 steps tester:k", []dispatch.DocumentBlock{taskBlock("a", keyed)},
+		// Four kinds: a key acceptance does not take at each step, the role acceptance at two
+		// steps, no implementer, and no implementer before each step.
+		{"80,659 steps acceptance:k", []dispatch.DocumentBlock{taskBlock("a", keyed)},
 			4 * perKind, 2*(plan.MostReasons+1) + 2, []int{steps - plan.MostReasons, steps - plan.MostReasons}, ""},
 		// Three kinds: the plan's tasks, the need of each task, and the one cycle.
 		{"a ring of 40,000 tasks", ring, 3 * perLongKind, 1 + plan.MostReasons + 1 + 1, []int{ringSize - plan.MostReasons}, ""},

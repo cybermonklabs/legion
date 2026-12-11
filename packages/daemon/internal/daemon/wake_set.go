@@ -17,7 +17,8 @@ import (
 //
 // Its readers include the waits a claim change makes due (workflowRuntime.changed), the task
 // pull-request reads a handoff asks for (handedOff), and the merge-state reads (mergeStates and
-// baseWake). A take answers its keys in the order compare gives them.
+// baseWake). The merge-state reads name pull requests by repository and number. A take answers
+// its keys in the order compare gives them.
 type wakeSet[K comparable] struct {
 	mu      sync.Mutex
 	keys    map[K]bool

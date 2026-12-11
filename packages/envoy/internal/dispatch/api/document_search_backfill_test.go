@@ -19,7 +19,7 @@ import (
 // copied here, so this test applies the text that ships. The fill itself is no migration:
 // 20261101182501 creates the one row that records how far it has got, and
 // store.FillDocumentSearch runs it in committed batches at boot, after every migration and
-// before the server serves (cmd/dispatch/main.go).
+// before the server serves (cmd/dispatch/startup_database.go).
 const (
 	documentSearchTableMigration   = "20261101182447_document_search.up.sql"
 	documentSearchTriggerMigration = "20261101182454_artifact_versions_document_search_trigger.up.sql"
@@ -141,7 +141,7 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 				0, contracts.SearchKindDepth, searchFusionK}
 			want := documentSearchRows(t, ctx, database, mainSearchQuery, arguments, nil)
 			got := documentSearchRows(t, ctx, database, searchQuery, searchQueryArguments(
-				searchParameters{text: word, project: "FILL", limit: searchDefaultLimit}), nil)
+				searchParameters{text: word, project: "FILL", limit: searchDefaultLimit, viewer: everyProjectViewer}), nil)
 			if !slices.Equal(got, want) {
 				t.Fatalf("search for %q over the filled table answered\n%v\nwant main's rows\n%v", word, got, want)
 			}

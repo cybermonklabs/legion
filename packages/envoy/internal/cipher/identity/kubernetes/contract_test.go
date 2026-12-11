@@ -11,13 +11,22 @@ import (
 
 const contractAccount = "system:serviceaccount:example-ns:example-worker"
 
+// TestKubernetesRunsTheIdentityContract runs the contract on the provider a deployment of one
+// cluster configures, BROKER_K8S_OIDC_ISSUER set to the issuer's bare URL, which the provider
+// reads itself rather than through the key set the contract read.
 func TestKubernetesRunsTheIdentityContract(t *testing.T) {
 	identitytest.Contract(t, identitytest.Fixture{
-		New: func(t *testing.T, issuer string, keys *oidc.Keys, audience string) identity.Provider {
-			p, err := kubernetes.New(kubernetes.Config{
-				Issuer: issuer, Keys: keys, ExchangeAudience: audience,
-				Accounts: []kubernetes.AccountEntry{{Account: contractAccount, Project: "ACME", Person: "ada@example.com"}},
-			})
+		New: func(t *testing.T, issuer string, _ *oidc.Keys, audience string) identity.Provider {
+			c, err := kubernetes.LoadConfig(getenv(map[string]string{
+				"BROKER_K8S_OIDC_ISSUER":       issuer,
+				"BROKER_K8S_OIDC_AUDIENCE":     "https://broker.example/pods",
+				"BROKER_EXCHANGE_K8S_AUDIENCE": audience,
+				"BROKER_EXCHANGE_ACCOUNTS":     contractAccount + "=ACME=ada@example.com",
+			}))
+			if err != nil {
+				t.Fatalf("kubernetes.LoadConfig: %v", err)
+			}
+			p, err := kubernetes.New(c)
 			if err != nil {
 				t.Fatalf("kubernetes.New: %v", err)
 			}

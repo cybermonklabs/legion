@@ -69,8 +69,8 @@ while IFS= read -r line; do
   pending=""
 done < "$log"
 
-# escape_message <text>: text as a workflow command's message, escaped as ci_filter_coverage.py's
-# escape_annotation_message does: %, CR and LF, and the `##[` a legacy runner command starts with.
+# escape_message <text>: text as a workflow command's message, escaped as check-workflow-files.sh's
+# escape_message does: %, CR and LF, and the `##[` a legacy runner command starts with.
 escape_message() {
   local text=${1//'%'/%25}
   text=${text//$'\r'/%0D}
@@ -78,7 +78,7 @@ escape_message() {
   printf '%s' "${text//'##['/%23%23%5B}"
 }
 
-# escape_property <text>: text as a workflow command's property value, as ci_filter_coverage.py's
+# escape_property <text>: text as a workflow command's property value, as check-workflow-files.sh's
 # escape_property writes it: escaped as a message is, and its ":" and "," too, since the runner
 # ends the properties at `::` and splits them on `,`.
 escape_property() {

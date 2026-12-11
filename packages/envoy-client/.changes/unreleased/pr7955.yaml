@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Diagnostic-path assertions and the CLI saved-result test accept paths with spaces.
+  The ENVOY_TOKEN_FILE test detects errors that disclose the configured file's directory.
+  Marker fixtures in envoy-settings, dispatch-config, dispatch-cli and dispatch-token-files tests
+  quote their paths. The tests detect early command execution when paths contain spaces or
+  apostrophes. The permitted seed branch also checks that its command ran.
+custom:
+  Issue: pr7955

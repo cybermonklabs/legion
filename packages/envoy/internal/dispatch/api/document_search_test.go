@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -68,13 +69,14 @@ func (s documentSearchStatement) oracleArgs() []any {
 	return s.arguments
 }
 
-// documentSearchSeen is the acting credential every statement of this build binds last
-// (refs.VisibilityArg): these reads act for a credential that proves no author, which is what a
-// read of a corpus holding no author-private node answers for anyone. Search's own two
-// statements take it from searchQueryArguments; the related-item check's four are bound by
+// documentSearchSeen is the acting credential and the caller's viewer every statement of this
+// build binds last (refs.VisibilityArg, access.VisibilityArgument): these reads act for a
+// credential that proves no author, which is what a read of a corpus holding no author-private
+// node answers for anyone, and for the server's viewer, which sees every project. Search's own
+// two statements take them from searchQueryArguments; the related-item check's four are bound by
 // hand here, as the check binds them.
 func documentSearchSeen() []any {
-	return []any{refs.VisibilityArg(model.Actor{})}
+	return []any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer)}
 }
 
 // documentSearchFixture is the corpus of R1's plan and equality tests: one project whose
@@ -191,7 +193,7 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 	// Search's own two statements bind the search bar's filters and the issues a query names by
 	// key beside the parameters main's text knows; this subject names no issue and no filter, so
 	// both sides of each comparison read the same rows.
-	subject := searchParameters{text: word, project: f.project, limit: searchDefaultLimit}
+	subject := searchParameters{text: word, project: f.project, limit: searchDefaultLimit, viewer: everyProjectViewer}
 	searchArguments := searchQueryArguments(subject)
 	searchMeaningArguments := searchMeaningQueryArguments(subject, queryVector(), f.embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments()
@@ -214,10 +216,12 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 			// Main's own meaning statement at 497581c7, written out whole (search_oracle_test.go):
 			// the older main's meaning arms read the whole-text rows this release deletes, for the
 			// reason document_search_oracle_test.go gives. It binds the eighteen parameters the
-			// statement does, so it takes the statement's own arguments rather than main's eight.
-			oracle:    mainAt4975SearchQueryMeaningScoped,
-			arguments: searchMeaningArguments,
-			holds:     documents,
+			// statement does but the viewer, so it takes the statement's own arguments less that
+			// one rather than main's eight.
+			oracle:          mainAt4975SearchQueryMeaningScoped,
+			arguments:       searchMeaningArguments,
+			oracleArguments: withoutViewer(searchMeaningArguments),
+			holds:           documents,
 		},
 		{
 			name:            "the related-item check's keyword stage",
@@ -228,11 +232,12 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 			holds:           documents,
 		},
 		{
-			name:      "the related-item check's meaning stage",
-			statement: relatedMeaningScopedQuery,
-			oracle:    mainAt4975RelatedMeaningScopedQuery,
-			arguments: slices.Concat(relatedMeaning, documentSearchSeen()),
-			holds:     documents,
+			name:            "the related-item check's meaning stage",
+			statement:       relatedMeaningScopedQuery,
+			oracle:          mainAt4975RelatedMeaningScopedQuery,
+			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
+			oracleArguments: withoutViewer(slices.Concat(relatedMeaning, documentSearchSeen())),
+			holds:           documents,
 		},
 		{
 			name:      "the related-terms probe",
@@ -256,15 +261,20 @@ func (f documentSearchFixture) meaningArguments() []any {
 	return []any{embed.Literal(queryVector()), searchMeaningFloor, f.embedder.Identity()}
 }
 
-// relatedArguments is what relatedSearch passes the related-item check's keyword and meaning
-// statements over this fixture: search's own eight, the meaning stage's further three, and the
-// chosen lexemes and their idf last. Both shapes of each statement are run with them, so the
-// plain pair and the excluding pair differ in the filter and in nothing else. The check's $1 is
-// a tsquery already built (relatedQOpener), never re-stemmed, so it is written here as the
-// picker writes it.
+// relatedArguments is relatedArgumentsFor's pair for a check of the fixture's project.
 func (f documentSearchFixture) relatedArguments() (keyword, meaning []any) {
+	return f.relatedArgumentsFor(f.project)
+}
+
+// relatedArgumentsFor is what relatedSearch passes the related-item check's keyword and meaning
+// statements over this fixture for a check of project (every project when empty): search's own
+// eight, the meaning stage's further three, and the chosen lexemes and their idf last. Both
+// shapes of each statement are run with them, so the plain pair and the excluding pair differ in
+// the filter and in nothing else. The check's $1 is a tsquery already built (relatedQOpener),
+// never re-stemmed, so it is written here as the picker writes it.
+func (f documentSearchFixture) relatedArgumentsFor(project string) (keyword, meaning []any) {
 	word := documentSearchWord
-	search := []any{"'" + word + "'", f.project, suggestionSearchDepth, word, headlineOptions,
+	search := []any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions,
 		0, contracts.SearchKindDepth, searchFusionK}
 	lexemes, weights := []string{word}, []float64{2.5}
 	return slices.Concat(search, []any{lexemes, weights}),
@@ -275,7 +285,7 @@ func (f documentSearchFixture) relatedArguments() (keyword, meaning []any) {
 // the same text with relatedExcludedOwners in its kinds CTE, over one further parameter holding
 // the owners the check leaves out. relatedSearch runs that shape whenever a check excludes
 // anything, and every recording source names an owner - a new issue's key, an ask's id, the
-// document a block sits on - so a create, an ask and a decision block all run these two, and
+// document a block sits on - so a create, an ask and an ask block all run these two, and
 // the plain pair above is the no-write route's alone (INFRA-1160).
 //
 // The owners are the fixture's own issue, as an issue create leaves its own issue out, and the
@@ -407,9 +417,8 @@ type documentSearchPlanNode struct {
 // filter of the lateral's Nested Loop, which names no relation of its own, so the condition is
 // matched against the relations below it rather than against the node's own. The page's lateral
 // still reads artifact_versions for the snippet's markdown, and tests no tsquery there, so the
-// assertion is about the match and not about the table. The meaning candidates read no
-// artifact_versions at all: a document's date comes from document_search
-// (TestNoMeaningDocumentArmReadsArtifactVersions).
+// assertion is about the match and not about the table. The meaning arms read no
+// artifact_versions at all (TestEverySearchStatementReadsEachGrowingTableThroughAnIndex).
 func artifactVersionsTestingATSQuery(t *testing.T, planJSON json.RawMessage) []string {
 	t.Helper()
 	var root documentSearchPlanNode

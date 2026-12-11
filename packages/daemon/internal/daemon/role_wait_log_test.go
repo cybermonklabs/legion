@@ -636,7 +636,7 @@ func TestRoleWaitLoggedEndOfARowAnotherTransactionDeletes(t *testing.T) {
 		}
 		// A settlement's wake of the implementer while the release stands, whose start has waited
 		// 45 minutes over 24 attempts.
-		if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, pods.WakeChecks, time.Now().UTC(), 0); err != nil || !taken {
+		if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, claim.RoleImplementer, pods.WakeChecks, time.Now().UTC(), 0); err != nil || !taken {
 			t.Fatalf("take the settlement's wake = %t, %v; want it taken", taken, err)
 		}
 		wake := mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree, Role: claim.RoleImplementer,

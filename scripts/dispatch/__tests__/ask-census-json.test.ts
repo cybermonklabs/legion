@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import type { Actor } from "../../../packages/contracts/src/dispatch-api";
 import {
   applyCodes,
@@ -22,9 +25,11 @@ import {
   opened,
   recordedAt,
 } from "./approval-events.ts";
+import { censusBun, censusChildEnvironment } from "./census-child-environment.ts";
 
 const script = join(import.meta.dir, "..", "ask-census.ts");
 const makeDirectory = temporaryDirectories("ask-census-json");
+const childHome = temporaryDirectory("ask-census-json-home");
 const servers: Array<{ stop: (force?: boolean) => void }> = [];
 
 afterEach(() => {
@@ -91,10 +96,8 @@ async function spawnCensus(
   args: readonly string[],
   environment: Record<string, string> = {}
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  // DISPATCH_TOKEN_FILE outranks DISPATCH_TOKEN, so a pane's own token file would reach the stub.
-  const { DISPATCH_TOKEN_FILE: _paneTokenFile, ...inherited } = process.env;
-  const census = Bun.spawn(["bun", script, ...args], {
-    env: { ...inherited, ...environment },
+  const census = Bun.spawn([censusBun, script, ...args], {
+    env: censusChildEnvironment(childHome, environment),
     stdout: "pipe",
     stderr: "pipe",
   });

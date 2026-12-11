@@ -147,7 +147,7 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout)
+		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
 		if err != nil {
 			f.finish(forward, err)
 			continue
@@ -220,41 +220,46 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 }
 
 // startRoleForward is forwardRole over client: every forward is stored-only
-// (bus.Client.StartRequestStoredTo), so it counts as delivered once the stream acknowledges
+// (bus.Client.StartRequestStoredWithin), so it counts as delivered once the stream acknowledges
 // storing it. No session holds a core subscription any more, so no holder answers a receipt: the
 // stream's copy on the holder's agent subject is how the forward reaches it, from its session
 // consumer, with acknowledgement and redelivery (roleForwardCopyDelivery). msgID is the forward's
 // Nats-Msg-Id when it is not empty, which is what keeps the stream to one copy per message and
 // holder however many attempts a send makes (roleForward.msgID).
+// A positive keep time writes the frame's keep headers, which a takeover copies.
+//
+// Each forward's window, timeout from the call, is armed on clk, and the publish, its
+// confirmation and the read of the stream's acknowledgement all end with it: the real clock in
+// production (main passes clock.Real()), and a clock a test holds, on which no loaded machine
+// ends the window.
 //
 // The wait answers a clustered stream's refusal of the forward as still in process under an
-// earlier forward under msgID through publishPastInProcess, inside the forward's own timeout on clk: it
+// earlier forward under msgID through publishPastInProcess, inside the forward's own window: it
 // sends the forward again until the stream acknowledges it as that earlier forward's duplicate,
 // so every caller - a role send, a role-lane delivery and a kept-lane walk - takes that refusal
 // one way, as one forward, and none counts it a forward that failed. The pause between those sends
-// is waited on the real clock (clock.Real), whatever clk is, so a forward whose window a test
-// holds on a fake clock is still sent again between the stream's refusals until the test ends it.
-func startRoleForward(client *bus.Client, clk clock.Clock) func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
-	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
-		deadline := clk.Now().Add(timeout)
-		forward, err := client.StartRequestStoredTo(subject, item, msgID, timeout)
+// is waited on the real clock (clock.Real), whatever clk is: it delays a send and decides nothing,
+// and a forward whose window a test holds on a fake clock is still sent again between the stream's
+// refusals until the test ends it.
+func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
+	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+		ctx, cancel := clock.WithShownTimeout(clk, context.Background(), timeout)
+		forward, err := client.StartRequestStoredWithin(ctx, subject, item, msgID, keep)
 		if err != nil {
+			cancel()
 			return nil, err
 		}
 		return func() (bus.StoredAck, error) {
-			ctx, cancel := clk.WithDeadline(context.Background(), deadline)
 			defer cancel()
-			ctx, cancelShown := clock.WithShownDeadline(ctx)
-			defer cancelShown()
 			return publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 				if forward == nil {
 					var err error
-					if forward, err = client.StartRequestStoredTo(subject, item, msgID, deadline.Sub(clk.Now())); err != nil {
+					if forward, err = client.StartRequestStoredWithin(ctx, subject, item, msgID, keep); err != nil {
 						return bus.StoredAck{}, err
 					}
 				}
-				// Every forward StartRequestStoredTo returned is waited for, which releases its
-				// reply subscription, and the next send is a forward of its own.
+				// Every forward StartRequestStoredWithin returned is waited for, which releases
+				// its reply subscription, and the next send is a forward of its own.
 				ack, err := forward.Wait()
 				forward = nil
 				return ack, err
@@ -262,6 +267,9 @@ func startRoleForward(client *bus.Client, clk clock.Clock) func(subject string, 
 		}, nil
 	}
 }
+
+// roleForwardStart publishes a frame and returns its acknowledgement wait.
+type roleForwardStart func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error)
 
 // roleLane is the listener's role lane at shutdown: its own client (bus.ConnectRoleLane), the
 // forwards its handler hands over, and stopWatch, which ends watchRoleLaneSlowConsumers. An edge

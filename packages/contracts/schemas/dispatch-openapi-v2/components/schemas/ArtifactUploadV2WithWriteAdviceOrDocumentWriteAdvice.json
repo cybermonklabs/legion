@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "advice": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WriteAdvice"
+        },
+        {
+          "$ref": "#/components/schemas/DocumentWriteAdvice"
+        }
+      ]
+    },
+    "artifact": {
+      "$ref": "#/components/schemas/ArtifactV2"
+    },
+    "version": {
+      "$ref": "#/components/schemas/Version"
+    }
+  },
+  "required": [
+    "artifact",
+    "version"
+  ],
+  "type": "object"
+}

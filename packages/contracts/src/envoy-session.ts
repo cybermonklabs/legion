@@ -36,14 +36,12 @@ export const SESSION_HEARTBEAT_MS = 90_000;
 export const SESSION_LIVE_WINDOW_MS = 300_000;
 
 /**
- * How long a session's role claim may go unrefreshed before a reader treats the process that
- * wrote it as gone. At `SESSION_HEARTBEAT_MS` this allows three missed heartbeats before a reader
- * assumes the holder is gone. No role resolution weighs it: a holder is judged by how long ago its
- * registration was written, and a session route's own write weighs no claim's freshness, since the
- * route follows whichever process heartbeated last. Generated into Go as
- * `contracts.SessionClaimStale`, which the listener's `session.ClaimStaleAfter` is, and which
- * `packages/envoy/sessiontiming` exports as `ClaimStale` for a Go module outside Envoy's, so each
- * of them is this one number.
+ * The claim-staleness duration exported as `sessiontiming.ClaimStale` for a Go module outside
+ * Envoy's. It allows three missed heartbeats at `SESSION_HEARTBEAT_MS`.
+ * No role resolution weighs it: a holder is judged by how long ago its registration was written,
+ * using the registry's live/gone windows. A session route's own write weighs no claim's freshness,
+ * since the route follows whichever process heartbeated last. Generated into Go as
+ * `contracts.SessionClaimStale`.
  */
 export const SESSION_CLAIM_STALE_MS = 300_000;
 

@@ -15,6 +15,7 @@ import {
 import {
   type DispatchConfig,
   DispatchRefusedError,
+  DispatchStoredFileError,
   dispatchConfig,
   readJson,
 } from "./dispatch-read";
@@ -31,7 +32,9 @@ import {
  *
  * A version the route refuses is printed as the refusal with its status, and the case is marked
  * as one with no record of what the person saw: a judge that cannot be shown the document the
- * person read is not judging the same case, and the command exits 1 to say so.
+ * person read is not judging the same case, and the command exits 1 to say so. So is a version the
+ * route answers as a stored file's bytes (`DispatchStoredFileError`): those bytes never stand in
+ * for what the person saw, whatever they spell.
  *
  * `replayCase` is the same work as a value, for the recipes that score a case to import.
  */
@@ -115,9 +118,10 @@ export type VersionRead =
 
 /**
  * One document version, `GET /api/v1/artifacts/{id}/versions/{version}`: the version's own record
- * and its markdown, or, where the route refuses the read or answers no markdown, why there is
- * none. Every reader of a version in this directory reads it here (`replayCase`, and
- * `s10-inputs.ts`, which checks the record's `sha256` against the markdown).
+ * and its markdown, or, where the route refuses the read, answers a stored file's bytes
+ * (`DispatchStoredFileError`) or answers no markdown, why there is none. Every reader of a version
+ * in this directory reads it here (`replayCase`, and `s10-inputs.ts`, which checks the record's
+ * `sha256` against the markdown).
  */
 export async function readVersion(
   artifactId: string,
@@ -129,6 +133,12 @@ export async function readVersion(
   try {
     body = await readJson<unknown>(path, config);
   } catch (error) {
+    if (error instanceof DispatchStoredFileError) {
+      return {
+        path,
+        refusal: `GET ${path} answered a stored file's bytes (Content-Disposition: attachment), not a document version`,
+      };
+    }
     if (!(error instanceof DispatchRefusedError)) throw error;
     return { path, refusal: `${error.status} on GET ${path}` };
   }

@@ -1,12 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // The claim route's refusal of a takeover claim whose record did not store logs one WARN naming
@@ -17,12 +18,24 @@ func TestARefusedTakeoverClaimIsLoggedOnceAMinuteForEachRole(t *testing.T) {
 	// Not parallel: it writes entries of the package variable takeoverUnrecordedWarnings
 	// (warnTakeoverUnrecorded, roles role-warned and role-other) and asserts on the warnings
 	// they let through.
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logger := logging.NewWithWriter("test", &logs)
 	refused := takeoverUnrecordedError{previous: "ses_previous", err: errors.New("nats: maximum bytes exceeded")}
-	warnTakeoverUnrecorded(logger, "role-warned", "ses_claimant", refused)
-	warnTakeoverUnrecorded(logger, "role-warned", "ses_claimant", refused)
-	warnTakeoverUnrecorded(logger, "role-other", "ses_claimant", refused)
+	// The entries this row writes go at its end, so a second run (-count) starts as the first did.
+	t.Cleanup(func() {
+		w := &takeoverUnrecordedWarnings
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		for _, role := range []string{"role-warned", "role-other"} {
+			delete(w.last, role)
+			delete(w.held, role)
+		}
+	})
+	// The three refusals come at one moment of the route's clock, inside one minute.
+	now := time.Now()
+	warnTakeoverUnrecorded(logger, now, "role-warned", "ses_claimant", refused)
+	warnTakeoverUnrecorded(logger, now, "role-warned", "ses_claimant", refused)
+	warnTakeoverUnrecorded(logger, now, "role-other", "ses_claimant", refused)
 	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("logged %d lines for two refusals of one role and one of another, want 2:\n%s", len(lines), logs.String())

@@ -27,8 +27,8 @@
 -- it. An earlier release names its columns in every read and write of the outbox, so its daemon
 -- runs over the migrated database and ignores the seven: its inserts leave them to their defaults,
 -- and its retry of a row leaves them as this release last wrote them, which this release goes on
--- from when it is rolled forward again. So no way back is needed, and the migration carries none:
--- a rollback leaves the columns and the index standing.
+-- from when it is rolled forward again. This migration carries no way back: a rollback leaves
+-- the columns and the index standing.
 
 alter table outbox
   add column wait_since timestamptz,

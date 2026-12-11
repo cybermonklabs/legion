@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/httpoutage"
@@ -24,8 +25,10 @@ import (
 // modelTransport carries every model call of a run. It puts the endpoint's token, read again for
 // the attempt, on each request; adds the endpoint's own query parameters to it; takes the run's
 // Final schema out of a Messages API body that offers the model a tool and puts it in every other
-// body back in the order its caller wrote it (inFinalOrder); and makes the run's one retry, on an
-// outage status (a 408, a 429, a 5xx) or a transport error, within the run's time.
+// body back in the order its caller wrote it (inFinalOrder); makes the run's one retry: at once
+// with the token read again after a 401, and on an outage status (a 408, a 429, a 5xx) or a
+// transport error within the run's time; and keeps the error status the final attempt of each
+// call was answered with (refused).
 type modelTransport struct {
 	base  http.RoundTripper
 	kind  Kind
@@ -42,6 +45,12 @@ type modelTransport struct {
 	// end is the end of the run or the decision on clock, which the retry's pause must come
 	// before (waitable), and zero where a caller sets none, whose context reports its deadline.
 	end time.Time
+	// refused is the error status, a 4xx or a 5xx, that the final attempt of the last call this
+	// transport carried was answered with, and zero where that attempt was answered a success or
+	// a redirect or got no answer at all. RoundTrip writes it as each call returns, so a call
+	// whose resend got no answer after a 401, or whose retry got a success, keeps no status of an
+	// attempt before; Run reads it once the call's stream has ended (Result.Status).
+	refused atomic.Int32
 }
 
 // newModelTransport is the transport one Run or one Decide makes its model calls through, over
@@ -92,7 +101,21 @@ func shownFailure(base string, err error) error {
 // defaultRetryWait is how long the retry waits when the response names no wait (retryable).
 const defaultRetryWait = time.Second
 
+// RoundTrip makes one model call (send) and records the error status its final attempt was
+// answered with, or none (modelTransport.refused).
 func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.send(req)
+	status := 0
+	if err == nil && resp.StatusCode >= http.StatusBadRequest {
+		status = resp.StatusCode
+	}
+	t.refused.Store(int32(status))
+	return resp, err
+}
+
+// send makes one model call: its first attempt, and the one resend or retry the response or the
+// transport error of that attempt calls for.
+func (t *modelTransport) send(req *http.Request) (*http.Response, error) {
 	var body []byte
 	if req.Body != nil {
 		var err error
@@ -105,11 +128,15 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Once for the call, so the retry sends the very bytes the first attempt sent.
 	body = t.inFinalOrder(body)
 	ctx := req.Context()
+	// unauthorized is whether the endpoint answered the first attempt 401, so this attempt is the
+	// call's one resend, which carries the token read again.
+	unauthorized := false
 	for attempt := 0; ; attempt++ {
 		var key string
-		// Azure signs its own calls: the provider's credential middleware sets the header,
-		// and this transport reads no token for it.
-		if t.kind != AzureAnthropic {
+		// Azure signs its own calls: the provider's credential middleware sets the header above
+		// this transport, which reads no token for it but for the resend after a 401, a request
+		// the middleware never sees.
+		if t.kind != AzureAnthropic || unauthorized {
 			var err error
 			if key, err = t.token(ctx); err != nil {
 				return nil, fmt.Errorf("reading the %s token: %w", t.kind, err)
@@ -127,6 +154,11 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			r.Header.Set("X-Api-Key", key)
 		case OpenAIResponses, OpenAIChat, SystemOne:
 			r.Header.Set("Authorization", "Bearer "+key)
+		case AzureAnthropic:
+			// The header the middleware sets for the token languageModel hands it.
+			if unauthorized {
+				r.Header.Set("Authorization", "Bearer "+key)
+			}
 		}
 		if len(t.query) > 0 {
 			q := r.URL.Query()
@@ -139,6 +171,14 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			r.URL.RawQuery = q.Encode()
 		}
 		resp, err := t.base.RoundTrip(r)
+		// A 401 to the first attempt is sent again at once, with the token read again, so a token
+		// file rewritten since the first attempt read it is read. A second 401 is the caller's.
+		if attempt == 0 && err == nil && resp.StatusCode == http.StatusUnauthorized {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			unauthorized = true
+			continue
+		}
 		if wait, retry := retryable(resp, err, t.clock); retry && attempt == 0 && waitable(ctx, wait, t.clock, t.end) {
 			if resp != nil {
 				_, _ = io.Copy(io.Discard, resp.Body)

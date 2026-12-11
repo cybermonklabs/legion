@@ -21,8 +21,8 @@
 //
 // Like admission_issues_live_test.go it carries no build tag and runs in the ordinary
 // `go test ./internal/daemon/`, over the broker that package's other tests take (workflowNATS):
-// `.github/go-legs.yaml` runs this package in the race legs, daemon-go-race-legs of
-// .github/workflows/ci-job-daemon-go.yaml, whose check runs are `daemon-go / daemon-go-race (leg <n>)`.
+// the daemon's Go targets run this package in the race legs, daemon-go-race-legs of
+// .github/workflows/ci-job-daemon-go.yaml, whose check runs are `daemon-go / daemon-go-race (daemon <n>)`.
 package daemon
 
 import (
@@ -140,10 +140,10 @@ func newP0StartLive(t *testing.T) *p0StartLive {
 
 // handOver is a person handing root number n, a new root of the project, to Legion in Dispatch:
 // the board shows it todo with Legion's label under parent ("" for none) at priority, and
-// Dispatch's issue.updated event of that move is published for the daemon's consumer, which reads
-// it as it reads any issue event. The event's issue has the keys of the hand-written events of
-// internal/intake/testdata/dispatch-resolved, with the title and the repository a real event
-// carries too. It answers the root's key.
+// Dispatch's issue.updated event of that move is stored on the board and published for the
+// daemon's consumer (publishDispatch), which reads it as it reads any issue event. The event's
+// issue has the keys of the hand-written events of internal/intake/testdata/dispatch-resolved,
+// with the title and the repository a real event carries too. It answers the root's key.
 func (r *p0StartLive) handOver(n int, parent string, priority liveDispatchPriority) string {
 	t := r.t
 	t.Helper()
@@ -163,14 +163,10 @@ func (r *p0StartLive) handOver(n int, parent string, priority liveDispatchPriori
 		"created_at": at, "updated_at": at,
 	}
 	maps.Copy(issue, priority.fields())
-	payload, err := json.Marshal(map[string]any{
-		"id": n, "issue_key": key, "artifact_id": nil, "project": r.cfg.Project, "seq": 2, "type": "issue.updated",
+	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+		"issue_key": key, "artifact_id": nil, "project": r.cfg.Project, "seq": 2, "type": "issue.updated",
 		"actor": map[string]string{"kind": "user", "id": "human"}, "notify": true, "created_at": at, "payload": issue,
 	})
-	if err != nil {
-		t.Fatalf("encode the Dispatch event of %s: %v", key, err)
-	}
-	r.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch", key+"-handed-over", string(payload))
 	r.roots = append(r.roots, key)
 	fields, err := json.Marshal(priority.fields())
 	if err != nil {
@@ -265,11 +261,12 @@ func holdsSlot(state api.State, key string) bool {
 	return slices.Contains(state.Admission.Active, key) && state.Issues[key].Slot != nil
 }
 
-// waitsFirst says whether the state shows key first in the admission line, holding no slot.
+// waitsFirst says whether key is first in the currently ranked admission line, holding no slot.
 func waitsFirst(state api.State, key string) bool {
 	waiting := state.Admission.Waiting
 	issue := state.Issues[key]
-	return len(waiting) > 0 && waiting[0] == key && issue.WaitingLine != nil && issue.Slot == nil
+	return state.Admission.Rank != nil && state.Admission.Rank.Unread == nil &&
+		len(waiting) > 0 && waiting[0] == key && issue.WaitingLine != nil && issue.Slot == nil
 }
 
 // priorityText is a priority of the state as Dispatch names it, P0 to P3, or "none" for a field

@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
   The daemon's outbox no longer runs a waiting row every 64 seconds for as long as it waits. A row
   that publishes a message to a role (a notice, a controller notice, a merge-queue removal, a
-  merge forward, a hook prompt, a phase end, a role message or an update ask)
+  merge forward, a hook prompt, a phase end, a review-cap prompt, a role message or an update ask)
   now reads the role's claim in the daemon's own record before each publish. While the role has no
   claim, because its start is still owed, or its launch has not registered a session, the row
   publishes nothing. While a launch has not said it is ready, or the claim is suspended by any
@@ -40,6 +40,12 @@ body: |-
   architect takes it, or its architect's claim fails or retires. The line `outbox notice not
   re-held again` is no longer written for a count, and a catch-up keeps its claims on the decisions
   it names until a publish of it is taken.
+
+  A failed-forward report of a notice about an unreadable pod cannot become a recorded delivery
+  when the successful HTTP answer arrives later. The delivery outcome commits with the row's
+  deletion. An early failure keeps the original row on its existing wait instead of queuing a
+  second copy beside it; a later successful lease can still record delivery. A report after the
+  row finished keeps the idempotent copy path, without a resend-count limit.
 
   A waiting row is logged once when its wait starts (`outbox row waits`, at Info), once when it
   has waited 30 minutes, and once when it ends (`outbox row's wait ended`, at Info, with how long it

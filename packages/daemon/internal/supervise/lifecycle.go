@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -53,9 +55,11 @@ func (start StartWork) kept() StartWork {
 }
 
 // ErrStartLeft is a start the machine judged no longer the work of its claim's issue
-// (startHolds): the issue has left the phase or the run the start was queued for. The claim is
-// left exactly as it was, with no process started, and the start's runner finishes its row
-// without acting, as its own read would have had it come later (internal/daemon's outbox).
+// (startHolds): the issue has left the phase or the run the start was queued for. The decision
+// changes nothing of the claim and starts no process; the start's runner starts no process
+// either, and finishes its row once the claim has taken any re-admission the row carries
+// (Machine.TakeReadmission), which can end a hold of its failed launches (internal/daemon's
+// outbox).
 var ErrStartLeft = errors.New("the issue has left the phase or the run this start was queued for")
 
 // startHolds is ErrStartLeft where start's work is not the work of the claim's issue now, nil where
@@ -143,6 +147,10 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	}
 	c := m.stored()
 	c.Start = start.kept()
+	// The decision that brings the claim back clears the step-suspension mark: this start readies it
+	// for its step's own agent, which holds the session from here or begins a new one, so no start
+	// that names no agent is to leave it suspended for a step again (Claim.StepSuspended).
+	c.StepSuspended = false
 	held := m.claim.SessionAgent
 	var abandoned AbandonedSession
 	if leave {
@@ -177,7 +185,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		m.settleOwedWrite(ctx, "AdmitClaim")
 	}
 	m.recorded(ctx, nil)
-	m.claim.TreeEpoch, m.claim.Start = bound.TreeEpoch, start.kept()
+	m.claim.TreeEpoch, m.claim.Start, m.claim.StepSuspended = bound.TreeEpoch, start.kept(), false
 	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
 			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)
@@ -424,12 +432,16 @@ func (m *Machine) watchAgain() {
 // call TimerRelaunch makes again, and kind the wake kind relaunchLater's caller recorded for the
 // launch it retries, which is the stale-plugin lane's own for a retry of that lane's launch and
 // WakeLaunch for every other. The two are one value so that one assignment sets both and one
-// clears both, and neither is left standing without the other. That is all the one value holds:
-// kind is the caller's argument, not read off the intent retry restores, so the two agree only
-// because each caller of relaunchLater passes that intent's kind (relaunchLater).
+// clears both, and neither is left standing without the other. kind is the caller's argument, not
+// read off the intent retry restores, so the two agree only because each caller of relaunchLater
+// passes that intent's kind (relaunchLater).
 type waitingRelaunch struct {
 	retry func(context.Context) error
 	kind  WakeKind
+	// until is the moment a launch held for its claim's failed launches may run
+	// (waitOutLaunchFailures), which a retry a person or the controller asks puts the hold back
+	// at where it launched nothing (retryHeldLaunch); the zero time for every other retry.
+	until time.Time
 }
 
 // relaunchLater leaves a claim whose process is already let go waiting launching with no process,
@@ -439,9 +451,10 @@ type waitingRelaunch struct {
 // interval, a start the session store could not answer or that waits for its pod's update
 // round, each at its own minute (startWaitsForStore, startWaitsForPodRound), a row the rebuild
 // after a refused claim write found naming a launch no process carries, at the probe interval
-// (rebuild), and a request's revive the window after a refused claim write held back, at the
-// window's end (reviveAfterWindow). Nothing else would relaunch such a claim before a restart,
-// which takes it up from what the store last holds.
+// (rebuild), a request's revive the window after a refused claim write held back, at the
+// window's end (reviveAfterWindow), and a launch held for its claim's failed launches, at the
+// moment the oldest of them is an hour old (waitOutLaunchFailures). Nothing else would relaunch
+// such a claim before a restart, which takes it up from what the store last holds.
 //
 // kind is the wake kind of the launch relaunch retries, recorded with it. A retry of a launch of
 // the stale-plugin lane is that lane's launch still owed, so the machine keeps the credit of the
@@ -467,9 +480,10 @@ type waitingRelaunch struct {
 //     again under WakeLaunch, as below.
 //   - relaunchAtProbe reads it off the intent of the try's launch, the one its retry restores
 //     (launchFromTop).
-//   - startWaitsForStore and startWaitsForPodRound pass WakeLaunch whatever launch they retry,
-//     and their retries restore no intent: each waits on a fault outside the daemon or on a pod's
-//     round, which can take hours, and a credit held that long would stop the lane.
+//   - startWaitsForStore, startWaitsForPodRound and waitOutLaunchFailures pass WakeLaunch whatever
+//     launch they retry, and their retries restore no intent: each waits on a fault outside the
+//     daemon, on a pod's round or on the hour of a claim's failed launches, which can take hours or
+//     takes one, and a credit held that long would stop the lane.
 //   - rebuild and reviveAfterWindow pass WakeLaunch: the rebuild has given back the plugin intent
 //     with everything else the refused decision held (giveBackHeld), and a request's revive
 //     restores none.
@@ -516,6 +530,7 @@ func (c Claim) Gone() bool { return IsGone(c.State) }
 func (m *Machine) Retree(ctx context.Context, tree string) error {
 	m.mu.Lock()
 	defer m.unlock()
+	m.section = "Retree"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
@@ -528,4 +543,65 @@ func (m *Machine) Retree(ctx context.Context, tree string) error {
 	m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", tree)
 	m.claim.Tree, m.claim.TreeEpoch = tree, 0
 	return m.persist(ctx)
+}
+
+// ErrStepLeft is a machine's refusal of a request whose reading of the record no longer holds
+// under the machine's lock, or at the cancel of a start in flight (Standing). The claim no
+// longer works the step the request was made for. Nothing of the claim changed.
+var ErrStepLeft = errors.New("the record no longer asks this claim for the step the request was made for")
+
+// standingKey is the context key Standing puts a request's standing under.
+type standingKey struct{}
+
+// standing is a request's reading of the record (Standing), and whether its first act passed it.
+type standing struct {
+	stands func(context.Context) (bool, error)
+	mu     sync.Mutex
+	passed bool
+}
+
+// Standing is ctx carrying stands, the check that a claim still works the role's step.
+// The route reads the worker before taking any lock. The machine checks that reading again
+// before acting and returns ErrStepLeft if it no longer holds. It normally checks under its lock.
+//
+// The first act that passes commits the request. Later acts of that request do not check again,
+// so a move after that act cannot leave the request half done. For a suspension that cancels a
+// start in flight, the check at the cancel commits the request before it takes the lock (Handle,
+// startCancelled). If the suspension cancels no start, it checks again under the lock.
+func Standing(ctx context.Context, stands func(context.Context) (bool, error)) context.Context {
+	return context.WithValue(ctx, standingKey{}, &standing{stands: stands})
+}
+
+// judgeStanding judges the standing ctx carries for an act on the claim token (Standing), and
+// answers nil for a ctx that carries none. pass is whether this judgment is one under a machine's
+// lock, which commits the request once it holds.
+func judgeStanding(ctx context.Context, token claim.Token, pass bool) error {
+	s, ok := ctx.Value(standingKey{}).(*standing)
+	if !ok {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.passed {
+		return nil
+	}
+	holds, err := s.stands(ctx)
+	if err != nil {
+		return fmt.Errorf("supervise: read again what the request on %s was made on: %w", token, err)
+	}
+	if !holds {
+		return fmt.Errorf("supervise: claim %s: %w", token, ErrStepLeft)
+	}
+	s.passed = pass
+	return nil
+}
+
+// startCancelled passes the standing ctx carries (Standing): its request's suspension cancelled a
+// start in flight on a judgment that held, so later acts do not check the standing again.
+func startCancelled(ctx context.Context) {
+	if s, ok := ctx.Value(standingKey{}).(*standing); ok {
+		s.mu.Lock()
+		s.passed = true
+		s.mu.Unlock()
+	}
 }

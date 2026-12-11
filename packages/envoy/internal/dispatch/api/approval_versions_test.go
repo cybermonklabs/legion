@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,7 +39,7 @@ func TestApprovalRequestFollowsDocumentVersions(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Moving approval", "A spec")
@@ -168,7 +169,7 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 				documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
-				t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
 			issue := createInteractionIssue(t, handler, "TEST", "Hand-back turn", "A spec")
@@ -334,7 +335,7 @@ func TestARewordlessHandBackKeepsTheQuestionsRevision(t *testing.T) {
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 				documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
-				t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
 			issue := createInteractionIssue(t, handler, "TEST", "Rewordless hand-back", "A spec")
@@ -528,7 +529,7 @@ func TestHeaderReviewAnswersMovedApprovalAskBeforeTheAgentHandsItBack(t *testing
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 				documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
-				t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
 			issue := createInteractionIssue(t, handler, "TEST", "Header review", "A spec")
@@ -618,7 +619,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 				Store: database, Events: doc.broker, Clock: doc.clock,
 				Identity: headerIdentity(database),
 			})
-			t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), doc.documentService) })
+			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), doc.documentService) })
 			return doc.documentService
 		})
 		issue := createInteractionIssue(t, doc.handler, "TEST", "Moving approval", "A spec")
@@ -636,7 +637,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		}](t, requested).Ask.ID
 		doc.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 		server := httptest.NewServer(doc.sockets.serve(doc.documentService.ServeHTTP))
-		t.Cleanup(server.Close)
+		testcleanup.Add(t, server.Close)
 		doc.wsURL = "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + doc.artifactID
 		return doc
 	}
@@ -644,7 +645,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		t.Helper()
 		peer := &syncedPeer{wsURL: doc.wsURL, sockets: doc.sockets, headers: headers, artifactID: doc.artifactID, doc: crdt.New()}
 		peer.connect(t)
-		t.Cleanup(peer.close)
+		testcleanup.Add(t, peer.close)
 		doc.peers = append(doc.peers, peer)
 		return peer
 	}

@@ -51,20 +51,25 @@ import (
 // (admission finds it in progress with no tree of the workflow's running): that move queues the
 // release of its Dispatch claim (workflow's leaveUnderOperator, dispatch://INFRA-3144), a row of
 // the issue that reads the issue from Dispatch before it judges anything (releaseClaim). The
-// test's Dispatch shows the issue unclaimed (runOutHoldBoard), so that row ends at its first run,
+// test's Dispatch shows the issue unclaimed (runOutDispatch), so that row ends at its first run,
 // and every row of the hold still finishes.
 func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResendTheArchitects(t *testing.T) {
 	t.Parallel()
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
-	cfg := workflowConfigOn(t, workflowNATS(t), runOutHoldBoard)
+	cfg := workflowConfigOn(t, workflowNATS(t), runOutDispatch)
 	cfg.EnvoyURL = server.URL
 	cfg.LaunchFailureLimit = 1
+	// No controller tick runs: the first is an hour after the runtime starts (controllerFirstWake,
+	// below) and the next an hour after that. A tick is an admission pass, and no pass may run
+	// once failed's tree is written (the wait before that write says why).
+	cfg.ControllerWakeInterval = time.Hour
 	rt := fake.NewRuntime()
 	var launched built
 	o := fakeRuntime(rt, &launched)
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.controllerFirstWake = time.Hour
 	d := startDaemon(t, cfg, o)
 
 	token, err := claim.ProjectToken(cfg.Project)
@@ -203,6 +208,28 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// A tree architect's own launch runs out on another tree, whose root is not done: the
 	// controller is told from a row of its own, and its topic refuses the first two tries.
 	failed := cfg.Project + "-2"
+	// No admission pass may run from the moment failed's tree is written. The operator opens that
+	// tree, and a tree open under the operator is not live to admission (record's treeLive), so a
+	// pass would take failed out of the workflow as a slot holder it does not run and queue the
+	// release of its claim; one that came before the architect's failure would also park the root,
+	// whose failure then writes no controller copy (workflow's claimFailed). The steps below run no
+	// pass and no controller tick runs (above), which leaves the rank reader: its answer to a read
+	// that a pass of the held tree asked for is a pass of its own (admit's passFact). So the test
+	// first waits until no read is out, which the state shows as a rank with no unread reason.
+	//
+	// A pass asks for a read only where it finds the line's rank not current (admit's needRank,
+	// from promoteHolds), and needRank writes the unread reason into the stored rank state in the
+	// pass's own transaction before the ask is published on its commit (askRank). Only the
+	// reader's answer clears the reason (applyRankRead), and its commit ends the read and drops
+	// every ask published before it; the pass that answer runs writes the reason again where it
+	// asks once more. The state's unread is that stored reason, or one of its own where the stored
+	// decision does not cover the line and the slot holders as they stand (blockers'
+	// admissionRank). No unread therefore says that every read asked has been answered and its
+	// fact applied, and that a pass over the records as they stand asks for none. The board's
+	// decision has no hidden inputs (testrank.Decision), so no expiry, itself a pass, follows it.
+	settled(t, d, "answer every delivery rank read it asked for", func(s api.State) bool {
+		return s.Admission.Rank != nil && s.Admission.Rank.Unread == nil
+	})
 	runningTree(failed, treelifecycle.AuthorityOperator)
 	died := "worker-died on " + failed
 	listener.refuseFirstOf(controllerTopic, died, 2)
@@ -242,36 +269,34 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	}
 }
 
-// runOutHoldBoard is workflowDispatch with the one read more that the held root's move out of the
-// workflow needs: the read of an issue of the project that the release of its Dispatch claim makes
-// first (record.ClaimRelease, releaseClaim). That read is dispatch.Client's IssueRow, whose first
-// read is the issue's row alone (GET /api/v2/issues/<key>?exclude=artifacts), which this board
-// answers, as liveDispatch does, with its path and its query exactly. It shows the issue with no
-// claim, so the row finds nothing to judge and ends. Every other call of the daemon's fails the
-// test, as workflowDispatch's do, the issue's /api/v2 and /api/v1 details among them: IssueRow
-// reads one of those only where Dispatch does not serve the row read.
-func runOutHoldBoard(t *testing.T, project string) string {
+// runOutDispatch is workflowDispatch's board with the issue-row reads the run-out test's claim
+// releases need: the held planner's root (<project>-1) and the failed tree architect's issue
+// (<project>-2). It answers GET /api/v2/issues/<key>?exclude=artifacts with an unclaimed issue
+// in the shape dispatch.Client.IssueRow decodes, so each release finds no claim and finishes.
+// workflowDispatch's answer has no body, which the client cannot decode and would retry while
+// the test waits for the tree's rows. Every other call fails the test, as workflowDispatch's do.
+func runOutDispatch(t *testing.T, project string) string {
 	t.Helper()
+	held, failed := project+"-1", project+"-2"
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
-		var body any
 		key, issue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
 		switch {
 		case servedBootCall(t, w, r, project):
-			return
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
-			body = []any{}
-		case r.Method == http.MethodGet && issue && r.URL.RawQuery == "exclude=artifacts" &&
-			strings.HasPrefix(key, project+"-") && !strings.Contains(key, "/"):
-			body = map[string]any{"key": key, "title": "held", "status": "in_progress", "labels": []string{},
-				"last_seq": 1, "project": project}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+				t.Errorf("write Dispatch issues: %v", err)
+			}
+		case r.Method == http.MethodGet && issue && (key == held || key == failed) && r.URL.RawQuery == "exclude=artifacts":
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"key": key, "project": project, "title": "held", "status": "in_progress", "rank": "U",
+				"last_seq": 1, "resolved_repo": "acme/widgets", "claim": nil,
+			}); err != nil {
+				t.Errorf("write Dispatch issue %s: %v", key, err)
+			}
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(body); err != nil {
-			t.Errorf("write %s: %v", r.URL.Path, err)
 		}
 	})
 }

@@ -2,10 +2,14 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // wantArchitectEndedLine is the one line a notice row writes when it finishes undelivered because
@@ -364,6 +369,82 @@ func TestNoticeReceiptTimeoutExceptionForAKeptRowQueuesNoCopy(t *testing.T) {
 	h.rehold(h.exceptionReport("receipt_timeout", rig.id, 0))
 	if held := oneCopyOfNotice(t, h.pool, rig.id); held.resends != 1 {
 		t.Fatalf("after the report of the finished row's publish the outbox holds %+v, want its first copy", held)
+	}
+}
+
+// A legacy report received during a confirmed publish cannot queue a copy beside the retained
+// original. A later successful lease must still record delivery under that original row's key.
+func TestNoticeReceiptTimeoutWithAnEarlyExceptionKeepsItsRowAndLaterRecordsDelivery(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var rig *noReaderReholdRig
+	var reported atomic.Bool
+	var failure []byte
+	result := make(chan error, 1)
+	architect := architectTopic(t, "LEGION-1")
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/") {
+			_, _ = w.Write([]byte(`{"holder":"ses_arch","holder_state":"live"}`))
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
+			http.Error(w, "unexpected listener route", http.StatusNotFound)
+			return
+		}
+		var body struct {
+			Topic     string `json:"topic"`
+			DedupeKey string `json:"dedupe_key"`
+			Payload   string `json:"payload"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if body.Topic == architect {
+			if body.DedupeKey != record.OutboxKey(rig.row) {
+				http.Error(w, "the publish changed the original row's dedupe key", http.StatusBadRequest)
+				return
+			}
+			if reported.CompareAndSwap(false, true) {
+				err := rig.runner.rehold(ctx, failure)
+				if err == nil {
+					err = rig.runner.rehold(ctx, failure)
+				}
+				result <- err
+				w.WriteHeader(http.StatusGatewayTimeout)
+				_, _ = w.Write([]byte(`{"reason":"receipt_timeout","holder":"ses_arch"}`))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"event_id":"tester-publish","holder":"ses_arch","holder_state":"live"}`))
+	}))
+	defer listener.Close()
+	rig = newNoReaderReholdRig(t, false, notify.New(listener.URL, ""))
+	failure = rig.report(t, "evt-before-receipt-timeout", 0)
+	if err := rig.runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the publish nobody confirmed: %v", err)
+	}
+	if !reported.Load() {
+		t.Fatal("the listener never reported the failed forward")
+	}
+	if err := testwait.Receive(t, "the early duplicate reports to finish", result); err != nil {
+		t.Fatalf("process the early duplicate reports: %v", err)
+	}
+	if copies := rig.copies(t); copies != 0 {
+		t.Fatalf("the retained original has %d copies beside it, want none", copies)
+	}
+	if rows := queuedNotices(t, rig.pool); len(rows) != 1 {
+		t.Fatalf("the outbox holds %v, want the original alone", rows)
+	}
+	rig.wantOutcome(t, "while the original waits after its receipt timeout", "", time.Time{})
+	rig.clock, _, _, _ = rowWait(t, rig.pool, rig.row)
+	if err := rig.runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the later successful publish: %v", err)
+	}
+	rig.wantOutcome(t, "after the later lease succeeds", store.NoReaderDelivered, rig.clock)
+	if got := rig.observed(t).Architect; got.Queued {
+		t.Fatalf("the delivered notice is still queued: %+v", got)
 	}
 }
 

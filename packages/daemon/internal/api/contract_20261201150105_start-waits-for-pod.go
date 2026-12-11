@@ -2,7 +2,7 @@ package api
 
 // 20261201150105 start-waits-for-pod: dispatch://INFRA-4333 -- each issue of `GET /legion/v1/state`
 // and of `GET /legion/v1/issues/{key}/record` gains `startWaitsForPod`, a list of role names
-// (`api.Issue.StartWaitsForPod`, projected from record.Store.StartsWaitingForPod): the roles of the
+// (`api.Issue.StartWaitsForPod`, projected from record.Store.StartsWaitingForPodSince): the roles of the
 // issue whose start row waits because the issue's pod was built before the deployment defined them
 // (its outbox row's awaits_pod_since, which RetryOutbox sets when a try of the start ends in that
 // wait, runtime.ErrAwaitsPodUpdate, and clears at any other end; pods.StartWaitsForPodSQL), each
