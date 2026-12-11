@@ -556,6 +556,12 @@ const searchAsOfAskDocument = `cross join lateral (select ` + askDocumentID + ` 
 // text_issues), else the project of its document (searchAsOfAskDocumentProject).
 var searchAsOfAskProject = `coalesce(i.project_key, ` + searchAsOfAskDocumentProject + `)`
 
+// searchAsOfAskDocumentAddress computes the document id of the ask aliased k as a subquery
+// row's column behind offset 0. This keeps the planner from folding the shadow lookup into
+// the artifacts join. The join compares plain uuid columns, so artifacts_pkey remains usable
+// under row security.
+const searchAsOfAskDocumentAddress = `(select case when k.artifact_id is null then (select b.block_artifact_id from asks b where b.id = k.id) else k.artifact_id end as id offset 0) document_address`
+
 // searchAsOfAskDocumentProject is the project at the cut of the document of the ask aliased k: the
 // document coalesce(artifact_id, block_artifact_id) names, which is the ask's own document where
 // it has one, else the document its typed block was in at the cut. A write changes
@@ -567,24 +573,21 @@ var searchAsOfAskProject = `coalesce(i.project_key, ` + searchAsOfAskDocumentPro
 // An ask has an issue or a document of its own, never both (asks_one_owner), so the shadow is read
 // only for an ask whose issue is not at the cut.
 //
-// The document id is computed as a subquery row's column behind offset 0, which keeps the
-// planner from folding the shadow lookup into the artifacts join. The join compares plain uuid
-// columns, so artifacts_pkey remains usable under row security.
+// The document id is computed by searchAsOfAskDocumentAddress.
 const searchAsOfAskDocumentProject = `(
            select p.key
-             from (select case when k.artifact_id is null then (select b.block_artifact_id from asks b where b.id = k.id) else k.artifact_id end as id offset 0) document_address
+             from ` + searchAsOfAskDocumentAddress + `
              join artifacts a on a.id = document_address.id
              join projects p on p.key = a.project_key)`
 
 // searchAsOfAskDocumentSession is the session whose conversation file the document of the ask
 // aliased k is at the cut, read as searchAsOfAskDocumentProject reads its project: null for a
 // document of a project and for an ask on no document. It is read for an ask of no project alone
-// (searchAsOfOwnedReadable), and no write moves a document between a project and a session. Its
-// document id is also a subquery-row column behind offset 0, so the artifacts join keeps
-// artifacts_pkey under row security.
+// (searchAsOfOwnedReadable), and no write moves a document between a project and a session.
+// Its document id is computed by searchAsOfAskDocumentAddress.
 const searchAsOfAskDocumentSession = `(
            select a.session_id
-             from (select case when k.artifact_id is null then (select b.block_artifact_id from asks b where b.id = k.id) else k.artifact_id end as id offset 0) document_address
+             from ` + searchAsOfAskDocumentAddress + `
              join artifacts a on a.id = document_address.id)`
 
 // searchAsOfDocumentLegs is searchDocumentKeywordLeg at the cut, a timestamptz literal: each

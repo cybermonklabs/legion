@@ -1318,10 +1318,7 @@ func sessionActorWrites() map[string]sessionActorWrite {
 		}
 		return nodes
 	}
-	v1(http.MethodPost, "/issues/{key}/lenses", authors(onIssue(func(_ *testing.T, _ *actorSweep, issue tourIssue, _ string) map[string]any {
-		return map[string]any{"on": "dispatch://" + issue.Key + "/spec", "kind": "trade-off"}
-	}), madeOne(graphstore.KindLens)))
-	v2(http.MethodPost, "/issues/{key}/lenses", authors(onIssue(func(_ *testing.T, _ *actorSweep, issue tourIssue, _ string) map[string]any {
+	both(http.MethodPost, "/issues/{key}/lenses", authors(onIssue(func(_ *testing.T, _ *actorSweep, issue tourIssue, _ string) map[string]any {
 		return map[string]any{"on": "dispatch://" + issue.Key + "/spec", "kind": "trade-off"}
 	}), madeOne(graphstore.KindLens)))
 	v1(http.MethodPost, "/issues/{key}/constraints", authors(onIssue(func(*testing.T, *actorSweep, tourIssue, string) map[string]any {

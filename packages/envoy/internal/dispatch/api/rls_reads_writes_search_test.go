@@ -624,12 +624,12 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 				return kind.Kind == "session"
 			})
 			if session < 0 {
-				t.Fatalf("%s's search coverage has no session entry, want %d sessions. Bob must not count HUSH's listed session %s",
-					reader.login, reader.want, hush.session)
+				t.Fatalf("%s's search coverage has no session entry, want %d sessions",
+					reader.login, reader.want)
 			}
 			if items := report.NotIndexed[session].Items; items != reader.want {
-				t.Errorf("%s's search coverage counts %d sessions, want %d. Bob must not count HUSH's listed session %s",
-					reader.login, items, reader.want, hush.session)
+				t.Errorf("%s's search coverage counts %d sessions, want %d",
+					reader.login, items, reader.want)
 			}
 		}
 	})

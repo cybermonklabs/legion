@@ -428,9 +428,10 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 // QueueCaused queues the append of what write stated under event, the event that caused it, and
 // the move of the nodes it wrote onto that event: a node row is the projection of its tuples and
 // may be written again, while a tuple may not be updated, which is why the tuples waited for this
-// call rather than being stamped after it. event is NoEvent where no event recorded the write, and
-// such a tuple carries the sentinel and no legacy_source_seq, as its row carries no source_seq
-// either; it is LatestEvent for an event the write phase appended right before this.
+// call rather than being stamped after it. event is NoEvent where no event recorded the write,
+// and such a tuple carries the sentinel, as its row carries no source_seq either. At NoEvent,
+// LegacyFromCause adds no legacy_source_seq, but a writer-supplied LegacySourceSeq is kept.
+// event is LatestEvent for an event the write phase appended right before this.
 //
 // It is a function of this package and not a method of Uncaused, so every call of it outside the
 // package is a call of the store's writer by its package's name, which the register of this
@@ -480,7 +481,7 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 //
 // On a batch made for a run (store.WriteBatch's Run), it appends with them one changed_by_run
 // tuple from each node the write marks changed (Node.Changed, Tuple.Changes) or names changed
-// (PlanChangedForRun) to that run's interaction, under event as every fact of the write is, unless
+// (PlanChangedForRun) to that run's interaction, under event, unless
 // the node already stands changed by that run. The run is the batch's, not the write's: the node
 // write appends nothing, so a writer whose nodes went in on another batch still names the run its
 // cause is appended for.

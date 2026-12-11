@@ -214,6 +214,7 @@ const SCHEMA_DERIVATIONS = [
   "ProjectAccessChangedEventPayload",
   "ProjectDefaultAssigneeUpdatedEventPayload",
   "ReferenceChangesPayload",
+  "ReferencesPublishedEventPayload",
   "ReplyBlock",
   "RepoProjectUpdatedEventPayload",
   "RoleUndeliveredEventPayload",
