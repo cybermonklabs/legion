@@ -102,7 +102,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 	fixtures := loadFixtures(t)
 	wantNames := []string{
 		"adjacent-lists", "ask-answer-holding-a-backslash-escape", "ask-answered", "ask-opening-with-a-list", "ask",
-		"bare-address-after-punctuation", "bare-addresses-each-with-its-own-host",
+		"astral-symbol-run-edges", "bare-address-after-punctuation", "bare-addresses-each-with-its-own-host",
 		"bare-addresses-the-tokenizer-reads-inside-an-address", "bare-person-address-holding-a-dot",
 		"bare-person-address-holding-a-hyphen", "bare-url-trailing-punctuation",
 		"bare-url", "blockquote", "browser-list-spacing", "callout-blocks", "callout-nested", "callout",

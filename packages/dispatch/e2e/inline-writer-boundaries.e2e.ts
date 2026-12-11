@@ -5,12 +5,12 @@
  *  `packages/proof-editor/tests/fixtures/inline-unicode-boundaries.json` (a strong, emphasis or
  *  strikethrough mark whose words start or end with U+0009, U+00A0, U+3000 or U+FEFF, or are that
  *  character alone, beside letters, at the paragraph's edges, right after a hard break, or beside
- *  a symbol outside the Basic Multilingual Plane), the corpus files
- *  `punctuation-led-strong-after-a-letter.md`,
+ *  a symbol outside the Basic Multilingual Plane), the corpus files `astral-symbol-run-edges.md`
+ *  (a strong, emphasis or strikethrough run whose edge is a symbol outside the Basic Multilingual
+ *  Plane right beside a letter), `punctuation-led-strong-after-a-letter.md`,
  *  `strong-beside-words.md`, `strikethrough-on-punctuation-after-a-letter.md` and
- *  `two-spaces-before-strong.md` of `pmdoc/testdata/corpus/`, a strong, emphasis or
- *  strikethrough run whose edge is a symbol outside the Basic Multilingual Plane right beside a
- *  letter, and an authorship span after two spaces, which the editor makes as a person types.
+ *  `two-spaces-before-strong.md` of `pmdoc/testdata/corpus/`, and an authorship span after two
+ *  spaces, which the editor makes as a person types.
  *
  *  A priority's description is the one page that stores the live editor's `getMarkdown()`
  *  (`web/src/features/priorities/PriorityDescription.tsx`, `save`); the live editor's clipboard
@@ -169,48 +169,30 @@ const SPACES_BEFORE = [paragraph(`  Zed ${WORD}`, [["strong", 2, 5]])];
  *  between the letters `a` and `c`. */
 const STRUCK_PUNCTUATION = [paragraph("a.bc", [["strike_through", 1, 3]])];
 
-/** The delimiter each mark the inventory names is written with. */
-const DELIMITER = { emphasis: "*", strikethrough: "~~", strong: "**" } as const;
-
-/** Each code point of `text` as its hexadecimal numeric character reference. */
-function references(text: string): string {
-  return [...text].map((char) => `&#x${char.codePointAt(0)?.toString(16).toUpperCase()};`).join("");
-}
-
-/** The twelve paragraphs of `astral symbol run edges keep their marks`: strong, emphasis and
- *  strikethrough, each with U+1F600 and with U+1D11E, symbols outside the Basic Multilingual
- *  Plane, at the run's leading edge right after a letter (plain `see a`, the mark over the symbol
- *  and `Zed`, plain ` here`) or at its trailing edge right before one (plain `see `, the mark over
- *  `Zed` and the symbol, plain `a here`). Each is named by its mark, symbol and edge, and has its
- *  seed: every character of its plain and marked text a numeric character reference, and each
- *  delimiter as it is. */
-const ASTRAL_ROWS = (["strong", "emphasis", "strikethrough"] as const).flatMap((mark) =>
+/** The twelve paragraphs of `astral-symbol-run-edges`: strong, emphasis and strikethrough, each
+ *  with U+1F600 and with U+1D11E, symbols outside the Basic Multilingual Plane, at the run's
+ *  leading edge right after a letter (plain `see a`, the mark over the symbol and `Zed`, plain
+ *  ` here`) or at its trailing edge right before one (plain `see `, the mark over `Zed` and the
+ *  symbol, plain `a here`). Each is named by its mark, symbol and edge. */
+const ASTRAL_EDGES = (["strong", "emphasis", "strikethrough"] as const).flatMap((mark) =>
   [0x1f600, 0x1d11e].flatMap((point) => {
     const symbol = String.fromCodePoint(point);
     const edges = [
       ["leading", "see a", `${symbol}Zed`, " here"],
       ["trailing", "see ", `Zed${symbol}`, "a here"],
     ] as const;
-    return edges.map(([edge, before, marked, after]) => {
+    return edges.map(([edge, before, marked, after]): Expected => {
       const from = [...before].length;
-      const expected: Expected = {
+      return {
         name: `${mark} U+${point.toString(16).toUpperCase()} ${edge}`,
         reading: {
           marks: [[SCHEMA_MARK[mark], from, from + [...marked].length]],
           text: before + marked + after,
         },
       };
-      const delimiter = DELIMITER[mark];
-      const seed =
-        references(before) + delimiter + references(marked) + delimiter + references(after);
-      return { expected, seed };
     });
   })
 );
-const ASTRAL_EDGES = ASTRAL_ROWS.map(({ expected }) => expected);
-/** The description of `astral symbol run edges keep their marks`: each row's seed as a
- *  paragraph. */
-const ASTRAL_DESCRIPTION = `${ASTRAL_ROWS.map(({ seed }) => seed).join("\n\n")}\n`;
 
 /** What the person types into a new paragraph of an issue's document: two U+0020 and a word. */
 const SPACED_WORD = "  Zed";
@@ -633,10 +615,11 @@ test("strikethrough opening on punctuation after a letter keeps its mark in both
 // SLOW(>=2s): a priority of 12 paragraphs written and drawn, a copy, two Go renderings and five
 // bun runs.
 test("astral symbol run edges keep their marks", async ({ browser }) => {
+  const entry = corpusEntry("astral-symbol-run-edges", ASTRAL_EDGES);
   await withPriority(
     browser,
     "Astral symbol run edges written",
-    ASTRAL_DESCRIPTION,
+    entry.markdown,
     ASTRAL_EDGES,
     async (page, editor) => {
       // The clipboard's text/plain is the live serializer's output for the whole document.
@@ -645,7 +628,7 @@ test("astral symbol run edges keep their marks", async ({ browser }) => {
       const { text: live } = await copyFrom(editor);
       const records = [];
       for (const [writer, written] of [
-        ["headless", engineWriting(ASTRAL_DESCRIPTION)],
+        ["headless", engineWriting(entry.markdown)],
         ["live", live],
       ] as const) {
         const rendered = (await markdownRoundTrip({ markdown: written })).markdown;
