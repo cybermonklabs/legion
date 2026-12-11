@@ -16,8 +16,9 @@ var (
 	// keeps no closing parenthesis in its host; `[` and `]` stay for an IPv6 host.
 	urlRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://([^/?#\s"'<>(),;]*)`)
 	// The userinfo of a URL, through its @: refused except ssh://git@, then read as git@
-	// so no later finding prints a URL's user or password.
-	userinfoRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s"'<>(),;@]*@`)
+	// so no later finding prints a URL's user or password. Userinfo can contain punctuation
+	// that ends a pathless URL in prose, so its match must extend through that punctuation.
+	userinfoRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s"<>@]*@`)
 	// An email address, and the user@host of a git address.
 	emailRE = regexp.MustCompile(`([A-Za-z0-9._%+-]+(?:\[bot\])?)@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)`)
 	// A host outside a URL or an email: a name ending in a suffix the scrub refuses.

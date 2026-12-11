@@ -122,6 +122,7 @@ func TestTheGeneratorRefusesAURLThatCarriesUserinfo(t *testing.T) {
 		{name: "a URL's password", file: "issue_comment-created.json", old: "You are totally right!", new: "https://user:" + password + "@example.invalid/x", names: []string{".comment.body", "a URL that carries userinfo"}, never: password},
 		{name: "a URL's password with a port", file: "issue_comment-created.json", old: "You are totally right!", new: "https://user:" + password + "@example.invalid:8443/x", names: []string{".comment.body", "a URL that carries userinfo"}, never: password},
 		{name: "a URL's password in a login field", file: "check_run-created.json", old: `"login": "scrubbed-login-1"`, new: `"login": "https://user:` + password + `@example.invalid/x"`, names: []string{".login", "a login the scrub did not write", "a URL that carries userinfo"}, never: password},
+		{name: "a URL's punctuated password in a login field", file: "check_run-created.json", old: `"login": "scrubbed-login-1"`, new: `"login": "https://user:` + password + `),;'tail@example.invalid/x"`, names: []string{".login", "a login the scrub did not write", "a URL that carries userinfo"}, never: password},
 	})
 }
 

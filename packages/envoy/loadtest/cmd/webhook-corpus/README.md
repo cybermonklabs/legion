@@ -526,6 +526,8 @@ Whole-package suites run in CI, not an issue pod.
 | `TestTheGeneratorRefusesARealHost` | Refuse unsanitized hosts. |
 | `TestTheGitHubPayloadMatchesItsActionLabel` | The action `none` requires an absent payload `action`, not `none`, an empty string or null; other actions must be present and equal the label. |
 | `TestTheGeneratorRefusesATokenShapedString` | Refuse credentials without printing them. |
+| `TestTheGeneratorRefusesAURLThatCarriesUserinfo` | Refuse URL userinfo without printing its user or password, including a port and a URL in a login field. |
+| `TestTheScanPassesTheScrubsURLsInText` | Accept scrubbed URLs surrounded by parentheses, commas and semicolons, plus SSH URLs and git addresses. |
 | `TestTheGeneratorRefusesAnUnscrubbedLogin` | Refuse unsanitized logins. |
 | `TestADerivedPayloadThatFailsItsSchemaIsRefused` | Validate derivations and reject missing required fields or absent upstream schemas. |
 | `TestTheManifestNamesEachDerivedPayload` | Source hashes, exact transformations and schema validation for all eight derivations. |
