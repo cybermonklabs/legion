@@ -43,9 +43,10 @@ name: CI job plugin-pack
 #   * Oh My Pi at the pin .omp-pin names, which the tests install their plugins on
 #     (internal/testbin's OMP refuses on GitHub Actions without LEGION_TEST_OMP). It is installed
 #     by .github/actions/install-omp from the release archive, checked against its pinned sha256.
-#   * setup-go and the go-daemon cache restore. The step compiles internal/daemon's test binary,
-#     with no race detector, on the dependencies the go-daemon entry holds, so it restores that
-#     entry.
+#   * setup-go, and no Go cache restore. Bazel builds the tests' binary with its own Go SDK and
+#     the tests run no go; the host go runs `go env` for setup-bazel's export-go-env and
+#     bazel-test's `go tool test2json`, which builds the standard library's cmd/test2json and
+#     reads no module (.github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners).
 # That job starts no database, no tmux, no uv and no container image.
 #
 # What the step-models-chain job runs is the e2e-tagged tests of the same package that
@@ -94,9 +95,8 @@ jobs:
     runs-on: ubuntu-24.04
     # The step's own -timeout is 15 minutes, as the daemon's plain step carries, so a hung pack
     # prints the goroutine dump that names it before the runner cancels the job. Around it are
-    # the Bun install, the Oh My Pi install and the Go build of internal/daemon's test binary,
-    # which the cache restore above makes incremental; 30 minutes leaves that setup room on a
-    # slow runner and still fails inside the hour.
+    # the Bun install, the Oh My Pi install and Bazel's build of internal/daemon's test binary;
+    # 30 minutes leaves that setup room on a slow runner and still fails inside the hour.
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -125,18 +125,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-
-      # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: this step
-      # compiles internal/daemon's test binary, with no race detector, on the dependencies that
-      # entry holds.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
       # The tests run the Oh My Pi the worker image ships and refuse on GitHub Actions without
       # one (internal/testbin's OMP). The pin is read from .omp-pin, the repository's one copy of
@@ -260,7 +248,7 @@ jobs:
           token: ''
           cache: false
 
-      # go-daemon, shared with typecheck, daemon-go, plugin-pack and pi-legion. This step compiles
+      # go-daemon, shared with typecheck, daemon-go and pi-legion. This step compiles
       # internal/daemon's test binary under -tags e2e, with no -race. It reads the module cache and
       # the objects of the packages that binary imports, which the fill's build of every package's
       # test binary leaves (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).

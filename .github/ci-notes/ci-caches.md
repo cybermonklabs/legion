@@ -82,8 +82,8 @@ more, and build nothing.
 Nine Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
-go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
-(envoy-go-build and its readme-guard job, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
+go-daemon (typecheck, daemon-go, step-models-chain and pi-legion), go-envoy
+(envoy-go-build and its readme-guard job, listener-server-change, envoy-e2e-local, envoy-session-stall
 and envoy-refill, the embedder and ask-card jobs of .github/workflows/dispatch-browser.yaml,
 the re-record job of .github/workflows/dispatch-browser-nightly.yaml, and ci-caches.yaml's
 envoy, envoy-darwin-vet and envoy-linux-vet jobs), go-envoy-test
@@ -110,13 +110,23 @@ go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directo
 the GOCACHE of that step's env) and go-envoy-infra (envoy-infra-build and envoy-infra-go, and the
 build job of release-envoy-infra.yaml).
 
+A job restores a family only where its own host go reads one: a run step's go build, run, test or
+vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`),
+such as daemon_test's builds of the Envoy binaries, a go vet target, or bazel-test's `go tool
+test2json` after a go_test. Bazel compiles a job's own Go tests with its own Go SDK, so a job
+whose host go does nothing more restores no family. Two such jobs restore none: plugin-pack, whose
+tests run Oh My Pi, `bun pm pack` and tar, and whose host go builds only the standard library's
+cmd/test2json for bazel-test, which reads no module; and envoy-go-checks, whose unit holds no
+go_test and whose harnesses that name go put a stand-in go on PATH, so its host go runs `go env`
+and nothing else.
+
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
 objects. So each family is filled on every architecture one of its readers runs on, one matrix
 leg per runner: go-notices and go-envoy-race on ubuntu-24.04-arm alone, where lint and the race
 lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-arm and on
 ubuntu-24.04 both, since each has a reader on each (typecheck and the envoy lanes but one on the
-first; daemon-go, plugin-pack, step-models-chain, pi-legion, envoy-go-build, envoy-go-checks,
+first; daemon-go, step-models-chain, pi-legion, envoy-go-build,
 the browser lane, the two-build jobs and the release builds on the second);
 and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
 envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
@@ -178,9 +188,9 @@ says) and builds from nothing.
 
 ## What the go-daemon fill builds on each leg
 
-go-daemon keys on packages/daemon/go.mod's Go: ci.yaml's typecheck, daemon-go, plugin-pack,
+go-daemon keys on packages/daemon/go.mod's Go: ci.yaml's typecheck, daemon-go,
 step-models-chain and pi-legion set Go up from it. One leg per runner, because typecheck runs on
-ubuntu-24.04-arm and the other four on ubuntu-24.04, and the key carries the runner's
+ubuntu-24.04-arm and the other three on ubuntu-24.04, and the key carries the runner's
 architecture. Each leg builds what its runner's readers build: typecheck's vet on both, and the
 test and race builds on the x86_64 leg alone, since no job that reads the arm64 entry runs them.
 Each push fills it again from its newest
@@ -214,7 +224,7 @@ race build compiles 1,474 packages outside the standard library, so most of it i
 go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
 writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
 service, and the build cache this entry holds is what a compile leaves. The x86_64 leg alone:
-daemon-go, plugin-pack, step-models-chain and pi-legion run on ubuntu-24.04; their tests are
+daemon-go, step-models-chain and pi-legion run on ubuntu-24.04; their tests are
 Bazel runs, and the host go they run (the Bazel tests that call it through setup-bazel's
 `export-go-env`, and Stage 1's `go build ./cmd/legion`) reads these objects.
 
@@ -261,7 +271,7 @@ go-envoy keys on packages/envoy/go.mod's Go, the module every job that restores 
 Each push fills it again from its newest entry
 (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). One leg per
 runner: the envoy lanes that restore it run on ubuntu-24.04-arm, and envoy-go-build,
-envoy-go-checks, the browser lane's embedder and ask-card, the nightly browser re-record and ci-caches.yaml's
+the browser lane's embedder and ask-card, the nightly browser re-record and ci-caches.yaml's
 darwin and linux vets restore it on ubuntu-24.04.
 
 The envoy job builds the two binaries envoy-e2e-local's scripts/e2e-local.sh and
