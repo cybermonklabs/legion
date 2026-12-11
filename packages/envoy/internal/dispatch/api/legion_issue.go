@@ -36,7 +36,8 @@ import (
 // /api/v2/issues/{key} (include=legion): the issue, the project its row names, whether that
 // project names a Legion daemon, the issue's state as that daemon recorded it, the newest read of
 // the daemon, and the revision of the issue's runs.
-// Mirrors packages/contracts/src/dispatch-api.ts's LegionIssueResponse exactly.
+// The contracts package generates LegionIssueResponse from this Go type
+// (packages/contracts/scripts/gen-api.ts).
 type legionIssueResponse struct {
 	Issue string `json:"issue"`
 	// Project is the issue row's project_key: the project whose daemon the state and the read are

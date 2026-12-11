@@ -94,7 +94,9 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 		t.Fatal(err)
 	}
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@main", "zeta/tools": "zeta/tools@main", "orbit/gadgets": "orbit/gadgets@main"})
-	client := &repositoryDispatch{}
+	// The consumers below prepare through w, so they reach this fake, and read each event back from
+	// it: it serves the event a test shelves before it publishes it, and fails t for any other.
+	client := &repositoryDispatch{outboxDispatch: outboxDispatch{t: t}}
 	if installs.missing == nil {
 		installs.missing = map[string]bool{}
 	}
@@ -141,7 +143,8 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 	// applied inside its wait was the machine's to decide. hangGuardAckWait is longer than the
 	// rows' waits.
 	if w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{Project: "LEGION", Repositories: heard, Logger: quietLogger(),
-		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, PrepareRepository: w.prepareRepository}); err != nil {
+		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, PrepareRepository: w.prepareRepository,
+		ReadDispatchEvent: w.dispatch.IssueEvent, ReadDispatchProjectEvent: w.dispatch.ProjectEvent}); err != nil {
 		t.Fatal(err)
 	}
 	return w, client, installs, stream, js
@@ -779,7 +782,7 @@ func TestAnUnreadEventIsAcknowledgedSoTheBootAdmitsRootsOnServedRepositories(t *
 	client.mu.Unlock()
 	repo := "zeta/tools"
 	if _, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-501.issue.updated",
-		retainedIssueEnvelope(t, failing.Key, 501, 1, "todo", map[string]string{"kind": "user", "id": "a-person"}, &repo)); err != nil {
+		client.events.shelve(t, retainedIssueEnvelope(t, failing.Key, 501, 1, "todo", map[string]string{"kind": "user", "id": "a-person"}, &repo))); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.reconcile(ctx); err != nil {
@@ -1220,7 +1223,7 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 	client.show(issue(unrelated, "acme/widgets", "backlog", false, "", 1))
 	repo := "acme/widgets"
 	if _, err := js.Publish(ctx, "notifications.dispatch.issue."+unrelated+".issue.updated",
-		retainedIssueEnvelope(t, unrelated, 1499, 1, "backlog", map[string]string{"kind": "user", "id": "a-person"}, &repo)); err != nil {
+		client.events.shelve(t, retainedIssueEnvelope(t, unrelated, 1499, 1, "backlog", map[string]string{"kind": "user", "id": "a-person"}, &repo))); err != nil {
 		t.Fatal(err)
 	}
 	// The root's own event, applied while GitHub fails zeta/tools, leaves zeta/tools unread.
@@ -1858,8 +1861,9 @@ func TestARecoveryTellsNothingOnceAChildUnderALaggingTodoParentIsRecorded(t *tes
 	}
 }
 
-// childEnvelope is the Dispatch todo event of key, a child of parent on repo, at seq, as the
-// Dispatch consumer reads it off the stream.
+// childEnvelope is Dispatch's todo event id of key, a child of parent on repo, at seq, as the
+// Dispatch consumer reads it off the stream, under the event id dispatch-<id>. A test shelves it
+// in its fake Dispatch before it publishes it.
 func childEnvelope(t *testing.T, key, parent, repo string, id, seq int64) []byte {
 	t.Helper()
 	issue := map[string]any{"key": key, "status": "todo", "title": key, "rank": "A", "parent": parent, "labels": []string{}, "resolved_repo": repo}
@@ -1867,8 +1871,9 @@ func childEnvelope(t *testing.T, key, parent, repo string, id, seq int64) []byte
 	if err != nil {
 		t.Fatal(err)
 	}
-	envelope, err := json.Marshal(map[string]any{"event_id": fmt.Sprintf("dispatch-%s-%d", key, seq), "source": "dispatch", "source_event_id": fmt.Sprint(id), "topic": "issue",
-		"dedupe_key": fmt.Sprintf("dispatch-%s-%d", key, seq), "issued_at": 1, "payload_summary": "issue updated", "payload": string(event), "trace_id": "child"})
+	eventID := fmt.Sprintf("dispatch-%d", id)
+	envelope, err := json.Marshal(map[string]any{"event_id": eventID, "source": "dispatch", "source_event_id": fmt.Sprint(id), "topic": "issue",
+		"dedupe_key": eventID, "issued_at": 1, "payload_summary": "issue updated", "payload": string(event), "trace_id": "child"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2048,7 +2053,8 @@ func (h *heldRecovery) behind(t *testing.T, key string) {
 	t.Helper()
 	h.seq++
 	h.client.show(issue(key, "acme/widgets", "todo", false, heldTree, 1))
-	if _, err := h.js.Publish(context.Background(), "notifications.dispatch.issue."+key+".issue.updated", childEnvelope(t, key, heldTree, "acme/widgets", 2000+h.seq, 1)); err != nil {
+	if _, err := h.js.Publish(context.Background(), "notifications.dispatch.issue."+key+".issue.updated",
+		h.client.events.shelve(t, childEnvelope(t, key, heldTree, "acme/widgets", 2000+h.seq, 1))); err != nil {
 		t.Fatal(err)
 	}
 }

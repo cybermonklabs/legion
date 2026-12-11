@@ -1271,8 +1271,21 @@ func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 		// the sweep its usual millisecond would read the same keep line whichever of the two
 		// reads wrote it, under any -timeout.
 		s.recheck = time.Hour
+		// The pass runs under a context of its own, which the row's end cancels before it waits for
+		// the pass, as startPass's cleanup waits: a row that fails while the pass still runs, in its
+		// recheck among it, leaves no pass behind. startPass is in gitpack_test.go, which builds on
+		// Linux alone, and this file builds on every platform.
+		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
-		go func() { defer close(done); s.pass(context.Background(), false) }()
+		go func() { defer close(done); s.pass(ctx, false) }()
+		t.Cleanup(func() {
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(cleanupBeforeDeadline(t)):
+				t.Errorf("the sweep's pass did not return after the row cancelled it, by the teardown's bound")
+			}
+		})
 		awaitPass(t, done, log)
 		requireKept(t, log, held, "a process of the container holds it open")
 	})

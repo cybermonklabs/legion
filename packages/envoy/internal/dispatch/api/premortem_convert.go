@@ -30,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -90,11 +91,11 @@ type PremortemDocument struct {
 // sections - null for a document converted already, with the verdict's display tree for a caller
 // of the route that sent `Dispatch-Trees: 1` (PremortemReport.shape).
 type PremortemLens struct {
-	Address     *string           `json:"address"`
-	Kind        string            `json:"kind"`
-	On          string            `json:"on"`
-	Verdict     *string           `json:"verdict"`
-	VerdictTree model.DisplayTree `json:"verdict_tree,omitempty"`
+	Address     *string                  `json:"address"`
+	Kind        string                   `json:"kind"`
+	On          string                   `json:"on"`
+	Verdict     *string                  `json:"verdict"`
+	VerdictTree displaymodel.DisplayTree `json:"verdict_tree,omitempty"`
 }
 
 // PremortemRisk is one risk a conversion writes under the lens: its number in the document, its

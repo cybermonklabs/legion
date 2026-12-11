@@ -1034,16 +1034,12 @@ another person:
   enrollment, the second person's. `agent-secrets whoami` reads the enrollment's record, so for the
   old enrollment it still names the first person;
 - the grant log (`GET /v1/grant-log`) and the record of each request's approval keep naming the
-  first person, since they read the enrollment's record. Their **Live grants** (`GET /v1/grants`)
-  still finds the pod's grants, which it selects by that record, but names no operator on them,
-  since the pod no longer acts for them: they see each one they may see, and end it only if they
-  approved it or its approver is `anyone`, withholding nothing from the pod. A grant the policy
-  gave the pod without asking names no approver either, so it is listed, as a service's pod's is,
-  to every signed-in person who may see it, and its row reads **Ends with its machine login**:
-  revoking the pod's login ends it, as its expiry does. A grant of a private project the first
-  person is not on, which the pod may get through its exchange entry, is hidden from them as from
-  anyone outside the project, and is on the pages of that project's people. Each new request's
-  `request.created` row records, in its own detail, the person the broker decided for: none.
+  first person, since they read the enrollment's record.
+  Their **Live grants** (`GET /v1/grants`) lists only the pod's grants whose recorded approver is that person or a group the broker lists them in, and names no operator on them, since the pod no longer acts for them.
+  They end such a grant as its approver or as a member of its approver group, and a grant of the pod whose approver is `anyone` as any full member who may see it may, withholding nothing from the pod.
+  A grant the policy gave the pod without asking names no approver, and the pod acts for no person, so that grant is on no person's list, as a service's pod's grant is: revoking the pod's login ends it, as its expiry does.
+  A grant of a private project the first person is not on, which the pod may get through its exchange entry, is hidden from them as from anyone outside the project, unless it names them as its approver.
+  Each new request's `request.created` row records, in its own detail, the person the broker decided for: none.
 
 After a move, have the second person revoke the pod's login on Dispatch's machine-login page, which
 ends the old enrollment, or replace the pod.

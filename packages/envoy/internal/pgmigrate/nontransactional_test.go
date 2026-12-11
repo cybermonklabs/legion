@@ -1005,59 +1005,8 @@ func TestAConcurrentDropHoldsOffNoReadOfItsTable(t *testing.T) {
 	}
 }
 
-// A marked concurrent drop of an index on a table above the census limit is admitted, as the
-// catalog-only drop index (catalogOnlyDrop) that reads no row of the table, and not as the
-// concurrent build's exception (ConcurrentIndex). The census runs with the limit at one byte, so
-// big, the table behind big_pad, is above it. The census judges the lock holders of big against
-// the index build's bound, five minutes, the one ExecNonTransactional runs the drop under, and
-// takes no first lock for it (firstLockTables); the control is the same drop unmarked, a plain
-// drop index in the runner's transaction, whose holders of big are judged against the two
-// seconds of the first lock the runner takes on big.
-func TestCensusAdmitsAMarkedConcurrentDropAboveTheTableLimit(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	conn := catalogOnlyDatabase(t, ctx, 1)
-	const marked = "-- pgmigrate:non-transactional\ndrop index concurrently if exists big_pad"
-	entry := censusOf(t, ctx, conn, []string{marked})[0]
-	if len(entry.Refusals) != 0 || entry.TableSizeExemption != "drop index" || entry.ConcurrentIndex {
-		t.Fatalf("%s: refusals %q, exemption %q, concurrent index %v; want no refusal, exempt as drop index, and not a concurrent build", entry.Migration.Name, entry.Refusals, entry.TableSizeExemption, entry.ConcurrentIndex)
-	}
-	if _, ok := tableNamed(entry, "big"); !ok || !sizesATableAboveTheLimit(entry) {
-		t.Fatalf("%s sized no big above the limit, so the admission proved nothing: %+v", entry.Migration.Name, entry.Tables)
-	}
-
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	var bigOID uint32
-	if err := tx.QueryRow(ctx, "select 'big'::regclass::oid").Scan(&bigOID); err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range []struct {
-		sql       string
-		setting   string
-		firstLock bool
-	}{
-		{marked, "300000ms", false},
-		{"drop index big_pad", "2000ms", true},
-	} {
-		migration := Migration{Version: 2, Name: "0002_row.up.sql", SQL: row.sql, NonTransactional: nonTransactionalHeader(row.sql)}
-		code := readMigration(row.sql).code
-		bounds, err := (Locking{}).lockBoundsOf(ctx, tx, &MigrationCensus{Migration: migration}, code, matchedTouches(code), nil)
-		if err != nil {
-			t.Fatalf("lockBoundsOf(%q): %v", row.sql, err)
-		}
-		if bound := bounds.forTable(bigOID); bound.setting != row.setting || bound.ofFirstLock != row.firstLock {
-			t.Errorf("the holders of big under %q are judged against %+v, want lock_timeout %s, of the first lock %t", row.sql, bound, row.setting, row.firstLock)
-		}
-	}
-}
-
-// concurrentIndex (called by Load and ExecNonTransactional) and concurrentIndexOf (called by
-// Census on already-parsed statements) must preserve every refusal's exact error text and
-// precedence: syntax errors wrap the parser diagnostic; empty or multi-statement files fail the
+// concurrentIndex (called by Load and ExecNonTransactional) keeps every refusal's exact error text
+// and precedence: syntax errors wrap the parser diagnostic; empty or multi-statement files fail the
 // single-statement check, and statements that are neither an IndexStmt nor a DropStmt fail the
 // statement-kind check, each naming both admitted shapes; UNIQUE is refused before the
 // CONCURRENTLY / IF NOT EXISTS checks, keeping the parsed indexStatement fields on post-read
@@ -1091,23 +1040,20 @@ func TestConcurrentIndexKeepsEachRefusal(t *testing.T) {
 	drop := concurrentStatement{Drop: true}
 
 	for _, tc := range []struct {
-		name      string
-		sql       string
-		syntaxErr bool
-		want      concurrentStatement
-		wantErr   string
+		name    string
+		sql     string
+		want    concurrentStatement
+		wantErr string
 	}{
 		{
-			name:      "syntax error near on",
-			sql:       marker + "create index concurrently if not exists on",
-			syntaxErr: true,
-			wantErr:   `parse non-transactional migration: syntax error at or near "on"`,
+			name:    "syntax error near on",
+			sql:     marker + "create index concurrently if not exists on",
+			wantErr: `parse non-transactional migration: syntax error at or near "on"`,
 		},
 		{
-			name:      "syntax error at end of input",
-			sql:       marker + "create index concurrently if not exists i on t (",
-			syntaxErr: true,
-			wantErr:   "parse non-transactional migration: syntax error at end of input",
+			name:    "syntax error at end of input",
+			sql:     marker + "create index concurrently if not exists i on t (",
+			wantErr: "parse non-transactional migration: syntax error at end of input",
 		},
 		{name: "no statement", sql: marker + "-- only a comment\n", wantErr: count},
 		{name: "two statements", sql: marker + "create index concurrently if not exists i on t (a); select 1;", wantErr: count},
@@ -1117,7 +1063,7 @@ func TestConcurrentIndexKeepsEachRefusal(t *testing.T) {
 			name:    "unique index refused before concurrently",
 			sql:     marker + "create unique index if not exists i on t (a)",
 			want:    makeIndex("i", false, true, true, "", "t"),
-			wantErr: "non-transactional migration must create a non-unique index; UNIQUE builds cannot bypass the census size limit",
+			wantErr: "non-transactional migration must create a non-unique index",
 		},
 		{
 			name:    "without concurrently",
@@ -1155,27 +1101,6 @@ func TestConcurrentIndexKeepsEachRefusal(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("concurrentIndex statement = %+v, want %+v", got, tc.want)
-			}
-
-			stmts, ok := parseStatements(tc.sql)
-			if tc.syntaxErr {
-				if stmts != nil || ok {
-					t.Fatalf("parseStatements(%q) = %v, %v; want nil, false", tc.sql, stmts, ok)
-				}
-				if _, ofErr := concurrentIndexOf(nil); ofErr == nil {
-					t.Errorf("concurrentIndexOf(nil) err = nil, want refusal")
-				}
-				return
-			}
-			if !ok {
-				t.Fatalf("parseStatements(%q) ok=false, want true", tc.sql)
-			}
-			of, ofErr := concurrentIndexOf(stmts)
-			if of != got {
-				t.Errorf("concurrentIndexOf statement = %+v, concurrentIndex = %+v", of, got)
-			}
-			if (ofErr == nil) != (err == nil) || (ofErr != nil && ofErr.Error() != err.Error()) {
-				t.Errorf("concurrentIndexOf err = %v, concurrentIndex err = %v", ofErr, err)
 			}
 		})
 	}

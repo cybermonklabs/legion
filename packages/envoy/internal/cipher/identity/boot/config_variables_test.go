@@ -1,7 +1,6 @@
 package boot_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -477,7 +476,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 // entries read would lose the field silently on upgrade, with the entries themselves still
 // working, so the count is read off the line and not only its presence.
 func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
-	logged := &bytes.Buffer{}
+	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
 	settings := settingsOf(t, map[string]string{
 		"BROKER_EXCHANGE_GITHUB_ISSUER":    varGitHubIssuer,

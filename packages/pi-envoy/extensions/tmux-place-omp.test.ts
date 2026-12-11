@@ -11,6 +11,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -74,11 +75,6 @@ const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
-
-/** `value` as one word of the shell tmux runs a pane's command through. */
-function quote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 /**
  * Runs one tmux command on the case's server, resolving with its stdout and failing on its
@@ -156,13 +152,13 @@ function paneCommand(options: {
     options.workspace,
   ];
   return [
-    `printf '%s\\n%s\\n' "$TMUX" "$TMUX_PANE" > ${quote(options.environmentFile)}`,
+    `printf '%s\\n%s\\n' "$TMUX" "$TMUX_PANE" > ${shellQuote(options.environmentFile)}`,
     "&& exec env",
     ...Object.entries(sessionEnvironment(options.listener, options.nats)).map(
-      ([name, value]) => `${name}=${quote(value)}`
+      ([name, value]) => `${name}=${shellQuote(value)}`
     ),
-    ...[options.binary, ...flags].map(quote),
-    `> ${quote(options.log)} 2>&1`,
+    ...[options.binary, ...flags].map(shellQuote),
+    `> ${shellQuote(options.log)} 2>&1`,
   ].join(" ");
 }
 

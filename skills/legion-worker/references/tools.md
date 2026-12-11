@@ -11,6 +11,8 @@ Read it before you run a build or tests in your pod or reach for a tool the imag
 - In the pod: compile what you touched, run the tests you added or changed by name (`go test -run '<TestName>' ./internal/<package>/`, `bun test <files>`), build the program a check drives, and vet only the packages you touched (`go vet ./internal/<package>/`).
   For the race detector prefix `CGO_ENABLED=1`; the image sets it to 0.
 
+- Without `-trimpath`, Go's build-cache key includes a package's directory; a new checkout path recompiles it even with a shared `GOCACHE`.
+
 - Bazel in the pod: `bazel` is bazelisk, running the image's `.bazelversion` Bazel.
   Run one small target at a time with bounded resources, then stop the server:
 
@@ -27,7 +29,8 @@ Read it before you run a build or tests in your pod or reach for a tool the imag
 - No command starts many processes at once, such as a loop that ends each step with `&`: the agents of an issue share one pod's memory, and many processes at once fill it.
 
 - A whole module's test run (`go test ./...`), vet (`go vet ./...`) and build (`go build ./...`), `bazel test //...`, a whole Postgres-backed package, a browser suite run whole, and `make -j` or `lake build` go to CI on the pull request.
-  Every other heavy run goes where your deployment's instructions say.
+  Every other heavy run of cybermonklabs/legion goes to the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed commit (*The tests your pod cannot run*, below).
+  Every other heavy run of another repository goes where your deployment's instructions say.
 
 ## The disk your pod works on
 
@@ -49,7 +52,7 @@ Read it before you run a build or tests in your pod or reach for a tool the imag
 - Never give a test, a migration or anything that creates or drops a database the URL in `OMP_SESSION_SQL_DSN_FILE`: it is the live sessions database every pod shares.
 
 - Give a test's database URL the value of `$LEGION_TEST_PG_DSN`, your pod's own server.
-  Give a test that migrates the database its URL names a database of your own: make one with `createdb -h 127.0.0.1 -p 5433 -U legion_test "e2e_$(date +%s)"`.
+  Give a test that migrates the database its URL names a database of your own: make one with `createdb -h 127.0.0.1 -p 5433 -U legion_test "e2e_$(date +%s)"`, or copy a seeded one with `createdb -h 127.0.0.1 -p 5433 -U legion_test -T <seeded database> "e2e_$(date +%s)"`.
 
 - Empty a database by dropping your own schemas and objects, never `public`, which takes `vector` with it.
 
@@ -82,10 +85,12 @@ Read it before you run a build or tests in your pod or reach for a tool the imag
 Cite CI's run at the head for these and name each package the pod could not run.
 A failure not listed is yours to explain.
 
+- Run a cybermonklabs/legion test that your pod cannot run with the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed commit.
+  Its guide, `legion-remote-test.md`, is beside it.
+  Write no Job script of your own.
+
 - Read what your work wrote, never a Kubernetes Job's phase:
   `Succeeded` means the container exited 0, and `Running` can mean zero pods under a full quota (`kubectl get pods -l batch.kubernetes.io/job-name=<job>`).
-  A Job's harness detects the failure in the text its tool prints and exits non-zero itself, rather than passing a wrapper's exit code on, and writes a verdict that matters to durable storage as it is produced, not at the end:
-  a node can vanish soon after its pod ends.
 
 - gVisor lacks `SO_PEERPIDFD` and some terminal ioctls, so a test that uses them fails in a gVisor pod.
 

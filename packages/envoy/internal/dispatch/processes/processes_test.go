@@ -22,10 +22,11 @@ import (
 )
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.MainEager.
+// storetest.MainEagerBuilt, which makes both upgraded-from-main templates, and the shared prefix
+// they copy, before the tests.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	os.Exit(storetest.MainEager(m))
+	os.Exit(storetest.MainEagerBuilt(m, upgradedFromMain8684184eTemplate, upgradedFromMain8e961bebTemplate))
 }
 
 // fingerprints is the fingerprint list a process holding setting (DISPATCH_SIGNING_KEY's form)
@@ -213,6 +214,16 @@ func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
 	}
 	if got.StartedAt.IsZero() || got.HeartbeatAt.Before(got.StartedAt) {
 		t.Errorf("live process started %v with heartbeat %v, want both set by the database", got.StartedAt, got.HeartbeatAt)
+	}
+}
+
+func TestRegisterUsesTheStoreRegistryPoolSize(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	registration := mustRegister(t, database, "c1", "K0")
+
+	if got, want := registration.pool.Config().MaxConns, store.RegistryPoolSize(); got != want {
+		t.Errorf("registry pool MaxConns = %d, want %d", got, want)
 	}
 }
 

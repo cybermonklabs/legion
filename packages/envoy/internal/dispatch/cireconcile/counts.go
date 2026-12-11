@@ -23,8 +23,11 @@ type counts struct {
 	unread   int
 	recorded int
 	heads    int
-	// restRequests counts the REST reads the pass sent.
+	// restRequests counts the REST reads the pass sent. queries counts the GraphQL queries it sent
+	// GitHub for the CI rollups of the heads a process's first pass takes up (readRollups), which
+	// that read's own line reports rather than the pass line. The pass paces each of both (pace).
 	restRequests int
+	queries      int
 	// records counts the records the pass changed, one for each head a write of the pass changed
 	// the record of: a head's runs, suites and statuses all write the one record cistore.Key names.
 	records int

@@ -87,6 +87,9 @@ ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # never through a process's arguments (exec_with_env, broker_env_of, with_broker_env).
 # shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
 . "$SCRIPT_DIR/lib/exec-env.sh"
+# The stack's banners are read from their own blocks of its log alone (lib/rig-banner.sh).
+# shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
+. "$SCRIPT_DIR/lib/rig-banner.sh"
 # The stack helpers this script and proxy-chain-check.sh share: await, stack_start, broker_env,
 # start_extra_broker and logged_addr.
 CHECK_NAME=judge-check
@@ -1713,7 +1716,7 @@ check_k10e() {
 ###############################################################################################
 
 check_k10f() {
-	expect "both logins list the judged grant, the second login ends it, and the call after the revoke gets 407"
+	expect "the owner's login lists the judged grant of the owned secret once, neither login lists the judged grant of the shared secret, the second login still ends that grant by its id, and the call after the revoke gets 407"
 	expect "the negative control, a judged grant of an owned secret, is not in the list of a login other than its owner's"
 
 	start_stack
@@ -1723,17 +1726,21 @@ check_k10f() {
 	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
 
 	# A judged grant of the shared human-tier test secret, which nobody owns and anyone signed
-	# in approves (record.AnyoneApprover).
+	# in approves (record.AnyoneApprover). The stack's session is a service's pod, which acts for
+	# no person, so no login's list holds this grant, and its stored approver is read from its
+	# own row.
 	ask 15m "reach s.airlock.test for $open" "$AIRLOCK_SHARED_SECRET"
 	local shared_id="$ASK_ID"
 	await_granted "$shared_id" 60
-	local shared_state="$AWAIT_STATE" shared_grant shared_decider
+	local shared_state="$AWAIT_STATE" shared_grant shared_decider shared_approver
 	shared_grant="$(request_grant "$shared_id")"
 	shared_decider="$(request_decider "$shared_id")"
+	shared_approver="$(psql_stack -c "select coalesce(approver,'') from grants where id='$shared_grant'")"
 	release "$shared_grant" "$AIRLOCK_SHARED_SECRET"
 	local shared_pw="$PROXY_PASSWORD" shared_ph="$PLACEHOLDER"
 
-	# And one of the owned human-tier secret, for the control.
+	# And one of the owned human-tier secret, which records its owner, the first login, as its
+	# approver: the grant the owner's list holds, and the control.
 	ask 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	local owned_id="$ASK_ID"
 	await_granted "$owned_id" 60
@@ -1747,13 +1754,13 @@ check_k10f() {
 	local first_list second_list
 	first_list="$(account_get "/v1/grants?approver=$first")"
 	second_list="$(account_get "/v1/grants?approver=$second")"
-	local first_has second_has first_approver second_approver
-	first_has="$(printf '%s' "$first_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g)] | length')"
-	second_has="$(printf '%s' "$second_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g)] | length')"
-	first_approver="$(printf '%s' "$first_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g) | .approver] | first // ""')"
-	second_approver="$(printf '%s' "$second_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g) | .approver] | first // ""')"
-	local owned_in_second
+	local shared_in_first shared_in_second owned_in_first owned_in_second owned_approver owned_listed_decider
+	shared_in_first="$(printf '%s' "$first_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g)] | length')"
+	shared_in_second="$(printf '%s' "$second_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g)] | length')"
+	owned_in_first="$(printf '%s' "$first_list" | jq -r --arg g "$owned_grant" '[.grants[] | select(.grant_id == $g)] | length')"
 	owned_in_second="$(printf '%s' "$second_list" | jq -r --arg g "$owned_grant" '[.grants[] | select(.grant_id == $g)] | length')"
+	owned_approver="$(printf '%s' "$first_list" | jq -r --arg g "$owned_grant" '[.grants[] | select(.grant_id == $g) | .approver] | first // ""')"
+	owned_listed_decider="$(printf '%s' "$first_list" | jq -r --arg g "$owned_grant" '[.grants[] | select(.grant_id == $g) | .decided_by] | first // ""')"
 
 	call_s "$shared_pw" "$shared_ph"
 	local before_status="$CALL_STATUS"
@@ -1764,20 +1771,21 @@ check_k10f() {
 	local revoked_by
 	revoked_by="$(psql_stack -c "select coalesce(revoked_by,'') from grants where id='$shared_grant'")"
 
-	observe "the judged grant of the shared secret ($shared_state, grant $shared_grant): the broker recorded '$shared_decider' as its decider on the request row and the record's own approver, '$first_approver', on the grant"
-	observe "both logins are signed in at the broker ($first: $first_in, $second: $second_in); each lists the grant ($first: $first_has row(s), $second: $second_has row(s)), and the list names its approver '$first_approver' and '$second_approver'"
-	observe "the grant list (GET /v1/grants?approver=<login>, the route agent-secrets grant list reaches) names the record's own approver and not the decider: for a judged grant the broker records the decider in requests.decided_by and the request.judged row, which for this grant read '$shared_decider' and '$(judged_actor "$shared_id")'"
-	observe "the second login's revoke answered $revoke_status and the grants row reads revoked_by '$revoked_by'; the call through the grant answered $before_status before it and $after_status after it"
-	assert "$([ "$first_in" = yes ] && [ "$second_in" = yes ] && [ "$first_has" = 1 ] && [ "$second_has" = 1 ] &&
+	observe "the judged grant of the shared secret ($shared_state, grant $shared_grant): the broker recorded '$shared_decider' as its decider on the request row and the record's own approver, '$shared_approver', on the grants row"
+	observe "both logins are signed in at the broker ($first: $first_in, $second: $second_in); neither lists the shared grant ($first: $shared_in_first row(s), $second: $shared_in_second row(s)), whose approver names no person and whose session, a service's pod, acts for no person"
+	observe "the owner's list (GET /v1/grants?approver=<login>, the route agent-secrets grant list reaches) holds the judged grant of the owned secret ($owned_grant) $owned_in_first time(s), naming the record's own approver '$owned_approver' as its approver and '$owned_listed_decider' as its decider: for a judged grant the broker records the decider in requests.decided_by and the request.judged row, which for the shared grant read '$shared_decider' and '$(judged_actor "$shared_id")'"
+	observe "the second login's revoke by the grant's id answered $revoke_status and the grants row reads revoked_by '$revoked_by'; the call through the grant answered $before_status before it and $after_status after it"
+	assert "$([ "$first_in" = yes ] && [ "$second_in" = yes ] && [ "$owned_in_first" = 1 ] &&
+		[ "$shared_in_first" = 0 ] && [ "$shared_in_second" = 0 ] && [ "$shared_approver" = anyone ] &&
 		[ "$shared_decider" = "$JUDGE_ACTOR" ] && [ "$(judged_actor "$shared_id")" = "$JUDGE_ACTOR" ] &&
 		[ "$revoke_status" = 200 ] && [ "$before_status" = 200 ] && [ "$after_status" = 407 ] && echo 0 || echo 1)" \
-		"both logins list the judged grant whose decider is judge:<model id>, the second login ends it, and the call after the revoke gets 407" \
-		"both logins signed in and each listed the grant once; its decider is '$shared_decider' on the request row and '$(judged_actor "$shared_id")' on its request.judged row, while the list's own approver field carries the record's approver '$first_approver'; the revoke answered $revoke_status and the call went $before_status then $after_status"
+		"the owner's login lists the judged grant of the owned secret once, neither login lists the judged grant of the shared secret whose decider is judge:<model id>, the second login still ends that grant by its id, and the call after the revoke gets 407" \
+		"both logins signed in and the owner listed the owned grant $owned_in_first time(s); the shared grant was in the two lists $shared_in_first and $shared_in_second time(s), its grants row names the approver '$shared_approver', and its decider is '$shared_decider' on the request row and '$(judged_actor "$shared_id")' on its request.judged row; the revoke answered $revoke_status and the call went $before_status then $after_status"
 
-	control "a judged grant of the owned human-tier secret ($owned_grant, approver $first) is in the list of a login other than its owner's $owned_in_second time(s); the shared grant is in that same list $second_has time(s)"
+	control "a judged grant of the owned human-tier secret ($owned_grant, approver $first) is in the list of a login other than its owner's $owned_in_second time(s), and in its owner's list $owned_in_first time(s)"
 	assert "$([ "$owned_in_second" = 0 ] && echo 0 || echo 1)" \
 		"negative control: a judged grant of an owned secret is not in the list of a login other than its owner's" \
-		"$second's list holds the shared grant $second_has time(s) and the owned one $owned_in_second time(s)"
+		"$second's list holds the owned grant $owned_in_second time(s) and the shared one $shared_in_second time(s)"
 
 	stop_stack
 }
@@ -2073,7 +2081,7 @@ check_k8j() {
 	observe "a key with a judge tag of 1800 seconds, after a reread: the brokers answered [$over_answers]; the broker's log: ${over_line:-no refusal line for it}; GET /v1/settings judge_keys gives it '${over_judged}'"
 	local over_ok=0
 	case "$over_answers" in "" | *unsigned* | *served=true*) over_ok=1 ;; esac
-	printf '%s' "$over_answers" | tr ';' '\n' | grep -qv 'reason=judge-out-of-range' && over_ok=1
+	grep -qv 'reason=judge-out-of-range' < <(printf '%s' "$over_answers" | tr ';' '\n') && over_ok=1
 	assert "$([ "$over_ok" = 0 ] && contains "\"reason\":\"judge-out-of-range\"" "$over_line" && contains "$suffix" "$over_line" && [ -z "$over_judged" ] && echo 0 || echo 1)" \
 		"a judge tag of 1800 seconds is refused at the next policy load as judge-out-of-range, naming the key, and the judge is given nothing of it" \
 		"rereads [$over_answers]; log line ${over_line:-none}; judge_keys '${over_judged}'"

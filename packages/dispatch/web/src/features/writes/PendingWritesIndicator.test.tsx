@@ -704,9 +704,11 @@ test("a key after a pointer press no click ended lets the indicator note where t
 });
 
 // A touch that scrolls the indicator's list ends in a `pointercancel` and no `click`, which ends
-// the press as a key does: the focus a Stop trying pressed by keyboard hands to its row's Retry,
-// once its write is refused, is noted as the focus coming in, so the Discard the reader then
-// presses gives the focus back to where it came from as the indicator goes.
+// the press as a key does. The touch lands on the Stop trying the reader pressed by keyboard, so
+// that press stays armed (`armHandOff` ends an armed press at a pointer press outside its control)
+// and the going of Stop trying, once its write is refused, is a loss the reader caused: the focus
+// Stop trying hands to its row's Retry then is noted as the focus coming in, so the Discard the
+// reader then presses gives the focus back to where it came from as the indicator goes.
 test("a touch press on the indicator that the browser cancels lets it note the focus it hands on", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -721,17 +723,18 @@ test("a touch press on the indicator that the browser cancels lets it note the f
     const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
     act(() => elsewhere.focus());
     await user.tab();
-    expect(within(indicator).getByRole("button", { name: "Stop trying" })).toHaveFocus();
+    const stop = within(indicator).getByRole("button", { name: "Stop trying" });
+    expect(stop).toHaveFocus();
     await user.keyboard("{Enter}");
     await settle();
-    const list = within(indicator).getByRole("list");
     act(() => {
       for (const type of ["pointerdown", "pointercancel"]) {
-        list.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch" }));
+        stop.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch" }));
       }
     });
 
     attempt.reject(refusal);
+    await settle();
     await jump(30 * 60_000);
     expect(within(indicator).getByRole("button", { name: "Retry" })).toHaveFocus();
     await user.tab();
@@ -786,13 +789,12 @@ test("a press elsewhere that leaves the focus in the indicator keeps where the f
   }
 });
 
-// A write that ends by itself is no press of the reader's, and the going of its Stop trying while
-// it holds the focus would leave a keyboard reader on the page's body. With nothing armed
-// (`armHandOff`), the indicator hands the focus on in the order a press does, with nothing read of
-// what the reader can see and nothing scrolled: to the Retry its refusal draws in the same row,
-// once Dispatch refuses it, else, once it lands and its row goes, to the indicator's first
-// control, the other write's Stop trying.
-test("a write that lands by itself, or is refused, while its Stop trying holds the focus hands the focus to its row's Retry, else to the indicator's first control, with no scroll", async () => {
+// A write that ends by itself is no press of the reader's: with nothing armed (`armHandOff`), the
+// going of its Stop trying while it holds the focus is answered as the page answered such a loss
+// before it had any hand-off (`components/focus-place.ts`). The indicator moves no focus and
+// scrolls nothing, whether the write lands and its row goes or Dispatch refuses it and its row
+// draws Retry in Stop trying's place: the focus stays on the page's body.
+test("a write that lands by itself, or is refused, while its Stop trying holds the focus leaves the focus on the body and scrolls nothing", async () => {
   for (const end of ["lands", "is refused"] as const) {
     jest.useFakeTimers();
     const user = userOnFakeClock();
@@ -805,7 +807,7 @@ test("a write that lands by itself, or is refused, while its Stop trying holds t
       await settle();
       await jump(SEND_DEADLINE_MS);
       const indicator = screen.getByTestId("pending-writes");
-      const [firstStop, secondStop] = within(indicator).getAllByRole("button", {
+      const [, secondStop] = within(indicator).getAllByRole("button", {
         name: "Stop trying",
       });
       act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
@@ -818,15 +820,17 @@ test("a write that lands by itself, or is refused, while its Stop trying holds t
       else second.reject(verdict);
       await settle();
       expect(secondStop, `the write that ${end} kept its Stop trying`).not.toBeInTheDocument();
-      const landed =
-        end === "lands" ? firstStop : within(indicator).getByRole("button", { name: "Retry" });
+      if (end === "is refused") {
+        expect(
+          within(indicator).getByRole("button", { name: "Retry" }),
+          "the Retry a refused write's row draws took the focus"
+        ).not.toHaveFocus();
+      }
       expect(
-        landed,
-        `a write that ${end} by itself left the focus off the indicator`
+        document.body,
+        `a write that ${end} by itself moved the focus off the page's body`
       ).toHaveFocus();
-      expect(moves.focused.slice(asked)).toEqual([
-        { options: { preventScroll: true }, target: landed },
-      ]);
+      expect(moves.focused.slice(asked)).toEqual([]);
       expect(moves.scrolled).toEqual([]);
     } finally {
       moves.restore();

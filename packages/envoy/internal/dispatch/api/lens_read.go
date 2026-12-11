@@ -30,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -81,9 +82,9 @@ type lensesQuery struct {
 // and the words a person reads for that kind, with their display tree for a caller that sent
 // `Dispatch-Trees: 1` (lensRead.shape).
 type lensReadKind struct {
-	ID        string            `json:"id"`
-	Words     string            `json:"words"`
-	WordsTree model.DisplayTree `json:"words_tree,omitempty"`
+	ID        string                   `json:"id"`
+	Words     string                   `json:"words"`
+	WordsTree displaymodel.DisplayTree `json:"words_tree,omitempty"`
 }
 
 // lensFindingRead is one finding of a lens: its address, `dispatch://lens/<uuid>#b-<id>`, its
@@ -91,12 +92,12 @@ type lensReadKind struct {
 // and its rank among the lens's findings, which is the seq of its part_of tuple: a sparse key, so
 // no gap between the ranks a reader sees tells that a finding is hidden from them.
 type lensFindingRead struct {
-	Address    string            `json:"address"`
-	Text       string            `json:"text"`
-	TextTree   model.DisplayTree `json:"text_tree,omitempty"`
-	Rank       int64             `json:"rank"`
-	State      string            `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility string            `json:"visibility" enum:"project,author"`
+	Address    string                   `json:"address"`
+	Text       string                   `json:"text"`
+	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
+	Rank       int64                    `json:"rank"`
+	State      string                   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility string                   `json:"visibility" enum:"project,author"`
 }
 
 // riskRead is one risk under a pre-mortem: its address, `dispatch://risk/<uuid>`, its three texts
@@ -119,12 +120,12 @@ type riskRead struct {
 // encoding/json writes an embedded struct's fields where the struct stands, so each answer's keys
 // keep the order they had as fields of its own.
 type riskTexts struct {
-	Heading          string            `json:"heading"`
-	HeadingTree      model.DisplayTree `json:"heading_tree,omitempty"`
-	EarlyWarning     string            `json:"early_warning"`
-	EarlyWarningTree model.DisplayTree `json:"early_warning_tree,omitempty"`
-	Prevention       string            `json:"prevention"`
-	PreventionTree   model.DisplayTree `json:"prevention_tree,omitempty"`
+	Heading          string                   `json:"heading"`
+	HeadingTree      displaymodel.DisplayTree `json:"heading_tree,omitempty"`
+	EarlyWarning     string                   `json:"early_warning"`
+	EarlyWarningTree displaymodel.DisplayTree `json:"early_warning_tree,omitempty"`
+	Prevention       string                   `json:"prevention"`
+	PreventionTree   displaymodel.DisplayTree `json:"prevention_tree,omitempty"`
 }
 
 // texts walks the risk's three texts, each beside its tree field (textVisit): the one list every
@@ -166,10 +167,10 @@ type lensRead struct {
 	// Author is the person or the session its authored_by tuple names, the writer
 	// graphstore.AuthorOf names of its made_by: the session its body named for a lens written on
 	// the shared bearer, and null only where the write named only a workload (spec v46 R12).
-	Author      *reasoningAuthor  `json:"author"`
-	CreatedAt   time.Time         `json:"created_at"`
-	Verdict     *string           `json:"verdict"`
-	VerdictTree model.DisplayTree `json:"verdict_tree,omitempty"`
+	Author      *reasoningAuthor         `json:"author"`
+	CreatedAt   time.Time                `json:"created_at"`
+	Verdict     *string                  `json:"verdict"`
+	VerdictTree displaymodel.DisplayTree `json:"verdict_tree,omitempty"`
 	// State and Visibility are the store's; a lens reserved for its author reaches that author
 	// alone, who reads `author` here.
 	State      string `json:"state" enum:"live,gone,proposed,settled,overtaken"`

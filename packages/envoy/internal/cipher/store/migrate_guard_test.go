@@ -41,7 +41,7 @@ func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 	}
 }
 
-// The census's textual reading of which tables a migration touches is held to the broker's set
+// The runner's textual reading of which tables a migration touches is held to the broker's set
 // too: every name it finds is a table the set itself creates.
 func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations"); err != nil {
@@ -49,9 +49,10 @@ func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	}
 }
 
-// And to what every broker migration locks, applied in order to an empty schema
-// (pgmigratetest.CheckTouchedTablesAgainstLocks).
-func TestTouchedTablesOfEveryMigrationAreTheTablesItLocks(t *testing.T) {
+// The runner's first lock of every broker migration, applied in order to an empty schema,
+// takes each existing table the migration locks in a mode an autovacuum blocks
+// (pgmigratetest.CheckFirstLocksAgainstLocks).
+func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlocks(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
 	conn, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig)
@@ -59,7 +60,7 @@ func TestTouchedTablesOfEveryMigrationAreTheTablesItLocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close(context.Background()) })
-	if err := pgmigratetest.CheckTouchedTablesAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
+	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
 	}
 }

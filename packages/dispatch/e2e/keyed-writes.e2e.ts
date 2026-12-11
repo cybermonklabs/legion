@@ -3,6 +3,7 @@ import { type AddressInfo, createServer, type Socket } from "node:net";
 
 import { type DispatchEvent, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import { expiredRetryNote, SEND_KIND_WORDS } from "../web/src/features/writes/write-words";
 import {
@@ -20,6 +21,7 @@ import {
   userHeaders,
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import {
   cutFirstAnswerBody,
   dropFirstAnswer,
@@ -33,6 +35,7 @@ import {
   watchAnswers,
   watchWrites,
 } from "./keyed-writes";
+import { refuseIssuePatches, stopTrying } from "./pick-writes";
 import { httpsTarget, plainHttpSkipReason } from "./plain-http-origin";
 import { sql } from "./psql";
 import { expect, type Locator, type Page, test } from "./test";
@@ -322,6 +325,58 @@ test("a status change whose answer is lost survives a reload, lands once, and th
     expect(await statusEvents(issue.key, "todo")).toHaveLength(1);
     // A landed write leaves the tab's queue, so the next load resumes nothing.
     await expect.poll(() => keptWrites(page)).toBe(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// A late write that lands by itself is no press of the reader's: with nothing armed, the going of
+// its Stop trying while that control holds the keyboard focus is answered as the page answered it
+// before it had any hand-off (`components/focus-place.ts`), so the focus stays on the page's body
+// and nothing scrolls. Dispatch answers the status change `503` until the row admits it, so it
+// goes late and the shell offers Stop trying, which the reader reaches as a keyboard reader does,
+// from a control of the page and with no pointer press: the indicator notes that focus, and where
+// it came from. An indicator that handed the focus on as Stop trying went would move it, as the
+// write landed, to the control it had come from, the header's Status (`headerStatus`). The body is
+// read again two frames later, so a late move fails the row too.
+// SLOW(>=2s): the store waits a second between attempts (`Retry-After: 1`) on the page's clock,
+// which runs at the wall clock's pace around the jump past the deadline, so the first attempt
+// after `admit` reaches Dispatch about a second later.
+test("a late write that lands by itself while its Stop trying holds the focus leaves the focus on the body and scrolls nothing", async ({
+  browser,
+}) => {
+  await createProject({ key: "KW", name: "Keyed writes" });
+  const issue = await createIssue({ project: "KW", title: "A late status that lands by itself" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const busy = await refuseIssuePatches(page, issue.key);
+    const stop = stopTrying(page, `${issue.key} set to Todo`);
+    await page.clock.install();
+    await page.goto(`/issues/${issue.key}`);
+    const status = headerStatus(page);
+    await pickFromList(status, "Todo");
+    // The store has tried the status change, so its deadline runs: the page's clock jumps past it.
+    await expect
+      .poll(() => busy.refused.length, "the store tried the status change")
+      .toBeGreaterThan(0);
+    await page.clock.fastForward(SEND_DEADLINE_MS + 1);
+    await expect(
+      stop,
+      "the shell offers Stop trying once the write is past its deadline"
+    ).toBeVisible();
+    // A keyboard reader's way in, with no pointer press: the indicator forgets a focus a pointer
+    // press puts in it, and notes one that comes by keyboard or by script, with where it came from.
+    await status.focus();
+    await stop.focus();
+    await expect(stop).toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    busy.admit();
+    await expect(pendingWrites(page)).toHaveCount(0);
+    expect(await getIssue(issue.key)).toMatchObject({ status: "todo" });
+    await expectStillOnBody(page, offsets, before, "the write landed");
   } finally {
     await alice.close();
   }

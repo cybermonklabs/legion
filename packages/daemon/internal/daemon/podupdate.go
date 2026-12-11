@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -407,28 +408,34 @@ func (h podHolds) lacked(issue string, rt any) podHolds {
 	return read
 }
 
-// keptForWaitingLaunch is whether a hold awaited reads as unused stands on pod, and a read of the
-// pod's disk since that hold's pause ended keeps it, of which the controller was told: the issue's
-// decline on record (store.PausePodHold.Decline) was read in this pod, or in a pod the runtime
-// could not name, at or after the pause's end, and found work that origin lacks or failed; for a
-// read that failed, pods.DeclineUnreadRetry has not passed since (pods.IdleDecline.RetryDue); and
-// the row is the controller's, whose update-stalled notice of the pod was queued in the
-// transaction that wrote it (store.PausePodHold.ControllerTold, recordPodKept). A round over such a
-// pod keeps it again (roundKeeps), and the launch still waits, so the sweep opens no round over it
-// while this holds (reconcileIssuePodUpdate): a round reopened at each sweep would spend the
-// project's round limits and a launcher's read for nothing. A silent keep, which told nobody, holds
-// nothing back: the next round's keep tells the controller. The controller's request still opens
-// a round (requestPodUpdate), and a round open over the pod goes on.
-func (h podHolds) keptForWaitingLaunch(pod string, now time.Time) bool {
+// keptForWaitingLaunch is whether a hold awaited reads as unused stands on view's pod, and a read of
+// the pod's disk since that hold's pause ended keeps it, of which the controller was told: the
+// issue's decline on record (store.PausePodHold.Decline) was read in this pod, or in a pod the
+// runtime could not name, at or after the pause's end, and found work that origin lacks, failed, or
+// found no path of the pod that can read it; for a read that failed, pods.DeclineUnreadRetry has
+// not passed since (pods.IdleDecline.RetryDue); and the controller was told: the row is the
+// controller's, whose update-stalled notice of the pod was queued in the transaction that wrote it
+// (store.PausePodHold.ControllerTold, recordPodKept), or the decline is of a pod no path can read,
+// whose controller notice the observation of that pod queued once (store's recordNoReader). A
+// person's confirmation that the workspace of such a pod can go, holding against the issue's
+// claims (view.Claims, pods.IdleDecline.Confirmed), ends that hold: the next round's read finds the
+// confirmation (roundConfirmed). A round over such a pod keeps it again (roundKeeps), and the
+// launch still waits, so the sweep opens no round over it while this holds
+// (reconcileIssuePodUpdate): a round reopened at each sweep would spend the project's round limits
+// and a launcher's read for nothing. A silent keep, which told nobody, holds nothing back: the next
+// round's keep tells the controller. The controller's request still opens a round
+// (requestPodUpdate), and a round open over the pod goes on.
+func (h podHolds) keptForWaitingLaunch(view pods.IdleView, now time.Time) bool {
 	return slices.ContainsFunc(h, func(hold store.PausePodHold) bool {
 		decline := hold.Decline
 		checked := decline.CheckedAt
 		if checked.Before(decline.At) {
 			checked = decline.At
 		}
+		told := hold.ControllerTold || decline.Reason == pods.DeclineWorkspaceNoReader
 		return hold.EndedAt.IsZero() && !hold.ClaimsOnlySince.IsZero() && hold.UnusedSince.Equal(hold.ClaimsOnlySince) &&
-			hold.ControllerTold && !decline.At.IsZero() && (decline.PodUID == "" || decline.PodUID == pod) &&
-			!checked.Before(hold.ClaimsOnlySince) && !decline.RetryDue(now)
+			told && !decline.At.IsZero() && (decline.PodUID == "" || decline.PodUID == view.PodUID) &&
+			!checked.Before(hold.ClaimsOnlySince) && !decline.RetryDue(now) && !decline.Confirmed(view)
 	})
 }
 
@@ -880,8 +887,8 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	// again (openPodUpdateUnderLimits). Its post carries the repository this tick read the pod
 	// built from (podDrift.repository). A new opening's line names each of its reasons by kind.
 	// The sweep opens none over a held pod whose waiting launch a read since the pause kept
-	// (podHolds.keptForWaitingLaunch).
-	if clock.holds.keptForWaitingLaunch(pod, clock.now) {
+	// (podHolds.keptForWaitingLaunch). A pod no hold stands on needs no view of its claims.
+	if len(clock.holds) > 0 && clock.holds.keptForWaitingLaunch(declineView(issue, pod, group), clock.now) {
 		s.log.Info(keptForWaitingLaunchLine, "issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 		return nil
 	}
@@ -1863,7 +1870,11 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	}
 	read := s.readPodWorkspace(ctx, issue, round, rc.process, replace.by, at, clock.holds.unused())
 	read.origin = roundRepository(told, round)
-	if roundKeeps(reasons, read) {
+	// A read that found no path of the pod that can read it keeps the pod as any read that is
+	// not clean does, unless a person's confirmation of that pod holds now (roundConfirmed): the
+	// replacement then goes on, and its last word records, under the pod's launch turn, that the
+	// confirmation let it through, where it must still hold (useRoundConfirmation).
+	if roundKeeps(reasons, read) && !s.roundConfirmed(ctx, issue, pod, &read) {
 		s.keepPodForRound(ctx, issue, round, pod, reasons, read, told)
 		return
 	}
@@ -2016,7 +2027,7 @@ func (s *supervision) roundReplaced(ctx context.Context, issue, round, pod, reas
 	// retry of a refused finish, by a later sweep or after a restart, reads the record again.
 	moved := s.roundMove(ctx, issue, read.origin)
 	message := func(told recordedRead) string {
-		return workspaceTakenMessage(issue, round, pod, reasons, lost, told.work, told.err, kept, moved)
+		return workspaceTakenMessage(issue, round, pod, reasons, lost, told, kept, moved)
 	}
 	// The bound's line comes before the finish: the replacement is made, and a retry of a refused
 	// finish (finishReplacements) carries no reading of the bound, so this is the line's one chance.
@@ -2069,24 +2080,37 @@ func (s *supervision) roundReplaced(ctx context.Context, issue, round, pod, reas
 // in the pod the read ran in, whose branches and tags the read weighs the work against. The caller
 // sets it before the replacement's record is written, which holds it (replacementRecord), so every
 // finish of the replacement, after a restart too, names the work by that repository where the
-// issue's record has left it (roundMove, workspaceTakenMessage).
+// issue's record has left it (roundMove, workspaceTakenMessage). confirmed is the person's
+// confirmation of the pod that lets the replacement go on over a read that found no path of the
+// pod that can read the workspace (roundConfirmed), nil where none does; the record holds it too
+// (heldRead.Confirmed), and the architect's notice names it.
 type workspaceRead struct {
-	round    string
-	by       roundReplacer
-	role     claim.Role
-	at       time.Time
-	work     runtime.WorkspaceWork
-	err      error
-	origin   ghrepo.Repository
-	allHeads bool
+	round     string
+	by        roundReplacer
+	role      claim.Role
+	at        time.Time
+	work      runtime.WorkspaceWork
+	err       error
+	origin    ghrepo.Repository
+	allHeads  bool
+	confirmed *heldConfirmation
 }
 
 // clean is whether the read was made and found nothing that origin does not hold: the one read a
 // replacement goes on over where the round is over a drift the pod's roles can keep working under,
-// or where the read covered every head of an unused post-pause pod's disk (roundKeeps). The last
-// words refuse to replace such a pod over any other read (unusedDiskRefusal).
+// or where the read covered every head of an unused post-pause pod's disk (roundKeeps), besides a
+// read a person's confirmation authorizes (authorized). The last words refuse to replace such a pod
+// over any other read (unusedDiskRefusal).
 func (r workspaceRead) clean() bool {
 	return r.err == nil && !r.work.HoldsWork()
+}
+
+// authorized is whether the read lets a replacement go on where only a clean read would: it is
+// clean, or it found no path of the pod that can read the workspace and a person confirmed that
+// the workspace of that pod can go (confirmed, roundConfirmed). A confirmation never overrides a
+// read that found work, nor an ordinary failed read, since roundConfirmed sets none on either.
+func (r workspaceRead) authorized() bool {
+	return r.clean() || (r.confirmed != nil && noReaderOf(r.err) != nil)
 }
 
 // The errors of a read that this runtime cannot make (readPodWorkspace). People and agents read
@@ -2110,14 +2134,16 @@ var (
 // moment is at,
 // which the caller takes before it reads the claims the read is decided on, so a turn that starts
 // after that reading, or while the read runs, is a turn after it (the Legion reviewer's point 1).
-// A runtime that cannot make the read, a claim that names no role, and a launcher's read of
-// another pod than the round's are each a read that failed. The read is sent the merged heads the
-// issue's record names (readWithMergedHeads), and a store that cannot answer them is a read that
-// failed too. The read is bounded by
-// slow_command_timeout_seconds, the budget the runtime gives the role's shim or the pod's launcher
-// (the adoption's, which snapshots the same working copy), and one sweep interval more for the
-// request and its answer; a read its bound ends is a read that failed. A read holds its caller for
-// as long as it runs. The sweep makes each replacement's read one after another, after its walk
+// A runtime that cannot make the read, a claim that names no role, a launcher's read of another
+// pod than the round's, and a read that found no reader of another pod than the round's
+// (noReaderOfPod) are each an ordinary failed read, which no person's confirmation of the round's
+// pod lets go on. The read is sent the merged heads the issue's record names
+// (readWithMergedHeads), and a store that cannot answer them is an ordinary failed read too. The
+// read is bounded by slow_command_timeout_seconds, the budget the runtime gives the role's shim or
+// the pod's launcher (the adoption's, which snapshots the same working copy), and one sweep
+// interval more for the request and its answer; a read its bound ends is a read that failed. A read
+// holds its caller for as long as it runs. The sweep makes each replacement's read one after
+// another, after its walk
 // (reconcilePodUpdates), so the sweep's later passes (reconcileOrphans) wait up to N times this
 // bound for N reads. A launch into the round's pod makes the read under that pod's launch turn
 // (roundPodEndsAtLaunch).
@@ -2125,6 +2151,7 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 	read := workspaceRead{round: round, by: by, at: at, allHeads: allHeads}
 	limited, done := context.WithTimeout(ctx, s.cfg.SlowCommandTimeout+s.plan.orphanSweep)
 	defer done()
+	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
 	if process != (runtime.Known{}) && !allHeads {
 		reader, ok := s.runtime.(runtime.WorkspaceWorkReader)
 		slot, named := process.Claim.Slot()
@@ -2140,6 +2167,7 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 		read.work, read.err = readWithMergedHeads(limited, s.supervisor.store, s.plan.project, issue, func(heads []string) (runtime.WorkspaceWork, error) {
 			return reader.WorkspaceWork(limited, issue, process.Claim, heads)
 		})
+		read.err = noReaderOfPod(pod, read.err)
 		return read
 	}
 	reader, ok := s.runtime.(runtime.PodWorkspaceReader)
@@ -2150,10 +2178,22 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 	read.work, read.err = readWithMergedHeads(limited, s.supervisor.store, s.plan.project, issue, func(heads []string) (runtime.WorkspaceWork, error) {
 		return reader.PodWorkspaceWork(limited, issue, allHeads, heads)
 	})
-	if pod := strings.TrimPrefix(round, supervise.PodRoundPrefix); read.err == nil && read.work.PodUID != "" && read.work.PodUID != pod {
+	if read.err == nil && read.work.PodUID != "" && read.work.PodUID != pod {
 		read.err = fmt.Errorf("the pod's launcher read pod %s, not the round's pod %s", read.work.PodUID, pod)
 	}
+	read.err = noReaderOfPod(pod, read.err)
 	return read
+}
+
+// noReaderOfPod is failed, a round's read's error, where it is no read that found no reader of a
+// pod other than pod, the round's (noReaderOf), and such a read as an ordinary failed read
+// otherwise: it is evidence of that other pod alone, so it records no observation of it and no
+// confirmation of the round's pod lets the round go on over it.
+func noReaderOfPod(pod string, failed error) error {
+	if noReader := noReaderOf(failed); noReader != nil && noReader.PodUID != pod {
+		return fmt.Errorf("the read found no reader of pod %s, not the round's pod %s: %s", noReader.PodUID, pod, noReaderReason(noReader))
+	}
+	return failed
 }
 
 // attrs is the read as the replacement's line names it (replacePodForRound) and as the line of a
@@ -2166,8 +2206,12 @@ func (r workspaceRead) attrs() []any {
 	if r.role != "" {
 		by = string(r.role)
 	}
+	var confirmed []any
+	if r.confirmed != nil {
+		confirmed = confirmationAttrs(*r.confirmed)
+	}
 	if r.err != nil {
-		return []any{"workspaceRead", "failed", "workspaceReadBy", by, "workspaceReadError", r.err.Error()}
+		return append([]any{"workspaceRead", "failed", "workspaceReadBy", by, "workspaceReadError", r.err.Error()}, confirmed...)
 	}
 	found := "found no work"
 	if r.work.HoldsWork() {
@@ -2492,20 +2536,79 @@ func (s *supervision) replacementDue(issue, round string, read workspaceRead, en
 		if background.holds() {
 			return fmt.Errorf("%w: %s", errReplacementNotDue, background.refusal())
 		}
+		return s.useRoundConfirmation(ctx, issue, round, read)
+	}
+}
+
+// roundConfirmed is whether a person's confirmation lets a round's replacement of issue's pod pod
+// go on over read, a read that keeps the pod (roundKeeps): read found no path of the round's own
+// pod that can read the workspace (noReaderOf, noReaderOfPod), and the newest confirmation of that
+// pod holds against the issue's claims and decline now (store.Store.PodReleaseConfirmationNow, read
+// under the lifecycle serializer). It sets that confirmation on read (workspaceRead.confirmed),
+// which the replacement's record and the architect's notice carry; the last word under the pod's
+// launch turn records that it let the replacement through, where it must still hold
+// (useRoundConfirmation). Any other read, and a store
+// that cannot answer, confirms nothing, and the round keeps the pod. A confirmation does not move
+// the pause's fences: a hold that keeps the pod still refuses the replacement (roundClock.held),
+// and an unused post-pause disk still needs the read of every head of it (unusedDiskRefusal).
+func (s *supervision) roundConfirmed(ctx context.Context, issue, pod string, read *workspaceRead) bool {
+	if noReader := noReaderOf(read.err); noReader == nil || noReader.PodUID != pod {
+		return false
+	}
+	confirmed, holds, err := s.supervisor.store.PodReleaseConfirmationNow(ctx, s.plan.project, issue, pod)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("supervise: read the confirmation of the release of this update round's pod, which no path can read; the round keeps the pod",
+				"issue", issue, "round", read.round, "pod", pod, "error", err)
+		}
+		return false
+	}
+	if !holds {
+		return false
+	}
+	held := heldConfirmationOf(confirmed)
+	read.confirmed = &held
+	return true
+}
+
+// useRoundConfirmation records that the person's confirmation read carries (workspaceRead.confirmed,
+// roundConfirmed) let a round's replacement of issue's pod, round's own, through, as the act the
+// confirmation let through, the update round, at the clock's now
+// (store.Store.UsePodReleaseConfirmation), and is nil for a read that carries none. The last words
+// call it under the pod's launch turn after every other reading let the replacement through
+// (replacementDue, issueReplacementDue), and the launch's own replacement calls it before it
+// answers (roundPodEndsAtLaunch). The record is of that decision: the replacement after it can
+// still take nothing. A confirmation that no longer holds, since a claim of the issue started or
+// started a turn after the person gave it, refuses the replacement, and so does a store that cannot
+// record it (errReplacementNotDue).
+func (s *supervision) useRoundConfirmation(ctx context.Context, issue, round string, read workspaceRead) error {
+	if read.confirmed == nil {
 		return nil
 	}
+	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
+	used, err := s.supervisor.store.UsePodReleaseConfirmation(ctx, s.plan.project, issue, pod, read.confirmed.ID, store.PodReleaseUpdateRound, s.plan.clock.Now().UTC())
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: the use of the confirmation %d of the release of pod %s of %s cannot be recorded: %w", errReplacementNotDue, read.confirmed.ID, pod, issue, err)
+	case !used:
+		return fmt.Errorf("%w: the confirmation %d of the release of pod %s of %s no longer holds: a claim of the issue started or started a turn after it, or the decline on record names work",
+			errReplacementNotDue, read.confirmed.ID, pod, issue)
+	}
+	return nil
 }
 
 // unusedDiskRefusal is the refusal of a replacement over a pod a pause's hold stands on while the
 // pod is unused (podHolds.unused), unless read is the read of every head of the disk and found it
-// clean, and nil otherwise: the check both last words make under the pod's launch turn
-// (replacementDue, issueReplacementDue), over the holds read again under that turn
-// (clockWithHoldsNow). A read of the ordinary scope, which a round makes where the holds the
-// replacement read before the turn showed no unused pod (replaceForRound), counts only the commits
-// a working copy or a bookmark reaches, so it is refused here as a read that found work is.
+// clean, or found no path of the pod that can make it and a person confirmed that the workspace of
+// the pod can go (workspaceRead.authorized), and nil otherwise: the check both last words make
+// under the pod's launch turn (replacementDue, issueReplacementDue), over the holds read again under
+// that turn (clockWithHoldsNow). A read of the ordinary scope, which a round makes where the holds
+// the replacement read before the turn showed no unused pod (replaceForRound), counts only the
+// commits a working copy or a bookmark reaches, so it is refused here as a read that found work
+// is, whatever confirmation it carries.
 func unusedDiskRefusal(issue string, clock roundClock, read workspaceRead) error {
-	if clock.holds.unused() && (!read.allHeads || !read.clean()) {
-		return fmt.Errorf("%w: the unused post-pause disk of %s needs an all-head clean read", errReplacementNotDue, issue)
+	if clock.holds.unused() && (!read.allHeads || !read.authorized()) {
+		return fmt.Errorf("%w: the unused post-pause disk of %s needs an all-head clean read, or a person's confirmation over an all-head read that found no reader", errReplacementNotDue, issue)
 	}
 	return nil
 }
@@ -2783,7 +2886,7 @@ func (s *supervision) issueReplacementDue(issue, round string, read workspaceRea
 			return fmt.Errorf("%w: %s started a turn after the read of the workspace", errReplacementNotDue, strings.Join(turned, ", "))
 		}
 		*ended = readRoundEnd(told, round, clock)
-		return nil
+		return s.useRoundConfirmation(ctx, issue, round, read)
 	}
 }
 
@@ -2943,9 +3046,9 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	reasons := s.roundTerms(group, round)
 	read := s.readPodWorkspace(ctx, issue, round, runtime.Known{}, viaLaunch, at, clock.holds.unused())
 	read.origin = roundRepository(group, round)
-	if roundKeeps(reasons, read) {
+	if roundKeeps(reasons, read) && !s.roundConfirmed(ctx, issue, podUID, &read) {
 		s.keepPodForRound(ctx, issue, round, podUID, reasons, read, group)
-		return s.keepAtLaunch(issue, round, token, "the read of the pod's workspace found work that no branch or tag on origin holds, or could not be made")
+		return s.keepAtLaunch(issue, round, token, "the read of the pod's workspace found work that no branch or tag on origin holds, could not be made, or found no path of the pod that can read it")
 	}
 	// The replacement's record, written before the answer that has the launch suspend the pod, and
 	// kept for the sweep that ends the round as this replacement (endRoundALaunchReplaced, or
@@ -2954,6 +3057,13 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	recorded, ok := s.recordRoundReplacement(ctx, issue, round, podUID, reasons, read)
 	if !ok {
 		return s.keepAtLaunch(issue, round, token, "the record of the replacement cannot be written")
+	}
+	// A person's confirmation the read carries records now, under the launch turn the launch
+	// holds, as a last word does, that it let the replacement through; one that no longer holds
+	// keeps the pod, and the record that would have told of the replacement goes.
+	if err := s.useRoundConfirmation(ctx, issue, round, read); err != nil {
+		s.forgetReplacement(ctx, recorded)
+		return s.keepAtLaunch(issue, round, token, err.Error())
 	}
 	s.replacedAtLaunch(issue, round, replacedLaunch{ended: readRoundEnd(group, round, clock), read: read, record: recorded})
 	s.log.Info("supervise: no role process runs in the pod of this update round, and nothing holds the pod; the launch replaces the pod and starts its role in a new pod",

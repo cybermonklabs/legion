@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -344,7 +344,7 @@ func holdsCheckMark(tree *pmdoc.Node) bool {
 // it (CheckBlockOf), holds either mark: a subject or a program it names. A mark its node holds as
 // null names none, as the renderer writes no null mark (pmdoc's nullReadsAbsent), so a stored
 // version holds none.
-func checkBlockMarked(check model.CheckBlock) bool {
+func checkBlockMarked(check displaymodel.CheckBlock) bool {
 	return check.Subject != "" || check.Program != ""
 }
 

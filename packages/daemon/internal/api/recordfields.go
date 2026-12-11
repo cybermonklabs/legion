@@ -40,8 +40,7 @@ const (
 )
 
 // BookkeepingReason is the one phrase every field withheld as bookkeeping carries, so a field
-// withheld for a reason of its own is told from the default at a glance and by the test
-// (ClaimRecordFields' DeathCharged is the one claim field taken out of it).
+// withheld for a reason of its own is told from the default at a glance.
 const BookkeepingReason = "bookkeeping a reader decides nothing on"
 
 // RecordFieldDecision is one field of a durable record, the column it stands in, the wire paths
@@ -83,7 +82,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "Handshake", Column: ColumnWithheld,
 		Reason: "no claim view carries it: the issue's own view serves its two times as `entryQueuedAt` and `entryConfirmedAt` (api.Issue.EntryQueuedAt), which for a tree's own root are its architect's whatever phase it stands in, and its entry and generation are only what the projection reads to decide which issue shows them"},
 	{Field: "ServingCheckLook", Column: ColumnWithheld, Reason: BookkeepingReason},
-	{Field: "ServingRetroRun", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "ServingRetroRun", Column: ColumnWithheld,
+		Reason: "the claimed issue record serves the derived completionRetroReport descriptor instead of the raw retro run number"},
 	{Field: "LastStartRow", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "Start", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "DeliveredRows", Column: ColumnWithheld, Reason: BookkeepingReason},

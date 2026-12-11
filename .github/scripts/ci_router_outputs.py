@@ -122,6 +122,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable, Iterator
 from itertools import product
 from pathlib import Path
 
@@ -571,8 +572,57 @@ def formatted(template, values):
     return FORMAT_PART.sub(part, template)
 
 
-# A closing delimiter inside a quoted string is part of the expression.
-EMBEDDED = re.compile(r"\$\{\{((?:" + STRING + r"|.)*?)\}\}", re.S)
+# Take }} before another character. Otherwise take the longest quoted string that leaves a }}
+# at or after its end, as literal characters reach any later }}; a string may also end at the
+# first quote of a doubled pair. Else take one literal character. Both suffix tables take
+# constant work per position; opener searches resume after each match, and an opener with no
+# end stays literal.
+def embedded_expressions(text: str) -> Iterator[tuple[int, int, int, int]]:
+    """Yield (expression start, body start, body end, expression end) in text order."""
+    start = text.find("${{")
+    if start < 0:
+        return
+    last_close = text.rfind("}}", start + 3)
+    if last_close < 0:
+        return
+    length = len(text)
+    quoted_tail = [None] * (length + 1)
+    for at in range(length - 1, -1, -1):
+        if text[at] != "'":
+            quoted_tail[at] = quoted_tail[at + 1]
+        elif at + 1 < length and text[at + 1] == "'" and quoted_tail[at + 2] is not None:
+            quoted_tail[at] = quoted_tail[at + 2]
+        elif at + 1 <= last_close:
+            quoted_tail[at] = at + 1
+
+    expression_end = [None] * (length + 1)
+    for at in range(length - 1, -1, -1):
+        if text.startswith("}}", at):
+            expression_end[at] = at + 2
+            continue
+        tail = quoted_tail[at + 1] if text[at] == "'" else None
+        end = expression_end[tail] if tail is not None else None
+        expression_end[at] = end if end is not None else expression_end[at + 1]
+
+    while start >= 0:
+        end = expression_end[start + 3]
+        if end is None:
+            return
+        yield start, start + 3, end - 2, end
+        start = text.find("${{", end)
+
+
+def substitute_embedded(text: str, replace: Callable[[tuple[int, int, int, int]], str]) -> str:
+    """Replace each expression with the text its span's callback returns."""
+    parts, previous = [], 0
+    for span in embedded_expressions(text):
+        parts.append(text[previous:span[0]])
+        parts.append(replace(span))
+        previous = span[3]
+    if not parts:
+        return text
+    parts.append(text[previous:])
+    return "".join(parts)
 
 
 def interpolate(text, evaluator):
@@ -580,11 +630,11 @@ def interpolate(text, evaluator):
     if not isinstance(text, str):
         return text
     stripped = text.strip()
-    whole = EMBEDDED.match(stripped)
-    # fullmatch could backtrack past the first closing delimiter and join several expressions.
-    if whole and whole.end() == len(stripped):
-        return evaluator.evaluate(whole.group(1))
-    return EMBEDDED.sub(lambda m: text_of(evaluator.evaluate(m.group(1))), text)
+    if stripped.startswith("${{"):
+        whole = next(embedded_expressions(stripped), None)
+        if whole is not None and whole[3] == len(stripped):
+            return evaluator.evaluate(stripped[whole[1]:whole[2]])
+    return substitute_embedded(text, lambda span: text_of(evaluator.evaluate(text[span[1]:span[2]])))
 
 
 def workflow_inputs(document, given, context):
@@ -820,7 +870,7 @@ def jobs_of(workflow, document, job_id, outputs, context, result):
         if not running or not isinstance(matrix, dict):
             continue
         for key, value in matrix.items():
-            if isinstance(value, str) and EMBEDDED.search(value):
+            if isinstance(value, str) and next(embedded_expressions(value), None) is not None:
                 out.append((f"{called_id}.matrix.{key}", json.dumps(interpolate(value, evaluator), separators=(",", ":"))))
     return out
 

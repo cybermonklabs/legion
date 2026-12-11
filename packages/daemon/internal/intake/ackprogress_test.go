@@ -130,20 +130,21 @@ func (h *heldOnce) window() (from, until time.Time) {
 
 // publishHeldBacklog publishes the rows' backlog on the Dispatch durable's subject: heldBacklog
 // issue events, each naming an issue of its own, so a second preparation of any of them shows as
-// that issue's own second preparation.
-func publishHeldBacklog(t *testing.T, js jetstream.JetStream) {
+// that issue's own second preparation. feed stores each event before it is published.
+func publishHeldBacklog(t *testing.T, js jetstream.JetStream, feed *dispatchFeed) {
 	t.Helper()
 	for i := range heldBacklog {
-		publishIssueEvent(t, js, fmt.Sprintf("CAPTURE-%d", 300+i), i+1)
+		publishIssueEvent(t, js, feed, fmt.Sprintf("CAPTURE-%d", 300+i), i+1)
 	}
 }
 
-// publishIssueEvent publishes one Dispatch issue event on the Dispatch durable's subject, naming
-// issue key under the event id `held-<id>`: the backlog's events one at a time, and the one event
-// a row that drives a single message through the daemon needs.
-func publishIssueEvent(t *testing.T, js jetstream.JetStream, key string, id int) {
+// publishIssueEvent publishes Dispatch's issue event id of issue key on the Dispatch durable's
+// subject, under the event id `dispatch-<id>`, once feed stores it: the backlog's events one at a
+// time, and the one event a row that drives a single message through the daemon needs. A row whose
+// consumer is the daemon's reads the event back from feed (dispatchFeed.read).
+func publishIssueEvent(t *testing.T, js jetstream.JetStream, feed *dispatchFeed, key string, id int) {
 	t.Helper()
-	publish(t, js, "notifications.dispatch.issue."+key+".issue.updated", envelopeJSON(t, fmt.Sprintf("held-%d", id), "dispatch",
+	publish(t, js, "notifications.dispatch.issue."+key+".issue.updated", feed.published(t,
 		fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":1,"notify":true,"type":"issue.updated","actor":{"kind":"user","id":"someone"},`+
 			`"payload":{"key":%q,"status":"backlog","title":"a held event","parent":null,"rank":"A","labels":[],"resolved_repo":"sjawhar/legion"}}`, id, key, key)))
 }
@@ -176,6 +177,9 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 	// subscription that counts it exists.
 	progress := watchProgressSignals(t, js)
 	spec := consumerSpec(&lockedBuffer{})
+	// The fake Dispatch the backlog's events are read back from.
+	feed := newDispatchFeed()
+	spec.ReadDispatchEvent = feed.read
 	// The window is this row's own, in place of consumerSpec's 200 ms, and it is what makes the
 	// delivered count below sound: a row whose subject is the broker's own delivery behaviour
 	// must count deliveries, and such a count needs a window above the measured distribution of
@@ -245,7 +249,7 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	publishHeldBacklog(t, js)
+	publishHeldBacklog(t, js, feed)
 
 	held := newHeldOnce()
 	defer runConsumers(t, consumers, handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
@@ -318,7 +322,7 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredTwiceWithNoProgressSign
 	t.Parallel()
 	js, stream := testJetStream(t)
 	const ackWait = 2 * time.Second
-	publishHeldBacklog(t, js)
+	publishHeldBacklog(t, js, newDispatchFeed())
 
 	consumer := issueConsumer(t, stream, "held-control", ackWait)
 
@@ -426,7 +430,7 @@ func (c *countedProgress) reported() int {
 func TestTheProgressSignalStopsWhenItsHandlerEnds(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
-	publishIssueEvent(t, js, "CAPTURE-310", 1)
+	publishIssueEvent(t, js, newDispatchFeed(), "CAPTURE-310", 1)
 	// A window far longer than the row runs: a redelivery would hand the row a second message and
 	// say nothing about the keeper.
 	consumer := issueConsumer(t, stream, "progress-stop", time.Minute)
@@ -600,6 +604,8 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 	// The keeper ticks every third of AckWait, so a hold of a third and a bit covers a whole
 	// interval whenever it starts.
 	spec := consumerSpec(&lockedBuffer{})
+	feed := newDispatchFeed()
+	spec.ReadDispatchEvent = feed.read
 	spec.AckWait, spec.NakDelay = 2*time.Second, 50*time.Millisecond
 	// The row is the nak's, not the limit's: no handler here runs long enough to be cut.
 	spec.HandlerLimit = time.Minute
@@ -609,7 +615,7 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	publishIssueEvent(t, js, "CAPTURE-320", 1)
+	publishIssueEvent(t, js, feed, "CAPTURE-320", 1)
 
 	var mu sync.Mutex
 	var entered []time.Time
@@ -667,6 +673,8 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	js, _ := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
+	feed := newDispatchFeed()
+	spec.ReadDispatchEvent = feed.read
 	// Three times the acknowledgement window, so the redelivery this row measures cannot be read
 	// as the window's own, and a small fraction of the row's patience (testwait.Eventually waits
 	// until 30 s before the test binary's deadline), so a limit that never cuts fails the row
@@ -676,7 +684,7 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	publishIssueEvent(t, js, "CAPTURE-330", 1)
+	publishIssueEvent(t, js, feed, "CAPTURE-330", 1)
 
 	held := newHeldOnce()
 	var mu sync.Mutex
@@ -758,6 +766,8 @@ func TestAFactHeldPastItsAcknowledgementWindowSaysSoOnceWithHowLongItTook(t *tes
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
+	feed := newDispatchFeed()
+	spec.ReadDispatchEvent = feed.read
 	// Far above the hold below, so the limit cuts nothing: a cut handler is the warn line beside
 	// this one, and that is the row above's claim.
 	spec.HandlerLimit = time.Minute
@@ -766,7 +776,7 @@ func TestAFactHeldPastItsAcknowledgementWindowSaysSoOnceWithHowLongItTook(t *tes
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	// One fact, so the one line the row counts is the one fact's.
-	publishIssueEvent(t, js, "CAPTURE-340", 1)
+	publishIssueEvent(t, js, feed, "CAPTURE-340", 1)
 
 	held := newHeldOnce()
 	defer runConsumers(t, consumers, handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {

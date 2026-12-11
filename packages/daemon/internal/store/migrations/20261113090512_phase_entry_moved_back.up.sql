@@ -60,5 +60,8 @@
 -- refuses a behind completion until its next entry, as the rows this migration finds do. This
 -- directory keeps no down migrations, and dropping the column by hand is
 -- `alter table phases drop column entry_moved_back;` with the daemon stopped.
+--
+-- It carries no way back: rolling the image back needs nothing, and the update of entry_moved_back
+-- above runs before a roll forward across it, not at the rollback.
 alter table phases add column entry_moved_back boolean not null default true;
 alter table phases alter column entry_moved_back set default false;

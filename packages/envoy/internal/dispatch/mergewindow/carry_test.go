@@ -2,18 +2,24 @@ package mergewindow_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestApprovalCarry applies the actual evaluator's source and suffix proofs over the real
@@ -433,4 +439,261 @@ func TestApprovalCarry(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestAHeldApprovalCarryLeavesTimeForConflictQuestions proves that a worker which ignores the
+// forward-merge deadline cannot spend the questions' budget. Its unanswered carry stays unread,
+// never ready, while a lower-ranked pull request gets a success from a real conflict answer.
+func TestAHeldApprovalCarryLeavesTimeForConflictQuestions(t *testing.T) {
+	t.Parallel()
+	// The test logs where its time goes, the shared fixture's span and the rest's: the evaluator's
+	// log lines mark no end of the fixture, and go test -json gives a parallel test other tests' lines.
+	start := time.Now()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	fixture := time.Since(start)
+	o := h.Origin
+	work := h.Work()
+	main := o.SHA("main")
+	base := o.Commit(t, work, main, "advance main", map[string]string{"base.txt": "base\n"})
+	earlier := o.Commit(t, work, main, "first change", map[string]string{"one.txt": "one\n"})
+	head := mergeOn(t, o, work, earlier, base, "merge main")
+	other := o.Commit(t, work, base, "second change", map[string]string{"two.txt": "two\n"})
+	p := pull(1, issueRank(1, "ACME", "A"), atHead(head))
+	p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: earlier}}
+	p.FirstApproved, p.ApprovalReads = earlier, slices.Clone(p.Approvals)
+	s := window(p, pull(2, issueRank(2, "ACME", "A"), atHead(other)))
+	s.Repo, s.BaseSHA = mergewindowtest.Repo, base
+	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
+	held := holdCarryAt(t, h, base)
+	finishHeldCarryPass(t, h, held)
+
+	// A posted success here needs the real answer comparing #2's change with unread #1.
+	run, ok := h.GitHub.LatestCheckRun(other)
+	if !ok || run.Conclusion != "success" || run.Title != freeTitle(2) {
+		t.Fatalf("the held carry left #2's conflict question unanswered: %+v", run)
+	}
+	run, ok = h.GitHub.LatestCheckRun(head)
+	if !ok || run.Conclusion != "failure" || run.Title != "Not judged: the approval carry of #1" ||
+		strings.Contains(run.Summary, "; approved at ") {
+		t.Fatalf("an unanswered carry became ready instead of staying unread: %+v", run)
+	}
+	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
+}
+
+// TestAPartialCarryReadsAccountsInItsReserve proves that answers returned before another base's
+// request stalls can prove an independent approval in the same pass. The live account read uses
+// the carry's remaining reserve, not the expired forward-merge context; the stalled layer stays
+// unread.
+func TestAPartialCarryReadsAccountsInItsReserve(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	fixture := time.Since(start)
+	o := h.Origin
+	work := h.Work()
+	main := o.SHA("main")
+	base := o.Commit(t, work, main, "main edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 base"})})
+	mine := o.Commit(t, work, main, "head edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
+	resolved := mergeWithEdits(t, o, work, mine, map[string]string{"s.txt": body("s", map[int]string{5: "s5 resolved"})}, "resolve main merge", mine, base)
+	h.GitHub.SetCommitAccounts(resolved, "maker", "committer")
+	p := pull(1, issueRank(2, "ACME", "A"), atHead(resolved))
+	p.Approvals = []mergewindow.Approval{{Reviewer: "bob", Commit: resolved}}
+	p.FirstApproved = mine
+	p.ApprovalReads = []mergewindow.Approval{{Reviewer: "alice", Commit: mine}, p.Approvals[0]}
+	st := stackedLayer(t, o, work, main)
+	lower := pull(300, issueRank(2, "ACME", "A"), atHead(st.lowerHead), layerOf(9, "main"))
+	upper := pull(301, issueRank(2, "ACME", "A"), atHead(st.clean), layerOf(9, "b300"))
+	upper.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: st.upperApart}}
+	upper.FirstApproved, upper.ApprovalReads = st.upperApart, slices.Clone(upper.Approvals)
+	s := window(p, lower, upper)
+	s.Repo, s.BaseSHA = mergewindowtest.Repo, base
+	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
+	held := holdCarryAt(t, h, st.lowerHead)
+	finishHeldCarryPass(t, h, held)
+
+	run, ok := h.GitHub.LatestCheckRun(resolved)
+	if !ok || run.Conclusion != "success" || !strings.Contains(run.Summary, "; approved at "+resolved[:7]+")") {
+		t.Fatalf("the completed carry's independent approval was not proven in the account-read reserve: %+v", run)
+	}
+	if reads := h.GitHub.CommitAccountReads(); reads != 1 {
+		t.Fatalf("the partial carry made %d live account reads, want one in its reserve", reads)
+	}
+	run, ok = h.GitHub.LatestCheckRun(st.clean)
+	if !ok || run.Conclusion != "failure" || run.Title != "Not judged: the approval carry of #301" ||
+		strings.Contains(run.Summary, "; approved at ") {
+		t.Fatalf("the stalled layer's unanswered carry did not stay unread: %+v", run)
+	}
+	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
+}
+
+// TestAPartialCarryRetriesOnlyUnansweredPairs proves that one ForwardMerges call's completed
+// 64-pair request survives a failure of its second request. In the next pass the evaluator asks
+// only that second request's pairs, and all approvals become ready.
+func TestAPartialCarryRetriesOnlyUnansweredPairs(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	fixture := time.Since(start)
+	base := h.Origin.SHA("main")
+	var prs []mergewindow.PullRequest
+	var pairs []conflicts.ForwardMergePair
+	for n := 1; n <= 33; n++ {
+		head, earlier := fmt.Sprintf("%040x", n), fmt.Sprintf("%040x", n+100)
+		p := pull(n, issueRank(2, "ACME", "A"), atHead(head))
+		p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: earlier}}
+		p.FirstApproved, p.ApprovalReads = earlier, slices.Clone(p.Approvals)
+		prs = append(prs, p)
+		pairs = append(pairs, conflicts.ForwardMergePair{From: base, To: head}, conflicts.ForwardMergePair{From: earlier, To: head})
+	}
+	s := window(prs...)
+	s.Repo, s.BaseSHA = mergewindowtest.Repo, base
+	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
+	var mu sync.Mutex
+	var requests []conflicts.ForwardMergeRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/forward-merges" {
+			t.Errorf("unexpected worker path %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var req conflicts.ForwardMergeRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode forward-merge request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		requests = append(requests, req)
+		n := len(requests)
+		mu.Unlock()
+		if n == 2 {
+			http.Error(w, "the worker is busy", http.StatusServiceUnavailable)
+			return
+		}
+		out := conflicts.ForwardMergeResponse{Answers: make([]conflicts.ForwardMergeAnswer, 0, len(req.Pairs))}
+		for _, pair := range req.Pairs {
+			out.Answers = append(out.Answers, conflicts.ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: true, ConflictMerges: []string{}})
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	t.Cleanup(server.Close)
+	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
+	h.Pass()
+	firstPosts := h.Posted()
+	mu.Lock()
+	firstRequests := slices.Clone(requests)
+	mu.Unlock()
+	if len(firstRequests) != 2 || !slices.Equal(firstRequests[0].Pairs, pairs[:64]) || !slices.Equal(firstRequests[1].Pairs, pairs[64:]) {
+		t.Fatalf("the first pass's requests = %+v, want the 66 pairs in requests of 64 and 2 at one base", firstRequests)
+	}
+	h.Clock.Advance(time.Minute)
+	h.Pass()
+	mu.Lock()
+	again := slices.Clone(requests[2:])
+	mu.Unlock()
+	if len(again) != 1 || !slices.Equal(again[0].Pairs, pairs[64:]) || again[0].Base != base {
+		t.Fatalf("the second pass re-asked completed pairs: got %+v, want only %+v at %s", again, pairs[64:], base)
+	}
+	for _, p := range prs {
+		first := slices.IndexFunc(firstPosts, func(run mergewindowtest.PostedCheckRun) bool { return run.Head == p.Head })
+		if first < 0 {
+			t.Fatalf("the first pass posted no verdict for #%d", p.Number)
+		}
+		run := firstPosts[first]
+		if p.Number == 33 {
+			if run.Conclusion != "failure" || run.Title != "Not judged: the approval carry of #33" {
+				t.Fatalf("the failed request's carry was not unread in the first pass: %+v", run)
+			}
+		} else if run.Conclusion != "success" || !strings.Contains(run.Summary, "; approved at "+p.Approvals[0].Commit[:7]+", carried across merges of main)") {
+			t.Fatalf("the first pass discarded a completed carry of #%d: %+v", p.Number, run)
+		}
+		latest, ok := h.GitHub.LatestCheckRun(p.Head)
+		if !ok || latest.Conclusion != "success" || !strings.Contains(latest.Summary, "; approved at ") {
+			t.Fatalf("the second pass did not prove #%d's approval: %+v", p.Number, latest)
+		}
+	}
+	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
+}
+
+// holdCarryAt puts a worker beside the harness's real worker which ignores the deadline of each
+// forward-merge request at base and holds it until its request context ends. Other requests go to
+// the real worker, so answered pairs and conflict questions still have real Git proofs.
+func holdCarryAt(t *testing.T, h *mergewindowtest.Harness, base string) <-chan conflicts.ForwardMergeRequest {
+	t.Helper()
+	realWorker := h.Evaluator.Worker
+	held := make(chan conflicts.ForwardMergeRequest, 1)
+	stop := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/forward-merges":
+			var req conflicts.ForwardMergeRequest
+			err := json.NewDecoder(r.Body).Decode(&req)
+			// Reading the body to EOF lets net/http observe the client close a held request.
+			_, _ = io.Copy(io.Discard, r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if req.Base == base {
+				held <- req
+				select {
+				case <-r.Context().Done():
+				case <-stop:
+				}
+				return
+			}
+			out, err := realWorker.ForwardMerges(r.Context(), req)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		case "/v1/conflicts":
+			var req conflicts.Request
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			out, err := realWorker.Conflicts(r.Context(), req)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		default:
+			t.Errorf("unexpected worker path %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(stop) })
+	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
+	return held
+}
+
+// finishHeldCarryPass waits for a held request and an armed deadline before moving the fake to
+// the earliest deadline. With separate budgets that ends only the forward-merge work; with one
+// shared budget it ends all worker work, so the caller's verdict checks fail rather than hanging.
+func finishHeldCarryPass(t *testing.T, h *mergewindowtest.Harness, held <-chan conflicts.ForwardMergeRequest) {
+	t.Helper()
+	h.Clock = clocktest.New(h.Clock.Now())
+	h.Evaluator.Clock = h.Clock
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.Pass()
+	}()
+	t.Cleanup(func() {
+		testwait.Receive(t, "the held-carry pass to stop", done)
+	})
+	req := testwait.Receive(t, "the forward-merge request to reach its hold", held)
+	if len(req.Pairs) == 0 {
+		t.Fatal("the held request contains no pair")
+	}
+	armed := h.Clock.AwaitArmed(t, "the held forward-merge request's deadline", 1)
+	h.Clock.Set(armed[0])
+	testwait.Receive(t, "the pass to finish after the held request's deadline", done)
 }
