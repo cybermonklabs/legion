@@ -606,7 +606,7 @@ harness_test(
     ],
 )
 
-# Job test: native-verdict predecessor behavior and measured producer/receipt placement.
+# Job test: ci-ok's verdict and measured producer/receipt placement.
 harness_test(
     name = "ci_ok_test",
     src = "ci-ok.test.sh",

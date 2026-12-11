@@ -193,7 +193,7 @@ echo "case: configured planning succeeded"
 run_ci_ok "$(needs success "$(jq -c '. + {planner_failed: "false"}' <<<"$selects")" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
 check "passes" "$(is "$status" 0)"
 
-echo "case: the full browser lane covers the skipped pull-request subset"
+echo "case: dispatch-browser-pr's false output is an ordinary unselected skip"
 saved_selected_by=$selected_by
 saved_pull_request_only=$pull_request_only
 saved_merge_group_only=$merge_group_only
@@ -204,7 +204,7 @@ browser_outputs=$(with_units '{"dispatch_browser": "true", "dispatch_browser_pr"
   dispatch-browser dispatch-browser-pr)
 run_ci_ok "$(needs success "$browser_outputs" success dispatch-browser=success dispatch-browser-pr=skipped)"
 check "passes when the full lane passed" "$(is "$status" 0)"
-check "names the full lane, not a deferred check" \
+check "reads as an ordinary unselected skip" \
   "$(contains "$out" '^dispatch-browser-pr: skipped (not selected: needs.changes.outputs.dispatch_browser_pr is false)$')"
 check "reports no test deferred to the queue" "$(is "$(contains "$out" 'not run at this head: dispatch-browser-pr')" false)"
 for result in failure cancelled skipped; do

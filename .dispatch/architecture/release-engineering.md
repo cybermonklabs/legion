@@ -24,7 +24,7 @@ A query failure that prevents population enumeration publishes no complete manif
 Measured producer placement preserves fast siblings and the native ask-card execution.
 Scheduled runs and ordinary dispatch trains retain their full eligible selection.
 
-`.github/workflows/dispatch-browser.yaml` declares `dispatch-browser-pr/ask-card` against `//packages/dispatch:e2e_ask_card`.
+`.github/ci/configurations.json` declares `dispatch-browser-pr/ask-card` against `//packages/dispatch:e2e_ask_card`.
 The selected unit keeps its native `bun run e2e:ask-card:run` execution and failure artifacts.
 The full lane's Chromium and iPhone shards cover those same four ask-card spec files instead of starting a second ask-card job.
 

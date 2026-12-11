@@ -6,8 +6,9 @@ name: CI job daemon-go
 # own `if:` reads only its units' presence in `bazel_units`, which skips a unit the tool reached no
 # target of (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller), and the
 # stamped shape gate's step reads its own unit's (merge-order) the same way. Each of them carries
-# the caller's fail-open term too, a `changes` whose result is not success, which runs every unit
-# whole on all its legs: the legs matrices then list every leg their configured group names
+# the caller's fail-open term too, a `changes` whose result is not success, which admits every
+# sub-job on all its legs: the legs matrices then list every leg, and `.github/actions/bazel-test`
+# runs each leg's configured plan labels, or fails when `changes` wrote no plan
 # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of

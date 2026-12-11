@@ -3,7 +3,7 @@ name: CI job lint
 # The steps of `.github/workflows/ci.yaml#lint` job, in a file of its own, and the private-name check of the
 # repository in a job beside it (private-names, below).
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# `if:` that decides whether the call runs; the `lint` job's own `if:` skips it on a pull request.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
@@ -157,7 +157,7 @@ jobs:
       # checkout lacks it, and ShellCheck's own script fetches nothing, so after this step none of
       # the three fetches a commit, and no pooled command of this job fetches with a depth. It
       # writes no output: each of the three still reads its own base, and none takes it from here.
-      # Its condition admits a pull request and a merge group.
+      # Its condition admits a merge group; the job itself skips a pull request.
       # The checkout keeps no credentials, so the fetch is anonymous.
       - name: Fetch the base commits the daemon API contract check, ShellCheck and the quality report read
         if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
@@ -190,10 +190,10 @@ jobs:
       # and queues under `bash -e`, as GitHub runs a step's own script: nothing of it expands before
       # the pool runs it, and actionlint's ShellCheck reads it as code
       # (.github/ci-notes/ci.md#the-harness-pool says why).
-      # Only on a pull request and a merge group, the two events that have a base to compare
-      # with: this job also runs on the bypass check's dispatched run at main's tip, where the
-      # change has already merged. The condition reads the event and the changes job's
-      # pull_request output, never its selection.
+      # Only on a merge group, the one event this job runs on that has a base to compare with
+      # (the job skips a pull request): this job also runs on the bypass check's dispatched run at
+      # main's tip, where the change has already merged. The condition reads the event and the
+      # changes job's pull_request output, never its selection.
       # The fetch step above brings the base each half compares with, one commit deep and without
       # blobs, and the contract check reads a base file's blob, where a rule needs it, through
       # git's lazy fetch of that partial clone, which passes no depth. On a merge group each half

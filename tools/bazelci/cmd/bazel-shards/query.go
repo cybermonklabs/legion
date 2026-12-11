@@ -17,7 +17,7 @@ type target struct {
 	Manual, Quality bool
 }
 
-// bazelQuery is adapted from the prepared planner: one streamed rule per result, tags only.
+// bazelQuery reads one streamed rule per result, with its tags only.
 // Query files avoid command-line limits and preserve quoted target-pattern syntax.
 func bazelQuery(bazel, root, scratch, expression string) ([]target, error) {
 	file, err := os.CreateTemp(scratch, "query-*.txt")

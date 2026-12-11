@@ -513,7 +513,7 @@ func (v settledView) line() string {
 
 // changesOnlySkippedRuns says whether v, the settlement now standing for the head, changes nothing
 // of told, the one that stood before it applied, but runs whose checks it names skipped, beside
-// newer runs of checks that keep the word success (dispatch://INFRA-6293 R6): the two stand for
+// newer runs of checks that keep the word success: the two stand for
 // the same head, told being one; they name the same commit statuses alike; each check told names
 // keeps the word told names it by; each run of v that is new to the head or a newer run of its
 // name than told's (another run id) is a run of a check named skipped, by GitHub's word or by the
@@ -720,7 +720,7 @@ func namedStatuses(statuses []record.CommitStatus) string {
 //
 // Nor is a settlement of the same head told whose only change since told is runs of checks it
 // names skipped, each new to the head or a newer run of its name, beside newer runs of checks that
-// keep the word success (settledView.changesOnlySkippedRuns, dispatch://INFRA-6293 R6).
+// keep the word success (settledView.changesOnlySkippedRuns).
 // An event may add skipped checks or replace skipped runs without changing the head's verdict.
 // A title or body edit may also rerun pr-title, leaving a newer run that stays success. If these
 // are the only changes, telling the settlement would send roles a message that says nothing new

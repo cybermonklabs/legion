@@ -156,7 +156,7 @@ their comment blocks stood in it.
 ## The router: every check a pull request or the merge queue runs
 
 The first job, `changes`, runs `bazel-shards plan` over `.github/ci/configurations.json` and `.github/ci/pull-request-held-back.json` to select configured populations and immutable dedicated groups; a job with an output runs when that output is true, and the lines below name the jobs that run in other cases too.
-`lint` and `priority-conflicts` run on every change.
+`priority-conflicts` and the `lint` caller run on every change; the caller's `lint` job skips on a pull request and runs in a merge group, on the daily run and on a dispatch.
 `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
 A pull request runs the fast work Bazel reaches and the measured policy admits; merge groups, schedules and ordinary dispatch trains request the full eligible configured population.
 The jobs only a pull request runs (`changelog-fragments` and `bazel-disk-superseded`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue); `dispatch-browser-pr` runs on pull requests and the daily schedule, and `worker-image` runs on merge groups and the daily schedule (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-and-the-daily-full-run).
@@ -200,6 +200,7 @@ A new job joins the router in these places: Bazel targets in the `BUILD.bazel` b
 sub-job `env:` of its called workflow (`.github/workflows/ci-job-<id>.yaml`), with
 `.github/actions/setup-bazel` and `.github/actions/bazel-test` running its planned group;
 an output of `changes` reading `steps.select.outputs.<name>`; the job's `needs: changes` and an
+`if:` on that output carrying the term that skips it on a re-run attempt of a merge-group run
 (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
 says why every job needs its own); `ci-ok-changes: ${{ toJSON(needs.changes) }}` in its `with:`
 under a `permissions:` block of its own (a calling job that declares none hands the called
@@ -374,9 +375,9 @@ on pull_request: a pull request on any base is tested. No `edited`: a title or b
 no run (pr-title.yaml checks those). `ready_for_review` starts the run a draft skipped. No
 `closed`: tests-closed.yaml cancels a closed pull request's run
 (.github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled).
-merge_group runs the router on the merge queue's commit of each queued group: `changes` selects
-by what the group's tree changes from main's commit under it, the entries ahead of it included
-(#the-commit-a-change-is-measured-against), and
+merge_group runs the router on the merge queue's commit of each queued group: `changes` requests
+the full eligible configured population and records main's commit under the group as the
+comparison base (#the-commit-a-change-is-measured-against), and
 ci-ok reports there, so the required checks pass on the merged tree before anything lands. No
 `push`: the queue tests every change on the tree it lands as, so a run on a push to main would
 only test that tree again, and .github/workflows/ci-caches.yaml fills the Go caches on that push
@@ -534,7 +535,7 @@ A person starts one of them by hand in place of a run its workflow could not giv
 
 The `round-trips` choice sets how a selected envoy-go job [measures its Postgres round trips](#the-round-trips-of-each-envoy-go-jobs-postgres) and defaults to `default`.
 It changes the admitted native command's measurement mode, not job selection.
-The `every-job` input remains accepted in Stage A, but an ordinary dispatch already requests
+The `every-job` input selects nothing more: an ordinary dispatch already requests
 the full eligible configured population without it. It does not override event eligibility
 or measured placement.
 
@@ -709,9 +710,9 @@ change to the input's name or to what the bypass check passes changes both.
 - envoy-go-build and text-checks take it as an input ci.yaml passes their jobs, and
   .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it holds,
   and text-checks the move registry (tools/moves/registry), with this run's tree, the range the
-  push landed. A dispatch on main without it fails envoy-go-build's check, which cannot tell what
-  the run lands. A dispatch on another branch without it compares with the branch's merge base
-  with main.
+  push landed. A dispatch on main without it fails the `changes` job's base step, which cannot
+  tell what the run lands, so the run plans no work. A dispatch on another branch without it
+  compares with the branch's merge base with main.
 - The clone gate of dispatch-ui (`packages/dispatch/web/scripts/clone-gate.ts#baseCommit`)
   reads `inputs.migration-base` from the event payload at GITHUB_EVENT_PATH, not as an input
   ci.yaml passes its job, and compares the head's clone baseline with that commit's, so a bypass
@@ -803,7 +804,8 @@ class and `ci-ok-report.test.sh` holds the program to each shape of `if:`.
 The jobs that run on every change: no `changes` output gates one, so ci-ok-classes.jq reads each
 as always run, and ci-ok passes only when each of them succeeded — a skipped, cancelled or
 absent one fails the verdict, since nothing else says the job ran. `changes` is here because
-it selects the modelled jobs, `lint` because every change is linted, and `priority-conflicts`
+it selects the modelled jobs, `lint` because its caller runs on every change (its `lint` job skips
+on a pull request, and the merge group lints the change), and `priority-conflicts`
 because any change can conflict with a priority pull request
 (.github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails).
 ci-ok.sh reads each job's class rather than knowing its name, and every job of ci.yaml but those CI_OK_EXEMPT names is in exactly one of the four classes.
@@ -1198,7 +1200,7 @@ The check runs in the lint job, which runs on a merge group and on the daily run
 The TypeScript scanner's bun run resolves typescript from this repository, where the scanner stands: in CI from the node_modules that the lint job's bun install --frozen-lockfile fills from bun.lock.
 A local run with no node_modules does not fail on that: Bun installs typescript itself into its own cache, at the version the root package.json and bun.lock give.
 
-## Why envoy-go's build and checks come back on every push
+## envoy-go's build and checks: held on pull requests
 
 envoy-go's build and checks (envoy-go-build: the format and generated-code checks, the vets,
 the migration check and the build and pack of the envoy commands), with each source producer's
@@ -1877,8 +1879,8 @@ scope.
 ## The fail-open jobs, and what they buy while changes is broken
 
 `ci-ok` condenses the results of `lint`, `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks`; main's ruleset requires none of their names.
-When `changes` fails, those jobs still run; `lint` runs on every change anyway.
-`ci-ok` still fails, so the extra runs tell us whether anything else is broken.
+When `changes` fails, those jobs still start; the `lint` caller starts on every change anyway.
+`ci-ok` still fails.
 When placement validation refuses the policy while query enumeration succeeded, `bazel-shards plan`
 still publishes the valid immutable manifest with `planner_failed=true` so full merge-group and
 scheduled work can run while `ci-ok` fails; if enumeration itself fails, no valid manifest exists
@@ -2375,11 +2377,11 @@ The first job's unit runs `//packages/envoy/cmd/dispatch-readme-guard:dispatch-r
 Its data declares its own fixtures and `//packages/envoy/cmd/dispatch:README.md`.
 The guard tests use `testcheckout` for Git access to the real checkout and run outside the sandbox, while their scratch repositories remain separate.
 
-## envoy-go-checks: envoy's script tests, in the merge queue only
+## envoy-go-checks: envoy's script tests
 
 envoy's script tests: the bash harnesses of packages/envoy (scripts/, loadtest/, deploy/scripts/
-and infra/scripts/), over fakes. They are a slow suite the merge queue runs, and envoy-go-build's
-build and checks run on the pull request.
+and infra/scripts/), over fakes. A pull request runs them when Bazel reaches their targets, and
+envoy-go-build's build and checks are held on pull requests.
 The job sets up what they read (Bun, the workspace install, Go and the go-envoy restore), so no
 harness lacks a tool it reads. Each harness is a Bazel target of the job's one unit
 (`envoy-go-checks/envoy-go-checks`), and its step "Run the reached envoy script harnesses with
@@ -2771,9 +2773,9 @@ for the reason .github/actions/pull-test-images gives: a slow suite (14.0 minute
 percentile as the one job it was), held back behind its `envoy_infra_go` output
 (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request). That step runs only
 the tests the tag adds, in one Bazel run of the three packages' targets: envoy-infra-build's "Vet and race-test envoy-infra" step
-runs every untagged test of core, seed and gcp, so the `envoy-infra-go` unit derives its test
-filter at run time with `.github/scripts/go-tagged-tests.sh` (reading the tests' own build tags,
-not changed paths). Each `bazel test` target gets `--test_timeout=1500` (25 m), which
+runs every untagged test of core, seed and gcp, so `bazel-shards plan` derives the `envoy-infra-go`
+unit's test filter from the tests' own build tags (`configurations.TaggedFilter`, not changed
+paths). Each `bazel test` target gets `--test_timeout=1500` (25 m), which
 fires before the runner cancels this job at its 32-minute ceiling, so a hung test prints the dump
 that names it. The gcp natslive tests pull no image: they install helm, nats-server, the config
 reloader and the exporter with `go install`, at the versions the clustered hub runs, and render
@@ -2916,12 +2918,12 @@ deadline (run 37116639565). The tests build only under the `memory` tag, which t
 `--config=memory`, so envoy-go's unit run leaves them out and this job runs them with its own
 deadline (`--test_timeout`). It runs only the tests the tag adds: the tagged
 build of the package's test target holds its untagged tests too, which envoy-go's unit has run
-already, so the step's `--test_filter` comes from .github/scripts/go-tagged-tests.sh, which reads
-the names off the source at run time. The assignment is a line of its own: under bash -e it
-carries the script's exit status, so an empty or refused list fails the step before Bazel runs.
+already, so `bazel-shards plan` computes the step's `--test_filter` with
+`configurations.TaggedFilter`, which reads the names off the source. An empty or refused list
+fails planning, so no step runs with a filter that matches every test.
 
 The called file's second job, dispatch-memory-cistore, runs the CI store's memory test the same
-way, under the same tag and with its `--test_filter` from the same script, as the job's second unit,
+way, under the same tag and with its `--test_filter` computed the same way, as the job's second unit,
 cistore, beside the first, dispatch-memory, which runs the server's. The test, in
 packages/envoy/internal/cistore/heap_bound_test.go, fills a CI bucket of 53,232 and then 106,464
 records of 116 check runs each, 3.3 GB on disk, on a NATS server it runs in a child process, and
@@ -2949,10 +2951,9 @@ already took red at 600 s (run 37116639565), and one row here waits out a durabl
 or a maintenance loop's tick, tens of seconds each. Each row's NATS runs in its own test
 process (internal/testnats), so the job needs no container runtime of its own. It runs only
 the tests the tag adds: `-tags multiprocess ./cmd/dispatch` would run the package's untagged
-tests a second time, envoy-go's unit step having run them already, so the -run comes from
-.github/scripts/go-tagged-tests.sh, which reads the names off the source at run time. The
-assignment is a line of its own: under bash -e it carries the script's exit status, so an
-empty or refused list fails the step instead of running -run "", which matches every test.
+tests a second time, envoy-go's unit step having run them already, so `bazel-shards plan`
+computes the filter with `configurations.TaggedFilter`, which reads the names off the source.
+An empty or refused list fails planning instead of running a filter that matches every test.
 The rows run beside each other, up to the package's eight process slots at once
 (cmd/dispatch/process_slots_test.go): run one after another they took 13 minutes, nearly all
 of it waiting, with the runner's four cores 91% idle.
@@ -3063,11 +3064,10 @@ minute and waits out each server's restart and the JetStream catch-up after it, 
 the listener's other tests, would hold up the job that runs them - envoy-go-race, which runs
 cmd/listener under the race detector, where it would be slower still. It runs only the tests
 the serverchange tag adds, since `envoy-go-race` runs the package's untagged tests already
-(the native `envoy-go` legs omit `cmd/listener` so the race lane runs it under the detector): the
--run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the source at
-run time, so a second serverchange test added later runs here instead of being left out of a
-hand-written list. The assignment is a line of its own: under bash -e it carries the script's
-exit status, so an empty or refused list fails the step instead of running -run "", which
+(the native `envoy-go` legs omit `cmd/listener` so the race lane runs it under the detector):
+`bazel-shards plan` computes the filter with `configurations.TaggedFilter`, which reads the names
+off the source, so a second serverchange test added later runs here instead of being left out of
+a hand-written list. An empty or refused list fails planning instead of running a filter that
 matches every test. The cluster runs in the test process (internal/testnats), so the job needs
 no container runtime and no database.
 
@@ -3091,10 +3091,9 @@ closure (broker_multiprocess) shares little with the Dispatch server's
 (dispatch_multiprocess). They need no NATS and no test-container pull - the broker starts
 nothing in a container - so neither step is here. The step runs only the tests the tag adds:
 `-tags multiprocess ./cmd/cipherd` would run the package's untagged tests a second time,
-envoy-go's unit step having run them already, so the -run comes from
-.github/scripts/go-tagged-tests.sh, which reads the names off the source at run time. The
-assignment is a line of its own: under bash -e it carries the script's exit status, so an
-empty or refused list fails the step instead of running -run "", which matches every test.
+envoy-go's unit step having run them already, so `bazel-shards plan` computes the filter with
+`configurations.TaggedFilter`, which reads the names off the source. An empty or refused list
+fails planning instead of running a filter that matches every test.
 
 ## The formal models and the code they cover
 
@@ -3642,9 +3641,10 @@ queue's refs needs no token at all.
 ## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh and
 
 The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq,
-ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), and
-the gh-read.sh and runner-shutdown.sh they source, so the .github cone is the whole checkout
-it needs.
+ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), the
+called workflows that `held_back` names and workflow_expressions.py (with which ci-ok.sh names
+each held job), and the gh-read.sh and runner-shutdown.sh they source, so the .github cone is
+the whole checkout it needs.
 
 ## Why a draft pull request is refused in a step
 

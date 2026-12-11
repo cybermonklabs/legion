@@ -390,9 +390,8 @@ jobs:
   # for the row's owning tree, which fixes the row, and no ground for a skip.
   #
   # A merge-group run runs it, as a job of its own beside the one above, so the group fails before
-  # the merge and its wall time does not grow; so does the daily scheduled run, which audits the
-  # queue's selection. A pull-request or dispatched run does not run it, even if it selects every
-  # job. The `if:` reads the caller's
+  # the merge and its wall time does not grow; so does the daily scheduled run. A pull-request or
+  # dispatched run does not run it, even if it selects every job. The `if:` reads the caller's
   # event (a called workflow's `github` context is its caller's) and this job's own unit, `same`,
   # whose targets are the Go suite's and //.github/ci/jobs:dispatch-two-builds-same_steps, which
   # holds what the build of this tree below reads (the install, the contracts, the web app, the

@@ -2,7 +2,8 @@ name: CI job envoy-go-build
 
 # The steps of `.github/workflows/ci.yaml#envoy-go-build` and its stable OpenAPI proof job.
 # ci.yaml's job of the same id calls this file and keeps `needs: changes` and the `if:` that
-# decides whether it runs. The proof job's own `if:` permits evaluation after a producer failure.
+# decides whether the call runs; the envoy-go-build job's own `if:` skips it on a pull request.
+# The proof job's own `if:` permits evaluation after a producer failure.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
@@ -12,8 +13,8 @@ name: CI job envoy-go-build
 # (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # envoy's Go build, vet, format, generated-code and migration checks, and the package tests that
-# need no database: the half of the old envoy-go-checks job a pull request runs. Its script
-# tests are envoy-go-checks' and run in the merge queue only
+# need no database: held on pull requests, run in the merge group and on the daily run. Its
+# script tests are envoy-go-checks', which a pull request runs when Bazel reaches them
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
 # Four of the job's commands run through .github/scripts/harness-pool.sh, beside its Bazel steps:

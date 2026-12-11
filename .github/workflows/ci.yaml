@@ -595,7 +595,7 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       migration-base: ${{ inputs.migration-base }}
 
-  # why: .github/ci-notes/ci.md#envoy-go-checks-envoys-script-tests-in-the-merge-queue-only
+  # why: .github/ci-notes/ci.md#envoy-go-checks-envoys-script-tests
   envoy-go-checks:
     needs: changes
     if: needs.changes.outputs.envoy_go_checks == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')

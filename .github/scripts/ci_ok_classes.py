@@ -1,8 +1,8 @@
 """ci-ok's classes and the checked measured pull-request placement policy.
 
-The policy reader retains concrete producer/leg holds, fast siblings, permanent guards and
-receipt dependencies. Configured populations supply source identities instead of workflow
-patterns. Merge groups and trains request the complete eligible population.
+The policy reader keeps concrete producer/leg holds, fast siblings, permanent guards and
+receipt dependencies. Configured populations supply source identities. Merge groups and trains
+request the complete eligible population.
 """
 
 import json
@@ -68,8 +68,8 @@ def _needs(job):
 def pull_request_held_back(checkout, event_fields, raw_outputs):
     """Validate the actual measured policy and project concrete producers, legs and receipts.
 
-    This is the source policy reader, adapted to catalog-owned executor identities. No target
-    membership is copied into policy, and no projection escapes before validation succeeds.
+    It reads catalog-owned executor identities. No target membership is copied into policy,
+    and no projection escapes before validation succeeds.
     """
     import yaml
     from workflow_expressions import Evaluator, Refused, interpolate, runs, tokens, workflow_inputs
@@ -120,7 +120,6 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
 
     router = document(ROUTER)
     callers = router["jobs"]
-    # Catalog annotations contain tuple keys and are internal to producer inspection, not jq.
     classified = classes(router)
     selected = classified["selected_by"]
     output_expressions = callers.get("changes", {}).get("outputs") or {}

@@ -31,14 +31,15 @@
 # No reader works the classes out a second way: check-workflow-files.sh refuses each job this program
 # leaves unclassified, and ci-ok-report.test.sh holds the program to each shape of `if:`.
 #
-# Shared by the native-verdict predecessor, measured placement and retained workflow readers.
+# Read by ci-ok-classes.sh (the ci-ok job and ci-ok-report.sh) and by ci_ok_classes.py
+# (ci_workflow_rules.py, bazel/coverage-list.py, ci-bazel-jobs.test.sh and the placement reader).
 # The configured planner projects caller admission through this same classification.
 
 def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 
-# The term that admits a job only where the run selects as a pull request. It names the changes
-# output pull_request, which says how the run selects and selects no job, so it is no output a job
-# is selected by.
+# The term that admits a job only on a pull-request run. It names the changes output
+# pull_request, which is 'true' only on a pull_request event and selects no job, so it is no output
+# a job is selected by.
 def pull_request_term: "needs\\.changes\\.outputs\\.pull_request\\s*==\\s*'[Tt][Rr][Uu][Ee]'";
 
 # The grouped alternative to the pull-request gate, not an independent schedule term elsewhere

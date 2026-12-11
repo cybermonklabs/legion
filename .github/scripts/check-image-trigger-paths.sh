@@ -65,11 +65,11 @@
 #     term this check has not read decides reaches the job narrower than its answer, and
 #     crediting the job with the answer's whole coverage would assert a build the gate does not
 #     start. Two shapes are read (output_filter): the PLAIN one, where the reference is a `||`
-#     disjunct of its own — `${{ steps.select.outputs.x }}`, and the shape of ci.yaml's outputs, `${{
-#     steps.scope.outputs.every_job && 'true' || steps.select.outputs.x }}`, whose earlier disjunct can
-#     only hand the job the string 'true' — and the NARROWED one, where the reference is the last
-#     `&&` conjunct of its disjunct, `${{ <term> && steps.select.outputs.x || 'false' }}`, the shape
-#     of the held-back outputs of `.github/workflows/ci.yaml#changes`. A narrowed output runs the job on fewer changes than its
+#     disjunct of its own — `${{ steps.select.outputs.x }}`, the shape of ci.yaml's outputs, and the
+#     widened form `${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.x }}`, whose
+#     earlier disjunct can only hand the job the string 'true' — and the NARROWED one, where the
+#     reference is the last `&&` conjunct of its disjunct,
+#     `${{ <term> && steps.select.outputs.x || 'false' }}`. A narrowed output runs the job on fewer changes than its
 #     answer selects, so it is admitted only for a job whose every `docker/build-push-action`
 #     step publishes nothing (step_publishes): there a change the answer selects publishes no
 #     image either way, so no pin can name the commit it skipped. Other selector-output shapes

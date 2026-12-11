@@ -214,8 +214,8 @@ func (e Executor) resolve(node *yaml.Node) error {
 			declared := matrix[axis]
 			if expression, ok := declared.(string); ok && strings.Contains(expression, "${{") &&
 				(strings.Contains(expression, ".outputs.bazel_units") || strings.Contains(expression, ".outputs.pull_request_legs")) {
-				// Stage A retains the executor's admission matrix. Literal source coordinates
-				// remain catalog-owned; the checked placement reader validates its projection.
+				// The executor's matrix reads its admission from the plan. Literal source
+				// coordinates stay in the catalog; the placement reader validates the projection.
 				continue
 			}
 			values, ok := declared.([]any)

@@ -4,7 +4,8 @@ name: CI job text-checks
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so each sub-job's `if:` reads only its unit's
 # presence in `bazel_units`, and the caller's fail-open term, a `changes` whose result is not
-# success, which runs the unit whole
+# success, which admits the sub-job; `.github/actions/bazel-test` then runs the configured plan's
+# labels, or fails when `changes` wrote no plan
 # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
