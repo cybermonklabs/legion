@@ -440,7 +440,7 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 // its own, so none of them can bind no predicate. linked is the document seedBlockLink wrote, and
 // removed the deleted block seedRemovedBlock wrote. No read writes, so the families share the
 // database.
-func graphReads(ctx context.Context, database *store.Store, linked string, removed removedBlock) []graphReadFamily {
+func graphReads(ctx context.Context, database *store.Store, linked string, removed censusRemovedBlock) []graphReadFamily {
 	who := model.Actor{Kind: "user", ID: "alice"}
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
@@ -750,16 +750,16 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 // removedBlockProject is the project of the document seedRemovedBlock writes.
 const removedBlockProject = "HIST"
 
-// removedBlock is a block of a document that a later indexed version deleted: the document's
+// censusRemovedBlock is a block of a document that a later indexed version deleted: the document's
 // id, the block's node id and its block id.
-type removedBlock struct {
+type censusRemovedBlock struct {
 	document, node, block string
 }
 
 // seedRemovedBlock indexes a document of removedBlockProject whose version 1 holds the blocks
 // held and kept, and whose version 2 holds kept alone, so held is a deleted block that version 1
 // last held. A read of its history reads past its authorization only where such a history exists.
-func seedRemovedBlock(t *testing.T, ctx context.Context, database *store.Store) removedBlock {
+func seedRemovedBlock(t *testing.T, ctx context.Context, database *store.Store) censusRemovedBlock {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -799,7 +799,7 @@ func seedRemovedBlock(t *testing.T, ctx context.Context, database *store.Store) 
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the removed block seed: %v", err)
 	}
-	return removedBlock{document: artifact, node: refKey + "#held", block: "held"}
+	return censusRemovedBlock{document: artifact, node: refKey + "#held", block: "held"}
 }
 
 // writerSigned names each exported read of the store whose model.Actor is the writer that signs
